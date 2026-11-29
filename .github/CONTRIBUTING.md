@@ -13,7 +13,7 @@ cd wthr
 make build
 
 # Build local binary only (fast)
-make local
+make build
 
 # Run tests
 make test
@@ -22,7 +22,7 @@ make test
 make lint
 
 # Run development server
-make dev
+make release
 ```
 
 ## Branch & PR Workflow

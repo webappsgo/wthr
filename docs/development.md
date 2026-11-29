@@ -6,9 +6,9 @@ This guide describes the current Go project layout, containerized build and test
 
 - Docker with BuildKit/buildx for Go builds, tests, and container images
 - Git
-- Go is not required on the host; the Makefile uses `casjaysdev/go:latest`
+- Go is not required on the local machine; the Makefile uses `casjaysdev/go:latest`
 
-The Makefile mounts the repository and the Go module/build caches into named, resource-limited containers. Do not run Go build or test commands directly on the host.
+The Makefile mounts the repository and the Go module/build caches into named, resource-limited containers. Do not run Go build or test commands directly on the local machine.
 
 ## Project Layout
 
@@ -38,20 +38,18 @@ tests/              # Test runners and test support
 
 ## Build
 
-Use the existing Makefile targets. `make dev` builds the server and the companion client into a project-scoped OS temporary directory. `make local` builds the current platform into `binaries/`; `make build` builds the supported release platforms. Builds generate the OpenAPI document from the registered routes inside the Go container.
+Use the six existing Makefile targets. `make build` creates debug binaries for the supported platforms in `binaries/`; `make release` creates optimized production binaries, a source archive, and checksums in `releases/`. Both build commands use the Go container and generate the OpenAPI document from the registered routes.
 
 ```bash
-make dev
-make local
 make build
+make release
 make docker
+make clean
 ```
 
 `make docker` builds the image locally. CI publishes release images.
 
-## Beta Release
-
-The maintainer can publish a beta from a clean `main` checkout with `make beta`. This creates and pushes a UTC `YYYYMMDDHHMMSS-beta` tag; the release and container workflows build from that tag. Beta releases are tag based and do not use a `beta` branch.
+CI creates published releases and container images from the configured version tags. Local Makefile targets only build artifacts; they never create or push tags or publish releases.
 
 ## Tests
 
@@ -74,7 +72,7 @@ Before changing a public API route, update the `### API routes` inventory in `ID
 
 For configuration changes, update the relevant config definitions, validation, defaults, tests, and `docs/configuration.md`. User-visible strings must use the existing i18n catalog, with the same keys in every locale.
 
-For scheduled work, use the in-process scheduler and its registered task definitions. Do not add host cron or systemd timers for application tasks.
+For scheduled work, use the in-process scheduler and its registered task definitions. Do not add machine cron or systemd timers for application tasks.
 
 ## Code Style
 

@@ -92,6 +92,20 @@ locations, and service status. Its quick links open the server-rendered user,
 invite, settings, security, database, SSL, backup, token, log, scheduler, and
 administrator pages. Each management page owns its own forms and feedback.
 
+### Cluster and Mixed Mode
+
+Open **Nodes** to view cluster membership and node status, configure node-local settings, create a
+one-time join token, inspect a node, or remove the current node from the cluster. Cluster setup
+uses a shared PostgreSQL or MySQL database and Valkey/Redis. A joining node receives its shared
+connection settings through the authenticated join flow and must restart to activate them.
+
+Mixed Mode configures additional node-local replicas in `server.yml` under
+`server.database.replicas`. Supported replicas include SQLite, PostgreSQL, MySQL, MariaDB, and
+Microsoft SQL Server. The shared cluster database stays authoritative; replicas receive a
+consistent snapshot and then durable change events through Valkey/Redis. Replicas are never
+promoted automatically, and every node must use the same application schema version. Remove a node
+from that node's own **Nodes → Remove This Node** page while it is running, then stop its service.
+
 ### Roles
 
 The Roles page reads and updates `server.users.roles`. It lists configured roles

@@ -72,6 +72,17 @@ mapping.
 With `auto_register: false`, an unmatched OIDC identity is denied and no local account is created;
 the user must contact the operator. Existing mapped OIDC accounts can still sign in.
 
+Native clients can start OIDC login with `GET /api/{api_version}/server/auth/oidc/{provider}`.
+The JSON response contains `redirect_url` and a 256-bit `request_id`; open the URL in a system
+browser. The browser completes the provider callback and, for a new account, the username
+confirmation page. The client polls `POST /api/{api_version}/server/auth/oidc/{provider}/callback`
+with `{"request_id":"…"}` and receives `202` while the browser flow is pending, then `200` with a
+bearer token. If the account requires two-factor authentication, `data` instead contains
+`requires_2fa: true` and a temporary `session_token`; complete the challenge through
+`POST /api/{api_version}/server/auth/2fa`. A one-time `code` may be supplied as additional proof
+when a deep link captures it; it does not replace the request ID. Transactions expire after five
+minutes and are single-use.
+
 LDAP login is a separate username/password endpoint and does not use this confirmation page; its
 current handler can create a regular-user account directly from the submitted username.
 
@@ -123,25 +134,26 @@ matching the admin policy in AI.md.
 
 ### REST API
 
-Full REST API documentation is available at `/server/docs/swagger` (OpenAPI/Swagger UI).
+Full REST API documentation is available at `/server/docs/swagger` (OpenAPI/Swagger UI). Set
+`WTHR_URL` to the base URL of your wthr instance before using these examples.
 The JSON document is served at `/api/{api_version}/server/swagger`. Example usage:
 
 ```sh
 # Current weather for a location
-curl -q -LSsf https://your-wthr-instance.example.com/api/v1/weather?location=New+York
+curl -q -LSsf "$WTHR_URL/api/v1/weather?location=New+York"
 
 # Active severe weather alerts (US)
-curl -q -LSsf https://your-wthr-instance.example.com/api/v1/severe-weather?country=US
+curl -q -LSsf "$WTHR_URL/api/v1/severe-weather?country=US"
 
 # Earthquake data
-curl -q -LSsf https://your-wthr-instance.example.com/api/v1/earthquakes?minmagnitude=5
+curl -q -LSsf "$WTHR_URL/api/v1/earthquakes?minmagnitude=5"
 ```
 
 For authenticated endpoints, pass the session token as a Bearer token:
 
 ```sh
 curl -q -LSsf -H "Authorization: Bearer YOUR_API_TOKEN" \
-  https://your-wthr-instance.example.com/api/v1/users/locations
+  "$WTHR_URL/api/v1/users/locations"
 ```
 
 ### GraphQL
@@ -157,13 +169,13 @@ Request plain-text output for terminal use:
 
 ```sh
 # ASCII weather for current location
-curl -q -LSsf https://your-wthr-instance.example.com/
+curl -q -LSsf "$WTHR_URL/"
 
 # Weather for a named location
-curl -q -LSsf https://your-wthr-instance.example.com/New+York
+curl -q -LSsf "$WTHR_URL/New+York"
 
 # Shell function (add to .bashrc / .zshrc)
-curl -q -LSsf https://your-wthr-instance.example.com/:bash.function
+curl -q -LSsf "$WTHR_URL/:bash.function"
 ```
 
 ---
@@ -173,9 +185,10 @@ curl -q -LSsf https://your-wthr-instance.example.com/:bash.function
 Real-time severe weather and earthquake alerts are pushed over WebSocket at:
 
 ```
-ws://your-wthr-instance.example.com/ws/notifications
-wss://your-wthr-instance.example.com/ws/notifications  (TLS)
+<ws-or-wss>://<configured-domain>/ws/notifications
 ```
+
+Use `wss` when connecting to an HTTPS instance and `ws` for an HTTP instance.
 
 Connect with any WebSocket client. Messages are JSON-encoded alert objects matching the REST API
 schema. Authenticated users may subscribe to alerts for specific locations; unauthenticated
@@ -242,7 +255,7 @@ scrape_configs:
   - job_name: wthr
     metrics_path: /metrics/prometheus
     static_configs:
-      - targets: ['your-wthr-instance.example.com']
+      - targets: ['wthr:80']
     authorization:
       credentials: your-prometheus-token
 ```

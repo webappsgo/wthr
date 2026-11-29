@@ -6,7 +6,7 @@ This guide covers the supported install paths for Weather.
 
 - Linux, macOS, Windows, or FreeBSD
 - amd64 or arm64
-- Docker for containerized deployment, or a host/service manager for native installs
+- Docker for containerized deployment, or a system service manager for native installs
 
 ## Docker
 
@@ -50,7 +50,7 @@ On first run, wthr generates `server.yml` in `{config_dir}` and creates its data
 
 ### All platforms
 
-Let the binary install itself. `--service --install` detects the service manager of the host (systemd, OpenRC, runit or SysVinit on Linux; rc.d on BSD; launchd on macOS; Windows Service), writes the service file, enables the service and starts it:
+Let the binary install itself. `--service --install` detects the service manager of the machine (systemd, OpenRC, runit or SysVinit on Linux; rc.d on BSD; launchd on macOS; Windows Service), writes the service file, enables the service and starts it:
 
 ```bash
 sudo wthr --service --install
@@ -101,9 +101,8 @@ curl -q -LSsf https://wthr.top/server/healthz
 Use the existing project targets:
 
 ```bash
-make dev
-make local
 make build
+make release
 make test
 ```
 

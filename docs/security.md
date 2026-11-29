@@ -229,6 +229,8 @@ operations. It is a server setting, not a user account.
   never included in a backup export.
 - Send it as `Authorization: Bearer tok_...`. `--debug` turns the debug endpoints on; it never
   replaces the token.
+- `GET /debug/components` renders the shared and weather component gallery in dark/light themes
+  and left-to-right/right-to-left directions for browser review.
 - The pprof command-line endpoint and the `cmdline` value in expvar expose only the binary name;
   process arguments are not returned.
 - The **Security** admin page shows it masked. **Regenerate operator token** asks for your password,
@@ -286,7 +288,7 @@ server verifies the active file at startup and the closed file during rotation. 
 one critical `security.audit_chain_broken` event containing only the affected filename and
 line number if verification fails, then continues appending. The chain is tamper-evident,
 not tamper-proof: an actor able to rewrite the whole file and checkpoint can recompute the
-hashes. Forward logs to another host when that threat is in scope.
+hashes. Forward logs to a separate machine when that threat is in scope.
 
 ---
 

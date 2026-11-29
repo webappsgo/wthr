@@ -264,11 +264,11 @@ curl -q -LSsf https://wthr.top/api/v1/moon
 git clone https://github.com/webappsgo/wthr
 cd wthr
 
-# Quick dev build (outputs to binaries/)
-make dev
-
-# Full build (all platforms, outputs to binaries/)
+# Debug build (all supported platforms, outputs to binaries/)
 make build
+
+# Production build and checksums (outputs to releases/)
+make release
 
 # Test
 make test

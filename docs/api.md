@@ -68,7 +68,7 @@ Contact field limits count Unicode characters after trimming: `name` 100, `email
 ### Fixed-format files
 
 These routes are plain `GET` and `HEAD` files with no content negotiation, built per request with
-absolute URLs for the host the client used.
+absolute URLs for the origin the client used.
 
 | Route | Content-Type | Description |
 |-------|--------------|-------------|
@@ -420,7 +420,7 @@ POST /api/v1/server/auth/login
 
 ```json
 {
-  "username": "user@example.com",
+  "username": "weather-user",
   "password": "REDACTED_EXAMPLE"
 }
 ```
@@ -433,8 +433,8 @@ POST /api/v1/server/auth/login
   "data": {
     "user": {
       "id": 1,
-      "username": "user@example.com",
-      "email": "user@example.com"
+      "username": "weather-user",
+      "email": "{user_email}"
     }
   }
 }
@@ -457,7 +457,7 @@ POST /api/v1/server/auth/register
 ```json
 {
   "username": "newuser",
-  "email": "newuser@example.com",
+  "email": "{user_email}",
   "password": "SecurePassword123!"
 }
 ```
@@ -623,9 +623,10 @@ Frontend routes (`/`, `/server/*`) follow a similar order: `Accept: application/
 Text responses on API routes use one mapping. A scalar is the bare value. An object is `OK: {message}` followed by `key: value` lines in field order (nested keys joined with dots, a list of scalars on one line). A list is `OK: {n} items found` followed by one item per line, or one block of `key: value` lines per object separated by a blank line. An error is `ERROR: {code}: {message}` with the same HTTP status as the JSON error.
 
 ```bash
-curl -q -LSsf -H 'Accept: application/json' https://wthr.example.com/server/healthz
-curl -q -LSsf https://wthr.example.com/server/healthz
-curl -q -LSsf https://wthr.example.com/api/v1/server/healthz.txt
+# Set WTHR_URL to the base URL of your wthr instance before running these commands.
+curl -q -LSsf -H 'Accept: application/json' "$WTHR_URL/server/healthz"
+curl -q -LSsf "$WTHR_URL/server/healthz"
+curl -q -LSsf "$WTHR_URL/api/v1/server/healthz.txt"
 ```
 
 ## Rate Limiting
