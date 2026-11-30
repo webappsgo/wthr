@@ -6,7 +6,7 @@ Implementation work remaining for full alignment with `AI.md`.
 - [ ] Bring the configured MSSQL replica example into support: connect, create/verify the standard schema, capture/apply changes, and cover SQL Server placeholder, DDL, and upsert behavior.
 - [ ] Reconcile Mixed Mode startup, shutdown, offline replica recovery, and schema compatibility behavior with the required database lifecycle.
 - [ ] Review affected configuration, admin pages, translations, and documentation; update every surface that exposes or explains the completed replication behavior.
-- [ ] Finish the shared frontend alignment: remove remaining duplicate and legacy utility rules, meet logical-property/token/catalog rules, and verify public/admin stylesheet isolation.
+- [ ] Finish the shared frontend alignment: replace all 311 uncatalogued stylesheet classes with documented components or approved utilities, add every project feature component to IDEA.md and `/debug/components`, remove remaining duplicate and legacy utility rules, meet logical-property/token rules, and verify public/admin stylesheet isolation.
 - [ ] Extend the browser review to every registered `/server/**` HTML page and run the complete AI.md layout matrix, fixing route rendering, responsive layout, themes, RTL, keyboard behavior, and browser-console failures.
 - [ ] Run the existing `make test` gate and resolve every failure; it already includes `govulncheck`, `shellcheck`, `shfmt -d`, coverage, `tests/run_tests.sh`, and the pure-Go CSS architecture parser tests.
 - [ ] Re-read the remaining applicable `AI.md` sections, address any additional project gaps, and keep template contradictions only in the parent `TODO.SERVER.md` inbox.

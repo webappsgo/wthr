@@ -64,6 +64,16 @@ make test
 
 Keep package tests beside the code they cover as `*_test.go`. Integration and binary tests belong under `tests/`. Do not bypass authentication in tests.
 
+Set `WTHR_TEST_REDIS_URL` to a disposable Redis/Valkey URL to run the stream
+consumer-group bootstrap regression test; the test removes only its unique
+prefixed stream key when it finishes.
+
+Set `WTHR_TEST_MSSQL_URL` to a disposable SQL Server database URL, or set
+`WTHR_TEST_MSSQL_URL_FILE` to an owner-only file containing only that URL, to
+run the Mixed Mode replica integration test. The test creates or verifies the
+standard schemas and capture triggers, then exercises captured insert and
+update events; it removes its uniquely keyed row and outbox entries afterward.
+
 ## Source Changes
 
 Use the existing `src/server/handler`, `src/server/model`, `src/server/service`, `src/config`, and `src/database` packages. Keep package directories singular. HTTP handlers use the existing `net/http` and router patterns in `src/main.go`; do not introduce a second web framework.
