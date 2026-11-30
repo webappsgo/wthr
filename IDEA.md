@@ -19,6 +19,7 @@ A unified weather information platform that aggregates global meteorological dat
 | Hurricane Tracking | Active tropical storm monitoring from NOAA NHC |
 | Earthquake Data | Real-time seismic activity from USGS |
 | Moon Phases | Lunar cycles, illumination, rise/set times |
+| Installable Web App | Browser installation and offline access to previously visited public pages |
 | Location Detection | Automatic IP-based geolocation |
 | Multi-Format API | JSON, text/plain, read-only GraphQL support |
 | Terminal Output | ASCII/ANSI colored weather for curl/terminal |
@@ -28,7 +29,7 @@ A unified weather information platform that aggregates global meteorological dat
 | User Locations | Save favorite locations for quick access |
 | Alert Subscriptions | Subscribe to alerts for specific regions |
 | API Documentation | Interactive REST and GraphQL documentation |
-| i18n | English, Spanish, French, German, Arabic, Japanese, Chinese |
+| i18n | English, Spanish, French, German, Italian, Arabic, Japanese, Chinese |
 
 All weather data sources are free/public APIs and require no operator API keys or provider accounts. Live forecasts, alerts, and related lookups require outbound network access to those providers. GeoIP databases are downloaded on first run and updated weekly by the scheduler (never embedded in the binary). The service can be self-hosted, with cached-data fallback behavior described below when providers are unavailable.
 
@@ -141,7 +142,7 @@ All weather data sources are free/public APIs and require no operator API keys o
 | Help and contact content | `.contact-honeypot`, `.help-content`, `.help-list`, `.help-list-item`, `.help-section`, `.help-summary`, `.help-text`, `.history-form` | Help articles, support forms, and historical lookup controls | Default, empty, submitted |
 | Modal and dropdown details | `.dropdown-footer`, `.dropdown-header`, `.modal-auto-close`, `.modal-body-text`, `.modal-body-text-center`, `.modal-body-text-spacing`, `.modal-close`, `.modal-footer`, `.modal-header`, `.modal-title`, `.modal-input-full`, `.modal-md`, `.modal-overlay` | Dialog, dropdown, and form-dialog content | Open, focused, validation error, closed |
 | Navigation and page framing | `.back-link`, `.back-link-link`, `.header-actions`, `.header-preferences`, `.nav-collapsed`, `.nav-link--top`, `.nav-list`, `.nav-logout`, `.nav-root`, `.nav-section`, `.nav-section-header`, `.nav-section-icon`, `.navbar`, `.navbar-brand`, `.navbar-brand-logo`, `.navbar-link`, `.mobile-menu-item`, `.dropdown-header`, `.dropdown-footer` | Public and admin navigation framing | Default, current, expanded, focused |
-| Notifications and feedback | `.duration-label-info`, `.duration-label-success`, `.duration-label-warning`, `.floating-notification`, `.mark-all-read`, `.toast-content`, `.toast-notification`, `.toast-title`, `.token-date`, `.top-actions`, `.notification-item--unread` | Notification delivery, status text, and read state | Info, success, warning, unread, read |
+| Notifications and feedback | `.duration-label-info`, `.duration-label-success`, `.duration-label-warning`, `.mark-all-read`, `.site-banner`, `.site-banner-close`, `.site-banner-dismiss`, `.site-banner-error`, `.site-banner-icon`, `.site-banner-info`, `.site-banner-success`, `.site-banner-text`, `.site-banner-warning`, `.toast-content`, `.toast-title`, `.token-date`, `.top-actions`, `.notification-item--unread` | Notification delivery, status text, and read state | Info, success, warning, unread, read |
 | Password and account security | `.auth-link`, `.checkbox-confirm`, `.checkbox-group`, `.checkbox-hint`, `.checkbox-label`, `.checkbox-row`, `.custom-checkbox`, `.login-header-description`, `.logout-form`, `.passkeys-list-heading`, `.password-fields`, `.password-strength`, `.password-strength-bar`, `.recovery-key`, `.recovery-keys-container`, `.register-header-description` | Authentication, recovery, and credential-management controls | Empty, weak, medium, strong, error, success |
 | Form controls and validation | `.field-error`, `.filter-tab`, `.filter-tabs`, `.form-checkbox`, `.form-checkbox-label`, `.form-error`, `.form-footer-link`, `.form-grid`, `.form-help`, `.form-hint`, `.form-input`, `.form-label`, `.form-row`, `.form-select`, `.form-text`, `.form-textarea`, `.lang-select`, `.radio-group`, `.radio-label`, `.required`, `.select-all`, `.select-input` | Forms, language selection, filters, and validation copy | Default, focused, selected, invalid, disabled |
 | Location forms | `.checkbox-group`, `.gps-button`, `.moon-form`, `.moon-form-button`, `.moon-form-button--location`, `.moon-form-input`, `.moon-form-input-wrapper`, `.moon-form-row`, `.moon-form-units`, `.moon-form-wrapper`, `.units-select` | Weather and lunar location search forms | Empty, loading, ready, invalid |

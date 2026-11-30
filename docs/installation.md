@@ -8,6 +8,18 @@ This guide covers the supported install paths for Weather.
 - amd64 or arm64
 - Docker for containerized deployment, or a system service manager for native installs
 
+## Install the web app
+
+Open the service over HTTPS in a supported browser. When the browser makes the app installable,
+choose **Install Weather** in the page footer and complete the browser's install prompt. On iPhone
+or iPad, open the service in Safari and follow the footer instructions to use **Share → Add to Home
+Screen**. The install control is hidden when the app is already installed or the browser does not
+offer installation.
+
+The service worker caches static assets and public pages that the server marks as safe for offline
+use. A previously visited public page may therefore be available without a connection. Account
+pages and API requests require a live server connection; offline changes are not queued or synced.
+
 ## Docker
 
 ### Single Container

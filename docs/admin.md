@@ -8,16 +8,17 @@ Default path: `/server/administration` (the operator may configure another admin
 
 ### First-Time Setup
 
-On first run, Weather Service launches the setup wizard:
+On first run, Weather Service displays a one-time setup token in the server
+console. Enter that token at the configured admin path to open the setup wizard:
 
-1. Navigate to `/server/administration/setup` in your browser
-2. The setup wizard automatically opens
+1. Navigate to `/server/administration` in your browser
+2. Enter the setup token shown in the server console
 3. Create the primary admin account:
    - Username (email address)
    - Strong password (min 12 characters)
 4. Configure basic server settings
 5. Complete setup
-6. Register a passkey from the admin profile to require a second authentication factor at sign-in
+6. Complete the setup steps, then register a passkey from the admin profile to require a second authentication factor at sign-in
 
 The setup wizard is a one-time process. After completion, access the admin panel at `/server/administration`.
 
@@ -78,8 +79,11 @@ Logging out uses `/server/auth/logout` for admins and users alike.
 
 The `/server/{admin_path}/admins` page shows the signed-in admin's own account and the total
 admin count. It does not list other admins' usernames, email addresses, sessions, or credentials.
-Use `/server/{admin_path}/admins/invite` to invite another admin. Each admin's profile and
-security settings are under `/server/{admin_path}/{admin_username}/`.
+The admin API exposes only `GET /api/v1/server/{admin_path}/admins/count` for the aggregate
+count; destructive admin actions require a username already known to the caller. There is no
+admin listing or per-admin detail API. Use `/server/{admin_path}/admins/invite` to invite another
+admin. Each admin's profile and security settings are under
+`/server/{admin_path}/{admin_username}/`.
 
 Admin web forms use the admin session cookie, CSRF protection, and POST-redirect-GET feedback.
 They remain usable with JavaScript disabled. The separate `/api/v1/server/{admin_path}/` routes

@@ -11,6 +11,7 @@ Weather Service is a production-grade weather API providing global weather forec
 - **Earthquake Tracking** - Live USGS earthquake data with interactive maps
 - **Hurricane Tracking** - Active storm tracking with NOAA advisories and forecasts
 - **Moon Phases** - Detailed lunar information including phases, illumination, rise/set times
+- **Installable Web App** - Add Weather to a supported browser's home screen; previously visited public pages can be available offline
 - **GeoIP Location** - Automatic location detection via IP address
 - **Real-Time Notifications** - WebSocket-powered notification system
 - **Signed Contact Webhooks** - Role-based notifications for contact and security events, with durable retries

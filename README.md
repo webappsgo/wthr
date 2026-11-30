@@ -22,6 +22,7 @@ https://wthr.top
 - Real-time earthquake monitoring via USGS
 - Hurricane/tropical storm tracking via NOAA NHC
 - Moon phase calculations
+- Installable web app with an offline fallback for previously visited public pages
 - Automatic IP-based location detection
 - WebSocket real-time notifications
 - Signed role-based contact and security webhooks with durable retries
