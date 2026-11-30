@@ -22,6 +22,27 @@ console. Enter that token at the configured admin path to open the setup wizard:
 
 The setup wizard is a one-time process. After completion, access the admin panel at `/server/administration`.
 
+### Setup API
+
+Every setup API request uses `Authorization: Bearer <setup-token>`. The token is
+checked on each call and is deleted only when setup completes. The setup API is
+available at `/api/v1/server/{admin_path}/setup`:
+
+| Method and route | Purpose |
+|------------------|---------|
+| `GET ...` | Get setup status (`is_complete`, `current_step`) |
+| `POST .../verify` | Verify the setup token |
+| `POST .../account` | Create the primary admin (`username`, `email`, `password`, `confirm_password`; or `use_random: true`) |
+| `POST .../token` | Reveal the generated API token once |
+| `POST .../config` | Save `app_name`, `domain`, `mode`, and `timezone` |
+| `POST .../security` | Save a backup password and, when selected, enroll TOTP through password confirmation, code verification, recovery-key display, and explicit acknowledgement |
+| `POST .../services` | Configure HTTPS; Multi-User is enabled because PART34 is required by this project |
+| `POST .../complete` | Complete setup and invalidate the setup token |
+
+The account response sets a short-lived, HTTP-only delivery cookie so the
+one-time API token can be retrieved by the following `/token` call. This cookie
+does not authorize setup requests; every request still needs the Bearer header.
+
 ## Authentication
 
 ### Login
