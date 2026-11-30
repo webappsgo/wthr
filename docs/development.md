@@ -38,7 +38,7 @@ tests/              # Test runners and test support
 
 ## Build
 
-Use the six existing Makefile targets. `make build` creates debug binaries for the supported platforms in `binaries/`; `make release` creates optimized production binaries, a source archive, and checksums in `releases/`. Both build commands use the Go container and generate the OpenAPI document from the registered routes.
+Use the six existing Makefile targets. `make build` creates debug binaries for the supported platforms in `$PROJECT_TMP_DIR/go/bin/`; `make release` creates optimized production binaries, a source archive, and checksums in `$PROJECT_TMP_DIR/go/release/`. The default project temp path is `${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr`; set `PROJECT_TMP_DIR` to override it. Both build commands use the Go container and generate the OpenAPI document from the registered routes.
 
 ```bash
 make build

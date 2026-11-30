@@ -264,10 +264,10 @@ curl -q -LSsf https://wthr.top/api/v1/moon
 git clone https://github.com/webappsgo/wthr
 cd wthr
 
-# Debug build (all supported platforms, outputs to binaries/)
+# Debug build (all supported platforms, outputs to $PROJECT_TMP_DIR/go/bin/)
 make build
 
-# Production build and checksums (outputs to releases/)
+# Production build and checksums (outputs to $PROJECT_TMP_DIR/go/release/)
 make release
 
 # Test
@@ -294,7 +294,6 @@ E2E_TEST_FILTER=TestBrowserAdminLogin ./tests/e2e.sh
 src/           # Source code
 tests/         # Test files
 docker/        # Docker files
-binaries/      # Built binaries (gitignored)
 ```
 
 ## Disclaimer
