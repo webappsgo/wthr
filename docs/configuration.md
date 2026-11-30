@@ -91,10 +91,11 @@ the same size, type, and image validation pipeline.
 
 Raster uploads and remote images produce responsive logo variants (200px and 50px wide), favicon
 variants (16, 32, 48, 180, 192, and 512px, including the Apple touch icon), and a 1200×630 Open
-Graph image variant. The header advertises the responsive logo sizes; the page head uses the
-generated favicon and social preview images. When `web.ui.accent` is configured, the page head
-loads the generated `/static/css/accent.css`; with the built-in accent, that link and route are
-omitted.
+Graph image variant. The header advertises responsive logo sizes; the page head uses generated
+favicon and social preview images. The shared shell loads `/static/css/runtime.css` with a version
+derived from its configuration inputs. It contains configured toast durations and, when valid,
+contrast-adjusted accent variables. The service worker fetches it network-first and uses its cached
+copy only when the network is unavailable.
 
 ## Environment Variables
 
@@ -295,6 +296,9 @@ server:
   notifications:
     enabled: true
     email_enabled: true
+    webui:
+      duration: 3
+      warning_duration: 5
     database_error:
       enabled: true
       failures: 3
@@ -306,6 +310,11 @@ server:
       check_interval: 5m
       repeat: 24h
 ```
+
+`webui.duration` sets the success/info toast time in seconds and
+`webui.warning_duration` sets the warning time. Both accept `0` (manual
+dismissal) through `60`; defaults are `3` and `5`. Errors always require
+manual dismissal.
 
 `database_error` runs direct database health probes and emails Server Admins
 after the configured number of consecutive failures. A successful probe

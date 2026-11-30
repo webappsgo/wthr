@@ -289,6 +289,11 @@ It exercises server-rendered pages, no-JavaScript login and navigation, full-bro
 E2E_TEST_FILTER=TestBrowserAdminLogin ./tests/e2e.sh
 ```
 
+For a focused responsive layout run, set `E2E_LAYOUT_PATH` to one page route,
+such as `/debug/components`, and `E2E_LAYOUT_WIDTH` to one viewport width, such
+as `320`. These options limit the layout matrix to that page and width while
+keeping the selected E2E test intact.
+
 ### Project Structure
 
 ```

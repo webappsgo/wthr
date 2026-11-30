@@ -159,6 +159,11 @@ browser JavaScript errors. It is separate from `run_tests.sh` and `make test`.
 Failure artifacts are retained in the script's scoped temp directory, whose path
 is printed to stderr; successful runs remove the directory.
 
+Set `E2E_TEST_FILTER` to select Go E2E tests by name. For a focused responsive
+layout run, set `E2E_LAYOUT_PATH` to one page route, such as `/debug/components`,
+and `E2E_LAYOUT_WIDTH` to one viewport width, such as `320`; the layout matrix
+then checks that page at that width only.
+
 `tests/incus.sh` accepts `systemd`, `openrc`, or `all` (the default). It runs
 the selected modes one at a time in Debian trixie and/or the latest stable
 Alpine release. It builds through the Makefile into a scoped temporary
