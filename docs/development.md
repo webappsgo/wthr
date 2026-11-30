@@ -72,7 +72,16 @@ Set `WTHR_TEST_MSSQL_URL` to a disposable SQL Server database URL, or set
 `WTHR_TEST_MSSQL_URL_FILE` to an owner-only file containing only that URL, to
 run the Mixed Mode replica integration test. The test creates or verifies the
 standard schemas and capture triggers, then exercises captured insert and
-update events; it removes its uniquely keyed row and outbox entries afterward.
+update events with the primary commit sequence; it removes its uniquely keyed
+row and outbox entries afterward.
+
+Remote database pools route the server and users schemas through separate
+`srv_` and `usr_` table scopes. This keeps identically named replication
+metadata tables isolated while both schemas share one remote database.
+Both scopes allocate from the shared server sequence row, publish to one
+ordered Valkey stream under a renewable publisher lease, and use a durable
+per-replica cursor to reject gaps and ignore events already included in a
+snapshot.
 
 ## Source Changes
 

@@ -102,8 +102,13 @@ connection settings through the authenticated join flow and must restart to acti
 Mixed Mode configures additional node-local replicas in `server.yml` under
 `server.database.replicas`. Supported replicas include SQLite, PostgreSQL, MySQL, MariaDB, and
 Microsoft SQL Server. The shared cluster database stays authoritative; replicas receive a
-consistent snapshot and then durable change events through Valkey/Redis. Replicas are never
-promoted automatically, and every node must use the same application schema version. Remove a node
+consistent snapshot and then durable, commit-ordered change events through Valkey/Redis. The
+primary must be a shared remote database; the local SQLite server and users files are separate
+databases and cannot provide one cluster-wide commit sequence. A single lease holder publishes the
+primary outbox, and each replica applies the shared stream in sequence before acknowledging it.
+Set `server.database.sync.enabled: true` to start replication; it defaults to `false`. Replicas
+are never promoted automatically, and every node must use the same application schema version.
+Remove a node
 from that node's own **Nodes → Remove This Node** page while it is running, then stop its service.
 
 ### Roles

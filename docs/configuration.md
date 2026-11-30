@@ -226,10 +226,11 @@ schemas. A consistent initial snapshot seeds each replica, then database trigger
 in a durable outbox which publishes to Valkey/Redis streams. Valkey/Redis is required when replicas
 are configured. Consumers retry transient failures and apply only schema-whitelisted changes;
 replicas recover missed events from their persisted stream positions. `server.database.sync.enabled`
-defaults to `true`, and `interval` defaults to `5s`. Each replica's `sync` setting can disable
-synchronization for a manual copy; `read_only: true` means application code does not write to that
-replica, while the synchronizer still requires write access. A replica is never promoted
-automatically. All nodes must run the same application schema version.
+defaults to `false`; set it to `true` to start synchronization. The interval defaults to `5s`.
+Each replica's `sync` setting can disable synchronization for a manual copy; `read_only: true`
+means application code does not write to that replica, while the synchronizer still requires write
+access. A replica is never promoted automatically. All nodes must run the same application schema
+version.
 
 To leave, use **Nodes → Remove This Node** on the node being removed, or its authenticated
 `POST /api/{api_version}/server/{admin_path}/nodes/leave` endpoint. This removes only that node's
