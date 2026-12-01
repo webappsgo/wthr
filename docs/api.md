@@ -54,6 +54,29 @@ Browser sessions use a cookie; the API never needs or checks a CSRF token.
 The request does not run `VACUUM`; the disabled-by-default scheduler task performs it in the
 background outside a transaction. The route is unavailable for remote databases.
 
+### First-run setup API
+
+Every setup endpoint requires `Authorization: Bearer <setup-token>`. The token
+is checked on each request and is invalidated only after setup completes. The
+three TOTP routes below are setup-scoped and do not require a current admin
+password because the primary admin is still completing first-run enrollment.
+The web wizard posts to matching CSRF-protected HTML routes and carries its
+setup token in a hidden field.
+
+| Method and route | Request | Response |
+|------------------|---------|----------|
+| `GET /api/v1/server/{admin_path}/setup` | No body | Current setup status and required Bearer authentication |
+| `POST /api/v1/server/{admin_path}/setup/verify` | No body; setup token in `Authorization` | Verified setup status and the setup route |
+| `POST /api/v1/server/{admin_path}/setup/account` | `username`, optional `email`, and password fields | Created primary admin and next route; the API token is withheld for its one-time step |
+| `POST /api/v1/server/{admin_path}/setup/token` | No body; one-time setup token cookie from account creation | Generated API token once and next route |
+| `POST /api/v1/server/{admin_path}/setup/config` | Optional `app_name`, `domain`, `mode`, `timezone`, and `skip` | Saved configuration and next setup route |
+| `POST /api/v1/server/{admin_path}/setup/security` | Backup password fields and `enable_2fa` choice | Saved security step and the next setup route; TOTP enrollment begins at `/setup/totp/setup` when selected |
+| `POST /api/v1/server/{admin_path}/setup/totp/setup` | Empty JSON object | Pending TOTP secret and QR payload |
+| `POST /api/v1/server/{admin_path}/setup/totp/verify` | `code` with the six-digit authenticator code | One-time `recovery_keys` and an opaque `acknowledgement_id`; TOTP remains pending |
+| `POST /api/v1/server/{admin_path}/setup/totp/recovery-keys/ack` | `acknowledgement_id` and `acknowledged: true` | Confirmation that TOTP is active |
+| `POST /api/v1/server/{admin_path}/setup/services` | Optional `enable_ssl`, `ssl_domain`, `ssl_email`, `registration_mode`, and `skip` | Saved service settings and completion route |
+| `POST /api/v1/server/{admin_path}/setup/complete` | No body | Setup completion status; the setup token is invalidated |
+
 The contact form checks the signed, single-use `form_token` and CAPTCHA on the first call only.
 The built-in challenge is the default (`captcha_id` plus `captcha_answer`); with `recaptcha` or
 `hcaptcha` configured, send the provider token as `captcha_response`. The second call does not
@@ -519,10 +542,13 @@ mounted only when `server.healthz.root.enabled` is true (default: false).
   "features": {
     "tor": {"enabled": true, "running": true, "status": "healthy", "hostname": "{56 characters}.onion"},
     "i2p": {"enabled": false, "running": false, "status": "disabled", "hostname": "", "provider": "none"},
-    "geoip": true,
+    "geoip": "active",
     "multi_user": true
   },
-  "checks": {"database": "ok", "cache": "ok", "disk": "ok", "scheduler": "ok", "tor": "ok"},
+  "checks": {
+    "database": "ok", "cache": "ok", "disk": "ok", "scheduler": "ok", "tor": "ok",
+    "geoip_city_ipv4": "ok", "geoip_city_ipv6": "ok", "geoip_country": "ok", "geoip_asn": "ok"
+  },
   "stats": {"requests_total": 0, "requests_24h": 0, "active_connections": 0}
 }
 ```

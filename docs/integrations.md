@@ -41,17 +41,18 @@ Databases used:
 
 - `dbip-city-ipv4` — IPv4 city-level geolocation (DB-IP, CC BY 4.0)
 - `dbip-city-ipv6` — IPv6 city-level geolocation (DB-IP, CC BY 4.0)
-- `iptoasn-country` — country lookup (iptoasn.com, PDDL)
-- `iptoasn-asn` — autonomous system number lookup (iptoasn.com, PDDL)
+- `user-country` — country lookup (ip-location-db public network data, PDDL)
+- `origin-asn` — autonomous system number lookup (ip-location-db public routing data, PDDL)
 
 Files are fetched from the sapics/ip-location-db GitHub Release assets.
 
-GeoIP supports automatic location detection on the weather page and an optional deny-only country
-policy. Country policy is only one risk signal: it never grants access or replaces authentication or
-authorization. Missing databases and lookup failures fail open for GeoIP, while the rest of the
-security pipeline continues. Private and internal addresses are not looked up, and configured
-`server.security.allowlist` addresses bypass country blocking. Operators configure country lists and
-their saved presets in `/server/{admin_path}/network/geoip`.
+GeoIP is always active and supports automatic location detection on the weather page. The admin page
+configures allow/deny country policies, unknown-location and active Tor-host behavior, content rules,
+and operator-authored country-list presets. Country policy is one risk signal: it never grants access
+or replaces authentication or authorization. Missing databases and lookup failures fail open for
+GeoIP, while the rest of the security pipeline continues. Private and internal addresses are not
+looked up, and configured `server.security.allowlist` addresses bypass country blocking. Settings
+are available at `/server/{admin_path}/network/geoip`.
 
 ---
 

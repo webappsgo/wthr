@@ -71,6 +71,11 @@ The Docker basic suite uses the platform-suffixed Linux amd64 server and CLI
 artifacts from the Makefile build, then gives the CLI the unsuffixed name the
 matrix expects inside Alpine.
 
+The in-container matrix uses `/tmp` as `TMPDIR` by default so the dropped
+service account can traverse its test run directory. Its run directory is
+traversable but not listable; the process umask keeps cookies, setup tokens,
+and other test files private.
+
 The API route matrix follows the endpoints listed in `IDEA.md`, including
 `/api/v1/severe-weather`; it does not add a standalone hurricanes API or a
 hurricanes `.txt` route that the API inventory does not define.
@@ -102,7 +107,9 @@ It also runs the two PART 31 matrices:
 Runs the weather service in an isolated temporary directory.
 
 **Features:**
-- Isolated temp directory per run (`/tmp/webappsgo/wthr-XXXXXX/`)
+- Isolated runtime data in `$PROJECT_TMP_DIR/runs/`; the default project temp root is
+  `${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr`
+- Builds the server binary into `$PROJECT_TMP_DIR/go/bin/`, outside the checkout
 - Auto-cleanup on exit (Ctrl+C)
 - No repo pollution
 - Real-time log following
@@ -155,7 +162,9 @@ frontend changes. It requires Docker and runs the Go tests tagged `e2e` inside
 `casjaysdev/go:latest`, with a `chromedp/headless-shell` sidecar on an isolated
 internal network. The suite covers SSR responses, no-JavaScript forms, browser
 admin and user login/logout flows, responsive layout, themes, language, and
-browser JavaScript errors. It is separate from `run_tests.sh` and `make test`.
+browser console errors and warnings. The browser uses a localhost origin mapped
+to the test container so security headers are exercised without IP-origin
+warnings. It is separate from `run_tests.sh` and `make test`.
 Failure artifacts are retained in the script's scoped temp directory, whose path
 is printed to stderr; successful runs remove the directory.
 
@@ -166,8 +175,9 @@ then checks that page at that width only.
 
 `tests/incus.sh` accepts `systemd`, `openrc`, or `all` (the default). It runs
 the selected modes one at a time in Debian trixie and/or the latest stable
-Alpine release. It builds through the Makefile into a scoped temporary
-directory and removes its Incus containers and build artifacts on exit.
+Alpine release. It builds through the Makefile under
+`$PROJECT_TMP_DIR/runs/` and removes its Incus containers and build artifacts
+on exit.
 
 Resource and timeout defaults can be overridden with `INCUS_CPUS` (2),
 `INCUS_MEM` (`4GiB`), `INCUS_CPU_PRIORITY` (2), `INCUS_OP_TIMEOUT` (60
@@ -265,7 +275,7 @@ func TestMyFunction(t *testing.T) {
 
 ## Test Data
 
-- Test data uses `${TMPDIR:-/tmp}/webappsgo/wthr-XXXXXX/`
+- Test data uses `${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr/runs/wthr-XXXXXX/`
 - Temporary artifacts are removed on success; `tests/docker.sh` retains its
   build output and diagnostic logs there on failure and prints the directory
   path to stderr

@@ -85,8 +85,8 @@ All weather data sources are free/public APIs and require no operator API keys o
 | Weather lookup | `.weather-form`, `.weather-form-wrapper`, `.weather-form-row`, `.weather-form-input-wrapper`, `.weather-form-input`, `.weather-form-button-row`, `.weather-form-button`, `.weather-form-button--location`, `.weather-form-units` | Search and geolocation | Empty, valid, invalid, submitting |
 | Forecast | `.forecast-card`, `.forecast-card-header`, `.forecast-card-content`, `.forecast-icon`, `.forecast-temp`, `.forecast-temp-high`, `.forecast-temp-low`, `.forecast-feels-like`, `.forecast-condition`, `.forecast-details`, `.forecast-details-mobile`, `.forecast-main`, `.forecast-section`, `.forecast-table`, `.day-header`, `.wind-info`, `.precipitation`, `.mobile-forecast` | Daily and hourly forecasts | Ready, empty, unavailable |
 | Severe weather alert | `.alert-card`, `.alert-header`, `.alert-title`, `.alert-description`, `.alert-details`, `.alert-instruction` | Severity and alert type | Active, expanded, dismissed |
-| Earthquake result | `.earthquake-item`, `.earthquake-item-content`, `.earthquake-item--minor`, `.earthquake-item--light`, `.earthquake-item--moderate`, `.earthquake-item--strong`, `.earthquake-item--tsunami`, `.eq-details` | Magnitude, map focus and expandable event details | Default, hover, focused, details expanded |
-| Map popup | `.map-popup`, `.map-popup-title`, `.map-popup-place`, `.map-popup-time`, `.map-popup-warning`, `.map-popup-link` | Event-specific content | Default, focused |
+| Earthquake result and map | `.earthquake-item`, `.earthquake-item-content`, `.earthquake-item--minor`, `.earthquake-item--light`, `.earthquake-item--moderate`, `.earthquake-item--strong`, `.earthquake-item--tsunami`, `.earthquake-map-attribution`, `.earthquake-map-control`, `.earthquake-map-controls`, `.earthquake-map-error`, `.earthquake-map-marker`, `.earthquake-map-marker-hit`, `.earthquake-map-marker-major`, `.earthquake-map-marker-minor`, `.earthquake-map-marker-moderate`, `.earthquake-map-marker-strong`, `.earthquake-map-surface`, `.eq-details`, `.map-fallback` | Magnitude, map focus and expandable event details; native SVG markers and map controls | Default, hover, focused, details expanded, loading, failed |
+| Map popup | `.map-popup`, `.map-popup-dialog`, `.map-popup-title`, `.map-popup-place`, `.map-popup-time`, `.map-popup-warning`, `.map-popup-link` | Event-specific content | Default, focused |
 | Storm card | `.storm-card`, `.storm-name`, `.storm-classification`, `.storm-location`, `.storm-details` | Storm classification | Active, unavailable |
 | Location card | `.location-card`, `.location-detail-row`, `.location-detail-label`, `.location-detail-value` | Search result and saved location | Default, selected, unavailable |
 | City list | `.city-grid`, `.city-grid-title`, `.city-link` | Country or region grouping | Default, focused |
@@ -142,7 +142,8 @@ All weather data sources are free/public APIs and require no operator API keys o
 | Help and contact content | `.contact-honeypot`, `.help-content`, `.help-list`, `.help-list-item`, `.help-section`, `.help-summary`, `.help-text`, `.history-form` | Help articles, support forms, and historical lookup controls | Default, empty, submitted |
 | Modal and dropdown details | `.dropdown-footer`, `.dropdown-header`, `.modal-auto-close`, `.modal-body-text`, `.modal-body-text-center`, `.modal-body-text-spacing`, `.modal-close`, `.modal-footer`, `.modal-header`, `.modal-title`, `.modal-input-full`, `.modal-md`, `.modal-overlay` | Dialog, dropdown, and form-dialog content | Open, focused, validation error, closed |
 | Navigation and page framing | `.back-link`, `.back-link-link`, `.header-actions`, `.header-preferences`, `.nav-collapsed`, `.nav-link--top`, `.nav-list`, `.nav-logout`, `.nav-root`, `.nav-section`, `.nav-section-header`, `.nav-section-icon`, `.navbar`, `.navbar-brand`, `.navbar-brand-logo`, `.navbar-link`, `.mobile-menu-item`, `.dropdown-header`, `.dropdown-footer` | Public and admin navigation framing | Default, current, expanded, focused |
-| Notifications and feedback | `.duration-label-info`, `.duration-label-success`, `.duration-label-warning`, `.mark-all-read`, `.site-banner`, `.site-banner-close`, `.site-banner-dismiss`, `.site-banner-error`, `.site-banner-icon`, `.site-banner-info`, `.site-banner-success`, `.site-banner-text`, `.site-banner-warning`, `.toast-content`, `.toast-title`, `.token-date`, `.top-actions`, `.notification-item--unread` | Notification delivery, status text, and read state | Info, success, warning, unread, read |
+| Notifications and feedback | `.duration-label-info`, `.duration-label-success`, `.duration-label-warning`, `.is-dismissing`, `.mark-all-read`, `.site-banner`, `.site-banner-close`, `.site-banner-dismiss`, `.site-banner-error`, `.site-banner-icon`, `.site-banner-info`, `.site-banner-success`, `.site-banner-text`, `.site-banner-warning`, `.toast-content`, `.toast-title`, `.token-date`, `.top-actions`, `.notification-item--unread` | Notification delivery, status text, timed dismissal and read state | Info, success, warning, dismissing, unread, read |
+| Component gallery fixture | `.admin-user-badges`, `.component-banner-stack`, `.component-setup-preview`, `.component-title` | Responsive composition of shared components on `/debug/components` | Default, narrow, RTL |
 | Password and account security | `.auth-link`, `.checkbox-confirm`, `.checkbox-group`, `.checkbox-hint`, `.checkbox-label`, `.checkbox-row`, `.custom-checkbox`, `.login-header-description`, `.logout-form`, `.passkeys-list-heading`, `.password-fields`, `.password-strength`, `.password-strength-bar`, `.recovery-key`, `.recovery-keys-container`, `.register-header-description` | Authentication, recovery, and credential-management controls | Empty, weak, medium, strong, error, success |
 | Form controls and validation | `.field-error`, `.filter-tab`, `.filter-tabs`, `.form-checkbox`, `.form-checkbox-label`, `.form-error`, `.form-footer-link`, `.form-grid`, `.form-help`, `.form-hint`, `.form-input`, `.form-label`, `.form-row`, `.form-select`, `.form-text`, `.form-textarea`, `.lang-select`, `.radio-group`, `.radio-label`, `.required`, `.select-all`, `.select-input` | Forms, language selection, filters, and validation copy | Default, focused, selected, invalid, disabled |
 | Location forms | `.checkbox-group`, `.gps-button`, `.moon-form`, `.moon-form-button`, `.moon-form-button--location`, `.moon-form-input`, `.moon-form-input-wrapper`, `.moon-form-row`, `.moon-form-units`, `.moon-form-wrapper`, `.units-select` | Weather and lunar location search forms | Empty, loading, ready, invalid |
@@ -343,7 +344,7 @@ All external API responses are validated before use. Network calls have 30-secon
 | Alert spam | Subscription requires verified user account |
 
 **Explicit non-goals (acceptable risk):**
-- GeoIP can apply a configured deny-only country rule, but it is never the sole access-control gate or a substitute for authentication; VPN and proxy bypass are expected
+- GeoIP is always active and can apply configured allow/deny country rules plus unknown-location and active Tor-host policies, but it is never the sole access-control gate or a substitute for authentication; VPN and proxy bypass are expected
 - Regular users are not required to enable two-factor authentication
 
 ### Security decisions & exceptions
@@ -418,383 +419,373 @@ real content derived from this document.
 
 The versioned JSON API and public API aliases are part of the shipped product contract.
 This inventory is checked against the generated OpenAPI document and router registrations.
+Route-specific request fields and response examples are documented in `docs/api.md`.
 
-| Method | Route |
-|--------|-------|
-| `GET` | `/api/autodiscover` |
-| `POST` | `/api/graphql` |
-| `GET` | `/api/healthz` |
-| `POST` | `/api/mcp` |
-| `GET` | `/api/metrics` |
-| `GET` | `/api/metrics/{service}` |
-| `GET` | `/api/swagger` |
-| `GET` | `/api/{api_version}/` |
-| `GET` | `/api/{api_version}/blocklist` |
-| `GET` | `/api/{api_version}/docs` |
-| `GET` | `/api/{api_version}/earthquakes` |
-| `GET` | `/api/{api_version}/earthquakes/{id}` |
-| `GET` | `/api/{api_version}/forecasts` |
-| `GET` | `/api/{api_version}/forecasts/{location}` |
-| `GET` | `/api/{api_version}/history` |
-| `GET` | `/api/{api_version}/ip` |
-| `GET` | `/api/{api_version}/locations/lookup/coords` |
-| `GET` | `/api/{api_version}/locations/lookup/zip/{code}` |
-| `GET` | `/api/{api_version}/locations/search` |
-| `GET` | `/api/{api_version}/moon` |
-| `GET` | `/api/{api_version}/moon/calendar` |
-| `GET` | `/api/{api_version}/public/users/{username}` |
-| `GET` | `/api/{api_version}/server/about` |
-| `POST` | `/api/{api_version}/server/auth/2fa` |
-| `POST` | `/api/{api_version}/server/auth/admin/passkey/challenge` |
-| `POST` | `/api/{api_version}/server/auth/admin/passkey/verify` |
-| `GET` | `/api/{api_version}/server/auth/check` |
-| `GET` | `/api/{api_version}/server/auth/invite/server/{token}` |
-| `POST` | `/api/{api_version}/server/auth/invite/server/{token}` |
-| `GET` | `/api/{api_version}/server/auth/invite/user/{token}` |
-| `POST` | `/api/{api_version}/server/auth/invite/user/{token}` |
-| `POST` | `/api/{api_version}/server/auth/login` |
-| `POST` | `/api/{api_version}/server/auth/logout` |
-| `GET` | `/api/{api_version}/server/auth/oidc/{provider}` |
-| `POST` | `/api/{api_version}/server/auth/oidc/{provider}/callback` |
-| `GET` | `/api/{api_version}/server/auth/saml` |
-| `GET` | `/api/{api_version}/server/auth/saml/{provider}` |
-| `POST` | `/api/{api_version}/server/auth/saml/{provider}/exchange` |
-| `POST` | `/api/{api_version}/server/auth/saml/{provider}/slo` |
-| `POST` | `/api/{api_version}/server/auth/passkey/challenge` |
-| `POST` | `/api/{api_version}/server/auth/passkey/verify` |
-| `POST` | `/api/{api_version}/server/auth/password/forgot` |
-| `POST` | `/api/{api_version}/server/auth/password/reset` |
-| `POST` | `/api/{api_version}/server/auth/recovery/use` |
-| `POST` | `/api/{api_version}/server/auth/refresh` |
-| `POST` | `/api/{api_version}/server/auth/register` |
-| `POST` | `/api/{api_version}/server/auth/verify` |
-| `GET` | `/api/{api_version}/server/contact` |
-| `POST` | `/api/{api_version}/server/contact` |
-| `GET` | `/api/{api_version}/server/dpo` |
-| `POST` | `/api/{api_version}/server/graphql` |
-| `GET` | `/api/{api_version}/server/healthz` |
-| `GET` | `/api/{api_version}/server/help` |
-| `GET` | `/api/{api_version}/server/help/mcp` |
-| `POST` | `/api/{api_version}/server/mcp` |
-| `GET` | `/api/{api_version}/server/metrics` |
-| `GET` | `/api/{api_version}/server/metrics/{service}` |
-| `GET` | `/api/{api_version}/server/preferences` |
-| `POST` | `/api/{api_version}/server/preferences` |
-| `GET` | `/api/{api_version}/server/preferences/sync` |
-| `GET` | `/api/{api_version}/server/preferences/sync/import` |
-| `GET` | `/api/{api_version}/server/preferences/export` |
-| `GET` | `/api/{api_version}/server/preferences/import` |
-| `GET` | `/api/{api_version}/server/privacy` |
-| `GET` | `/api/{api_version}/server/security` |
-| `GET` | `/api/{api_version}/server/security/policy` |
-| `GET` | `/api/{api_version}/server/security/thanks` |
-| `GET` | `/api/{api_version}/server/swagger` |
-| `GET` | `/api/{api_version}/server/terms` |
-| `GET` | `/api/{api_version}/server/{admin_path}/admins` |
-| `POST` | `/api/{api_version}/server/{admin_path}/admins/invite` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/admins/{id}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/admins/{id}` |
-| `POST` | `/api/{api_version}/server/{admin_path}/admins/{id}/disable` |
-| `POST` | `/api/{api_version}/server/{admin_path}/admins/{id}/enable` |
-| `GET` | `/api/{api_version}/server/{admin_path}/backup` |
-| `POST` | `/api/{api_version}/server/{admin_path}/backup` |
-| `POST` | `/api/{api_version}/server/{admin_path}/backup/restore` |
-| `GET` | `/api/{api_version}/server/{admin_path}/backup/schedule` |
-| `POST` | `/api/{api_version}/server/{admin_path}/backup/schedule` |
-| `GET` | `/api/{api_version}/server/{admin_path}/backup/stats` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/backup/{filename}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/backup/{filename}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/backup/{filename}/download` |
-| `GET` | `/api/{api_version}/server/{admin_path}/branding` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/branding` |
-| `POST` | `/api/{api_version}/server/{admin_path}/database/optimize` |
-| `POST` | `/api/{api_version}/server/{admin_path}/database/test` |
-| `POST` | `/api/{api_version}/server/{admin_path}/database/test-config` |
-| `POST` | `/api/{api_version}/server/{admin_path}/database/vacuum` |
-| `GET` | `/api/{api_version}/server/{admin_path}/email` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/email` |
-| `POST` | `/api/{api_version}/server/{admin_path}/email/smtp/autodetect` |
-| `GET` | `/api/{api_version}/server/{admin_path}/email/smtp/providers` |
-| `GET` | `/api/{api_version}/server/{admin_path}/email/templates` |
-| `GET` | `/api/{api_version}/server/{admin_path}/email/templates/{name}` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/email/templates/{name}` |
-| `POST` | `/api/{api_version}/server/{admin_path}/email/templates/{name}/preview` |
-| `POST` | `/api/{api_version}/server/{admin_path}/email/templates/{name}/reset` |
-| `POST` | `/api/{api_version}/server/{admin_path}/email/test` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/logs` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/archives` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/audit` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/logs/audit-logs` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/audit-logs` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/audit/download` |
-| `POST` | `/api/{api_version}/server/{admin_path}/logs/audit/search` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/audit/stats` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/logging/cef/config` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/logging/export` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/logging/fail2ban/config` |
-| `POST` | `/api/{api_version}/server/{admin_path}/logs/logging/fail2ban/configure` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/logging/formats` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/logs/logging/formats` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/logging/syslog/config` |
-| `POST` | `/api/{api_version}/server/{admin_path}/logs/logging/syslog/configure` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/logging/test` |
-| `POST` | `/api/{api_version}/server/{admin_path}/logs/rotate` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/stats` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/stream` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/{type}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/logs/{type}/download` |
-| `GET` | `/api/{api_version}/server/{admin_path}/metrics/config` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/metrics/config` |
-| `GET` | `/api/{api_version}/server/{admin_path}/metrics/export` |
-| `GET` | `/api/{api_version}/server/{admin_path}/metrics/list` |
-| `GET` | `/api/{api_version}/server/{admin_path}/metrics/notifications/channels/{type}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/metrics/notifications/errors` |
-| `GET` | `/api/{api_version}/server/{admin_path}/metrics/notifications/health` |
-| `GET` | `/api/{api_version}/server/{admin_path}/metrics/notifications/summary` |
-| `GET` | `/api/{api_version}/server/{admin_path}/metrics/stats` |
-| `POST` | `/api/{api_version}/server/{admin_path}/network/geoip` |
-| `GET` | `/api/{api_version}/server/{admin_path}/network/i2p` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/network/i2p` |
-| `POST` | `/api/{api_version}/server/{admin_path}/network/i2p/regenerate` |
-| `POST` | `/api/{api_version}/server/{admin_path}/network/i2p/restart` |
-| `POST` | `/api/{api_version}/server/{admin_path}/network/i2p/validate` |
-| `GET` | `/api/{api_version}/server/{admin_path}/network/tor` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/network/tor` |
-| `POST` | `/api/{api_version}/server/{admin_path}/network/tor/import` |
-| `POST` | `/api/{api_version}/server/{admin_path}/network/tor/regenerate` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/network/tor/vanity` |
-| `GET` | `/api/{api_version}/server/{admin_path}/network/tor/vanity` |
-| `POST` | `/api/{api_version}/server/{admin_path}/network/tor/vanity` |
-| `POST` | `/api/{api_version}/server/{admin_path}/network/tor/vanity/apply` |
-| `POST` | `/api/{api_version}/server/{admin_path}/notifications` |
-| `GET` | `/api/{api_version}/server/{admin_path}/notifications/channels` |
-| `GET` | `/api/{api_version}/server/{admin_path}/notifications/channels/definitions` |
-| `GET` | `/api/{api_version}/server/{admin_path}/notifications/channels/history` |
-| `POST` | `/api/{api_version}/server/{admin_path}/notifications/channels/initialize` |
-| `GET` | `/api/{api_version}/server/{admin_path}/notifications/channels/queue/stats` |
-| `GET` | `/api/{api_version}/server/{admin_path}/notifications/channels/{type}` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/notifications/channels/{type}` |
-| `POST` | `/api/{api_version}/server/{admin_path}/notifications/channels/{type}/disable` |
-| `POST` | `/api/{api_version}/server/{admin_path}/notifications/channels/{type}/enable` |
-| `GET` | `/api/{api_version}/server/{admin_path}/notifications/channels/{type}/stats` |
-| `POST` | `/api/{api_version}/server/{admin_path}/notifications/channels/{type}/test` |
-| `GET` | `/api/{api_version}/server/{admin_path}/notifications/templates` |
-| `POST` | `/api/{api_version}/server/{admin_path}/notifications/templates` |
-| `POST` | `/api/{api_version}/server/{admin_path}/notifications/templates/initialize` |
-| `POST` | `/api/{api_version}/server/{admin_path}/notifications/templates/preview` |
-| `GET` | `/api/{api_version}/server/{admin_path}/notifications/templates/variables` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/notifications/templates/{id}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/notifications/templates/{id}` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/notifications/templates/{id}` |
-| `POST` | `/api/{api_version}/server/{admin_path}/notifications/templates/{id}/clone` |
-| `GET` | `/api/{api_version}/server/{admin_path}/pages` |
-| `GET` | `/api/{api_version}/server/{admin_path}/pages/{name}` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/pages/{name}` |
-| `POST` | `/api/{api_version}/server/{admin_path}/restart` |
-| `GET` | `/api/{api_version}/server/{admin_path}/scheduler` |
-| `GET` | `/api/{api_version}/server/{admin_path}/scheduler/{name}` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/scheduler/{name}` |
-| `POST` | `/api/{api_version}/server/{admin_path}/scheduler/{name}/disable` |
-| `POST` | `/api/{api_version}/server/{admin_path}/scheduler/{name}/enable` |
-| `GET` | `/api/{api_version}/server/{admin_path}/scheduler/{name}/history` |
-| `POST` | `/api/{api_version}/server/{admin_path}/scheduler/{name}/run` |
-| `GET` | `/api/{api_version}/server/{admin_path}/security/allowlist` |
-| `POST` | `/api/{api_version}/server/{admin_path}/security/allowlist` |
-| `GET` | `/api/{api_version}/server/{admin_path}/security/allowlist/check/{ip}` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/security/allowlist/{id}` |
-| `POST` | `/api/{api_version}/server/{admin_path}/security/auth` |
-| `GET` | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers` |
-| `POST` | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers` |
-| `GET` | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}` |
-| `POST` | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}/test` |
-| `GET` | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}/metadata` |
-| `POST` | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}/certificate` |
-| `POST` | `/api/{api_version}/server/{admin_path}/nodes/join` |
-| `POST` | `/api/{api_version}/server/{admin_path}/nodes/leave` |
-| `POST` | `/api/{api_version}/server/{admin_path}/nodes/token` |
-| `GET` | `/api/{api_version}/server/{admin_path}/nodes` |
-| `GET` | `/api/{api_version}/server/{admin_path}/nodes/{node}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/nodes/settings` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/nodes/settings` |
-| `GET` | `/api/{api_version}/server/{admin_path}/security/blocked-ips` |
-| `POST` | `/api/{api_version}/server/{admin_path}/security/blocked-ips` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/security/blocked-ips/expired` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/security/encryption` |
-| `POST` | `/api/{api_version}/server/{admin_path}/security/encryption` |
-| `GET` | `/api/{api_version}/server/{admin_path}/security/operator-token` |
-| `POST` | `/api/{api_version}/server/{admin_path}/security/operator-token` |
-| `GET` | `/api/{api_version}/server/{admin_path}/security/tokens` |
-| `POST` | `/api/{api_version}/server/{admin_path}/security/tokens` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/security/tokens/{id}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/settings` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/settings` |
-| `GET` | `/api/{api_version}/server/{admin_path}/settings/all` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/settings/bulk` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/settings/cache` |
-| `POST` | `/api/{api_version}/server/{admin_path}/settings/cache/clear` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/settings/database` |
-| `GET` | `/api/{api_version}/server/{admin_path}/settings/export` |
-| `POST` | `/api/{api_version}/server/{admin_path}/settings/import` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/settings/rate-limit` |
-| `GET` | `/api/{api_version}/server/{admin_path}/security/ratelimit` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/security/ratelimit` |
-| `POST` | `/api/{api_version}/server/{admin_path}/settings/reload` |
-| `POST` | `/api/{api_version}/server/{admin_path}/settings/reset` |
-| `GET` | `/api/{api_version}/server/{admin_path}/settings/search` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/settings/security` |
-| `POST` | `/api/{api_version}/server/{admin_path}/settings/weather` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/settings/web` |
-| `GET` | `/api/{api_version}/server/{admin_path}/settings/{key}` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/settings/{key}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/setup` |
-| `POST` | `/api/{api_version}/server/{admin_path}/setup` |
-| `POST` | `/api/{api_version}/server/{admin_path}/setup/account` |
-| `POST` | `/api/{api_version}/server/{admin_path}/setup/complete` |
-| `POST` | `/api/{api_version}/server/{admin_path}/setup/security` |
-| `POST` | `/api/{api_version}/server/{admin_path}/setup/services` |
-| `POST` | `/api/{api_version}/server/{admin_path}/setup/token` |
-| `POST` | `/api/{api_version}/server/{admin_path}/setup/verify` |
-| `GET` | `/api/{api_version}/server/{admin_path}/ssl` |
-| `POST` | `/api/{api_version}/server/{admin_path}/ssl/auto-renew` |
-| `GET` | `/api/{api_version}/server/{admin_path}/ssl/dns` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/ssl/dns` |
-| `GET` | `/api/{api_version}/server/{admin_path}/ssl/dns-records` |
-| `POST` | `/api/{api_version}/server/{admin_path}/ssl/dns/check` |
-| `POST` | `/api/{api_version}/server/{admin_path}/ssl/obtain` |
-| `POST` | `/api/{api_version}/server/{admin_path}/ssl/renew` |
-| `POST` | `/api/{api_version}/server/{admin_path}/ssl/revoke` |
-| `POST` | `/api/{api_version}/server/{admin_path}/ssl/verify` |
-| `GET` | `/api/{api_version}/server/{admin_path}/stats` |
-| `GET` | `/api/{api_version}/server/{admin_path}/status` |
-| `GET` | `/api/{api_version}/server/{admin_path}/status/health` |
-| `GET` | `/api/{api_version}/server/{admin_path}/users` |
-| `GET` | `/api/{api_version}/server/{admin_path}/users/invites` |
-| `POST` | `/api/{api_version}/server/{admin_path}/users/invites` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/users/invites/{id}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/users/invites/{id}` |
-| `POST` | `/api/{api_version}/server/{admin_path}/users/settings` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/users/{id}` |
-| `PUT` | `/api/{api_version}/server/{admin_path}/users/{id}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/web` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/web` |
-| `GET` | `/api/{api_version}/server/{admin_path}/web/cors` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/web/cors` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/web/feeds` |
-| `GET` | `/api/{api_version}/server/{admin_path}/web/robots` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/web/robots` |
-| `GET` | `/api/{api_version}/server/{admin_path}/web/robots/preview` |
-| `GET` | `/api/{api_version}/server/{admin_path}/web/security` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/web/security` |
-| `GET` | `/api/{api_version}/server/{admin_path}/web/security/preview` |
-| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications` |
-| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/count` |
-| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/preferences` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/preferences` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/read` |
-| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/send` |
-| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/stats` |
-| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/unread` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/{id}` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/{id}/dismiss` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/{id}/read` |
-| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/preferences` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/{admin_username}/preferences` |
-| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` |
-| `PATCH` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` |
-| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/password` |
-| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkeys` |
-| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkeys` |
-| `DELETE` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkeys/{passkey_id}` |
-| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp` |
-| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/disable` |
-| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/enable` |
-| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/recovery/regenerate` |
-| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/setup` |
-| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/sessions` |
-| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/sessions/logout-all` |
-| `GET` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` |
-| `POST` | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` |
-| `GET` | `/api/{api_version}/severe-weather` |
-| `GET` | `/api/{api_version}/severe-weather/{id}` |
-| `GET` | `/api/{api_version}/sun` |
-| `GET` | `/api/{api_version}/users` |
-| `PATCH` | `/api/{api_version}/users` |
-| `DELETE` | `/api/{api_version}/users/account` |
-| `DELETE` | `/api/{api_version}/users/avatar` |
-| `GET` | `/api/{api_version}/users/avatar` |
-| `PATCH` | `/api/{api_version}/users/avatar` |
-| `POST` | `/api/{api_version}/users/avatar` |
-| `GET` | `/api/{api_version}/users/locations` |
-| `POST` | `/api/{api_version}/users/locations` |
-| `DELETE` | `/api/{api_version}/users/locations/{id}` |
-| `GET` | `/api/{api_version}/users/locations/{id}` |
-| `PUT` | `/api/{api_version}/users/locations/{id}` |
-| `PUT` | `/api/{api_version}/users/locations/{id}/alerts` |
-| `GET` | `/api/{api_version}/users/notifications` |
-| `GET` | `/api/{api_version}/users/notifications/count` |
-| `GET` | `/api/{api_version}/users/notifications/preferences` |
-| `PATCH` | `/api/{api_version}/users/notifications/preferences` |
-| `PATCH` | `/api/{api_version}/users/notifications/read` |
-| `GET` | `/api/{api_version}/users/notifications/stats` |
-| `GET` | `/api/{api_version}/users/notifications/unread` |
-| `DELETE` | `/api/{api_version}/users/notifications/{id}` |
-| `PATCH` | `/api/{api_version}/users/notifications/{id}/dismiss` |
-| `PATCH` | `/api/{api_version}/users/notifications/{id}/read` |
-| `GET` | `/api/{api_version}/users/preferences` |
-| `POST` | `/api/{api_version}/users/preferences` |
-| `DELETE` | `/api/{api_version}/users/preferences/{id}` |
-| `PUT` | `/api/{api_version}/users/preferences/{id}` |
-| `GET` | `/api/{api_version}/users/security/2fa` |
-| `POST` | `/api/{api_version}/users/security/2fa/disable` |
-| `POST` | `/api/{api_version}/users/security/2fa/enable` |
-| `GET` | `/api/{api_version}/users/security/2fa/setup` |
-| `POST` | `/api/{api_version}/users/security/2fa/verify` |
-| `POST` | `/api/{api_version}/users/security/email` |
-| `GET` | `/api/{api_version}/users/security/passkeys` |
-| `POST` | `/api/{api_version}/users/security/passkeys` |
-| `DELETE` | `/api/{api_version}/users/security/passkeys/{passkey_id}` |
-| `POST` | `/api/{api_version}/users/security/password` |
-| `POST` | `/api/{api_version}/users/security/recovery/regenerate` |
-| `DELETE` | `/api/{api_version}/users/sessions` |
-| `GET` | `/api/{api_version}/users/sessions` |
-| `DELETE` | `/api/{api_version}/users/sessions/{id}` |
-| `GET` | `/api/{api_version}/users/settings` |
-| `PATCH` | `/api/{api_version}/users/settings` |
-| `GET` | `/api/{api_version}/users/subscriptions` |
-| `POST` | `/api/{api_version}/users/subscriptions` |
-| `PUT` | `/api/{api_version}/users/subscriptions/{id}` |
-| `GET` | `/api/{api_version}/users/tokens` |
-| `POST` | `/api/{api_version}/users/tokens` |
-| `DELETE` | `/api/{api_version}/users/tokens/{id}` |
-| `GET` | `/api/{api_version}/weather` |
-| `GET` | `/api/{api_version}/weather/alerts` |
-| `GET` | `/api/{api_version}/weather/forecast` |
-| `GET` | `/api/{api_version}/weather/history` |
-| `GET` | `/api/{api_version}/weather/locations` |
-| `GET` | `/api/{api_version}/weather/moon` |
-| `GET` | `/api/{api_version}/weather/{location}` |
-| `POST` | `/mcp` |
+| Method | Route | Authentication | Purpose | Request summary | Response summary |
+|--------|-------|----------------|---------|-----------------|------------------|
+| GET | `/api/autodiscover` | Public; optional Bearer identity | Discover server capabilities | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/graphql` | Optional Bearer token; authorization is enforced per GraphQL field | Execute a GraphQL operation | GraphQL query or mutation; field-specific inputs | GraphQL data and errors |
+| GET | `/api/healthz` | Public; optional Bearer identity | Read server health | Path/query parameters shown in route; no body | JSON health status |
+| POST | `/api/mcp` | Bearer token required | Handle an MCP JSON-RPC request | JSON-RPC request and MCP protocol headers | JSON-RPC result or protocol error |
+| GET | `/api/metrics` | Per-service metrics Bearer token (unless unauthenticated metrics are enabled) | Read service metrics | Optional service path; no body | Prometheus text or an authentication error |
+| GET | `/api/metrics/{service}` | Per-service metrics Bearer token (unless unauthenticated metrics are enabled) | Read service metrics | Optional service path; no body | Prometheus text or an authentication error |
+| GET | `/api/swagger` | Public; optional Bearer identity | Read the OpenAPI document | Path/query parameters shown in route; no body | OpenAPI JSON document |
+| GET | `/api/{api_version}/` | Public; optional Bearer identity | Read api | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/blocklist` | Public; optional Bearer identity | Read blocklist data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/docs` | Public; optional Bearer identity | Read docs | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/earthquakes` | Public; optional Bearer identity | Read earthquakes data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/earthquakes/{id}` | Public; optional Bearer identity | Read earthquakes data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/forecasts` | Public; optional Bearer identity | Read forecasts data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/forecasts/{location}` | Public; optional Bearer identity | Read forecasts data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/history` | Public; optional Bearer identity | Read history data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/ip` | Public; optional Bearer identity | Read ip | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/locations/lookup/coords` | Public; optional Bearer identity | Read coords | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/locations/lookup/zip/{code}` | Public; optional Bearer identity | Read zip | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/locations/search` | Public; optional Bearer identity | Search the resource | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/moon` | Public; optional Bearer identity | Read moon data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/moon/calendar` | Public; optional Bearer identity | Read calendar | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/public/users/{username}` | Public; optional Bearer identity | Read users data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/about` | Public; optional Bearer identity | Read about data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/2fa` | Pending login credential | Submit or execute 2fa | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/admin/passkey/challenge` | WebAuthn challenge credential | Start an authentication challenge | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/admin/passkey/verify` | WebAuthn challenge credential | Verify the supplied credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/auth/check` | Bearer token required | Check the supplied value | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/auth/invite/server/{token}` | One-time invitation token | Read server | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/invite/server/{token}` | One-time invitation token | Submit or execute server | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/auth/invite/user/{token}` | One-time invitation token | Read user | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/invite/user/{token}` | One-time invitation token | Submit or execute user | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/login` | Public authentication flow | Sign in | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/logout` | Authenticated session or Bearer token | Sign out | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/auth/oidc/{provider}` | Federated identity flow state | Read oidc | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/oidc/{provider}/callback` | Federated identity flow state | Complete the identity-provider callback | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/auth/saml` | Federated identity flow state | Read saml | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/auth/saml/{provider}` | Federated identity flow state | Read saml | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/saml/{provider}/exchange` | Federated identity flow state | Exchange the identity-provider response | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/saml/{provider}/slo` | Federated identity flow state | Complete single logout | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/passkey/challenge` | WebAuthn challenge credential | Start an authentication challenge | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/passkey/verify` | WebAuthn challenge credential | Verify the supplied credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/password/forgot` | Public authentication flow | Submit or execute forgot | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/password/reset` | One-time password-reset token | Submit or execute reset | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/recovery/use` | Recovery credential | Submit or execute use | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/refresh` | Public authentication flow | Refresh the session | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/register` | Public authentication flow | Submit or execute register | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/auth/verify` | Public authentication flow | Verify the supplied credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/contact` | Public; optional Bearer identity | Read contact data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/contact` | Public; optional Bearer identity | Create or submit contact data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/dpo` | Public; optional Bearer identity | Read dpo data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/graphql` | Public; optional Bearer identity | Execute a GraphQL operation | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/healthz` | Public; optional Bearer identity | Read server health | Path/query parameters shown in route; no body | JSON health status |
+| GET | `/api/{api_version}/server/help` | Public; optional Bearer identity | Read help data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/help/mcp` | Public; optional Bearer identity | Handle an MCP JSON-RPC request | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/mcp` | Public; optional Bearer identity | Handle an MCP JSON-RPC request | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/metrics` | Public; optional Bearer identity | Read service metrics | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/metrics/{service}` | Public; optional Bearer identity | Read service metrics | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/preferences` | Guest preference context; authenticated identity is optional | Read preferences data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/preferences` | Guest preference context; authenticated identity is optional | Create or submit preferences data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/preferences/sync` | Guest preference context; authenticated identity is optional | Synchronize the selected data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/preferences/sync/import` | Guest preference context; authenticated identity is optional | Import the submitted data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/preferences/export` | Guest preference context; authenticated identity is optional | Export the selected data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/preferences/import` | Guest preference context; authenticated identity is optional | Import the submitted data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/privacy` | Public; optional Bearer identity | Read privacy data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/security` | Public; optional Bearer identity | Read security data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/security/policy` | Public; optional Bearer identity | Read policy | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/security/thanks` | Public; optional Bearer identity | Read thanks | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/swagger` | Public; optional Bearer identity | Read the OpenAPI document | Path/query parameters shown in route; no body | OpenAPI JSON document |
+| GET | `/api/{api_version}/server/terms` | Public; optional Bearer identity | Read terms data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/admins/count` | Administrator Bearer token required | Read the aggregate administrator count without listing accounts | Path/query parameters shown in route; no body | JSON count or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/admins/invite` | Administrator Bearer token required | Create or validate an invitation | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/admins/{username}` | Administrator Bearer token required | Delete the named non-primary administrator | Username path parameter; no body | JSON success data or a documented API error |
 
-**Syndication.** The primary public resource is the earthquake list (USGS events of
-magnitude 2.5 and above from the last seven days, each linked to its detail page). The
-Atom and RSS feeds always serve it, newest first, with plain-text titles and summaries;
-a failed upstream read yields a valid empty feed. The sitemap lists only public pages
-that `robots.txt` allows.
-
-**Compatibility.** No external weather service's API is emulated. Feature
-compatibility only. No RFC-defined protocol is implemented by the application
-itself.
-
-**Guest preferences (cookies, never stored server-side).**
-
-| Cookie | Allowed values | Default | Export/import |
-|--------|----------------|---------|---------------|
-| `wthr_pref_units` | `metric`, `imperial` | region based | exported and imported with `theme` and `lang` |
+| POST | `/api/{api_version}/server/{admin_path}/admins/{username}/disable` | Administrator Bearer token required | Disable the named administrator | Username path parameter; no body | JSON status or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/admins/{username}/enable` | Administrator Bearer token required | Enable the named administrator | Username path parameter; no body | JSON status or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/backup` | Administrator Bearer token required | Read backup data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/backup` | Administrator Bearer token required | Create or submit backup data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/backup/restore` | Administrator Bearer token required | Submit or execute restore | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/backup/schedule` | Administrator Bearer token required | Read schedule | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/backup/schedule` | Administrator Bearer token required | Submit or execute schedule | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/backup/stats` | Administrator Bearer token required | Read stats | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/backup/{filename}` | Administrator Bearer token required | Delete backup data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/backup/{filename}` | Administrator Bearer token required | Read backup data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/backup/{filename}/download` | Administrator Bearer token required | Read download | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/branding` | Administrator Bearer token required | Read branding | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/branding` | Administrator Bearer token required | Update branding | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/database/optimize` | Administrator Bearer token required | Submit or execute optimize | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/database/test` | Administrator Bearer token required | Submit or execute test | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/database/test-config` | Administrator Bearer token required | Submit or execute test config | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/database/vacuum` | Administrator Bearer token required | Queue database vacuum maintenance | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/email` | Administrator Bearer token required | Read email data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/email` | Administrator Bearer token required | Update email data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/email/smtp/autodetect` | Administrator Bearer token required | Submit or execute autodetect | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/email/smtp/providers` | Administrator Bearer token required | Read providers | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/email/templates` | Administrator Bearer token required | Read templates | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/email/templates/{name}` | Administrator Bearer token required | Read templates | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/email/templates/{name}` | Administrator Bearer token required | Replace templates | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/email/templates/{name}/preview` | Administrator Bearer token required | Submit or execute preview | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/email/templates/{name}/reset` | Administrator Bearer token required | Submit or execute reset | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/email/test` | Administrator Bearer token required | Submit or execute test | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/logs` | Administrator Bearer token required | Delete logs data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs` | Administrator Bearer token required | Read logs data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/archives` | Administrator Bearer token required | Read archives | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/audit` | Administrator Bearer token required | Read audit | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/logs/audit-logs` | Administrator Bearer token required | Delete audit logs | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/audit-logs` | Administrator Bearer token required | Read audit logs | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/audit/download` | Administrator Bearer token required | Read download | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/logs/audit/search` | Administrator Bearer token required | Search the resource | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/audit/stats` | Administrator Bearer token required | Read stats | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/logging/cef/config` | Administrator Bearer token required | Read config | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/logging/export` | Administrator Bearer token required | Export the selected data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/logging/fail2ban/config` | Administrator Bearer token required | Read config | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/logs/logging/fail2ban/configure` | Administrator Bearer token required | Submit or execute configure | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/logging/formats` | Administrator Bearer token required | Read formats | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/logs/logging/formats` | Administrator Bearer token required | Replace formats | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/logging/syslog/config` | Administrator Bearer token required | Read config | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/logs/logging/syslog/configure` | Administrator Bearer token required | Submit or execute configure | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/logging/test` | Administrator Bearer token required | Read test | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/logs/rotate` | Administrator Bearer token required | Submit or execute rotate | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/stats` | Administrator Bearer token required | Read stats | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/stream` | Administrator Bearer token required | Read stream | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/{type}` | Administrator Bearer token required | Read logs data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/logs/{type}/download` | Administrator Bearer token required | Read download | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/metrics/config` | Administrator Bearer token required | Read config | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/metrics/config` | Administrator Bearer token required | Replace config | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/metrics/export` | Administrator Bearer token required | Export the selected data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/metrics/list` | Administrator Bearer token required | Read list | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/metrics/notifications/channels/{type}` | Administrator Bearer token required | Read channels | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/metrics/notifications/errors` | Administrator Bearer token required | Read errors | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/metrics/notifications/health` | Administrator Bearer token required | Read health | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/metrics/notifications/summary` | Administrator Bearer token required | Read summary | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/metrics/stats` | Administrator Bearer token required | Read stats | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/network/geoip` | Administrator Bearer token required | Submit or execute geoip | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/network/i2p` | Administrator Bearer token required | Read i2p | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/network/i2p` | Administrator Bearer token required | Update i2p | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/network/i2p/regenerate` | Administrator Bearer token required | Regenerate the selected credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/network/i2p/restart` | Administrator Bearer token required | Restart the server | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/network/i2p/validate` | Administrator Bearer token required | Submit or execute validate | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/network/tor` | Administrator Bearer token required | Read tor | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/network/tor` | Administrator Bearer token required | Update tor | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/network/tor/import` | Administrator Bearer token required | Import the submitted data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/network/tor/regenerate` | Administrator Bearer token required | Regenerate the selected credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/network/tor/vanity` | Administrator Bearer token required | Delete vanity | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/network/tor/vanity` | Administrator Bearer token required | Read vanity | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/network/tor/vanity` | Administrator Bearer token required | Submit or execute vanity | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/network/tor/vanity/apply` | Administrator Bearer token required | Submit or execute apply | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/notifications` | Administrator Bearer token required | Create or submit notifications data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/notifications/channels` | Administrator Bearer token required | Read channels | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/notifications/channels/definitions` | Administrator Bearer token required | Read definitions | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/notifications/channels/history` | Administrator Bearer token required | Read history data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/notifications/channels/initialize` | Administrator Bearer token required | Submit or execute initialize | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/notifications/channels/queue/stats` | Administrator Bearer token required | Read stats | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/notifications/channels/{type}` | Administrator Bearer token required | Read channels | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/notifications/channels/{type}` | Administrator Bearer token required | Replace channels | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/notifications/channels/{type}/disable` | Administrator Bearer token required | Disable the feature | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/notifications/channels/{type}/enable` | Administrator Bearer token required | Enable the feature | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/notifications/channels/{type}/stats` | Administrator Bearer token required | Read stats | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/notifications/channels/{type}/test` | Administrator Bearer token required | Submit or execute test | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/notifications/templates` | Administrator Bearer token required | Read templates | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/notifications/templates` | Administrator Bearer token required | Submit or execute templates | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/notifications/templates/initialize` | Administrator Bearer token required | Submit or execute initialize | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/notifications/templates/preview` | Administrator Bearer token required | Submit or execute preview | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/notifications/templates/variables` | Administrator Bearer token required | Read variables | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/notifications/templates/{id}` | Administrator Bearer token required | Delete templates | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/notifications/templates/{id}` | Administrator Bearer token required | Read templates | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/notifications/templates/{id}` | Administrator Bearer token required | Replace templates | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/notifications/templates/{id}/clone` | Administrator Bearer token required | Clone the selected resource | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/pages` | Administrator Bearer token required | Read pages data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/pages/{name}` | Administrator Bearer token required | Read pages data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/pages/{name}` | Administrator Bearer token required | Update pages data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/restart` | Administrator Bearer token required | Restart the server | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/scheduler` | Administrator Bearer token required | Read scheduler data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/scheduler/{name}` | Administrator Bearer token required | Read scheduler data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/scheduler/{name}` | Administrator Bearer token required | Update scheduler data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/scheduler/{name}/disable` | Administrator Bearer token required | Disable the feature | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/scheduler/{name}/enable` | Administrator Bearer token required | Enable the feature | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/scheduler/{name}/history` | Administrator Bearer token required | Read history data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/scheduler/{name}/run` | Administrator Bearer token required | Run the selected task | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/security/allowlist` | Administrator Bearer token required | Read allowlist | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/security/allowlist` | Administrator Bearer token required | Submit or execute allowlist | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/security/allowlist/check/{ip}` | Administrator Bearer token required | Check the supplied value | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/security/allowlist/{id}` | Administrator Bearer token required | Delete allowlist | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/security/auth` | Administrator Bearer token required | Submit or execute auth | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers` | Administrator Bearer token required | Read providers | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers` | Administrator Bearer token required | Submit or execute providers | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}` | Administrator Bearer token required | Read providers | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}` | Administrator Bearer token required | Update providers | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}` | Administrator Bearer token required | Delete providers | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}/test` | Administrator Bearer token required | Submit or execute test | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}/metadata` | Administrator Bearer token required | Read metadata | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/security/auth/saml/providers/{provider}/certificate` | Administrator Bearer token required | Submit or execute certificate | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/nodes/join` | Administrator Bearer token required | Join the cluster | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/nodes/leave` | Administrator Bearer token required | Remove this node from the cluster | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/nodes/token` | Administrator Bearer token required | Manage or validate the token | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/nodes` | Administrator Bearer token required | Read nodes data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/nodes/{node}` | Administrator Bearer token required | Read nodes data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/nodes/settings` | Administrator Bearer token required | Read settings data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/nodes/settings` | Administrator Bearer token required | Update settings data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/security/blocked-ips` | Administrator Bearer token required | Read blocked ips | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/security/blocked-ips` | Administrator Bearer token required | Submit or execute blocked ips | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/security/blocked-ips/expired` | Administrator Bearer token required | Delete expired | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | Administrator Bearer token required | Delete blocked ips | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | Administrator Bearer token required | Read blocked ips | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/security/encryption` | Administrator Bearer token required | Read encryption | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/security/encryption` | Administrator Bearer token required | Submit or execute encryption | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/security/operator-token` | Administrator Bearer token required | Read operator token | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/security/operator-token` | Administrator Bearer token required | Submit or execute operator token | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/security/tokens` | Administrator Bearer token required | Read tokens data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/security/tokens` | Administrator Bearer token required | Create or submit tokens data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/security/tokens/{id}` | Administrator Bearer token required | Delete tokens data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/settings` | Administrator Bearer token required | Read settings data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/settings` | Administrator Bearer token required | Update settings data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/settings/all` | Administrator Bearer token required | Read all | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/settings/bulk` | Administrator Bearer token required | Replace bulk | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/settings/cache` | Administrator Bearer token required | Replace cache | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/settings/cache/clear` | Administrator Bearer token required | Submit or execute clear | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/settings/database` | Administrator Bearer token required | Replace database data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/settings/export` | Administrator Bearer token required | Export the selected data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/settings/import` | Administrator Bearer token required | Import the submitted data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/settings/rate-limit` | Administrator Bearer token required | Replace rate limit | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/security/ratelimit` | Administrator Bearer token required | Read ratelimit | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/security/ratelimit` | Administrator Bearer token required | Update ratelimit | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/settings/reload` | Administrator Bearer token required | Submit or execute reload | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/settings/reset` | Administrator Bearer token required | Submit or execute reset | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/settings/search` | Administrator Bearer token required | Search the resource | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/settings/security` | Administrator Bearer token required | Replace security data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/settings/weather` | Administrator Bearer token required | Create or submit weather data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/settings/web` | Administrator Bearer token required | Replace web data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/settings/{key}` | Administrator Bearer token required | Read settings data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/settings/{key}` | Administrator Bearer token required | Replace settings data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/setup` | Setup Bearer token required | Start credential enrollment | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/setup/account` | Setup Bearer token required | Create the first administrator account | Username and password JSON body | Created account data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/setup/config` | Setup Bearer token required | Save initial server settings | App name, domain, mode, timezone, and optional skip flag | Saved status and next setup step, or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/setup/complete` | Setup Bearer token required | Complete the setup flow | Setup completion JSON body | Completion status or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/setup/security` | Setup Bearer token required | Create or submit security data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/setup/totp/recovery-keys/ack` | Setup Bearer token required | Acknowledge recovery-key storage | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/setup/totp/setup` | Setup Bearer token required | Start credential enrollment | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/setup/totp/verify` | Setup Bearer token required | Verify the supplied credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/setup/services` | Setup Bearer token required | Submit or execute services | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/setup/token` | Setup Bearer token required | Manage or validate the token | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/setup/verify` | Setup Bearer token required | Verify the supplied credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/ssl` | Administrator Bearer token required | Read ssl data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/ssl/auto-renew` | Administrator Bearer token required | Submit or execute auto renew | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/ssl/dns` | Administrator Bearer token required | Read dns | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/ssl/dns` | Administrator Bearer token required | Replace dns | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/ssl/dns-records` | Administrator Bearer token required | Read dns records | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/ssl/dns/check` | Administrator Bearer token required | Check the supplied value | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/ssl/obtain` | Administrator Bearer token required | Submit or execute obtain | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/ssl/renew` | Administrator Bearer token required | Submit or execute renew | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/ssl/revoke` | Administrator Bearer token required | Submit or execute revoke | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/ssl/verify` | Administrator Bearer token required | Verify the supplied credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/stats` | Administrator Bearer token required | Read stats | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/status` | Administrator Bearer token required | Read status data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/status/health` | Administrator Bearer token required | Read health | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/users` | Administrator Bearer token required | Read users data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/users/invites` | Administrator Bearer token required | Read invites | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/users/invites` | Administrator Bearer token required | Submit or execute invites | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/users/invites/{id}` | Administrator Bearer token required | Delete invites | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/users/invites/{id}` | Administrator Bearer token required | Read invites | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/users/settings` | Administrator Bearer token required | Create or submit settings data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/users/{id}` | Administrator Bearer token required | Delete users data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/server/{admin_path}/users/{id}` | Administrator Bearer token required | Replace users data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/web` | Administrator Bearer token required | Read web data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/web` | Administrator Bearer token required | Update web data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/web/cors` | Administrator Bearer token required | Read cors | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/web/cors` | Administrator Bearer token required | Update cors | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/web/feeds` | Administrator Bearer token required | Update feeds | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/web/robots` | Administrator Bearer token required | Read robots | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/web/robots` | Administrator Bearer token required | Update robots | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/web/robots/preview` | Administrator Bearer token required | Read preview | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/web/security` | Administrator Bearer token required | Read security data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/web/security` | Administrator Bearer token required | Update security data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/web/security/preview` | Administrator Bearer token required | Read preview | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications` | Administrator Bearer token required | Read notifications data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/count` | Administrator Bearer token required | Return the resource count | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/preferences` | Administrator Bearer token required | Read preferences data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/preferences` | Administrator Bearer token required | Update preferences data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/read` | Administrator Bearer token required | Update read | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/send` | Administrator Bearer token required | Submit or execute send | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/stats` | Administrator Bearer token required | Read stats | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/unread` | Administrator Bearer token required | Read unread | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/{id}` | Administrator Bearer token required | Delete notifications data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/{id}/dismiss` | Administrator Bearer token required | Update dismiss | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/{id}/read` | Administrator Bearer token required | Update read | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/{admin_username}/preferences` | Administrator Bearer token required | Read preferences data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/{admin_username}/preferences` | Administrator Bearer token required | Update preferences data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | Administrator Bearer token required | Read profile data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | Administrator Bearer token required | Update profile data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/password` | Administrator Bearer token required | Submit or execute password | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkeys` | Administrator Bearer token required | Read passkeys | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkeys` | Administrator Bearer token required | Submit or execute passkeys | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkeys/{passkey_id}` | Administrator Bearer token required | Delete passkeys | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp` | Administrator Bearer token required | Read totp | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/disable` | Administrator Bearer token required | Disable the feature | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/verify` | Administrator Bearer token required | Verify the pending TOTP credential | Six-digit TOTP code JSON body | One-time recovery keys and acknowledgement ID, or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/recovery-keys` | Administrator Bearer token required | Replace the recovery-key set; old keys stop working | Current TOTP code or recovery key | New recovery keys returned once, or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` | Administrator Bearer token required | Acknowledge saving the one-time recovery keys and activate the pending credential | Acknowledgement ID and `acknowledged: true` JSON body | Activation status or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/verify` | Administrator Bearer token required | Verify the pending TOTP credential | Six-digit TOTP code JSON body | One-time recovery keys and acknowledgement ID, or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/setup` | Administrator Bearer token required | Start credential enrollment | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/sessions` | Administrator Bearer token required | Read sessions data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/sessions/logout-all` | Administrator Bearer token required | Submit or execute logout all | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | Administrator Bearer token required | Manage or validate the token | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | Administrator Bearer token required | Manage or validate the token | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/severe-weather` | Public; optional Bearer identity | Read severe weather | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/severe-weather/{id}` | Public; optional Bearer identity | Read severe weather | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/sun` | Public; optional Bearer identity | Read sun | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users` | Public; optional Bearer identity | Read users data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/users` | Public; optional Bearer identity | Update users data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/users/account` | User session or user Bearer token required | Delete account data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/users/avatar` | User session or user Bearer token required | Delete avatar | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/avatar` | User session or user Bearer token required | Read avatar | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/users/avatar` | User session or user Bearer token required | Update avatar | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/users/avatar` | User session or user Bearer token required | Submit or execute avatar | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/locations` | User session or user Bearer token required | Read locations data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/users/locations` | User session or user Bearer token required | Create or submit locations data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/users/locations/{id}` | User session or user Bearer token required | Delete locations data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/locations/{id}` | User session or user Bearer token required | Read locations data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/users/locations/{id}` | User session or user Bearer token required | Replace locations data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/users/locations/{id}/alerts` | User session or user Bearer token required | Replace alerts | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/notifications` | User session or user Bearer token required | Read notifications data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/notifications/count` | User session or user Bearer token required | Return the resource count | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/notifications/preferences` | User session or user Bearer token required | Read preferences data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/users/notifications/preferences` | User session or user Bearer token required | Update preferences data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/users/notifications/read` | User session or user Bearer token required | Update read | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/notifications/stats` | User session or user Bearer token required | Read stats | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/notifications/unread` | User session or user Bearer token required | Read unread | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/users/notifications/{id}` | User session or user Bearer token required | Delete notifications data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/users/notifications/{id}/dismiss` | User session or user Bearer token required | Update dismiss | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/users/notifications/{id}/read` | User session or user Bearer token required | Update read | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/preferences` | User session or user Bearer token required | Read preferences data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/users/preferences` | User session or user Bearer token required | Create or submit preferences data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/users/preferences/{id}` | User session or user Bearer token required | Delete preferences data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/users/preferences/{id}` | User session or user Bearer token required | Replace preferences data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/security/2fa` | User session or user Bearer token required | Read 2fa | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/users/security/2fa/disable` | User session or user Bearer token required | Disable the feature | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/users/security/2fa/enable` | User session or user Bearer token required | Enable the feature | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/security/2fa/setup` | User session or user Bearer token required | Start credential enrollment | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/users/security/2fa/verify` | User session or user Bearer token required | Verify the supplied credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/users/security/email` | User session or user Bearer token required | Create or submit email data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/security/passkeys` | User session or user Bearer token required | Read passkeys | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/users/security/passkeys` | User session or user Bearer token required | Submit or execute passkeys | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/users/security/passkeys/{passkey_id}` | User session or user Bearer token required | Delete passkeys | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/users/security/password` | User session or user Bearer token required | Submit or execute password | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| POST | `/api/{api_version}/users/security/recovery/regenerate` | User session or user Bearer token required | Regenerate the selected credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/users/sessions` | User session or user Bearer token required | Delete sessions data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/sessions` | User session or user Bearer token required | Read sessions data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/users/sessions/{id}` | User session or user Bearer token required | Delete sessions data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/settings` | User session or user Bearer token required | Read settings data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| PATCH | `/api/{api_version}/users/settings` | User session or user Bearer token required | Update settings data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/subscriptions` | User session or user Bearer token required | Read subscriptions data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/users/subscriptions` | User session or user Bearer token required | Create or submit subscriptions data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| PUT | `/api/{api_version}/users/subscriptions/{id}` | User session or user Bearer token required | Replace subscriptions data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| GET | `/api/{api_version}/users/tokens` | User session or user Bearer token required | Read tokens data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/api/{api_version}/users/tokens` | User session or user Bearer token required | Create or submit tokens data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error |
+| DELETE | `/api/{api_version}/users/tokens/{id}` | User session or user Bearer token required | Delete tokens data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/weather` | Public; optional Bearer identity | Read weather data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/weather/alerts` | Public; optional Bearer identity | Read alerts | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/weather/forecast` | Public; optional Bearer identity | Read forecast | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/weather/history` | Public; optional Bearer identity | Read history data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/weather/locations` | Public; optional Bearer identity | Read locations data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/weather/moon` | Public; optional Bearer identity | Read moon data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| GET | `/api/{api_version}/weather/{location}` | Public; optional Bearer identity | Read weather data | Path/query parameters shown in route; no body | JSON success data or a documented API error |
+| POST | `/mcp` | Bearer token required | Handle an MCP JSON-RPC request | JSON-RPC request and MCP protocol headers | JSON-RPC result or protocol error |
 
 ### Weather capabilities
 

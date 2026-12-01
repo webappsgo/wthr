@@ -14,7 +14,7 @@ console. Enter that token at the configured admin path to open the setup wizard:
 1. Navigate to `/server/administration` in your browser
 2. Enter the setup token shown in the server console
 3. Create the primary admin account:
-   - Username (email address)
+   - Admin username (default: `steward`; changeable)
    - Strong password (min 12 characters)
 4. Configure basic server settings
 5. Complete setup
@@ -35,13 +35,20 @@ available at `/api/v1/server/{admin_path}/setup`:
 | `POST .../account` | Create the primary admin (`username`, `email`, `password`, `confirm_password`; or `use_random: true`) |
 | `POST .../token` | Reveal the generated API token once |
 | `POST .../config` | Save `app_name`, `domain`, `mode`, and `timezone` |
-| `POST .../security` | Save a backup password and, when selected, enroll TOTP through password confirmation, code verification, recovery-key display, and explicit acknowledgement |
+| `POST .../security` | Save a backup password and the TOTP choice; when enabled, continue to `.../setup/totp/setup` |
+| `POST .../totp/setup` | Send no body; return the secret and QR payload. The setup Bearer token authorizes enrollment, so no current password is required |
+| `POST .../totp/verify` | Send `code`; return `recovery_keys` once and an `acknowledgement_id`; TOTP stays pending |
+| `POST .../totp/recovery-keys/ack` | Send `acknowledgement_id` and `acknowledged: true` to activate the pending TOTP credential |
 | `POST .../services` | Configure HTTPS; Multi-User is enabled because PART34 is required by this project |
 | `POST .../complete` | Complete setup and invalidate the setup token |
 
 The account response sets a short-lived, HTTP-only delivery cookie so the
 one-time API token can be retrieved by the following `/token` call. This cookie
 does not authorize setup requests; every request still needs the Bearer header.
+The no-JavaScript setup wizard posts TOTP enrollment to the corresponding
+server-rendered `/server/{admin_path}/setup/totp/*` routes with CSRF and hidden
+setup-token fields. API clients use the same stages under the versioned setup
+prefix and send the setup token only as a Bearer credential.
 
 ## Authentication
 
@@ -121,7 +128,7 @@ administrator pages. Each management page owns its own forms and feedback.
 
 Open **Nodes** to view cluster membership and node status, configure node-local settings, create a
 one-time join token, inspect a node, or remove the current node from the cluster. Cluster setup
-uses a shared PostgreSQL or MySQL database and Valkey/Redis. A joining node receives its shared
+uses a shared PostgreSQL, MySQL/MariaDB, or Microsoft SQL Server database and Valkey/Redis. A joining node receives its shared
 connection settings through the authenticated join flow and must restart to activate them.
 
 Mixed Mode configures additional node-local replicas in `server.yml` under
@@ -233,9 +240,11 @@ JavaScript adds live dashboards, previews, and other optional enhancements.
 
 #### GeoIP Settings
 
-- **Enable GeoIP** - Enable lookups; the built-in scheduler updates databases weekly
+- **GeoIP lookups** - Always active; the built-in scheduler updates the databases weekly
 - **Deny Countries** - Block selected ISO 3166-1 alpha-2 country codes
 - **Allow Countries** - Allow only selected codes; this takes precedence over the deny list
+- **Unknown and Tor behavior** - Choose whether unknown-location and active Tor-host requests are allowed or blocked
+- **Content restrictions** - Assign operator-defined country, `UNKNOWN`, or `TOR` rules to stable public content IDs
 - **Saved Country Lists** - Save operator-defined lists as named presets and load them into either list
 
 The controls are available at `/server/{admin_path}/network/geoip`. Database paths and update

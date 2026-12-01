@@ -124,8 +124,8 @@ full license text is available at https://mozilla.org/MPL/2.0/.
 
 ### IP Geolocation Databases (sapics/ip-location-db)
 - **City database** (`dbip-city`): CC BY 4.0, DB-IP
-- **ASN database** (`iptoasn-asn`): PDDL, iptoasn.com (RouteViews / RIR data)
-- **Country database** (`iptoasn-country`): PDDL, iptoasn.com (RIR data)
+- **ASN database** (`origin-asn`): PDDL, public routing data distributed by ip-location-db
+- **Country database** (`user-country`): PDDL, public network data distributed by ip-location-db
 - **Attribution**: [IP Geolocation by DB-IP](https://db-ip.com/) (required for the City database; PDDL data needs no notice)
 - **Usage**: Downloaded on first run to `{data_dir}/security/geoip` from the sapics/ip-location-db GitHub Release assets and refreshed weekly by the built-in scheduler — never embedded in the binary
 

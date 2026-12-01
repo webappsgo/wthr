@@ -268,9 +268,11 @@ hurricanes:
 ```yaml
 server:
   geoip:
-    enabled: true
     deny_countries: []
     allow_countries: []
+    unknown_behavior: allow
+    tor_behavior: allow
+    content_restrictions: {}
     presets: {}
 ```
 
