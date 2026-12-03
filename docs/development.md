@@ -58,14 +58,13 @@ CI creates published releases and container images from the configured version t
 
 ## Tests
 
-Run both project test phases when validating a complete change:
+Run the commit gate when validating a complete change:
 
 ```bash
 make test
-./tests/run_tests.sh
 ```
 
-`make test` runs Go tests in the project Go container and enforces the project coverage threshold. `tests/run_tests.sh` runs the Docker basic binary and route suite. Run `tests/incus.sh` separately for full init-system validation when Incus is available; `tests/e2e.sh` is also a separate, on-demand browser suite.
+`make test` runs the Go tests in the project Go container, enforces the coverage threshold, and runs `tests/run_tests.sh` for the basic binary and route checks. Do not run `tests/run_tests.sh` again after `make test`; that repeats the same tier. Run `tests/incus.sh` separately for full init-system validation when Incus is available. `tests/e2e.sh` is a separate, on-demand browser suite.
 
 Keep package tests beside the code they cover as `*_test.go`. Integration and binary tests belong under `tests/`. Do not bypass authentication in tests.
 

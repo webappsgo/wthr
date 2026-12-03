@@ -15,11 +15,15 @@ leaves the device. An unauthenticated request to `/server/administration` redire
 | Flow | Description |
 |------|-------------|
 | **Sign in** | `/server/auth/login` → password → passkey prompt or TOTP/recovery challenge → session (30-day cookie) |
-| **Register a passkey** | Admin panel → your profile → Security → add a passkey (the password is asked again) |
+| **Register a passkey** | Admin profile → Security → Add a passkey → confirm the current password → follow the browser prompt → save and acknowledge the one-time recovery keys |
 | **Enable TOTP** | Admin profile → Security → confirm password → scan QR/manual key → verify code and save ten one-time recovery codes |
 | **Recovery codes** | Admin profile → Security; regenerate with a current TOTP code. Each code is stored hashed and consumed once |
 | **Register report key** | Admin profile → Security → register or remove an armored OpenPGP public key for encrypted maintainer notifications |
-| **Revoke** | Admin panel → your profile → Security → remove a passkey |
+| **Rename or revoke** | Admin profile → Security → rename a passkey, or remove it after confirming the current password |
+
+Passkey registration requires JavaScript for the browser's WebAuthn ceremony. TOTP enrollment is
+available as the no-JavaScript alternative. A passkey stays unusable until its one-time recovery
+keys are acknowledged and is discarded if acknowledgement does not happen within 15 minutes.
 
 Admin TOTP secrets are encrypted at rest with `server.security.encryption_key`; recovery codes are
 stored only as hashes. Enabling, disabling, or regenerating recovery codes requires a fresh
@@ -28,7 +32,11 @@ authenticator or recovery code where applicable.
 ### User Authentication
 
 Regular user accounts authenticate with **email + password (Argon2id)** and a persistent session
-cookie. Users may also configure passkeys for passwordless login.
+cookie. Users may enroll TOTP or register passkeys from the Security pages after confirming their
+current password. Each enrollment returns recovery keys once and stays pending until the user
+acknowledges saving them; pending credentials expire after 15 minutes. Only one MFA enrollment can
+be pending for an account, so starting TOTP or passkey setup invalidates the previous pending
+setup. Passkey IDs are opaque and are not WebAuthn credential IDs.
 
 | Parameter | Value |
 |-----------|-------|

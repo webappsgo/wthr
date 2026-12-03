@@ -81,7 +81,7 @@ browser. The browser completes the provider callback and, for a new account, the
 confirmation page. The client polls `POST /api/{api_version}/server/auth/oidc/{provider}/callback`
 with `{"request_id":"…"}` and receives `202` while the browser flow is pending, then `200` with a
 bearer token. If the account requires two-factor authentication, `data` instead contains
-`requires_2fa: true` and a temporary `session_token`; complete the challenge through
+`requires_2fa: true` and a short-lived `partial_token`; complete the challenge through
 `POST /api/{api_version}/server/auth/2fa`. A one-time `code` may be supplied as additional proof
 when a deep link captures it; it does not replace the request ID. Transactions expire after five
 minutes and are single-use.

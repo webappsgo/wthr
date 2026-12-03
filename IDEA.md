@@ -119,7 +119,7 @@ All weather data sources are free/public APIs and require no operator API keys o
 | Notification center | `.notification-actions`, `.notification-badge`, `.notification-bell`, `.notification-content`, `.notification-dot`, `.notification-dropdown`, `.notification-empty`, `.notification-header`, `.notification-icon`, `.notification-item`, `.notification-record`, `.notification-record--unread`, `.notification-list`, `.notification-message`, `.notification-time`, `.notification-title`, `.notification-type`, `.notification-type--alert`, `.notification-type--error`, `.notification-type--info`, `.notification-type--success`, `.notification-type--warning`, `.bell-button`, `.bell-icon` | Notification list and unread state | Empty, unread, read |
 | Notification duration control | `.notification-duration-control`, `.notification-duration-control-range`, `.slider-row`, `.slider-label`, `.slider-label-success`, `.slider-label-info`, `.slider-label-warning` | Configurable notification display duration | Default, focused, disabled |
 | API token management | `.token-box`, `.token-dates`, `.token-display`, `.token-info`, `.token-item`, `.token-meta`, `.token-name`, `.token-prefix`, `.token-scopes`, `.token-value` | API token list and copy view | Active, revoked, expired |
-| Passkey management | `.passkey-item`, `.passkey-item-delete-btn`, `.passkey-item-meta`, `.passkey-item-name`, `.passkey-name-field-group` | Passkey registration and removal | Ready, pending, error |
+| Passkey management | `.admin-passkey-list`, `.admin-passkey-item`, `.admin-passkey-details`, `.admin-passkey-meta`, `.admin-passkey-rename-form`, `.admin-passkey-delete-form`, `.passkey-recovery-list`, `.passkeys-list-heading`, `.passkey-name-field-group`, `.passkey-item`, `.passkey-item-name`, `.passkey-item-meta`, `.passkey-item-delete-btn` | Admin and user passkey registration, recovery-key acknowledgement, listing, rename, and removal | Empty, registered, pending acknowledgement, error |
 | Scheduler status | `.scheduler-actions`, `.scheduler-error`, `.scheduler-inline-form`, `.scheduler-legend`, `.scheduler-status`, `.scheduler-summary`, `.scheduler-task-id`, `.scheduler-task-link`, `.scheduler-task-name` | Scheduled task status and controls | Success, failed, running, pending, disabled |
 | Authentication pages | `.auth-card`, `.auth-container`, `.auth-form`, `.auth-icon`, `.auth-links`, `.auth-message`, `.auth-subtitle` | Sign-in and account verification | Default, error, success |
 | Admin page card | `.admin-page-card`, `.admin-page-card-title`, `.admin-content`, `.admin-header`, `.admin-page-container`, `.admin-page-container--wide` | Standard and wide content layouts | Default, responsive |
@@ -664,16 +664,18 @@ Route-specific request fields and response examples are documented in `docs/api.
 | GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | Administrator Bearer token required | Read profile data | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | PATCH | `/api/{api_version}/server/{admin_path}/{admin_username}/profile` | Administrator Bearer token required | Update profile data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/password` | Administrator Bearer token required | Submit or execute password | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkeys` | Administrator Bearer token required | Read passkeys | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
-| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkeys` | Administrator Bearer token required | Submit or execute passkeys | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| DELETE | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkeys/{passkey_id}` | Administrator Bearer token required | Delete passkeys | Path/query parameters shown in route; no body | JSON success data or a documented API error | — |
+| GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security` | Administrator Bearer token required | Read admin MFA status, passkeys, recovery-key count | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/setup` | Administrator Bearer token required | Start WebAuthn registration; current password required | Current password JSON body | WebAuthn options and opaque challenge ID, or a documented API error | — |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/register` | Administrator Bearer token required | Complete WebAuthn registration | Challenge ID, credential, and passkey name | One-time recovery keys, acknowledgement ID, and pending status | — |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` | Administrator Bearer token required | Acknowledge saved recovery keys and activate the pending credential | Acknowledgement ID and `acknowledged: true` | Active status or a documented API error | — |
+| PATCH | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/{id}` | Administrator Bearer token required | Rename an owned passkey | Passkey name | Updated passkey metadata or a documented API error | — |
+| DELETE | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/{id}` | Administrator Bearer token required | Revoke an owned passkey | Current password | Success status or a documented API error | — |
 | GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp` | Administrator Bearer token required | Read totp | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/disable` | Administrator Bearer token required | Disable the feature | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/verify` | Administrator Bearer token required | Verify the pending TOTP credential | Six-digit TOTP code JSON body | One-time recovery keys and acknowledgement ID, or a documented API error | — |
 | POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/recovery-keys` | Administrator Bearer token required | Replace the recovery-key set; old keys stop working | Current TOTP code or recovery key | New recovery keys returned once, or a documented API error | — |
 | POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` | Administrator Bearer token required | Acknowledge saving the one-time recovery keys and activate the pending credential | Acknowledgement ID and `acknowledged: true` JSON body | Activation status or a documented API error | — |
-| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/verify` | Administrator Bearer token required | Verify the pending TOTP credential | Six-digit TOTP code JSON body | One-time recovery keys and acknowledgement ID, or a documented API error | — |
 | POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/setup` | Administrator Bearer token required | Start credential enrollment | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/verify` | Administrator Bearer token required | Verify the TOTP code and return recovery keys once while leaving TOTP pending acknowledgement | Six-digit TOTP code | Recovery keys and acknowledgement ID, or a documented API error | — |
 | GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/sessions` | Administrator Bearer token required | Read sessions data | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/sessions/logout-all` | Administrator Bearer token required | Submit or execute logout all | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/token` | Administrator Bearer token required | Read the named profile token metadata | Path/query parameters shown in route; no body | Masked metadata or `404` when no profile token exists | - (Authenticated) |
@@ -710,13 +712,14 @@ Route-specific request fields and response examples are documented in `docs/api.
 | PUT | `/api/{api_version}/users/preferences/{id}` | User session or user Bearer token required | Replace preferences data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/users/security/2fa` | User session or user Bearer token required | Read 2fa | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | POST | `/api/{api_version}/users/security/2fa/disable` | User session or user Bearer token required | Disable the feature | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| POST | `/api/{api_version}/users/security/2fa/enable` | User session or user Bearer token required | Enable the feature | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| GET | `/api/{api_version}/users/security/2fa/setup` | User session or user Bearer token required | Start credential enrollment | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
-| POST | `/api/{api_version}/users/security/2fa/verify` | User session or user Bearer token required | Verify the supplied credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
+| POST | `/api/{api_version}/users/security/2fa/start` | User session or user Bearer token required | Start TOTP enrollment after password confirmation; pending setup expires after 15 minutes | Current password JSON body | TOTP secret and QR payload, or a documented API error | — |
+| POST | `/api/{api_version}/users/security/2fa/verify` | User session or user Bearer token required | Verify pending TOTP code and prepare recovery keys | Six-digit code JSON body | One-time recovery keys and acknowledgement ID; TOTP stays pending until acknowledged | — |
 | POST | `/api/{api_version}/users/security/email` | User session or user Bearer token required | Create or submit email data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| GET | `/api/{api_version}/users/security/passkeys` | User session or user Bearer token required | Read passkeys | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
-| POST | `/api/{api_version}/users/security/passkeys` | User session or user Bearer token required | Submit or execute passkeys | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| DELETE | `/api/{api_version}/users/security/passkeys/{passkey_id}` | User session or user Bearer token required | Revoke a passkey | `current_password` and `totp_code` when TOTP is enabled | `204` with no response body | — |
+| GET | `/api/{api_version}/users/security/passkeys` | User session or user Bearer token required | List passkeys | Path/query parameters shown in route; no body | Passkey metadata with opaque IDs or a documented API error | - (Authenticated) |
+| POST | `/api/{api_version}/users/security/passkeys/registration/start` | User session or user Bearer token required | Start WebAuthn registration; current password required | Current password JSON body | WebAuthn options and opaque challenge ID, or a documented API error | — |
+| POST | `/api/{api_version}/users/security/passkeys/registration/complete` | User session or user Bearer token required | Complete WebAuthn registration | Challenge ID, credential, and passkey name | One-time recovery keys, acknowledgement ID, and pending status | — |
+| POST | `/api/{api_version}/users/security/recovery-keys/ack` | User session or user Bearer token required | Acknowledge saved recovery keys and activate the pending credential | Acknowledgement ID and `acknowledged: true` | Active status or a documented API error | — |
+| DELETE | `/api/{api_version}/users/security/passkeys/{passkey_id}` | User session or user Bearer token required | Revoke an owned passkey | Current password | `204` with no response body, or a documented API error | — |
 | POST | `/api/{api_version}/users/security/password` | User session or user Bearer token required | Submit or execute password | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | POST | `/api/{api_version}/users/security/recovery/regenerate` | User session or user Bearer token required | Regenerate the selected credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | DELETE | `/api/{api_version}/users/sessions` | User session or user Bearer token required | Delete sessions data | Path/query parameters shown in route; no body | JSON success data or a documented API error | — |
@@ -764,7 +767,99 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/{location}` | GET | Location-based weather compatibility page |
 | `/server/{admin_path}/settings/weather` | GET | Weather provider and refresh settings form |
 | `/server/{admin_path}/settings/weather` | POST | URL-encoded, CSRF-protected form with `csrf_token`, `openmeteo_enabled`, `openmeteo_base_url`, `openmeteo_timeout`, `openmeteo_retry_attempts`, `usgs_earthquake_enabled`, `nhc_hurricane_enabled`, `cache_enabled`, `cache_ttl`, `cache_max_size`, `forecast_enabled`, `current_weather_enabled`, `historical_data_enabled`, `alerts_enabled`, `alerts_check_interval`, `alerts_severity_threshold`, `api_rate_limit`, `api_max_forecast_days`, and `api_max_historical_days`; pairs with `POST /api/{api_version}/server/{admin_path}/settings/weather` |
+| `/server/{admin_path}/{admin_username}/profile/security/totp/setup` | GET | TOTP enrollment page with a password-gated setup form, QR/manual secret display, and verification form |
 
+| `/.well-known/acme-challenge/{token}` | GET | Public discovery or site metadata resource at .well-known/acme-challenge/one-time token |
+| `/.well-known/change-password` | GET | Public discovery or site metadata resource at .well-known/change-password |
+| `/.well-known/llms.txt` | GET | Public discovery or site metadata resource at .well-known/llms.txt |
+| `/assets/{name}` | GET | Public static or downloadable resource at assets/resource |
+| `/cli/binaries/{binary}` | GET | Public static or downloadable resource at cli/binaries/binary |
+| `/docs` | GET | Public page or resource for docs |
+| `/favicon.ico` | GET | Public discovery or site metadata resource at favicon.ico |
+| `/feed.xml` | GET | Public discovery or site metadata resource at feed.xml |
+| `/feed.xml` | HEAD | HTTP metadata response for feed.xml |
+| `/llms.txt` | GET | Public discovery or site metadata resource at llms.txt |
+| `/locales/{file}` | GET | Public static or downloadable resource at locales/file |
+| `/manifest.json` | GET | Public discovery or site metadata resource at manifest.json |
+| `/notifications` | GET | Public page or resource for notifications |
+| `/robots.txt` | GET | Public discovery or site metadata resource at robots.txt |
+| `/robots.txt` | HEAD | HTTP metadata response for robots.txt |
+| `/rss.xml` | GET | Public discovery or site metadata resource at rss.xml |
+| `/rss.xml` | HEAD | HTTP metadata response for rss.xml |
+| `/server` | GET | Public page or resource for server |
+| `/server/about` | GET | Server page or resource for server/about |
+| `/server/auth/2fa` | GET | Authentication page or protocol resource for server/auth/2fa |
+| `/server/auth/2fa` | POST | Authentication form or protocol action for server/auth/2fa |
+| `/server/auth/external/username` | GET | Authentication page or protocol resource for server/auth/external/username |
+| `/server/auth/external/username` | POST | Authentication form or protocol action for server/auth/external/username |
+| `/server/auth/impersonation/stop` | POST | Authentication form or protocol action for server/auth/impersonation/stop |
+| `/server/auth/invite/server/{code}` | GET | Authentication page or protocol resource for server/auth/invite/server/one-time code |
+| `/server/auth/invite/server/{code}` | POST | Authentication form or protocol action for server/auth/invite/server/one-time code |
+| `/server/auth/ldap` | POST | Authentication form or protocol action for server/auth/ldap |
+| `/server/auth/login` | GET | Authentication page or protocol resource for server/auth/login |
+| `/server/auth/login` | POST | Authentication form or protocol action for server/auth/login |
+| `/server/auth/logout` | POST | Authentication form or protocol action for server/auth/logout |
+| `/server/auth/oidc/{provider}` | GET | Authentication page or protocol resource for server/auth/oidc/identity provider |
+| `/server/auth/oidc/{provider}/callback` | GET | Authentication page or protocol resource for server/auth/oidc/identity provider/callback |
+| `/server/auth/passkey` | GET | Authentication page or protocol resource for server/auth/passkey |
+| `/server/auth/password/forgot` | GET | Authentication page or protocol resource for server/auth/password/forgot |
+| `/server/auth/password/forgot` | POST | Authentication form or protocol action for server/auth/password/forgot |
+| `/server/auth/password/reset` | GET | Authentication page or protocol resource for server/auth/password/reset |
+| `/server/auth/password/reset` | POST | Authentication form or protocol action for server/auth/password/reset |
+| `/server/auth/recovery/use` | GET | Authentication page or protocol resource for server/auth/recovery/use |
+| `/server/auth/recovery/use` | POST | Authentication form or protocol action for server/auth/recovery/use |
+| `/server/auth/saml/{provider}` | GET | Authentication page or protocol resource for server/auth/saml/identity provider |
+| `/server/auth/saml/{provider}/acs` | POST | Authentication form or protocol action for server/auth/saml/identity provider/acs |
+| `/server/auth/saml/{provider}/metadata` | GET | Authentication page or protocol resource for server/auth/saml/identity provider/metadata |
+| `/server/auth/saml/{provider}/slo` | GET | Authentication page or protocol resource for server/auth/saml/identity provider/slo |
+| `/server/auth/saml/{provider}/slo` | POST | Authentication form or protocol action for server/auth/saml/identity provider/slo |
+| `/server/auth/saml/{provider}/slo/callback` | GET | Authentication page or protocol resource for server/auth/saml/identity provider/slo/callback |
+| `/server/auth/saml/{provider}/slo/callback` | POST | Authentication form or protocol action for server/auth/saml/identity provider/slo/callback |
+| `/server/auth/username/forgot` | GET | Authentication page or protocol resource for server/auth/username/forgot |
+| `/server/auth/username/forgot` | POST | Authentication form or protocol action for server/auth/username/forgot |
+| `/server/auth/verify/{token}` | GET/POST | Email verification confirmation page and CSRF-protected one-time token consumption (see AI.md PART 18) |
+| `/server/contact` | GET | Server page or resource for server/contact |
+| `/server/contact` | POST | Administrator form action for server/contact |
+| `/server/docs/graphql/assets/*` | GET | Server page or resource for server/docs/graphql/assets/* |
+| `/server/docs/graphql/ui` | GET | Server page or resource for server/docs/graphql/ui |
+| `/server/docs/swagger/*` | GET | Server page or resource for server/docs/swagger/* |
+| `/server/help` | GET | Server page or resource for server/help |
+| `/server/terms` | GET | Server page or resource for server/terms |
+| `/server/tracking.js` | GET | Server page or resource for server/tracking.js |
+| `/sitemap.xml` | GET | Public discovery or site metadata resource at sitemap.xml |
+| `/sitemap.xml` | HEAD | HTTP metadata response for sitemap.xml |
+| `/static/*` | GET | Public static or downloadable resource at static/* |
+| `/static/*` | HEAD | HTTP metadata response for static/* |
+| `/static/css/runtime.css` | GET | Public static or downloadable resource at static/css/runtime.css |
+| `/sw.js` | GET | Public page or resource for sw.js |
+| `/theme` | POST | Public form or protocol action for theme |
+| `/users` | GET | Public page or resource for users |
+| `/users/dashboard` | GET | Signed-in user page or resource for users/dashboard |
+| `/users/locations/new` | GET | Signed-in user page or resource for users/locations/new |
+| `/users/locations/{id}/edit` | GET | Signed-in user page or resource for users/locations/resource/edit |
+| `/users/profile` | GET | Signed-in user page or resource for users/profile |
+| `/users/profile` | POST | Signed-in user form action for users/profile |
+| `/users/profile/notifications` | POST | Signed-in user form action for users/profile/notifications |
+| `/users/profile/password` | POST | Signed-in user form action for users/profile/password |
+| `/users/security` | GET | Signed-in user page or resource for users/security |
+| `/users/security/2fa` | GET | Signed-in user page or resource for users/security/2fa |
+| `/users/security/2fa/disable` | POST | Signed-in user form action for users/security/2fa/disable |
+| `/users/security/2fa/recovery/regenerate` | POST | Signed-in user form action for users/security/2fa/recovery/regenerate |
+| `/users/security/2fa/start` | POST | Signed-in user form action for users/security/2fa/start |
+| `/users/security/2fa/verify` | POST | Signed-in user form action for users/security/2fa/verify |
+| `/users/security/passkeys` | GET | Signed-in user page or resource for users/security/passkeys |
+| `/users/security/passkeys/registration/complete` | POST | Signed-in user form action for users/security/passkeys/registration/complete |
+| `/users/security/passkeys/registration/start` | POST | Signed-in user form action for users/security/passkeys/registration/start |
+| `/users/security/passkeys/{passkey_id}/revoke` | POST | Signed-in user form action for users/security/passkeys/{passkey_id}/revoke |
+| `/users/security/password` | GET | Signed-in user page or resource for users/security/password |
+| `/users/security/recovery-keys/ack` | POST | Signed-in user form action for users/security/recovery-keys/ack |
+| `/users/settings/appearance` | GET | Signed-in user page or resource for users/settings/appearance |
+| `/users/settings/privacy` | GET | Signed-in user page or resource for users/settings/privacy |
+| `/users/tokens` | GET | Signed-in user page or resource for users/tokens |
+| `/users/tokens` | POST | Signed-in user form action for users/tokens |
+| `/users/tokens/{token_id}/delete` | POST | Signed-in user form action for users/tokens/{token_id}/delete |
+| `/users/tokens/{token_id}/rotate` | POST | Signed-in user form action for users/tokens/{token_id}/rotate |
+| `/ws/notifications` | GET | Public page or resource for ws/notifications |
 ### Weather capabilities
 
 - **Current weather and forecast** for a city name, ZIP/postal code, coordinates or the visitor's detected location; hourly and daily breakdown; saved locations for signed-in users

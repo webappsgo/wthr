@@ -659,9 +659,21 @@ value in the same row, preserving its name, scope, and expiry; the old value sto
 immediately and the replacement is returned once. `DELETE /api/v1/users/tokens/{token_id}`
 revokes that user's token.
 
-`DELETE /api/v1/users/security/passkeys/{passkey_id}` revokes an owned passkey. The request
-requires `current_password` and, when TOTP is enabled, `totp_code`; success returns `204` with no
-body. The browser settings page provides a CSRF-protected revoke form.
+`GET /api/v1/users/security/passkeys` lists the caller's passkeys. Registration uses
+`POST /api/v1/users/security/passkeys/registration/start` with `password`, followed by
+`POST /api/v1/users/security/passkeys/registration/complete` with the challenge ID, WebAuthn
+credential, and name. Completion returns the recovery keys once and leaves the new passkey pending
+until `POST /api/v1/users/security/recovery-keys/ack` confirms they were saved. An unacknowledged
+registration expires after 15 minutes. `DELETE /api/v1/users/security/passkeys/{passkey_id}`
+revokes an owned passkey; the browser settings page provides a CSRF-protected revoke form. Passkey
+IDs are opaque and are never the WebAuthn credential IDs.
+
+User TOTP uses a pending setup sequence. `POST /api/v1/users/security/2fa/start` accepts the
+current `password` and returns the secret and QR payload; the pending secret expires after 15
+minutes. `POST /api/v1/users/security/2fa/verify` accepts the six-digit code and returns recovery
+keys once with an `acknowledgement_id`. TOTP stays inactive until
+`POST /api/v1/users/security/recovery-keys/ack` acknowledges those keys. Each account may have one
+pending MFA enrollment; starting TOTP or passkey enrollment invalidates the other pending setup.
 
 ### Operator Token
 

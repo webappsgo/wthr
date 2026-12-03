@@ -64,9 +64,14 @@ prefix and send the setup token only as a Bearer credential.
 Register a passkey to add a second factor to password sign-in:
 
 1. Go to your admin profile's **Security** section
-2. Enter your current password and register a passkey using the browser prompt
-3. Remove a passkey from the same page when it is no longer trusted; confirm with your current
-   password and, when TOTP is enabled, your TOTP code
+2. Choose **Add a passkey**, enter your current password, and follow the browser prompt
+3. Save the recovery keys shown after registration, check the acknowledgement box, and continue;
+   the passkey cannot be used until this step is complete
+4. Rename a passkey from the same page, or remove one by confirming your current password
+
+Passkey setup requires JavaScript for the browser's WebAuthn ceremony. Administrators who cannot
+use JavaScript can enroll TOTP from the same Security page instead. A passkey left unacknowledged
+for 15 minutes is discarded; start setup again to replace it.
 
 ### TOTP and recovery codes
 
@@ -76,8 +81,13 @@ code and acknowledge that you saved the ten recovery codes. Each recovery code w
 them offline; they are shown only when created or regenerated. To regenerate them, enter a current
 authenticator code. Disabling TOTP requires an authenticator code or an unused recovery code.
 
-The profile API exposes the same controls under
-`/api/v1/server/{admin_path}/{admin_username}/profile/security/totp`.
+The profile API uses Bearer authentication under
+`/api/v1/server/{admin_path}/{admin_username}/profile/security`: `GET` reports the current
+security status; `POST .../passkey/setup` starts registration; `POST .../passkey/register`
+completes it and returns recovery keys once; `POST .../recovery-keys/ack` activates the pending
+passkey after acknowledgement; and `PATCH` or `DELETE .../passkey/{id}` renames or removes an
+owned passkey. TOTP setup, verification, disable, and recovery-key rotation use the corresponding
+`.../totp/*` routes.
 
 Admins may also register or remove an armored OpenPGP public key from the profile Security page.
 This personal key receives encrypted security-report maintainer notifications; it is not the
