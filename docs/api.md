@@ -29,6 +29,19 @@ Browser sessions use a cookie; the API never needs or checks a CSRF token.
 2. **Access Protected Endpoints** - `Authorization: Bearer {token}` (API) or the session cookie (browser)
 3. **Logout** - `POST /api/v1/server/auth/logout`
 
+### GraphQL API
+
+GraphQL is query-only at `POST /api/v1/server/graphql`; `GET` accepts a `query` and optional
+`variables` and `operationName`. The unversioned `/api/graphql` route serves the same handler.
+Only public reads are exposed. The `Query` fields are mapped from the public-read rows in
+`IDEA.md`; versioned fields take `apiVersion: String!` plus the route's path and query arguments.
+Successful fields return the REST response's `data` value without the REST `{ok, data}` envelope.
+Execution errors use `errors[].extensions.code` for the REST error code and
+`errors[].extensions.status` for the REST HTTP status. GraphQL execution responses use HTTP 200;
+authentication, throttling, and malformed requests that fail before execution retain their HTTP
+status and canonical API error body. The committed `schema.graphql` and OpenAPI JSON are generated
+candidates and are checked for drift during builds, tests, and provider workflows.
+
 ### Server information endpoints
 
 | Route | Description |

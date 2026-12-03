@@ -43,7 +43,7 @@ tests/              # Test runners and test support
 
 ## Build
 
-Use the six existing Makefile targets. `make build` creates debug binaries for the supported platforms in `$PROJECT_TMP_DIR/go/bin/`; `make release` creates optimized production binaries, a source archive, and checksums in `$PROJECT_TMP_DIR/go/release/`. The default project temp path is `${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr`; set `PROJECT_TMP_DIR` to override it. Both build commands use the Go container and generate the OpenAPI document from the registered routes.
+Use the six existing Makefile targets. `make build` creates debug binaries for the supported platforms in `$PROJECT_TMP_DIR/go/bin/`; `make release` creates optimized production binaries, a source archive, and checksums in `$PROJECT_TMP_DIR/go/release/`. The default project temp path is `${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr`; set `PROJECT_TMP_DIR` to override it. Build, release, and test commands generate OpenAPI and GraphQL candidates under a unique `$PROJECT_TMP_DIR/runs/{run-id}/generated-api/` directory and compare both with the committed snapshots using `cmp`. Candidate generation never writes into the checkout.
 
 ```bash
 make build
@@ -90,11 +90,11 @@ snapshot.
 
 ## Source Changes
 
-Use the existing `src/admin`, `src/paths`, `src/ssl`, `src/svcmgr`, `src/server/handler`, `src/server/model`, `src/server/service`, `src/config`, and `src/database` packages. Preserve the package names required by AI.md, including the plural `src/paths`. HTTP handlers use the existing `net/http` and router patterns in `src/main.go`; do not introduce a second web framework.
+Use the existing `src/admin`, `src/paths`, `src/signal`, `src/ssl`, `src/svcmgr`, `src/server/handler`, `src/server/model`, `src/server/service`, `src/config`, and `src/database` packages. Preserve the package names required by AI.md, including the plural `src/paths`. HTTP handlers use the existing `net/http` and router patterns in `src/main.go`; do not introduce a second web framework.
 
 Project-specific admin settings logic belongs in `src/admin`; HTTP rendering and routing stay in `src/server/handler`. Path resolution, certificate management, signal handling, and OS service management belong in their corresponding packages shown above.
 
-Before changing a public API route, update the `### API routes` inventory in `IDEA.md`, then update the registered route, its tests, generated OpenAPI output, and `docs/api.md`. Generate OpenAPI from the source; do not hand-edit generated files.
+Before changing a public API route, update the `### API routes` inventory in `IDEA.md`; before changing a project page or HTML action, update `### Page routes`. Then update the registered route, its tests, generated OpenAPI and GraphQL snapshots, and the relevant documentation. Run the candidate generator and compare its results with the committed snapshots; do not hand-edit generated files.
 
 For configuration changes, update the relevant config definitions, validation, defaults, tests, and `docs/configuration.md`. User-visible strings must use the existing i18n catalog, with the same keys in every locale.
 

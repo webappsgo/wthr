@@ -252,6 +252,10 @@ JavaScript adds live dashboards, previews, and other optional enhancements.
 - **Enable Moon Phase** - Toggle lunar information
 - **Cache Duration** - Weather data cache TTL
 
+The weather settings page is `/server/{admin_path}/settings/weather`. Its HTML form posts to the
+same path and is paired with the administrator API at
+`POST /api/v1/server/{admin_path}/settings/weather`.
+
 #### GeoIP Settings
 
 - **GeoIP lookups** - Always active; the built-in scheduler updates the databases weekly

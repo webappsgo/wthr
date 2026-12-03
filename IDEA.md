@@ -742,6 +742,30 @@ Route-specific request fields and response examples are documented in `docs/api.
 | GET | `/api/{api_version}/weather/{location}` | Public; optional Bearer identity | Read weather data | Arguments: `apiVersion: String!`, `location: String!`, `units: String`; no body | JSON success data or a documented API error | weatherLocation |
 | POST | `/mcp` | Bearer token required | Handle an MCP JSON-RPC request | JSON-RPC request and MCP protocol headers | JSON-RPC result or protocol error | — |
 
+### Page routes
+
+| Path | Method | Description |
+|------|--------|-------------|
+| `/` | GET | Current weather landing page with visitor location detection |
+| `/examples` | GET | Interactive API examples page |
+| `/web` | GET | Weather interface using visitor location detection |
+| `/web/{location}` | GET | Weather interface for the selected location |
+| `/moon` | GET | Lunar and solar information for visitor location |
+| `/moon/{location}` | GET | Lunar and solar information for the selected location |
+| `/history` | GET | Recent weather history page |
+| `/earthquakes` | GET | Recent earthquake list and map |
+| `/earthquakes/detail/{id}` | GET | Earthquake detail page |
+| `/earthquakes/{location}` | GET | Earthquake list scoped to a location |
+| `/hurricanes` | GET | Active hurricane tracking page |
+| `/severe-weather` | GET | Severe weather alerts for visitor location |
+| `/severe-weather/{location}` | GET | Severe weather alerts for the selected location |
+| `/severe/{type}` | GET | Severe weather alerts filtered by event type |
+| `/severe/{type}/{location}` | GET | Severe weather alerts filtered by event type and location |
+| `/weather/{location}` | GET | Current weather page for the selected location |
+| `/{location}` | GET | Location-based weather compatibility page |
+| `/server/{admin_path}/settings/weather` | GET | Weather provider and refresh settings form |
+| `/server/{admin_path}/settings/weather` | POST | URL-encoded, CSRF-protected form with `csrf_token`, `openmeteo_enabled`, `openmeteo_base_url`, `openmeteo_timeout`, `openmeteo_retry_attempts`, `usgs_earthquake_enabled`, `nhc_hurricane_enabled`, `cache_enabled`, `cache_ttl`, `cache_max_size`, `forecast_enabled`, `current_weather_enabled`, `historical_data_enabled`, `alerts_enabled`, `alerts_check_interval`, `alerts_severity_threshold`, `api_rate_limit`, `api_max_forecast_days`, and `api_max_historical_days`; pairs with `POST /api/{api_version}/server/{admin_path}/settings/weather` |
+
 ### Weather capabilities
 
 - **Current weather and forecast** for a city name, ZIP/postal code, coordinates or the visitor's detected location; hourly and daily breakdown; saved locations for signed-in users
