@@ -219,67 +219,18 @@ after usage falls five percentage points below the configured threshold.
 
 **Data models:**
 
-```go
-// Weather represents current conditions and forecast
-type Weather struct {
-    Location    Location      `json:"location"`
-    Current     Current       `json:"current"`
-    Forecast    []DayForecast `json:"forecast"`
-    LastUpdated time.Time     `json:"last_updated"`
-}
-
-// SevereWeatherAlert represents a weather alert
-type SevereWeatherAlert struct {
-    ID          string    `json:"id"`
-    Event       string    `json:"event"`       // tornado, flood, winter_storm, etc.
-    Severity    string    `json:"severity"`    // extreme, severe, moderate, minor
-    Certainty   string    `json:"certainty"`   // observed, likely, possible
-    Urgency     string    `json:"urgency"`     // immediate, expected, future
-    Headline    string    `json:"headline"`
-    Description string    `json:"description"`
-    Instruction string    `json:"instruction"`
-    Areas       []string  `json:"areas"`
-    Effective   time.Time `json:"effective"`
-    Expires     time.Time `json:"expires"`
-    Source      string    `json:"source"`      // NOAA, Environment Canada, etc.
-}
-
-// Earthquake represents a seismic event
-type Earthquake struct {
-    ID        string    `json:"id"`
-    Magnitude float64   `json:"magnitude"`
-    Location  string    `json:"location"`
-    Depth     float64   `json:"depth"`       // km
-    Time      time.Time `json:"time"`
-    Latitude  float64   `json:"lat"`
-    Longitude float64   `json:"lon"`
-    Tsunami   bool      `json:"tsunami"`
-    URL       string    `json:"url"`
-}
-
-// Hurricane represents a tropical storm
-type Hurricane struct {
-    ID        string                   `json:"id"`
-    Name      string                   `json:"name"`
-    Category  int                      `json:"category"`    // 1-5, 0 for tropical storm
-    WindSpeed int                      `json:"wind_speed"`  // mph
-    Pressure  int                      `json:"pressure"`    // mb
-    Movement  string                   `json:"movement"`    // direction and speed
-    Location  string                   `json:"location"`
-    Latitude  float64                  `json:"lat"`
-    Longitude float64                  `json:"lon"`
-    Forecast  []HurricaneForecastPoint `json:"forecast"`
-}
-
-// MoonPhase represents lunar data
-type MoonPhase struct {
-    Phase        string    `json:"phase"`        // new, waxing_crescent, first_quarter, etc.
-    Illumination float64   `json:"illumination"` // 0.0-1.0
-    Age          float64   `json:"age"`          // days since new moon
-    Moonrise     time.Time `json:"moonrise"`
-    Moonset      time.Time `json:"moonset"`
-}
-```
+- **Weather:** location, current conditions, forecasts and last update time.
+- **Severe weather alert:** source ID, event, severity, certainty, urgency,
+  headline, description, instructions, affected areas, effective and expiry
+  times, and source.
+- **Earthquake:** USGS ID, magnitude, place, time, coordinates, depth, event
+  type, source URL, tsunami indicator, review status, felt reports, intensity
+  values, optional PAGER alert level, magnitude type, network and update time.
+  Distance from a requested location is calculated for that response.
+- **Hurricane:** NOAA ID, name, classification, wind speed, pressure, movement,
+  current position and forecast positions.
+- **Moon phase:** phase name, illuminated fraction, lunar age, and moonrise and
+  moonset times.
 
 ### Trust boundaries & external services
 

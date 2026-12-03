@@ -217,7 +217,10 @@ curl -q -LSsf "https://wthr.top/api/v1/history?lat=40.7128&lon=-74.0060&start_da
 
 #### Get Earthquakes
 
-Get recent earthquake data from USGS.
+Get recent earthquake data from USGS. Feed selection uses the same feed names as
+the USGS summary feed API. A single event can be read with
+`GET /api/v1/earthquakes/{id}`; its optional PAGER alert level is included when
+USGS provides one.
 
 ```http
 GET /api/v1/earthquakes
@@ -227,28 +230,42 @@ GET /api/v1/earthquakes
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `min_magnitude` | float | 2.5 | Minimum magnitude |
-| `days` | int | 7 | Days of history |
+| `feed` | string | `all_day` | USGS feed, such as `all_hour`, `all_week`, `4.5_day`, or `significant_month` |
 
 **Response:**
 
 ```json
 {
-  "earthquakes": [
-    {
-      "id": "us6000abcd",
-      "magnitude": 5.2,
-      "location": "10 km E of Los Angeles, CA",
-      "lat": 34.05,
-      "lon": -118.24,
-      "depth": 15.3,
-      "time": "2025-01-15T12:34:56Z",
-      "url": "https://earthquake.usgs.gov/earthquakes/eventpage/us6000abcd"
+  "ok": true,
+  "data": {
+    "earthquakes": [
+      {
+        "id": "us6000abcd",
+        "magnitude": 5.2,
+        "place": "10 km E of Los Angeles, CA",
+        "latitude": 34.05,
+        "longitude": -118.24,
+        "depth": 15.3,
+        "time": "2025-01-15T12:34:56Z",
+        "url": "https://earthquake.usgs.gov/earthquakes/eventpage/us6000abcd",
+        "tsunami": 0,
+        "status": "reviewed",
+        "alert": "orange",
+        "magnitudeType": "mw",
+        "network": "us"
+      }
+    ],
+    "metadata": {
+      "count": 1,
+      "title": "M 4.5+ Earthquakes, Past Day"
     }
-  ],
-  "count": 15
+  }
 }
 ```
+
+The API returns the event identifier as `id`; choose the `feed` query value for
+the time and magnitude window in which an event is expected to appear. The
+`alert` field is omitted when USGS has not assigned a PAGER alert level.
 
 #### Get Severe Weather Alerts
 
