@@ -24,6 +24,7 @@ https://wthr.top
 - Moon phase calculations
 - Installable web app with an offline fallback for previously visited public pages
 - Automatic IP-based location detection
+- Operator-configured GeoIP country rules for public earthquake details, alongside the standard security checks
 - WebSocket real-time notifications
 - Signed role-based contact and security webhooks with durable retries
 - Single static binary with all assets embedded

@@ -280,6 +280,11 @@ These controls belong in `{config_dir}/yaml.d/security.yml` and are also availab
 `/server/{admin_path}/network/geoip`. GeoIP database paths and weekly updates are managed by the
 built-in scheduler; they are not configuration keys.
 
+`content_restrictions` maps a country code, `UNKNOWN`, or `TOR` to stable public content IDs.
+This project supports earthquake event IDs in `earthquake:{USGS_ID}` form, for example
+`earthquake:us123`. A matching request is denied before the event is returned by the web page or
+versioned API. Empty restrictions leave public earthquake details available everywhere.
+
 ### Trusted Proxies
 
 ```yaml

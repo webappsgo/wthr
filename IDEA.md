@@ -296,6 +296,7 @@ All external API responses are validated before use. Network calls have 30-secon
 
 **Explicit non-goals (acceptable risk):**
 - GeoIP is always active and can apply configured allow/deny country rules plus unknown-location and active Tor-host policies, but it is never the sole access-control gate or a substitute for authentication; VPN and proxy bypass are expected
+- Operators may restrict named public earthquake details by country, `UNKNOWN`, or `TOR`; these policies never grant access or bypass authentication
 - Regular users are not required to enable two-factor authentication
 
 ### Security decisions & exceptions
@@ -304,7 +305,7 @@ All external API responses are validated before use. Network calls have 30-secon
 
 2. **Regular user accounts use password sign-in** — two-factor authentication and passkeys are optional for users, because saved locations and alert subscriptions are a low-stakes feature.
 
-3. **Anonymous weather access** — core weather/alert/earthquake/hurricane data is public with no auth required. Rate limiting is the only protection. This is intentional: weather data is public information.
+3. **Anonymous public data** — weather, alerts, earthquake lists, and hurricane data require no login. Operators may restrict specific earthquake details by location; rate limiting and the rest of the security pipeline always remain active.
 
 4. **External API data is fetched server-side** — no client-side fetches to external APIs. This prevents CORS issues and keeps API call patterns server-controlled.
 

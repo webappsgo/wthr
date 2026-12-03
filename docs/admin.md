@@ -244,7 +244,7 @@ JavaScript adds live dashboards, previews, and other optional enhancements.
 - **Deny Countries** - Block selected ISO 3166-1 alpha-2 country codes
 - **Allow Countries** - Allow only selected codes; this takes precedence over the deny list
 - **Unknown and Tor behavior** - Choose whether unknown-location and active Tor-host requests are allowed or blocked
-- **Content restrictions** - Assign operator-defined country, `UNKNOWN`, or `TOR` rules to stable public content IDs
+- **Content restrictions** - Assign operator-defined country, `UNKNOWN`, or `TOR` rules to stable public earthquake IDs such as `earthquake:us123`; matching events are denied on both the detail page and versioned API
 - **Saved Country Lists** - Save operator-defined lists as named presets and load them into either list
 
 The controls are available at `/server/{admin_path}/network/geoip`. Database paths and update

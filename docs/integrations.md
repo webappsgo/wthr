@@ -48,11 +48,13 @@ Files are fetched from the sapics/ip-location-db GitHub Release assets.
 
 GeoIP is always active and supports automatic location detection on the weather page. The admin page
 configures allow/deny country policies, unknown-location and active Tor-host behavior, content rules,
-and operator-authored country-list presets. Country policy is one risk signal: it never grants access
-or replaces authentication or authorization. Missing databases and lookup failures fail open for
-GeoIP, while the rest of the security pipeline continues. Private and internal addresses are not
-looked up, and configured `server.security.allowlist` addresses bypass country blocking. Settings
-are available at `/server/{admin_path}/network/geoip`.
+and operator-authored country-list presets. Content rules use stable IDs such as
+`earthquake:us123` and apply to both the public earthquake detail page and versioned API. Country
+policy is one risk signal: it never grants access or replaces authentication or authorization.
+Missing databases and lookup failures fail open for GeoIP, while the rest of the security pipeline
+continues. Private and internal addresses are not looked up, and configured
+`server.security.allowlist` addresses bypass country blocking. Settings are available at
+`/server/{admin_path}/network/geoip`.
 
 ---
 
