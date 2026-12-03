@@ -81,6 +81,8 @@ wthr-cli --help
 ```
 
 The CLI honors the project color/plain-output rules, including `NO_COLOR`.
+For screen-reader use, set `display.mode: tui` in `cli.yml` or use CLI commands,
+which print plain text in order.
 
 ## Configuration
 

@@ -134,6 +134,9 @@ use the connected server's HTTPS autodiscovery endpoint and SHA-256 checksum.
 Use `--lang CODE` to choose the output language; `auto` detects the locale.
 See the [CLI reference](docs/cli.md) for configuration and details.
 
+For screen-reader use, set `display.mode: tui` in `cli.yml`, or use CLI commands,
+which print plain text in order.
+
 ## Configuration
 
 Configuration is auto-generated on first run. Edit via the admin panel at `https://wthr.top/server/administration`.

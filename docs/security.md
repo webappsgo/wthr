@@ -120,7 +120,7 @@ service runs as a Virtual Service Account instead.
 
 ## Transport Security
 
-When a `server.domain` is configured (non-localhost), wthr automatically obtains and renews a
+When a server FQDN is configured (non-localhost), wthr automatically obtains and renews a
 TLS certificate via Let's Encrypt (ACME HTTP-01 challenge). HTTP traffic is redirected to HTTPS.
 
 Certificates obtained by wthr are stored in `{config_dir}/ssl/letsencrypt/{fqdn}/` as

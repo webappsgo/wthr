@@ -464,9 +464,10 @@ frontend paths that skip the check. An invalid value is replaced by its default 
 | `80,443` / `8080,8443` | HTTP then HTTPS; the HTTP port redirects visitors to HTTPS |
 | `8080` with `ssl.enabled: true` | HTTPS on that port |
 
-The HTTP port in dual-port mode never redirects the Let's Encrypt HTTP-01 challenge, Tor and
-I2P requests (an onion address has no HTTPS endpoint) or requests addressed to `localhost`
-(the container health check). With HTTPS only, Tor and I2P reach the site through a
+The HTTP port in dual-port mode never redirects the Let's Encrypt HTTP-01 challenge, Tor or
+I2P requests, or requests whose TCP peer is loopback (the container health check). Redirects
+use the request hostname only when it matches the server FQDN or a configured domain; other
+hostnames use the server FQDN. With HTTPS only, Tor and I2P reach the site through a
 loopback-only plain listener.
 
 On start the server looks for a certificate for its fully qualified domain name in this order and uses the first
