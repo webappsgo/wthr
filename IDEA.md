@@ -377,7 +377,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 |--------|-------|----------------|---------|-----------------|------------------|---------------|
 | GET | `/api/autodiscover` | Public; optional Bearer identity | Discover server capabilities | Arguments: none; no body | JSON success data or a documented API error | autodiscover |
 | POST | `/api/graphql` | Optional Bearer token; authorization is enforced per GraphQL field | Execute a GraphQL operation | GraphQL query or mutation; field-specific inputs | GraphQL data and errors | — |
-| GET | `/api/healthz` | Public; optional Bearer identity | Read server health | Arguments: none; no body | JSON health status | healthz |
+| GET | `/api/healthz` | Public; optional Bearer identity | Read server health | Arguments: none; no body | JSON health status | health |
 | POST | `/api/mcp` | Bearer token required | Handle an MCP JSON-RPC request | JSON-RPC request and MCP protocol headers | JSON-RPC result or protocol error | — |
 | GET | `/api/metrics` | Per-service metrics Bearer token (unless unauthenticated metrics are enabled) | Read service metrics | Path/query parameters shown in route; no body | Prometheus text or an authentication error | - (Internal) |
 | GET | `/api/metrics/{service}` | Per-service metrics Bearer token (unless unauthenticated metrics are enabled) | Read service metrics | Path/query parameters shown in route; no body | Prometheus text or an authentication error | - (Internal) |
