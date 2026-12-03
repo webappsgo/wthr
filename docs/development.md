@@ -14,6 +14,7 @@ The Makefile mounts the repository and the Go module/build caches into named, re
 
 ```text
 src/
+├── admin/          # Project-specific admin settings and validation
 ├── backup/         # Backup and restore
 ├── cli/            # Server CLI commands
 ├── client/         # Companion API client
@@ -21,7 +22,9 @@ src/
 ├── config/         # Configuration and validation
 ├── database/       # Database setup and schemas
 ├── graphql/        # GraphQL schema and resolvers
+├── paths/          # OS-specific directories and path resolution
 ├── scheduler/      # In-process scheduled work
+├── signal/         # Platform-specific signal handling
 ├── server/
 │   ├── handler/    # HTTP handlers
 │   ├── middleware/ # HTTP middleware
@@ -29,6 +32,8 @@ src/
 │   ├── service/    # Server-side services
 │   ├── static/     # Embedded CSS, JavaScript and images
 │   └── template/   # Embedded Go HTML templates
+├── ssl/            # Certificate management and TLS configuration
+├── svcmgr/         # OS service installation and control
 └── util/           # Shared utilities
 docker/             # Container definitions and compose files
 docs/               # MkDocs/ReadTheDocs source only
@@ -85,7 +90,9 @@ snapshot.
 
 ## Source Changes
 
-Use the existing `src/server/handler`, `src/server/model`, `src/server/service`, `src/config`, and `src/database` packages. Keep package directories singular. HTTP handlers use the existing `net/http` and router patterns in `src/main.go`; do not introduce a second web framework.
+Use the existing `src/admin`, `src/paths`, `src/ssl`, `src/svcmgr`, `src/server/handler`, `src/server/model`, `src/server/service`, `src/config`, and `src/database` packages. Preserve the package names required by AI.md, including the plural `src/paths`. HTTP handlers use the existing `net/http` and router patterns in `src/main.go`; do not introduce a second web framework.
+
+Project-specific admin settings logic belongs in `src/admin`; HTTP rendering and routing stay in `src/server/handler`. Path resolution, certificate management, signal handling, and OS service management belong in their corresponding packages shown above.
 
 Before changing a public API route, update the `### API routes` inventory in `IDEA.md`, then update the registered route, its tests, generated OpenAPI output, and `docs/api.md`. Generate OpenAPI from the source; do not hand-edit generated files.
 

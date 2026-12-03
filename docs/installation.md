@@ -10,11 +10,10 @@ This guide covers the supported install paths for Weather.
 
 ## Install the web app
 
-Open the service over HTTPS in a supported browser. When the browser makes the app installable,
-choose **Install Weather** in the page footer and complete the browser's install prompt. On iPhone
-or iPad, open the service in Safari and follow the footer instructions to use **Share → Add to Home
-Screen**. The install control is hidden when the app is already installed or the browser does not
-offer installation.
+Open the service over HTTPS and visit `/server/help#install` for the browser-specific steps. The
+Help page's Install button appears only when the browser offers an installation prompt. Safari on
+iPhone and iPad uses **Share → Add to Home Screen**; Firefox on desktop does not support app
+installation. The site does not show installation controls elsewhere.
 
 The service worker caches static assets and public pages that the server marks as safe for offline
 use. A previously visited public page may therefore be available without a connection. Account

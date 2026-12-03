@@ -205,10 +205,14 @@ with deletion tombstones; remotely fetched image caches stay local. `server.yml`
 and `secrets.yml` remain node-local. Remote SQL databases use `srv_` and
 `usr_` prefixes; SQLite retains the split local database files.
 
-Open **Nodes → Settings** to set this node's `server.cluster.node_id` and
-`server.cluster.display_name` in its node-local `server.yml`. Both default to
-the hostname; identity changes require a restart. The node list and detail pages
-are under `/server/{admin_path}/nodes`.
+Open **Nodes → Settings** to set this node's `server.cluster.id`,
+`server.cluster.display_name`, and `server.cluster.public_url` in its node-local
+`server.yml`. The ID defaults to the normalized hostname label or a random
+`node-` identifier; it becomes immutable after joining. The display name defaults
+to the hostname. The public URL defaults to `https://{fqdn}` and is validated
+against this node's healthy `/server/healthz` endpoint. Identity changes apply
+before the next heartbeat without a restart. The node list and detail pages are
+under `/server/{admin_path}/nodes`.
 
 The first node enters cluster mode from the admin **Nodes → Add Node** wizard. It supplies a
 shared PostgreSQL, MySQL/MariaDB, or Microsoft SQL Server URL and Valkey/Redis URL; the wizard tests the cache, migrates local
@@ -491,6 +495,9 @@ at 03:00 and renews an app-managed certificate when 30 days or fewer remain. `ss
 ```yaml
 ssl:
   letsencrypt:
+    domains:
+      - example.com
+      - www.example.com
     challenge: dns-01
     dns_provider: cloudflare
     dns_credentials:
@@ -499,7 +506,7 @@ ssl:
 
 A plaintext value is accepted at load and rewritten in `server.yml` as `enc:v1:...`
 (AES-256-GCM under `server.security.encryption_key`, file mode `0600`). Values are never logged,
-never returned by the API and shown as `********` in the admin SSL page. The provider is built
+returned by the API, or shown in the admin SSL page. The provider is built
 at startup and before every certificate request without touching DNS; a missing or invalid
 variable fails the request and the error names the variable only. `dns_validated_at` is stored
 in `server.db` after a certificate is issued or renewed through the provider and is cleared when

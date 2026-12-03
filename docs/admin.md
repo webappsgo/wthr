@@ -65,7 +65,8 @@ Register a passkey to add a second factor to password sign-in:
 
 1. Go to your admin profile's **Security** section
 2. Enter your current password and register a passkey using the browser prompt
-3. Remove a passkey from the same page when it is no longer trusted
+3. Remove a passkey from the same page when it is no longer trusted; confirm with your current
+   password and, when TOTP is enabled, your TOTP code
 
 ### TOTP and recovery codes
 
@@ -131,6 +132,13 @@ one-time join token, inspect a node, or remove the current node from the cluster
 uses a shared PostgreSQL, MySQL/MariaDB, or Microsoft SQL Server database and Valkey/Redis. A joining node receives its shared
 connection settings through the authenticated join flow and must restart to activate them.
 
+**Nodes → Settings** stores the local node's ID, display name, and public URL in `server.yml`.
+The ID is immutable after the first successful join; the display name and URL can change without
+a restart. Public URLs must use HTTPS and a globally reachable DNS name, and are validated against
+the node's healthy `/server/healthz` endpoint. **Nodes → Add Node** binds a short-lived token to a
+required hostname and optional label. The token is shown once; a joining node sends only that
+token, its version, and the bound hostname, then enrolls its own saved identity after bootstrap.
+
 Mixed Mode configures additional node-local replicas in `server.yml` under
 `server.database.replicas`. Supported replicas include SQLite, PostgreSQL, MySQL, MariaDB, and
 Microsoft SQL Server. The shared cluster database stays authoritative; replicas receive a
@@ -180,9 +188,15 @@ separate from these browser forms.
 
 The API token page lists user-token names, owner email addresses, token prefixes,
 creation and use times, and expiry. Admins can revoke a token through a
-CSRF-protected form. Creating a token displays its plaintext once in the POST
+CSRF-protected form, or rotate it in place while preserving its scope and expiry.
+Creating or rotating a token displays its plaintext once through a no-store
 response; copy it before leaving the page because it cannot be retrieved later.
 The stored token remains hashed. Browser token forms do not call the Bearer API.
+
+Regular users manage their own API tokens at `/users/tokens`. They can create,
+revoke, or rotate a token; rotation keeps the same token row, name, scope and
+expiry while immediately invalidating its old value. Token values are shown
+once, and later reads return metadata only.
 
 **Features:**
 - List all registered users
@@ -295,10 +309,16 @@ hours), or permanent. Changes apply immediately.
 
 #### SSL/TLS Settings
 
-- View certificate status, validity dates, domains, and renewal information.
+- Configure the TLS listener, Let's Encrypt settings, provider, and certificate domains; view
+  certificate source, validity dates, and renewal information.
 - Obtain or renew certificates through HTTP-01, TLS-ALPN-01, or a supported DNS-01 provider.
 - Start auto-renewal for a domain list and challenge type, or revoke a certificate.
-- Obtain, renew, auto-renew, DNS provider save, and revoke actions use CSRF-protected POST forms.
+- DNS credentials use write-only password fields. The page shows configured variable names but
+  never stored values; saving requires the current password, and the provider is checked without
+  changing DNS records.
+- Settings, obtain, renew, auto-renew, DNS credential save, and revoke actions use
+  CSRF-protected POST forms. The matching SSL API settings resource supports `GET` and `PATCH`;
+  DNS credential status and updates have a separate write-only API resource.
 
 ### Branding and SEO
 
@@ -350,6 +370,7 @@ View and manage server logs.
 - Real-time log streaming
 - Filter by log level (debug, info, warn, error)
 - Search logs by keyword
+- Review sanitized browser CSP, NEL, deprecation, intervention, crash, and frontend error reports; search by report type or source address
 - Download logs as files
 - Clear old logs
 - Configure log retention

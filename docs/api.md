@@ -47,6 +47,27 @@ Browser sessions use a cookie; the API never needs or checks a CSRF token.
 | `GET /api/v1/server/auth/check` | Token check: `200` with `{"kind": "operator" \| "owner" \| "user"}` for a valid `Authorization: Bearer` token, `401` otherwise; no side effects, the token is never echoed |
 | `POST /api/v1/server/mcp` | MCP endpoint (Streamable HTTP); aliases `/api/mcp` and `/mcp` |
 
+### Public browser report endpoints
+
+These anonymous telemetry endpoints accept browser reports and return `204 No Content` for
+supported media types, including malformed payloads. Unsupported media types return `415`,
+unknown report names return `404`, unsupported methods return `405`, and rate-limited requests
+return `429`. Reports are sanitized and appended to logs only; they are not stored in the
+application database and are never echoed to the caller.
+
+| Route | Content type | Log |
+|-------|--------------|-----|
+| `POST /api/v1/server/reports/csp` | `application/csp-report` or `application/reports+json` | `security.log` |
+| `POST /api/v1/server/reports/nel` | `application/reports+json` | `security.log` |
+| `POST /api/v1/server/reports/deprecation` | `application/reports+json` | `server.log` |
+| `POST /api/v1/server/reports/intervention` | `application/reports+json` | `server.log` |
+| `POST /api/v1/server/reports/crash` | `application/reports+json` | `server.log` |
+| `POST /api/v1/server/reports/error` | `application/json` | `security.log` |
+| `POST /api/v1/server/reports/default` | `application/reports+json` | `server.log` |
+
+Operators review sanitized entries in the authenticated Admin Log Viewer using the `q`,
+`since`, and `until` filters. There is no separate reports page.
+
 ### Server Admin database maintenance
 
 `POST /api/v1/server/{admin_path}/database/vacuum` enqueues a one-off
@@ -115,6 +136,38 @@ These authenticated self-service routes use the admin username in the path:
 
 The key is public material and is used to encrypt maintainer security-report notifications sent to
 the registering admin.
+
+### Admin profile token
+
+`GET /api/v1/server/{admin_path}/{admin_username}/profile/token` returns metadata for that
+admin's named `profile` token, with the value masked; it returns `404` until the token exists.
+`POST` creates the token or rotates that same row in place. It requires `current_password` and,
+when TOTP is enabled, `totp_code`. The new value is returned once with `Cache-Control: no-store`
+and `Referrer-Policy: no-referrer`; the previous value stops working immediately and other admin
+tokens are unchanged.
+
+### SSL/TLS settings
+
+The administrator SSL resource is available at `/api/v1/server/{admin_path}/ssl`. `GET` returns
+the writable TLS and Let's Encrypt settings plus certificate metadata. It never returns private
+keys, certificate PEM, or DNS credential values. `PATCH` accepts only writable settings; omitted
+fields remain unchanged. Invalid domains, challenge types, or providers return `422`, and unknown,
+read-only, or secret fields return `400`. Changing whether the TLS listener is enabled returns
+`202` with `restart_required: true`; other successful changes return `200` with
+`restart_required: false`.
+
+DNS-01 credentials use the separate `/api/v1/server/{admin_path}/ssl/dns-credentials` resource.
+`GET` returns the provider, variable names and whether each is configured, plus the last
+validation time. `PATCH` requires the current password and accepts `{ "credentials": { ... },
+"clear": false }`. Values are write-only; `null` removes one variable, omitted names stay
+unchanged, and `clear: true` removes all credentials. Provider validation constructs the lego
+provider without making a DNS change. Responses include configured variable names and warnings,
+never values.
+
+The SSL settings `GET` response includes the certificate source, expiry, last attempt, and
+sanitized last error. `GET /api/v1/server/{admin_path}/ssl/status` returns the active certificate's
+subject, issuer, expiry, and renewal status. `GET /api/v1/server/{admin_path}/ssl/dns-records`
+returns the DNS records needed by the DNS-01 challenge.
 
 ### Weather Endpoints
 
@@ -583,6 +636,20 @@ The overall `status` is `healthy`, `degraded`, `restart_required`, `maintenance`
 
 A missing `tor` binary is `disabled`, never an error. An `unavailable` network makes the overall status `degraded` (HTTP 200), never `unhealthy`.
 
+### User API tokens and passkeys
+
+The user token routes require the signed-in user's session or user Bearer token. `GET
+/api/v1/users/tokens` lists metadata; `GET /api/v1/users/tokens/{token_id}` returns one owned
+token's metadata. Neither route returns a token value. `POST /api/v1/users/tokens` creates a
+token and returns its value once. `POST /api/v1/users/tokens/{token_id}/rotate` replaces the
+value in the same row, preserving its name, scope, and expiry; the old value stops working
+immediately and the replacement is returned once. `DELETE /api/v1/users/tokens/{token_id}`
+revokes that user's token.
+
+`DELETE /api/v1/users/security/passkeys/{passkey_id}` revokes an owned passkey. The request
+requires `current_password` and, when TOTP is enabled, `totp_code`; success returns `204` with no
+body. The browser settings page provides a CSRF-protected revoke form.
+
 ### Operator Token
 
 Admin session or admin token required. The value is never returned by a read.
@@ -635,21 +702,30 @@ authentication, API token validation, or CSRF protection.
 ### Cluster nodes
 
 These routes require an authorized server admin API token. Node identity settings are local to the
-authenticated node; changing them returns `restart_required: true`.
+authenticated node and take effect before the next heartbeat; identity changes do not require a
+restart.
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/v1/server/{admin_path}/nodes` | List nodes with heartbeat status, uptime, version, and last-seen time |
 | `GET` | `/api/v1/server/{admin_path}/nodes/{node}` | Read safe node, system, database, and Tor details |
-| `GET` | `/api/v1/server/{admin_path}/nodes/settings` | Read this node's ID and display name |
-| `PATCH` | `/api/v1/server/{admin_path}/nodes/settings` | Update this node's ID and display name |
-| `POST` | `/api/v1/server/{admin_path}/nodes/token` | Create a one-time cluster join token |
+| `GET` | `/api/v1/server/{admin_path}/nodes/settings` | Read this node's ID, display name, and public URL |
+| `PATCH` | `/api/v1/server/{admin_path}/nodes/settings` | Update this node's identity and public URL |
+| `POST` | `/api/v1/server/{admin_path}/nodes/tokens` | Create a hostname-bound one-time cluster join token |
 | `POST` | `/api/v1/server/{admin_path}/nodes/leave` | Remove this node from cluster membership |
 | `POST` | `/api/v1/server/{admin_path}/nodes/join` | HTTPS-only, one-time node enrollment; publishes encrypted bootstrap configuration |
 
-The settings body is `{"node_id":"node-1","display_name":"Weather node 1"}`. Empty identity
-values restore the hostname default. Node IDs accept letters, numbers, dots, underscores, and
-hyphens; duplicate IDs are rejected.
+The settings response is `{"id":"node-1","display_name":"Weather node 1","public_url":"https://node1.example.com"}`.
+`PATCH` accepts `display_name` and `public_url`; `id` is changeable only before the node joins.
+Node IDs are unique lowercase labels of 1–63 letters, digits, or hyphens. The public URL must use
+HTTPS and a publicly reachable DNS name; it is checked with a five-second request to this node's
+`/server/healthz`, without redirects and with normal TLS certificate validation.
+
+Create a join token with `{"hostname":"node2.example.com","label":"optional operator label"}`.
+The hostname is required and bound to the token. The response includes the token, hostname, label,
+and expiry; the token value is returned once and only its hash is stored in `cluster_join_tokens`.
+The join request itself contains only `token`, `version`, and `hostname`; identity is read from
+the joining node's local Node Identity settings after bootstrap.
 
 ## Content Negotiation
 
