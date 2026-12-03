@@ -756,7 +756,7 @@ curl -q -LSsf https://wthr.top/api/v1/weather/New%20York
 curl -q -LSsf "https://wthr.top/api/v1/forecasts?lat=40.7128&lon=-74.0060"
 
 # Get earthquakes
-curl -q -LSsf "https://wthr.top/api/v1/earthquakes?min_magnitude=4.0"
+curl -q -LSsf "https://wthr.top/api/v1/earthquakes?feed=4.5_day"
 
 # Login
 curl -q -LSsf -X POST https://wthr.top/api/v1/server/auth/login \

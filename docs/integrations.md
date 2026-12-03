@@ -149,7 +149,7 @@ curl -q -LSsf "$WTHR_URL/api/v1/weather?location=New+York"
 curl -q -LSsf "$WTHR_URL/api/v1/severe-weather?country=US"
 
 # Earthquake data
-curl -q -LSsf "$WTHR_URL/api/v1/earthquakes?minmagnitude=5"
+curl -q -LSsf "$WTHR_URL/api/v1/earthquakes?feed=significant_day"
 ```
 
 For authenticated endpoints, pass the session token as a Bearer token:
