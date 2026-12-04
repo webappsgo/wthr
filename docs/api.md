@@ -745,6 +745,22 @@ Regenerating recovery keys at `POST /api/v1/users/security/recovery/regenerate` 
 `current_password` and also `totp_code` when TOTP is enabled. A passkey-only account can regenerate
 keys with its password. The replacement keys are returned once; all previous keys stop working.
 
+### User settings
+
+These routes require the signed-in user's session or user Bearer token. Each resource is flat;
+settings sections are not nested together. `PATCH` accepts only fields from that resource, preserves
+omitted fields, returns `400` for unknown fields, and returns `422` for invalid values.
+
+| Method | Path | Fields |
+|--------|------|--------|
+| `GET` / `PATCH` | `/api/v1/users/settings` | Account: `display_name`, `bio`, `location`, `website`, `timezone` |
+| `GET` / `PATCH` | `/api/v1/users/settings/privacy` | Privacy: `visibility`, `show_email`, nullable `use_tor_network` |
+| `GET` / `PATCH` | `/api/v1/users/settings/appearance` | Appearance: `theme`, `font_size`, `date_format`, `time_format`, `reduce_motion` |
+
+`website` must be an HTTPS URL or empty. `timezone` is an IANA name or `null` for automatic
+server-timezone fallback. Appearance values are validated against the supported theme, font-size,
+date-format, and time-format choices.
+
 ### Operator Token
 
 Admin session or admin token required. The value is never returned by a read.

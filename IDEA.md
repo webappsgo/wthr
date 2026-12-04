@@ -800,6 +800,10 @@ Route-specific request fields and response examples are documented in `docs/api.
 | DELETE | `/api/{api_version}/users/sessions/{id}` | User session or user Bearer token required | Delete sessions data | Path/query parameters shown in route; no body | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/users/settings` | User session or user Bearer token required | Read settings data | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | PATCH | `/api/{api_version}/users/settings` | User session or user Bearer token required | Update settings data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
+| GET | `/api/{api_version}/users/settings/appearance` | User session or user Bearer token required | Read appearance settings | Path/query parameters shown in route; no body | Flat appearance settings or a documented API error | - (Authenticated) |
+| PATCH | `/api/{api_version}/users/settings/appearance` | User session or user Bearer token required | Partially update appearance settings | Partial appearance settings object; unknown fields return `400`, invalid values `422` | Updated flat appearance settings or a documented API error | — |
+| GET | `/api/{api_version}/users/settings/privacy` | User session or user Bearer token required | Read privacy settings | Path/query parameters shown in route; no body | Flat privacy settings or a documented API error | - (Authenticated) |
+| PATCH | `/api/{api_version}/users/settings/privacy` | User session or user Bearer token required | Partially update privacy settings | Partial `visibility`, `show_email`, and nullable `use_tor_network`; unknown fields return `400`, invalid values `422` | Updated flat privacy settings or a documented API error | — |
 | GET | `/api/{api_version}/users/subscriptions` | User session or user Bearer token required | Read subscriptions data | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | POST | `/api/{api_version}/users/subscriptions` | User session or user Bearer token required | Create or submit subscriptions data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | PUT | `/api/{api_version}/users/subscriptions/{id}` | User session or user Bearer token required | Replace subscriptions data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
@@ -1019,7 +1023,9 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/users/security/recovery-keys/ack` | POST | Signed-in user form action for users/security/recovery-keys/ack |
 | `/users/security/recovery/regenerate` | POST | Signed-in user form action for users/security/recovery/regenerate |
 | `/users/settings/appearance` | GET | Signed-in user page or resource for users/settings/appearance |
+| `/users/settings/appearance` | POST | Signed-in user form action for users/settings/appearance |
 | `/users/settings/privacy` | GET | Signed-in user page or resource for users/settings/privacy |
+| `/users/settings/privacy` | POST | Signed-in user form action for users/settings/privacy |
 | `/users/tokens` | GET | Signed-in user page or resource for users/tokens |
 | `/users/tokens` | POST | Signed-in user form action for users/tokens |
 | `/users/tokens/{token_id}/delete` | POST | Signed-in user form action for users/tokens/{token_id}/delete |
