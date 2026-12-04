@@ -42,6 +42,21 @@ authentication, throttling, and malformed requests that fail before execution re
 status and canonical API error body. The committed `schema.graphql` and OpenAPI JSON are generated
 candidates and are checked for drift during builds, tests, and provider workflows.
 
+### Server Admin email template tests
+
+`POST /api/v1/server/{admin_path}/email/templates/{name}/test` sends one real test message
+using the saved/default template or the optional unsaved `subject` and `body` values. The JSON
+body requires a valid `to` address. Sample values are substituted and the subject is prefixed
+with `[TEST]`. Success returns `sent_to`, `template`, and `subject`; invalid values return `422`,
+and unavailable SMTP returns `503`. Successful sends write the `email.template_test` audit event.
+The session-authenticated form route is `POST /server/{admin_path}/email/templates/{name}/test`;
+it submits the current editor fields and defaults the recipient field to the signed-in admin's
+email address. Previewing is separate and never sends mail: `POST
+/api/v1/server/{admin_path}/email/templates/{name}/preview` accepts optional unsaved `subject` and
+`body` values and returns the rendered `template`, `subject`, and `body`; the session-authenticated
+form route `POST /server/{admin_path}/email/templates/{name}/preview` answers with the editor and
+rendered preview at status `200`, without saving either value.
+
 ### Server information endpoints
 
 | Route | Description |
@@ -109,6 +124,34 @@ status capability is accepted only through the CSRF-protected form at
 `database_vacuum` maintenance task for local SQLite databases and returns `202 Accepted`.
 The request does not run `VACUUM`; the disabled-by-default scheduler task performs it in the
 background outside a transaction. The route is unavailable for remote databases.
+
+### Server Admin compliance API
+
+These routes are mounted at `/api/v1/server/{admin_path}/compliance` and require a Server Admin
+Bearer token. The configured `admin_path` replaces the placeholder. Compliance standards are
+disabled by default. Report generation is queued and returns `202 Accepted`; poll its report route
+until it returns the completed JSON report. Breach reports support `format=json` or `format=md` and
+an enabled standard selected with `authority`.
+
+| Method and route | Description |
+|------------------|-------------|
+| `GET /api/v1/server/{admin_path}/compliance` | Read enabled standards, control assessment, and breach count |
+| `GET /api/v1/server/{admin_path}/compliance/standards` | List available standards and enabled state |
+| `PATCH /api/v1/server/{admin_path}/compliance/standards` | Enable or disable a standard |
+| `POST /api/v1/server/{admin_path}/compliance/report` | Queue a report for all enabled standards or the requested enabled `standard` |
+| `GET /api/v1/server/{admin_path}/compliance/report/{report_id}` | Poll a queued report or download its completed JSON snapshot |
+| `GET /api/v1/server/{admin_path}/compliance/audit` | List compliance audit events |
+| `GET /api/v1/server/{admin_path}/compliance/breaches` | List breach records |
+| `POST /api/v1/server/{admin_path}/compliance/breaches` | Record a breach |
+| `GET /api/v1/server/{admin_path}/compliance/breaches/{breach_id}` | Read a breach |
+| `PATCH /api/v1/server/{admin_path}/compliance/breaches/{breach_id}` | Update investigation details and status |
+| `GET /api/v1/server/{admin_path}/compliance/breaches/{breach_id}/affected` | List affected users |
+| `GET /api/v1/server/{admin_path}/compliance/breaches/{breach_id}/timeline` | Read the breach timeline |
+| `GET /api/v1/server/{admin_path}/compliance/breaches/{breach_id}/report` | Download an authority report using `authority` and `format` query parameters |
+| `POST /api/v1/server/{admin_path}/compliance/breaches/{breach_id}/investigate` | Start or update investigation |
+| `POST /api/v1/server/{admin_path}/compliance/breaches/{breach_id}/contain` | Mark a breach contained |
+| `POST /api/v1/server/{admin_path}/compliance/breaches/{breach_id}/notify` | Queue affected-user notifications |
+| `POST /api/v1/server/{admin_path}/compliance/breaches/{breach_id}/resolve` | Resolve a breach with root-cause and remediation details |
 
 ### First-run setup API
 
@@ -682,7 +725,7 @@ immediately and the replacement is returned once. `DELETE /api/v1/users/tokens/{
 revokes that user's token.
 
 `GET /api/v1/users/security/passkeys` lists the caller's passkeys. Registration uses
-`POST /api/v1/users/security/passkeys/registration/start` with `password`, followed by
+`POST /api/v1/users/security/passkeys/registration/start` with `current_password`, followed by
 `POST /api/v1/users/security/passkeys/registration/complete` with the challenge ID, WebAuthn
 credential, and name. Completion returns the recovery keys once and leaves the new passkey pending
 until `POST /api/v1/users/security/recovery-keys/ack` confirms they were saved. An unacknowledged
@@ -690,12 +733,17 @@ registration expires after 15 minutes. `DELETE /api/v1/users/security/passkeys/{
 revokes an owned passkey; the browser settings page provides a CSRF-protected revoke form. Passkey
 IDs are opaque and are never the WebAuthn credential IDs.
 
-User TOTP uses a pending setup sequence. `POST /api/v1/users/security/2fa/start` accepts the
-current `password` and returns the secret and QR payload; the pending secret expires after 15
+User TOTP uses a pending setup sequence. `POST /api/v1/users/security/2fa/start` accepts
+`current_password` and returns the secret and QR payload; the pending secret expires after 15
 minutes. `POST /api/v1/users/security/2fa/verify` accepts the six-digit code and returns recovery
 keys once with an `acknowledgement_id`. TOTP stays inactive until
 `POST /api/v1/users/security/recovery-keys/ack` acknowledges those keys. Each account may have one
 pending MFA enrollment; starting TOTP or passkey enrollment invalidates the other pending setup.
+Disabling TOTP at `POST /api/v1/users/security/2fa/disable` requires `current_password` and exactly
+one of `totp_code` or `recovery_key`; a recovery key is consumed atomically and cannot be replayed.
+Regenerating recovery keys at `POST /api/v1/users/security/recovery/regenerate` requires
+`current_password` and also `totp_code` when TOTP is enabled. A passkey-only account can regenerate
+keys with its password. The replacement keys are returned once; all previous keys stop working.
 
 ### Operator Token
 

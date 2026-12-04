@@ -45,6 +45,10 @@ https://wthr.top
 - LDAP and OIDC single sign-on for user accounts
 - SAML single sign-on with configurable providers
 - User self-service: change email/password, manage sessions, download data, delete account
+- Email verification for new accounts and email changes, with operator-configurable registration modes
+- Account security: passkeys, TOTP, one-time recovery keys, and fresh identity checks for sensitive actions
+- Privacy and compliance controls for configurable standards, audit trails, data requests, and breach response
+- Encrypted backups, scheduled retention, integrity verification, and controlled restore workflows
 - Admin panel: dashboard, server/security/network config, users, notifications, scheduler, cluster, help
 - GraphQL API alongside the REST and Swagger surfaces
 

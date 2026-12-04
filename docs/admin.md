@@ -501,6 +501,22 @@ Restoring on the same server replaces its configuration and database state witho
 new setup token. Restoring to a new server generates a one-time setup token for primary-admin
 reauthentication; the existing password and settings remain in the restored database.
 
+### Compliance and breach response
+
+Open **Admin Panel** → **Compliance** to review implementation checks, enable or disable supported
+standards, queue a report, and review recorded incidents. The assessment describes configured
+controls; it is not a certification. Standards are disabled by default and are saved to
+`yaml.d/privacy.yml`. Enabling any standard also requires encrypted backups; configure the backup
+password on the Backup page before creating manual backups or allowing scheduled backups to run.
+
+The breach history lists incidents and notification deadlines. From a breach record, Server Admins
+can add investigation notes, record containment and remediation, queue affected-user notices, and
+download a JSON or Markdown authority report for an enabled standard. The public admin API exposes
+the same compliance status and incident operations under
+`/api/v1/server/{admin_path}/compliance`; see the [compliance API reference](api.md#server-admin-compliance-api)
+for routes and request behavior. Reports and incident changes are recorded in the compliance audit
+trail.
+
 ### Notifications
 
 Manage admin panel notifications.
