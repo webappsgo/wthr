@@ -8,11 +8,14 @@ Default path: `/server/administration` (the operator may configure another admin
 
 ### First-Time Setup
 
-On first run, Weather Service displays a one-time setup token in the server
-console. Enter that token at the configured admin path to open the setup wizard:
+On first run, Weather Service stores only the setup token's SHA-256 hash and
+displays the plaintext once on an interactive operator terminal. It never
+prints the token to service-manager output, logs, or another non-interactive
+stream. If no terminal is available, root can rotate the pending token later
+with `wthr --maintenance setup-token` from an interactive terminal.
 
 1. Navigate to `/server/administration` in your browser
-2. Enter the setup token shown in the server console
+2. Enter the setup token shown on the operator terminal
 3. Create the primary admin account:
    - Admin username (default: `steward`; changeable)
    - Strong password (min 12 characters)
@@ -148,6 +151,12 @@ a restart. Public URLs must use HTTPS and a globally reachable DNS name, and are
 the node's healthy `/server/healthz` endpoint. **Nodes → Add Node** binds a short-lived token to a
 required hostname and optional label. The token is shown once; a joining node sends only that
 token, its version, and the bound hostname, then enrolls its own saved identity after bootstrap.
+
+For unattended enrollment, set `CLUSTER_API_KEY` and `CLUSTER_API_SERVER` on an unjoined node.
+The server retries primary discovery and enrollment when the primary is unavailable. Until it
+joins, health checks remain available while application routes return `503 Service Unavailable`.
+The global key never expires and grants unlimited admin authentication; remove it from **Nodes →
+Settings** when automation no longer needs it.
 
 Mixed Mode configures additional node-local replicas in `server.yml` under
 `server.database.replicas`. Supported replicas include SQLite, PostgreSQL, MySQL, MariaDB, and
@@ -673,13 +682,22 @@ The admin panel is fully responsive and works on:
 
 ### Forgot Admin Password
 
-**Problem:** Cannot remember admin password
+**Problem:** The primary admin cannot sign in and has lost the password or API token.
 
 **Solution:**
-1. Stop the server
-2. Run the recovery reset as root or with a valid setup token: `wthr --maintenance setup`. It removes every admin account, API token, passkey and admin session, keeps all user accounts, user data and settings, and prints a new one-time setup token
-3. Start the server, open the admin URL and enter the setup token
-4. Create the new admin account in the setup wizard
+1. On the server, run `wthr --maintenance setup` as root and confirm the
+   selected recovery scope. The `credentials` scope recovers the primary
+   admin's password and profile API token together; `mfa` is a separate,
+   explicitly confirmed recovery. Other admin and user accounts, data, and
+   configuration remain intact.
+2. Open the admin URL and enter the one-time setup token on the recovery page.
+3. Set a new password for the existing primary admin and retrieve the
+   replacement API token.
+
+Setup tokens are disclosed only once on an interactive operator terminal. If
+the token was not visible, root can rotate a pending token with
+`wthr --maintenance setup-token` from an interactive terminal. Rotation stops
+after setup completes; the plaintext token is never written to logs or files.
 
 ### Settings Not Saving
 

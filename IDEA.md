@@ -82,7 +82,7 @@ All weather data sources are free/public APIs and require no operator API keys o
 - **Title:** `Weather Forecast` (`index.page_heading`)
 - **Description:** `Get accurate weather forecasts for any location` (`index.page_subtitle`)
 - **Sections, in order:**
-  - `weather_lookup`: “Weather Forecasts”, using the `Weather lookup` component
+  - `weather_lookup`: “Search locations”, using the `Weather lookup` component
   - `current_weather`: “Current Weather”, using the `Current weather` component when a location is available
   - `forecast`: “Forecast”, using the `Forecast` component when weather data is available
 
