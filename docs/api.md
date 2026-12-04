@@ -822,9 +822,12 @@ restart.
 | `GET` | `/api/v1/server/{admin_path}/nodes/{node}` | Read safe node, system, database, and Tor details |
 | `GET` | `/api/v1/server/{admin_path}/nodes/settings` | Read this node's ID, display name, and public URL |
 | `PATCH` | `/api/v1/server/{admin_path}/nodes/settings` | Update this node's identity and public URL |
+| `PUT` | `/api/v1/server/{admin_path}/nodes/api-key` | Replace the cluster automation key; only its hash is stored |
+| `DELETE` | `/api/v1/server/{admin_path}/nodes/api-key` | Remove the cluster automation key without affecting joined nodes |
 | `POST` | `/api/v1/server/{admin_path}/nodes/tokens` | Create a hostname-bound one-time cluster join token |
 | `POST` | `/api/v1/server/{admin_path}/nodes/leave` | Remove this node from cluster membership |
 | `POST` | `/api/v1/server/{admin_path}/nodes/join` | HTTPS-only, one-time node enrollment; publishes encrypted bootstrap configuration |
+| `GET` | `/api/v1/server/cluster/identity` | Cluster API key authenticated identity and primary join endpoint for automated enrollment |
 
 The settings response is `{"id":"node-1","display_name":"Weather node 1","public_url":"https://node1.example.com"}`.
 `PATCH` accepts `display_name` and `public_url`; `id` is changeable only before the node joins.
