@@ -64,22 +64,44 @@ candidates and are checked for drift during builds, tests, and provider workflow
 
 These anonymous telemetry endpoints accept browser reports and return `204 No Content` for
 supported media types, including malformed payloads. Unsupported media types return `415`,
-unknown report names return `404`, unsupported methods return `405`, and rate-limited requests
-return `429`. Reports are sanitized and appended to logs only; they are not stored in the
-application database and are never echoed to the caller.
+unknown report names return `404`, and unsupported methods return `405`. Requests share a
+per-IP rate limit across report types. The server allow-lists and sanitizes report fields before
+appending them to the operational log; it never writes report data to the application database
+or returns report content to the caller. Source IPs are daily-hashed when configured.
 
-| Route | Content type | Log |
-|-------|--------------|-----|
-| `POST /api/v1/server/reports/csp` | `application/csp-report` or `application/reports+json` | `security.log` |
-| `POST /api/v1/server/reports/nel` | `application/reports+json` | `security.log` |
-| `POST /api/v1/server/reports/deprecation` | `application/reports+json` | `server.log` |
-| `POST /api/v1/server/reports/intervention` | `application/reports+json` | `server.log` |
-| `POST /api/v1/server/reports/crash` | `application/reports+json` | `server.log` |
-| `POST /api/v1/server/reports/error` | `application/json` | `security.log` |
-| `POST /api/v1/server/reports/default` | `application/reports+json` | `server.log` |
+| Route | Content type | Log event and file |
+|-------|--------------|--------------------|
+| `POST /api/v1/server/reports/csp` | `application/csp-report` or `application/reports+json` | `security.csp_violation` in `security.log` |
+| `POST /api/v1/server/reports/nel` | `application/reports+json` | `security.browser_report_received` in `security.log` |
+| `POST /api/v1/server/reports/deprecation` | `application/reports+json` | `security.browser_report_received` in `server.log` |
+| `POST /api/v1/server/reports/intervention` | `application/reports+json` | `security.browser_report_received` in `server.log` |
+| `POST /api/v1/server/reports/crash` | `application/reports+json` | `security.browser_report_received` in `server.log` |
+| `POST /api/v1/server/reports/error` | `application/json` | `security.browser_report_received` in `security.log` |
+| `POST /api/v1/server/reports/default` | `application/reports+json` | `security.browser_report_received` in `server.log` |
 
 Operators review sanitized entries in the authenticated Admin Log Viewer using the `q`,
 `since`, and `until` filters. There is no separate reports page.
+
+### User data requests
+
+Fresh identity verification is session-bound and expires after 15 minutes. Users with two-factor
+authentication enabled must also provide a current TOTP code, unused recovery key, or passkey
+assertion. A successful `POST /api/v1/users/reauthenticate` issues one proof for a single request.
+Passkey reauthentication uses `POST /api/v1/users/reauthenticate/passkey/challenge` before the
+proof request.
+
+| Route | Description |
+|-------|-------------|
+| `POST /api/v1/users/data/export` | Queue the caller's export; returns `202` with `request_id` and `status_url` |
+| `GET /api/v1/users/data/requests/{request_id}` | Read the caller's request state |
+| `GET /api/v1/users/data/export/{id}` | Download the caller's ready export |
+| `POST /api/v1/users/data/delete` | Queue account deletion after `{"confirm":true}` and fresh identity verification; returns a one-time status capability |
+| `POST /api/v1/users/data/delete/{request_id}/cancel` | Cancel a queued deletion after fresh identity verification |
+
+Exports contain only the authenticated user's profile and owned records, are encrypted at rest,
+and expire seven days after readiness. Deletion has a 24-hour cooling-off period. The one-time
+status capability is accepted only through the CSRF-protected form at
+`GET/POST /users/data/requests/{request_id}/status`; it is not placed in a URL.
 
 ### Server Admin database maintenance
 
