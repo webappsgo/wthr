@@ -106,8 +106,9 @@ The client binary (`wthr-cli`) reads these environment variables
 
 These are the complete client configuration environment overrides. The default
 location is read from `cli.yml` or supplied with a command flag.
-`WTHR_OUTPUT_COLOR` accepts `auto`, `yes`, or `no`; `WTHR_OUTPUT_EMOJI`
-accepts a boolean and is subject to the terminal and `TERM=dumb` output gates.
+`WTHR_OUTPUT_COLOR` accepts `auto` or a boolean value; `WTHR_OUTPUT_EMOJI`
+accepts a boolean. A non-empty `NO_COLOR`, non-TTY stdout, and `TERM=dumb`
+follow the shared output gates; preferences cannot override those gates.
 
 Client update behavior can also be set in `cli.yml`:
 

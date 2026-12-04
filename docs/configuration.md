@@ -118,6 +118,11 @@ shown in logs or admin responses.
 | `DAEMON` | Run in background/daemon mode |
 | `NO_COLOR` | Disable ANSI colors and emoji in output |
 | `TERM` | Terminal type (`dumb` forces plain CLI output) |
+| `WTHR_OUTPUT_COLOR` | Set the terminal color preference to `auto` or a boolean value |
+| `WTHR_OUTPUT_EMOJI` | Enable or disable terminal emoji with a boolean value |
+
+The output variables apply to the server and CLI. A non-empty `NO_COLOR`,
+non-TTY stdout, and `TERM=dumb` take precedence over configured preferences.
 
 ### First-run database selection
 
