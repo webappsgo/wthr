@@ -1,6 +1,6 @@
 # TODO.AI.md
 
-- [ ] Implement PART 34 automated cluster enrollment, including the global cluster key lifecycle, constant-time admin authentication, identity route, safe primary discovery, and retrying background join.
+- [ ] Complete PART 34 automated cluster enrollment, including the global cluster key lifecycle, constant-time admin authentication, identity route, safe primary discovery, retrying background join, and `cluster_join` maintenance behavior that prevents application data from being served before enrollment.
 - [ ] Implement the PART 8 / PART 10 remote-database SQLite mirror, degraded write journal, conflict-safe replay, full resynchronization, health state, alerts, and admin banner.
 - [ ] Implement AI.md PART 2 / PART 10 libSQL/Turso remote-only support for Single Instance mode, including secure URL/token normalization, prefixed schemas, and configuration documentation.
 - [ ] Move process startup and graceful shutdown out of `src/main.go` into the prescribed testable `src/app` package, keeping `main()` limited to loading configuration/build metadata and calling `app.Run`.
