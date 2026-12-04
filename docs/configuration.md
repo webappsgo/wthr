@@ -340,6 +340,10 @@ usage threshold, repeats at most once per interval, and clears after usage is
 five percentage points below the threshold. These checks run through the
 built-in `database_check` and `disk_check` scheduler tasks.
 
+The public `/server/healthz` endpoint reads cached database, cache, disk,
+scheduler, and cluster checks. The `health_probe` task refreshes that snapshot
+every 30 seconds; health requests do not run those probes themselves.
+
 
 ### Metrics
 
