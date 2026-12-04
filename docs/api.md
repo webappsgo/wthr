@@ -82,7 +82,8 @@ supported media types, including malformed payloads. Unsupported media types ret
 unknown report names return `404`, and unsupported methods return `405`. Requests share a
 per-IP rate limit across report types. The server allow-lists and sanitizes report fields before
 appending them to the operational log; it never writes report data to the application database
-or returns report content to the caller. Source IPs are daily-hashed when configured.
+or returns report content to the caller. Security logs and per-IP rate limits retain the real
+client address; access is controlled through log permissions and retention.
 
 | Route | Content type | Log event and file |
 |-------|--------------|--------------------|
