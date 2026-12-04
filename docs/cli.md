@@ -97,11 +97,17 @@ The client binary (`wthr-cli`) reads these environment variables
 | Variable | Purpose |
 |----------|---------|
 | `WTHR_SERVER_PRIMARY` | Default server URL to connect to |
-| `WTHR_TOKEN` | API token for authenticated requests |
+| `WTHR_SERVER_TIMEOUT` | Request timeout |
+| `WTHR_TOKEN` | API token for authenticated requests; the environment value is never saved to `cli.yml` |
 | `WTHR_OUTPUT_FORMAT` | Default output format (e.g. `json`, `text`) |
+| `WTHR_OUTPUT_COLOR` | Color output mode |
+| `WTHR_OUTPUT_EMOJI` | Enable or disable emoji in output |
 | `WTHR_DEBUG` | Enable client debug output |
-| `MYLOCATION_NAME` | Default location name for weather lookups |
-| `MYLOCATION_ZIP` | Default ZIP/postal code for weather lookups |
+
+These are the complete client configuration environment overrides. The default
+location is read from `cli.yml` or supplied with a command flag.
+`WTHR_OUTPUT_COLOR` accepts `auto`, `yes`, or `no`; `WTHR_OUTPUT_EMOJI`
+accepts a boolean and is subject to the terminal and `TERM=dumb` output gates.
 
 Client update behavior can also be set in `cli.yml`:
 

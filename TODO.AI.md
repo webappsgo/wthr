@@ -1,5 +1,8 @@
 # TODO.AI.md
 
-- [ ] Finish PART 16 page-shell, responsive, keyboard, RTL, JavaScript-disabled, theme, accessibility, and stress-content verification. The shared consent/update banner dock, site footer, and Help-only install flow were updated but are not yet validated.
-- [ ] Continue checking the current AI.md implementation and documentation requirements against the source and pages; fix every concrete gap as it is found.
-- [ ] Raise aggregate Go test coverage from 49.0% to the required 60% and pass the complete test, lint, documentation, browser, runtime-image, and provider CI checks; then commit and push from `main` and resolve provider CI failures.
+- [ ] Implement PART 34 automated cluster enrollment, including the global cluster key lifecycle, constant-time admin authentication, identity route, safe primary discovery, and retrying background join.
+- [ ] Implement the PART 8 / PART 10 remote-database SQLite mirror, degraded write journal, conflict-safe replay, full resynchronization, health state, alerts, and admin banner.
+- [ ] Refresh installed service definitions during the root startup phase as required by PART 8, without reinstalling, enabling, or restarting the running service.
+- [ ] Complete the PART 16 registered-page browser matrix for responsive layout, keyboard, RTL, JavaScript-disabled, theme, accessibility, and stress content. The focused root page now passes at 320 px in the tested browser run.
+- [ ] Raise aggregate Go test coverage from 49.0% to the required 60% and pass the full test, lint, strict documentation, browser, runtime-image, and provider CI checks; then commit and push from `main` and resolve provider CI failures.
+- [ ] Continue comparing the current AI.md against all source, server pages, and documentation; remove each completed item in the same change that completes it.
