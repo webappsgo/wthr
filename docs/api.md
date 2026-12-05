@@ -36,6 +36,8 @@ GraphQL is query-only at `POST /api/v1/server/graphql`; `GET` accepts a `query` 
 Only public reads are exposed. The `Query` fields are mapped from the public-read rows in
 `IDEA.md`; versioned fields take `apiVersion: String!` plus the route's path and query arguments.
 Successful fields return the REST response's `data` value without the REST `{ok, data}` envelope.
+Queries are limited to a complexity score of 1,000; requests above the limit return HTTP 422
+with the `COMPLEXITY_LIMIT_EXCEEDED` error code.
 Execution errors use `errors[].extensions.code` for the REST error code and
 `errors[].extensions.status` for the REST HTTP status. GraphQL execution responses use HTTP 200;
 authentication, throttling, and malformed requests that fail before execution retain their HTTP
