@@ -43,10 +43,17 @@ chmod +x wthr-cli-linux-amd64
 sudo mv wthr-cli-linux-amd64 /usr/local/bin/wthr-cli
 ```
 
-Configure it against the official server:
+The client resolves its server in this order: `--server`,
+`WTHR_SERVER_PRIMARY`, `DOMAIN` with optional `PORT`, `server.primary` in
+`cli.yml`, configured cluster nodes, then the embedded official site. Each
+candidate must answer `/api/autodiscover` with this project's identity. The
+interactive client opens setup when none passes; noninteractive commands
+report the sources tried and require a valid server.
+
+To select a server explicitly:
 
 ```bash
-wthr-cli --server https://wthr.top --token YOUR_API_TOKEN
+wthr-cli --server "$SERVER_URL" --token "$WTHR_TOKEN"
 ```
 
 Common usage:
@@ -97,6 +104,9 @@ The client binary (`wthr-cli`) reads these environment variables
 | Variable | Purpose |
 |----------|---------|
 | `WTHR_SERVER_PRIMARY` | Default server URL to connect to |
+| `SERVER_PRIMARY` | Generic fallback for `WTHR_SERVER_PRIMARY` |
+| `DOMAIN` | Server host or URL used when `WTHR_SERVER_PRIMARY` is unset |
+| `PORT` | Optional port added to `DOMAIN` |
 | `WTHR_SERVER_TIMEOUT` | Request timeout |
 | `WTHR_TOKEN` | API token for authenticated requests; the environment value is never saved to `cli.yml` |
 | `WTHR_OUTPUT_FORMAT` | Default output format (e.g. `json`, `text`) |
@@ -106,6 +116,11 @@ The client binary (`wthr-cli`) reads these environment variables
 
 These are the complete client configuration environment overrides. The default
 location is read from `cli.yml` or supplied with a command flag.
+
+When an unauthenticated create request returns an `owner_token`, the client
+saves it to `auth.token` in the active `cli.yml` with mode `0600`. It reports
+the save location once and sends the token on later requests. Explicit tokens
+from `--token`, `--token-file`, or `WTHR_TOKEN` are never replaced.
 `WTHR_OUTPUT_COLOR` accepts `auto` or a boolean value; `WTHR_OUTPUT_EMOJI`
 accepts a boolean. A non-empty `NO_COLOR`, non-TTY stdout, and `TERM=dumb`
 follow the shared output gates; preferences cannot override those gates.
