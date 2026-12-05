@@ -50,6 +50,13 @@ candidate must answer `/api/autodiscover` with this project's identity. The
 interactive client opens setup when none passes; noninteractive commands
 report the sources tried and require a valid server.
 
+`WTHR_SERVER_PRIMARY` selects this project's server for one run and is checked
+before `DOMAIN`. `DOMAIN` is the server host or full URL, optionally with
+`PORT`, shared by the server and clients in the same container or CI job. Both
+values are validated through `/api/autodiscover` and neither is saved. For the
+API token, `WTHR_TOKEN` takes precedence over the generic `TOKEN`; neither
+environment value is written to `cli.yml`.
+
 To select a server explicitly:
 
 ```bash
@@ -104,11 +111,11 @@ The client binary (`wthr-cli`) reads these environment variables
 | Variable | Purpose |
 |----------|---------|
 | `WTHR_SERVER_PRIMARY` | Default server URL to connect to |
-| `SERVER_PRIMARY` | Generic fallback for `WTHR_SERVER_PRIMARY` |
 | `DOMAIN` | Server host or URL used when `WTHR_SERVER_PRIMARY` is unset |
 | `PORT` | Optional port added to `DOMAIN` |
 | `WTHR_SERVER_TIMEOUT` | Request timeout |
 | `WTHR_TOKEN` | API token for authenticated requests; the environment value is never saved to `cli.yml` |
+| `TOKEN` | Generic fallback for `WTHR_TOKEN`; never saved to `cli.yml` |
 | `WTHR_OUTPUT_FORMAT` | Default output format (e.g. `json`, `text`) |
 | `WTHR_OUTPUT_COLOR` | Color output mode |
 | `WTHR_OUTPUT_EMOJI` | Enable or disable emoji in output |
