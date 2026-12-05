@@ -704,7 +704,7 @@ mounted only when `server.healthz.root.enabled` is true (default: false).
 }
 ```
 
-The overall `status` is `healthy`, `degraded`, `restart_required`, `maintenance`, `shutting_down` or `unhealthy`. It is `unhealthy` (HTTP 503) only when the database or disk fails or the server is still initializing.
+The overall `status` is `healthy`, `degraded`, `restart_required`, `maintenance`, `shutting_down` or `unhealthy`. It is `unhealthy` (HTTP 503) only when the database or disk fails or the server is still initializing. `degraded_reasons` appears only with `degraded` when no component check explains it; values include `server_token_invalid` and `secrets_unreadable`.
 
 **Tor and I2P status.** `features.tor.status` and `features.i2p.status` are always exactly one of four words, never free text. No error message, path or exit code appears in a health response; the detail goes to the server log.
 
@@ -773,7 +773,7 @@ Admin session or admin token required. The value is never returned by a read.
 | `GET` | `/api/v1/server/{admin_path}/security/operator-token` | The masked operator token and whether one is configured |
 | `POST` | `/api/v1/server/{admin_path}/security/operator-token` | Regenerate it. Body `{"current_password": "..."}`; the new value is returned once in `data.token` and the previous value stops working at once |
 
-The operator token itself is presented as `Authorization: Bearer tok_...` on the `/debug/*` endpoints.
+The operator token itself is presented as `Authorization: Bearer adm_...` on the `/debug/*` endpoints.
 
 ### Rate limit settings
 

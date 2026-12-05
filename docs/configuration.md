@@ -47,7 +47,7 @@ A large configuration may be split into files in `{config_dir}/yaml.d/`, next to
 | Keys | The same dotted paths as `server.yml`; any section may live in any file |
 | Validation | The merged result is validated like any config. An error names the file, line and key; a duplicate key inside one file is an error |
 | Reload | `server.yml` and `yaml.d/` are watched. A change, add or remove re-merges everything. If the merged result is invalid, the last good configuration stays active and the error is logged |
-| Generated values | The saved random port and `server.token` are written only to `server.yml`. If a drop-in sets the same key, the drop-in wins and the startup log says which file did |
+| Generated values | The saved random port is written to `server.yml`; the operator token `server.token` is stored in `secrets.yml`. Secrets take precedence over `yaml.d/` values |
 | Permissions | A drop-in that is group or world writable is refused. Use `0600` for files that hold secrets |
 | Backup | `{config_dir}/yaml.d/` is included in backups whenever it exists |
 

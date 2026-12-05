@@ -230,13 +230,12 @@ unsigned and is treated as logged out, so users and admins sign in once more.
 The operator token is one global credential for the `/debug/*` endpoints and operator-only
 operations. It is a server setting, not a user account.
 
-- It is `server.token` in `server.yml`: `tok_` followed by 32 random base62 characters. It is
-  generated on first start when the key is absent or empty, saved back to `server.yml` (mode
-  `0600`) and printed once in the startup output.
+- It is `server.token` in `secrets.yml`: `adm_` followed by 32 random base62 characters. It is
+  generated on first start when the key is absent or empty, saved with mode `0600`, and printed
+  once as `Admin token (shown once): adm_...` immediately after the startup banner.
 - Only `SHA-256(server.token)` is kept in memory. A presented token is hashed and compared in
-  constant time. The raw value is never logged after that first print, never returned by an API and
-  never included in a backup export.
-- Send it as `Authorization: Bearer tok_...`. `--debug` turns the debug endpoints on; it never
+  constant time. The raw value is never logged, returned by an API, or included in a backup export.
+- Send it as `Authorization: Bearer adm_...`. `--debug` turns the debug endpoints on; it never
   replaces the token.
 - `GET /debug/components` renders the shared and weather component gallery in dark/light themes
   and left-to-right/right-to-left directions for browser review.
@@ -246,7 +245,9 @@ operations. It is a server setting, not a user account.
   records `security.operator_token_regenerated` in the audit log, shows the new value once and stops
   the previous value working at once. The same action is `POST
   /api/v1/server/{admin_path}/security/operator-token` with `{"current_password": "..."}`.
-- You can also blank `server.token` and restart to get a new value.
+- You can also blank `server.token` in `secrets.yml` and restart to get a new value.
+- A nonempty token with the wrong format is preserved and fails closed. Startup logs one error naming
+  `server.token` without its value, and health reports `degraded_reasons: [server_token_invalid]`.
 
 ---
 
