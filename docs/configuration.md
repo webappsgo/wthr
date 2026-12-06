@@ -53,6 +53,13 @@ A large configuration may be split into files in `{config_dir}/yaml.d/`, next to
 
 The admin panel writes core server settings to `server.yml` and stores the scheduled-backup password encrypted in `secrets.yml`. A setting that a drop-in file sets is owned by that file (`set by yaml.d/20-mail.yml`); edit the drop-in instead. The startup log lists each loaded drop-in in order at info level and, with debug enabled, names the file that won for every overridden key. Secret values are never logged.
 
+If `secrets.yml` cannot be read or parsed, startup keeps the file untouched and
+continues with the last valid secrets loaded by this process. On a first start
+with no valid copy, secrets are unavailable and the server does not generate or
+write replacements. Health reports `degraded_reasons: [secrets_unreadable]`,
+and one error log names the file and parser line. Fix the file and reload the
+configuration or restart the server to restore secret access.
+
 Contact webhook endpoints are configured as `server.contact.<role>.webhooks.<transport>`.
 Both each endpoint and its 32-byte signing key are stored in `secrets.yml` under those
 dotted paths, with the key named `<transport>_secret`; the file is mode `0600`. Keys are

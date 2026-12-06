@@ -958,7 +958,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/feed.xml` | GET | Public discovery or site metadata resource at feed.xml |
 | `/feed.xml` | HEAD | HTTP metadata response for feed.xml |
 | `/llms.txt` | GET | Public discovery or site metadata resource at llms.txt |
-| `/locales/{file}` | GET | Public static or downloadable resource at locales/file |
+| `/locales/{lang}.json` | GET | Public static translation asset for a supported embedded language; unknown languages return 404 |
 | `/manifest.json` | GET | Public discovery or site metadata resource at manifest.json |
 | `/notifications` | GET | Public page or resource for notifications |
 | `/robots.txt` | GET | Public discovery or site metadata resource at robots.txt |

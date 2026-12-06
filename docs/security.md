@@ -249,6 +249,15 @@ operations. It is a server setting, not a user account.
 - A nonempty token with the wrong format is preserved and fails closed. Startup logs one error naming
   `server.token` without its value, and health reports `degraded_reasons: [server_token_invalid]`.
 
+If `secrets.yml` cannot be read or parsed, the server never replaces it with
+defaults. A running process keeps the last valid secrets it loaded; a process
+with no valid copy treats every secret as unavailable and disables operator
+authentication. It does not generate or persist replacement credentials while
+the file is unreadable. Health reports
+`degraded_reasons: [secrets_unreadable]`, and one error names the file and line
+without logging its contents. Repair the file and reload configuration or
+restart the server.
+
 ---
 
 ## CORS
