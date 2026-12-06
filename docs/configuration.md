@@ -43,7 +43,7 @@ A large configuration may be split into files in `{config_dir}/yaml.d/`, next to
 |------|----------|
 | Files | `*.yml` and `*.yaml`, regular files only. Hidden files, backups (`*.bak`, `*~`, `*.orig`), other extensions and subdirectories are ignored. A symlink is followed only when its target stays inside `yaml.d/` |
 | Order | Built-in defaults, then `server.yml`, then every drop-in in byte-wise filename order (`10-tls.yml`, then `20-mail.yml`), then `secrets.yml` for secret keys |
-| Merge | Maps merge key by key and recursively. A scalar or a list in a later file replaces the earlier value whole; lists are never appended. An explicit `null` is an error, not a reset |
+| Merge | Maps merge key by key and recursively. A scalar or a list in a later file replaces the earlier value whole; lists are never appended. A missing or `null` value leaves the lower layer unchanged |
 | Keys | The same dotted paths as `server.yml`; any section may live in any file |
 | Validation | The merged result is validated like any config. An error names the file, line and key; a duplicate key inside one file is an error |
 | Reload | `server.yml` and `yaml.d/` are watched. A change, add or remove re-merges everything. If the merged result is invalid, the last good configuration stays active and the error is logged |
