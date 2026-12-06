@@ -168,10 +168,12 @@ warnings. It is separate from `run_tests.sh` and `make test`.
 Failure artifacts are retained in the script's scoped temp directory, whose path
 is printed to stderr; successful runs remove the directory.
 
-Set `E2E_TEST_FILTER` to select Go E2E tests by name. For a focused responsive
-layout run, set `E2E_LAYOUT_PATH` to one page route, such as `/debug/components`,
-and `E2E_LAYOUT_WIDTH` to one viewport width, such as `320`; the layout matrix
-then checks that page at that width only.
+Set `WTHR_E2E_TEST_FILTER` to select Go E2E tests by name. For a focused
+responsive layout run, set `WTHR_E2E_LAYOUT_PATH` to one page route, such as
+`/debug/components`, and `WTHR_E2E_LAYOUT_WIDTH` to one viewport width, such as
+`320`; the layout matrix then checks that page at that width only. The timeout
+can be adjusted with `WTHR_E2E_TIMEOUT`, and registered admin pages can be
+selected with `WTHR_E2E_ADMIN_PATHS`.
 
 `tests/incus.sh` accepts `systemd`, `openrc`, or `all` (the default). It runs
 the selected modes one at a time in Debian trixie and/or the latest stable

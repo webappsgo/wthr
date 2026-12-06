@@ -401,7 +401,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | GET | `/api/{api_version}/` | Public; optional Bearer identity | Read api | Arguments: `apiVersion: String!`; no body | JSON success data or a documented API error | api |
 | GET | `/api/{api_version}/blocklist` | Public; optional Bearer identity | Read blocklist data | Arguments: `apiVersion: String!`; no body | JSON success data or a documented API error | blocklist |
 | GET | `/api/{api_version}/docs` | Public; optional Bearer identity | Read docs | Arguments: `apiVersion: String!`; no body | JSON success data or a documented API error | docs |
-| GET | `/api/{api_version}/earthquakes` | Public; optional Bearer identity | Read earthquakes data | Arguments: `apiVersion: String!`, `feed: String`; no body | JSON success data or a documented API error | earthquakes |
+| GET | `/api/{api_version}/earthquakes` | Public; optional Bearer identity | Read earthquakes data | Arguments: `apiVersion: String!`, `feed: String`; no body | JSON success data; upstream failure returns `503` with `Retry-After` | earthquakes |
 | GET | `/api/{api_version}/earthquakes/{id}` | Public; optional Bearer identity | Read earthquakes data | Arguments: `apiVersion: String!`, `id: String!`; no body | JSON success data or a documented API error | earthquakesId |
 | GET | `/api/{api_version}/forecasts` | Public; optional Bearer identity | Read forecasts data | Arguments: `apiVersion: String!`, `location: String`, `lat: Float`, `lon: Float`, `days: Int`, `units: String`; no body | JSON success data or a documented API error | forecasts |
 | GET | `/api/{api_version}/forecasts/{location}` | Public; optional Bearer identity | Read forecasts data | Arguments: `apiVersion: String!`, `location: String!`, `days: Int`, `units: String`; no body | JSON success data or a documented API error | forecastsLocation |
@@ -905,7 +905,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/moon/{location}` | GET | Lunar and solar information for the selected location |
 | `/history` | GET | Recent weather history page |
 | `/earthquakes` | GET | Recent earthquake list and map |
-| `/earthquakes/detail/{id}` | GET | Earthquake detail page |
+| `/earthquakes/detail/{id}` | GET | Earthquake detail page; unavailable upstream feeds show a localized `503` error page |
 | `/earthquakes/{location}` | GET | Earthquake list scoped to a location |
 | `/hurricanes` | GET | Active hurricane tracking page |
 | `/severe-weather` | GET | Severe weather alerts for visitor location |

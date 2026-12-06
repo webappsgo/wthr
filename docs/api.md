@@ -400,6 +400,10 @@ GET /api/v1/earthquakes
 The API returns the event identifier as `id`; choose the `feed` query value for
 the time and magnitude window in which an event is expected to appear. The
 `alert` field is omitted when USGS has not assigned a PAGER alert level.
+If every upstream feed is unavailable, the endpoint returns `503` with error
+code `EXTERNAL_SERVICE_ERROR` and `Retry-After: 60`. The browser detail page
+uses the same status and displays a localized message without exposing
+upstream details.
 
 #### Get Severe Weather Alerts
 
