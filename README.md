@@ -291,16 +291,17 @@ Run the on-demand browser suite with Docker and headless Chromium:
 ./tests/e2e.sh
 ```
 
-It exercises server-rendered pages, no-JavaScript login and navigation, full-browser account flows, linked administration pages, and responsive theme/language layouts. This longer beta check is separate from `make test`. To run one Go E2E test by name, set `E2E_TEST_FILTER`, for example:
+It exercises server-rendered pages, no-JavaScript login and navigation, full-browser account flows, linked administration pages, and responsive theme/language layouts. This longer beta check is separate from `make test`. To run one Go E2E test by name, set `WTHR_E2E_TEST_FILTER`, for example:
 
 ```bash
-E2E_TEST_FILTER=TestBrowserAdminLogin ./tests/e2e.sh
+WTHR_E2E_TEST_FILTER=TestBrowserAdminLogin ./tests/e2e.sh
 ```
 
-For a focused responsive layout run, set `E2E_LAYOUT_PATH` to one page route,
-such as `/debug/components`, and `E2E_LAYOUT_WIDTH` to one viewport width, such
-as `320`. These options limit the layout matrix to that page and width while
-keeping the selected E2E test intact.
+For a focused responsive layout run, set `WTHR_E2E_LAYOUT_PATH` to one page route,
+such as `/debug/components`, and `WTHR_E2E_LAYOUT_WIDTH` to one viewport width,
+such as `320`. These options limit the layout matrix to that page and width while
+keeping the selected E2E test intact. `WTHR_E2E_TIMEOUT` adjusts the run timeout,
+and `WTHR_E2E_ADMIN_PATHS` selects registered admin pages.
 
 ### Project Structure
 

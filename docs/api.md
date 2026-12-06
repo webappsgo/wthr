@@ -693,6 +693,7 @@ mounted only when `server.healthz.root.enabled` is true (default: false).
   "uptime": "1d 2h 5m",
   "mode": "production",
   "timestamp": "2025-01-15T14:30:00Z",
+  "public_ips": {"ipv4": "203.0.113.50", "ipv6": "2001:db8::1", "last_checked": "2025-01-15T10:00:00Z"},
   "cluster": {"enabled": false},
   "features": {
     "tor": {"enabled": true, "running": true, "status": "healthy", "hostname": "{56 characters}.onion"},
