@@ -113,9 +113,11 @@ local fallback password, which allows password login if the identity provider be
 the mapping uses provider name plus stable external ID and never links by email alone.
 `role_mapping` assigns regular-user roles.
 IdP-initiated login is accepted only when enabled for that provider. The admin page supports provider
-testing, metadata download, key regeneration, and provider removal; generated SP certificates rotate
-automatically before expiry. Provider removal revokes sessions associated with that provider and
-deletes its stored signing key and certificate.
+testing, metadata download, key regeneration, and provider removal. A daily cluster task rotates
+generated certificates when they have 30 days or less remaining, or when 10% of their configured
+validity is shorter. SP metadata publishes both certificates for seven days; rotation failures are
+logged and retried at the next daily run. Provider removal revokes sessions associated with that
+provider and deletes its stored signing key and certificate.
 
 SP-initiated and IdP-initiated SLO validate signed messages and terminate mapped sessions using
 Redirect or POST bindings. Native API-mode login provides a browser redirect followed by one-time
@@ -127,8 +129,7 @@ Browser-initiated requests and first-login confirmation remain process-local, so
 deployment requires sticky routing through completion. Existing administrators with TOTP must verify
 it after SAML; passkey-only administrators are directed to the local login flow. Operators may use
 external SP certificate/key paths; private key files must be regular files with mode 0400 or 0600, and
-certificate/key match and validity are checked. Generated SP certificates rotate automatically before
-expiry. File upload is not implemented. MFA remains optional for newly provisioned administrators,
+certificate/key match and validity are checked. File upload is not implemented. MFA remains optional for newly provisioned administrators,
 matching the admin policy in AI.md.
 
 ---

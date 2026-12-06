@@ -45,3 +45,12 @@
 - [ ] `docs/api.md` omitted the compliance admin API despite registered endpoints. Route reference added; commit remains.
 - [ ] `docs/admin.md` omitted the compliance settings and breach response workflow. Guidance and API link added; commit remains.
 - [ ] Generated `src/swagger/openapi.json` omitted registered compliance API operations. Do not edit the generated snapshot by hand; primary must regenerate and verify it from the IDEA inventory.
+
+## Follow-up findings from 2026-12-06
+
+- [ ] PART 10 requires libSQL/Turso remote-only support, but the remote driver registry and configuration normalization do not implement it; configuration documentation also omits it. Implement before documenting it as supported.
+- [ ] PART 34 Automated Join requires no application data while enrollment is pending. The join gate is mounted, but `StartAutomatedJoin` clears it when bootstrap has written `Cluster.ID` even if `completePendingJoin` intentionally left `.cluster-join-pending` for a missing/invalid public URL or duplicate node ID. Keep the gate until the joined marker is written and exempt only the authenticated Node Identity settings recovery GET/POST route.
+- [ ] PART 5's closed environment-variable inventory (`AI.md:8600-8618`) omits runtime reads of `SERVER_ADDRESS`, `REVERSE_PROXY`, `DAEMON`, and `ENVIRONMENT` in `src/app/run.go` and `src/app/rootphase.go`. Remove these unsupported overrides unless an authoritative AI.md rule is added.
+- [ ] `AI.md:8600` says no other environment variable is read, while `AI.md:23084` explicitly accepts `PUBLIC_ORIGIN` as an environment alias for `server.public_origin`. This AI.md contradiction is already recorded in `~/Projects/github/webappsgo/TODO.SERVER.md:69`; template owner must classify its timing and precedence.
+- [ ] PART 30 specifies ReadTheDocs Python 3.14, while `.readthedocs.yaml` used 3.12. Updated to 3.14; verify the strict MkDocs build and commit.
+- [ ] `docs/security.md` misstated security headers and project-secret behavior. Updated browser/API header differences, the CSRF previous-key one-hour overlap, and SQLite versus remote restore behavior; review and commit.

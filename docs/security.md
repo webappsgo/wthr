@@ -141,15 +141,18 @@ set in `server.yml` under `ssl.cert_file` and `ssl.key_file`.
 
 ## Security Headers
 
-All responses include the following security headers:
+Browser pages use the following baseline headers. API routes keep the same content-type and
+XSS protections but use stricter framing and referrer policies because they do not render HTML.
+The content security policy is built from the configured per-directive policy; in development it
+is report-only unless explicitly enforced.
 
 | Header | Value |
 |--------|-------|
-| `X-Frame-Options` | `DENY` |
 | `X-Content-Type-Options` | `nosniff` |
+| `X-Frame-Options` | `SAMEORIGIN` for browser pages; `DENY` for API responses |
 | `X-XSS-Protection` | `1; mode=block` |
-| `Referrer-Policy` | `strict-origin-when-cross-origin` |
-| `Content-Security-Policy` | `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` for browser pages; `no-referrer` for API responses |
+| `Content-Security-Policy` | Configured per directive; defaults include `default-src 'self'`, `script-src 'self'`, and `style-src 'self' 'unsafe-inline'` for browser pages. API responses use `default-src 'none'; frame-ancestors 'none'`. |
 
 ---
 
