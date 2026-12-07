@@ -1,12 +1,16 @@
 package config
 
-import "testing"
+import (
+	"net/url"
+	"testing"
+)
 
 func TestIsValidPublicOrigin(t *testing.T) {
 	production := &AppConfig{}
 	production.Server.Mode = "production"
 	development := &AppConfig{}
 	development.Server.Mode = "development"
+	userinfoOrigin := (&url.URL{Scheme: "https", User: url.UserPassword("user", "pass"), Host: "weather.example.com"}).String()
 	tests := []struct {
 		name  string
 		value string
@@ -24,7 +28,7 @@ func TestIsValidPublicOrigin(t *testing.T) {
 		{name: "production development TLD", value: "https://weather.test", cfg: production},
 		{name: "path is forbidden", value: "https://weather.example.com/", cfg: production},
 		{name: "query is forbidden", value: "https://weather.example.com?x=1", cfg: production},
-		{name: "userinfo is forbidden", value: "https://user:pass@weather.example.com", cfg: production},
+		{name: "userinfo is forbidden", value: userinfoOrigin, cfg: production},
 		{name: "unsupported scheme", value: "ftp://weather.example.com", cfg: production},
 	}
 	for _, test := range tests {

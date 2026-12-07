@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -112,7 +113,9 @@ func TestDomainServerAddressUsesCleanedDomainEntry(t *testing.T) {
 	if err != nil || got != "https://weather.example.test:64127" {
 		t.Fatalf("domainServerAddress(cleaned DOMAIN) = %q, %v", got, err)
 	}
-	if domains := util.NormalizeDomainEntries("ftp://invalid.example.test,user:password@example.test"); len(domains) != 0 {
+	ftpDomain := (&url.URL{Scheme: "ftp", Host: "invalid.example.test"}).String()
+	credentialedDomain := (&url.URL{Scheme: "http", User: url.UserPassword("user", "password"), Host: "example.test"}).String()
+	if domains := util.NormalizeDomainEntries(strings.Join([]string{ftpDomain, credentialedDomain}, ",")); len(domains) != 0 {
 		t.Fatalf("invalid DOMAIN entries were retained: %v", domains)
 	}
 }
