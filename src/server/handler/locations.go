@@ -406,7 +406,7 @@ func (h *LocationHandler) LookupZipCode(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Use weather service to geocode the ZIP code
-	coords, err := h.WeatherService.ParseAndResolveLocation(zipCode, "")
+	coords, err := h.WeatherService.ParseAndResolveLocation(zipCode, "", r.Context())
 	if err != nil {
 		NotFound(w, r, Translate(r, "errors.locations.zip_code_not_found"))
 		return

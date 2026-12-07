@@ -1,0 +1,54 @@
+{{template "head" .}}
+{{template "admin_header" .}}
+{{- $lang := "en" -}}
+{{- if .lang}}{{$lang = .lang}}{{end -}}
+{{- $ap := "/server/administration" -}}
+{{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
+<div class="admin-header">
+  <header class="page-header"><h1 class="page-title">{{.node.Name}}</h1></header>
+  <p class="admin-page-intro">{{t $lang "admin.cluster_node.detail_intro"}}</p>
+</div>
+<section class="admin-section" aria-labelledby="cluster-node-info">
+  <div class="section-header"><h2 id="cluster-node-info" class="section-header-title">{{t $lang "admin.cluster_node.info"}}</h2></div>
+  <dl class="stack">
+    <dt>{{t $lang "admin.cluster_node.node_id"}}</dt><dd>{{.node.ID}}</dd>
+    <dt>{{t $lang "admin.cluster_node.hostname"}}</dt><dd>{{.node.Hostname}}</dd>
+    <dt>{{t $lang "admin.cluster_node.public_url"}}</dt><dd>{{if .node.PublicURL}}<a href="{{.node.PublicURL}}" rel="noopener noreferrer">{{.node.PublicURL}}</a>{{else}}{{t $lang "admin.footer.unknown"}}{{end}}</dd>
+    <dt>{{t $lang "admin.cluster_node.version"}}</dt><dd>{{if .node.Metadata.Version}}{{.node.Metadata.Version}}{{else}}{{t $lang "admin.footer.unknown"}}{{end}}</dd>
+    <dt>{{t $lang "admin.cluster_node.uptime"}}</dt><dd>{{.node.Uptime}}</dd>
+  </dl>
+</section>
+<section class="admin-section" aria-labelledby="cluster-node-status">
+  <div class="section-header"><h2 id="cluster-node-status" class="section-header-title">{{t $lang "admin.cluster_node.status"}}</h2></div>
+  <dl class="stack">
+    <dt>{{t $lang "admin.cluster_node.connection"}}</dt><dd><span class="status-badge status-{{.node.Status}}">{{t $lang (printf "admin.cluster_nodes.%s" .node.Status)}}</span></dd>
+    <dt>{{t $lang "admin.cluster_node.last_heartbeat"}}</dt><dd>{{if .node.HasHeartbeat}}{{call $.formatTimestamp .node.LastHeartbeat "datetime-zone"}}{{else}}{{t $lang "admin.footer.unknown"}}{{end}}</dd>
+  </dl>
+</section>
+<section class="admin-section" aria-labelledby="cluster-node-system">
+  <div class="section-header"><h2 id="cluster-node-system" class="section-header-title">{{t $lang "admin.cluster_node.system"}}</h2></div>
+  <dl class="stack">
+    <dt>{{t $lang "admin.cluster_node.cpu_usage"}}</dt><dd>{{if .node.Metadata.SystemInfo.CPUUsagePercent}}{{printf "%.1f%%" .node.Metadata.SystemInfo.CPUUsagePercent}}{{else}}{{t $lang "admin.cluster_node.unavailable"}}{{end}}</dd>
+    <dt>{{t $lang "admin.cluster_node.memory_usage"}}</dt><dd>{{if .node.Metadata.SystemInfo.MemoryUsagePercent}}{{printf "%.1f%%" .node.Metadata.SystemInfo.MemoryUsagePercent}}{{else}}{{t $lang "admin.cluster_node.unavailable"}}{{end}}</dd>
+    <dt>{{t $lang "admin.cluster_node.disk_usage"}}</dt><dd>{{if .node.Metadata.SystemInfo.DiskUsagePercent}}{{printf "%.1f%%" .node.Metadata.SystemInfo.DiskUsagePercent}}{{else}}{{t $lang "admin.cluster_node.unavailable"}}{{end}}</dd>
+  </dl>
+</section>
+<section class="admin-section" aria-labelledby="cluster-node-database">
+  <div class="section-header"><h2 id="cluster-node-database" class="section-header-title">{{t $lang "admin.cluster_node.database"}}</h2></div>
+  <dl class="stack">
+    <dt>{{t $lang "admin.cluster_node.connection"}}</dt><dd>{{if .node.Metadata.Database.Status}}{{.node.Metadata.Database.Status}}{{else}}{{t $lang "admin.footer.unknown"}}{{end}}</dd>
+    <dt>{{t $lang "admin.cluster_node.query_latency"}}</dt><dd>{{if .node.Metadata.Database.Status}}{{.node.Metadata.Database.LatencyMS}} ms{{else}}{{t $lang "admin.footer.unknown"}}{{end}}</dd>
+  </dl>
+</section>
+<section class="admin-section" aria-labelledby="cluster-node-tor">
+  <div class="section-header"><h2 id="cluster-node-tor" class="section-header-title">{{t $lang "admin.cluster_node.tor"}}</h2></div>
+  <dl class="stack">
+    <dt>{{t $lang "admin.cluster_node.hidden_service"}}</dt><dd>{{if .node.Metadata.Tor.Status}}{{.node.Metadata.Tor.Status}}{{else}}{{t $lang "admin.cluster_node.not_reported"}}{{end}}</dd>
+    <dt>{{t $lang "admin.cluster_node.onion_address"}}</dt><dd>{{if .node.Metadata.Tor.Address}}{{.node.Metadata.Tor.Address}}{{else}}{{t $lang "admin.cluster_node.unavailable"}}{{end}}</dd>
+  </dl>
+</section>
+<div class="form-actions">
+  <a class="btn btn-secondary" href="{{$ap}}/nodes">{{t $lang "admin.cluster_node.back_nodes"}}</a>
+  {{if .node.IsCurrent}}<a class="btn btn-danger" href="{{$ap}}/nodes/remove">{{t $lang "admin.cluster_node.remove_node"}}</a>{{end}}
+</div>
+{{template "admin_footer" .}}

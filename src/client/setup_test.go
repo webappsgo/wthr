@@ -233,10 +233,11 @@ func TestSetupModelView(t *testing.T) {
 func TestTestConnection(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/api/v1/health" {
-				t.Errorf("expected /api/v1/health, got %s", r.URL.Path)
+			if r.URL.Path != "/api/autodiscover" {
+				t.Errorf("expected /api/autodiscover, got %s", r.URL.Path)
 			}
-			w.WriteHeader(http.StatusOK)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"name":"wthr"}`))
 		}))
 		defer server.Close()
 
@@ -258,8 +259,8 @@ func TestTestConnection(t *testing.T) {
 		if msg.testSuccess {
 			t.Error("expected failure for non-200 status")
 		}
-		if !strings.Contains(msg.testResult, "503") {
-			t.Errorf("expected status code in message, got %q", msg.testResult)
+		if !strings.Contains(msg.testResult, "validation") {
+			t.Errorf("expected discovery validation failure, got %q", msg.testResult)
 		}
 	})
 
@@ -274,8 +275,8 @@ func TestTestConnection(t *testing.T) {
 		if msg.testSuccess {
 			t.Error("expected failure for unreachable server")
 		}
-		if !strings.Contains(msg.testResult, "Connection failed") {
-			t.Errorf("expected connection failure message, got %q", msg.testResult)
+		if !strings.Contains(msg.testResult, "validation") {
+			t.Errorf("expected discovery validation failure, got %q", msg.testResult)
 		}
 	})
 

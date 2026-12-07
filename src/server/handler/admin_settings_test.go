@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/webappsgo/wthr/src/config"
@@ -51,6 +52,25 @@ func TestAdminSettingsHandler_UpdateSettings(t *testing.T) {
 	}
 	if got := (&model.SettingsModel{}).GetBool("new.setting", false); !got {
 		t.Error("new.setting was not written as a boolean")
+	}
+}
+
+func TestAdminSettingsHandlerRejectsRemovedGeoIPToggles(t *testing.T) {
+	h, _ := newAdminSettingsTestHandler(t)
+	body := map[string]any{"settings": map[string]any{"geoip.enabled": false, "geoip.update_interval": 3600}}
+	c, w := newTestContextJSON(t, "PUT", "/api/v1/server/administration/settings", body)
+	h.UpdateSettings(w, c)
+	if w.Code != 200 {
+		t.Fatalf("status = %d, want 200 with per-key rejection; body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "setting is not supported") {
+		t.Fatalf("response does not report removed GeoIP settings: %s", w.Body.String())
+	}
+	settings := &model.SettingsModel{}
+	for _, key := range []string{"geoip.enabled", "geoip.update_interval"} {
+		if _, err := settings.GetSetting(key); err == nil {
+			t.Errorf("removed setting %q was stored", key)
+		}
 	}
 }
 

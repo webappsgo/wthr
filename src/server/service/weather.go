@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -300,7 +301,11 @@ func NewWeatherService(locationEnhancer *LocationEnhancer, geoipService *GeoIPSe
 }
 
 // GetCoordinates retrieves coordinates for a location with geocoding
-func (ws *WeatherService) GetCoordinates(location string, country string) (*Coordinates, error) {
+func (ws *WeatherService) GetCoordinates(location string, country string, requestContexts ...context.Context) (*Coordinates, error) {
+	ctx := context.Background()
+	if len(requestContexts) > 0 && requestContexts[0] != nil {
+		ctx = requestContexts[0]
+	}
 	// Validate location input
 	location = strings.TrimSpace(location)
 	if location == "" {
@@ -334,7 +339,7 @@ func (ws *WeatherService) GetCoordinates(location string, country string) (*Coor
 		parts := strings.Split(location, ",")
 		lat, _ := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
 		lon, _ := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
-		return ws.ReverseGeocode(lat, lon)
+		return ws.ReverseGeocode(lat, lon, ctx)
 	}
 
 	// Parse the location to extract city and state/country info
@@ -347,7 +352,7 @@ func (ws *WeatherService) GetCoordinates(location string, country string) (*Coor
 	}
 
 	// Try multiple search approaches
-	searchResults, err := ws.tryMultipleGeocodingApproaches(searchName, locationParts)
+	searchResults, err := ws.tryMultipleGeocodingApproaches(searchName, locationParts, ctx)
 	if err == nil && len(searchResults) > 0 {
 		// Find the best match based on location context
 		bestMatch := ws.selectBestLocationMatch(searchResults, locationParts, country)
@@ -398,6 +403,10 @@ func (ws *WeatherService) GetCoordinates(location string, country string) (*Coor
 
 // GetCurrentWeather retrieves current weather data
 func (ws *WeatherService) GetCurrentWeather(latitude, longitude float64, units string) (*CurrentWeather, error) {
+	return ws.GetCurrentWeatherContext(context.Background(), latitude, longitude, units)
+}
+
+func (ws *WeatherService) GetCurrentWeatherContext(ctx context.Context, latitude, longitude float64, units string) (*CurrentWeather, error) {
 	cacheKey := fmt.Sprintf("current_%.4f_%.4f_%s", latitude, longitude, units)
 	if cached, found := ws.cache.Get(cacheKey); found {
 		return cached.(*CurrentWeather), nil
@@ -411,7 +420,7 @@ func (ws *WeatherService) GetCurrentWeather(latitude, longitude float64, units s
 
 	apiURL := fmt.Sprintf("%s/forecast?%s", ws.openMeteoBaseURL, params.Encode())
 
-	resp, err := ws.client.Get(apiURL)
+	resp, err := outboundHTTPClient(ctx, ws.client.Timeout, ws.client).Get(apiURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch weather data: %w", err)
 	}
@@ -460,6 +469,10 @@ func (ws *WeatherService) GetCurrentWeather(latitude, longitude float64, units s
 
 // GetForecast retrieves weather forecast
 func (ws *WeatherService) GetForecast(latitude, longitude float64, days int, units string) (*Forecast, error) {
+	return ws.GetForecastContext(context.Background(), latitude, longitude, days, units)
+}
+
+func (ws *WeatherService) GetForecastContext(ctx context.Context, latitude, longitude float64, days int, units string) (*Forecast, error) {
 	if days < 1 || days > 16 {
 		return nil, fmt.Errorf("forecast days must be between 1 and 16")
 	}
@@ -478,7 +491,7 @@ func (ws *WeatherService) GetForecast(latitude, longitude float64, days int, uni
 
 	apiURL := fmt.Sprintf("%s/forecast?%s", ws.openMeteoBaseURL, params.Encode())
 
-	resp, err := ws.client.Get(apiURL)
+	resp, err := outboundHTTPClient(ctx, ws.client.Timeout, ws.client).Get(apiURL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch forecast data: %w", err)
 	}
@@ -618,7 +631,11 @@ func (ws *WeatherService) GetForecast(latitude, longitude float64, days int, uni
 }
 
 // SearchLocations searches for multiple locations for autocomplete
-func (ws *WeatherService) SearchLocations(query string, limit int) ([]Coordinates, error) {
+func (ws *WeatherService) SearchLocations(query string, limit int, requestContexts ...context.Context) ([]Coordinates, error) {
+	ctx := context.Background()
+	if len(requestContexts) > 0 && requestContexts[0] != nil {
+		ctx = requestContexts[0]
+	}
 	cacheKey := fmt.Sprintf("search_%s_%d", query, limit)
 	if cached, found := ws.cache.Get(cacheKey); found {
 		return cached.([]Coordinates), nil
@@ -632,7 +649,7 @@ func (ws *WeatherService) SearchLocations(query string, limit int) ([]Coordinate
 
 	apiURL := fmt.Sprintf("%s/search?%s", ws.geocodingURL, params.Encode())
 
-	resp, err := ws.client.Get(apiURL)
+	resp, err := outboundHTTPClient(ctx, ws.client.Timeout, ws.client).Get(apiURL)
 	if err != nil {
 		return nil, fmt.Errorf("search error: %w", err)
 	}
@@ -681,7 +698,11 @@ func (ws *WeatherService) SearchLocations(query string, limit int) ([]Coordinate
 }
 
 // ReverseGeocode performs reverse geocoding from coordinates
-func (ws *WeatherService) ReverseGeocode(latitude, longitude float64) (*Coordinates, error) {
+func (ws *WeatherService) ReverseGeocode(latitude, longitude float64, requestContexts ...context.Context) (*Coordinates, error) {
+	ctx := context.Background()
+	if len(requestContexts) > 0 && requestContexts[0] != nil {
+		ctx = requestContexts[0]
+	}
 	cacheKey := fmt.Sprintf("reverse_%.4f_%.4f", latitude, longitude)
 	if cached, found := ws.cache.Get(cacheKey); found {
 		return cached.(*Coordinates), nil
@@ -697,7 +718,7 @@ func (ws *WeatherService) ReverseGeocode(latitude, longitude float64) (*Coordina
 
 	apiURL := fmt.Sprintf("%s/search?%s", ws.geocodingURL, params.Encode())
 
-	resp, err := ws.client.Get(apiURL)
+	resp, err := outboundHTTPClient(ctx, ws.client.Timeout, ws.client).Get(apiURL)
 	if err == nil {
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode == http.StatusOK {
@@ -737,7 +758,7 @@ func (ws *WeatherService) ReverseGeocode(latitude, longitude float64) (*Coordina
 	req, _ := http.NewRequest("GET", nominatimURL, nil)
 	req.Header.Set("User-Agent", "WeatherService/2.0")
 
-	nominatimResp, err := ws.client.Do(req)
+	nominatimResp, err := outboundHTTPClient(ctx, ws.client.Timeout, ws.client).Do(req)
 	if err == nil {
 		defer func() { _ = nominatimResp.Body.Close() }()
 		if nominatimResp.StatusCode != http.StatusOK {
@@ -1003,7 +1024,11 @@ func (ws *WeatherService) parseLocationString(location string) *LocationParts {
 }
 
 // tryMultipleGeocodingApproaches tries different geocoding strategies
-func (ws *WeatherService) tryMultipleGeocodingApproaches(searchName string, locationParts *LocationParts) ([]GeocodeResult, error) {
+func (ws *WeatherService) tryMultipleGeocodingApproaches(searchName string, locationParts *LocationParts, requestContexts ...context.Context) ([]GeocodeResult, error) {
+	ctx := context.Background()
+	if len(requestContexts) > 0 && requestContexts[0] != nil {
+		ctx = requestContexts[0]
+	}
 	type approach struct {
 		name  string
 		count int
@@ -1028,7 +1053,7 @@ func (ws *WeatherService) tryMultipleGeocodingApproaches(searchName string, loca
 
 		apiURL := fmt.Sprintf("%s/search?%s", ws.geocodingURL, params.Encode())
 
-		resp, err := ws.client.Get(apiURL)
+		resp, err := outboundHTTPClient(ctx, ws.client.Timeout, ws.client).Get(apiURL)
 		if err != nil {
 			continue
 		}
@@ -1300,13 +1325,17 @@ func (ws *WeatherService) metersToMiles(meters float64) float64 {
 }
 
 // ParseAndResolveLocation parses location string and resolves to coordinates
-func (ws *WeatherService) ParseAndResolveLocation(location string, clientIP string) (*Coordinates, error) {
+func (ws *WeatherService) ParseAndResolveLocation(location string, clientIP string, requestContexts ...context.Context) (*Coordinates, error) {
+	ctx := context.Background()
+	if len(requestContexts) > 0 && requestContexts[0] != nil {
+		ctx = requestContexts[0]
+	}
 	if location == "" {
-		return ws.GetCoordinatesFromIP(clientIP)
+		return ws.GetCoordinatesFromIP(clientIP, ctx)
 	}
 
 	// Try to get coordinates
-	coords, err := ws.GetCoordinates(location, "")
+	coords, err := ws.GetCoordinates(location, "", ctx)
 	if err != nil {
 		return nil, fmt.Errorf("location not found: %s", location)
 	}
@@ -1354,17 +1383,21 @@ func (ws *WeatherService) HasKnownLocation(location string) bool {
 }
 
 // GetCoordinatesFromIP gets location coordinates from IP address
-func (ws *WeatherService) GetCoordinatesFromIP(ip string) (*Coordinates, error) {
+func (ws *WeatherService) GetCoordinatesFromIP(ip string, requestContexts ...context.Context) (*Coordinates, error) {
+	ctx := context.Background()
+	if len(requestContexts) > 0 && requestContexts[0] != nil {
+		ctx = requestContexts[0]
+	}
 	// For localhost/private IPs, use default location
 	if ws.isLocalIP(ip) {
-		return ws.GetCoordinates("New York", "US")
+		return ws.GetCoordinates("New York", "US", ctx)
 	}
 
 	// Try IP geolocation services
-	coords, err := ws.tryIPGeolocation(ip)
+	coords, err := ws.tryIPGeolocation(ip, ctx)
 	if err != nil {
 		// Fallback to default location
-		return ws.GetCoordinates("New York", "US")
+		return ws.GetCoordinates("New York", "US", ctx)
 	}
 
 	return coords, nil
@@ -1405,10 +1438,14 @@ func (ws *WeatherService) isLocalIP(ip string) bool {
 }
 
 // tryIPGeolocation tries GeoIP database first, then falls back to API services
-func (ws *WeatherService) tryIPGeolocation(ip string) (*Coordinates, error) {
+func (ws *WeatherService) tryIPGeolocation(ip string, requestContexts ...context.Context) (*Coordinates, error) {
+	ctx := context.Background()
+	if len(requestContexts) > 0 && requestContexts[0] != nil {
+		ctx = requestContexts[0]
+	}
 	// Try GeoIP service first (local database, fast and reliable)
 	geoipCoords := (*Coordinates)(nil)
-	if ws.geoipService != nil && ws.geoipService.IsEnabled() {
+	if ws.geoipService != nil && ws.geoipService.IsReady() {
 		geoData, err := ws.geoipService.LookupIP(ip)
 		if err == nil {
 			// Convert GeoIPData to Coordinates
@@ -1416,7 +1453,7 @@ func (ws *WeatherService) tryIPGeolocation(ip string) (*Coordinates, error) {
 			if geoData.Region != "" {
 				locationStr = fmt.Sprintf("%s, %s", geoData.City, geoData.Region)
 			}
-			coords, err := ws.GetCoordinates(locationStr, geoData.CountryCode)
+			coords, err := ws.GetCoordinates(locationStr, geoData.CountryCode, ctx)
 			if err == nil {
 				geoipCoords = coords
 				// Verify GeoIP result by checking with API for IPv6 addresses or suspicious results
@@ -1438,7 +1475,7 @@ func (ws *WeatherService) tryIPGeolocation(ip string) (*Coordinates, error) {
 
 	// Fallback to API services (or verify IPv6)
 	// Service 1: ipapi.co
-	coords, err := ws.tryIPAPIco(ip)
+	coords, err := ws.tryIPAPIco(ip, ctx)
 	if err == nil {
 		// If we have both GeoIP and API results, compare them
 		if geoipCoords != nil {
@@ -1459,7 +1496,7 @@ func (ws *WeatherService) tryIPGeolocation(ip string) (*Coordinates, error) {
 	}
 
 	// Service 2: ipwho.is
-	coords, err = ws.tryIPWhois(ip)
+	coords, err = ws.tryIPWhois(ip, ctx)
 	if err == nil {
 		if geoipCoords != nil {
 			distanceKM := haversineDistance(geoipCoords.Latitude, geoipCoords.Longitude, coords.Latitude, coords.Longitude)
@@ -1483,10 +1520,14 @@ func (ws *WeatherService) tryIPGeolocation(ip string) (*Coordinates, error) {
 }
 
 // tryIPAPIco tries ipapi.co service
-func (ws *WeatherService) tryIPAPIco(ip string) (*Coordinates, error) {
+func (ws *WeatherService) tryIPAPIco(ip string, requestContexts ...context.Context) (*Coordinates, error) {
+	ctx := context.Background()
+	if len(requestContexts) > 0 && requestContexts[0] != nil {
+		ctx = requestContexts[0]
+	}
 	apiURL := fmt.Sprintf("https://ipapi.co/%s/json/", ip)
 
-	resp, err := ws.client.Get(apiURL)
+	resp, err := outboundHTTPClient(ctx, ws.client.Timeout, ws.client).Get(apiURL)
 	if err != nil {
 		return nil, err
 	}
@@ -1529,10 +1570,14 @@ func (ws *WeatherService) tryIPAPIco(ip string) (*Coordinates, error) {
 }
 
 // tryIPWhois tries ipwho.is service
-func (ws *WeatherService) tryIPWhois(ip string) (*Coordinates, error) {
+func (ws *WeatherService) tryIPWhois(ip string, requestContexts ...context.Context) (*Coordinates, error) {
+	ctx := context.Background()
+	if len(requestContexts) > 0 && requestContexts[0] != nil {
+		ctx = requestContexts[0]
+	}
 	apiURL := fmt.Sprintf("https://ipwho.is/%s", ip)
 
-	resp, err := ws.client.Get(apiURL)
+	resp, err := outboundHTTPClient(ctx, ws.client.Timeout, ws.client).Get(apiURL)
 	if err != nil {
 		return nil, err
 	}
@@ -1575,7 +1620,11 @@ func validIPGeoCoordinates(latitude, longitude float64) bool {
 }
 
 // GetHistoricalWeather retrieves historical weather data for a specific day across multiple years
-func (ws *WeatherService) GetHistoricalWeather(latitude, longitude float64, month, day, startYear, numberOfYears int) (*HistoricalWeather, error) {
+func (ws *WeatherService) GetHistoricalWeather(latitude, longitude float64, month, day, startYear, numberOfYears int, requestContexts ...context.Context) (*HistoricalWeather, error) {
+	ctx := context.Background()
+	if len(requestContexts) > 0 && requestContexts[0] != nil {
+		ctx = requestContexts[0]
+	}
 	// Validate inputs
 	if month < 1 || month > 12 {
 		return nil, fmt.Errorf("invalid month: %d (must be 1-12)", month)
@@ -1625,7 +1674,7 @@ func (ws *WeatherService) GetHistoricalWeather(latitude, longitude float64, mont
 			ws.openMeteoBaseURL, latitude, longitude, targetDate, targetDate)
 
 		// Make API request
-		resp, err := ws.client.Get(apiURL)
+		resp, err := outboundHTTPClient(ctx, ws.client.Timeout, ws.client).Get(apiURL)
 		if err != nil {
 			log.Printf("WARNING: Failed to fetch historical data for %s: %v", targetDate, err)
 			continue

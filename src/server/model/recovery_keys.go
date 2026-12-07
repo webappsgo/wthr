@@ -66,12 +66,16 @@ func (m *RecoveryKeyModel) GenerateRecoveryKeys(userID int) ([]string, error) {
 		hashes[i] = HashAPIToken(formatted)
 	}
 	now := time.Now().UTC()
-	err := database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`DELETE FROM recovery_keys WHERE user_id = ?`, userID); err != nil {
+	setID, err := GenerateSessionID()
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate recovery-key set ID: %w", err)
+	}
+	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM recovery_keys WHERE user_type = 'user' AND user_id = ?`, userID); err != nil {
 			return fmt.Errorf("failed to delete existing keys: %w", err)
 		}
 		for _, keyHash := range hashes {
-			if _, err := tx.Exec(`INSERT INTO recovery_keys (user_id, key_hash, created_at) VALUES (?, ?, ?)`, userID, keyHash, now); err != nil {
+			if _, err := tx.Exec(`INSERT INTO recovery_keys (user_type, user_id, set_id, key_hash, state, created_at) VALUES ('user', ?, ?, ?, 'active', ?)`, userID, setID, keyHash, now.Unix()); err != nil {
 				return fmt.Errorf("failed to store recovery key: %w", err)
 			}
 		}
@@ -102,10 +106,10 @@ func (m *RecoveryKeyModel) VerifyAndUseRecoveryKey(userID int, key string) (bool
 		SET used_at = ?
 		WHERE id = (
 			SELECT id FROM recovery_keys
-			WHERE user_id = ? AND key_hash = ? AND used_at IS NULL
+			WHERE user_type = 'user' AND user_id = ? AND key_hash = ? AND state = 'active' AND used_at IS NULL
 			LIMIT 1
-		) AND used_at IS NULL
-	`, time.Now().UTC(), userID, keyHash)
+		) AND state = 'active' AND used_at IS NULL
+	`, time.Now().UTC().Unix(), userID, keyHash)
 	if err != nil {
 		return false, fmt.Errorf("failed to mark key as used: %w", err)
 	}
@@ -118,7 +122,7 @@ func (m *RecoveryKeyModel) GetUnusedKeysCount(userID int) (int, error) {
 	var count int
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
 		SELECT COUNT(*) FROM recovery_keys
-		WHERE user_id = ? AND used_at IS NULL
+		WHERE user_type = 'user' AND user_id = ? AND state = 'active' AND used_at IS NULL
 	`, userID).Scan(&count)
 	return count, err
 }
@@ -128,7 +132,7 @@ func (m *RecoveryKeyModel) GetAllKeysForUser(userID int) ([]RecoveryKey, error) 
 	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
 		SELECT id, user_id, key_hash, used_at, created_at
 		FROM recovery_keys
-		WHERE user_id = ?
+		WHERE user_type = 'user' AND user_id = ?
 		ORDER BY created_at DESC
 	`, userID)
 	if err != nil {
@@ -139,12 +143,16 @@ func (m *RecoveryKeyModel) GetAllKeysForUser(userID int) ([]RecoveryKey, error) 
 	var keys []RecoveryKey
 	for rows.Next() {
 		var key RecoveryKey
-		var usedAt sql.NullTime
-		if err := rows.Scan(&key.ID, &key.UserID, &key.KeyHash, &usedAt, &key.CreatedAt); err != nil {
+		var usedAt, createdAt sql.NullInt64
+		if err := rows.Scan(&key.ID, &key.UserID, &key.KeyHash, &usedAt, &createdAt); err != nil {
 			return nil, err
 		}
 		if usedAt.Valid {
-			key.UsedAt = &usedAt.Time
+			used := time.Unix(usedAt.Int64, 0).UTC()
+			key.UsedAt = &used
+		}
+		if createdAt.Valid {
+			key.CreatedAt = time.Unix(createdAt.Int64, 0).UTC()
 		}
 		keys = append(keys, key)
 	}
@@ -153,6 +161,6 @@ func (m *RecoveryKeyModel) GetAllKeysForUser(userID int) ([]RecoveryKey, error) 
 
 // DeleteAllForUser deletes all recovery keys for a user.
 func (m *RecoveryKeyModel) DeleteAllForUser(userID int) error {
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `DELETE FROM recovery_keys WHERE user_id = ?`, userID)
+	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `DELETE FROM recovery_keys WHERE user_type = 'user' AND user_id = ?`, userID)
 	return err
 }

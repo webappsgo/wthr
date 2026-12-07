@@ -7,15 +7,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
-// newTorTestHandler wires a TorAdminHandler against a fresh in-memory
-// server DB (for settings) and a temp data dir (for Tor keys/state). The
-// underlying tor binary is not expected to be present in the test/CI
-// environment, so Start()-dependent paths (Enable/Regenerate/etc.) exercise
-// their error branches rather than a real Tor process.
+// newTorTestHandler wires a TorAdminHandler against a fresh in-memory server
+// DB and a temporary data directory for Tor keys and state.
 func newTorTestHandler(t *testing.T) *TorAdminHandler {
 	t.Helper()
 	configDir := t.TempDir()
@@ -24,15 +20,12 @@ func newTorTestHandler(t *testing.T) *TorAdminHandler {
 		t.Fatal(err)
 	}
 	serverDB := newTestServerDB(t)
-	// SettingsModel reads/writes through the package-level
-	// database.GetServerDB() accessor rather than its injected DB field, so
-	// the global dual-DB must be wired for SetBool/Get calls inside
-	// Enable/Disable/UpdateSettings to hit this in-memory database.
+	// The settings and service models use the package-level database accessors,
+	// so point those accessors at the in-memory database for these tests.
 	setGlobalTestDualDB(t, serverDB, serverDB)
 	dataDir := t.TempDir()
 	torService := service.NewTorService(storeForDB(serverDB), dataDir)
-	settingsModel := &models.SettingsModel{Store: storeForDB(serverDB)}
-	return NewTorAdminHandler(torService, settingsModel, dataDir)
+	return NewTorAdminHandler(torService, dataDir)
 }
 
 func stopTorVanityGeneration(t *testing.T, handler *TorAdminHandler) {
@@ -40,9 +33,7 @@ func stopTorVanityGeneration(t *testing.T, handler *TorAdminHandler) {
 	t.Cleanup(func() {
 		if status := handler.vanityGenerator.GetStatus(); status != nil {
 			if status.Running {
-				if err := handler.vanityGenerator.Cancel(); err != nil {
-					t.Errorf("cancel vanity generation: %v", err)
-				}
+				_ = handler.vanityGenerator.Cancel()
 			}
 			handler.vanityGenerator.Wait()
 		}
@@ -60,8 +51,15 @@ func TestTorAdminHandler_GetStatus(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if _, ok := resp["status"]; !ok {
-		t.Fatalf("missing status key: %+v", resp)
+	data, ok := resp["data"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("missing data object: %+v", resp)
+	}
+	if _, ok := data["status"]; !ok {
+		t.Fatalf("missing status key: %+v", data)
+	}
+	if _, ok := data["config"]; !ok {
+		t.Fatalf("missing config key: %+v", data)
 	}
 }
 
@@ -81,60 +79,6 @@ func TestTorAdminHandler_GetHealth(t *testing.T) {
 	}
 }
 
-// TestTorAdminHandler_Enable exercises the settings-write success path and
-// (since the tor binary is unavailable in this environment) the
-// TOR_START_FAILED branch.
-func TestTorAdminHandler_Enable(t *testing.T) {
-	h := newTorTestHandler(t)
-	c, w := newTestContext(http.MethodPost, "/admin/tor/enable")
-	h.Enable(w, c)
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500 (no tor binary in test env); body=%s", w.Code, w.Body.String())
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp["ok"] != false || resp["error"] != "TOR_START_FAILED" {
-		t.Fatalf("unexpected error payload: %+v", resp)
-	}
-}
-
-func TestTorAdminHandler_Enable_UsesFileBackedSettings(t *testing.T) {
-	h := newTorTestHandler(t)
-	c, w := newTestContext(http.MethodPost, "/admin/tor/enable")
-	h.Enable(w, c)
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500; body=%s", w.Code, w.Body.String())
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp["ok"] != false || resp["error"] != "TOR_START_FAILED" {
-		t.Fatalf("unexpected error payload: %+v", resp)
-	}
-}
-
-func TestTorAdminHandler_Disable(t *testing.T) {
-	h := newTorTestHandler(t)
-	c, w := newTestContext(http.MethodPost, "/admin/tor/disable")
-	h.Disable(w, c)
-	// Stop() is a no-op success when the service was never started.
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-	}
-}
-
-func TestTorAdminHandler_Disable_UsesFileBackedSettings(t *testing.T) {
-	h := newTorTestHandler(t)
-	c, w := newTestContext(http.MethodPost, "/admin/tor/disable")
-	h.Disable(w, c)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-	}
-}
-
 func TestTorAdminHandler_UpdateSettings(t *testing.T) {
 	t.Run("invalid body returns 400", func(t *testing.T) {
 		h := newTorTestHandler(t)
@@ -145,7 +89,7 @@ func TestTorAdminHandler_UpdateSettings(t *testing.T) {
 		}
 	})
 
-	t.Run("no enabled field returns 400", func(t *testing.T) {
+	t.Run("empty settings patch returns 400", func(t *testing.T) {
 		h := newTorTestHandler(t)
 		c, w := newTestContextJSON(t, http.MethodPatch, "/admin/tor", map[string]interface{}{})
 		h.UpdateSettings(w, c)
@@ -154,21 +98,21 @@ func TestTorAdminHandler_UpdateSettings(t *testing.T) {
 		}
 	})
 
-	t.Run("enabled true delegates to Enable (fails without tor binary)", func(t *testing.T) {
+	t.Run("forbidden enabled field is rejected", func(t *testing.T) {
 		h := newTorTestHandler(t)
 		c, w := newTestContextJSON(t, http.MethodPatch, "/admin/tor", map[string]interface{}{"enabled": true})
 		h.UpdateSettings(w, c)
-		if w.Code != http.StatusInternalServerError {
-			t.Fatalf("status = %d, want 500; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
 		}
 	})
 
-	t.Run("enabled false delegates to Disable", func(t *testing.T) {
+	t.Run("enabled false is still rejected", func(t *testing.T) {
 		h := newTorTestHandler(t)
 		c, w := newTestContextJSON(t, http.MethodPatch, "/admin/tor", map[string]interface{}{"enabled": false})
 		h.UpdateSettings(w, c)
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
 		}
 	})
 }
@@ -337,18 +281,6 @@ func TestTorAdminHandler_NonHandlerMethods(t *testing.T) {
 	}
 	if health := h.GetServiceHealth(); health == nil {
 		t.Fatal("GetServiceHealth returned nil")
-	}
-	if _, err := h.EnableService(8080); err == nil {
-		t.Fatal("EnableService: expected error (no tor binary)")
-	}
-	if err := h.DisableService(); err != nil {
-		t.Fatalf("DisableService: unexpected error: %v", err)
-	}
-	// RegenerateService's Start() short-circuits as a no-op success when
-	// tor.enabled is false, so re-enable before expecting the no-tor-binary
-	// failure path.
-	if err := h.settingsModel.SetBool("tor.enabled", true); err != nil {
-		t.Fatalf("failed to re-enable tor setting: %v", err)
 	}
 	if _, err := h.RegenerateService(8080); err == nil {
 		t.Fatal("RegenerateService: expected error (no tor binary)")

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/webappsgo/wthr/src/cluster"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
@@ -72,9 +73,18 @@ func ValidateTokenPrefix(token string) error {
 func TokenAuthMiddleware(serverStore, usersStore *database.Store) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			recordFailure := func() {
+				if isAdminRoute(r.URL.Path) {
+					recordAnonymousAdminAction(r)
+				}
+			}
+			if rejectLockedAuthentication(w, r) {
+				return
+			}
 			// Extract token from Authorization header
 			authHeader := r.Header.Get("Authorization")
 			if authHeader == "" {
+				recordFailure()
 				writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required")
 				return
 			}
@@ -82,15 +92,24 @@ func TokenAuthMiddleware(serverStore, usersStore *database.Store) func(http.Hand
 			// Parse Bearer token
 			parts := strings.SplitN(authHeader, " ", 2)
 			if len(parts) != 2 || parts[0] != "Bearer" {
+				recordFailure()
 				writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required")
 				return
 			}
 
 			token := parts[1]
+			if DetectTokenType(token) == TokenTypeUnknown && cluster.ClusterAPIKeyMatches(r.Context(), serverStore, token) {
+				ctx := reqctx.SetValue(r.Context(), "auth_type", AuthTypeClusterAPIKey)
+				ctx = reqctx.SetValue(ctx, "actor", "cluster_api_key")
+				ctx = reqctx.SetValue(ctx, "db", serverStore)
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
 
 			// Validate token prefix
 			if err := ValidateTokenPrefix(token); err != nil {
-				writeAPIError(w, http.StatusUnauthorized, "TOKEN_INVALID", "Invalid token")
+				recordFailure()
+				rejectInvalidToken(w, r, "Invalid token")
 				return
 			}
 
@@ -108,7 +127,8 @@ func TokenAuthMiddleware(serverStore, usersStore *database.Store) func(http.Hand
 				adminModel := &model.AdminModel{Store: usersStore}
 				admin, err := adminModel.GetByAPIToken(token)
 				if err != nil {
-					writeAPIError(w, http.StatusUnauthorized, "TOKEN_INVALID", "Invalid token")
+					recordFailure()
+					rejectInvalidToken(w, r, "Invalid token")
 					return
 				}
 				if model.ShouldUpdateLastUsed(admin.APITokenLastUsedAt, time.Now()) {
@@ -126,7 +146,8 @@ func TokenAuthMiddleware(serverStore, usersStore *database.Store) func(http.Hand
 				tokenModelV2 := &model.TokenModelV2{Store: usersStore}
 				validatedToken, err := tokenModelV2.ValidateToken(token)
 				if err != nil {
-					writeAPIError(w, http.StatusUnauthorized, "TOKEN_INVALID", "Invalid token")
+					recordFailure()
+					rejectInvalidToken(w, r, "Invalid token")
 					return
 				}
 
@@ -134,7 +155,8 @@ func TokenAuthMiddleware(serverStore, usersStore *database.Store) func(http.Hand
 				userModel := &model.UserModel{Store: usersStore}
 				user, err := userModel.GetByID(validatedToken.OwnerID)
 				if err != nil {
-					writeAPIError(w, http.StatusUnauthorized, "TOKEN_INVALID", "Invalid token")
+					recordFailure()
+					rejectInvalidToken(w, r, "Invalid token")
 					return
 				}
 
@@ -151,11 +173,13 @@ func TokenAuthMiddleware(serverStore, usersStore *database.Store) func(http.Hand
 				ctx = reqctx.SetValue(ctx, "auth_type", "user_token")
 
 			case TokenTypeAdminAgent, TokenTypeUserAgent, TokenTypeOrgAgent, TokenTypeOrg:
-				writeAPIError(w, http.StatusUnauthorized, "TOKEN_INVALID", "Invalid token")
+				recordFailure()
+				rejectInvalidToken(w, r, "Invalid token")
 				return
 
 			default:
-				writeAPIError(w, http.StatusUnauthorized, "TOKEN_INVALID", "Invalid token")
+				recordFailure()
+				rejectInvalidToken(w, r, "Invalid token")
 				return
 			}
 
@@ -168,6 +192,8 @@ func TokenAuthMiddleware(serverStore, usersStore *database.Store) func(http.Hand
 // when the request presented a Server Admin token.
 const AuthTypeAdminToken = "admin_token"
 
+const AuthTypeClusterAPIKey = "cluster_api_key"
+
 // RequireAdminToken rejects any request that authenticated as something other
 // than a Server Admin. TokenAuthMiddleware accepts both admin (adm_) and user
 // (usr_) tokens, so admin route groups must chain this after it — otherwise a
@@ -178,7 +204,8 @@ func RequireAdminToken() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authType, exists := reqctx.GetValue(r.Context(), "auth_type")
-			if !exists || authType != AuthTypeAdminToken {
+			if !exists || (authType != AuthTypeAdminToken && authType != AuthTypeClusterAPIKey) {
+				recordAnonymousAdminAction(r)
 				w.Header().Set("WWW-Authenticate", bearerChallenge("FORBIDDEN"))
 				writeAPIError(w, http.StatusForbidden, "FORBIDDEN", "Admin access required")
 				return

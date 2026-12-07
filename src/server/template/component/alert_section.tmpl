@@ -3,21 +3,21 @@
 <section class="alert-section" aria-label="{{.Title}}">
     <div class="section-header">
         <span class="section-icon" aria-hidden="true">{{.Icon}}</span>
-        <h2 class="section-title">{{.Title}}</h2>
+        <h2 class="section-title section-header-title">{{.Title}}</h2>
         <span class="section-count">{{len .Items}}</span>
     </div>
     <div class="alerts-grid">
         {{range .Items}}
-        <article class="alert-card severity-{{if eq .Severity "Extreme"}}extreme{{else if eq .Severity "Severe"}}severe{{else if eq .Severity "Moderate"}}moderate{{else}}minor{{end}}">
+        <article class="alert-card {{if eq .Severity "Extreme"}}severity-extreme{{end}}">
             <div class="alert-header">
                 <h3 class="alert-type">{{.Event}}</h3>
                 {{if .DistanceMiles}}<span class="alert-distance"><span aria-hidden="true">📍</span> {{printf "%.0f" .DistanceMiles}} {{t $.Lang "units.mi"}}</span>{{end}}
             </div>
             <p class="alert-headline">{{.Headline}}</p>
             <p class="alert-meta">
-                <span class="alert-severity">{{.Severity}}</span>
-                <span class="alert-urgency">{{.Urgency}}</span>
-                {{if .Country}}<span class="alert-country">{{.Country}}</span>{{end}}
+                <span >{{.Severity}}</span>
+                <span >{{.Urgency}}</span>
+                {{if .Country}}<span >{{.Country}}</span>{{end}}
             </p>
             <p class="alert-area">{{.AreaDesc}}</p>
             {{if .Description}}

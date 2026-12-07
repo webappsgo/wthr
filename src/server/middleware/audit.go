@@ -69,6 +69,8 @@ func AuditLogger(store *database.Store) func(http.Handler) http.Handler {
 			if userID != nil {
 				actorType = "user"
 				actorID = strconv.FormatInt(*userID, 10)
+			} else if actor, ok := reqctx.GetValue(r.Context(), "actor"); ok && actor == "cluster_api_key" {
+				actorType = "cluster_api_key"
 			}
 
 			now := time.Now()

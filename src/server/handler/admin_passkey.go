@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -27,8 +26,15 @@ import (
 // logAdminPasskeyAudit writes an admin.passkey_added or admin.passkey_removed
 // event to audit_log (server.db). Errors are non-fatal — the passkey
 // operation has already completed; logging failure must not roll it back.
-func logAdminPasskeyAudit(db *database.Store, action string, adminID, passkeyID int64, passkeyName, clientIP, userAgent string) {
-	details, _ := json.Marshal(map[string]string{"name": passkeyName})
+func logAdminPasskeyAudit(db *database.Store, action string, adminID int64, passkeyID, passkeyName, clientIP, userAgent string) {
+	auditDetails := map[string]string{"name": passkeyName}
+	if action == "admin.passkey_renamed" {
+		parts := strings.SplitN(passkeyName, " -> ", 2)
+		if len(parts) == 2 {
+			auditDetails = map[string]string{"old_name": parts[0], "new_name": parts[1], "passkey_id": passkeyID, "actor": fmt.Sprintf("%d", adminID)}
+		}
+	}
+	details, _ := json.Marshal(auditDetails)
 
 	// timestamp is bound explicitly rather than left to the column's
 	// DEFAULT CURRENT_TIMESTAMP. The default is an implicit producer no
@@ -46,7 +52,7 @@ func logAdminPasskeyAudit(db *database.Store, action string, adminID, passkeyID 
 		dbtime.FormatSQLTimestamp(time.Now()),
 		fmt.Sprintf("%d", adminID),
 		action,
-		fmt.Sprintf("%d", passkeyID),
+		passkeyID,
 		string(details),
 		clientIP,
 		userAgent,
@@ -54,7 +60,7 @@ func logAdminPasskeyAudit(db *database.Store, action string, adminID, passkeyID 
 	if err != nil {
 		// Non-fatal: the passkey operation already completed. The audit trail
 		// still must not lose the failure silently, so record it with context.
-		log.Printf("audit log write failed: action=%s admin_id=%d passkey_id=%d error=%v", action, adminID, passkeyID, err)
+		log.Printf("audit log write failed: action=%s admin_id=%d passkey_id=%s error=%v", action, adminID, passkeyID, err)
 	}
 }
 
@@ -161,6 +167,31 @@ func (h *AdminPasskeyHandler) RegisterPasskey(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
 		return
 	}
+	registrationName := ""
+	if strings.HasSuffix(r.URL.Path, "/passkey/register") {
+		var request struct {
+			ChallengeID string          `json:"challenge_id"`
+			Credential  json.RawMessage `json:"credential"`
+			Name        string          `json:"name"`
+		}
+		if json.Unmarshal(body, &request) != nil || request.ChallengeID == "" || len(request.Credential) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+			return
+		}
+		registrationName = request.Name
+		var payload map[string]json.RawMessage
+		if json.Unmarshal(request.Credential, &payload) != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+			return
+		}
+		challenge, _ := json.Marshal(request.ChallengeID)
+		payload["ceremony_token"] = challenge
+		body, err = json.Marshal(payload)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+			return
+		}
+	}
 
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
@@ -187,15 +218,22 @@ func (h *AdminPasskeyHandler) RegisterPasskey(w http.ResponseWriter, r *http.Req
 			writePasskeyError(w, r, http.StatusBadRequest, err)
 			return
 		}
+		if registrationName != "" {
+			updated, renameErr := (&models.AdminPasskeyModel{Store: h.DB}).RenameByPublicID(admin.ID, result.Passkey.ID, registrationName)
+			if renameErr != nil {
+				writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{"ok": false, "error": "Invalid passkey name"})
+				return
+			}
+			result.Passkey = summarizeAdminPasskey(updated)
+		}
 
 		// Audit: admin.passkey_added per AI.md PART 11 shape.
 		logAdminPasskeyAudit(h.auditDB(), "admin.passkey_added", admin.ID, result.Passkey.ID,
 			result.Passkey.Name, util.TrustedGetClientIP(r), r.UserAgent())
 
 		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"ok":      true,
-			"message": Translate(r, "success.passkey.registered"),
-			"passkey": result.Passkey,
+			"ok": true, "message": Translate(r, "success.passkey.registered"), "passkey": result.Passkey,
+			"recovery_keys": result.RecoveryKeys, "acknowledgement_id": result.AcknowledgementID, "status": "pending_ack",
 		})
 		return
 	}
@@ -325,18 +363,39 @@ func (h *AdminPasskeyHandler) DeletePasskey(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	passkeyID, err := strconv.ParseInt(strings.TrimSpace(chi.URLParam(r, "passkey_id")), 10, 64)
-	if err != nil || passkeyID <= 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_passkey_id")})
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+	}
+	if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+		if r.Body != nil && r.ContentLength != 0 {
+			if json.NewDecoder(r.Body).Decode(&req) != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+				return
+			}
+		}
+	} else if r.Body != nil && r.ContentLength != 0 {
+		if r.ParseForm() != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+			return
+		}
+		req.CurrentPassword = r.Form.Get("current_password")
+	}
+	if req.CurrentPassword != "" {
+		if valid, _ := models.VerifyPassword(req.CurrentPassword, admin.PasswordHash); !valid {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{"ok": false, "error": "Current password is invalid"})
+			return
+		}
+	}
+	publicID := chi.URLParam(r, "id")
+	passkey, err := (&models.AdminPasskeyModel{Store: h.DB}).FindByPublicID(admin.ID, publicID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false})
 		return
 	}
+	passkeyID := passkey.ID
 
 	// Fetch the passkey name before deletion so the audit log entry is meaningful.
-	var passkeyName string
-	_ = database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect,
-		"SELECT name FROM passkeys WHERE id = ? AND user_type = 'admin' AND user_id = ?",
-		passkeyID, admin.ID,
-	).Scan(&passkeyName)
+	passkeyName := passkey.Name
 
 	if err := DeleteAdminPasskey(h.DB, admin.ID, passkeyID); err != nil {
 		status := http.StatusInternalServerError

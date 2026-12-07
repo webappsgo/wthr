@@ -1061,7 +1061,7 @@ func seedUserToken(t *testing.T, db *sql.DB, id int64, expiresAt interface{}) {
 	t.Helper()
 
 	if _, err := db.Exec(
-		"INSERT INTO tokens (id, owner_type, owner_id, token_hash, token_prefix, name, expires_at) VALUES (?, 'user', ?, ?, 'usr_1234', 'test token ' || ?, ?)",
+		"INSERT INTO tokens (id, owner_type, owner_id, token_hash, token_prefix, token_last4, name, expires_at) VALUES (?, 'user', ?, ?, 'usr_1234', '1234', 'test token ' || ?, ?)",
 		id, testUserID, fmt.Sprintf("hash-%d", id), id, expiresAt,
 	); err != nil {
 		t.Fatalf("seed tokens id=%d: %v", id, err)
@@ -1095,24 +1095,61 @@ func TestCleanupExpiredTokens(t *testing.T) {
 	assertSurvivors(t, usersDB, "tokens", fixtures)
 }
 
-// CleanupRateLimitCounters prunes windows that started more than an hour ago, so
-// the fixture set is shifted an hour back: rows the shared fixtures treat as
-// "expired" are then older than the one-hour cutoff, and the rest are inside it.
+// CleanupRateLimitCounters retains rows that may still contribute to either
+// window of a configured sliding limit.
 func TestCleanupRateLimitCounters(t *testing.T) {
 	serverDB, _ := newSchedulerTestDBs(t)
-	fixtures := timestampFixtures(time.Now().Add(-1 * time.Hour))
-	// identifier and endpoint are NOT NULL in the real schema and form a UNIQUE
-	// key together with window_start, so each row gets its own identifier.
-	seedTimestampRows(t, serverDB, "rate_limits", "window_start", fixtures,
-		seedColumn{name: "identifier", value: func(id int64) interface{} { return fmt.Sprintf("10.0.0.%d", id) }},
-		seedColumn{name: "endpoint", value: func(int64) interface{} { return "/api/v1/weather" }},
-	)
+	fixtures := timestampFixtures(time.Now().Add(-2 * time.Hour))
+	for _, fixture := range fixtures {
+		var value interface{}
+		switch timestamp := fixture.value.(type) {
+		case time.Time:
+			value = timestamp.Unix()
+		case string:
+			parsed, ok := parseStoredTimestamp(timestamp)
+			if !ok {
+				t.Fatalf("parse timestamp fixture %q", fixture.name)
+			}
+			value = parsed.Unix()
+		default:
+			t.Fatalf("unsupported timestamp fixture type %T", fixture.value)
+		}
+		if _, err := serverDB.Exec(`INSERT INTO rate_limits(key, count, prev_count, window_start, updated_at) VALUES(?, 1, 0, ?, ?)`, fmt.Sprintf("counter-%d", fixture.id), value, time.Now().Unix()); err != nil {
+			t.Fatalf("seed rate-limit counter %d: %v", fixture.id, err)
+		}
+	}
 
 	if err := CleanupRateLimitCounters(); err != nil {
 		t.Fatalf("CleanupRateLimitCounters() error: %v", err)
 	}
-
-	assertSurvivors(t, serverDB, "rate_limits", fixtures)
+	rows, err := serverDB.Query(`SELECT key FROM rate_limits`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	present := make(map[int64]bool)
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		var id int64
+		if _, err := fmt.Sscanf(key, "counter-%d", &id); err != nil {
+			t.Fatalf("unexpected rate-limit key %q: %v", key, err)
+		}
+		present[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range fixtures {
+		if present[fixture.id] != fixture.survives {
+			t.Errorf("rate-limit fixture %d (%s): present=%v, want %v", fixture.id, fixture.name, present[fixture.id], fixture.survives)
+		}
+	}
 }
 
 // parseStoredTimestamp underpins every cleanup comparison, so each layout the
@@ -1170,6 +1207,9 @@ func TestCreateSystemBackup_DisabledSkipsSilently(t *testing.T) {
 
 func TestSelfHealthCheck(t *testing.T) {
 	newSchedulerTestDBs(t)
+	previousDiskUsage := selfHealthDiskUsage
+	selfHealthDiskUsage = func(string) (int, error) { return 50, nil }
+	t.Cleanup(func() { selfHealthDiskUsage = previousDiskUsage })
 	if err := SelfHealthCheck(); err != nil {
 		t.Errorf("SelfHealthCheck() = %v, want nil against a healthy in-memory DB", err)
 	}
@@ -1195,6 +1235,10 @@ func TestClusterHeartbeat(t *testing.T) {
 		if err := config.WriteSetting("server.cluster.enabled", true); err != nil {
 			t.Fatalf("seed config: %v", err)
 		}
+		seedHostname := util.GetFQDN()
+		if _, err := serverDB.Exec(`INSERT INTO server_nodes (id, node_id, hostname, created_at) VALUES (?, ?, ?, ?)`, "node-1", "node-1", seedHostname, time.Now().UTC()); err != nil {
+			t.Fatalf("seed existing cluster membership: %v", err)
+		}
 
 		if err := ClusterHeartbeat("node-1"); err != nil {
 			t.Fatalf("ClusterHeartbeat() error: %v", err)
@@ -1203,13 +1247,11 @@ func TestClusterHeartbeat(t *testing.T) {
 		if err := serverDB.QueryRow("SELECT status FROM server_nodes WHERE node_id = 'node-1'").Scan(&status); err != nil {
 			t.Fatalf("query node: %v", err)
 		}
-		if status != "online" {
-			t.Errorf("status = %q, want online", status)
+		if status != "healthy" {
+			t.Errorf("status = %q, want healthy", status)
 		}
 
-		// server_nodes.hostname is NOT NULL and this upsert is the row's only
-		// creator, so it has to supply the node's real name - resolved the same
-		// way the rest of the app names itself, via util.GetFQDN.
+		// Heartbeats update an enrolled member and never recreate a removed node.
 		var hostname string
 		if err := serverDB.QueryRow("SELECT hostname FROM server_nodes WHERE node_id = 'node-1'").Scan(&hostname); err != nil {
 			t.Fatalf("query hostname: %v", err)
@@ -1238,7 +1280,7 @@ func TestClusterHeartbeat(t *testing.T) {
 			t.Errorf("last_heartbeat is %s away from now, want within a minute", drift)
 		}
 
-		// Second heartbeat should update, not duplicate, the row (ON CONFLICT upsert).
+		// Second heartbeat updates the enrolled row without creating a duplicate.
 		if err := ClusterHeartbeat("node-1"); err != nil {
 			t.Fatalf("second ClusterHeartbeat() error: %v", err)
 		}
@@ -1397,6 +1439,12 @@ func TestParseNVDPublished(t *testing.T) {
 // filling a disk; the free-space-vs-prior-backup-size branch below is fully
 // under test instead, since that only depends on files this test creates.
 func TestBackupDiskSpaceExceeded(t *testing.T) {
+	previousFreeBytes, previousTotalBytes := backupVolumeFreeBytes, backupVolumeTotalBytes
+	backupVolumeFreeBytes = func(string) (int64, error) { return 80, nil }
+	backupVolumeTotalBytes = func(string) (int64, error) { return 100, nil }
+	t.Cleanup(func() {
+		backupVolumeFreeBytes, backupVolumeTotalBytes = previousFreeBytes, previousTotalBytes
+	})
 	t.Run("missing backup dir never blocks (space can't be determined)", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "does-not-exist")
 		skip, reason := backupDiskSpaceExceeded(missing)

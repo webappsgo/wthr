@@ -107,7 +107,7 @@ func (h *APIHandler) GetWeather(w http.ResponseWriter, r *http.Request) {
 			enhanced, err = h.locationEnhancer.FindNearestCity(latitude, longitude)
 			if err != nil {
 				// Fallback to coordinate-based location
-				coords, err = h.weatherService.GetCoordinates(fmt.Sprintf("%f,%f", latitude, longitude), "")
+				coords, err = h.weatherService.GetCoordinates(fmt.Sprintf("%f,%f", latitude, longitude), "", r.Context())
 				if err != nil {
 					BadRequest(w, r, err.Error())
 					return
@@ -127,7 +127,7 @@ func (h *APIHandler) GetWeather(w http.ResponseWriter, r *http.Request) {
 				enhanced, _ = h.locationEnhancer.EnhanceLocationData(geocodeResult)
 			}
 		} else {
-			coords, err = h.weatherService.GetCoordinates(fmt.Sprintf("%f,%f", latitude, longitude), "")
+			coords, err = h.weatherService.GetCoordinates(fmt.Sprintf("%f,%f", latitude, longitude), "", r.Context())
 			if err != nil {
 				RespondError(w, r, http.StatusBadRequest, "LOCATION_ERROR", err.Error())
 				return
@@ -148,7 +148,7 @@ func (h *APIHandler) GetWeather(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if location != "" {
 		clientIP := util.TrustedGetClientIP(r)
-		coords, err = h.weatherService.ParseAndResolveLocation(location, clientIP)
+		coords, err = h.weatherService.ParseAndResolveLocation(location, clientIP, r.Context())
 		if err != nil {
 			RespondError(w, r, http.StatusBadRequest, "LOCATION_ERROR", err.Error())
 			return
@@ -169,7 +169,7 @@ func (h *APIHandler) GetWeather(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// IP-based location detection
 		clientIP := util.TrustedGetClientIP(r)
-		coords, err = h.weatherService.GetCoordinatesFromIP(clientIP)
+		coords, err = h.weatherService.GetCoordinatesFromIP(clientIP, r.Context())
 		if err != nil {
 			RespondError(w, r, http.StatusBadRequest, "LOCATION_ERROR", err.Error())
 			return
@@ -198,14 +198,14 @@ func (h *APIHandler) GetWeather(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get current weather
-	current, err := h.weatherService.GetCurrentWeather(enhanced.Latitude, enhanced.Longitude, units)
+	current, err := h.weatherService.GetCurrentWeatherContext(r.Context(), enhanced.Latitude, enhanced.Longitude, units)
 	if err != nil {
 		RespondError(w, r, http.StatusInternalServerError, "WEATHER_ERROR", err.Error())
 		return
 	}
 
 	// Get today's forecast
-	forecast, err := h.weatherService.GetForecast(enhanced.Latitude, enhanced.Longitude, 1, units)
+	forecast, err := h.weatherService.GetForecastContext(r.Context(), enhanced.Latitude, enhanced.Longitude, 1, units)
 	if err != nil {
 		forecast = &service.Forecast{Days: []service.ForecastDay{}}
 	}
@@ -274,7 +274,7 @@ func (h *APIHandler) GetWeatherByLocation(w http.ResponseWriter, r *http.Request
 	unitsParam := strings.TrimSpace(r.URL.Query().Get("units"))
 
 	clientIP := util.TrustedGetClientIP(r)
-	coords, err := h.weatherService.ParseAndResolveLocation(location, clientIP)
+	coords, err := h.weatherService.ParseAndResolveLocation(location, clientIP, r.Context())
 	if err != nil {
 		RespondError(w, r, http.StatusBadRequest, "WEATHER_ERROR", err.Error())
 		return
@@ -292,7 +292,7 @@ func (h *APIHandler) GetWeatherByLocation(w http.ResponseWriter, r *http.Request
 	}
 
 	// Get current weather
-	current, err := h.weatherService.GetCurrentWeather(enhanced.Latitude, enhanced.Longitude, units)
+	current, err := h.weatherService.GetCurrentWeatherContext(r.Context(), enhanced.Latitude, enhanced.Longitude, units)
 	if err != nil {
 		RespondError(w, r, http.StatusInternalServerError, "WEATHER_ERROR", err.Error())
 		return
@@ -399,13 +399,13 @@ func (h *APIHandler) GetForecast(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		coords, err = h.weatherService.GetCoordinates(fmt.Sprintf("%f,%f", latitude, longitude), "")
+		coords, err = h.weatherService.GetCoordinates(fmt.Sprintf("%f,%f", latitude, longitude), "", r.Context())
 	} else if location != "" {
 		clientIP := util.TrustedGetClientIP(r)
-		coords, err = h.weatherService.ParseAndResolveLocation(location, clientIP)
+		coords, err = h.weatherService.ParseAndResolveLocation(location, clientIP, r.Context())
 	} else {
 		clientIP := util.TrustedGetClientIP(r)
-		coords, err = h.weatherService.GetCoordinatesFromIP(clientIP)
+		coords, err = h.weatherService.GetCoordinatesFromIP(clientIP, r.Context())
 	}
 
 	if err != nil {
@@ -425,7 +425,7 @@ func (h *APIHandler) GetForecast(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get forecast
-	forecast, err := h.weatherService.GetForecast(enhanced.Latitude, enhanced.Longitude, days, units)
+	forecast, err := h.weatherService.GetForecastContext(r.Context(), enhanced.Latitude, enhanced.Longitude, days, units)
 	if err != nil {
 		RespondError(w, r, http.StatusInternalServerError, "FORECAST_ERROR", err.Error())
 		return
@@ -500,7 +500,7 @@ func (h *APIHandler) GetForecastByLocation(w http.ResponseWriter, r *http.Reques
 	}
 
 	clientIP := util.TrustedGetClientIP(r)
-	coords, err := h.weatherService.ParseAndResolveLocation(location, clientIP)
+	coords, err := h.weatherService.ParseAndResolveLocation(location, clientIP, r.Context())
 	if err != nil {
 		RespondError(w, r, http.StatusBadRequest, "FORECAST_ERROR", err.Error())
 		return
@@ -518,7 +518,7 @@ func (h *APIHandler) GetForecastByLocation(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Get forecast
-	forecast, err := h.weatherService.GetForecast(enhanced.Latitude, enhanced.Longitude, days, units)
+	forecast, err := h.weatherService.GetForecastContext(r.Context(), enhanced.Latitude, enhanced.Longitude, days, units)
 	if err != nil {
 		RespondError(w, r, http.StatusInternalServerError, "FORECAST_ERROR", err.Error())
 		return
@@ -610,7 +610,7 @@ func (h *APIHandler) SearchLocations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Search for locations
-	results, err := h.weatherService.SearchLocations(query, limit)
+	results, err := h.weatherService.SearchLocations(query, limit, r.Context())
 	if err != nil {
 		RespondError(w, r, http.StatusInternalServerError, "SEARCH_ERROR", err.Error())
 		return
@@ -661,7 +661,7 @@ func (h *APIHandler) GetIP(w http.ResponseWriter, r *http.Request) {
 func (h *APIHandler) GetLocation(w http.ResponseWriter, r *http.Request) {
 	clientIP := util.TrustedGetClientIP(r)
 
-	coords, err := h.weatherService.GetCoordinatesFromIP(clientIP)
+	coords, err := h.weatherService.GetCoordinatesFromIP(clientIP, r.Context())
 	if err != nil {
 		RespondError(w, r, http.StatusInternalServerError, "LOCATION_ERROR", err.Error())
 		return
@@ -792,7 +792,7 @@ func (h *APIHandler) GetHistoricalWeather(w http.ResponseWriter, r *http.Request
 		}
 	} else if location != "" {
 		// Geocode location
-		coords, err = h.weatherService.GetCoordinates(location, "")
+		coords, err = h.weatherService.GetCoordinates(location, "", r.Context())
 		if err != nil {
 			NotFound(w, r, fmt.Sprintf("Could not find location: %s", location))
 			return
@@ -828,6 +828,7 @@ func (h *APIHandler) GetHistoricalWeather(w http.ResponseWriter, r *http.Request
 		day,
 		startYear,
 		numberOfYears,
+		r.Context(),
 	)
 	if err != nil {
 		InternalError(w, r, fmt.Sprintf("Error fetching historical weather: %v", err))
@@ -878,9 +879,9 @@ func parseHistoricalDateAPI(dateStr string) (month, day, year int, err error) {
 func (h *APIHandler) GetDocsHTML(w http.ResponseWriter, r *http.Request) {
 	hostInfo := util.GetHostInfo(r)
 
-	NegotiateResponse(w, r, "page/api_docs.tmpl", util.TemplateData(r, map[string]interface{}{
+	NegotiateResponse(w, r, "page/api_docs.tmpl", map[string]interface{}{
 		"Title":      Translate(r, "api.docs_title"),
 		"HostInfo":   hostInfo,
 		"HideFooter": false,
-	}))
+	})
 }

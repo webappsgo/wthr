@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/privilege"
 )
 
 // TestGetTestDirectoryPaths verifies the test-only path builder returns
@@ -63,7 +65,7 @@ func TestCreateDirectoriesAndCleanup(t *testing.T) {
 		GetWeatherCachePath(paths),
 	}
 	wantPerm := os.FileMode(0700)
-	if isRoot() {
+	if privilege.IsRoot() {
 		wantPerm = 0755
 	}
 	for _, dir := range dirs {

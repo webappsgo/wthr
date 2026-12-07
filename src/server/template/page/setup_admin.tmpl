@@ -1,31 +1,19 @@
-<!DOCTYPE html>
-<html lang="{{if .server.Lang}}{{.server.Lang}}{{else}}en{{end}}" dir="{{if eq (printf "%v" .server.Lang) "ar"}}rtl{{else}}ltr{{end}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="robots" content="noindex, nofollow">
-    <title>{{.Title}}</title>
-    <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/public.css"}}">
-    <script src="{{asset "/static/js/app.js"}}" defer></script>
-</head>
-<body>
-<a href="#main-content" class="skip-link">{{t .server.Lang "aria.skip_to_main"}}</a>
-<a href="#navigation" class="skip-link">{{t .server.Lang "aria.skip_to_nav"}}</a>
+{{template "head" .}}
+
+
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-sm">
     <div class="login-container">
         <div class="login-card">
             <div class="login-header">
                 <header class="page-header"><h1 class="page-title">{{t .server.Lang "setup.admin_title"}}</h1></header>
-                <p class="login-subtitle">{{t .server.Lang "setup.admin_step_subtitle"}}</p>
+                <p class="login-subtitle login-header-description">{{t .server.Lang "setup.admin_step_subtitle"}}</p>
             </div>
 
             <div class="login-info">
-                <p>{{t .server.Lang "setup.admin_intro_line1"}}</p>
-                <p>{{t .server.Lang "setup.admin_intro_line2"}}</p>
+                <p class="login-info-text">{{t .server.Lang "setup.admin_intro_line1"}}</p>
+                <p class="login-info-text">{{t .server.Lang "setup.admin_intro_line2"}}</p>
             </div>
 
             <div class="setup-progress">
@@ -33,7 +21,7 @@
                     <div class="progress-fill progress-fill--step-1"></div>
                 </div>
                 <div class="progress-steps">
-                    <span class="step active">{{t .server.Lang "setup.step_admin"}}</span>
+                    <span class="step" aria-current="step">{{t .server.Lang "setup.step_admin"}}</span>
                     <span class="step">{{t .server.Lang "setup.step_api_token"}}</span>
                     <span class="step">{{t .server.Lang "setup.step_server"}}</span>
                     <span class="step">{{t .server.Lang "setup.step_security"}}</span>
@@ -47,36 +35,37 @@
             {{ end }}
 
             {{/* Form works without JS (progressive enhancement) */}}
-            <form method="POST" action="" id="admin-form" autocomplete="off">
+            <form method="POST" action="{{.admin_path}}/setup/" id="admin-form" autocomplete="off">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                <input type="hidden" name="setup_token" value="{{.SetupToken}}">
 
                 <div class="form-group">
-                    <label class="form-label" for="username">{{t .server.Lang "setup.admin_username_label"}}</label>
+                    <label class="form-label form-group-label" for="username">{{t .server.Lang "setup.admin_username_label"}}</label>
                     <input type="text"
                            id="username"
                            name="username"
-                           class="form-input"
+                           class="form-input input"
                            value="administrator"
                            required
                            minlength="3"
                            aria-required="true">
-                    <small class="form-hint">{{t .server.Lang "setup.admin_username_hint"}}</small>
+                    <small class="form-hint form-group-help">{{t .server.Lang "setup.admin_username_hint"}}</small>
                 </div>
 
                 <div class="form-group">
-                    <label class="form-label" for="email">{{t .server.Lang "setup.admin_email_label"}}</label>
+                    <label class="form-label form-group-label" for="email">{{t .server.Lang "setup.admin_email_label"}}</label>
                     <input type="email"
                            id="email"
                            name="email"
-                           class="form-input"
+                           class="form-input input"
                            required
                            placeholder="admin@example.com"
                            aria-required="true">
-                    <small class="form-hint">{{t .server.Lang "setup.admin_email_hint"}}</small>
+                    <small class="form-hint form-group-help">{{t .server.Lang "setup.admin_email_hint"}}</small>
                 </div>
 
                 <div class="form-group">
-                    <label class="checkbox-label">
+                    <label class="checkbox-label form-group-label">
                         <input type="checkbox"
                                id="use_random"
                                name="use_random"
@@ -84,36 +73,36 @@
                                data-toggle-target="#password-fields"
                                data-toggle-invert="true"
                                data-toggle-required="true"
-                               checked>
+                               checked class="input">
                         <span>{{t .server.Lang "setup.admin_random_password_label"}}</span>
                     </label>
-                    <small class="form-hint">{{t .server.Lang "setup.admin_random_password_hint"}}</small>
+                    <small class="form-hint form-group-help">{{t .server.Lang "setup.admin_random_password_hint"}}</small>
                 </div>
 
-                <div id="password-fields" class="password-fields hidden">
+                <div id="password-fields" class="password-fields" hidden>
                     <div class="form-group">
-                        <label class="form-label" for="password">{{t .server.Lang "setup.admin_password_label"}}</label>
+                        <label class="form-label form-group-label" for="password">{{t .server.Lang "setup.admin_password_label"}}</label>
                         <input type="password"
                                id="password"
                                name="password"
-                               class="form-input"
+                               class="form-input input"
                                minlength="12"
                                aria-required="false">
-                        <small class="form-hint">{{t .server.Lang "setup.admin_password_min_hint"}}</small>
+                        <small class="form-hint form-group-help">{{t .server.Lang "setup.admin_password_min_hint"}}</small>
                     </div>
 
                     <div class="form-group">
-                        <label class="form-label" for="confirm_password">{{t .server.Lang "reset.password_confirm_password_label"}}</label>
+                        <label class="form-label form-group-label" for="confirm_password">{{t .server.Lang "reset.password_confirm_password_label"}}</label>
                         <input type="password"
                                id="confirm_password"
                                name="confirm_password"
-                               class="form-input"
+                               class="form-input input"
                                minlength="12"
                                aria-required="false">
                     </div>
                 </div>
 
-                <button type="submit" id="submit-btn" class="btn-login" data-loading-label="{{t .server.Lang "setup.admin_creating_button"}}">{{t .server.Lang "setup.admin_submit_button"}}</button>
+                <button type="submit" id="submit-btn" class="btn-login" data-loading-text="{{t .server.Lang "setup.admin_creating_button"}}">{{t .server.Lang "setup.admin_submit_button"}}</button>
             </form>
         </div>
 
@@ -126,4 +115,6 @@
 
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}

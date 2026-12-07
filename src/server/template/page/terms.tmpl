@@ -2,25 +2,25 @@
 
 {{template "navbar" .}}
 
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "terms.page_title"}}</h1></header>
 
     {{if .operator_terms}}
-    <section class="operator-content">{{.operator_terms}}</section>
+    <section >{{.operator_terms}}</section>
     {{else}}
     <section class="section-card" aria-labelledby="terms-card-8">
-        <h2 class="text-cyan" id="terms-card-8">{{t .server.Lang "terms.acceptance_title"}}</h2>
+        <h2 class="text-muted" id="terms-card-8">{{t .server.Lang "terms.acceptance_title"}}</h2>
         <p>{{t .server.Lang "terms.acceptance_text"}}</p>
     </section>
 
     <section class="section-card" aria-labelledby="terms-card-7">
-        <h2 class="text-cyan" id="terms-card-7">{{t .server.Lang "terms.description_title"}}</h2>
+        <h2 class="text-muted" id="terms-card-7">{{t .server.Lang "terms.description_title"}}</h2>
         <p>{{t .server.Lang "terms.description_text"}}</p>
     </section>
 
     <section class="section-card" aria-labelledby="terms-card-6">
-        <h2 class="text-cyan" id="terms-card-6">{{t .server.Lang "terms.acceptable_use_title"}}</h2>
+        <h2 class="text-muted" id="terms-card-6">{{t .server.Lang "terms.acceptable_use_title"}}</h2>
         <p>{{t .server.Lang "terms.acceptable_use_intro"}}</p>
         <ul>
             <li>{{t .server.Lang "terms.acceptable_use_disrupt"}}</li>
@@ -32,7 +32,7 @@
     </section>
 
     <section class="section-card" aria-labelledby="terms-card-5">
-        <h2 class="text-cyan" id="terms-card-5">{{t .server.Lang "terms.api_usage_title"}}</h2>
+        <h2 class="text-muted" id="terms-card-5">{{t .server.Lang "terms.api_usage_title"}}</h2>
         <p>{{t .server.Lang "terms.api_usage_intro"}}</p>
         <ul>
             <li><strong>{{t .server.Lang "terms.api_rate_limits_label"}}</strong> {{t .server.Lang "terms.api_rate_limits_text"}}</li>
@@ -42,13 +42,13 @@
     </section>
 
     <section class="section-card" aria-labelledby="terms-card-4">
-        <h2 class="text-cyan" id="terms-card-4">{{t .server.Lang "terms.data_accuracy_title"}}</h2>
+        <h2 class="text-muted" id="terms-card-4">{{t .server.Lang "terms.data_accuracy_title"}}</h2>
         <p>{{t .server.Lang "terms.data_accuracy_text"}}</p>
         <p><strong>{{t .server.Lang "terms.data_accuracy_warning"}}</strong> {{t .server.Lang "terms.data_accuracy_advice"}}</p>
     </section>
 
     <section class="section-card" aria-labelledby="terms-card-3">
-        <h2 class="text-cyan" id="terms-card-3">{{t .server.Lang "terms.liability_title"}}</h2>
+        <h2 class="text-muted" id="terms-card-3">{{t .server.Lang "terms.liability_title"}}</h2>
         <p>{{t .server.Lang "terms.liability_intro"}}</p>
         <ul>
             <li>{{t .server.Lang "terms.liability_use"}}</li>
@@ -59,20 +59,22 @@
     </section>
 
     <section class="section-card" aria-labelledby="terms-card-2">
-        <h2 class="text-cyan" id="terms-card-2">{{t .server.Lang "terms.changes_title"}}</h2>
+        <h2 class="text-muted" id="terms-card-2">{{t .server.Lang "terms.changes_title"}}</h2>
         <p>{{t .server.Lang "terms.changes_text"}}</p>
     </section>
 
     <section class="section-card" aria-labelledby="terms-card-1">
-        <h2 class="text-cyan" id="terms-card-1">{{t .server.Lang "terms.contact_title"}}</h2>
+        <h2 class="text-muted" id="terms-card-1">{{t .server.Lang "terms.contact_title"}}</h2>
         <p>{{t .server.Lang "terms.contact_text"}}</p>
-        <div class="margin-y-md">
+        <div class="mt-4 mb-4">
             <a href="{{path "/server/security"}}" class="btn btn-primary">{{t .server.Lang "terms.contact_form_button"}}</a>
         </div>
     </section>
 
-    <p class="text-comment"><small>{{t .server.Lang "terms.last_updated_label"}} {{.server.BuildDate}}</small></p>
+    <p class="text-muted"><small>{{t .server.Lang "terms.last_updated_label"}} {{.server.BuildDate}}</small></p>
     {{end}}
 </div></main>
+
+{{template "nav-panel" .}}
 
 {{template "footer" .}}

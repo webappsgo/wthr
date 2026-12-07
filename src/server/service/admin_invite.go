@@ -1,12 +1,15 @@
 package service
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"time"
 
+	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/common/i18n"
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/util"
@@ -158,6 +161,15 @@ func (s *AdminInviteService) AcceptInvite(token, username, password string) (*mo
 	if err != nil {
 		return nil, fmt.Errorf("failed to create admin account: %w", err)
 	}
+	if !s.emailVerificationRequired() {
+		if _, err := database.ExecContext(context.Background(), s.Store, database.TimeoutWrite,
+			`UPDATE admins SET email_verified = 1, updated_at = ? WHERE id = ?`,
+			dbtime.FormatSQLTimestamp(time.Now().UTC()), admin.ID); err != nil {
+			_ = s.AdminModel.DeleteAdminAccount(admin.ID)
+			return nil, fmt.Errorf("failed to mark admin email verified: %w", err)
+		}
+		admin.EmailVerified = true
+	}
 
 	// Mark invite as used
 	if err := s.InviteModel.MarkInviteUsed(token, admin.ID); err != nil {
@@ -166,6 +178,17 @@ func (s *AdminInviteService) AcceptInvite(token, username, password string) (*mo
 	}
 
 	return admin, nil
+}
+
+func (s *AdminInviteService) emailVerificationRequired() bool {
+	cfg := config.GetGlobalConfig()
+	if cfg == nil || !cfg.Users.Registration.RequireEmailVerification || s.EmailService == nil {
+		return false
+	}
+	if err := s.EmailService.LoadConfig(); err != nil {
+		return false
+	}
+	return s.EmailService.IsEnabled()
 }
 
 // GetPendingInvites returns all active invites

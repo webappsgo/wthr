@@ -22,6 +22,7 @@ import (
 // actually exist.
 func openTokenAuthTestDBs(t *testing.T) (serverDB, usersDB *sql.DB) {
 	t.Helper()
+	clearRateLimitTestCounter(t, rateLimitAuthFailures, "192.0.2.1")
 	seed := time.Now().UnixNano()
 
 	sDSN := fmt.Sprintf("file:token_auth_server_%d?mode=memory&cache=shared", seed)

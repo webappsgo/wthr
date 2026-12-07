@@ -7,9 +7,8 @@ import (
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
-	paths "github.com/webappsgo/wthr/src/path"
+	paths "github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/model"
-	"github.com/webappsgo/wthr/src/util"
 )
 
 // SecurityTxtService handles security.txt generation per RFC 9116
@@ -29,20 +28,25 @@ func NewSecurityTxtService(settingsModel *model.SettingsModel) *SecurityTxtServi
 // Generate creates a security.txt file following RFC 9116
 func (s *SecurityTxtService) Generate(baseURL string) string {
 	var lines []string
+	cfg := config.GetGlobalConfig()
 
 	// Contact (required): the repo's private vulnerability reporting URL, then the instance
 	// security-report form with the current security_id, last the mailto address (PART 11)
-	if reportURL := s.settingsModel.GetString("web.security.report_url", ""); reportURL != "" {
+	reportURL := ""
+	if cfg != nil {
+		reportURL = strings.TrimSpace(cfg.Web.Security.ReportURL)
+	}
+	if reportURL != "" {
 		lines = append(lines, fmt.Sprintf("Contact: %s", reportURL))
 	}
-	if s.settingsModel.Store != nil {
+	if s.settingsModel.Store != nil && (cfg == nil || cfg.Server.Pages.Contact.Enabled) {
 		if id, err := CurrentSecurityID(s.settingsModel.Store); err == nil {
 			lines = append(lines, fmt.Sprintf("Contact: %s/server/contact?security_id=%s", baseURL, id))
 		}
 	}
-	contact := s.settingsModel.GetString("security.contact", "")
-	if contact == "" {
-		contact = config.DefaultEmailAddress("security", config.GetGlobalConfig())
+	contact := ""
+	if cfg != nil {
+		contact = strings.TrimSpace(cfg.Server.Contact.Security.Email)
 	}
 	for _, c := range strings.Split(contact, ",") {
 		c = strings.TrimSpace(c)
@@ -56,49 +60,32 @@ func (s *SecurityTxtService) Generate(baseURL string) string {
 	}
 
 	// Expires (required) - Auto-renew 1 year from now
-	expiresStr := s.settingsModel.GetString("security.expires", "")
+	expiresStr := ""
+	if cfg != nil {
+		expiresStr = strings.TrimSpace(cfg.Web.Security.Expires)
+	}
 	var expires time.Time
 	if expiresStr != "" {
 		expires, _ = time.Parse(time.RFC3339, expiresStr)
 	}
 	if expires.IsZero() || expires.Before(time.Now()) {
-		// Auto-renew 1 year from now
 		expires = time.Now().AddDate(1, 0, 0)
-		if err := s.settingsModel.SetString("security.expires", expires.Format(time.RFC3339)); err != nil {
-			util.LogError("Unable to save security.txt expiry: %v", err)
-		}
 	}
 	lines = append(lines, fmt.Sprintf("Expires: %s", expires.Format(time.RFC3339)))
 
-	// Preferred-Languages (optional)
-	languages := s.settingsModel.GetString("security.languages", "en")
-	if languages != "" {
-		lines = append(lines, fmt.Sprintf("Preferred-Languages: %s", languages))
+	if cfg != nil && !strings.Contains(baseURL, ".onion") && !strings.Contains(baseURL, ".i2p") {
+		languages := append([]string{cfg.Server.I18n.DefaultLanguage}, cfg.Server.I18n.AvailableLanguages...)
+		languages = uniqueLanguages(languages)
+		if len(languages) > 1 {
+			lines = append(lines, "Preferred-Languages: "+strings.Join(languages, ", "))
+		}
 	}
 
-	// Canonical (recommended)
-	canonical := s.settingsModel.GetString("security.canonical", "")
-	if canonical == "" {
-		canonical = baseURL + "/.well-known/security.txt"
-	}
-	lines = append(lines, fmt.Sprintf("Canonical: %s", canonical))
-
-	// Encryption (optional)
+	// Encryption is present only while the project keypair exists.
 	if s.settingsModel.Store != nil && NewPGPKeyManager(s.settingsModel.Store, s.keyDir).Exists() {
 		lines = append(lines, fmt.Sprintf("Encryption: %s/.well-known/pgp-key.asc", baseURL))
 	}
-
-	// Acknowledgments (optional)
-	lines = append(lines, fmt.Sprintf("Acknowledgments: %s/server/security/thanks", baseURL))
-
-	// Policy (optional)
-	lines = append(lines, fmt.Sprintf("Policy: %s/server/security", baseURL))
-
-	// Hiring (optional)
-	hiring := s.settingsModel.GetString("security.hiring", "")
-	if hiring != "" {
-		lines = append(lines, fmt.Sprintf("Hiring: %s", hiring))
-	}
+	lines = append(lines, fmt.Sprintf("Policy: %s/server/security/policy", baseURL))
 
 	// Build the final security.txt content
 	var content strings.Builder
@@ -115,6 +102,19 @@ func (s *SecurityTxtService) Generate(baseURL string) string {
 	}
 
 	return content.String()
+}
+
+func uniqueLanguages(values []string) []string {
+	seen := make(map[string]bool, len(values))
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value != "" && !seen[value] {
+			seen[value] = true
+			result = append(result, value)
+		}
+	}
+	return result
 }
 
 // GetConfig returns current security.txt configuration

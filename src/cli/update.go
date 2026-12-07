@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -17,6 +19,8 @@ import (
 
 	"github.com/webappsgo/wthr/src/common/display"
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/paths"
+	"github.com/webappsgo/wthr/src/updater"
 )
 
 // BuildEpoch is the Unix build timestamp injected at link time. The devel
@@ -199,6 +203,16 @@ func checkForUpdates(branch string) error {
 
 // performUpdate performs the actual update
 func performUpdate(branch string) error {
+	if runtime.GOOS == "windows" && updater.IsWindowsElevated() {
+		handled, err := updater.ApplyPendingWindows(paths.GetDataDir(), Version, BuildEpoch)
+		if err != nil || handled {
+			return err
+		}
+		handled, err = updater.ApplyStagedWindows(paths.GetDataDir(), Version, BuildEpoch)
+		if err != nil || handled {
+			return err
+		}
+	}
 	branch = normalizeUpdateBranch(branch)
 	if !isValidBranch(branch) {
 		return fmt.Errorf("invalid branch: %s (use stable, beta, or devel)", branch)
@@ -228,6 +242,19 @@ func PerformReleaseUpdate(release *GitHubRelease) error {
 }
 
 func performReleaseUpdate(release *GitHubRelease) error {
+	if runtime.GOOS == "windows" {
+		if !updater.IsWindowsElevated() {
+			return errors.New("windows service updates require an elevated prompt; no update was installed")
+		}
+		dataDir := paths.GetDataDir()
+		if err := StageReleaseUpdate(release, filepath.Join(dataDir, "update")); err != nil {
+			return fmt.Errorf("stage Windows update: %w", err)
+		}
+		if err := updater.PrepareWindowsStage(dataDir); err != nil {
+			return fmt.Errorf("prepare Windows staged binary: %w", err)
+		}
+		return updater.Startup(dataDir, Version, BuildEpoch, true)
+	}
 	fmt.Printf(T("cli.update.found_version")+"\n", release.TagName)
 
 	assetName := getBinaryName()
@@ -580,4 +607,176 @@ func verifyChecksum(path, expectedHash string) error {
 	}
 
 	return nil
+}
+
+// StageReleaseUpdate downloads and verifies a release into the untrusted update staging area.
+func StageReleaseUpdate(release *GitHubRelease, directory string) error {
+	if release == nil {
+		return errors.New("no release selected")
+	}
+	if release.PublishedAt.IsZero() {
+		return errors.New("release publication time is unavailable")
+	}
+	if strings.TrimSpace(directory) == "" {
+		return errors.New("update staging directory is required")
+	}
+	failedVersion, err := updater.FailedVersion()
+	if err != nil {
+		return fmt.Errorf("read failed update version: %w", err)
+	}
+	if failedVersion == release.TagName {
+		return errors.New("this release previously failed and will not be staged again")
+	}
+	current, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve current executable: %w", err)
+	}
+	current, err = filepath.EvalSymlinks(current)
+	if err != nil {
+		return fmt.Errorf("resolve current executable path: %w", err)
+	}
+	if _, err := os.Lstat(current + ".update-pending.json"); err == nil {
+		return errors.New("a prior update is still pending readiness")
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect pending update record: %w", err)
+	}
+	var downloadURL, checksumURL string
+	for _, asset := range release.Assets {
+		switch asset.Name {
+		case getBinaryName():
+			downloadURL = asset.BrowserDownloadURL
+		case checksumAssetName:
+			checksumURL = asset.BrowserDownloadURL
+		}
+	}
+	if downloadURL == "" || checksumURL == "" {
+		return errors.New("release binary or checksum asset is missing")
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		return fmt.Errorf("create update staging directory: %w", err)
+	}
+	info, err := os.Lstat(directory)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("update staging directory is not a real directory")
+	}
+	if err := os.Chmod(directory, 0o700); err != nil {
+		return fmt.Errorf("secure update staging directory: %w", err)
+	}
+	temp, err := os.CreateTemp(directory, ".wthr-new-*")
+	if err != nil {
+		return fmt.Errorf("create staged update: %w", err)
+	}
+	tempPath := temp.Name()
+	if err := temp.Close(); err != nil {
+		_ = os.Remove(tempPath)
+		return err
+	}
+	defer func() { _ = os.Remove(tempPath) }()
+	if err := downloadFile(tempPath, downloadURL); err != nil {
+		return fmt.Errorf("download update: %w", err)
+	}
+	expected, err := fetchChecksum(checksumURL, getBinaryName())
+	if err != nil {
+		return fmt.Errorf("fetch update checksum: %w", err)
+	}
+	if err := verifyChecksum(tempPath, expected); err != nil {
+		return fmt.Errorf("verify update checksum: %w", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(tempPath, 0o755); err != nil {
+			return fmt.Errorf("set staged update mode: %w", err)
+		}
+	}
+	staged := filepath.Join(directory, "wthr.new")
+	if existing, statErr := os.Lstat(staged); statErr == nil {
+		if !existing.Mode().IsRegular() || existing.Mode()&os.ModeSymlink != 0 {
+			return errors.New("existing staged update is not a regular file")
+		}
+		if err := os.Remove(staged); err != nil {
+			return fmt.Errorf("replace staged update: %w", err)
+		}
+	} else if !os.IsNotExist(statErr) {
+		return fmt.Errorf("inspect staged update: %w", statErr)
+	}
+	if err := os.Rename(tempPath, staged); err != nil {
+		return fmt.Errorf("publish staged update: %w", err)
+	}
+	if err := writeStagedMetadata(directory, "wthr.new.sha256", []byte(expected+"\n")); err != nil {
+		return fmt.Errorf("write staged checksum: %w", err)
+	}
+	if err := writeStagedMetadata(directory, "wthr.new.version", []byte(release.TagName+"\n")); err != nil {
+		return fmt.Errorf("write staged version: %w", err)
+	}
+	if err := writeStagedMetadata(directory, "wthr.new.published_at", []byte(release.PublishedAt.UTC().Format(time.RFC3339Nano)+"\n")); err != nil {
+		return fmt.Errorf("write staged publication time: %w", err)
+	}
+	return nil
+}
+
+// UserInstallAllowed reports whether the running user owns a regular binary
+// in a directory where that user can create and replace files.
+func UserInstallAllowed() bool {
+	executable, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	info, err := os.Lstat(executable)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	current, err := user.Current()
+	if err != nil {
+		return false
+	}
+	system := reflect.ValueOf(info.Sys())
+	if system.Kind() == reflect.Pointer {
+		system = system.Elem()
+	}
+	if !system.IsValid() {
+		return false
+	}
+	owner := system.FieldByName("Uid")
+	if !owner.IsValid() || fmt.Sprint(owner.Interface()) != current.Uid {
+		return false
+	}
+	directory, err := os.Stat(filepath.Dir(executable))
+	return err == nil && directory.IsDir() && directory.Mode().Perm()&0300 == 0300
+}
+
+func writeStagedMetadata(directory, name string, data []byte) error {
+	path := filepath.Join(directory, name)
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("existing %s is not a regular file", name)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	temp, err := os.CreateTemp(directory, ".metadata-*")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	defer func() { _ = os.Remove(tempPath) }()
+	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return os.Rename(tempPath, path)
 }

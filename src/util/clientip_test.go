@@ -44,7 +44,7 @@ func TestTrustedGetClientIPChainVectors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			withTestConfig(t, &config.AppConfig{Server: config.ServerConfig{TrustedProxies: config.TrustedProxiesConfig{Additional: tc.additional}}})
+			withTestConfig(t, &config.AppConfig{Server: config.ServerSettings{TrustedProxies: config.TrustedProxiesConfig{Additional: tc.additional}}})
 			r := httptest.NewRequest(http.MethodGet, "/", nil)
 			r.RemoteAddr = "10.0.0.1:5000"
 			r.Header.Set("X-Forwarded-For", tc.xff)
@@ -56,7 +56,7 @@ func TestTrustedGetClientIPChainVectors(t *testing.T) {
 }
 
 func TestTrustedGetClientIPForwardedAndPinned(t *testing.T) {
-	withTestConfig(t, &config.AppConfig{Server: config.ServerConfig{TrustedProxies: config.TrustedProxiesConfig{ClientIPHeader: "CF-Connecting-IP"}}})
+	withTestConfig(t, &config.AppConfig{Server: config.ServerSettings{TrustedProxies: config.TrustedProxiesConfig{ClientIPHeader: "CF-Connecting-IP"}}})
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.RemoteAddr = "10.0.0.1:5000"
 	r.Header.Set("X-Forwarded-For", "198.51.100.1")

@@ -1,13 +1,17 @@
 package service
 
 import (
+	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/secret"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -41,6 +45,32 @@ func encryptionRotationFixture(t *testing.T) (*EncryptionKeyRotator, *SecurityRe
 	return rotator, reports, key
 }
 
+func insertRotationTOTP(t *testing.T, rotator *EncryptionKeyRotator, username, userType, secret string) {
+	t.Helper()
+	var insertAccount string
+	if userType == "admin" {
+		insertAccount = `INSERT INTO admins (username, email, password_hash) VALUES (?, ?, 'x')`
+	} else {
+		insertAccount = `INSERT INTO users (username, email, password_hash) VALUES (?, ?, 'x')`
+	}
+	if _, err := rotator.UsersDB.Exec(insertAccount, username, username+"@example.com"); err != nil {
+		t.Fatalf("insert %s account: %v", userType, err)
+	}
+	var userID int64
+	var query string
+	if userType == "admin" {
+		query = `SELECT id FROM admins WHERE username = ?`
+	} else {
+		query = `SELECT id FROM users WHERE username = ?`
+	}
+	if err := rotator.UsersDB.QueryRow(query, username).Scan(&userID); err != nil {
+		t.Fatalf("read %s account ID: %v", userType, err)
+	}
+	if _, err := rotator.UsersDB.Exec(`INSERT INTO totp_secrets (user_type, user_id, secret, state) VALUES (?, ?, ?, 'active')`, userType, userID, secret); err != nil {
+		t.Fatalf("insert canonical %s TOTP credential: %v", userType, err)
+	}
+}
+
 func TestRotateEncryptionKeyReencryptsEveryDependentRow(t *testing.T) {
 	rotator, reports, oldKey := encryptionRotationFixture(t)
 	backupPassword, err := util.EncryptAtRest(oldKey, "backup-password")
@@ -55,16 +85,12 @@ func TestRotateEncryptionKeyReencryptsEveryDependentRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rotator.UsersDB.Exec(`INSERT INTO users (username, email, password_hash, two_factor_enabled, two_factor_secret) VALUES ('alice', 'alice@example.com', 'x', 1, ?)`, sealedSecret); err != nil {
-		t.Fatal(err)
-	}
+	insertRotationTOTP(t, rotator, "alice", "user", sealedSecret)
 	adminTOTPSecret, err := util.EncryptAtRest(oldKey, "JBSWY3DPEHPK3PXP")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rotator.UsersDB.Exec(`INSERT INTO admins (username, email, password_hash, totp_enabled, totp_secret) VALUES ('admin', 'admin@example.com', 'x', 1, ?)`, adminTOTPSecret); err != nil {
-		t.Fatal(err)
-	}
+	insertRotationTOTP(t, rotator, "admin", "admin", adminTOTPSecret)
 	trackingID, _, err := reports.Create("a1b2c3d4e5f60718", sampleReport(), ReportContact{Name: "Ada", Email: "ada@example.com"})
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +107,7 @@ func TestRotateEncryptionKeyReencryptsEveryDependentRow(t *testing.T) {
 	}
 
 	var storedSecret string
-	if err := rotator.UsersDB.QueryRow(`SELECT two_factor_secret FROM users WHERE username = 'alice'`).Scan(&storedSecret); err != nil {
+	if err := rotator.UsersDB.QueryRow(`SELECT secret FROM totp_secrets WHERE user_type = 'user' AND user_id = (SELECT id FROM users WHERE username = 'alice')`).Scan(&storedSecret); err != nil {
 		t.Fatal(err)
 	}
 	if plain, err := util.DecryptAtRest(newKey, storedSecret); err != nil || plain != "JBSWY3DPEHPK3PXP" {
@@ -91,7 +117,7 @@ func TestRotateEncryptionKeyReencryptsEveryDependentRow(t *testing.T) {
 		t.Error("the 2FA secret must no longer open under the old key")
 	}
 	var storedAdminTOTPSecret string
-	if err := rotator.UsersDB.QueryRow(`SELECT totp_secret FROM admins WHERE username = 'admin'`).Scan(&storedAdminTOTPSecret); err != nil {
+	if err := rotator.UsersDB.QueryRow(`SELECT secret FROM totp_secrets WHERE user_type = 'admin' AND user_id = (SELECT id FROM admins WHERE username = 'admin')`).Scan(&storedAdminTOTPSecret); err != nil {
 		t.Fatal(err)
 	}
 	if plain, err := util.DecryptAtRest(newKey, storedAdminTOTPSecret); err != nil || plain != "JBSWY3DPEHPK3PXP" {
@@ -144,16 +170,12 @@ func TestSecondRotationIsRefusedWhileRowsAreStillOnThePreviousKey(t *testing.T) 
 
 	// A row sealed under the previous key and not yet re-encrypted blocks a second rotation
 	stale, _ := util.EncryptAtRest(oldKey, "still-old")
-	if _, err := rotator.UsersDB.Exec(`INSERT INTO users (username, email, password_hash, two_factor_enabled, two_factor_secret) VALUES ('bob', 'bob@example.com', 'x', 1, ?)`, stale); err != nil {
-		t.Fatal(err)
-	}
+	insertRotationTOTP(t, rotator, "bob", "user", stale)
 	staleAdminTOTP, err := util.EncryptAtRest(oldKey, "JBSWY3DPEHPK3PXP")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rotator.UsersDB.Exec(`INSERT INTO admins (username, email, password_hash, totp_enabled, totp_secret) VALUES ('stale-admin', 'stale-admin@example.com', 'x', 1, ?)`, staleAdminTOTP); err != nil {
-		t.Fatal(err)
-	}
+	insertRotationTOTP(t, rotator, "stale-admin", "admin", staleAdminTOTP)
 	if pending, err := rotator.PendingRows(); err != nil || pending != 2 {
 		t.Fatalf("pending user and admin secrets = %d, %v; want 2", pending, err)
 	}
@@ -175,18 +197,52 @@ func TestRebaseAdminTOTPRejectsUndecryptableSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rotator.UsersDB.Exec(`INSERT INTO admins (username, email, password_hash, totp_enabled, totp_secret) VALUES ('broken-admin', 'broken-admin@example.com', 'x', 1, 'not-an-encrypted-secret')`); err != nil {
-		t.Fatal(err)
-	}
+	insertRotationTOTP(t, rotator, "broken-admin", "admin", "not-an-encrypted-secret")
 	if err := rotator.Rebase(oldKey, newKey); err == nil {
 		t.Fatal("Rebase accepted an admin TOTP secret that neither key can decrypt")
 	}
 	var stored string
-	if err := rotator.UsersDB.QueryRow(`SELECT totp_secret FROM admins WHERE username = 'broken-admin'`).Scan(&stored); err != nil {
+	if err := rotator.UsersDB.QueryRow(`SELECT secret FROM totp_secrets WHERE user_type = 'admin' AND user_id = (SELECT id FROM admins WHERE username = 'broken-admin')`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if stored != "not-an-encrypted-secret" {
 		t.Fatalf("failed rebase changed stored admin TOTP secret to %q", stored)
+	}
+}
+
+func TestRebaseReencryptsClusterSecrets(t *testing.T) {
+	rotator, _, oldKey := encryptionRotationFixture(t)
+	newKey, err := newEncryptionKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := util.EncryptAtRest(oldKey, `"secret-value"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rotator.ServerDB.Exec(`INSERT INTO secrets (key, value_enc, version, updated_by) VALUES (?, ?, 1, ?)`, "server.database.password", "enc:v1:"+sealed, "node-a"); err != nil {
+		t.Fatalf("insert cluster secret: %v", err)
+	}
+	if err := rotator.rebaseClusterSecrets(oldKey, newKey); err != nil {
+		t.Fatalf("rebase cluster secrets: %v", err)
+	}
+	var stored string
+	var version int64
+	if err := rotator.ServerDB.QueryRow(`SELECT value_enc, version FROM secrets WHERE key = ?`, "server.database.password").Scan(&stored, &version); err != nil {
+		t.Fatal(err)
+	}
+	body, ok := strings.CutPrefix(stored, "enc:v1:")
+	if !ok {
+		t.Fatalf("ciphertext prefix missing: %q", stored)
+	}
+	if plain, err := util.DecryptAtRest(newKey, body); err != nil || plain != `"secret-value"` {
+		t.Fatalf("new key decrypt = %q, %v", plain, err)
+	}
+	if _, err := util.DecryptAtRest(oldKey, body); err == nil {
+		t.Fatal("old key still decrypts cluster secret")
+	}
+	if version != 2 {
+		t.Fatalf("version = %d, want 2", version)
 	}
 }
 
@@ -218,6 +274,37 @@ func TestRotateEncryptionKeyNeedsAConfiguredKey(t *testing.T) {
 	config.GetGlobalConfig().Server.Security.EncryptionKey = ""
 	if err := rotator.Rotate(); err != ErrEncryptionKeyUnavailable {
 		t.Errorf("err = %v, want ErrEncryptionKeyUnavailable", err)
+	}
+}
+
+func TestRotateEncryptionKeyAbortsWithoutHealthyMajority(t *testing.T) {
+	rotator, _, oldKey := encryptionRotationFixture(t)
+	cfg := config.GetGlobalConfig()
+	cfg.Server.Cluster.Enabled = true
+	if _, err := rotator.ServerDB.Exec(`CREATE TABLE cluster_nodes (node_id TEXT PRIMARY KEY, address TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'secondary', last_heartbeat DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, is_healthy INTEGER NOT NULL DEFAULT 1, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"node-a", "node-b", "node-c"} {
+		if _, err := rotator.ServerDB.Exec(`INSERT INTO cluster_nodes (node_id, address) VALUES (?, ?)`, id, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := rotator.ServerDB.Exec(`INSERT INTO server_nodes (id, node_id, hostname, status, last_heartbeat) VALUES ('node-a', 'node-a', 'node-a', 'healthy', ?)`, time.Now().UTC().Format("2006-01-02 15:04:05")); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"node-b", "node-c"} {
+		if _, err := rotator.ServerDB.Exec(`INSERT INTO server_nodes (id, node_id, hostname, status, last_heartbeat) VALUES (?, ?, ?, 'offline', ?)`, id, id, id, time.Now().UTC().Add(-10*time.Minute).Format("2006-01-02 15:04:05")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rotator.Rotate(); !errors.Is(err, secret.ErrRotationNoQuorum) {
+		t.Fatalf("rotation error = %v, want ErrRotationNoQuorum", err)
+	}
+	if cfg.Server.Security.EncryptionKey != oldKey || cfg.Server.Security.EncryptionKeyVersion != 1 {
+		t.Fatal("key or version changed despite insufficient quorum")
+	}
+	if _, err := rotator.readRow(encryptionKeyPreviousRow); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("previous-key row after aborted rotation: %v; want no row", err)
 	}
 }
 

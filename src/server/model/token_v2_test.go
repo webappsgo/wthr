@@ -90,6 +90,21 @@ func TestGetTokenPrefix(t *testing.T) {
 	}
 }
 
+func TestTokenLastFourAndMask(t *testing.T) {
+	token := "usr_abcdef0123456789abcdef0123456789"
+	last4 := GetTokenLast4(token)
+	if last4 != "6789" {
+		t.Fatalf("GetTokenLast4() = %q, want 6789", last4)
+	}
+	if got, want := MaskToken(GetTokenPrefix(token), last4), PrefixUser+strings.Repeat("•", 28)+"6789"; got != want {
+		t.Fatalf("MaskToken() = %q, want %q", got, want)
+	}
+	adminAgent := PrefixAdminAgt + strings.Repeat("a", 32)
+	if got, want := MaskToken(GetTokenPrefix(adminAgent), GetTokenLast4(adminAgent)), PrefixAdminAgt+strings.Repeat("•", 28)+"aaaa"; got != want {
+		t.Fatalf("admin agent mask = %q, want %q", got, want)
+	}
+}
+
 // TestValidateTokenFormat covers standard prefixes, agent-compound
 // prefixes, and every rejection path.
 func TestValidateTokenFormat(t *testing.T) {
@@ -154,6 +169,9 @@ func TestTokenModelV2_CreateToken(t *testing.T) {
 		}
 		if tok.ExpiresAt != nil {
 			t.Error("CreateToken() with 0 duration should not set an expiry")
+		}
+		if tok.TokenLast4 != GetTokenLast4(tok.Token) || !strings.HasSuffix(tok.TokenMasked, tok.TokenLast4) {
+			t.Errorf("CreateToken() display metadata does not match generated token: %+v", tok)
 		}
 	})
 

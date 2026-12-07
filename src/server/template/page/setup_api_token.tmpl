@@ -1,25 +1,14 @@
-<!DOCTYPE html>
-<html lang="{{if .server.Lang}}{{.server.Lang}}{{else}}en{{end}}" dir="{{if eq (printf "%v" .server.Lang) "ar"}}rtl{{else}}ltr{{end}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="robots" content="noindex, nofollow">
-    <title>{{.Title}}</title>
-    <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/public.css"}}">
-</head>
-<body>
-<a href="#main-content" class="skip-link">{{t .server.Lang "aria.skip_to_main"}}</a>
-<a href="#navigation" class="skip-link">{{t .server.Lang "aria.skip_to_nav"}}</a>
+{{template "head" .}}
+
+
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-sm">
     <div class="login-container">
         <div class="login-card setup-card">
             <div class="login-header">
                 <header class="page-header"><h1 class="page-title">{{t .server.Lang "setup.api_token_title"}}</h1></header>
-                <p class="login-subtitle">{{t .server.Lang "setup.api_token_step_subtitle"}}</p>
+                <p class="login-subtitle login-header-description">{{t .server.Lang "setup.api_token_step_subtitle"}}</p>
             </div>
 
             <div class="setup-progress">
@@ -27,8 +16,8 @@
                     <div class="progress-fill progress-fill--step-2"></div>
                 </div>
                 <div class="progress-steps">
-                    <span class="step completed">{{t .server.Lang "setup.step_admin"}}</span>
-                    <span class="step active">{{t .server.Lang "setup.step_api_token"}}</span>
+                    <span class="step" data-step-state="complete">{{t .server.Lang "setup.step_admin"}}</span>
+                    <span class="step" aria-current="step">{{t .server.Lang "setup.step_api_token"}}</span>
                     <span class="step">{{t .server.Lang "setup.step_server"}}</span>
                     <span class="step">{{t .server.Lang "setup.step_security"}}</span>
                     <span class="step">{{t .server.Lang "setup.step_services"}}</span>
@@ -37,8 +26,8 @@
             </div>
 
             <div class="login-info">
-                <p>{{t .server.Lang "setup.api_token_intro"}}</p>
-                <p class="text-orange"><strong>{{t .server.Lang "setup.api_token_copy_warning"}}</strong></p>
+                <p class="login-info-text">{{t .server.Lang "setup.api_token_intro"}}</p>
+                <p class="login-info-text text-muted"><strong>{{t .server.Lang "setup.api_token_copy_warning"}}</strong></p>
             </div>
 
             {{ if .error }}
@@ -48,21 +37,22 @@
             <div class="token-display">
                 <label class="form-label">{{t .server.Lang "setup.api_token_your_token_label"}}</label>
                 <div class="token-box">
-                    <code id="api-token" class="token-value copy-value">{{ .APIToken }}</code>
-                    <button type="button" class="btn-copy" data-action="copy-command" data-text="{{ .APIToken }}">{{t .server.Lang "btn.copy"}}</button>
+                    <code id="api-token" class="api-token token-value copy-value">{{ .APIToken }}</code>
+                    <button type="button" class="copy-btn" data-js-copy data-copy-target="api-token" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "btn.copy"}}</button>
                 </div>
                 <small class="form-hint">{{t .server.Lang "setup.api_token_usage_hint"}} <code>Bearer {token}</code></small>
             </div>
 
             <div class="form-group checkbox-confirm">
-                <label class="checkbox-label">
-                    <input type="checkbox" id="token-copied" data-enables="#submit-btn" required>
+                <label class="checkbox-label form-group-label">
+                    <input type="checkbox" id="token-copied" data-enables="#submit-btn" required class="input">
                     <span>{{t .server.Lang "setup.api_token_confirm_checkbox"}}</span>
                 </label>
             </div>
 
-            <form method="POST" action="" id="token-form">
+            <form method="POST" action="{{.admin_path}}/setup/token" id="token-form">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                <input type="hidden" name="setup_token" value="{{.SetupToken}}">
                 <input type="hidden" name="token_acknowledged" value="true">
                 <button type="submit" id="submit-btn" class="btn-login" disabled>{{t .server.Lang "setup.api_token_continue_button"}}</button>
             </form>
@@ -75,7 +65,9 @@
         {{ end }}
     </div>
 
-    <script src="{{asset "/static/js/app.js"}}" defer></script>
+
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}

@@ -53,20 +53,25 @@ func TestAccessLogger_WritesRequestLine(t *testing.T) {
 	}
 }
 
-// TestAccessLogger_UsernameNeverPopulatedForRealAuthenticatedUser documents a
-// real production bug: AccessLogger (access_log.go:36-42) extracts the
-// username by type-asserting c.Get("user") as map[string]interface{}, then
-// indexing ["username"]. But every middleware that actually authenticates a
-// request (auth.go's AuthMiddleware, token_auth.go's TokenAuthMiddleware)
-// sets the "user" context key to a *model.User struct, never a map. The type
-// assertion therefore always fails silently, and the access log's username
-// field is always empty - even for fully authenticated requests - defeating
-// the purpose of access logging for security/audit review.
-//
-// This test encodes CORRECT expected behavior (a real authenticated user's
-// username should appear in the access log) and is expected to FAIL against
-// the current implementation.
-func TestAccessLogger_UsernameNeverPopulatedForRealAuthenticatedUser(t *testing.T) {
+func TestRedactOneShotTokenPath(t *testing.T) {
+	tests := []struct {
+		path string
+		want string
+	}{
+		{"/server/auth/verify/secret-token", "/server/auth/verify/[redacted]"},
+		{"/server/auth/activate/secret-token", "/server/auth/activate/[redacted]"},
+		{"/server/auth/login", "/server/auth/login"},
+	}
+	for _, test := range tests {
+		if got := RedactOneShotTokenPath(test.path); got != test.want {
+			t.Errorf("RedactOneShotTokenPath(%q) = %q, want %q", test.path, got, test.want)
+		}
+	}
+}
+
+// TestAccessLoggerRecordsAuthenticatedUsername verifies the access log
+// includes the username from the authenticated request context.
+func TestAccessLoggerRecordsAuthenticatedUsername(t *testing.T) {
 	logDir := t.TempDir()
 	logger, err := utils.NewLogger(logDir)
 	if err != nil {
@@ -101,11 +106,7 @@ func TestAccessLogger_UsernameNeverPopulatedForRealAuthenticatedUser(t *testing.
 	}
 	got := string(data)
 	if !strings.Contains(got, "alice") {
-		t.Errorf("access.log = %q, want it to contain username %q - "+
-			"access_log.go:36-42 type-asserts c.Get(\"user\") as "+
-			"map[string]interface{}, but auth.go/token_auth.go always set it to "+
-			"a *model.User, so the assertion always fails and usernames never "+
-			"appear in the access log", got, "alice")
+		t.Errorf("access.log = %q, want it to contain username %q", got, "alice")
 	}
 }
 

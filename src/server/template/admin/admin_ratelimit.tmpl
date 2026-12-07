@@ -2,22 +2,70 @@
 {{template "admin_header" .}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
-{{- $ap := "/server/administration" -}}
-{{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
   <div class="admin-header">
     <header class="page-header"><h1 class="page-title">{{t $lang "admin.ratelimit.title"}}</h1></header>
     <p class="admin-page-intro">{{t $lang "admin.ratelimit.intro"}}</p>
   </div>
-
   <section class="admin-section" aria-labelledby="ratelimit-rules-heading">
-    <div class="section-header">
-      <h2 id="ratelimit-rules-heading">{{t $lang "admin.ratelimit.rules_heading"}}</h2>
-    </div>
-    <div class="empty-state">
-      <p class="empty-state__icon" aria-hidden="true">&#9201;</p>
-      <h3 class="empty-state__title">{{t $lang "admin.ratelimit.empty_title"}}</h3>
-      <p class="empty-state__message">{{t $lang "admin.ratelimit.empty_message"}}</p>
-      <a class="btn btn-primary" href="{{$ap}}/security">{{t $lang "admin.ratelimit.empty_action"}}</a>
+    <div class="section-header"><h2 id="ratelimit-rules-heading" class="section-header-title">{{t $lang "admin.ratelimit.rules_heading"}}</h2></div>
+    <div class="card">
+      <form id="form-ratelimit" method="post" action="{{.admin_path}}/security/ratelimit" role="form" aria-label="{{t $lang "admin.settings.rate_limit_heading"}}">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                    <div class="form-group">
+                        <label for="rate_limit_global" class="form-group-label">{{t $lang "admin.settings.rate_limit_global_label"}}</label>
+                        <input type="number" id="rate_limit_global" name="global_burst" value="{{.rate_limit_config.global_burst}}" min="1" required class="input">
+                        <small class="form-group-help">{{t $lang "admin.settings.rate_limit_global_help"}}</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rate_limit_strict_requests" class="form-group-label">{{t $lang "admin.settings.rate_limit_strict_label"}}</label>
+                        <input type="number" id="rate_limit_strict_requests" name="strict_requests" value="{{.rate_limit_config.strict_requests}}" min="1" required class="input">
+                        <label for="rate_limit_strict_window" class="form-group-label">{{t $lang "admin.settings.rate_limit_window_label"}}</label>
+                        <input type="number" id="rate_limit_strict_window" name="strict_window" value="{{.rate_limit_config.strict_window}}" min="1" required class="input">
+                    </div>
+                    <div class="form-group">
+                        <label for="rate_limit_auth_failures_requests" class="form-group-label">{{t $lang "admin.settings.rate_limit_auth_failures_label"}}</label>
+                        <input type="number" id="rate_limit_auth_failures_requests" name="auth_failures_requests" value="{{.rate_limit_config.auth_failures_requests}}" min="1" required class="input">
+                        <label for="rate_limit_auth_failures_window" class="form-group-label">{{t $lang "admin.settings.rate_limit_window_label"}}</label>
+                        <input type="number" id="rate_limit_auth_failures_window" name="auth_failures_window" value="{{.rate_limit_config.auth_failures_window}}" min="1" required class="input">
+                    </div>
+                    <div class="form-group">
+                        <label for="rate_limit_read_requests" class="form-group-label">{{t $lang "admin.settings.rate_limit_read_requests_label"}}</label>
+                        <input type="number" id="rate_limit_read_requests" name="read_requests" value="{{.rate_limit_config.read_requests}}" min="1" required class="input">
+                        <label for="rate_limit_read_window" class="form-group-label">{{t $lang "admin.settings.rate_limit_window_label"}}</label>
+                        <input type="number" id="rate_limit_read_window" name="read_window" value="{{.rate_limit_config.read_window}}" min="1" required class="input">
+                    </div>
+                    <div class="form-group">
+                        <label for="rate_limit_write_requests" class="form-group-label">{{t $lang "admin.settings.rate_limit_write_requests_label"}}</label>
+                        <input type="number" id="rate_limit_write_requests" name="write_requests" value="{{.rate_limit_config.write_requests}}" min="1" required class="input">
+                        <label for="rate_limit_write_window" class="form-group-label">{{t $lang "admin.settings.rate_limit_window_label"}}</label>
+                        <input type="number" id="rate_limit_write_window" name="write_window" value="{{.rate_limit_config.write_window}}" min="1" required class="input">
+                    </div>
+                    <div class="form-group">
+                        <label for="rate_limit_health_requests" class="form-group-label">{{t $lang "admin.settings.rate_limit_health_requests_label"}}</label>
+                        <input type="number" id="rate_limit_health_requests" name="health_requests" value="{{.rate_limit_config.health_requests}}" min="1" required class="input">
+                        <label for="rate_limit_health_window" class="form-group-label">{{t $lang "admin.settings.rate_limit_window_label"}}</label>
+                        <input type="number" id="rate_limit_health_window" name="health_window" value="{{.rate_limit_config.health_window}}" min="1" required class="input">
+                    </div>
+                    <div class="form-group">
+                        <label for="rate_limit_login_requests" class="form-group-label">{{t $lang "admin.settings.rate_limit_login_requests_label"}}</label>
+                        <input type="number" id="rate_limit_login_requests" name="login_requests" value="{{.rate_limit_config.login_requests}}" min="1" required class="input">
+                        <label for="rate_limit_login_window" class="form-group-label">{{t $lang "admin.settings.rate_limit_window_label"}}</label>
+                        <input type="number" id="rate_limit_login_window" name="login_window" value="{{.rate_limit_config.login_window}}" min="1" required class="input">
+                    </div>
+                    <div class="form-group">
+                        <label for="rate_limit_password_reset_requests" class="form-group-label">{{t $lang "admin.settings.rate_limit_password_reset_requests_label"}}</label>
+                        <input type="number" id="rate_limit_password_reset_requests" name="password_reset_requests" value="{{.rate_limit_config.password_reset_requests}}" min="1" required class="input">
+                        <label for="rate_limit_password_reset_window" class="form-group-label">{{t $lang "admin.settings.rate_limit_window_label"}}</label>
+                        <input type="number" id="rate_limit_password_reset_window" name="password_reset_window" value="{{.rate_limit_config.password_reset_window}}" min="1" required class="input">
+                    </div>
+                    <div class="form-group">
+                        <label for="rate_limit_registration_requests" class="form-group-label">{{t $lang "admin.settings.rate_limit_registration_requests_label"}}</label>
+                        <input type="number" id="rate_limit_registration_requests" name="registration_requests" value="{{.rate_limit_config.registration_requests}}" min="1" required class="input">
+                        <label for="rate_limit_registration_window" class="form-group-label">{{t $lang "admin.settings.rate_limit_window_label"}}</label>
+                        <input type="number" id="rate_limit_registration_window" name="registration_window" value="{{.rate_limit_config.registration_window}}" min="1" required class="input">
+                    </div>
+                    <button type="submit" class="btn btn-primary">{{t $lang "admin.settings.save_ratelimit_action"}}</button>
+      </form>
     </div>
   </section>
 {{template "admin_footer" .}}

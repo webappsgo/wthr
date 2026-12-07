@@ -39,8 +39,11 @@ func TestProcessLoggerFallbackAndConfiguredLogger(t *testing.T) {
 	LogInfo("configured %s", "info")
 	LogWarn("configured %s", "warning")
 	LogError("configured %s", "error")
-	if !strings.Contains(access.String(), "[INFO] configured info") {
-		t.Errorf("configured info log = %q", access.String())
+	if strings.Contains(access.String(), "configured info") {
+		t.Errorf("access log unexpectedly contains info output: %q", access.String())
+	}
+	if !strings.Contains(server.String(), "[INFO] configured info") {
+		t.Errorf("configured info log = %q", server.String())
 	}
 	if !strings.Contains(server.String(), "[WARN] configured warning") {
 		t.Errorf("configured warning log = %q", server.String())

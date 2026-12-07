@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +57,57 @@ func TestInitServerDB_NewDatabase(t *testing.T) {
 	}
 }
 
+func TestMigrateSQLiteNullablePasswordHash(t *testing.T) {
+	db, err := sql.Open("sqlite", memDSN("nullablepassword"))
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`
+		CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL, password_hash TEXT NOT NULL);
+		CREATE UNIQUE INDEX idx_test_users_username ON users(username);
+		INSERT INTO users (id, username, password_hash) VALUES (1, 'existing', 'hash');
+	`); err != nil {
+		t.Fatalf("create legacy users table: %v", err)
+	}
+	if err := migrateSQLiteNullablePasswordHash(db); err != nil {
+		t.Fatalf("migrateSQLiteNullablePasswordHash: %v", err)
+	}
+	var notNull int
+	rows, err := db.Query(`PRAGMA table_info(users)`)
+	if err != nil {
+		t.Fatalf("inspect users schema: %v", err)
+	}
+	for rows.Next() {
+		var cid, required, primaryKey int
+		var name, dataType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &dataType, &required, &defaultValue, &primaryKey); err != nil {
+			_ = rows.Close()
+			t.Fatal(err)
+		}
+		if name == "password_hash" {
+			notNull = required
+		}
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if notNull != 0 {
+		t.Fatal("password_hash remains NOT NULL")
+	}
+	var username, passwordHash string
+	if err := db.QueryRow(`SELECT username, password_hash FROM users WHERE id = 1`).Scan(&username, &passwordHash); err != nil {
+		t.Fatalf("read preserved user: %v", err)
+	}
+	if username != "existing" || passwordHash != "hash" {
+		t.Fatalf("migration changed existing row: %q/%q", username, passwordHash)
+	}
+	if _, err := db.Exec(`INSERT INTO users (id, username, password_hash) VALUES (2, 'pending', NULL)`); err != nil {
+		t.Fatalf("insert passwordless user: %v", err)
+	}
+}
+
 func TestMigrateLegacyAdminSessionsHashesTokensAndReplacesIDs(t *testing.T) {
 	db, err := sql.Open("sqlite", memDSN("legacyadminsession"))
 	if err != nil {
@@ -70,8 +123,26 @@ func TestMigrateLegacyAdminSessionsHashesTokensAndReplacesIDs(t *testing.T) {
 		);
 		CREATE TABLE audit_log (ulid TEXT PRIMARY KEY);
 		CREATE TABLE server_blocklists (id INTEGER PRIMARY KEY, type TEXT, value TEXT);
-		CREATE TABLE server_join_tokens (token TEXT PRIMARY KEY, expires_at DATETIME);
+		CREATE TABLE server_join_tokens (
+			id TEXT PRIMARY KEY,
+			token TEXT UNIQUE,
+			token_hash TEXT,
+			hostname TEXT NOT NULL DEFAULT '',
+			label TEXT NOT NULL DEFAULT '',
+			created_by TEXT,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			expires_at DATETIME,
+			used_by TEXT,
+			used_at DATETIME,
+			lockout_until DATETIME
+		);
+		CREATE TABLE learned_origins (host TEXT PRIMARY KEY, first_seen INTEGER NOT NULL, observed_at INTEGER NOT NULL, source TEXT NOT NULL);
+		INSERT INTO learned_origins (host, first_seen, observed_at, source) VALUES ('proxy.example.com', 1, 2, 'trusted_proxy');
 		CREATE TABLE server_nodes (node_id TEXT PRIMARY KEY);
+		CREATE TABLE app_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+		CREATE TABLE security_reports (id TEXT PRIMARY KEY);
+		CREATE TABLE user_activity (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, event_type TEXT NOT NULL, occurred_at DATETIME NOT NULL, result TEXT NOT NULL DEFAULT 'success');
+		CREATE TABLE user_activity_log (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, activity_type TEXT NOT NULL, created_at DATETIME, status TEXT);
 		INSERT INTO admin_sessions (id, admin_id, expires_at)
 		VALUES ('legacy-raw-admin-cookie', 1, '2030-01-01 00:00:00');
 	`); err != nil {
@@ -79,6 +150,13 @@ func TestMigrateLegacyAdminSessionsHashesTokensAndReplacesIDs(t *testing.T) {
 	}
 	if err := applySchemaUpdates(db, serverSchemaUpdates); err != nil {
 		t.Fatalf("apply server schema updates: %v", err)
+	}
+	var learnedScheme string
+	if err := db.QueryRow(`SELECT scheme FROM learned_origins WHERE host = 'proxy.example.com'`).Scan(&learnedScheme); err != nil {
+		t.Fatalf("read migrated learned-origin scheme: %v", err)
+	}
+	if learnedScheme != "https" {
+		t.Fatalf("migrated learned-origin scheme = %q, want https", learnedScheme)
 	}
 	if err := migrateLegacyAdminSessions(db); err != nil {
 		t.Fatalf("migrate legacy admin sessions: %v", err)
@@ -120,6 +198,7 @@ func TestInitServerDB_InvalidPath(t *testing.T) {
 }
 
 func TestInitUsersDB_NewDatabase(t *testing.T) {
+	setDatabaseTestConfig(t)
 	store, err := initUsersDB(filepath.Join(t.TempDir(), "users.db"))
 	if err != nil {
 		t.Fatalf("initUsersDB: %v", err)
@@ -153,9 +232,35 @@ func TestApplySchemaUpdates_AddsMissingColumns(t *testing.T) {
 	db := newSchemaDB(t, "schemaupdates")
 
 	if _, err := db.Exec(`
+		CREATE TABLE users (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			username TEXT NOT NULL,
+			email TEXT NOT NULL,
+			password_hash TEXT NOT NULL
+		);
+		CREATE TABLE email_verifications (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id INTEGER NOT NULL,
+			token TEXT NOT NULL,
+			used_at DATETIME
+		);
 		CREATE TABLE admins (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			username TEXT NOT NULL
+		);
+		CREATE TABLE admin_preferences (admin_id INTEGER PRIMARY KEY, updated_at DATETIME);
+		CREATE TABLE tokens (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			owner_type TEXT NOT NULL,
+			owner_id INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			token_hash TEXT NOT NULL,
+			token_prefix TEXT NOT NULL,
+			scope TEXT NOT NULL DEFAULT 'global',
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE TABLE user_preferences (
+			user_id INTEGER PRIMARY KEY
 		);
 		CREATE TABLE user_sessions (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -166,6 +271,9 @@ func TestApplySchemaUpdates_AddsMissingColumns(t *testing.T) {
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			code TEXT UNIQUE NOT NULL
 		);
+		CREATE TABLE user_activity (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, event_type TEXT NOT NULL, occurred_at DATETIME NOT NULL, result TEXT NOT NULL DEFAULT 'success');
+		CREATE TABLE user_activity_log (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, activity_type TEXT NOT NULL, created_at DATETIME, status TEXT);
+		CREATE TABLE admin_invites (token TEXT PRIMARY KEY, invited_email TEXT NOT NULL, invited_by INTEGER NOT NULL, created_at DATETIME, expires_at DATETIME, used_by INTEGER, used_at DATETIME);
 	`); err != nil {
 		t.Fatalf("create legacy users schema: %v", err)
 	}
@@ -260,6 +368,21 @@ func TestInitDualDB(t *testing.T) {
 	}
 	if status != "connected" {
 		t.Errorf("HealthCheck status = %q, want connected", status)
+	}
+}
+
+func TestRemoteUnavailableStartsInMaintenanceWithoutSyncedMirror(t *testing.T) {
+	mirror, err := OpenLocalSQLiteMirror(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ddb := remoteUnavailableDualDB(mirror, errors.New("unreachable"))
+	t.Cleanup(func() { _ = ddb.Close() })
+	if ddb.Mirror.Status(context.Background()).State != "maintenance" {
+		t.Fatalf("mirror state = %q, want maintenance", ddb.Mirror.Status(context.Background()).State)
+	}
+	if !ddb.GetServerStore().InMaintenance() || !ddb.GetUsersStore().InMaintenance() {
+		t.Fatal("unsynced mirror stores must refuse writes in maintenance mode")
 	}
 }
 
@@ -367,4 +490,31 @@ func TestDualDB_GettersAndWrappers(t *testing.T) {
 func mustOpenMem(t *testing.T, name string) *sql.DB {
 	t.Helper()
 	return openMemDB(t, name)
+}
+
+func TestRemoteDatabaseHasApplicationData(t *testing.T) {
+	db := mustOpenMem(t, "remote-data-detection")
+	for _, item := range []struct{ schema, prefix string }{{ServerSchema, "srv_"}, {UsersSchema, "usr_"}} {
+		schema := item.schema
+		if _, err := db.Exec(schema); err != nil {
+			t.Fatalf("create schema: %v", err)
+		}
+		for _, match := range regexp.MustCompile(`(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindAllStringSubmatch(schema, -1) {
+			name := match[1]
+			if _, err := db.Exec("CREATE TABLE " + item.prefix + name + " AS SELECT * FROM " + name + " WHERE 0"); err != nil {
+				t.Fatalf("create prefixed table %s: %v", name, err)
+			}
+		}
+	}
+	hasData, err := remoteDatabaseHasApplicationData(db)
+	if err != nil || hasData {
+		t.Fatalf("empty database: hasData=%t err=%v, want false", hasData, err)
+	}
+	if _, err := db.Exec(`INSERT INTO srv_app_secrets (name, value, version) VALUES ('installation_secret', 'value', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	hasData, err = remoteDatabaseHasApplicationData(db)
+	if err != nil || !hasData {
+		t.Fatalf("nonempty database: hasData=%t err=%v, want true", hasData, err)
+	}
 }

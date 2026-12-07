@@ -1,7 +1,10 @@
 package database
 
 import (
+	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -66,6 +69,19 @@ CREATE TABLE server_audit_log (
 	status TEXT,
 	error TEXT
 );
+CREATE TABLE server_join_tokens (
+	id TEXT PRIMARY KEY,
+	token TEXT UNIQUE,
+	token_hash TEXT,
+	hostname TEXT NOT NULL DEFAULT '',
+	label TEXT NOT NULL DEFAULT '',
+	created_by TEXT,
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+	expires_at DATETIME,
+	used_by TEXT,
+	used_at DATETIME,
+	lockout_until DATETIME
+);
 INSERT INTO server_admin_credentials (id, username, email, password_hash, api_token_hash, api_token_prefix, is_super_admin)
 	VALUES (7, 'legacyroot', 'root@example.com', 'argon-hash', 'token-hash', 'adm_', 1);
 INSERT INTO server_admin_sessions (id, token_hash, admin_id, expires_at)
@@ -73,6 +89,8 @@ INSERT INTO server_admin_sessions (id, token_hash, admin_id, expires_at)
 INSERT INTO server_admin_passkeys (admin_id, credential_id, public_key, name)
 	VALUES (7, 'cred-admin', 'pk', 'Admin Key');
 INSERT INTO server_audit_log (ulid, action) VALUES ('01ULID', 'login');
+INSERT INTO server_join_tokens (id, token, hostname, label, created_by, expires_at)
+	VALUES ('join-1', 'legacy-join-value', 'node.example.test', 'legacy node', 'admin-7', '2099-01-01 00:00:00');
 `
 
 // legacyUsersSchemaSQL is a trimmed copy of the pre-PART-12 users.db layout.
@@ -198,6 +216,21 @@ func TestInitDualDB_UpgradesLegacyLayout(t *testing.T) {
 	if got := countRows(t, ddb, "server", "SELECT COUNT(*) FROM audit_log WHERE ulid = '01ULID'"); got != 1 {
 		t.Errorf("audit_log rows renamed from server_audit_log = %d, want 1", got)
 	}
+	joinTokenDigest := sha256.Sum256([]byte("legacy-join-value"))
+	joinTokenHash := hex.EncodeToString(joinTokenDigest[:])
+	for _, table := range []string{"server_join_tokens", "cluster_join_tokens"} {
+		var token, tokenHash string
+		if err := ddb.Server.QueryRow("SELECT token, token_hash FROM "+table+" WHERE id = ?", "join-1").Scan(&token, &tokenHash); err != nil {
+			t.Errorf("read migrated join token from %s: %v", table, err)
+			continue
+		}
+		if token != joinTokenHash || tokenHash != joinTokenHash {
+			t.Errorf("%s join token was not reduced to its digest", table)
+		}
+		if token == "legacy-join-value" || tokenHash == "legacy-join-value" {
+			t.Errorf("%s retains the legacy plaintext join token", table)
+		}
+	}
 	if got := countRows(t, ddb, "users", "SELECT COUNT(*) FROM users WHERE id = 3 AND username = 'legacyuser'"); got != 1 {
 		t.Errorf("users rows renamed from user_accounts = %d, want 1", got)
 	}
@@ -232,7 +265,34 @@ func TestInitDualDB_LegacyUpgradeIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first InitDualDB: %v", err)
 	}
-	if _, err := first.Users.Exec("DELETE FROM admins"); err != nil {
+	rows, err := first.Users.Query("SELECT id FROM admins")
+	if err != nil {
+		t.Fatalf("query admins: %v", err)
+	}
+	var adminIDs []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			t.Fatalf("scan admin ID: %v", err)
+		}
+		adminIDs = append(adminIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		t.Fatalf("iterate admins: %v", err)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("close admins: %v", err)
+	}
+	if err := WithTransaction(context.Background(), first.usersStore, func(tx *sql.Tx) error {
+		for _, id := range adminIDs {
+			if err := DeleteAdminRows(context.Background(), tx, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		t.Fatalf("delete admins: %v", err)
 	}
 	_ = first.Close()
@@ -246,8 +306,8 @@ func TestInitDualDB_LegacyUpgradeIsIdempotent(t *testing.T) {
 	if got := countRows(t, second, "users", "SELECT COUNT(*) FROM admins"); got != 0 {
 		t.Errorf("admins after a restart with the legacy credentials blanked = %d, want 0 (no resurrection)", got)
 	}
-	if got := countRows(t, second, "users", "SELECT COUNT(*) FROM passkeys"); got != 2 {
-		t.Errorf("passkeys after a restart = %d, want 2 (no duplication)", got)
+	if got := countRows(t, second, "users", "SELECT COUNT(*) FROM passkeys"); got != 1 {
+		t.Errorf("passkeys after an admin deletion and restart = %d, want 1 (only the legacy user key remains)", got)
 	}
 	if got := countRows(t, second, "server", "SELECT COUNT(*) FROM admin_sessions"); got != 1 {
 		t.Errorf("admin_sessions after a restart = %d, want 1 (no duplication)", got)
@@ -275,6 +335,13 @@ func TestInitDualDB_FreshInstallHasCanonicalLayout(t *testing.T) {
 		if exists, err := sqliteTableExists(ddb.Users, table); err != nil || !exists {
 			t.Errorf("users.db is missing table %s (err=%v)", table, err)
 		}
+	}
+	userColumns, err := tableColumns(context.Background(), ddb.Users, "users")
+	if err != nil {
+		t.Fatalf("read fresh users columns: %v", err)
+	}
+	if userColumns["recovery_keys_hash"] {
+		t.Error("fresh users.db contains the retired recovery_keys_hash column")
 	}
 	for _, table := range []string{"server_admin_credentials", "server_audit_log", "server_admin_sessions"} {
 		if exists, _ := sqliteTableExists(ddb.Server, table); exists {

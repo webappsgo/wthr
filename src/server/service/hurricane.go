@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"sync"
@@ -52,6 +53,10 @@ func NewHurricaneService() *HurricaneService {
 
 // GetActiveStorms fetches all active tropical storms and hurricanes
 func (s *HurricaneService) GetActiveStorms() (*HurricaneData, error) {
+	return s.GetActiveStormsContext(context.Background())
+}
+
+func (s *HurricaneService) GetActiveStormsContext(ctx context.Context) (*HurricaneData, error) {
 	s.cacheMutex.RLock()
 	if time.Since(s.cacheTime) < s.cacheTTL && s.cache["active"] != nil {
 		data := s.cache["active"]
@@ -61,7 +66,7 @@ func (s *HurricaneService) GetActiveStorms() (*HurricaneData, error) {
 	s.cacheMutex.RUnlock()
 
 	// Fetch from NOAA NHC
-	atlanticStorms, err := s.fetchNOAAStorms("https://www.nhc.noaa.gov/CurrentStorms.json")
+	atlanticStorms, err := s.fetchNOAAStorms("https://www.nhc.noaa.gov/CurrentStorms.json", ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch Atlantic storms: %w", err)
 	}
@@ -81,8 +86,12 @@ func (s *HurricaneService) GetActiveStorms() (*HurricaneData, error) {
 }
 
 // fetchNOAAStorms fetches storm data from NOAA API
-func (s *HurricaneService) fetchNOAAStorms(url string) ([]Storm, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
+func (s *HurricaneService) fetchNOAAStorms(url string, requestContexts ...context.Context) ([]Storm, error) {
+	ctx := context.Background()
+	if len(requestContexts) > 0 && requestContexts[0] != nil {
+		ctx = requestContexts[0]
+	}
+	client := NewOutboundHTTPClient(ctx, 10*time.Second)
 	resp, err := client.Get(url)
 	if err != nil {
 		return nil, err

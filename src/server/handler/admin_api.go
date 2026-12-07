@@ -21,7 +21,7 @@ import (
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
-	"github.com/webappsgo/wthr/src/path"
+	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
 	"github.com/webappsgo/wthr/src/server/service"
@@ -260,11 +260,11 @@ func adminBackupDir() string {
 func adminBackupRoots() (string, string) {
 	configDir := os.Getenv("CONFIG_DIR")
 	if configDir == "" {
-		configDir = path.GetConfigDir()
+		configDir = paths.GetConfigDir()
 	}
 	dataDir := os.Getenv("DATA_DIR")
 	if dataDir == "" {
-		dataDir = path.GetDataDir()
+		dataDir = paths.GetDataDir()
 	}
 	return configDir, dataDir
 }
@@ -417,7 +417,7 @@ func RestoreBackup(w http.ResponseWriter, r *http.Request) {
 			InternalError(w, r, settingsErr.Error())
 			return
 		}
-		limit, _ := backup.ParseMaxTotalSizeBytes(settings.GetString("restore.max_archive_size", "1G"), 0)
+		limit := backupSizeSetting(settings, "server.restore.max_archive_size", "20G", 20<<30)
 		written, err := io.Copy(staged, io.LimitReader(file, limit+1))
 		if err != nil {
 			_ = staged.Close()
@@ -442,19 +442,20 @@ func RestoreBackup(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, r, settingsErr.Error())
 		return
 	}
-	archiveLimit, _ := backup.ParseMaxTotalSizeBytes(settings.GetString("restore.max_archive_size", "1G"), 0)
-	expandedLimit, _ := backup.ParseMaxTotalSizeBytes(settings.GetString("restore.max_expanded_size", "4G"), 0)
-	fileLimit, _ := backup.ParseMaxTotalSizeBytes(settings.GetString("restore.max_file_size", "512M"), 0)
+	archiveLimit := backupSizeSetting(settings, "server.restore.max_archive_size", "20G", 20<<30)
+	expandedLimit := backupSizeSetting(settings, "server.restore.max_expanded_size", "50G", 50<<30)
 	if err := svc.Restore(backup.RestoreOptions{
 		BackupPath: backupPath,
 		Password:   password,
 		ConfigDir:  configDir,
 		DataDir:    dataDir,
 		Force:      true,
+		SameServer: true,
 		Limits: backup.RestoreLimits{
 			MaxArchiveSize: archiveLimit, MaxExpandedSize: expandedLimit,
-			MaxFiles:    settings.GetInt("restore.max_files", 10000),
-			MaxFileSize: fileLimit, MaxRatio: int64(settings.GetInt("restore.max_ratio", 100)),
+			MaxFiles:      settings.GetInt("server.restore.max_files", 1000000),
+			MaxPathLength: settings.GetInt("server.restore.max_path_length", 4096),
+			MaxFileSize:   expandedLimit,
 		},
 	}); err != nil {
 		InternalError(w, r, "Failed to restore backup: "+err.Error())
@@ -571,8 +572,17 @@ func nextScheduledBackup() string {
 
 // DownloadBackup downloads a specific backup file
 func DownloadBackup(w http.ResponseWriter, r *http.Request) {
-	backupPath, err := resolveBackupFile(chi.URLParam(r, "filename"))
+	name := chi.URLParam(r, "id")
+	if name == "" {
+		name = chi.URLParam(r, "filename")
+	}
+	backupPath, err := resolveBackupFile(name)
 	if err != nil {
+		if strings.ContainsRune(name, filepath.Separator) || strings.Contains(name, "..") {
+			if detectErr := service.RecordFileAccessAnomaly(r.Context(), database.GetUsersStore(), database.GetServerStore(), util.TrustedGetClientIP(r)); detectErr != nil {
+				log.Printf("WARNING: backup file access detection failed")
+			}
+		}
 		BadRequest(w, r, err.Error())
 		return
 	}
@@ -617,7 +627,9 @@ func DeleteBackup(w http.ResponseWriter, r *http.Request) {
 // rather than silently discarding an operator's prior choice.
 func backupRetentionFromSettings(settings *model.SettingsModel) backup.RetentionConfig {
 	maxBackups := backupLegacyRetentionDefault
-	if _, err := settings.GetSetting("backup.retention.max_backups"); err == nil {
+	if _, err := settings.GetSetting("server.backup.retention.max_backups"); err == nil {
+		maxBackups = settings.GetInt("server.backup.retention.max_backups", backupLegacyRetentionDefault)
+	} else if _, err := settings.GetSetting("backup.retention.max_backups"); err == nil {
 		maxBackups = settings.GetInt("backup.retention.max_backups", backupLegacyRetentionDefault)
 	} else if _, err := settings.GetSetting("backup.retention"); err == nil {
 		maxBackups = settings.GetInt("backup.retention", backupLegacyRetentionDefault)
@@ -625,10 +637,10 @@ func backupRetentionFromSettings(settings *model.SettingsModel) backup.Retention
 
 	return backup.RetentionConfig{
 		MaxBackups:   maxBackups,
-		KeepWeekly:   settings.GetInt("backup.retention.keep_weekly", 0),
-		KeepMonthly:  settings.GetInt("backup.retention.keep_monthly", 0),
-		KeepYearly:   settings.GetInt("backup.retention.keep_yearly", 0),
-		MaxTotalSize: settings.GetString("backup.retention.max_total_size", "10%"),
+		KeepWeekly:   settings.GetInt("server.backup.retention.keep_weekly", settings.GetInt("backup.retention.keep_weekly", 0)),
+		KeepMonthly:  settings.GetInt("server.backup.retention.keep_monthly", settings.GetInt("backup.retention.keep_monthly", 0)),
+		KeepYearly:   settings.GetInt("server.backup.retention.keep_yearly", settings.GetInt("backup.retention.keep_yearly", 0)),
+		MaxTotalSize: settings.GetString("server.backup.retention.max_total_size", settings.GetString("backup.retention.max_total_size", "10%")),
 	}
 }
 

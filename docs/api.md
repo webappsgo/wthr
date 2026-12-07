@@ -128,6 +128,24 @@ status capability is accepted only through the CSRF-protected form at
 The request does not run `VACUUM`; the disabled-by-default scheduler task performs it in the
 background outside a transaction. The route is unavailable for remote databases.
 
+### Server Admin URL detection settings
+
+Both routes require a Server Admin Bearer token. The `GET` response returns the nested
+`server.url_detection` and `server.public_origin` settings, plus readonly `detected_domains` and
+`inferred_wildcard` values. `PATCH` accepts a partial JSON object with those writable settings;
+unknown or readonly keys return `400`, and invalid values return `422` with the field name. A
+`public_origin` must be an absolute origin without a path, query, fragment, or userinfo. Clearnet
+origins require HTTPS; HTTP is accepted only for loopback, private, and overlay hosts. Clearing
+`public_origin` restores the `DOMAIN` fallback and the request-independent scheme resolution.
+
+| Method and route | Description |
+|------------------|-------------|
+| `GET /api/v1/server/{admin_path}/url/settings` | Read URL detection settings and learned domain state |
+| `PATCH /api/v1/server/{admin_path}/url/settings` | Update URL detection policy or public origin |
+
+The browser settings page is `GET /server/{admin_path}/url` and its CSRF-protected form submits
+to `POST /server/{admin_path}/url`.
+
 ### Server Admin compliance API
 
 These routes are mounted at `/api/v1/server/{admin_path}/compliance` and require a Server Admin

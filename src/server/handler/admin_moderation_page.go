@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -171,8 +173,8 @@ func writeImpersonationAudit(r *http.Request, adminID, targetID int64, phase, st
 	return err
 }
 
-// ShowAdminModerationUserPage renders the selected user's profile, security
-// state, active session metadata, and recent activity.
+// ShowAdminModerationUserPage renders the selected user's profile and coarse
+// authentication activity without exposing session identifiers or IP data.
 func ShowAdminModerationUserPage(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -185,40 +187,186 @@ func ShowAdminModerationUserPage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	activities, err := (&model.UserActivityLogModel{Store: database.GetUsersStore()}).GetActivities(id, 0, 25)
-	if err != nil {
-		renderModerationError(w, r)
-		return
-	}
-	sessions, err := moderationUserSessions(id)
+	activities, err := moderationUserActivity(id)
 	if err != nil {
 		renderModerationError(w, r)
 		return
 	}
 	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_user_detail.tmpl", AdminTemplateData(r, map[string]interface{}{
 		"title": Translate(r, "admin.user_detail.title"), "page": "moderation-users", "user": user,
-		"activities": activities, "sessions": sessions, "flash": TakeFlash(w, r),
+		"activities": activities, "flash": TakeFlash(w, r),
 	}))
 }
 
-func moderationUserSessions(userID int64) ([]map[string]interface{}, error) {
+func moderationUserActivity(userID int64) ([]map[string]interface{}, error) {
 	rows, err := database.QueryContext(context.Background(), database.GetUsersStore(), database.TimeoutComplexSelect,
-		"SELECT id, ip_address, user_agent, created_at, expires_at, last_used_at FROM user_sessions WHERE user_id = ? ORDER BY last_used_at DESC", userID)
+		"SELECT event_type, result, occurred_at FROM user_activity WHERE user_id = ? ORDER BY occurred_at DESC LIMIT 20", userID)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var sessions []map[string]interface{}
+	activities := make([]map[string]interface{}, 0)
 	for rows.Next() {
-		var id int64
-		var ip, agent sql.NullString
-		var created, expires, used interface{}
-		if err := rows.Scan(&id, &ip, &agent, &created, &expires, &used); err != nil {
+		var eventType, result string
+		var raw interface{}
+		if err := rows.Scan(&eventType, &result, &raw); err != nil {
 			return nil, err
 		}
-		sessions = append(sessions, map[string]interface{}{"id": id, "ip_address": ip.String, "user_agent": agent.String, "created_at": created, "expires_at": expires, "last_used_at": used})
+		occurredAt, _ := dbtime.ParseStoredTimestamp(raw)
+		activities = append(activities, map[string]interface{}{
+			"event_type":  eventType + " (" + result + ")",
+			"occurred_at": occurredAt.UTC().Format(time.RFC3339),
+		})
 	}
-	return sessions, rows.Err()
+	return activities, rows.Err()
+}
+
+// GetModerationUserAPI returns a moderated user's safe profile and recent activity.
+func GetModerationUserAPI(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "user not found")
+		return
+	}
+	user, err := (&model.UserModel{Store: database.GetUsersStore()}).GetByID(id)
+	if err != nil {
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "user not found")
+		return
+	}
+	db := database.GetUsersStore()
+	rows, err := database.QueryContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT event_type,result,occurred_at FROM user_activity WHERE user_id=? AND event_type='login' ORDER BY occurred_at DESC LIMIT 20`, id)
+	if err != nil {
+		InternalError(w, r, err.Error())
+		return
+	}
+	logins := make([]map[string]interface{}, 0)
+	for rows.Next() {
+		var event, status string
+		var raw interface{}
+		if err := rows.Scan(&event, &status, &raw); err != nil {
+			_ = rows.Close()
+			InternalError(w, r, err.Error())
+			return
+		}
+		at, _ := dbtime.ParseStoredTimestamp(raw)
+		logins = append(logins, map[string]interface{}{"event": event, "result": status, "timestamp": at.UTC().Format(time.RFC3339)})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		InternalError(w, r, err.Error())
+		return
+	}
+	_ = rows.Close()
+	cutoff := time.Now().UTC().AddDate(0, 0, -29)
+	activityRows, err := database.QueryContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT activity_date,api_request_count FROM user_activity_daily WHERE user_id=? AND activity_date>=?`, id, cutoff.Format("2006-01-02"))
+	if err != nil {
+		InternalError(w, r, err.Error())
+		return
+	}
+	counts := map[string]int{}
+	for day := 0; day < 30; day++ {
+		counts[cutoff.AddDate(0, 0, day).Format("2006-01-02")] = 0
+	}
+	for activityRows.Next() {
+		var day string
+		var count int
+		if err := activityRows.Scan(&day, &count); err != nil {
+			_ = activityRows.Close()
+			InternalError(w, r, err.Error())
+			return
+		}
+		counts[day] = count
+	}
+	if err := activityRows.Err(); err != nil {
+		_ = activityRows.Close()
+		InternalError(w, r, err.Error())
+		return
+	}
+	_ = activityRows.Close()
+	profile := map[string]interface{}{"id": user.ID, "username": user.Username, "display_name": user.DisplayName, "email": user.Email, "account_status": user.AccountStatus, "role": user.Role, "is_active": user.IsActive, "is_banned": user.IsBanned, "email_verified": user.EmailVerified, "created_at": user.CreatedAt, "updated_at": user.UpdatedAt, "last_login_at": user.LastLoginAt}
+	RespondData(w, r, map[string]interface{}{"user": profile, "recent_login_events": logins, "daily_api_requests": counts})
+}
+
+// DeleteModerationUserAPI soft-deletes an account after exact typed confirmation.
+func DeleteModerationUserAPI(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "user not found")
+		return
+	}
+	var input struct {
+		Confirm  bool   `json:"confirm"`
+		Username string `json:"username"`
+		Reason   string `json:"reason"`
+	}
+	if !DecodeAndValidate(w, r, &input) {
+		return
+	}
+	input.Reason = strings.TrimSpace(input.Reason)
+	if !input.Confirm || len([]rune(input.Reason)) < 10 || len([]rune(input.Reason)) > 500 {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "confirmation and a 10 to 500 character reason are required")
+		return
+	}
+	db := database.GetUsersStore()
+	var username string
+	if err := database.QueryRowContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT username FROM users WHERE id = ?`, id).Scan(&username); err != nil {
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "user not found")
+		return
+	}
+	if input.Username != username {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "username confirmation does not match")
+		return
+	}
+	if err := (&PrivacyRequestHandler{Users: db}).rejectOrganizationOwner(r.Context(), id); err != nil {
+		if errors.Is(err, errOrganizationOwnershipTransfer) {
+			rows, queryErr := database.QueryContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT slug FROM orgs WHERE owner_id = ? ORDER BY slug`, id)
+			if queryErr != nil {
+				InternalError(w, r, queryErr.Error())
+				return
+			}
+			orgs := make([]string, 0)
+			for rows.Next() {
+				var slug string
+				if scanErr := rows.Scan(&slug); scanErr != nil {
+					_ = rows.Close()
+					InternalError(w, r, scanErr.Error())
+					return
+				}
+				orgs = append(orgs, slug)
+			}
+			_ = rows.Close()
+			writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "error": "ORG_OWNERSHIP_TRANSFER_REQUIRED", "message": "transfer or delete owned organizations before deleting this account", "org_slugs": orgs})
+			return
+		}
+		InternalError(w, r, err.Error())
+		return
+	}
+	purgeAt := time.Now().UTC().Add(30 * 24 * time.Hour)
+	if err := softDeleteModeratedUser(r.Context(), db, id, purgeAt); err != nil {
+		InternalError(w, r, err.Error())
+		return
+	}
+	purgeAfter := purgeAt.Format(time.RFC3339)
+	logSecurityAudit(r, "user.deleted", strconv.FormatInt(id, 10), "reason="+input.Reason)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "data": map[string]interface{}{"id": strconv.FormatInt(id, 10), "status": "deleted", "purge_after": purgeAfter}})
+}
+
+func softDeleteModeratedUser(ctx context.Context, db *database.Store, id int64, purgeAt time.Time) error {
+	if db == nil || id <= 0 {
+		return fmt.Errorf("users database and valid user id are required")
+	}
+	return database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET account_status='deleted',is_active=0,purge_after=?,updated_at=? WHERE id=?`, purgeAt.UTC().Format(time.RFC3339Nano), dbtime.FormatSQLTimestamp(time.Now()), id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_saml_sessions WHERE session_id IN (SELECT id FROM user_sessions WHERE user_id=?)`, id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id=?`, id)
+		return err
+	})
 }
 
 // AdminModerationUserAction handles session-authenticated HTML form actions.
@@ -233,6 +381,10 @@ func AdminModerationUserAction(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, adminPagePath(r, "/moderation/users"), http.StatusSeeOther)
 		return
 	}
+	if !middleware.ValidateCSRFRequest(r) {
+		http.Error(w, "Invalid request", http.StatusForbidden)
+		return
+	}
 	users := &model.UserModel{Store: database.GetUsersStore()}
 	target := adminPagePath(r, "/moderation/users/"+strconv.FormatInt(id, 10))
 	action := r.FormValue("action")
@@ -244,10 +396,24 @@ func AdminModerationUserAction(w http.ResponseWriter, r *http.Request) {
 			SetFlash(w, r, "success", "flash.settings_saved")
 		}
 	case "delete":
-		if err := users.DeleteUserAccount(id); err != nil {
+		db := database.GetUsersStore()
+		var username string
+		reason := r.PostForm.Get("reason")
+		reason = strings.TrimSpace(reason)
+		if err := database.QueryRowContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT username FROM users WHERE id=?`, id).Scan(&username); err != nil || r.PostForm.Get("confirm") != username || len([]rune(reason)) < 10 || len([]rune(reason)) > 500 {
 			SetFlash(w, r, "error", "flash.settings_save_failed")
 			break
 		}
+		if err := (&PrivacyRequestHandler{Users: db}).rejectOrganizationOwner(r.Context(), id); err != nil {
+			SetFlash(w, r, "error", "flash.settings_save_failed")
+			break
+		}
+		purgeAt := time.Now().UTC().Add(30 * 24 * time.Hour)
+		if err := softDeleteModeratedUser(r.Context(), db, id, purgeAt); err != nil {
+			SetFlash(w, r, "error", "flash.settings_save_failed")
+			break
+		}
+		logSecurityAudit(r, "user.deleted", strconv.FormatInt(id, 10), "reason="+reason)
 		SetFlash(w, r, "success", "flash.settings_saved")
 		target = adminPagePath(r, "/moderation/users")
 	case "revoke_sessions":

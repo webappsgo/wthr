@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"database/sql"
 	"log"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/service"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 const (
@@ -48,11 +51,12 @@ func AuthMiddleware(store *database.Store, required bool) func(http.Handler) htt
 									log.Printf("Unable to queue API token last-used time: %v", err)
 								}
 							}
-							ctx := reqctx.SetValue(r.Context(), UserContextKey, user)
+							ctx := reqctx.SetValue(userTorPreferenceContext(r.Context(), store, user.ID), UserContextKey, user)
 							// Handlers read the numeric id via reqctx.GetInt(UserIDContextKey); model.User.ID is int64, which GetInt cannot assert
 							ctx = reqctx.SetValue(ctx, UserIDContextKey, int(user.ID))
 							ctx = reqctx.SetValue(ctx, "auth_method", "api_token")
 							r = r.WithContext(ctx)
+							recordSensitiveCountryAccess(r, user)
 							next.ServeHTTP(w, r)
 							return
 						}
@@ -70,14 +74,23 @@ func AuthMiddleware(store *database.Store, required bool) func(http.Handler) htt
 					if settings.IdleTimeout > 0 && !time.Now().Before(session.LastUsedAt.Add(settings.IdleTimeout)) {
 						_ = sessionModel.DeleteSession(sessionID)
 						err = sql.ErrNoRows
-					} else if sessionConfig().ExtendOnActivity && model.ShouldUpdateLastUsed(&session.LastUsedAt, time.Now()) {
-						err = sessionModel.Touch(sessionID)
+					} else {
+						anomaly, detectionErr := service.CheckSessionAnomaly(r.Context(), database.GetUsersStore(), database.GetServerStore(), session, util.TrustedGetClientIP(r))
+						if detectionErr != nil {
+							log.Printf("WARNING: session anomaly detection failed")
+						}
+						cfg := config.GetGlobalConfig()
+						if anomaly && (cfg == nil || cfg.Server.Security.BreachDetection.AutoInvalidateSessions) {
+							err = sql.ErrNoRows
+						} else if sessionConfig().ExtendOnActivity && model.ShouldUpdateLastUsed(&session.LastUsedAt, time.Now()) {
+							err = sessionModel.Touch(sessionID)
+						}
 					}
 				}
 				if err == nil {
 					user, err = userModel.GetByID(int64(session.UserID))
 					if err == nil {
-						ctx := reqctx.SetValue(r.Context(), UserContextKey, user)
+						ctx := reqctx.SetValue(userTorPreferenceContext(r.Context(), store, user.ID), UserContextKey, user)
 						// Handlers read the numeric id via reqctx.GetInt(UserIDContextKey); model.User.ID is int64, which GetInt cannot assert
 						ctx = reqctx.SetValue(ctx, UserIDContextKey, int(user.ID))
 						ctx = reqctx.SetValue(ctx, SessionContextKey, session)
@@ -86,6 +99,7 @@ func AuthMiddleware(store *database.Store, required bool) func(http.Handler) htt
 							ctx = reqctx.SetValue(ctx, "admin_impersonation", true)
 						}
 						r = r.WithContext(ctx)
+						recordSensitiveCountryAccess(r, user)
 						next.ServeHTTP(w, r)
 						return
 					}
@@ -111,6 +125,42 @@ func AuthMiddleware(store *database.Store, required bool) func(http.Handler) htt
 	}
 }
 
+func recordSensitiveCountryAccess(r *http.Request, user *model.User) {
+	if user == nil || r.Method != http.MethodPost || !isSensitivePrivacyAction(r.URL.Path) {
+		return
+	}
+	if _, err := service.CheckUnusualCountryAccess(r.Context(), database.GetUsersStore(), database.GetServerStore(), user.ID, GeoIPCountry(r), util.TrustedGetClientIP(r)); err != nil {
+		log.Printf("WARNING: unusual access detection failed")
+	}
+}
+
+func isSensitivePrivacyAction(path string) bool {
+	if strings.HasSuffix(path, "/users/data/export") || strings.HasSuffix(path, "/users/data/delete") {
+		return true
+	}
+	if !strings.Contains(path, "/users/data/delete/") || !strings.HasSuffix(path, "/cancel") {
+		return false
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	return len(parts) >= 5 && parts[len(parts)-1] == "cancel" && parts[len(parts)-3] == "delete"
+}
+
+func recordAnonymousAdminAction(r *http.Request) {
+	if err := service.RecordAnonymousAdminAction(r.Context(), database.GetUsersStore(), database.GetServerStore(), util.TrustedGetClientIP(r)); err != nil {
+		log.Printf("WARNING: anonymous administrator action detection failed")
+	}
+}
+
+func userTorPreferenceContext(ctx context.Context, store *database.Store, userID int64) context.Context {
+	var preference sql.NullBool
+	if err := database.QueryRowContext(ctx, store, database.TimeoutSimpleSelect,
+		`SELECT use_tor_network FROM user_preferences WHERE user_id = ?`, userID).Scan(&preference); err == nil && preference.Valid {
+		value := preference.Bool
+		return reqctx.SetValue(ctx, "tor_user_preference", &value)
+	}
+	return reqctx.SetValue(ctx, "tor_user_preference", (*bool)(nil))
+}
+
 // RequireAuth is a convenience wrapper for required authentication
 func RequireAuth(store *database.Store) func(http.Handler) http.Handler {
 	return AuthMiddleware(store, true)
@@ -127,12 +177,21 @@ func RequireAdmin() func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			userInterface, exists := reqctx.GetValue(r.Context(), UserContextKey)
 			if !exists {
+				recordAnonymousAdminAction(r)
 				writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required")
 				return
 			}
 
 			user, ok := userInterface.(*model.User)
 			if !ok || user.Role != "admin" {
+				if ok {
+					if session, hasSession := GetCurrentSession(r); hasSession && session.ID != "" {
+						_ = (&model.SessionModel{Store: database.GetUsersStore()}).DeleteSession(session.ID)
+					}
+					if _, err := service.RecordAutomatedBreach(r.Context(), database.GetUsersStore(), database.GetServerStore(), service.AutomatedBreachInput{Trigger: "privilege_escalation", Severity: "critical", Type: "Unauthorized administrator action", Summary: "An authenticated non-admin account attempted an administrator action", Description: "Authorization middleware rejected an administrative action and invalidated the current session.", SourceIP: util.TrustedGetClientIP(r), AffectedData: []string{}, AffectedCount: 0, AffectedScope: "single session", AutoActions: "Request rejected and current session invalidated."}); err != nil {
+						log.Printf("WARNING: privilege escalation detection failed")
+					}
+				}
 				writeAPIError(w, http.StatusForbidden, "FORBIDDEN", "Admin access required")
 				return
 			}

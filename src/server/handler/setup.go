@@ -16,7 +16,7 @@ import (
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
-	"github.com/webappsgo/wthr/src/path"
+	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/util"
@@ -26,6 +26,13 @@ type SetupHandler struct {
 	DB *database.Store
 }
 
+func setupAdminBasePath() string {
+	if cfg, _ := config.CurrentConfig(); cfg != nil {
+		return "/server/" + cfg.GetAdminPath()
+	}
+	return "/server/administration"
+}
+
 // ShowSetupTokenEntry shows the setup token entry form
 // AI.md: First step of setup - user must enter setup token displayed in console
 func (h *SetupHandler) ShowSetupTokenEntry(w http.ResponseWriter, r *http.Request) {
@@ -33,9 +40,13 @@ func (h *SetupHandler) ShowSetupTokenEntry(w http.ResponseWriter, r *http.Reques
 		"Title": Translate(r, "setup.server_setup_enter_setup_token")}))
 }
 
-// VerifySetupTokenAtAdmin handles setup token verification at /server/administration/verify-token
-// AI.md: Step 2: User navigates to /server/administration → Step 3: User enters setup token → Step 4: Redirect to setup wizard
+// VerifySetupTokenAtAdmin validates the initial token POST at the setup URL and
+// dispatches later account-form submissions to the same handler.
 func (h *SetupHandler) VerifySetupTokenAtAdmin(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err == nil && (r.PostForm.Has("username") || r.PostForm.Has("email") || r.PostForm.Has("password") || r.PostForm.Has("use_random")) {
+		h.CreateAdmin(w, r)
+		return
+	}
 	// Get admin path from config
 	cfg, _ := config.CurrentConfig()
 	adminPath := "/server/administration"
@@ -61,7 +72,7 @@ func (h *SetupHandler) VerifySetupTokenAtAdmin(w http.ResponseWriter, r *http.Re
 	}
 
 	// Validate setup token against stored hash
-	configDir := path.GetConfigDir()
+	configDir := paths.GetConfigDir()
 	valid, err := util.ValidateSetupToken(configDir, setupToken)
 	if err != nil {
 		middleware.RenderHTML(w, r, http.StatusBadRequest, "admin/setup_token.tmpl", util.TemplateData(r, map[string]interface{}{
@@ -85,12 +96,9 @@ func (h *SetupHandler) VerifySetupTokenAtAdmin(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	// Store validated token in session for the admin creation step
-	setSetupVerifiedCookie(w, r, cfg)
-
-	// Redirect to setup wizard at /{admin_path}/setup
-	// AI.md: Step 4: Redirect to /{admin_path}/setup (setup wizard)
-	http.Redirect(w, r, adminPath+"/setup", http.StatusFound)
+	// Render the first setup step in this response so its hidden field can carry
+	// the validated token without server-side or URL persistence.
+	h.ShowAdminSetup(w, r)
 }
 
 // VerifySetupToken validates the setup token (API endpoint)
@@ -100,17 +108,9 @@ func (h *SetupHandler) VerifySetupToken(w http.ResponseWriter, r *http.Request) 
 		SetupToken string `json:"setup_token"`
 	}
 
-	if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-			BadRequest(w, r, Translate(r, "errors.setup.setup_token_is_required"))
-			return
-		}
-	} else {
-		if err := r.ParseForm(); err != nil {
-			BadRequest(w, r, Translate(r, "errors.setup.setup_token_is_required"))
-			return
-		}
-		input.SetupToken = r.FormValue("setup_token")
+	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authorization) >= len("Bearer ") && strings.EqualFold(authorization[:len("Bearer ")], "Bearer ") {
+		input.SetupToken = strings.TrimSpace(authorization[len("Bearer "):])
 	}
 
 	if input.SetupToken == "" {
@@ -119,7 +119,7 @@ func (h *SetupHandler) VerifySetupToken(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Validate setup token against stored hash
-	configDir := path.GetConfigDir()
+	configDir := paths.GetConfigDir()
 	valid, err := util.ValidateSetupToken(configDir, input.SetupToken)
 	if err != nil {
 		BadRequest(w, r, Translate(r, "errors.setup.setup_token_not_found_or_already_used"))
@@ -131,11 +131,8 @@ func (h *SetupHandler) VerifySetupToken(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Store validated token in session for the admin creation step
-	// Use a secure session cookie to track that token was validated
-	// Get admin path for redirect
+	// Get admin path for redirect.
 	cfg, _ := config.CurrentConfig()
-	setSetupVerifiedCookie(w, r, cfg)
 
 	adminPath := "/server/administration"
 	if cfg != nil {
@@ -148,6 +145,37 @@ func (h *SetupHandler) VerifySetupToken(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+func validateSetupRequestToken(r *http.Request) error {
+	token := setupRequestToken(r)
+	if token == "" {
+		return fmt.Errorf("setup token is required")
+	}
+	valid, err := util.ValidateSetupToken(paths.GetConfigDir(), token)
+	if err != nil || !valid {
+		return fmt.Errorf("invalid or expired setup token")
+	}
+	return nil
+}
+
+func setupRequestToken(r *http.Request) string {
+	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authorization) >= len("Bearer ") && strings.EqualFold(authorization[:len("Bearer ")], "Bearer ") {
+		return strings.TrimSpace(authorization[len("Bearer "):])
+	}
+	if r.ParseForm() == nil {
+		return strings.TrimSpace(r.FormValue("setup_token"))
+	}
+	return ""
+}
+
+func requireSetupRequestToken(w http.ResponseWriter, r *http.Request) bool {
+	if err := validateSetupRequestToken(r); err != nil {
+		Unauthorized(w, r, Translate(r, "errors.setup.invalid_setup_token"))
+		return false
+	}
+	return true
+}
+
 // ShowAdminSetup shows the admin creation form
 // AI.md: Setup wizard step - create Primary Admin
 func (h *SetupHandler) ShowAdminSetup(w http.ResponseWriter, r *http.Request) {
@@ -158,45 +186,9 @@ func (h *SetupHandler) ShowAdminSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	middleware.RenderHTML(w, r, http.StatusOK, "page/setup_admin.tmpl", util.TemplateData(r, map[string]interface{}{
-		"Title": Translate(r, "setup.create_administrator") + " - " + title,
+		"Title":      Translate(r, "setup.create_administrator") + " - " + title,
+		"SetupToken": setupRequestToken(r),
 	}))
-}
-
-// setSetupVerifiedCookie issues the setup_token_verified cookie after a
-// successful setup-token verification. The value is an HMAC-signed proof
-// (util.SignSetupProof) rather than a literal "true", so the wizard cannot be
-// reached by a client that simply sets the cookie itself.
-func setSetupVerifiedCookie(w http.ResponseWriter, r *http.Request, cfg *config.AppConfig) {
-	if cfg == nil {
-		return
-	}
-
-	isHTTPS := util.TrustedIsHTTPS(r)
-	http.SetCookie(w, &http.Cookie{
-		Name:     "setup_token_verified",
-		Value:    util.SignSetupProof(cfg.Server.Security.EncryptionKey, time.Now()),
-		MaxAge:   3600,
-		Path:     "/",
-		Secure:   isHTTPS,
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-	})
-}
-
-// setupTokenVerified reports whether the request carries a setup_token_verified
-// cookie this server minted and has not yet expired.
-func setupTokenVerified(r *http.Request) bool {
-	cookie, err := r.Cookie("setup_token_verified")
-	if err != nil {
-		return false
-	}
-
-	cfg, _ := config.CurrentConfig()
-	if cfg == nil {
-		return false
-	}
-
-	return util.VerifySetupProof(cfg.Server.Security.EncryptionKey, cookie.Value, time.Now())
 }
 
 // setupError renders error for form submissions or returns JSON for API
@@ -216,8 +208,9 @@ func (h *SetupHandler) setupError(w http.ResponseWriter, r *http.Request, status
 	}
 
 	middleware.RenderHTML(w, r, status, "page/setup_admin.tmpl", util.TemplateData(r, map[string]interface{}{
-		"Title": Translate(r, "setup.create_administrator") + " - " + title,
-		"error": errorMsg,
+		"Title":      Translate(r, "setup.create_administrator") + " - " + title,
+		"error":      errorMsg,
+		"SetupToken": setupRequestToken(r),
 	}))
 }
 
@@ -225,9 +218,7 @@ func (h *SetupHandler) setupError(w http.ResponseWriter, r *http.Request, status
 // AI.md: Setup creates Primary Admin, requires setup token verification
 // AI.md PART 16: Works without JavaScript - form POST returns redirect
 func (h *SetupHandler) CreateAdmin(w http.ResponseWriter, r *http.Request) {
-	// Verify setup token was validated
-	if !setupTokenVerified(r) {
-		h.setupError(w, r, http.StatusUnauthorized, Translate(r, "errors.setup.setup_token_not_verified"))
+	if !requireSetupRequestToken(w, r) {
 		return
 	}
 
@@ -343,10 +334,11 @@ func (h *SetupHandler) CreateAdmin(w http.ResponseWriter, r *http.Request) {
 	// by SQL's CURRENT_TIMESTAMP, which yields a different type and zone on
 	// PostgreSQL, MySQL and SQL Server than it does on SQLite.
 	createdAt := dbtime.FormatSQLTimestamp(time.Now())
+	emailVerified := !requiresEmailVerification()
 	result, err := database.ExecContext(context.Background(), database.GetUsersStore(), database.TimeoutWrite, `
-		INSERT INTO admins (username, email, password_hash, is_super_admin, is_active, created_at, updated_at)
-		VALUES (?, ?, ?, 1, 1, ?, ?)
-	`, username, email, hashedPassword, createdAt, createdAt)
+		INSERT INTO admins (username, email, email_verified, password_hash, is_super_admin, is_active, created_at, updated_at)
+		VALUES (?, ?, ?, ?, 1, 1, ?, ?)
+	`, username, email, emailVerified, hashedPassword, createdAt, createdAt)
 
 	if err != nil {
 		h.setupError(w, r, http.StatusInternalServerError, Translate(r, "errors.setup.failed_to_create_administrator"))
@@ -375,17 +367,6 @@ func (h *SetupHandler) CreateAdmin(w http.ResponseWriter, r *http.Request) {
 	// Set the admin session cookie (separate from the user session cookie)
 	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountAdmin, adminSession.SessionID, adminSessionLifetime))
 
-	// Delete setup token file after successful admin creation
-	// AI.md: File deleted after successful setup completion
-	configDir := path.GetConfigDir()
-	if err := util.DeleteSetupToken(configDir); err != nil {
-		// Log but don't fail - admin was created successfully
-		log.Printf("WARNING: CreateAdmin: failed to delete setup token file: %v", err)
-	}
-
-	// Clear the setup_token_verified cookie
-	http.SetCookie(w, &http.Cookie{Name: "setup_token_verified", Value: "", MaxAge: -1, Path: "/", Secure: false, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-
 	// Generate API token for the new admin
 	// AI.md: Step 2 - API Token auto-generated
 	apiToken, err := generateAPIToken()
@@ -409,14 +390,10 @@ func (h *SetupHandler) CreateAdmin(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: "setup_api_token", Value: apiToken, MaxAge: 3600, Path: "/", Secure: isHTTPS, HttpOnly: true})
 	http.SetCookie(w, &http.Cookie{Name: "setup_username", Value: username, MaxAge: 3600, Path: "/", Secure: isHTTPS, HttpOnly: true})
 
-	// Redirect to API token step (Step 2)
-	// AI.md: Setup wizard Step 2 - API Token
-	redirectURL := r.URL.Path + "/api-token"
-
 	// Check Accept header to determine response type
 	accept := r.Header.Get("Accept")
 	if strings.Contains(accept, "application/json") {
-		response := map[string]interface{}{"ok": true, "redirect": redirectURL}
+		response := map[string]interface{}{"ok": true, "next": strings.TrimSuffix(r.URL.Path, "/") + "/api-token"}
 		if generatedPassword != "" {
 			response["generated_password"] = generatedPassword
 			response["username"] = username
@@ -426,8 +403,9 @@ func (h *SetupHandler) CreateAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Form submission - redirect (works without JavaScript)
-	http.Redirect(w, r, redirectURL, http.StatusFound)
+	// Render the next step directly so the hidden setup token can be carried
+	// forward without a cookie, session, or URL parameter.
+	h.renderAPITokenStep(w, r, apiToken, generatedPassword, username)
 }
 
 // generateRandomPassword generates a cryptographically secure random password
@@ -461,12 +439,6 @@ func generateAPIToken() (string, error) {
 // ShowAPIToken shows the API token page (Step 2)
 // AI.md: Setup wizard Step 2 - API Token auto-generated, user MUST copy
 func (h *SetupHandler) ShowAPIToken(w http.ResponseWriter, r *http.Request) {
-	cfg, _ := config.CurrentConfig()
-	title := "Weather"
-	if cfg != nil && cfg.Server.Branding.Title != "" {
-		title = cfg.Server.Branding.Title
-	}
-
 	// Get tokens from cookies (set during admin creation)
 	var apiToken, generatedPassword, username string
 	if ck, err := r.Cookie("setup_api_token"); err == nil {
@@ -478,25 +450,37 @@ func (h *SetupHandler) ShowAPIToken(w http.ResponseWriter, r *http.Request) {
 	if ck, err := r.Cookie("setup_username"); err == nil {
 		username = ck.Value
 	}
+	h.renderAPITokenStep(w, r, apiToken, generatedPassword, username)
+}
+
+func (h *SetupHandler) renderAPITokenStep(w http.ResponseWriter, r *http.Request, apiToken, generatedPassword, username string) {
+	cfg, _ := config.CurrentConfig()
+	title := "Weather"
+	if cfg != nil && cfg.Server.Branding.Title != "" {
+		title = cfg.Server.Branding.Title
+	}
 
 	middleware.RenderHTML(w, r, http.StatusOK, "page/setup_api_token.tmpl", util.TemplateData(r, map[string]interface{}{
 		"Title":             Translate(r, "setup.api_token") + " - " + title,
 		"APIToken":          apiToken,
 		"GeneratedPassword": generatedPassword,
 		"Username":          username,
+		"SetupToken":        setupRequestToken(r),
 	}))
 }
 
 // ProcessAPIToken handles acknowledgment of API token (Step 2 → Step 3)
 func (h *SetupHandler) ProcessAPIToken(w http.ResponseWriter, r *http.Request) {
+	if !requireSetupRequestToken(w, r) {
+		return
+	}
 	// Clear the sensitive cookies
 	isHTTPS := util.TrustedIsHTTPS(r)
 	http.SetCookie(w, &http.Cookie{Name: "setup_api_token", Value: "", MaxAge: -1, Path: "/", Secure: isHTTPS, HttpOnly: true})
 	http.SetCookie(w, &http.Cookie{Name: "setup_generated_password", Value: "", MaxAge: -1, Path: "/", Secure: isHTTPS, HttpOnly: true})
 
-	// Redirect to server configuration (Step 3)
-	basePath := strings.TrimSuffix(r.URL.Path, "/api-token")
-	http.Redirect(w, r, basePath+"/config", http.StatusFound)
+	// Render the next step directly so the hidden setup token remains available.
+	h.ShowServerConfig(w, r)
 }
 
 // ShowServerConfig shows the server configuration page (Step 3)
@@ -515,27 +499,24 @@ func (h *SetupHandler) ShowServerConfig(w http.ResponseWriter, r *http.Request) 
 		defaultMode = cfg.Server.Mode
 	}
 
-	// Check for skip parameter
-	if r.URL.Query().Get("skip") == "true" {
-		basePath := strings.TrimSuffix(r.URL.Path, "/config")
-		http.Redirect(w, r, basePath+"/security", http.StatusFound)
-		return
-	}
-
 	middleware.RenderHTML(w, r, http.StatusOK, "page/setup_server_config.tmpl", util.TemplateData(r, map[string]interface{}{
 		"Title":           Translate(r, "setup.server_configuration") + " - " + title,
 		"DefaultAppName":  title,
 		"DefaultDomain":   defaultDomain,
 		"DefaultMode":     defaultMode,
 		"DefaultTimezone": defaultTimezone,
+		"SetupToken":      setupRequestToken(r),
 	}))
 }
 
 // ProcessServerConfig handles server configuration submission (Step 3 → Step 4)
 func (h *SetupHandler) ProcessServerConfig(w http.ResponseWriter, r *http.Request) {
+	if !requireSetupRequestToken(w, r) {
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/setup_server_config.tmpl", util.TemplateData(r, map[string]interface{}{
-			"Title": Translate(r, "setup.server_configuration"), "error": Translate(r, "errors.setup.invalid_form_data")}))
+			"Title": Translate(r, "setup.server_configuration"), "error": Translate(r, "errors.setup.invalid_form_data"), "SetupToken": setupRequestToken(r)}))
 		return
 	}
 
@@ -550,6 +531,10 @@ func (h *SetupHandler) ProcessServerConfig(w http.ResponseWriter, r *http.Reques
 		Mode:     r.FormValue("mode"),
 		Timezone: r.FormValue("timezone"),
 	}
+	if config.IsTruthy(r.FormValue("skip")) {
+		h.ShowSecurity(w, r)
+		return
+	}
 
 	// Save settings to the canonical YAML configuration files.
 	settings := map[string]string{
@@ -562,14 +547,15 @@ func (h *SetupHandler) ProcessServerConfig(w http.ResponseWriter, r *http.Reques
 	for key, value := range settings {
 		if value != "" {
 			if err := (&model.SettingsModel{}).SetString(key, value); err != nil {
-				log.Printf("WARNING: ProcessServerConfig: failed to save setting %s: %v", key, err)
+				log.Printf("ERROR: ProcessServerConfig: failed to save setting %s: %v", key, err)
+				h.setupError(w, r, http.StatusInternalServerError, Translate(r, "errors.common.internal_error"))
+				return
 			}
 		}
 	}
 
-	// Redirect to security settings (Step 4)
-	basePath := strings.TrimSuffix(r.URL.Path, "/config")
-	http.Redirect(w, r, basePath+"/security", http.StatusFound)
+	// Render the next step directly so the hidden setup token remains available.
+	h.ShowSecurity(w, r)
 }
 
 // ShowSecurity shows the security settings page (Step 4)
@@ -582,30 +568,24 @@ func (h *SetupHandler) ShowSecurity(w http.ResponseWriter, r *http.Request) {
 		title = cfg.Server.Branding.Title
 	}
 
-	// Check for skip parameter
-	if r.URL.Query().Get("skip") == "true" && !backupPasswordRequired {
-		basePath := strings.TrimSuffix(r.URL.Path, "/security")
-		http.Redirect(w, r, basePath+"/services", http.StatusFound)
-		return
-	}
-
 	data := map[string]interface{}{
 		"Title":                    Translate(r, "setup.security_settings") + " - " + title,
 		"backup_password_required": backupPasswordRequired,
-	}
-	if r.URL.Query().Get("skip") == "true" && backupPasswordRequired {
-		data["error"] = Translate(r, "errors.setup.compliance_backup_password_required")
+		"SetupToken":               setupRequestToken(r),
 	}
 	middleware.RenderHTML(w, r, http.StatusOK, "page/setup_security.tmpl", util.TemplateData(r, data))
 }
 
 // ProcessSecurity handles security settings submission (Step 4 → Step 5)
 func (h *SetupHandler) ProcessSecurity(w http.ResponseWriter, r *http.Request) {
+	if !requireSetupRequestToken(w, r) {
+		return
+	}
 	cfg := config.GetGlobalConfig()
 	backupPasswordRequired := cfg != nil && cfg.Server.Compliance.Enabled()
 	if err := r.ParseForm(); err != nil {
 		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/setup_security.tmpl", util.TemplateData(r, map[string]interface{}{
-			"Title": Translate(r, "setup.security_settings"), "error": Translate(r, "errors.setup.invalid_form_data"), "backup_password_required": backupPasswordRequired}))
+			"Title": Translate(r, "setup.security_settings"), "error": Translate(r, "errors.setup.invalid_form_data"), "backup_password_required": backupPasswordRequired, "SetupToken": setupRequestToken(r)}))
 		return
 	}
 
@@ -613,28 +593,35 @@ func (h *SetupHandler) ProcessSecurity(w http.ResponseWriter, r *http.Request) {
 		BackupPassword        string
 		BackupPasswordConfirm string
 		Enable2FA             bool
-		TOTPCode              string
+		Skip                  bool
 	}{
 		BackupPassword:        r.FormValue("backup_password"),
 		BackupPasswordConfirm: r.FormValue("backup_password_confirm"),
 		Enable2FA:             config.IsTruthy(r.FormValue("enable_2fa")),
-		TOTPCode:              r.FormValue("totp_code"),
+		Skip:                  config.IsTruthy(r.FormValue("skip")),
 	}
-	_ = input.Enable2FA
-	_ = input.TOTPCode
+	setupData := map[string]interface{}{
+		"Title":                    Translate(r, "setup.security_settings"),
+		"backup_password_required": backupPasswordRequired,
+		"SetupToken":               setupRequestToken(r),
+	}
+	renderError := func(status int, key string) {
+		if strings.Contains(r.Header.Get("Accept"), "application/json") {
+			RespondError(w, r, status, "VALIDATION_FAILED", Translate(r, key))
+			return
+		}
+		setupData["error"] = Translate(r, key)
+		middleware.RenderHTML(w, r, status, "page/setup_security.tmpl", util.TemplateData(r, setupData))
+	}
 
 	// Validate backup password match
 	if input.BackupPassword != "" && input.BackupPassword != input.BackupPasswordConfirm {
-		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/setup_security.tmpl", util.TemplateData(r, map[string]interface{}{
-			"Title": Translate(r, "setup.security_settings"), "error": Translate(r, "errors.setup.backup_passwords_do_not_match"), "backup_password_required": backupPasswordRequired}))
+		renderError(http.StatusBadRequest, "errors.setup.backup_passwords_do_not_match")
 		return
 	}
-	if input.BackupPassword == "" {
-		cfg := config.GetGlobalConfig()
-		if cfg != nil && cfg.Server.Compliance.Enabled() {
-			middleware.RenderHTML(w, r, http.StatusBadRequest, "page/setup_security.tmpl", util.TemplateData(r, map[string]interface{}{
-				"Title": Translate(r, "setup.security_settings"), "error": Translate(r, "errors.setup.compliance_backup_password_required"), "backup_password_required": true,
-			}))
+	if input.BackupPassword == "" && backupPasswordRequired {
+		if _, err := config.ReadSecret("server.backup.encryption_password"); err != nil {
+			renderError(http.StatusBadRequest, "errors.setup.compliance_backup_password_required")
 			return
 		}
 	}
@@ -643,32 +630,173 @@ func (h *SetupHandler) ProcessSecurity(w http.ResponseWriter, r *http.Request) {
 	if input.BackupPassword != "" {
 		cfg := config.GetGlobalConfig()
 		if cfg == nil || cfg.Server.Security.EncryptionKey == "" {
-			InternalError(w, r, Translate(r, "errors.setup.database_error"))
+			renderError(http.StatusInternalServerError, "errors.setup.database_error")
 			return
 		}
 		sealedPassword, err := util.EncryptAtRest(cfg.Server.Security.EncryptionKey, input.BackupPassword)
 		if err != nil {
-			InternalError(w, r, Translate(r, "errors.setup.database_error"))
+			renderError(http.StatusInternalServerError, "errors.setup.database_error")
 			return
 		}
 		if err := config.WriteSecret("server.backup.encryption_password", sealedPassword); err != nil {
-			InternalError(w, r, Translate(r, "errors.setup.database_error"))
+			renderError(http.StatusInternalServerError, "errors.setup.database_error")
 			return
 		}
-		_ = (&model.SettingsModel{}).DeleteSetting("backup.encryption_password")
+		if err := (&model.SettingsModel{}).DeleteSetting("backup.encryption_password"); err != nil {
+			renderError(http.StatusInternalServerError, "errors.setup.database_error")
+			return
+		}
 		cfg.Server.Maintenance.Backup.Encryption.Enabled = true
 		if err := config.SaveConfig(cfg); err != nil {
-			InternalError(w, r, Translate(r, "errors.setup.database_error"))
+			renderError(http.StatusInternalServerError, "errors.setup.database_error")
 			return
 		}
 	}
 
-	// Handle 2FA setup (if enabled, this would involve TOTP verification)
-	// For now, we skip this as it requires more complex flow
+	if input.Skip && !backupPasswordRequired {
+		h.ShowServices(w, r)
+		return
+	}
+	if !input.Enable2FA {
+		h.ShowServices(w, r)
+		return
+	}
+	if strings.Contains(r.Header.Get("Accept"), "application/json") {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "totp_required": true, "next": setupAdminBasePath() + "/setup/totp/setup"})
+		return
+	}
+	setupData["TOTPStage"] = "start"
+	middleware.RenderHTML(w, r, http.StatusOK, "page/setup_security.tmpl", util.TemplateData(r, setupData))
+}
 
-	// Redirect to optional services (Step 5)
-	basePath := strings.TrimSuffix(r.URL.Path, "/security")
-	http.Redirect(w, r, basePath+"/services", http.StatusFound)
+func (h *SetupHandler) setupAdminForTOTP(w http.ResponseWriter, r *http.Request) (*model.Admin, bool) {
+	var adminID int64
+	if err := database.QueryRowContext(r.Context(), database.GetUsersStore(), database.TimeoutSimpleSelect,
+		`SELECT id FROM admins WHERE is_super_admin = 1 ORDER BY id ASC LIMIT 1`).Scan(&adminID); err != nil {
+		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", Translate(r, "errors.setup.database_error"))
+		return nil, false
+	}
+	admin, err := (&model.AdminModel{Store: database.GetUsersStore()}).GetByID(adminID)
+	if err != nil {
+		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", Translate(r, "errors.setup.database_error"))
+		return nil, false
+	}
+	return admin, true
+}
+
+func setupTOTPJSON(r *http.Request) bool {
+	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json")
+}
+
+func setupTOTPTemplateData(r *http.Request, values map[string]interface{}) map[string]interface{} {
+	values["SetupToken"] = setupRequestToken(r)
+	values["Title"] = Translate(r, "setup.security_settings")
+	if cfg := config.GetGlobalConfig(); cfg != nil {
+		values["backup_password_required"] = cfg.Server.Compliance.Enabled()
+	}
+	return util.TemplateData(r, values)
+}
+
+// SetupTOTP starts setup-scoped enrollment without requiring a current password.
+func (h *SetupHandler) SetupTOTP(w http.ResponseWriter, r *http.Request) {
+	if !requireSetupRequestToken(w, r) {
+		return
+	}
+	admin, ok := h.setupAdminForTOTP(w, r)
+	if !ok {
+		return
+	}
+	status, err := model.AdminTOTPStatusFor(database.GetUsersStore(), admin.ID)
+	if err != nil {
+		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", Translate(r, "errors.admin.totp.status_failed"))
+		return
+	}
+	if status.Enabled {
+		RespondError(w, r, http.StatusConflict, "TOTP_ALREADY_ENABLED", Translate(r, "errors.admin.totp.already_enabled"))
+		return
+	}
+	secret, qrCode, err := util.GenerateTOTPSecret(admin.Username, "Weather Admin")
+	if err != nil {
+		RespondError(w, r, http.StatusInternalServerError, "TOTP_SETUP_FAILED", Translate(r, "errors.admin.totp.setup_failed"))
+		return
+	}
+	if err := model.StorePendingAdminTOTPSecret(database.GetUsersStore(), admin.ID, secret); err != nil {
+		RespondError(w, r, http.StatusInternalServerError, "TOTP_SETUP_FAILED", Translate(r, "errors.admin.totp.setup_failed"))
+		return
+	}
+	logAdminTOTPEvent(r, admin.ID, "admin.totp_setup_started")
+	setup := map[string]interface{}{"secret": secret, "qr_code": qrCode, "manual_url": util.GenerateOTPAuthURL(admin.Username, secret, "Weather Admin")}
+	if setupTOTPJSON(r) {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "totp_setup": setup, "next": setupAdminBasePath() + "/setup/totp/verify"})
+		return
+	}
+	middleware.RenderHTML(w, r, http.StatusOK, "page/setup_security.tmpl", setupTOTPTemplateData(r, map[string]interface{}{
+		"TOTPStage": "verify", "TOTPSecret": secret, "TOTPQRCode": qrCode,
+		"TOTPManualURL": util.GenerateOTPAuthURL(admin.Username, secret, "Weather Admin"),
+	}))
+}
+
+// VerifyTOTP verifies a setup-scoped pending TOTP and reveals recovery keys once.
+func (h *SetupHandler) VerifyTOTP(w http.ResponseWriter, r *http.Request) {
+	if !requireSetupRequestToken(w, r) {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", Translate(r, "errors.setup.invalid_form_data"))
+		return
+	}
+	admin, ok := h.setupAdminForTOTP(w, r)
+	if !ok {
+		return
+	}
+	code := strings.TrimSpace(r.FormValue("code"))
+	if code == "" {
+		code = strings.TrimSpace(r.FormValue("totp_code"))
+	}
+	keys, acknowledgementID, err := model.VerifyPendingAdminTOTP(database.GetUsersStore(), admin.ID, code)
+	if err != nil {
+		RespondError(w, r, http.StatusUnauthorized, "INVALID_TOTP_CODE", Translate(r, "errors.admin.totp.code_invalid"))
+		return
+	}
+	logAdminTOTPEvent(r, admin.ID, "admin.totp_verified_pending_ack")
+	if setupTOTPJSON(r) {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "recovery_keys": keys, "acknowledgement_id": acknowledgementID, "next": setupAdminBasePath() + "/setup/totp/recovery-keys/ack"})
+		return
+	}
+	middleware.RenderHTML(w, r, http.StatusOK, "page/setup_security.tmpl", setupTOTPTemplateData(r, map[string]interface{}{
+		"TOTPStage": "ack", "RecoveryKeys": keys, "AcknowledgementID": acknowledgementID,
+	}))
+}
+
+// AcknowledgeTOTPRecoveryKeys activates setup-scoped TOTP after explicit acknowledgement.
+func (h *SetupHandler) AcknowledgeTOTPRecoveryKeys(w http.ResponseWriter, r *http.Request) {
+	if !requireSetupRequestToken(w, r) {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", Translate(r, "errors.setup.invalid_form_data"))
+		return
+	}
+	acknowledged := config.IsTruthy(r.FormValue("acknowledged")) || config.IsTruthy(r.FormValue("recovery_saved"))
+	acknowledgementID := strings.TrimSpace(r.FormValue("acknowledgement_id"))
+	if !acknowledged || acknowledgementID == "" {
+		RespondError(w, r, http.StatusBadRequest, "RECOVERY_ACK_REQUIRED", Translate(r, "errors.admin.totp.recovery_ack_required"))
+		return
+	}
+	admin, ok := h.setupAdminForTOTP(w, r)
+	if !ok {
+		return
+	}
+	if err := model.AcknowledgeAdminTOTP(database.GetUsersStore(), admin.ID, acknowledgementID); err != nil {
+		RespondError(w, r, http.StatusConflict, "TOTP_SETUP_MISSING", Translate(r, "errors.admin.totp.setup_missing"))
+		return
+	}
+	logAdminTOTPEvent(r, admin.ID, "admin.totp_enabled")
+	if setupTOTPJSON(r) {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "totp_enabled": true, "next": setupAdminBasePath() + "/setup/services"})
+		return
+	}
+	h.ShowServices(w, r)
 }
 
 // ShowServices shows the optional services page (Step 5)
@@ -678,13 +806,6 @@ func (h *SetupHandler) ShowServices(w http.ResponseWriter, r *http.Request) {
 	title := "Weather"
 	if cfg != nil && cfg.Server.Branding.Title != "" {
 		title = cfg.Server.Branding.Title
-	}
-
-	// Check for skip parameter
-	if r.URL.Query().Get("skip") == "true" {
-		basePath := strings.TrimSuffix(r.URL.Path, "/services")
-		http.Redirect(w, r, basePath+"/complete", http.StatusFound)
-		return
 	}
 
 	// Check if Tor is available
@@ -701,14 +822,18 @@ func (h *SetupHandler) ShowServices(w http.ResponseWriter, r *http.Request) {
 		"Title":        Translate(r, "setup.optional_services") + " - " + title,
 		"TorAvailable": torAvailable,
 		"AdminEmail":   adminEmail,
+		"SetupToken":   setupRequestToken(r),
 	}))
 }
 
 // ProcessServices handles optional services submission (Step 5 → Step 6)
 func (h *SetupHandler) ProcessServices(w http.ResponseWriter, r *http.Request) {
+	if !requireSetupRequestToken(w, r) {
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/setup_services.tmpl", util.TemplateData(r, map[string]interface{}{
-			"Title": Translate(r, "setup.optional_services"), "error": Translate(r, "errors.setup.invalid_form_data")}))
+			"Title": Translate(r, "setup.optional_services"), "error": Translate(r, "errors.setup.invalid_form_data"), "SetupToken": setupRequestToken(r)}))
 		return
 	}
 
@@ -716,13 +841,11 @@ func (h *SetupHandler) ProcessServices(w http.ResponseWriter, r *http.Request) {
 		EnableSSL        bool
 		SSLDomain        string
 		SSLEmail         string
-		EnableMultiUser  bool
 		RegistrationMode string
 	}{
 		EnableSSL:        config.IsTruthy(r.FormValue("enable_ssl")),
 		SSLDomain:        r.FormValue("ssl_domain"),
 		SSLEmail:         r.FormValue("ssl_email"),
-		EnableMultiUser:  config.IsTruthy(r.FormValue("enable_multiuser")),
 		RegistrationMode: r.FormValue("registration_mode"),
 	}
 
@@ -736,45 +859,54 @@ func (h *SetupHandler) ProcessServices(w http.ResponseWriter, r *http.Request) {
 			settings["ssl.email"] = input.SSLEmail
 		}
 	}
-	if input.EnableMultiUser {
-		settings["features.multiuser"] = "true"
-		if input.RegistrationMode != "" {
-			settings["users.registration_mode"] = input.RegistrationMode
-		}
+	settings["features.multiuser"] = "true"
+	if input.RegistrationMode != "" {
+		settings["users.registration_mode"] = input.RegistrationMode
 	}
 	for key, value := range settings {
 		if err := (&model.SettingsModel{}).SetString(key, value); err != nil {
-			InternalError(w, r, Translate(r, "errors.common.internal_error"))
+			h.setupError(w, r, http.StatusInternalServerError, Translate(r, "errors.common.internal_error"))
 			return
 		}
 	}
 
-	// Redirect to complete (Step 6)
-	basePath := strings.TrimSuffix(r.URL.Path, "/services")
-	http.Redirect(w, r, basePath+"/complete", http.StatusFound)
+	adminPath := "/server/administration"
+	if cfg, _ := config.CurrentConfig(); cfg != nil {
+		adminPath = "/server/" + cfg.GetAdminPath()
+	}
+	middleware.RenderHTML(w, r, http.StatusOK, "page/setup_complete.tmpl", util.TemplateData(r, map[string]interface{}{
+		"Title":      Translate(r, "setup.setup_complete"),
+		"AdminPath":  adminPath,
+		"SetupToken": setupRequestToken(r),
+	}))
 }
 
 // CompleteSetup shows the setup completion page
 // AI.md: Setup is complete when Primary Admin is created
 func (h *SetupHandler) CompleteSetup(w http.ResponseWriter, r *http.Request) {
-	// Mark setup as complete in server.yml.
+	if !requireSetupRequestToken(w, r) {
+		return
+	}
+	// Mark setup complete before invalidating the one-time token.
 	if err := (&model.SettingsModel{}).SetBool("setup.completed", true); err != nil {
-		log.Printf("WARNING: CompleteSetup: failed to mark setup complete: %v", err)
+		h.setupError(w, r, http.StatusInternalServerError, Translate(r, "errors.common.internal_error"))
+		return
+	}
+	if err := util.DeleteSetupToken(paths.GetConfigDir()); err != nil {
+		log.Printf("ERROR: CompleteSetup: failed to delete setup token: %v", err)
+		if rollbackErr := (&model.SettingsModel{}).SetBool("setup.completed", false); rollbackErr != nil {
+			log.Printf("ERROR: CompleteSetup: failed to roll back setup state: %v", rollbackErr)
+		}
+		h.setupError(w, r, http.StatusInternalServerError, Translate(r, "errors.common.internal_error"))
+		return
 	}
 
-	// Get the admin path from config (derive from current URL)
-	// Current URL is /server/{admin_path}/setup/complete
-	reqPath := r.URL.Path
-	parts := strings.Split(reqPath, "/")
 	adminPath := "/server/administration" // default
-	if len(parts) > 2 && parts[1] == "server" && parts[2] != "" {
-		adminPath = "/server/" + parts[2]
+	if cfg, _ := config.CurrentConfig(); cfg != nil {
+		adminPath = "/server/" + cfg.GetAdminPath()
 	}
 
-	middleware.RenderHTML(w, r, http.StatusOK, "page/setup_complete.tmpl", util.TemplateData(r, map[string]interface{}{
-		"Title":     Translate(r, "setup.setup_complete"),
-		"AdminPath": adminPath,
-	}))
+	http.Redirect(w, r, adminPath, http.StatusSeeOther)
 }
 
 // GetSetupStatus returns the current setup status as a healthz endpoint
@@ -799,13 +931,14 @@ func (h *SetupHandler) GetSetupStatus(w http.ResponseWriter, r *http.Request) {
 	// No admin = setup not started
 	if adminCount == 0 {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"status":      "not_started",
-			"step":        0,
-			"total_steps": 2,
-			"message":     Translate(r, "setup.status.setup_not_started"),
-			"next_action": Translate(r, "setup.status.create_primary_admin_account"),
-			"next_route":  adminPath,
-			"is_complete": false,
+			"status":       "not_started",
+			"step":         0,
+			"current_step": 0,
+			"total_steps":  2,
+			"message":      Translate(r, "setup.status.setup_not_started"),
+			"next_action":  Translate(r, "setup.status.create_primary_admin_account"),
+			"next_route":   adminPath,
+			"is_complete":  false,
 		})
 		return
 	}
@@ -816,25 +949,27 @@ func (h *SetupHandler) GetSetupStatus(w http.ResponseWriter, r *http.Request) {
 	// If setup.completed doesn't exist or is not "true", continue the setup wizard
 	if setupConfigErr != nil || !config.IsTruthy(fmt.Sprint(setupComplete)) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"status":      "admin_created",
-			"step":        1,
-			"total_steps": 2,
-			"message":     Translate(r, "setup.status.primary_admin_created_setup_wizard_still_in_progress"),
-			"next_action": Translate(r, "setup.status.continue_server_setup"),
-			"next_route":  adminPath + "/setup/api-token",
-			"is_complete": false,
+			"status":       "admin_created",
+			"step":         1,
+			"current_step": 1,
+			"total_steps":  2,
+			"message":      Translate(r, "setup.status.primary_admin_created_setup_wizard_still_in_progress"),
+			"next_action":  Translate(r, "setup.status.continue_server_setup"),
+			"next_route":   adminPath + "/setup/token",
+			"is_complete":  false,
 		})
 		return
 	}
 
 	// Setup is complete
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"status":      "completed",
-		"step":        2,
-		"total_steps": 2,
-		"message":     Translate(r, "setup.status.setup_completed_successfully"),
-		"next_action": Translate(r, "setup.status.access_admin_dashboard"),
-		"next_route":  adminPath,
-		"is_complete": true,
+		"status":       "completed",
+		"step":         2,
+		"current_step": 2,
+		"total_steps":  2,
+		"message":      Translate(r, "setup.status.setup_completed_successfully"),
+		"next_action":  Translate(r, "setup.status.access_admin_dashboard"),
+		"next_route":   adminPath,
+		"is_complete":  true,
 	})
 }

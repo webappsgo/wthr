@@ -1,0 +1,287 @@
+{{define "page/debug_components.tmpl"}}
+{{template "head" .}}
+{{template "header" .}}
+{{template "navbar" .}}
+
+<main id="main-content" class="site-main">
+    <div class="container container-lg">
+        <header class="page-header">
+            <h1 class="page-title">{{t .server.Lang "debug.components.title"}}</h1>
+            <p>{{t .server.Lang "debug.components.description"}}</p>
+        </header>
+
+        {{range .component_modes}}
+        <section class="section-card" data-theme="{{.theme}}" dir="{{.direction}}" aria-label="{{.theme}} {{.direction}}">
+            <h2 dir="ltr"><code>{{.theme}} / {{.direction}}</code></h2>
+            {{template "debug-component-samples" $}}
+        </section>
+        {{end}}
+        <section class="section-card" aria-label="{{t .server.Lang "debug.components.title"}}">
+            <h2 dir="ltr"><code>.modal</code></h2>
+            <div class="grid"><button class="btn btn-secondary" type="button" data-open-component-modal aria-haspopup="dialog">{{t .server.Lang "action.edit"}}</button><dialog id="component-modal" class="modal-overlay" aria-labelledby="component-modal-title"><div class="modal"><div class="modal-body"><h3 id="component-modal-title" class="modal-title">{{t .server.Lang "action.save"}}</h3><div class="modal-actions"><form method="dialog"><button type="submit" class="btn btn-secondary">{{t .server.Lang "action.cancel"}}</button></form><form method="dialog"><button type="submit" class="btn btn-primary">{{t .server.Lang "action.save"}}</button></form></div></div></div></dialog></div>
+        </section>
+    </div>
+</main>
+
+{{template "nav-panel" .}}
+{{template "footer" .}}
+{{end}}
+
+{{define "debug-component-samples"}}
+<div class="grid">
+    <div>
+        <h3 dir="ltr"><code>.btn</code></h3>
+        <div class="grid">
+            <button type="button" class="btn">{{t .server.Lang "action.save"}}</button>
+            <button type="button" class="btn btn-primary">{{t .server.Lang "action.save"}}</button>
+            <button type="button" class="btn btn-secondary">{{t .server.Lang "action.cancel"}}</button>
+            <button type="button" class="btn btn-danger">{{t .server.Lang "action.delete"}}</button>
+            <button type="button" class="btn btn-ghost">{{t .server.Lang "action.edit"}}</button>
+            <button type="button" class="btn btn-icon" aria-label="{{t .server.Lang "action.search"}}">⌕</button>
+            <button type="button" class="btn btn--block">{{t .server.Lang "action.save"}}</button>
+            <button type="button" class="btn btn-sm">{{t .server.Lang "action.search"}}</button>
+            <button type="button" class="btn btn-lg">{{t .server.Lang "action.search"}}</button>
+            <button type="button" class="btn btn-xl">{{t .server.Lang "action.search"}}</button>
+            <button type="button" class="btn" disabled>{{t .server.Lang "action.save"}}</button>
+            <button type="button" class="btn btn-primary" aria-busy="true"><span class="spinner" aria-hidden="true"></span>{{t .server.Lang "action.save"}}</button>
+            <button type="button" class="btn" aria-pressed="true">{{t .server.Lang "action.save"}}</button>
+            <button type="button" class="btn" tabindex="0">{{t .server.Lang "action.search"}}</button>
+        </div>
+    </div>
+
+    <div>
+        <h3 class="component-title" dir="ltr"><code>.nav-links</code> / <code>.nav-link</code></h3>
+        <div class="nav-links" role="group" aria-label="{{t .server.Lang "nav.main_aria"}}"><a class="nav-link" href="/">{{t .server.Lang "nav.home"}}</a><a class="nav-link" href="/moon" aria-current="page">{{t .server.Lang "nav.moon"}}</a></div>
+    </div>
+
+    <div>
+        <h3 class="component-title" dir="ltr"><code>.input</code> / <code>.form-group</code></h3>
+        <div class="grid">
+            <div class="form-group">
+                <label class="form-group-label">{{t .server.Lang "action.search"}}<input class="input" type="text" value="{{t .server.Lang "weather.current"}}"></label>
+                <small class="form-group-help">{{t .server.Lang "admin.common.settings_saved"}}</small>
+            </div>
+            <label class="form-group-label">{{t .server.Lang "settings.font_size_small"}}<input class="input input-sm" aria-label="{{t .server.Lang "settings.font_size_small"}}" value="{{t .server.Lang "settings.font_size_small"}}"></label>
+            <label class="form-group-label">{{t .server.Lang "settings.font_size_large"}}<input class="input input-lg" aria-label="{{t .server.Lang "settings.font_size_large"}}" value="{{t .server.Lang "settings.font_size_large"}}"></label>
+            <label class="form-group-label">{{t .server.Lang "action.search"}}<select class="input"><option>{{t .server.Lang "action.search"}}</option></select></label>
+            <label class="form-group-label">{{t .server.Lang "action.edit"}}<textarea class="input">{{t .server.Lang "weather.current"}}</textarea></label>
+            <label class="form-group-label">{{t .server.Lang "admin.common.disabled"}}<input class="input" aria-label="{{t .server.Lang "admin.common.disabled"}}" disabled value="{{t .server.Lang "admin.common.disabled"}}"></label>
+            <label class="form-group-label">{{t .server.Lang "action.edit"}}<input class="input" aria-label="{{t .server.Lang "action.edit"}}" readonly value="{{t .server.Lang "action.edit"}}"></label>
+            <label class="form-group-label">{{t .server.Lang "admin.database.password_label"}}<input class="input" type="password" aria-label="{{t .server.Lang "admin.database.password_label"}}" value="example"></label>
+            <label class="form-group-label">{{t .server.Lang "action.search"}}<input class="input" aria-invalid="true" aria-label="{{t .server.Lang "action.search"}}" value=""><small class="form-group-error">{{t .server.Lang "error.invalid_location"}}</small></label>
+        </div>
+    </div>
+
+    <div>
+        <h3 class="component-title" dir="ltr"><code>.toggle</code> / <code>.check</code> / <code>.tile</code></h3>
+        <div class="grid">
+            <label class="toggle">
+                <input type="checkbox" checked>
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-label">{{t .server.Lang "action.save"}}</span>
+            </label>
+            <label class="toggle toggle-sm"><input type="checkbox"><span class="toggle-track"><span class="toggle-thumb"></span></span><span class="toggle-label">{{t .server.Lang "settings.font_size_small"}}</span></label>
+            <label class="toggle toggle-lg"><input type="checkbox" checked><span class="toggle-track"><span class="toggle-thumb"></span></span><span class="toggle-label">{{t .server.Lang "settings.font_size_large"}}</span></label>
+            <label class="toggle">
+                <input type="checkbox" disabled>
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-label">{{t .server.Lang "action.cancel"}}</span>
+            </label>
+            <label class="check">
+                <input type="checkbox" class="check-box" checked>
+                <span class="check-label">{{t .server.Lang "action.save"}}</span>
+            </label>
+            <label class="check">
+                <input type="radio" class="check-box" name="gallery-radio">
+                <span class="check-label">{{t .server.Lang "action.search"}}</span>
+            </label>
+            <label class="check"><input type="checkbox" class="check-box" disabled><span class="check-label">{{t .server.Lang "admin.common.disabled"}}</span></label>
+            <label class="check"><input type="checkbox" class="check-box" checked disabled><span class="check-label">{{t .server.Lang "admin.common.disabled"}}</span></label>
+            <label class="check"><input type="checkbox" class="check-box" data-indeterminate><span class="check-label">{{t .server.Lang "action.edit"}}</span></label>
+            <button type="button" class="tile" aria-checked="true"><span class="tile-icon">☀</span><span class="tile-label">{{t .server.Lang "weather.current"}}</span></button>
+            <button type="button" class="tile" disabled><span class="tile-label">{{t .server.Lang "action.cancel"}}</span></button>
+            <button type="button" class="tile tile-sm" aria-checked="false"><span class="tile-label">{{t .server.Lang "settings.font_size_small"}}</span></button>
+            <button type="button" class="tile tile-lg" aria-checked="true"><span class="tile-label">{{t .server.Lang "settings.font_size_large"}}</span></button>
+            <button type="button" class="tile tile-xl" aria-checked="false"><span class="tile-label">{{t .server.Lang "settings.font_size_large"}}</span></button>
+        </div>
+    </div>
+
+    <div>
+        <h3 class="component-title" dir="ltr"><code>.badge</code> / <code>.alert</code> / <code>.toast</code></h3>
+        <div class="grid">
+            <span class="status status-ok">✓ {{t .server.Lang "admin.common.settings_saved"}}</span>
+            <span class="status status-warning">! {{t .server.Lang "admin.dashboard.warning_label"}}</span>
+            <span class="status status-error">× {{t .server.Lang "admin.common.settings_save_error"}}</span>
+            <span class="status status-info">i {{t .server.Lang "action.search"}}</span>
+            <span class="status status-neutral">{{t .server.Lang "admin.common.disabled"}}</span>
+            <span class="badge badge-success">{{t .server.Lang "admin.common.settings_saved"}}</span>
+            <span class="badge badge-warning">{{t .server.Lang "admin.dashboard.warning_label"}}</span>
+            <span class="badge badge-danger">{{t .server.Lang "admin.common.settings_save_error"}}</span>
+            <span class="badge badge-info">{{t .server.Lang "action.search"}}</span>
+            <span class="badge">{{t .server.Lang "admin.common.disabled"}}</span>
+            <span class="badge badge-info">{{t .server.Lang "admin.settings.mode_production"}}</span>
+            <span class="badge badge-warning">{{t .server.Lang "admin.settings.mode_development"}}</span>
+            <span class="badge badge-danger">{{t .server.Lang "admin.logs.level_debug"}}</span>
+            <span class="badge badge-sm">{{t .server.Lang "settings.font_size_small"}}</span>
+            <span class="badge badge-lg">{{t .server.Lang "settings.font_size_large"}}</span>
+        </div>
+        <div class="grid">
+            <div class="alert alert-info" role="status"><strong class="alert-title">{{t .server.Lang "action.search"}}</strong></div>
+            <div class="alert alert-success" role="status"><strong class="alert-title">{{t .server.Lang "admin.common.settings_saved"}}</strong></div>
+            <div class="alert alert-warning" role="alert"><strong class="alert-title">{{t .server.Lang "admin.dashboard.warning_label"}}</strong></div>
+            <div class="alert alert-error" role="alert"><strong class="alert-title">{{t .server.Lang "admin.common.settings_save_error"}}</strong></div>
+            <div class="toast-container" role="status"><div class="toast toast-success"><span class="toast-icon">✓</span><span class="toast-message">{{t .server.Lang "admin.common.settings_saved"}}</span><button class="toast-close" type="button" aria-label="{{t .server.Lang "action.close"}}">×</button></div></div>
+            <div class="toast-container" role="status"><div class="toast toast-info"><span class="toast-icon">i</span><span class="toast-message">{{t .server.Lang "action.search"}}</span><span class="toast-progress"></span></div></div>
+            <div class="toast-container" role="alert"><div class="toast toast-warning"><span class="toast-icon">!</span><span class="toast-message">{{t .server.Lang "admin.dashboard.warning_label"}}</span></div></div>
+            <div class="toast-container" role="alert"><div class="toast toast-error"><span class="toast-icon">×</span><span class="toast-message">{{t .server.Lang "admin.common.settings_save_error"}}</span></div></div>
+        </div>
+    </div>
+
+    <div>
+        <h3 class="component-title" dir="ltr"><code>.table-wrapper</code> / <code>.data-table</code></h3>
+        <div class="table-wrapper">
+            <table class="data-table">
+                <caption>{{t .server.Lang "weather.current"}}</caption>
+                <thead><tr><th scope="col" aria-sort="ascending">{{t .server.Lang "location.label"}}</th><th scope="col">{{t .server.Lang "weather.temperature"}}</th></tr></thead>
+                <tbody><tr><td>{{t .server.Lang "location.unknown"}}</td><td>18°</td></tr></tbody>
+            </table>
+        </div>
+        <div class="table-wrapper">
+            <table class="data-table">
+                <caption>{{t .server.Lang "admin.common.disabled"}}</caption>
+                <thead><tr><th scope="col">{{t .server.Lang "location.label"}}</th><th scope="col">{{t .server.Lang "weather.temperature"}}</th></tr></thead>
+                <tbody><tr><td colspan="2">{{t .server.Lang "error.not_found"}}</td></tr></tbody>
+            </table>
+        </div>
+        <pre class="preserved-text">{{t .server.Lang "admin.common.settings_saved"}}
+{{t .server.Lang "admin.database.status_heading"}}</pre>
+    </div>
+
+    <div>
+        <h3 class="component-title" dir="ltr"><code>.hub-list</code> / <code>.info-list</code> / <code>.empty-state</code></h3>
+        <ul class="hub-list">
+            <li class="hub-item"><a class="hub-link" href="/"><strong class="hub-title">{{t .server.Lang "weather.current"}}</strong><span class="hub-desc">{{t .server.Lang "about.feature_forecast_desc"}}</span></a></li>
+        </ul>
+        <dl class="info-list"><dt class="info-label">{{t .server.Lang "location.label"}}</dt><dd class="info-value">{{t .server.Lang "location.unknown"}}</dd></dl>
+        <div class="empty-state"><span class="empty-state-icon" aria-hidden="true">○</span><h4 class="empty-state-title">{{t .server.Lang "error.not_found"}}</h4><p class="empty-state-message">{{t .server.Lang "error.try_again"}}</p></div>
+    </div>
+
+    <div>
+        <h3 class="component-title" dir="ltr"><code>.nav-links</code> / <code>.site-header</code> / <code>.site-footer</code></h3>
+        <header class="site-header"><a class="site-brand" href="/">{{.server.Title}}</a><div class="site-header-actions"><a class="site-header-link" href="/about">{{t .server.Lang "about.heading"}}</a></div></header>
+        <footer class="site-footer"><a class="footer-onion" href="/server/status">{{t .server.Lang "admin.dashboard.system_status"}}</a><a class="footer-i2p" href="/server/status">{{t .server.Lang "admin.dashboard.system_status"}}</a></footer>
+    </div>
+
+    <div>
+        <h3 class="component-title" dir="ltr"><code>.passkey-recovery-list</code></h3>
+        <ul class="passkey-recovery-list"><li><code>6P3K-8Q2M-4V7N</code></li><li><code>2H5R-9C1W-7D4F</code></li></ul>
+    </div>
+
+    <div>
+        <h3 class="component-title" dir="ltr"><code>.site-banner</code> / <code>.icon</code></h3>
+        <div class="component-banner-stack">
+            <div class="site-banner site-banner-info"><span class="site-banner-icon" aria-hidden="true">i</span><span class="site-banner-text">{{t .server.Lang "about.features_heading"}}</span><button type="button" class="site-banner-dismiss" aria-label="{{t .server.Lang "action.close"}}">×</button></div>
+            <div class="site-banner site-banner-warning"><span class="site-banner-icon" aria-hidden="true">!</span><span class="site-banner-text">{{t .server.Lang "admin.dashboard.warning_label"}}</span></div>
+            <div class="site-banner site-banner-error"><span class="site-banner-icon" aria-hidden="true">×</span><span class="site-banner-text">{{t .server.Lang "admin.common.settings_save_error"}}</span></div>
+            <div class="site-banner site-banner-success"><span class="site-banner-icon" aria-hidden="true">✓</span><span class="site-banner-text">{{t .server.Lang "admin.common.settings_saved"}}</span></div>
+        </div>
+        <span class="icon">☀</span><span class="icon icon-sm">☀</span><span class="icon icon-lg">☀</span><span class="icon icon-xl">☀</span>
+    </div>
+
+    <div>
+        <h3>{{t .server.Lang "about.features_heading"}}</h3>
+        <div class="grid">
+            <article class="current-weather weather-container">
+                <header class="weather-header"><h4>{{t .server.Lang "location.unknown"}}</h4></header>
+                <div class="weather-details"><span class="weather-icon" aria-hidden="true">☀</span><span class="weather-stats">18°</span></div>
+            </article>
+            <article class="forecast-card"><header class="forecast-card-header">{{t .server.Lang "weather.current"}}</header><div class="forecast-card-content"><span class="forecast-icon" aria-hidden="true">☀</span><span class="forecast-temp">18°</span><span class="forecast-temp-high">20°</span><span class="forecast-temp-low">12°</span><span class="forecast-feels-like">18°</span><span >{{t .server.Lang "weather.current"}}</span><span class="forecast-details">20°</span><span class="forecast-details-mobile">20°</span></div></article>
+            <article class="alert-card"><header class="alert-header"><h4 class="alert-title">{{t .server.Lang "admin.dashboard.warning_label"}}</h4></header><p class="alert-description">{{t .server.Lang "weather.forecast"}}</p><div class="alert-details"><span class="alert-instruction">{{t .server.Lang "error.try_again"}}</span></div></article>
+            <article class="earthquake-item earthquake-item--moderate"><span>{{t .server.Lang "earthquake.detail_magnitude_label"}} 5.1</span><div class="earthquake-item-content"><strong>{{t .server.Lang "location.unknown"}}</strong><button class="btn btn-ghost btn-sm" type="button">{{t .server.Lang "earthquake.map_focus_action"}}</button><button class="btn btn-ghost btn-sm" type="button" aria-expanded="true">{{t .server.Lang "earthquake.details_link"}}</button><div class="eq-details">{{t .server.Lang "earthquake.detail_status_label"}}: {{t .server.Lang "admin.scheduler.status.success"}}</div><span>{{t .server.Lang "admin.common.never"}}</span></div></article>
+            <article class="map-popup"><h4 class="map-popup-title">{{t .server.Lang "earthquake.title"}}</h4><p class="map-popup-place">{{t .server.Lang "earthquake.detail_location_label"}}: {{t .server.Lang "location.unknown"}}</p><time class="map-popup-time">{{t .server.Lang "earthquake.recent"}}</time><a class="map-popup-link" href="/earthquakes">{{t .server.Lang "earthquake.details_link"}}</a></article>
+            <article class="storm-card"><h4 class="storm-name">{{t .server.Lang "severe.weather_welcome_title"}}</h4><p class="storm-classification">{{t .server.Lang "admin.dashboard.warning_label"}}</p><p class="storm-location">{{t .server.Lang "location.unknown"}}</p><div class="storm-details">{{t .server.Lang "weather.last_updated"}}</div></article>
+            <article class="location-card"><div class="location-detail-row"><span class="location-detail-label">{{t .server.Lang "location.label"}}</span><span class="location-detail-value">{{t .server.Lang "location.unknown"}}</span></div></article>
+            <div class="city-grid-container"><div class="city-grid"><h4 class="city-grid-title">{{t .server.Lang "nav.home"}}</h4><a class="city-link" href="/">{{t .server.Lang "location.unknown"}}</a></div></div>
+            <div class="weather-details"><span class="day-header">{{t .server.Lang "weather.today"}}</span><span class="wind-info">{{t .server.Lang "weather.th_wind"}}: 10 km/h</span><span class="precipitation">{{t .server.Lang "weather.precipitation"}}: 0%</span></div>
+            <span class="moon-weather-icon" aria-hidden="true">☾</span>
+            <form class="weather-form" action="/" method="get"><div class="weather-form-wrapper"><div class="weather-form-row"><div class="weather-form-input-wrapper"><label>{{t .server.Lang "location.search"}}<input class="weather-form-input" type="search" name="location" placeholder="{{t .server.Lang "weather.location_placeholder"}}"></label><button class="weather-form-button" type="submit">{{t .server.Lang "action.search"}}</button></div></div></div></form>
+            <div class="grid" aria-label="{{t .server.Lang "debug.components.title"}}">
+                <label class="form-group-label">{{t .server.Lang "location.search"}}<input class="input" type="search" placeholder="{{t .server.Lang "weather.location_placeholder"}}"></label>
+                <div class="loading-dots" role="status" aria-label="{{t .server.Lang "admin.database.loading"}}"></div>
+                <div class="results-dropdown" role="listbox"><div class="result-item" role="option">{{t .server.Lang "location.unknown"}}</div></div>
+                <label class="form-group-label">{{t .server.Lang "location.search"}}<input class="input" type="email" value="invalid" aria-invalid="true" required></label>
+                <p class="form-error" role="alert">{{t .server.Lang "location.not_found"}}</p>
+            </div>
+        </div>
+    </div>
+
+    <div>
+        <h3>{{t .server.Lang "about.heading"}} / {{t .server.Lang "admin.dashboard.system_status"}}</h3>
+        <div class="grid">
+            <section class="location-details-section">
+                <h4>{{t .server.Lang "weather.current"}}</h4>
+                <p class="location-detail">{{t .server.Lang "nav.home"}} <strong class="location-detail-value">18°</strong></p>
+                <p class="location-detail">{{t .server.Lang "nav.forecast"}} <strong class="location-detail-value">20°</strong></p>
+                <p class="location-detail">{{t .server.Lang "nav.alerts"}} <strong class="location-detail-value">22°</strong></p>
+            </section>
+            <section class="welcome-container"><h4 class="welcome-title">{{t .server.Lang "about.heading"}}</h4><p class="welcome-text">{{t .server.Lang "about.features_heading"}}</p></section>
+            <section class="console-container"><h4 class="console-title">{{t .server.Lang "admin.dashboard.system_status"}}</h4><span class="console-label">{{t .server.Lang "admin.common.settings_saved"}}</span><span class="status-info">{{t .server.Lang "admin.common.settings_saved"}}</span><span class="coffee-spinner" aria-hidden="true"></span><span class="loading-dots" aria-hidden="true"></span><span class="retry-countdown">{{t .server.Lang "error.try_again"}}</span></section>
+            <section class="error-container"><span class="error-icon" aria-hidden="true">!</span><h4 class="error-title">{{t .server.Lang "error.generic"}}</h4><p class="error-message">{{t .server.Lang "error.try_again"}}</p><div class="error-message-box">{{t .server.Lang "admin.common.settings_save_error"}}</div><div class="error-actions"><a class="btn" href="/">{{t .server.Lang "error.go_home"}}</a></div></section>
+            <section class="api-docs-link-box"><h4>{{t .server.Lang "about.api_documentation"}}</h4><a class="api-docs-button-inline btn" href="/api/docs">{{t .server.Lang "about.api_documentation"}}</a></section>
+            <footer class="site-footer"><p>{{t .server.Lang "app.name"}} · {{t .server.Lang "app.tagline"}}</p><p><a href="/about">{{t .server.Lang "about.heading"}}</a><a href="/server/help">{{t .server.Lang "nav.help"}}</a></p></footer>
+            <section class="profile-container"><div class="profile-card"><h4 class="profile-card-header-title">{{t .server.Lang "nav.profile"}}</h4><label class="form-group-label">{{t .server.Lang "nav.profile"}}<input class="input" value="London" readonly></label><div class="profile-form-actions"><button class="btn btn-primary" type="button">{{t .server.Lang "action.save"}}</button><button class="profile-password-button btn" type="button">{{t .server.Lang "action.edit"}}</button></div></div></section>
+            <section class="preferences-form"><h4>{{t .server.Lang "nav.preferences"}}</h4><fieldset class="preferences-fieldset"><legend class="preferences-label">{{t .server.Lang "nav.preferences"}}</legend><label class="preferences-option"><input type="radio" name="gallery-preference" checked><span class="preferences-option-icon" aria-hidden="true">☀</span><span class="preferences-option-text"><strong class="preferences-option-title">{{t .server.Lang "nav.home"}}</strong><small class="preferences-option-hint">{{t .server.Lang "weather.current"}}</small></span></label></fieldset><p class="preferences-current">{{t .server.Lang "admin.common.settings_saved"}}</p><button class="preferences-save btn" type="button">{{t .server.Lang "action.save"}}</button></section>
+            <section class="register-container"><h4 class="register-header">{{t .server.Lang "nav.register"}}</h4><p class="register-password-match">{{t .server.Lang "admin.common.settings_saved"}}</p><p class="register-password-mismatch">{{t .server.Lang "admin.common.settings_save_error"}}</p><p class="form-footer"><a href="/server/auth/login">{{t .server.Lang "nav.login"}}</a></p></section>
+            <section class="setup-container component-setup-preview"><div class="login-container"><h4 class="login-header">{{t .server.Lang "admin.common.save_settings"}}</h4><p class="setup-admin-form-hint">{{t .server.Lang "admin.common.settings_saved"}}</p><a class="setup-complete-link" href="/server/auth/login">{{t .server.Lang "nav.login"}}</a><span class="setup-badge">{{t .server.Lang "admin.common.disabled"}}</span></div></section>
+            <section class="loading-page-container"><h4 class="loading-page-title">{{t .server.Lang "action.refresh"}}</h4><span class="loading-page-status-item">{{t .server.Lang "admin.common.settings_saved"}}</span><span class="loading-page-status-item">{{t .server.Lang "admin.common.saving"}}</span><p class="loading-page-countdown-label">{{t .server.Lang "error.try_again"}}</p><p class="loading-page-countdown-note">{{t .server.Lang "admin.scheduler.status.failed"}}</p><div class="loading-page-while-wait-box"><strong class="loading-page-while-wait-title">{{t .server.Lang "action.refresh"}}</strong><p class="loading-page-while-wait-text">{{t .server.Lang "error.try_again"}}</p></div><div class="loading-page-code-box"><code class="loading-page-code-line">{{t .server.Lang "admin.common.settings_saved"}}</code><code class="loading-page-code-line">{{t .server.Lang "admin.common.saving"}}</code></div><p class="loading-page-footer-text">{{t .server.Lang "error.try_again"}}</p><div class="loading-page-retry-container"><a class="loading-page-retry-button btn" href="/">{{t .server.Lang "action.refresh"}}</a></div></section>
+            <div class="admin-shell">
+                <div class="admin-topbar"><a class="admin-brand" href="/"><span class="admin-brand-mark" aria-hidden="true">☀</span><span class="admin-brand-text">{{.server.Title}}</span><span class="admin-brand-suffix">{{t .server.Lang "nav.settings"}}</span></a><form class="admin-search"><label class="admin-search-label">{{t .server.Lang "action.search"}}<input class="admin-search-input input"></label><button class="admin-search-submit btn" type="submit">{{t .server.Lang "action.search"}}</button></form><button class="admin-drawer-btn" type="button"><span class="admin-drawer-btn-icon" aria-hidden="true">☰</span><span class="admin-drawer-btn-label">{{t .server.Lang "nav.settings"}}</span></button></div>
+                <div class="admin-sidebar"><div role="group" aria-label="{{t .server.Lang "admin.dashboard.system_status"}}"><ol class="admin-breadcrumb-list"><li class="admin-breadcrumb-item"><a class="admin-breadcrumb-link" href="/server/admin">{{t .server.Lang "nav.home"}}</a></li></ol><a class="admin-link-card-link" href="/server/admin"><span class="admin-link-card-text">{{t .server.Lang "admin.dashboard.system_status"}}</span></a></div></div>
+                <div class="admin-content"><div class="admin-header"><h4 class="admin-page-intro">{{t .server.Lang "admin.dashboard.system_status"}}</h4></div><div class="admin-section"><h5 class="admin-section-title">{{t .server.Lang "admin.dashboard.system_status"}}</h5><article class="admin-page-card"><h6 class="admin-page-card-title">{{t .server.Lang "admin.database.status_heading"}}</h6><div class="admin-status"><span class="admin-status-dot" aria-hidden="true">●</span><span class="admin-status-text">{{t .server.Lang "admin.scheduler.status.success"}}</span></div><span class="admin-flag admin-flag--on"><span class="admin-flag-icon" aria-hidden="true">✓</span>{{t .server.Lang "admin.common.settings_saved"}}</span><div class="admin-user-badges"><span class="admin-role-badge admin-role-badge-admin">{{t .server.Lang "admin.admins.role_standard"}}</span><span class="admin-user-primary">{{t .server.Lang "admin.admins.role_standard"}}</span></div><div class="admin-detail-list"><span class="admin-detail-list-term">{{t .server.Lang "admin.database.status_heading"}}</span><span class="admin-detail-list-value">{{t .server.Lang "admin.scheduler.status.success"}}</span></div><div class="admin-alert admin-alert-info">{{t .server.Lang "admin.common.settings_saved"}}</div><div class="admin-warning-box">{{t .server.Lang "admin.dashboard.warning_label"}}</div></article></div></div>
+                <div class="admin-footer"><span class="admin-footer-item"><a class="admin-footer-link" href="/server/help">{{t .server.Lang "nav.help"}}</a></span><span class="admin-footer-value">{{.server.Version}}</span></div>
+            </div>
+            <section class="info-box info-box-styled"><h4 class="info-box-title">{{t .server.Lang "weather.current"}}</h4><div class="info-box-content"><div class="info-box-item"><span class="info-box-label">{{t .server.Lang "admin.weather.current_weather_label"}}</span><strong class="info-box-value--primary">18°</strong></div><div class="info-box-item"><span class="info-box-label">{{t .server.Lang "nav.forecast"}}</span><strong class="info-box-value">20°</strong></div></div></section>
+            <section class="eq-detail-grid"><article class="eq-detail-summary"><h4 class="eq-detail-title">{{t .server.Lang "nav.earthquakes"}}</h4><span class="eq-magnitude-label">{{t .server.Lang "earthquake.detail_magnitude_label"}} 5.1</span><span class="eq-magnitude-badge eq-magnitude-badge--moderate">{{t .server.Lang "admin.scheduler.status.success"}}</span><dl class="eq-detail-attribute"><dt class="eq-detail-attribute-label">{{t .server.Lang "nav.home"}}</dt><dd class="eq-detail-attribute-value">{{t .server.Lang "location.unknown"}}</dd><dd class="eq-detail-attribute-meta">{{t .server.Lang "admin.common.never"}}</dd></dl></article></section>
+            <div class="settings-category"><h4 class="settings-category-title">{{t .server.Lang "nav.preferences"}}</h4><div class="settings-nav"><a class="settings-nav-item" aria-current="page" href="/server/preferences">{{t .server.Lang "nav.preferences"}}</a></div><div class="settings-form"><label class="theme-option"><input type="radio" name="gallery-theme" checked><span class="theme-icon" aria-hidden="true">☀</span><span class="theme-preview theme-preview--light">{{t .server.Lang "nav.home"}}</span></label><label class="theme-option"><input type="radio" name="gallery-theme"><span class="theme-preview theme-preview--dark">{{t .server.Lang "nav.home"}}</span></label><label class="theme-option"><input type="radio" name="gallery-theme"><span class="theme-preview theme-preview--auto">{{t .server.Lang "nav.home"}}</span></label><span class="theme-toggle-label">{{t .server.Lang "theme.label"}}</span><button class="theme-button" type="button">{{t .server.Lang "theme.switch"}}</button></div></div>
+            <section class="notification-list"><h4>{{t .server.Lang "nav.notifications"}}</h4><button class="bell-button" type="button" aria-label="{{t .server.Lang "nav.notifications"}}"><span class="bell-icon" aria-hidden="true">♢</span><span class="notification-badge">1</span></button><article class="notification-item"><span class="notification-icon" aria-hidden="true">i</span><div class="notification-content"><strong class="notification-title">{{t .server.Lang "admin.common.settings_saved"}}</strong><p class="notification-message">{{t .server.Lang "admin.database.status_heading"}}</p><time class="notification-time">{{t .server.Lang "admin.common.never"}}</time></div><span class="notification-dot" aria-hidden="true"></span></article><div class="notification-empty">{{t .server.Lang "nav.no_notifications"}}</div><label class="notification-duration-control"><span>{{t .server.Lang "settings.activity_digest_label"}}</span><input class="notification-duration-control-range" type="range" min="1" max="60" value="5"><output>5s</output></label></section>
+            <section class="token-box"><h4 class="token-name">{{t .server.Lang "nav.api_tokens"}}</h4><div class="token-item"><span class="token-prefix">usr_••••</span><span class="token-value">{{t .server.Lang "admin.common.disabled"}}</span><div class="token-meta">{{t .server.Lang "admin.common.never"}}</div><div class="token-dates">{{t .server.Lang "admin.common.never"}}</div><ul class="token-scopes"><li>{{t .server.Lang "nav.help"}}</li></ul></div><div class="token-info">{{t .server.Lang "nav.api_tokens"}}</div><div class="token-display"><input class="input" aria-label="{{t .server.Lang "nav.api_tokens"}}" readonly value="usr_••••"></div></section>
+            <section class="passkey-item"><h4 class="passkey-item-name">{{t .server.Lang "nav.security"}}</h4><div class="passkey-item-meta">{{t .server.Lang "admin.common.settings_saved"}}</div><button class="passkey-item-delete-btn btn btn-danger" type="button">{{t .server.Lang "action.delete"}}</button><div class="passkey-name-field-group"><label class="form-group-label">{{t .server.Lang "nav.security"}}<input class="input" value="London"></label></div><span class="alert" role="status" hidden>{{t .server.Lang "admin.common.settings_save_error"}}</span></section>
+            <section class="scheduler-summary"><h4>{{t .server.Lang "admin.scheduler.legend"}}</h4><span class="scheduler-task-name">{{t .server.Lang "admin.scheduler.status.success"}}</span><code class="scheduler-task-id">job_01</code><span class="scheduler-status">{{t .server.Lang "admin.scheduler.status.success"}}</span><span class="scheduler-error">{{t .server.Lang "admin.scheduler.status.failed"}}</span><div class="scheduler-actions"><button class="btn btn-secondary" type="button">{{t .server.Lang "action.refresh"}}</button></div><form class="scheduler-inline-form"><button class="btn btn-secondary" type="submit">{{t .server.Lang "action.save"}}</button></form><p class="scheduler-legend">{{t .server.Lang "admin.scheduler.legend"}}</p></section>
+            <section class="auth-card"><div class="auth-icon" aria-hidden="true">●</div><h4 class="auth-subtitle">{{t .server.Lang "nav.login"}}</h4><p class="auth-message">{{t .server.Lang "error.try_again"}}</p><form class="auth-form"><label class="form-group-label">{{t .server.Lang "nav.login"}}<input class="input" autocomplete="username"></label><div class="auth-links"><a href="/server/auth/register" class="auth-link">{{t .server.Lang "nav.register"}}</a></div><button class="btn btn-primary" type="submit">{{t .server.Lang "nav.login"}}</button></form></section>
+        </div>
+        <div class="grid" role="group" aria-label="{{t .server.Lang "debug.components.title"}}">
+            <h3>{{t .server.Lang "debug.components.title"}}</h3>
+            <div class="grid">
+                <div class="grid">
+                    <button class="search-button search-button--primary" type="button">{{t .server.Lang "action.search"}}</button>
+                    <button class="search-button search-button--secondary" type="button">{{t .server.Lang "action.search"}}</button>
+                    <div class="btn-group btn-group--vertical"><button class="btn btn-secondary" type="button">{{t .server.Lang "action.edit"}}</button><button class="btn btn-secondary" type="button">{{t .server.Lang "action.cancel"}}</button></div>
+                </div>
+                <div class="grid" aria-label="{{t .server.Lang "admin.notifications.title"}}">
+                    <span class="notification-type notification-type--error">{{t .server.Lang "admin.common.settings_save_error"}}</span>
+                    <span class="notification-type notification-type--alert">{{t .server.Lang "admin.common.settings_save_error"}}</span>
+                    <span class="notification-type notification-type--info">{{t .server.Lang "action.search"}}</span>
+                    <span class="notification-type notification-type--success">{{t .server.Lang "admin.common.settings_saved"}}</span>
+                    <span class="notification-type notification-type--warning">{{t .server.Lang "admin.dashboard.warning_label"}}</span>
+                    <div class="notification-item notification-item--unread"><span class="notification-dot" aria-hidden="true"></span><span class="notification-title">{{t .server.Lang "admin.notifications.title"}}</span></div>
+                    <div class="notification-record notification-record--unread"><span class="notification-title">{{t .server.Lang "notifications.title"}}</span></div>
+                    <div class="notification-item"><span class="notification-dot" aria-hidden="true"></span><span class="notification-title">{{t .server.Lang "admin.notifications.title"}}</span></div>
+                </div>
+                <div class="progress-bar" role="progressbar" aria-label="{{t .server.Lang "admin.dashboard.system_status"}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="33"><span class="progress-fill progress-fill--warning progress-fill--step-2"></span></div>
+                <div class="progress-bar" role="progressbar" aria-label="{{t .server.Lang "admin.dashboard.system_status"}}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"><span class="progress-fill progress-fill--danger progress-fill--step-3"></span></div>
+                <div class="grid">
+                    <div class="password-strength-bar password-strength-bar--weak" role="meter" aria-label="{{t .server.Lang "admin.database.password_label"}}" aria-valuemin="0" aria-valuemax="4" aria-valuenow="1"></div>
+                    <div class="password-strength-bar password-strength-bar--medium" role="meter" aria-label="{{t .server.Lang "admin.database.password_label"}}" aria-valuemin="0" aria-valuemax="4" aria-valuenow="3"></div>
+                    <div class="password-strength-bar password-strength-bar--strong" role="meter" aria-label="{{t .server.Lang "admin.database.password_label"}}" aria-valuemin="0" aria-valuemax="4" aria-valuenow="4"></div>
+                </div>
+                <div class="stats-grid">
+                    <article class="stat-card"><h4 class="stat-card-title">{{t .server.Lang "history.warmest_year_label"}}</h4><div class="stat-card-value">2024</div><div class="stat-card-label">{{t .server.Lang "history.across_all_years_label"}}</div></article>
+                </div>
+                <p class="page-header-subtitle">{{t .server.Lang "index.page_subtitle"}}</p>
+                <p class="weather-description">{{t .server.Lang "severe.weather_distance_all"}}</p>
+                <button class="copy-btn is-copied" type="button" data-js-copy data-copy="sample" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite" aria-label="{{t .server.Lang "weather.copy"}}">✓ {{t .server.Lang "weather.copy"}}</button>
+            </div>
+        </div>
+    </div>
+</div>
+{{end}}

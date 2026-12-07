@@ -12,7 +12,7 @@ on:
 
 concurrency:
   group: devel-${{ gitea.ref }}-${{ gitea.event_name }}
-  cancel-in-progress: ${{ gitea.ref == 'refs/heads/main' || gitea.ref == 'refs/heads/master' || gitea.ref == 'refs/heads/devel' || gitea.ref == 'refs/heads/dev' || gitea.ref == 'refs/heads/beta' }}
+  cancel-in-progress: ${{ gitea.ref == 'refs/heads/main' || gitea.ref == 'refs/heads/master' }}
 
 permissions:
   contents: read
@@ -81,6 +81,8 @@ jobs:
             echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> $GITEA_ENV
           fi
 
+      - name: Check generated API snapshots
+        run: PROJECT_TMP_DIR=/tmp/webappsgo/wthr go run ./src/swagger/generate --check
       - name: Build server
         env:
           GOOS: ${{ matrix.goos }}

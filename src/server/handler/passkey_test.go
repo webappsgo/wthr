@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
@@ -111,87 +112,56 @@ func TestPasskeyHandlerListPasskeys(t *testing.T) {
 	})
 }
 
-func TestPasskeyHandlerRegisterPasskey(t *testing.T) {
-	t.Run("unauthenticated returns 401", func(t *testing.T) {
-		h, _ := newPasskeyHandlerTestSetup(t)
-		r, w := newPasskeyTestJSONRequest(t, http.MethodPost, "/api/v1/users/security/passkeys", map[string]interface{}{})
-
-		h.RegisterPasskey(w, r)
-
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401: %s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("malformed body returns 400", func(t *testing.T) {
+func TestPasskeyHandlerUserRegistrationContract(t *testing.T) {
+	t.Run("start returns a five-minute challenge handle", func(t *testing.T) {
 		h, user := newPasskeyHandlerTestSetup(t)
-		r, w := newPasskeyTestJSONRequest(t, http.MethodPost, "/api/v1/users/security/passkeys", "not json")
-		r = withPasskeyUser(r, user)
-
-		h.RegisterPasskey(w, r)
-
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("missing name and password returns 400", func(t *testing.T) {
-		h, user := newPasskeyHandlerTestSetup(t)
-		r, w := newPasskeyTestJSONRequest(t, http.MethodPost, "/api/v1/users/security/passkeys", map[string]interface{}{})
-		r = withPasskeyUser(r, user)
-
-		h.RegisterPasskey(w, r)
-
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("wrong password returns 401", func(t *testing.T) {
-		h, user := newPasskeyHandlerTestSetup(t)
-		r, w := newPasskeyTestJSONRequest(t, http.MethodPost, "/api/v1/users/security/passkeys", map[string]interface{}{
-			"name":     "my key",
-			"password": "wrong-password",
-		})
-		r = withPasskeyUser(r, user)
-
-		h.RegisterPasskey(w, r)
-
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401: %s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("valid start request returns registration options", func(t *testing.T) {
-		h, user := newPasskeyHandlerTestSetup(t)
-		r, w := newPasskeyTestJSONRequest(t, http.MethodPost, "/api/v1/users/security/passkeys", map[string]interface{}{
-			"name":     "my key",
-			"password": "password123",
-		})
+		r, w := newPasskeyTestJSONRequest(t, http.MethodPost, "/api/v1/users/security/passkeys/registration/start", map[string]string{"current_password": "password123"})
 		r = withPasskeyUser(r, user)
 		r = withPasskeyHost(r)
-
-		h.RegisterPasskey(w, r)
-
+		h.StartPasskeyRegistration(w, r)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(w.Body.String(), `"options"`) {
-			t.Errorf("expected options in response, got: %s", w.Body.String())
+		var payload map[string]interface{}
+		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if payload["challenge_id"] == "" || payload["options"] == nil {
+			t.Fatalf("start response is missing challenge ID or options: %s", w.Body.String())
+		}
+		if len(w.Result().Cookies()) == 0 || w.Result().Cookies()[0].MaxAge != int(passkeyChallengeTTL.Seconds()) {
+			t.Fatalf("challenge cookie does not match the five-minute challenge lifetime: %#v", w.Result().Cookies())
 		}
 	})
 
-	t.Run("registration completion with unknown ceremony returns 400", func(t *testing.T) {
+	t.Run("complete requires challenge ID and credential", func(t *testing.T) {
 		h, user := newPasskeyHandlerTestSetup(t)
-		r, w := newPasskeyTestJSONRequest(t, http.MethodPost, "/api/v1/users/security/passkeys", map[string]interface{}{
-			"response": map[string]interface{}{"id": "abc"},
-		})
+		r, w := newPasskeyTestJSONRequest(t, http.MethodPost, "/api/v1/users/security/passkeys/registration/complete", map[string]interface{}{"name": "Key"})
 		r = withPasskeyUser(r, user)
-
-		h.RegisterPasskey(w, r)
-
+		h.CompletePasskeyRegistration(w, r)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("acknowledgement activates only its pending credential", func(t *testing.T) {
+		h, user := newPasskeyHandlerTestSetup(t)
+		passkeyModel := &models.UserPasskeyModel{Store: h.DB}
+		_, _, acknowledgementID, err := passkeyModel.CreatePendingUserPasskey(user.ID, "Pending key", &webauthn.Credential{ID: []byte("pending-credential"), PublicKey: []byte{1}})
+		if err != nil {
+			t.Fatalf("create pending passkey: %v", err)
+		}
+		r, w := newPasskeyTestJSONRequest(t, http.MethodPost, "/api/v1/users/security/recovery-keys/ack", map[string]interface{}{"acknowledgement_id": acknowledgementID, "acknowledged": true})
+		r = withPasskeyUser(r, user)
+		h.AcknowledgeRecoveryKeys(w, r)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"active"`) {
+			var payload map[string]interface{}
+			if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil || w.Code != http.StatusOK || payload["status"] != "active" {
+				t.Fatalf("status/body = %d/%s, want active acknowledgement", w.Code, w.Body.String())
+			}
+		}
+		if has, err := passkeyModel.HasPasskeys(user.ID); err != nil || !has {
+			t.Fatalf("HasPasskeys() = %v, %v after acknowledgement; want true", has, err)
 		}
 	})
 }
@@ -211,7 +181,7 @@ func TestPasskeyHandlerDeletePasskey(t *testing.T) {
 
 	t.Run("invalid passkey id returns 400", func(t *testing.T) {
 		h, user := newPasskeyHandlerTestSetup(t)
-		r, w := newPasskeyTestRequest("/api/v1/users/security/passkeys/abc")
+		r, w := newPasskeyTestJSONRequest(t, http.MethodDelete, "/api/v1/users/security/passkeys/abc", map[string]string{"current_password": "password123"})
 		r = withPasskeyUser(r, user)
 		r = withPasskeyURLParam(r, "passkey_id", "abc")
 
@@ -224,14 +194,49 @@ func TestPasskeyHandlerDeletePasskey(t *testing.T) {
 
 	t.Run("unknown passkey returns 404", func(t *testing.T) {
 		h, user := newPasskeyHandlerTestSetup(t)
-		r, w := newPasskeyTestRequest("/api/v1/users/security/passkeys/999")
+		unknownID := "11111111-1111-4111-8111-111111111111"
+		r, w := newPasskeyTestJSONRequest(t, http.MethodDelete, "/api/v1/users/security/passkeys/"+unknownID, map[string]string{"current_password": "password123"})
 		r = withPasskeyUser(r, user)
-		r = withPasskeyURLParam(r, "passkey_id", "999")
+		r = withPasskeyURLParam(r, "passkey_id", unknownID)
 
 		h.DeletePasskey(w, r)
 
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("status = %d, want 404: %s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("wrong current password returns 401", func(t *testing.T) {
+		h, user := newPasskeyHandlerTestSetup(t)
+		r, w := newPasskeyTestJSONRequest(t, http.MethodDelete, "/api/v1/users/security/passkeys/999", map[string]string{"current_password": "wrong"})
+		r = withPasskeyUser(r, user)
+		r = withPasskeyURLParam(r, "passkey_id", "999")
+
+		h.DeletePasskey(w, r)
+
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401: %s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("valid current password deletes only the caller's passkey and returns 204", func(t *testing.T) {
+		h, user := newPasskeyHandlerTestSetup(t)
+		passkey, err := (&models.UserPasskeyModel{Store: h.DB}).CreateUserPasskey(user.ID, "test key", &webauthn.Credential{ID: []byte("credential-1"), PublicKey: []byte{1}})
+		if err != nil {
+			t.Fatalf("create passkey: %v", err)
+		}
+		r, w := newPasskeyTestJSONRequest(t, http.MethodDelete, "/api/v1/users/security/passkeys/1", map[string]string{"current_password": "password123"})
+		r = withPasskeyUser(r, user)
+		r = withPasskeyURLParam(r, "passkey_id", passkey.ID)
+
+		h.DeletePasskey(w, r)
+
+		if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+			t.Fatalf("status/body = %d/%q, want 204/empty", w.Code, w.Body.String())
+		}
+		count, err := (&models.UserPasskeyModel{Store: h.DB}).CountByUserID(user.ID)
+		if err != nil || count != 0 {
+			t.Fatalf("passkey count = %d, err=%v; want 0", count, err)
 		}
 	})
 }

@@ -177,7 +177,10 @@ func TestAdminNotificationModel_FullLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
-
+	otherAdmin, err := model.CreateAdminNotification(9, NotificationTypeInfo, NotificationDisplayCenter, "Other admin", "msg", nil)
+	if err != nil {
+		t.Fatalf("Create() for other admin error = %v", err)
+	}
 	t.Run("MarkAllAsRead", func(t *testing.T) {
 		if err := model.MarkAllAsRead(5); err != nil {
 			t.Fatalf("MarkAllAsRead() error = %v", err)
@@ -266,6 +269,18 @@ func TestAdminNotificationModel_FullLifecycle(t *testing.T) {
 		}
 		if stats.ByDisplay[NotificationDisplayToast] != 2 {
 			t.Errorf("GetStatistics() ByDisplay[toast] = %d, want 2", stats.ByDisplay[NotificationDisplayToast])
+		}
+	})
+
+	t.Run("DeleteAllForAdmin is owner scoped", func(t *testing.T) {
+		if err := model.DeleteAllForAdmin(5); err != nil {
+			t.Fatalf("DeleteAllForAdmin() error = %v", err)
+		}
+		if notifications, err := model.GetByAdminID(5, 10, 0); err != nil || len(notifications) != 0 {
+			t.Fatalf("admin 5 notifications = %d, error = %v; want none", len(notifications), err)
+		}
+		if _, err := model.GetByID(otherAdmin.ID); err != nil {
+			t.Fatalf("other admin notification was deleted: %v", err)
 		}
 	})
 }

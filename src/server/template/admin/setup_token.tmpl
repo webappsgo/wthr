@@ -1,43 +1,32 @@
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
-<!DOCTYPE html>
-<html lang="{{$lang}}" dir="{{if eq $lang "ar"}}rtl{{else}}ltr{{end}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="robots" content="noindex, nofollow">
-    <title>{{ .title }}</title>
-    <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/admin.css"}}">
-</head>
-<body>
-    <a href="#main-content" class="skip-link">{{t $lang "aria.skip_to_main"}}</a>
-    <a href="#setup-token-content" class="skip-link">{{t $lang "admin.skip.nav"}}</a>
-    <main id="main-content">
+{{template "head" .}}
+
+
+    <main id="main-content" class="site-main">
       <div class="container container-sm">
         <header class="page-header"><h1 class="page-title">{{ .branding.Title }}</h1></header>
         <section class="section-card" aria-labelledby="setup-token-heading">
-            <h2 class="sr-only" id="setup-token-heading">{{t $lang "admin.setup_token.subtitle"}}</h2>
+            <h2 class="visually-hidden" id="setup-token-heading">{{t $lang "admin.setup_token.subtitle"}}</h2>
             <div id="setup-token-content">
 
             <div class="login-info">
-                <p>{{t $lang "admin.setup_token.welcome_message"}}</p>
-                <p>{{t $lang "admin.setup_token.instructions"}}</p>
+                <p class="login-info-text">{{t $lang "admin.setup_token.welcome_message"}}</p>
+                <p class="login-info-text">{{t $lang "admin.setup_token.instructions"}}</p>
             </div>
 
             {{ if .error }}
             <div class="error-message" role="alert">{{ .error }}</div>
             {{ end }}
 
-            <form method="POST" action="{{.admin_path}}/verify-token" autocomplete="off">
+            <form method="POST" action="{{.admin_path}}/setup/verify" autocomplete="off">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="form-group">
-                    <label for="setup_token" class="form-label">{{t $lang "admin.setup_token.label"}}</label>
+                    <label for="setup_token" class="form-label form-group-label">{{t $lang "admin.setup_token.label"}}</label>
                     <input type="text"
                            id="setup_token"
                            name="setup_token"
-                           class="form-input long-string"
+                           class="form-input long-string input"
                            required
                            autofocus
                            autocomplete="off"
@@ -52,8 +41,8 @@
             </form>
 
             <div class="login-help">
-                <p>{{t $lang "admin.setup_token.help_shown_once"}}</p>
-                <p>{{t $lang "admin.setup_token.help_check_console"}}</p>
+                <p class="login-help-text">{{t $lang "admin.setup_token.help_shown_once"}}</p>
+                <p class="login-help-text">{{t $lang "admin.setup_token.help_check_console"}}</p>
             </div>
             </div>
         </section>

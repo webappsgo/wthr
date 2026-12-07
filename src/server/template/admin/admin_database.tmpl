@@ -6,9 +6,9 @@
 
             <div class="content-header">
                 <header class="page-header"><h1 class="page-title">🗄️ {{t $lang "admin.database.title"}}</h1></header>
-                <p class="subtitle">{{t $lang "admin.database.subtitle"}}</p>
+                <p class="page-header-subtitle">{{t $lang "admin.database.subtitle"}}</p>
             </div>
-            {{if .flash}}<p class="flash flash-{{.flash.Kind}}" role="status" aria-live="polite">{{t $lang .flash.Key}}</p>{{end}}
+            {{if .flash}}<p class="flash-alert flash-{{.flash.Kind}}" role="status" aria-live="polite">{{t $lang .flash.Key}}</p>{{end}}
 
             <!-- Database Status Section -->
             <section class="admin-section-card" aria-labelledby="db-status-heading">
@@ -59,10 +59,10 @@
 
                     <div class="optimization-actions">
                         <div class="action-card">
-                            <div class="action-info">
-                                <h3>{{t $lang "admin.database.optimize_card_title"}}</h3>
-                                <p>{{t $lang "admin.database.optimize_card_description"}}</p>
-                                <ul>
+                            <div class="alert alert-info">
+                                <h3 class="action-info-title">{{t $lang "admin.database.optimize_card_title"}}</h3>
+                                <p class="action-info-description">{{t $lang "admin.database.optimize_card_description"}}</p>
+                                <ul class="action-info-list">
                                     <li>{{t $lang "admin.database.optimize_benefit_space"}}</li>
                                     <li>{{t $lang "admin.database.optimize_benefit_speed"}}</li>
                                     <li>{{t $lang "admin.database.optimize_benefit_stats"}}</li>
@@ -78,10 +78,10 @@
                         </div>
 
                         <div class="action-card">
-                            <div class="action-info">
-                                <h3>{{t $lang "admin.database.vacuum_card_title"}}</h3>
-                                <p>{{t $lang "admin.database.vacuum_card_description"}}</p>
-                                <ul>
+                            <div class="alert alert-info">
+                                <h3 class="action-info-title">{{t $lang "admin.database.vacuum_card_title"}}</h3>
+                                <p class="action-info-description">{{t $lang "admin.database.vacuum_card_description"}}</p>
+                                <ul class="action-info-list">
                                     <li>{{t $lang "admin.database.vacuum_benefit_size"}}</li>
                                     <li>{{t $lang "admin.database.vacuum_benefit_io"}}</li>
                                     <li>{{t $lang "admin.database.vacuum_benefit_clean"}}</li>
@@ -97,10 +97,10 @@
                         </div>
 
                         <div class="action-card">
-                            <div class="action-info">
-                                <h3>{{t $lang "admin.database.test_card_title"}}</h3>
-                                <p>{{t $lang "admin.database.test_card_description"}}</p>
-                                <ul>
+                            <div class="alert alert-info">
+                                <h3 class="action-info-title">{{t $lang "admin.database.test_card_title"}}</h3>
+                                <p class="action-info-description">{{t $lang "admin.database.test_card_description"}}</p>
+                                <ul class="action-info-list">
                                     <li>{{t $lang "admin.database.test_benefit_access"}}</li>
                                     <li>{{t $lang "admin.database.test_benefit_response"}}</li>
                                     <li>{{t $lang "admin.database.test_benefit_config"}}</li>
@@ -116,7 +116,7 @@
                         </div>
                     </div>
 
-                    <div id="operation-result" class="alert alert-result hidden" role="status" aria-live="polite"></div>
+                    <div id="operation-result" class="alert alert-result" role="status" aria-live="polite" hidden></div>
                 </div>
             </section>
 
@@ -144,7 +144,7 @@
                         </div>
                     </div>
 
-                    <div class="alert alert-info my-3" role="status">
+                    <div class="alert alert-info mt-3 mb-3" role="status">
                         <strong>{{t $lang "admin.database.cache_config_label"}}</strong> {{t $lang "admin.database.cache_config_note"}}
                         <code>REDIS_HOST</code>, <code>REDIS_PORT</code>, <code>REDIS_PASSWORD</code>
                     </div>
@@ -164,7 +164,7 @@
                         </form>
                     </div>
 
-                    <div id="cache-result" class="alert alert-result hidden" role="status" aria-live="polite"></div>
+                    <div id="cache-result" class="alert alert-result" role="status" aria-live="polite" hidden></div>
                 </div>
             </section>
 
@@ -178,11 +178,11 @@
                     <form id="db-config-form" class="settings-form" method="post" action="{{.admin_path}}/database">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <div class="form-group">
-                            <label for="db_driver">{{t $lang "admin.database.driver_label"}}</label>
+                            <label for="db_driver" class="form-group-label">{{t $lang "admin.database.driver_label"}}</label>
                             <select
                                 id="db_driver"
                                 name="database.driver"
-                                class="form-control"
+                                class="input"
                                 aria-describedby="db_driver_help"
                             >
                                 <option value="file" {{if eq .database_driver "file"}}selected{{end}}>{{t $lang "admin.database.driver_sqlite_file"}}</option>
@@ -193,86 +193,86 @@
                                 <option value="mssql" {{if eq .database_driver "mssql"}}selected{{end}}>{{t $lang "admin.database.driver_mssql"}}</option>
                                 <option value="mongodb" {{if eq .database_driver "mongodb"}}selected{{end}}>{{t $lang "admin.database.driver_mongodb"}}</option>
                             </select>
-                            <small id="db_driver_help" class="form-text">
+                            <small id="db_driver_help" class="form-text form-group-help">
                                 {{t $lang "admin.database.driver_help"}}
                             </small>
                         </div>
 
-                        <div id="remote-db-fields" class="hidden">
+                        <div id="remote-db-fields" hidden>
                             <div class="form-group">
-                                <label for="db_host">{{t $lang "admin.database.host_label"}}</label>
+                                <label for="db_host" class="form-group-label">{{t $lang "admin.database.host_label"}}</label>
                                 <input
                                     type="text"
                                     id="db_host"
                                     name="database.host"
-                                    class="form-control"
+                                    class="input"
                                     value="{{.database_host}}"
                                     placeholder="localhost"
                                     aria-describedby="db_host_help"
                                 >
-                                <small id="db_host_help" class="form-text">
+                                <small id="db_host_help" class="form-text form-group-help">
                                     {{t $lang "admin.database.host_help"}}
                                 </small>
                             </div>
 
                             <div class="form-group">
-                                <label for="db_port">{{t $lang "admin.database.port_label"}}</label>
+                                <label for="db_port" class="form-group-label">{{t $lang "admin.database.port_label"}}</label>
                                 <input
                                     type="number"
                                     id="db_port"
                                     name="database.port"
-                                    class="form-control"
+                                    class="input"
                                     value="{{.database_port}}"
                                     min="1"
                                     max="65535"
                                     placeholder="5432"
                                     aria-describedby="db_port_help"
                                 >
-                                <small id="db_port_help" class="form-text">
+                                <small id="db_port_help" class="form-text form-group-help">
                                     {{t $lang "admin.database.port_help"}}
                                 </small>
                             </div>
 
                             <div class="form-group">
-                                <label for="db_name">{{t $lang "admin.database.name_label"}}</label>
+                                <label for="db_name" class="form-group-label">{{t $lang "admin.database.name_label"}}</label>
                                 <input
                                     type="text"
                                     id="db_name"
                                     name="database.name"
-                                    class="form-control"
+                                    class="input"
                                     value="{{.database_name}}"
                                     placeholder="wthr"
                                     aria-describedby="db_name_help"
                                 >
-                                <small id="db_name_help" class="form-text">
+                                <small id="db_name_help" class="form-text form-group-help">
                                     {{t $lang "admin.database.name_help"}}
                                 </small>
                             </div>
 
                             <div class="form-group">
-                                <label for="db_username">{{t $lang "admin.database.username_label"}}</label>
+                                <label for="db_username" class="form-group-label">{{t $lang "admin.database.username_label"}}</label>
                                 <input
                                     type="text"
                                     id="db_username"
                                     name="database.username"
-                                    class="form-control"
+                                    class="input"
                                     value="{{.database_username}}"
                                     placeholder="admin"
                                     aria-describedby="db_username_help"
                                 >
-                                <small id="db_username_help" class="form-text">
+                                <small id="db_username_help" class="form-text form-group-help">
                                     {{t $lang "admin.database.username_help"}}
                                 </small>
                             </div>
 
                             <div class="form-group">
-                                <label for="db_password">{{t $lang "admin.database.password_label"}}</label>
-                                <div class="position-relative">
+                                <label for="db_password" class="form-group-label">{{t $lang "admin.database.password_label"}}</label>
+                                <div class="password-field">
                                     <input
                                         type="password"
                                         id="db_password"
                                         name="database.password"
-                                        class="form-control input-with-toggle"
+                                        class="input-with-toggle input"
                                         placeholder="{{t $lang "admin.database.password_placeholder"}}"
                                         aria-describedby="db_password_help"
                                     >
@@ -286,18 +286,18 @@
                                         👁️
                                     </button>
                                 </div>
-                                <small id="db_password_help" class="form-text">
+                                <small id="db_password_help" class="form-text form-group-help">
                                     {{t $lang "admin.database.password_help"}}
                                 </small>
                             </div>
 
-                            <div id="postgres-fields" class="hidden">
+                            <div id="postgres-fields" hidden>
                                 <div class="form-group">
-                                    <label for="db_sslmode">{{t $lang "admin.database.sslmode_label"}}</label>
+                                    <label for="db_sslmode" class="form-group-label">{{t $lang "admin.database.sslmode_label"}}</label>
                                     <select
                                         id="db_sslmode"
                                         name="database.sslmode"
-                                        class="form-control"
+                                        class="input"
                                         aria-describedby="db_sslmode_help"
                                     >
                                         <option value="disable" {{if eq .database_sslmode "disable"}}selected{{end}}>{{t $lang "admin.database.sslmode_disable"}}</option>
@@ -305,7 +305,7 @@
                                         <option value="verify-ca" {{if eq .database_sslmode "verify-ca"}}selected{{end}}>{{t $lang "admin.database.sslmode_verify_ca"}}</option>
                                         <option value="verify-full" {{if eq .database_sslmode "verify-full"}}selected{{end}}>{{t $lang "admin.database.sslmode_verify_full"}}</option>
                                     </select>
-                                    <small id="db_sslmode_help" class="form-text">
+                                    <small id="db_sslmode_help" class="form-text form-group-help">
                                         {{t $lang "admin.database.sslmode_help"}}
                                     </small>
                                 </div>
@@ -318,11 +318,11 @@
                             </button>
                         </div>
 
-                        <div class="alert alert-warning my-3" role="status">
+                        <div class="alert alert-warning mt-3 mb-3" role="status">
                             <strong>⚠️ {{t $lang "admin.database.warning_label"}}</strong> {{t $lang "admin.database.restart_required_note"}}
                         </div>
 
-                        <div id="db-config-result" class="alert alert-result hidden" role="status" aria-live="polite"></div>
+                        <div id="db-config-result" class="alert alert-result" role="status" aria-live="polite" hidden></div>
 
                         <div class="button-group">
                             <button type="button" class="btn btn-secondary" data-action="db-cancel-config">
@@ -346,56 +346,56 @@
                     <form id="db-settings-form" class="settings-form" method="post" action="{{.admin_path}}/database">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <div class="form-group">
-                            <label for="db_connection_pool">{{t $lang "admin.database.pool_size_label"}}</label>
+                            <label for="db_connection_pool" class="form-group-label">{{t $lang "admin.database.pool_size_label"}}</label>
                             <input
                                 type="number"
                                 id="db_connection_pool"
                                 name="database.pool_size"
-                                class="form-control"
+                                class="input"
                                 value="{{.database_pool_size}}"
                                 min="1"
                                 max="100"
                                 placeholder="25"
                                 aria-describedby="db_connection_pool_help"
                             >
-                            <small id="db_connection_pool_help" class="form-text">
+                            <small id="db_connection_pool_help" class="form-text form-group-help">
                                 {{t $lang "admin.database.pool_size_help"}}
                             </small>
                         </div>
 
                         <div class="form-group">
-                            <label for="db_timeout">{{t $lang "admin.database.timeout_label"}}</label>
+                            <label for="db_timeout" class="form-group-label">{{t $lang "admin.database.timeout_label"}}</label>
                             <input
                                 type="number"
                                 id="db_timeout"
                                 name="database.timeout"
-                                class="form-control"
+                                class="input"
                                 value="{{.database_timeout}}"
                                 min="1"
                                 max="300"
                                 placeholder="30"
                                 aria-describedby="db_timeout_help"
                             >
-                            <small id="db_timeout_help" class="form-text">
+                            <small id="db_timeout_help" class="form-text form-group-help">
                                 {{t $lang "admin.database.timeout_help"}}
                             </small>
                         </div>
 
                         <div class="form-group">
-                            <label class="toggle-label">
+                            <label class="toggle">
                                 <input
                                     type="checkbox"
+                                    role="switch"
                                     id="db_auto_optimize"
                                     name="database.auto_optimize"
-                                    class="toggle-input"
                                     value="true"
                                     {{if .database_auto_optimize}}checked{{end}}
                                     aria-describedby="db_auto_optimize_help"
                                 >
-                                <span class="toggle-slider"></span>
-                                {{t $lang "admin.database.auto_optimize_label"}}
+                                <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+                                <span class="toggle-label">{{t $lang "admin.database.auto_optimize_label"}}</span>
                             </label>
-                            <small id="db_auto_optimize_help" class="form-text">
+                            <small id="db_auto_optimize_help" class="form-text form-group-help toggle-help">
                                 {{t $lang "admin.database.auto_optimize_help"}}
                             </small>
                         </div>
@@ -410,7 +410,6 @@
     <textarea hidden id="admin-database-data">{"apiPath": {{.api_path}}, "adminApiPath": {{.admin_api_path}}}</textarea>
     <span hidden id="database-vacuum-queued-message">{{t $lang "admin.database.vacuum_queued"}}</span>
     <span hidden id="database-vacuum-failed-message">{{t $lang "flash.settings_save_failed"}}</span>
-    <script src="{{asset "/static/js/app.js"}}"></script>
 
 {{template "admin_footer" .}}
 {{end}}

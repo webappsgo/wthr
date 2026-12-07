@@ -15,7 +15,7 @@ import (
 
 var canonicalConfigAreas = map[string]string{
 	"branding":      "server.branding server.seo web.ui",
-	"web":           "web server.cors server.csrf server.url_detection server.compression server.healthz server.i18n",
+	"web":           "web server.cors server.csrf server.url_detection server.public_origin server.compression server.healthz server.i18n",
 	"pages":         "server.pages",
 	"contact":       "server.contact",
 	"privacy":       "server.privacy server.compliance server.tracking",
@@ -26,7 +26,7 @@ var canonicalConfigAreas = map[string]string{
 	"tor":           "server.tor tor",
 	"i2p":           "server.i2p",
 	"maintenance":   "server.maintenance server.scheduler server.update server.auto_update server.backup server.restore",
-	"accounts":      "server.auth server.users server.orgs server.session server.admin server.admin_path",
+	"accounts":      "auth server.auth server.users server.orgs server.session server.admin server.admin_path",
 }
 
 var nodeConfigPrefixes = []string{
@@ -224,6 +224,10 @@ func saveConfigFiles(configPath string, configData []byte) error {
 }
 
 func migrateConfigAreas(configPath string) (migrationErr error) {
+	_, _ = readSecretsFile()
+	if SecretsFileUnreadable() {
+		return nil
+	}
 	hasPlaintextSecret := false
 	defer func() {
 		if migrationErr != nil && hasPlaintextSecret && !errors.Is(migrationErr, errUnsafeSecretMigration) {
@@ -558,6 +562,18 @@ func mergeSecretsIntoConfig(merged *yaml.Node) error {
 	return mergeSecretNodes(merged, root)
 }
 
+func removeSecretConfigValues(root *yaml.Node) {
+	var keys []string
+	walkConfigLeaves(root, "", func(key string, value *yaml.Node) {
+		if isSecretConfigKey(key, value.Value) {
+			keys = append(keys, key)
+		}
+	})
+	for _, key := range keys {
+		removeNodePath(root, strings.Split(key, "."))
+	}
+}
+
 func mergeSecretNodes(dst, src *yaml.Node) error {
 	if dst == nil || src == nil {
 		return nil
@@ -611,6 +627,9 @@ func persistSecretConfigValues(values []secretConfigValue) error {
 	}
 	secretsFileMu.Lock()
 	defer secretsFileMu.Unlock()
+	if SecretsFileUnreadable() {
+		return fmt.Errorf("secrets.yml is unreadable; refusing to replace it")
+	}
 
 	root, err := readSecretsFile()
 	if err != nil {

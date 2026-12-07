@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,69 @@ func newSecurityTestStore(t *testing.T) *SecurityReportStore {
 func sampleReport() SecurityReport {
 	return SecurityReport{ResearcherName: "Ada", Component: "api", Severity: "high", Summary: "xss", Steps: "1. do", Impact: "bad",
 		CreditPreference: "handle", CreditHandle: "ada77", CVERequested: true}
+}
+
+func TestImportPrivateKeepsMetadataAndClusterRowsAtomic(t *testing.T) {
+	store := newSecurityTestStore(t)
+	manager := store.PGP
+	info, err := manager.Generate("Weather", "security@example.test", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicBefore, err := manager.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKey, err := manager.PrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var publicValue, privateValue string
+	var publicVersion, privateVersion int64
+	for name, target := range map[string]struct {
+		value   *string
+		version *int64
+	}{
+		"pgp_pub":      {&publicValue, &publicVersion},
+		"pgp_priv_enc": {&privateValue, &privateVersion},
+	} {
+		if err := store.Store.DB().QueryRow(`SELECT value, version FROM app_secrets WHERE name = ?`, name).Scan(target.value, target.version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Store.DB().Exec(`CREATE TRIGGER reject_pgp_import BEFORE UPDATE ON app_secrets WHEN NEW.name = 'pgp_priv_enc' BEGIN SELECT RAISE(ABORT, 'injected PGP row failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.ImportPrivate(privateKey, "Weather Security"); err == nil {
+		t.Fatal("ImportPrivate() succeeded despite the injected app_secrets failure")
+	}
+	after, err := manager.Info()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Fingerprint != info.Fingerprint {
+		t.Fatalf("keypair fingerprint after failed import = %q, want %q", after.Fingerprint, info.Fingerprint)
+	}
+	var publicAfter, privateAfter string
+	var publicVersionAfter, privateVersionAfter int64
+	for name, target := range map[string]struct {
+		value   *string
+		version *int64
+	}{
+		"pgp_pub":      {&publicAfter, &publicVersionAfter},
+		"pgp_priv_enc": {&privateAfter, &privateVersionAfter},
+	} {
+		if err := store.Store.DB().QueryRow(`SELECT value, version FROM app_secrets WHERE name = ?`, name).Scan(target.value, target.version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if publicAfter != publicValue || privateAfter != privateValue || publicVersionAfter != publicVersion || privateVersionAfter != privateVersion {
+		t.Fatal("failed PGP import changed one or more cluster key rows")
+	}
+	publicAfter, err = manager.PublicKey()
+	if err != nil || publicAfter != publicBefore {
+		t.Fatalf("public key after failed import = %q, %v; want original key", publicAfter, err)
+	}
 }
 
 func TestSecurityIDWindows(t *testing.T) {
@@ -141,10 +205,30 @@ func TestSecurityReportPGPRoundTrip(t *testing.T) {
 		t.Error("EncryptToArmoredKey must reject garbage")
 	}
 
-	// rotation keeps one row and stamps last_rotated_at
+	var previousBody []byte
+	if err := database.QueryRowContext(context.Background(), store.Store, database.TimeoutSimpleSelect, `SELECT body_enc FROM security_reports WHERE tracking_id = ?`, tracking).Scan(&previousBody); err != nil {
+		t.Fatalf("read report before rotation: %v", err)
+	}
+	// Rotation re-encrypts every retained report and preserves the previous key briefly.
 	rotated, err := store.PGP.Generate("Weather", "security@example.com", true)
 	if err != nil || rotated.LastRotatedAt == nil || rotated.Fingerprint == info.Fingerprint {
 		t.Fatalf("rotate = %+v %v", rotated, err)
+	}
+	var currentBody []byte
+	if err := database.QueryRowContext(context.Background(), store.Store, database.TimeoutSimpleSelect, `SELECT body_enc FROM security_reports WHERE tracking_id = ?`, tracking).Scan(&currentBody); err != nil {
+		t.Fatalf("read report after rotation: %v", err)
+	}
+	if string(currentBody) == string(previousBody) {
+		t.Fatal("rotation must replace each retained PGP-encrypted report body")
+	}
+	if _, err := os.Stat(store.PGP.oldPrivPath()); err != nil {
+		t.Fatalf("previous private key must be retained: %v", err)
+	}
+	if plain, err := store.PGP.Decrypt(previousBody); err != nil || !strings.Contains(string(plain), `"summary":"xss"`) {
+		t.Fatalf("previous in-flight PGP message must remain decryptable during grace: %q %v", plain, err)
+	}
+	if report, _, err := store.Body(tracking); err != nil || report.Summary != "xss" {
+		t.Fatalf("report body after rotation = %+v %v", report, err)
 	}
 
 	// export then import restores the same identity without a mismatch warning
@@ -169,6 +253,44 @@ func TestSecurityReportPGPRoundTrip(t *testing.T) {
 	}
 	if _, err := store.PGP.PublicKey(); !errors.Is(err, ErrNoKeypair) {
 		t.Errorf("PublicKey after Delete = %v", err)
+	}
+}
+
+func TestPGPRotationFailureKeepsOldKeyAndReportBytes(t *testing.T) {
+	store := newSecurityTestStore(t)
+	initial, err := store.PGP.Generate("Weather", "security@example.com", false)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	tracking, _, err := store.Create("0123456789abcdef", sampleReport(), ReportContact{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	corrupt := []byte("not an armored PGP message")
+	if _, err := database.ExecContext(context.Background(), store.Store, database.TimeoutWrite, `UPDATE security_reports SET body_enc = ? WHERE tracking_id = ?`, corrupt, tracking); err != nil {
+		t.Fatalf("corrupt report for rollback test: %v", err)
+	}
+	if _, err := store.PGP.Generate("Weather", "security@example.com", true); err == nil {
+		t.Fatal("rotation must fail when any retained body cannot be decrypted")
+	}
+	current, err := store.PGP.Info()
+	if err != nil || current.Fingerprint != initial.Fingerprint {
+		t.Fatalf("failed rotation changed key metadata: %+v %v", current, err)
+	}
+	var body []byte
+	if err := database.QueryRowContext(context.Background(), store.Store, database.TimeoutSimpleSelect, `SELECT body_enc FROM security_reports WHERE tracking_id = ?`, tracking).Scan(&body); err != nil {
+		t.Fatalf("read report after rollback: %v", err)
+	}
+	if string(body) != string(corrupt) {
+		t.Fatal("failed rotation must leave report bytes untouched")
+	}
+	if _, err := store.PGP.PrivateKey(); err != nil {
+		t.Fatalf("old private key must remain active after rollback: %v", err)
+	}
+	for _, path := range []string{store.PGP.pubPath() + ".new", store.PGP.privPath() + ".new", store.PGP.oldPrivPath() + ".new"} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("staged file %q remains after rollback: %v", path, err)
+		}
 	}
 }
 

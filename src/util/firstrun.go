@@ -69,10 +69,34 @@ func SaveSetupToken(configDir, token string) error {
 	// Hash the token
 	hashedToken := HashSetupToken(token)
 
-	// Write hash to file
+	// Replace the hash atomically so a crash cannot leave a partial credential.
 	tokenPath := filepath.Join(configDir, "setup_token.txt")
-	if err := os.WriteFile(tokenPath, []byte(hashedToken), 0600); err != nil {
+	tempFile, err := os.CreateTemp(configDir, ".setup-token-*.tmp")
+	if err != nil {
+		return fmt.Errorf("failed to create setup token file: %w", err)
+	}
+	tempPath := tempFile.Name()
+	defer func() { _ = os.Remove(tempPath) }()
+	if err := tempFile.Chmod(0600); err != nil {
+		_ = tempFile.Close()
+		return fmt.Errorf("failed to secure setup token file: %w", err)
+	}
+	if _, err := tempFile.WriteString(hashedToken); err != nil {
+		_ = tempFile.Close()
 		return fmt.Errorf("failed to write setup token file: %w", err)
+	}
+	if err := tempFile.Sync(); err != nil {
+		_ = tempFile.Close()
+		return fmt.Errorf("failed to sync setup token file: %w", err)
+	}
+	if err := tempFile.Close(); err != nil {
+		return fmt.Errorf("failed to close setup token file: %w", err)
+	}
+	if err := preserveSetupTokenOwner(tempPath, tokenPath); err != nil {
+		return fmt.Errorf("failed to preserve setup token ownership: %w", err)
+	}
+	if err := os.Rename(tempPath, tokenPath); err != nil {
+		return fmt.Errorf("failed to replace setup token file: %w", err)
 	}
 
 	return nil

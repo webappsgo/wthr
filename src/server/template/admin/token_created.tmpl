@@ -7,7 +7,7 @@
   <header class="page-header"><h1 class="page-title">{{t $lang "admin.tokens.new_token_heading"}}</h1></header>
   <section class="admin-section" role="alert" aria-labelledby="new-token-heading">
     <h2 id="new-token-heading">{{t $lang "admin.tokens.new_token_notice"}}</h2>
-    <p><code class="admin-break-all">{{.new_token}}</code></p>
+    <p><code class="break-anywhere">{{.new_token}}</code></p>
     <a class="btn btn-primary" href="{{$ap}}/security/tokens">{{t $lang "admin.tokens.registry_action"}}</a>
   </section>
 {{template "admin_footer" .}}

@@ -25,7 +25,7 @@ func newServerPagesTestDB(t *testing.T) *database.Store {
 
 func newServerPagesTestConfig() *config.AppConfig {
 	return &config.AppConfig{
-		Server: config.ServerConfig{
+		Server: config.ServerSettings{
 			Mode:  "production",
 			Pages: config.DefaultPagesConfig(),
 			Branding: config.BrandingConfig{
@@ -151,6 +151,20 @@ func TestGetPrivacyAPIUsesConfiguredPolicy(t *testing.T) {
 		if !strings.Contains(body, expected) {
 			t.Errorf("privacy response is missing %s: %s", expected, body)
 		}
+	}
+}
+
+func TestGetPrivacyAPIFallsBackToConsentTranslation(t *testing.T) {
+	db := newServerPagesTestDB(t)
+	cfg := newServerPagesTestConfig()
+	cfg.Server.Privacy = config.PrivacyConfig{}
+	r, w := newJSONNegotiatedContext("/api/v1/server/privacy")
+	GetPrivacyAPI(storeForDB(db), cfg)(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", w.Code, http.StatusOK, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"consent_message": "We use essential cookies`) {
+		t.Errorf("privacy response has no consent-message fallback: %s", w.Body.String())
 	}
 }
 

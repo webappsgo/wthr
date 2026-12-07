@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,119 +10,85 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/server/middleware"
 )
 
-func seedSettings(t *testing.T) {
-	t.Helper()
+func TestSettingsFormControlsGroupAndHideSecrets(t *testing.T) {
+	rows := []settingsRow{
+		{key: "server.mode", value: "debug", typ: "string"},
+		{key: "server.enabled", value: "true", typ: "boolean"},
+		{key: "server.secret_token", value: "never-show", typ: "string"},
+		{key: "server.limit", value: "5", typ: "number"},
+		{key: "server.policy_text", value: "policy", typ: "string"},
+	}
+	sections := buildSettingsSections(rows)
+	if len(sections) != 1 || sections[0].ID != "server" || sections[0].Title != "Server" || len(sections[0].Fields) != len(rows) {
+		t.Fatalf("settings sections = %#v", sections)
+	}
+	controls := map[string]settingsFormField{}
+	for _, field := range sections[0].Fields {
+		controls[field.Key] = field
+	}
+	if controls["server.mode"].Control != "select" || controls["server.mode"].Options[2] != "debug" {
+		t.Errorf("mode field = %#v", controls["server.mode"])
+	}
+	if controls["server.enabled"].Control != "toggle" || !controls["server.enabled"].Checked {
+		t.Errorf("enabled field = %#v", controls["server.enabled"])
+	}
+	if controls["server.secret_token"].Control != "password" || !controls["server.secret_token"].Secret || controls["server.secret_token"].Value != "" {
+		t.Errorf("secret field = %#v", controls["server.secret_token"])
+	}
+	if controls["server.limit"].Control != "number" || controls["server.policy_text"].Control != "textarea" {
+		t.Errorf("number/textarea controls = %#v / %#v", controls["server.limit"], controls["server.policy_text"])
+	}
+}
+
+func TestSettingsFormRenderAndSaveUsesPRG(t *testing.T) {
 	configDir := t.TempDir()
 	t.Setenv("CONFIG_DIR", configDir)
-	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  mode: production\n  admin_path: administration\n  enabled: true\n  secret_token: original-secret\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	db := newTestServerDB(t)
-	setGlobalTestDualDB(t, db, db)
-	settings := &model.SettingsModel{Store: storeForDB(db)}
-	for _, row := range [][]string{
-		{"demo.title", "Old", "string"},
-		{"demo.count", "5", "number"},
-		{"demo.enabled", "false", "boolean"},
-		{"demo.api_password", "keepme", "string"},
-		{"other.title", "Untouched", "string"},
-	} {
-		if err := settings.SetSetting(row[0], row[1], row[2]); err != nil {
-			t.Fatalf("seed %s: %v", row[0], err)
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(nil)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	previousRenderer := middleware.RenderHTML
+	var renderedTemplate string
+	var renderedData map[string]interface{}
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
+		renderedTemplate, renderedData = name, data
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	h := &AdminHandler{}
+	pageRequest, pageResponse := newTestContext(http.MethodGet, "/server/administration/settings?section=server")
+	h.ShowSettingsForm(pageResponse, pageRequest)
+	sections, ok := renderedData["sections"].([]settingsFormSection)
+	if pageResponse.Code != http.StatusOK || renderedTemplate != "admin/admin_settings_form.tmpl" || !ok || renderedData["selected"] != "server" || len(sections) != 1 {
+		t.Fatalf("settings form status=%d template=%q data=%#v", pageResponse.Code, renderedTemplate, renderedData)
+	}
+	for _, field := range sections[0].Fields {
+		if field.Key == "server.secret_token" && (field.Value != "" || !field.Secret) {
+			t.Fatalf("settings page exposed a secret: %#v", field)
 		}
 	}
-}
 
-func readSetting(t *testing.T, key string) string {
-	t.Helper()
-	rows, err := loadSettingsRows(t.Context())
-	if err != nil {
-		t.Fatalf("load rows: %v", err)
+	form := url.Values{"section": {"server"}, "server.mode": {"development"}, "server.enabled": {"false"}, "server.secret_token": {""}}
+	saveRequest := httptest.NewRequest(http.MethodPost, "/server/administration/settings", strings.NewReader(form.Encode()))
+	saveRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	saveResponse := httptest.NewRecorder()
+	h.SaveSettingsForm(saveResponse, saveRequest)
+	if saveResponse.Code != http.StatusSeeOther || saveResponse.Header().Get("Location") != "/server/administration/settings?section=server" {
+		t.Fatalf("save response status=%d location=%q", saveResponse.Code, saveResponse.Header().Get("Location"))
 	}
-	for _, row := range rows {
-		if row.key == key {
-			return row.value
+	for key, want := range map[string]string{"server.mode": "development", "server.enabled": "false", "server.secret_token": "original-secret"} {
+		value, exists, err := config.ReadSetting(key)
+		if err != nil || !exists || fmt.Sprint(value) != want {
+			t.Errorf("saved setting %q = %v (exists=%t err=%v), want %q", key, value, exists, err, want)
 		}
-	}
-	t.Fatalf("setting %s missing", key)
-	return ""
-}
-
-func postSettings(form url.Values) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(http.MethodPost, "/server/administration/settings", strings.NewReader(form.Encode()))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-	(&AdminHandler{}).SaveSettingsForm(w, r)
-	return w
-}
-
-func TestSaveSettingsFormAppliesOnlyPostedSection(t *testing.T) {
-	seedSettings(t)
-	w := postSettings(url.Values{
-		"section":           {"demo"},
-		"demo.title":        {"  New  "},
-		"demo.count":        {"7"},
-		"demo.enabled":      {"false", "true"},
-		"demo.api_password": {""},
-		"other.title":       {"Hijacked"},
-	})
-	if w.Code != http.StatusSeeOther {
-		t.Fatalf("status = %d, want 303", w.Code)
-	}
-	if loc := w.Header().Get("Location"); loc != "/server/administration/settings?section=demo" {
-		t.Fatalf("location = %q", loc)
-	}
-	for key, want := range map[string]string{
-		"demo.title":        "New",
-		"demo.count":        "7",
-		"demo.enabled":      "true",
-		"demo.api_password": "keepme",
-		"other.title":       "Untouched",
-	} {
-		if got := readSetting(t, key); got != want {
-			t.Errorf("%s = %q, want %q", key, got, want)
-		}
-	}
-	if value, ok := flashCookieValue(t, w); !ok || value != "success:flash.settings_saved" {
-		t.Errorf("flash = %q, %v", value, ok)
-	}
-}
-
-func TestSaveSettingsFormRejectsInvalidNumber(t *testing.T) {
-	seedSettings(t)
-	w := postSettings(url.Values{"section": {"demo"}, "demo.count": {"abc"}, "demo.title": {"Changed"}})
-	if value, ok := flashCookieValue(t, w); !ok || value != "error:flash.settings_save_failed" {
-		t.Errorf("flash = %q, %v", value, ok)
-	}
-	if got := readSetting(t, "demo.title"); got != "Old" {
-		t.Errorf("a rejected save must not apply anything, title = %q", got)
-	}
-}
-
-func TestSettingsFieldControls(t *testing.T) {
-	for _, tt := range []struct {
-		row     settingsRow
-		control string
-	}{
-		{settingsRow{key: "a.on", typ: "boolean", value: "true"}, "toggle"},
-		{settingsRow{key: "a.n", typ: "number", value: "1"}, "number"},
-		{settingsRow{key: "smtp.password", typ: "string", value: "x"}, "password"},
-		{settingsRow{key: "server.mode", typ: "string", value: "production"}, "select"},
-		{settingsRow{key: "a.j", typ: "json", value: "{}"}, "textarea"},
-		{settingsRow{key: "a.t", typ: "string", value: "x"}, "text"},
-	} {
-		field := settingsFieldFor(tt.row)
-		if field.Control != tt.control {
-			t.Errorf("%s control = %q, want %q", tt.row.key, field.Control, tt.control)
-		}
-		if field.Secret && field.Value != "" {
-			t.Errorf("%s secret value leaked into the form", tt.row.key)
-		}
-	}
-	if got := humanizeSettingKey("smtp.from_address"); got != "From address" {
-		t.Errorf("humanize = %q", got)
 	}
 }

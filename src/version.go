@@ -20,7 +20,7 @@ var (
 	// BuildEpoch is the Unix build timestamp (seconds, UTC) set via -ldflags; "0" when unset
 	BuildEpoch = "0"
 
-	// OfficialSite is the default server URL; empty means users must use --server
+	// OfficialSite is user-supplied public-site metadata embedded at build time.
 	OfficialSite = ""
 )
 

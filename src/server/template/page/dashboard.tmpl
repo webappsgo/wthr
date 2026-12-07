@@ -2,11 +2,11 @@
 {{template "header" .}}
 {{template "navbar" .}}
 
-<main id="main-content">
-  <div class="container container-md">
-    <header class="text-center margin-y-lg">
-        <header class="page-header"><h1 class="page-title">{{t .server.Lang "dashboard.welcome_back"}}</h1></header>
-        <p class="text-comment">{{.user.Email}} · {{.user.Role | upper}}</p>
+<main id="main-content" class="site-main">
+  <div class="container container-md stack">
+    <header class="page-header">
+        <h1 class="page-title">{{t .server.Lang "dashboard.welcome_back"}}</h1>
+        <p class="text-muted">{{.user.Email}} · {{.user.Role | upper}}</p>
     </header>
 
     <section class="stats-grid">
@@ -27,21 +27,21 @@
         </div>
     </section>
 
-    <section class="section-card" aria-labelledby="dashboard-section-1">
-        <div class="flex items-center justify-between gap-sm">
+    <section class="section-card stack" aria-labelledby="dashboard-section-1">
+        <div class="cluster gap-2">
             <h2 class="card-title" id="dashboard-section-1">{{t .server.Lang "dashboard.your_saved_locations"}}</h2>
             <a href="/users/locations/new" class="btn btn-primary btn-sm">+ {{t .server.Lang "dashboard.add_location"}}</a>
         </div>
         <div>
             {{if gt .locationCount 0}}
-                <div class="grid grid-3 gap-md">
+                <div class="grid">
                     {{range .locations}}
-                    <div class="flex flex-col gap-md">
+                    <div class="stack">
                             <div>
-                                <h3 class="text-cyan text-xl font-semibold">{{.Name}}</h3>
-                                <p class="text-comment text-sm">📍 {{.Latitude}}, {{.Longitude}}</p>
+                                <h3 class="text-muted">{{.Name}}</h3>
+                                <p class="text-muted">📍 {{.Latitude}}, {{.Longitude}}</p>
                                 {{if .Timezone}}
-                                <p class="text-comment text-sm">🕐 {{.Timezone}}</p>
+                                <p class="text-muted">🕐 {{.Timezone}}</p>
                                 {{end}}
                             </div>
 
@@ -53,9 +53,9 @@
                                 {{end}}
                             </div>
 
-                            <div class="flex gap-sm margin-y-md">
-                                <button type="button" class="btn btn-secondary btn-sm flex-1" data-action="navigate" data-href="/{{.Latitude}},{{.Longitude}}">{{t $.server.Lang "dashboard.view_weather"}}</button>
-                                <button type="button" class="btn btn-primary btn-sm flex-1" data-action="navigate" data-href="/users/locations/{{.ID}}/edit">{{t $.server.Lang "btn.edit"}}</button>
+                            <div class="grid">
+                                <button type="button" class="btn btn-secondary btn-sm" data-action="navigate" data-href="/{{.Latitude}},{{.Longitude}}">{{t $.server.Lang "dashboard.view_weather"}}</button>
+                                <button type="button" class="btn btn-primary btn-sm" data-action="navigate" data-href="/users/locations/{{.ID}}/edit">{{t $.server.Lang "btn.edit"}}</button>
                             </div>
                         </div>
                     </div>
@@ -63,15 +63,17 @@
                 </div>
             {{else}}
                 <div class="empty-state">
-                    <div class="empty-state__icon">📍</div>
-                    <h3 class="empty-state__title">{{t .server.Lang "dashboard.no_locations_title"}}</h3>
-                    <p class="empty-state__message">{{t .server.Lang "dashboard.no_locations_message"}}</p>
-                    <a href="/users/locations/new" class="btn btn-primary margin-y-md">{{t .server.Lang "dashboard.add_first_location"}}</a>
+                    <div class="empty-state-icon">📍</div>
+                    <h3 class="empty-state-title">{{t .server.Lang "dashboard.no_locations_title"}}</h3>
+                    <p class="empty-state-message">{{t .server.Lang "dashboard.no_locations_message"}}</p>
+                    <a href="/users/locations/new" class="btn btn-primary">{{t .server.Lang "dashboard.add_first_location"}}</a>
                 </div>
             {{end}}
         </div>
     </section>
   </div>
 </main>
+
+{{template "nav-panel" .}}
 
 {{template "footer" .}}

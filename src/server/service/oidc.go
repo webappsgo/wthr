@@ -25,9 +25,11 @@ import (
 type OIDCProviderConfig struct {
 	Name          string   `json:"name"`
 	DisplayName   string   `json:"display_name"`
-	Issuer        string   `json:"issuer"`
+	Enabled       bool     `json:"enabled"`
+	Issuer        string   `json:"issuer_url"`
 	ClientID      string   `json:"client_id"`
-	ClientSecret  string   `json:"client_secret"`
+	ClientSecret  string   `json:"client_secret,omitempty"`
+	RedirectURL   string   `json:"redirect_url"`
 	Scopes        []string `json:"scopes"`
 	AutoRegister  bool     `json:"auto_register"`
 	AdminGroups   []string `json:"admin_groups"`
@@ -121,6 +123,21 @@ func (s *OIDCService) GetProviderConfig(name string) (*OIDCProviderConfig, error
 	return nil, fmt.Errorf("OIDC provider %q not found", name)
 }
 
+// TestProvider validates live discovery for a configured OIDC issuer.
+func (s *OIDCService) TestProvider(ctx context.Context, name string) (*OIDCProviderConfig, error) {
+	cfg, err := s.GetProviderConfig(name)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Issuer == "" || cfg.ClientID == "" || cfg.ClientSecret == "" {
+		return nil, fmt.Errorf("OIDC provider configuration is incomplete")
+	}
+	if _, err := s.getOIDCProvider(ctx, cfg.Issuer); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
 // getOIDCProvider returns (and caches) the go-oidc Provider for the given issuer.
 // Cache TTL is 5 minutes to pick up issuer metadata refreshes.
 func (s *OIDCService) getOIDCProvider(ctx context.Context, issuer string) (*oidc.Provider, error) {
@@ -181,7 +198,7 @@ func CodeChallenge(verifier string) string {
 
 // AuthURL builds the provider's authorization URL.
 // state and codeVerifier must be stored (e.g., in signed cookies) by the caller.
-func (s *OIDCService) AuthURL(ctx context.Context, providerName, redirectURL, state, codeVerifier string) (string, error) {
+func (s *OIDCService) AuthURL(ctx context.Context, providerName, redirectURL, state, codeVerifier, nonce string) (string, error) {
 	cfg, err := s.GetProviderConfig(providerName)
 	if err != nil {
 		return "", err
@@ -195,12 +212,13 @@ func (s *OIDCService) AuthURL(ctx context.Context, providerName, redirectURL, st
 	return o2cfg.AuthCodeURL(
 		state,
 		oauth2.S256ChallengeOption(challenge),
+		oauth2.SetAuthURLParam("nonce", nonce),
 	), nil
 }
 
 // ExchangeAndVerify exchanges the authorization code for tokens, verifies the ID token,
 // and returns the extracted claims.
-func (s *OIDCService) ExchangeAndVerify(ctx context.Context, providerName, redirectURL, code, codeVerifier string) (*OIDCClaims, error) {
+func (s *OIDCService) ExchangeAndVerify(ctx context.Context, providerName, redirectURL, code, codeVerifier, nonce string) (*OIDCClaims, error) {
 	cfg, err := s.GetProviderConfig(providerName)
 	if err != nil {
 		return nil, err
@@ -228,6 +246,9 @@ func (s *OIDCService) ExchangeAndVerify(ctx context.Context, providerName, redir
 	idToken, err := verifier.Verify(ctx2, rawIDToken)
 	if err != nil {
 		return nil, fmt.Errorf("id_token verification failed: %w", err)
+	}
+	if nonce == "" || idToken.Nonce != nonce {
+		return nil, fmt.Errorf("id_token nonce mismatch")
 	}
 
 	var raw map[string]interface{}

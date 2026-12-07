@@ -40,6 +40,96 @@ func TestValidateConfigLeavesValidValuesAlone(t *testing.T) {
 	}
 }
 
+func TestValidateServerNotificationWebUI(t *testing.T) {
+	cfg := validConfig()
+	cfg.Server.Notifications.WebUI = NotificationWebUIConfig{Duration: -1, WarningDuration: 61}
+	validateServerNotificationWebUI(cfg)
+	if got := cfg.Server.Notifications.WebUI; got != DefaultNotificationWebUIConfig() {
+		t.Fatalf("invalid toast durations = %+v, want defaults %+v", got, DefaultNotificationWebUIConfig())
+	}
+	cfg.Server.Notifications.WebUI = NotificationWebUIConfig{}
+	validateServerNotificationWebUI(cfg)
+	if got := cfg.Server.Notifications.WebUI; got.Duration != 0 || got.WarningDuration != 0 {
+		t.Fatalf("zero durations = %+v, want manual dismissal", got)
+	}
+}
+
+func TestValidateServerDatabaseReplicas(t *testing.T) {
+	cfg := validConfig()
+	cfg.Server.Database.Replicas = []DatabaseReplicaConfig{
+		{Name: "mariadb-eu", Driver: "mysql", URL: "mysql://db.example.com:3306/wthr", ReadOnly: true},
+		{Name: "local-sqlite", Driver: "sqlite", URL: "sqlite:///var/lib/wthr/replica"},
+		{Name: "bad name", Driver: "mysql", URL: "mysql://db.example.com/wthr"},
+		{Name: "duplicate", Driver: "postgres", URL: "postgres://db.example.com/wthr"},
+		{Name: "duplicate", Driver: "postgres", URL: "postgres://db2.example.com/wthr"},
+	}
+	validateConfig(cfg)
+	if len(cfg.Server.Database.Replicas) != 3 {
+		t.Fatalf("replica count = %d, want 3 valid unique entries", len(cfg.Server.Database.Replicas))
+	}
+	if cfg.Server.Database.Replicas[0].Name != "mariadb-eu" || cfg.Server.Database.Replicas[0].Driver != "mysql" {
+		t.Errorf("first replica = %+v", cfg.Server.Database.Replicas[0])
+	}
+	if cfg.Server.Database.Sync.Interval != "5s" {
+		t.Errorf("sync interval = %q, want default 5s", cfg.Server.Database.Sync.Interval)
+	}
+}
+
+func TestValidateServerDatabaseRejectsInvalidURLsAndIntervals(t *testing.T) {
+	cfg := validConfig()
+	cfg.Server.Database.Replicas = []DatabaseReplicaConfig{
+		{Name: "missing-host", Driver: "postgres", URL: "postgres://"},
+		{Name: "unsupported", Driver: "mongodb", URL: "mongodb://db.example.com/wthr"},
+	}
+	cfg.Server.Database.Sync.Interval = "0s"
+	validateConfig(cfg)
+	if len(cfg.Server.Database.Replicas) != 0 {
+		t.Errorf("invalid replica entries were retained: %+v", cfg.Server.Database.Replicas)
+	}
+	if cfg.Server.Database.Sync.Interval != "5s" {
+		t.Errorf("sync interval = %q, want default 5s", cfg.Server.Database.Sync.Interval)
+	}
+}
+
+func TestValidateServerDatabaseRestrictsLibSQLToSingleInstance(t *testing.T) {
+	cfg := validConfig()
+	cfg.Server.Database.Driver = "turso"
+	cfg.Server.Database.URL = "libsql://db.example.test"
+	cfg.Server.Database.Replicas = []DatabaseReplicaConfig{{Name: "backup", Driver: "mysql", URL: "mysql://db.example.test/wthr"}}
+	cfg.Server.Database.Sync.Enabled = true
+	validateConfig(cfg)
+	if cfg.Server.Database.Driver != "libsql" {
+		t.Fatalf("driver = %q, want normalized libsql alias", cfg.Server.Database.Driver)
+	}
+	if len(cfg.Server.Database.Replicas) != 0 {
+		t.Errorf("libSQL replicas = %+v, want none", cfg.Server.Database.Replicas)
+	}
+	if cfg.Server.Database.Sync.Enabled {
+		t.Error("libSQL Mixed Mode synchronization remained enabled")
+	}
+}
+
+func TestValidLibSQLURL(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		url  string
+		want bool
+	}{
+		{name: "libsql TLS scheme", url: "libsql://db.example.test", want: true},
+		{name: "HTTPS", url: "https://db.example.test", want: true},
+		{name: "loopback HTTP", url: "http://127.0.0.1:8080", want: true},
+		{name: "public HTTP", url: "http://8.8.8.8:8080", want: false},
+		{name: "URL token awaits normalization", url: "libsql://db.example.test?authToken=secret", want: true},
+		{name: "TLS query", url: "libsql://db.example.test?tls=1", want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := validLibSQLURL(test.url); got != test.want {
+				t.Errorf("validLibSQLURL(%q) = %t, want %t", test.url, got, test.want)
+			}
+		})
+	}
+}
+
 func TestValidateConfigReplacesInvalidPort(t *testing.T) {
 	for _, bad := range []interface{}{-1, 70000, "not-a-port", "1,2,3", nil, 3.5} {
 		cfg := validConfig()
@@ -181,6 +271,8 @@ func TestValidateConfigReplacesInvalidRateLimits(t *testing.T) {
 	cfg.Server.RateLimit.Read.Requests = 0
 	cfg.Server.RateLimit.Write.Window = -1
 	cfg.Server.RateLimit.Auth.Login.Requests = -5
+	cfg.Server.RateLimit.Strict.Requests = 0
+	cfg.Server.RateLimit.AuthFailures.Window = -1
 	cfg.Server.RateLimit.GlobalBurst = 0
 	maxDurationSeconds := int64((time.Duration(1<<63 - 1)) / time.Second)
 	windowOverflowAvailable := int64(int(^uint(0)>>1)) > maxDurationSeconds
@@ -200,6 +292,12 @@ func TestValidateConfigReplacesInvalidRateLimits(t *testing.T) {
 	if cfg.Server.RateLimit.Auth.Login.Requests != defaults.Auth.Login.Requests {
 		t.Errorf("auth.login.requests = %d, want %d",
 			cfg.Server.RateLimit.Auth.Login.Requests, defaults.Auth.Login.Requests)
+	}
+	if cfg.Server.RateLimit.Strict != defaults.Strict {
+		t.Errorf("strict = %+v, want %+v", cfg.Server.RateLimit.Strict, defaults.Strict)
+	}
+	if cfg.Server.RateLimit.AuthFailures != defaults.AuthFailures {
+		t.Errorf("auth_failures = %+v, want %+v", cfg.Server.RateLimit.AuthFailures, defaults.AuthFailures)
 	}
 	if cfg.Server.RateLimit.GlobalBurst != defaults.GlobalBurst {
 		t.Errorf("global_burst = %d, want %d", cfg.Server.RateLimit.GlobalBurst, defaults.GlobalBurst)
@@ -315,6 +413,35 @@ func TestValidateConfigAcceptsDisabledCache(t *testing.T) {
 
 	if cfg.Server.Cache.Type != "none" {
 		t.Fatalf("cache.type = %q, want none", cfg.Server.Cache.Type)
+	}
+}
+
+func TestValidateConfigRequiresDistributedCacheForDatabaseReplicas(t *testing.T) {
+	for _, cacheType := range []string{"", "memory", "none"} {
+		t.Run(cacheType, func(t *testing.T) {
+			cfg := validConfig()
+			cfg.Server.Cache.Type = cacheType
+			cfg.Server.Database.Replicas = []DatabaseReplicaConfig{{Name: "replica", Driver: "sqlite", URL: "sqlite:///tmp/wthr-replica"}}
+
+			validateConfig(cfg)
+
+			if cfg.Server.Cache.Type != "valkey" {
+				t.Fatalf("cache.type = %q, want valkey", cfg.Server.Cache.Type)
+			}
+		})
+	}
+	for _, cacheType := range []string{"valkey", "redis"} {
+		t.Run(cacheType, func(t *testing.T) {
+			cfg := validConfig()
+			cfg.Server.Cache.Type = cacheType
+			cfg.Server.Database.Replicas = []DatabaseReplicaConfig{{Name: "replica", Driver: "sqlite", URL: "sqlite:///tmp/wthr-replica"}}
+
+			validateConfig(cfg)
+
+			if cfg.Server.Cache.Type != cacheType {
+				t.Fatalf("cache.type = %q, want %q", cfg.Server.Cache.Type, cacheType)
+			}
+		})
 	}
 }
 

@@ -100,8 +100,17 @@ func (h *WeatherHandler) HandleRoot(w http.ResponseWriter, r *http.Request) {
 
 	// Priority 2: Use IP-based location detection
 	if coords == nil {
-		coords, err = h.weatherService.GetCoordinatesFromIP(clientIP)
+		coords, err = h.weatherService.GetCoordinatesFromIP(clientIP, r.Context())
 		if err != nil {
+			if isBrowser {
+				middleware.RenderHTML(w, r, http.StatusOK, "page/index.tmpl", util.TemplateData(r, map[string]interface{}{
+					"Title":    Translate(r, "weather.forecasts_title"),
+					"Units":    util.GetUnits(params, ""),
+					"Location": "",
+					"page":     "weather",
+				}))
+				return
+			}
 			h.handleError(w, r, err, "", isBrowser)
 			return
 		}
@@ -111,7 +120,7 @@ func (h *WeatherHandler) HandleRoot(w http.ResponseWriter, r *http.Request) {
 	tempEnhanced := h.locationEnhancer.EnhanceLocation(coords)
 
 	// Parse and resolve the location to get the best match (like moon page does)
-	coords, err = h.weatherService.ParseAndResolveLocation(tempEnhanced.ShortName, clientIP)
+	coords, err = h.weatherService.ParseAndResolveLocation(tempEnhanced.ShortName, clientIP, r.Context())
 	if err != nil {
 		// Fall back to original coords if parsing fails
 		coords = &service.Coordinates{
@@ -137,7 +146,7 @@ func (h *WeatherHandler) HandleRoot(w http.ResponseWriter, r *http.Request) {
 
 	// If browser and no explicit format requested, serve HTML
 	if isBrowser && params.Format == 0 && !params.ForceANSI {
-		h.serveHTMLWeather(w, r, enhanced, units, enhanced.ShortName)
+		h.serveHTMLWeather(w, r, enhanced, units, enhanced.ShortName, true)
 		return
 	}
 
@@ -193,7 +202,7 @@ func (h *WeatherHandler) HandleLocation(w http.ResponseWriter, r *http.Request) 
 	params := util.ParseQueryParams(r)
 
 	// Parse location
-	coords, err := h.weatherService.ParseAndResolveLocation(locationInput, clientIP)
+	coords, err := h.weatherService.ParseAndResolveLocation(locationInput, clientIP, r.Context())
 	if err != nil {
 		h.handleError(w, r, err, locationInput, isBrowser)
 		return
@@ -208,7 +217,7 @@ func (h *WeatherHandler) HandleLocation(w http.ResponseWriter, r *http.Request) 
 		tempEnhanced := h.locationEnhancer.EnhanceLocation(coords)
 
 		// Re-parse with the enhanced ShortName to get better results
-		coords, err = h.weatherService.ParseAndResolveLocation(tempEnhanced.ShortName, clientIP)
+		coords, err = h.weatherService.ParseAndResolveLocation(tempEnhanced.ShortName, clientIP, r.Context())
 		if err != nil {
 			// Fall back to original coords if re-parsing fails
 			coords = &service.Coordinates{
@@ -235,7 +244,7 @@ func (h *WeatherHandler) HandleLocation(w http.ResponseWriter, r *http.Request) 
 
 	// If browser and no explicit format requested, serve HTML
 	if isBrowser && params.Format == 0 && !params.ForceANSI {
-		h.serveHTMLWeather(w, r, enhanced, units, locationInput)
+		h.serveHTMLWeather(w, r, enhanced, units, locationInput, false)
 		return
 	}
 
@@ -259,19 +268,28 @@ func (h *WeatherHandler) isGPSCoordinates(location string) bool {
 }
 
 // serveHTMLWeather renders HTML weather page for browsers
-func (h *WeatherHandler) serveHTMLWeather(w http.ResponseWriter, r *http.Request, location *service.Coordinates, units string, locationInput string) {
+func (h *WeatherHandler) serveHTMLWeather(w http.ResponseWriter, r *http.Request, location *service.Coordinates, units string, locationInput string, homepage bool) {
+	templateName := "page/weather.tmpl"
+	title := TranslateFormat(r, "weather.page_title_location", map[string]string{"location": location.ShortName})
+	if homepage {
+		templateName = "page/index.tmpl"
+		title = Translate(r, "index.page_heading")
+	}
 	// Get current weather and forecast
-	current, err := h.weatherService.GetCurrentWeather(location.Latitude, location.Longitude, units)
+	current, err := h.weatherService.GetCurrentWeatherContext(r.Context(), location.Latitude, location.Longitude, units)
 	if err != nil {
-		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/weather.tmpl", util.TemplateData(r, map[string]interface{}{
-			"Error":    err.Error(),
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, templateName, util.TemplateData(r, map[string]interface{}{
+			"Error":    Translate(r, "error.unexpected"),
 			"HostInfo": util.GetHostInfo(r),
+			"Title":    title,
+			"Units":    units,
+			"Location": locationInput,
 			"page":     "weather",
 		}))
 		return
 	}
 
-	forecast, err := h.weatherService.GetForecast(location.Latitude, location.Longitude, 16, units)
+	forecast, err := h.weatherService.GetForecastContext(r.Context(), location.Latitude, location.Longitude, 16, units)
 	if err != nil {
 		// Non-fatal, continue without forecast
 		forecast = &service.Forecast{Days: []service.ForecastDay{}}
@@ -352,8 +370,8 @@ func (h *WeatherHandler) serveHTMLWeather(w http.ResponseWriter, r *http.Request
 	// This shows "Albany, NY" instead of just "Albany"
 	displayLocation := location.ShortName
 
-	middleware.RenderHTML(w, r, http.StatusOK, "page/weather.tmpl", util.TemplateData(r, map[string]interface{}{
-		"Title": TranslateFormat(r, "weather.page_title_location", map[string]string{"location": location.ShortName}),
+	middleware.RenderHTML(w, r, http.StatusOK, templateName, util.TemplateData(r, map[string]interface{}{
+		"Title": title,
 		"WeatherData": map[string]interface{}{
 			"Location": locationData,
 			"Current":  currentData,
@@ -385,7 +403,7 @@ func (h *WeatherHandler) serveASCIIWeather(w http.ResponseWriter, r *http.Reques
 		errChan := make(chan error, 2)
 
 		go func() {
-			curr, err := h.weatherService.GetCurrentWeather(location.Latitude, location.Longitude, units)
+			curr, err := h.weatherService.GetCurrentWeatherContext(r.Context(), location.Latitude, location.Longitude, units)
 			if err != nil {
 				errChan <- err
 				return
@@ -394,7 +412,7 @@ func (h *WeatherHandler) serveASCIIWeather(w http.ResponseWriter, r *http.Reques
 		}()
 
 		go func() {
-			fcst, err := h.weatherService.GetForecast(location.Latitude, location.Longitude, 16, units)
+			fcst, err := h.weatherService.GetForecastContext(r.Context(), location.Latitude, location.Longitude, 16, units)
 			if err != nil {
 				errChan <- err
 				return
@@ -412,7 +430,7 @@ func (h *WeatherHandler) serveASCIIWeather(w http.ResponseWriter, r *http.Reques
 		}
 	} else {
 		// Only fetch current weather
-		current, err = h.weatherService.GetCurrentWeather(location.Latitude, location.Longitude, units)
+		current, err = h.weatherService.GetCurrentWeatherContext(r.Context(), location.Latitude, location.Longitude, units)
 		if err != nil {
 			h.handleError(w, r, err, locationInput, false)
 			return
@@ -720,7 +738,7 @@ func (h *WeatherHandler) handleError(w http.ResponseWriter, r *http.Request, err
 
 	if isBrowser {
 		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/weather.tmpl", util.TemplateData(r, map[string]interface{}{
-			"error":    errMsg,
+			"error":    Translate(r, "error.unexpected"),
 			"hostInfo": hostInfo,
 			"page":     "weather",
 		}))

@@ -37,19 +37,22 @@ const (
 // Per TEMPLATE.md PART 22: Admins MUST be in server.db, NOT users.db
 // AI.md PART 11: API tokens stored as SHA-256 hash, never plaintext
 type Admin struct {
-	ID                   int64      `json:"id"`
-	Username             string     `json:"username"`
-	Email                string     `json:"email"`
-	PasswordHash         string     `json:"-"`
-	APITokenPrefix       string     `json:"api_token_prefix,omitempty"`
-	IsSuperAdmin         bool       `json:"is_super_admin"`
-	IsActive             bool       `json:"is_active"`
-	CreatedAt            time.Time  `json:"created_at"`
-	UpdatedAt            time.Time  `json:"updated_at"`
-	LastLoginAt          *time.Time `json:"last_login_at,omitempty"`
-	PersonalPGPPublicKey string     `json:"personal_pgp_public_key,omitempty"`
-	APITokenID           int64      `json:"-"`
-	APITokenLastUsedAt   *time.Time `json:"-"`
+	ID                        int64      `json:"id"`
+	Username                  string     `json:"username"`
+	Email                     string     `json:"email"`
+	EmailVerified             bool       `json:"email_verified"`
+	NotificationEmail         string     `json:"notification_email,omitempty"`
+	NotificationEmailVerified bool       `json:"notification_email_verified"`
+	PasswordHash              string     `json:"-"`
+	APITokenPrefix            string     `json:"api_token_prefix,omitempty"`
+	IsSuperAdmin              bool       `json:"is_super_admin"`
+	IsActive                  bool       `json:"is_active"`
+	CreatedAt                 time.Time  `json:"created_at"`
+	UpdatedAt                 time.Time  `json:"updated_at"`
+	LastLoginAt               *time.Time `json:"last_login_at,omitempty"`
+	PersonalPGPPublicKey      string     `json:"personal_pgp_public_key,omitempty"`
+	APITokenID                int64      `json:"-"`
+	APITokenLastUsedAt        *time.Time `json:"-"`
 }
 
 // AdminSession represents an active admin session
@@ -63,6 +66,7 @@ type AdminSession struct {
 	CreatedAt  time.Time `json:"created_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
 	LastUsedAt time.Time `json:"last_used_at"`
+	Source     string    `json:"source"`
 }
 
 // GenerateAdminSessionToken creates a high-entropy admin cookie token with
@@ -332,13 +336,16 @@ func (m *AdminModel) GetByID(id int64) (*Admin, error) {
 	var storedLastLoginAt interface{}
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, username, email, password_hash, (SELECT token_prefix FROM tokens WHERE owner_type = 'admin' AND owner_id = admins.id AND name = 'default'), is_super_admin, is_active, created_at, updated_at, last_login_at, COALESCE(personal_pgp_public_key, '')
+		SELECT id, username, email, email_verified, COALESCE(notification_email, ''), notification_email_verified, password_hash, (SELECT token_prefix FROM tokens WHERE owner_type = 'admin' AND owner_id = admins.id AND name = 'default'), is_super_admin, is_active, created_at, updated_at, last_login_at, COALESCE(personal_pgp_public_key, '')
 		FROM admins
 		WHERE id = ?
 	`, id).Scan(
 		&admin.ID,
 		&admin.Username,
 		&admin.Email,
+		&admin.EmailVerified,
+		&admin.NotificationEmail,
+		&admin.NotificationEmailVerified,
 		&admin.PasswordHash,
 		&apiTokenPrefix,
 		&admin.IsSuperAdmin,
@@ -542,6 +549,7 @@ func (m *AdminModel) CreateAdminAccount(username, email, password string, isSupe
 	var id int64
 	tokenHash := HashAPIToken(apiToken)
 	tokenPrefix := GetAPITokenPrefix(apiToken)
+	tokenLast4 := GetTokenLast4(apiToken)
 	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
 		result, err := tx.Exec(`
 			INSERT INTO admins (username, email, password_hash, is_super_admin, is_active, created_at, updated_at)
@@ -558,7 +566,7 @@ func (m *AdminModel) CreateAdminAccount(username, email, password string, isSupe
 		// admin_preferences stores preferences as one JSON blob.
 		defaultPrefs, err := json.Marshal(AdminPreferences{
 			AdminID:              id,
-			Theme:                "auto",
+			Theme:                "dark",
 			Language:             "en",
 			Timezone:             "UTC",
 			NotificationsEnabled: true,
@@ -567,13 +575,15 @@ func (m *AdminModel) CreateAdminAccount(username, email, password string, isSupe
 		if err != nil {
 			return fmt.Errorf("failed to encode default admin preferences: %w", err)
 		}
-		if err := storeDefaultTokenInTx(tx, id, tokenHash, tokenPrefix, sqlTimestamp(now)); err != nil {
+		if err := storeDefaultTokenInTx(tx, id, tokenHash, tokenPrefix, tokenLast4, sqlTimestamp(now)); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`
-			INSERT INTO admin_preferences (admin_id, preferences, updated_at)
-			VALUES (?, ?, ?)
-		`, id, string(defaultPrefs), sqlTimestamp(now)); err != nil {
+			INSERT INTO admin_preferences
+				(admin_id, theme, font_size, reduce_motion, date_format, time_format,
+				 notifications, preferences, created_at, updated_at)
+			VALUES (?, 'dark', 'medium', 0, 'YYYY-MM-DD', '24h', '{}', ?, ?, ?)
+		`, id, string(defaultPrefs), sqlTimestamp(now), sqlTimestamp(now)); err != nil {
 			return fmt.Errorf("failed to create admin preferences: %w", err)
 		}
 		return nil
@@ -654,24 +664,26 @@ func (m *AdminModel) UpdatePassword(id int64, newPassword string) error {
 
 // adminDefaultTokenName is the name of the API token every admin has
 const adminDefaultTokenName = "default"
+const adminProfileTokenName = "profile"
 
 // storeDefaultToken writes (or replaces) the admin's "default" API token in the
 // unified tokens table. Only the SHA-256 hash and the display prefix are stored.
 func (m *AdminModel) storeDefaultToken(adminID int64, apiToken string) error {
 	tokenHash := HashAPIToken(apiToken)
 	tokenPrefix := GetAPITokenPrefix(apiToken)
+	tokenLast4 := GetTokenLast4(apiToken)
 	now := sqlTimestamp(time.Now())
 	return database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
-		return storeDefaultTokenInTx(tx, adminID, tokenHash, tokenPrefix, now)
+		return storeDefaultTokenInTx(tx, adminID, tokenHash, tokenPrefix, tokenLast4, now)
 	})
 }
 
-func storeDefaultTokenInTx(tx *sql.Tx, adminID int64, tokenHash, tokenPrefix, now string) error {
+func storeDefaultTokenInTx(tx *sql.Tx, adminID int64, tokenHash, tokenPrefix, tokenLast4, now string) error {
 	result, err := tx.Exec(`
 		UPDATE tokens
-		SET token_hash = ?, token_prefix = ?, last_used_at = NULL, created_at = ?
+		SET token_hash = ?, token_prefix = ?, token_last4 = ?, last_used_at = NULL, created_at = ?
 		WHERE owner_type = 'admin' AND owner_id = ? AND name = ?
-	`, tokenHash, tokenPrefix, now, adminID, adminDefaultTokenName)
+	`, tokenHash, tokenPrefix, tokenLast4, now, adminID, adminDefaultTokenName)
 	if err != nil {
 		return fmt.Errorf("failed to update API token: %w", err)
 	}
@@ -683,9 +695,9 @@ func storeDefaultTokenInTx(tx *sql.Tx, adminID int64, tokenHash, tokenPrefix, no
 		return nil
 	}
 	_, err = tx.Exec(`
-		INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, scope, created_at)
-		VALUES ('admin', ?, ?, ?, ?, 'global', ?)
-	`, adminID, adminDefaultTokenName, tokenHash, tokenPrefix, now)
+		INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, created_at)
+		VALUES ('admin', ?, ?, ?, ?, ?, 'global', ?)
+	`, adminID, adminDefaultTokenName, tokenHash, tokenPrefix, tokenLast4, now)
 	if err != nil {
 		return fmt.Errorf("failed to store API token: %w", err)
 	}
@@ -711,6 +723,42 @@ func (m *AdminModel) RegenerateAPIToken(id int64) (string, error) {
 	}
 
 	return apiToken, nil
+}
+
+// CreateOrRotateProfileAPIToken creates or rotates the dedicated profile token
+// while preserving its scope and expiration. Other admin tokens are untouched.
+func (m *AdminModel) CreateOrRotateProfileAPIToken(adminID int64) (string, int64, bool, error) {
+	token, err := GenerateAPIToken()
+	if err != nil {
+		return "", 0, false, fmt.Errorf("failed to generate API token: %w", err)
+	}
+	var tokenID int64
+	created := false
+	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
+		selectErr := tx.QueryRow(`SELECT id FROM tokens WHERE owner_type = 'admin' AND owner_id = ? AND name = ?`, adminID, adminProfileTokenName).Scan(&tokenID)
+		now := sqlTimestamp(time.Now())
+		if selectErr == sql.ErrNoRows {
+			created = true
+			result, insertErr := tx.Exec(`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, created_at) VALUES ('admin', ?, ?, ?, ?, ?, 'global', ?)`, adminID, adminProfileTokenName, HashAPIToken(token), GetAPITokenPrefix(token), GetTokenLast4(token), now)
+			if insertErr != nil {
+				return fmt.Errorf("failed to create profile API token: %w", insertErr)
+			}
+			tokenID, insertErr = result.LastInsertId()
+			return insertErr
+		}
+		if selectErr != nil {
+			return fmt.Errorf("failed to find profile API token: %w", selectErr)
+		}
+		_, updateErr := tx.Exec(`UPDATE tokens SET token_hash = ?, token_prefix = ?, token_last4 = ?, last_used_at = NULL, created_at = ? WHERE id = ? AND owner_type = 'admin' AND owner_id = ?`, HashAPIToken(token), GetAPITokenPrefix(token), GetTokenLast4(token), now, tokenID, adminID)
+		if updateErr != nil {
+			return fmt.Errorf("failed to rotate profile API token: %w", updateErr)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", 0, false, err
+	}
+	return token, tokenID, created, nil
 }
 
 // RevokeAPIToken removes the admin's default API token.
@@ -741,25 +789,14 @@ func (m *AdminModel) DeleteAdminAccount(id int64) error {
 		if adminIsSuper && otherSuperAdmins == 0 {
 			return fmt.Errorf("cannot delete the last super admin account")
 		}
-		if _, err := tx.Exec(`DELETE FROM admins WHERE id = ?`, id); err != nil {
-			return fmt.Errorf("failed to delete admin: %w", err)
-		}
-		if _, err := tx.Exec(`DELETE FROM passkeys WHERE user_type = 'admin' AND user_id = ?`, id); err != nil {
-			return fmt.Errorf("failed to delete admin passkeys: %w", err)
-		}
-		if _, err := tx.Exec(`DELETE FROM tokens WHERE owner_type = 'admin' AND owner_id = ?`, id); err != nil {
-			return fmt.Errorf("failed to delete admin tokens: %w", err)
-		}
-		return nil
+		return database.DeleteAdminRows(context.Background(), tx, id)
 	})
 	if err != nil {
 		return err
 	}
 
 	// admin_sessions lives in server.db, outside any foreign key from admins
-	if _, err = database.ExecContext(context.Background(), database.ServerStoreOr(m.getDB()), database.TimeoutWrite, `
-		DELETE FROM admin_sessions WHERE admin_id = ?
-	`, id); err != nil {
+	if err = database.DeleteAdminSessions(context.Background(), database.ServerStoreOr(m.getDB()), id); err != nil {
 		return fmt.Errorf("failed to delete admin sessions: %w", err)
 	}
 
@@ -1090,6 +1127,11 @@ func (m *AdminSessionModel) getDB() *database.Store {
 
 // CreateSession creates a new admin session
 func (m *AdminSessionModel) CreateSession(adminID int64, ipAddress, userAgent string, duration time.Duration) (*AdminSession, error) {
+	return m.CreateSessionWithSource(adminID, ipAddress, userAgent, duration, "local")
+}
+
+// CreateSessionWithSource creates an admin session tied to its identity provider.
+func (m *AdminSessionModel) CreateSessionWithSource(adminID int64, ipAddress, userAgent string, duration time.Duration, source string) (*AdminSession, error) {
 	sessionToken, err := GenerateAdminSessionToken()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate admin session token: %w", err)
@@ -1102,9 +1144,9 @@ func (m *AdminSessionModel) CreateSession(adminID int64, ipAddress, userAgent st
 	// See AdminInviteModel.CreateInvite for why expires_at must be bound
 	// as SQLite's own canonical text format rather than a raw time.Time.
 	_, err = database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		INSERT INTO admin_sessions (id, token_hash, admin_id, ip_address, user_agent, created_at, expires_at, last_used_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, sessionRowID, HashAdminSessionToken(sessionToken), adminID, ipAddress, userAgent, sqlTimestamp(now), sqlTimestamp(expiresAt), sqlTimestamp(now))
+		INSERT INTO admin_sessions (id, token_hash, admin_id, ip_address, user_agent, created_at, expires_at, last_used_at, source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, sessionRowID, HashAdminSessionToken(sessionToken), adminID, ipAddress, userAgent, sqlTimestamp(now), sqlTimestamp(expiresAt), sqlTimestamp(now), source)
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
@@ -1116,6 +1158,7 @@ func (m *AdminSessionModel) CreateSession(adminID int64, ipAddress, userAgent st
 		SessionID:  sessionToken,
 		IPAddress:  ipAddress,
 		UserAgent:  userAgent,
+		Source:     source,
 		CreatedAt:  now,
 		ExpiresAt:  expiresAt,
 		LastUsedAt: now,
@@ -1134,7 +1177,7 @@ func (m *AdminSessionModel) GetSession(rawToken string) (*AdminSession, error) {
 	var storedCreatedAt, storedExpiresAt, storedLastUsedAt interface{}
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, admin_id, ip_address, user_agent, created_at, expires_at, last_used_at
+		SELECT id, admin_id, ip_address, user_agent, created_at, expires_at, last_used_at, source
 		FROM admin_sessions
 		WHERE token_hash = ?
 	`, HashAdminSessionToken(rawToken)).Scan(
@@ -1145,6 +1188,7 @@ func (m *AdminSessionModel) GetSession(rawToken string) (*AdminSession, error) {
 		&storedCreatedAt,
 		&storedExpiresAt,
 		&storedLastUsedAt,
+		&session.Source,
 	)
 
 	if err == sql.ErrNoRows {
@@ -1192,11 +1236,7 @@ func (m *AdminSessionModel) QueueSessionLastUsed(sessionID string) error {
 
 // DeleteSession deletes a session (logout)
 func (m *AdminSessionModel) DeleteSession(rawToken string) error {
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		DELETE FROM admin_sessions WHERE token_hash = ?
-	`, HashAdminSessionToken(rawToken))
-
-	if err != nil {
+	if err := database.DeleteAdminSessionByTokenHash(context.Background(), m.getDB(), HashAdminSessionToken(rawToken)); err != nil {
 		return fmt.Errorf("failed to delete session: %w", err)
 	}
 
@@ -1205,11 +1245,7 @@ func (m *AdminSessionModel) DeleteSession(rawToken string) error {
 
 // DeleteAllSessionsForAdmin deletes all sessions for an admin (logout all)
 func (m *AdminSessionModel) DeleteAllSessionsForAdmin(adminID int64) error {
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		DELETE FROM admin_sessions WHERE admin_id = ?
-	`, adminID)
-
-	if err != nil {
+	if err := database.DeleteAdminSessions(context.Background(), m.getDB(), adminID); err != nil {
 		return fmt.Errorf("failed to delete admin sessions: %w", err)
 	}
 
@@ -1222,7 +1258,9 @@ func (m *AdminSessionModel) DeleteExpiredSessions() error {
 	// replaces logged admins out early or late by the host's UTC offset
 	// whenever expires_at held a local-zone value, and matched nothing at all
 	// for layouts SQLite's datetime() cannot parse.
-	if _, err := deleteRowsWithTimestampBefore(m.getDB(), "admin_sessions", "id", "expires_at", time.Now().UTC(), false); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutBulk)
+	defer cancel()
+	if _, err := database.DeleteExpiredAdminSessions(ctx, m.getDB(), time.Now().UTC()); err != nil {
 		return fmt.Errorf("failed to delete expired sessions: %w", err)
 	}
 
@@ -1235,7 +1273,7 @@ func (m *AdminSessionModel) GetActiveSessions(adminID int64) (sessions []AdminSe
 	// DeleteExpiredSessions - the SQL comparison could not be trusted across
 	// timezones or across the two on-disk layouts this column can hold.
 	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, admin_id, ip_address, user_agent, created_at, expires_at
+		SELECT id, admin_id, ip_address, user_agent, created_at, expires_at, last_used_at
 		FROM admin_sessions
 		WHERE admin_id = ? AND expires_at IS NOT NULL
 		ORDER BY created_at DESC
@@ -1250,7 +1288,7 @@ func (m *AdminSessionModel) GetActiveSessions(adminID int64) (sessions []AdminSe
 
 	for rows.Next() {
 		var session AdminSession
-		var storedCreatedAt, storedExpiresAt interface{}
+		var storedCreatedAt, storedExpiresAt, storedLastUsedAt interface{}
 		err := rows.Scan(
 			&session.ID,
 			&session.AdminID,
@@ -1258,6 +1296,7 @@ func (m *AdminSessionModel) GetActiveSessions(adminID int64) (sessions []AdminSe
 			&session.UserAgent,
 			&storedCreatedAt,
 			&storedExpiresAt,
+			&storedLastUsedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan session: %w", err)
@@ -1273,7 +1312,11 @@ func (m *AdminSessionModel) GetActiveSessions(adminID int64) (sessions []AdminSe
 			session.CreatedAt = parsed
 		}
 
-		session.LastUsedAt = session.CreatedAt
+		if parsed, ok := parseStoredTimestamp(storedLastUsedAt); ok {
+			session.LastUsedAt = parsed
+		} else {
+			session.LastUsedAt = session.CreatedAt
+		}
 		sessions = append(sessions, session)
 	}
 	if err := rows.Err(); err != nil {
@@ -1281,6 +1324,30 @@ func (m *AdminSessionModel) GetActiveSessions(adminID int64) (sessions []AdminSe
 	}
 
 	return sessions, nil
+}
+
+var ErrCurrentAdminSession = errors.New("cannot revoke the current admin session")
+
+func (m *AdminSessionModel) RevokeOwnedSession(adminID int64, sessionID, currentSessionID string) error {
+	if sessionID == "" {
+		return sql.ErrNoRows
+	}
+	if sessionID == currentSessionID {
+		return ErrCurrentAdminSession
+	}
+	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite,
+		`DELETE FROM admin_sessions WHERE id = ? AND admin_id = ?`, sessionID, adminID)
+	if err != nil {
+		return fmt.Errorf("revoke admin session: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("inspect revoked admin session: %w", err)
+	}
+	if rows == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 type AdminSessionActivity struct {

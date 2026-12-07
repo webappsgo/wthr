@@ -236,7 +236,7 @@ func (h *MoonHandler) getLocationFromRequest(w http.ResponseWriter, r *http.Requ
 			Longitude: lonFloat,
 		}
 	} else if location != "" {
-		coords, err = h.weatherService.ParseAndResolveLocation(location, clientIP)
+		coords, err = h.weatherService.ParseAndResolveLocation(location, clientIP, r.Context())
 		if err != nil {
 			RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, err.Error())
 			return nil, nil, err
@@ -258,7 +258,7 @@ func (h *MoonHandler) getLocationFromRequest(w http.ResponseWriter, r *http.Requ
 
 		// Fallback to IP geolocation
 		if coords == nil {
-			coords, err = h.weatherService.GetCoordinatesFromIP(clientIP)
+			coords, err = h.weatherService.GetCoordinatesFromIP(clientIP, r.Context())
 			if err != nil {
 				RespondError(w, r, http.StatusInternalServerError, ErrInternal, "Could not determine location")
 				return nil, nil, err

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/webappsgo/wthr/src/database"
 
@@ -20,12 +22,14 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/google/uuid"
 	"github.com/patrickmn/go-cache"
 )
 
 const (
 	passkeyCeremonyCookieName = "weather_passkey_session"
 	passkeyCeremonyTTL        = 15 * time.Minute
+	passkeyChallengeTTL       = 5 * time.Minute
 	passkeyKindLogin          = "login"
 	passkeyKindTwoFactor      = "two_factor"
 	passkeyKindRegistration   = "registration"
@@ -47,8 +51,8 @@ type passkeyCeremonyState struct {
 }
 
 type passkeyRegistrationStartRequest struct {
-	Name     string `json:"name"`
-	Password string `json:"password"`
+	Name            string `json:"name,omitempty"`
+	CurrentPassword string `json:"current_password"`
 }
 
 type passkeyChallengeRequest struct {
@@ -56,10 +60,11 @@ type passkeyChallengeRequest struct {
 }
 
 type passkeySummary struct {
-	ID         int64      `json:"id"`
+	ID         string     `json:"id"`
 	Name       string     `json:"name"`
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	PendingAck bool       `json:"pending_ack,omitempty"`
 }
 
 type passkeyUser struct {
@@ -138,12 +143,12 @@ func (h *PasskeyHandler) buildWebAuthn(r *http.Request) (*webauthn.WebAuthn, err
 	})
 }
 
-func setPasskeyCeremonyCookie(w http.ResponseWriter, r *http.Request, token string) {
+func setPasskeyCeremonyCookie(w http.ResponseWriter, r *http.Request, token string, ttl time.Duration) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     passkeyCeremonyCookieName,
 		Value:    token,
 		Path:     "/",
-		MaxAge:   int(passkeyCeremonyTTL.Seconds()),
+		MaxAge:   int(ttl.Seconds()),
 		Secure:   requestUsesHTTPS(r),
 		HttpOnly: true,
 	})
@@ -180,15 +185,36 @@ func loadPasskeyCeremonyState(r *http.Request) (*passkeyCeremonyState, string, e
 	return state, token, nil
 }
 
-func storePasskeyCeremonyState(w http.ResponseWriter, r *http.Request, state *passkeyCeremonyState) error {
+func storePasskeyCeremonyState(w http.ResponseWriter, r *http.Request, state *passkeyCeremonyState) (string, error) {
 	token, err := models.GenerateSessionID()
 	if err != nil {
-		return fmt.Errorf("failed to generate passkey session: %w", err)
+		return "", fmt.Errorf("failed to generate passkey session: %w", err)
 	}
 
-	passkeyCeremonyCache.Set(token, state, passkeyCeremonyTTL)
-	setPasskeyCeremonyCookie(w, r, token)
-	return nil
+	ttl := passkeyCeremonyTTL
+	if state.Kind == passkeyKindRegistration {
+		ttl = passkeyChallengeTTL
+	}
+	passkeyCeremonyCache.Set(token, state, ttl)
+	if state.Kind == passkeyKindRegistration {
+		registerUserPasskeyCeremony(state.UserID, token)
+	}
+	setPasskeyCeremonyCookie(w, r, token, ttl)
+	return token, nil
+}
+
+func isPasskeyFormRequest(r *http.Request) bool {
+	return strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/x-www-form-urlencoded") ||
+		strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data")
+}
+
+func hasControlCharacters(value string) bool {
+	for _, char := range value {
+		if unicode.IsControl(char) {
+			return true
+		}
+	}
+	return false
 }
 
 func parsePasskeyUserHandle(userHandle []byte) (int64, error) {
@@ -270,6 +296,7 @@ func (h *PasskeyHandler) ListPasskeys(w http.ResponseWriter, r *http.Request) {
 			Name:       passkey.Name,
 			CreatedAt:  passkey.CreatedAt,
 			LastUsedAt: passkey.LastUsedAt,
+			PendingAck: passkey.PendingAck,
 		})
 	}
 
@@ -279,55 +306,92 @@ func (h *PasskeyHandler) ListPasskeys(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// @Summary Register passkey
-// @Description Begin WebAuthn passkey registration ceremony for the authenticated user.
-// @Tags User
-// @Security BearerAuth
-// @Accept json
-// @Produce json
-// @Param body body object false "Optional passkey name"
-// @Success 200 {object} map[string]interface{} "WebAuthn creation options or success on completion"
-// @Failure 401 {object} map[string]interface{} "Not authenticated"
-// @Router /api/v1/users/security/passkeys [post]
-func (h *PasskeyHandler) RegisterPasskey(w http.ResponseWriter, r *http.Request) {
+// AcknowledgeRecoveryKeys activates the pending passkey after the user confirms
+// that the one-time recovery keys were saved.
+func (h *PasskeyHandler) AcknowledgeRecoveryKeys(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetCurrentUser(r)
 	if !ok {
 		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.not_authenticated")})
 		return
 	}
-
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+	var acknowledgementID string
+	var acknowledged bool
+	if isPasskeyFormRequest(r) {
+		if err := r.ParseForm(); err != nil {
+			writePasskeyError(w, r, http.StatusBadRequest, err)
+			return
+		}
+		acknowledgementID = strings.TrimSpace(r.FormValue("acknowledgement_id"))
+		acknowledged = r.FormValue("acknowledged") == "true" || r.FormValue("acknowledged") == "on"
+	} else {
+		var req struct {
+			AcknowledgementID string `json:"acknowledgement_id"`
+			Acknowledged      bool   `json:"acknowledged"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+			return
+		}
+		acknowledgementID = strings.TrimSpace(req.AcknowledgementID)
+		acknowledged = req.Acknowledged
+	}
+	if !acknowledged {
+		writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "error": "Recovery key acknowledgement is required"})
 		return
 	}
-
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+	if err := models.AcknowledgePendingUserMFA(h.DB, user.ID, acknowledgementID); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "error": "Invalid or expired acknowledgement"})
 		return
 	}
-
-	if _, hasResponse := envelope["response"]; hasResponse {
-		h.finishPasskeyRegistration(w, r, user, body)
+	if isPasskeyFormRequest(r) {
+		http.Redirect(w, r, "/users/security", http.StatusSeeOther)
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "status": "active"})
+}
 
+// StartPasskeyRegistration begins a single-use WebAuthn challenge bound to
+// this authenticated user. The same handler serves the session-authenticated
+// form route and the Bearer-authenticated API route.
+func (h *PasskeyHandler) StartPasskeyRegistration(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.GetCurrentUser(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.not_authenticated")})
+		return
+	}
 	var req passkeyRegistrationStartRequest
-	if err := json.Unmarshal(body, &req); err != nil {
+	if isPasskeyFormRequest(r) {
+		if err := r.ParseForm(); err != nil {
+			writePasskeyError(w, r, http.StatusBadRequest, err)
+			return
+		}
+		req.CurrentPassword = strings.TrimSpace(r.FormValue("current_password"))
+		req.Name = strings.TrimSpace(r.FormValue("name"))
+	} else if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
 		return
 	}
+	h.startPasskeyRegistration(w, r, user, req)
+}
 
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" || strings.TrimSpace(req.Password) == "" {
+func (h *PasskeyHandler) startPasskeyRegistration(w http.ResponseWriter, r *http.Request, user *models.User, req passkeyRegistrationStartRequest) {
+	if strings.TrimSpace(req.CurrentPassword) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.name_and_password_are_required")})
 		return
 	}
 
 	userModel := &models.UserModel{Store: h.DB}
-	if !userModel.CheckPassword(user, req.Password) {
+	if !userModel.CheckPassword(user, req.CurrentPassword) {
 		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_password")})
+		return
+	}
+	invalidateUserPasskeyRegistration(user.ID)
+	if err := models.CancelPendingUserTOTP(h.DB, user.ID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_load_passkeys")})
+		return
+	}
+	if err := models.CancelPendingUserPasskey(h.DB, user.ID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_load_passkeys")})
 		return
 	}
 
@@ -362,30 +426,82 @@ func (h *PasskeyHandler) RegisterPasskey(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if err := storePasskeyCeremonyState(w, r, &passkeyCeremonyState{
+	challengeID, err := storePasskeyCeremonyState(w, r, &passkeyCeremonyState{
 		Kind:        passkeyKindRegistration,
 		UserID:      user.ID,
 		Name:        req.Name,
 		SessionData: *sessionData,
-	}); err != nil {
+	})
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_start_registration")})
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":      true,
-		"options": options,
+		"ok":           true,
+		"challenge_id": challengeID,
+		"options":      options,
 	})
 }
 
-func (h *PasskeyHandler) finishPasskeyRegistration(w http.ResponseWriter, r *http.Request, user *models.User, body []byte) {
+// CompletePasskeyRegistration consumes the ceremony challenge and stores a
+// credential as pending until the user acknowledges the recovery-key set.
+func (h *PasskeyHandler) CompletePasskeyRegistration(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.GetCurrentUser(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.not_authenticated")})
+		return
+	}
+	var req struct {
+		ChallengeID string          `json:"challenge_id"`
+		Credential  json.RawMessage `json:"credential"`
+		Name        string          `json:"name"`
+	}
+	if isPasskeyFormRequest(r) {
+		if err := r.ParseForm(); err != nil {
+			writePasskeyError(w, r, http.StatusBadRequest, err)
+			return
+		}
+		req.ChallengeID = strings.TrimSpace(r.FormValue("challenge_id"))
+		req.Name = strings.TrimSpace(r.FormValue("name"))
+		req.Credential = json.RawMessage(r.FormValue("credential"))
+	} else if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+		return
+	}
+	if strings.TrimSpace(req.ChallengeID) == "" || len(req.Credential) == 0 || !json.Valid(req.Credential) || strings.TrimSpace(req.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+		return
+	}
+	h.finishPasskeyRegistration(w, r, user, req.ChallengeID, req.Name, req.Credential)
+}
+
+func (h *PasskeyHandler) finishPasskeyRegistration(w http.ResponseWriter, r *http.Request, user *models.User, challengeID, name string, body []byte) {
 	state, token, err := loadPasskeyCeremonyState(r)
 	if err != nil {
 		writePasskeyError(w, r, http.StatusBadRequest, err)
 		return
 	}
 	if state.Kind != passkeyKindRegistration || state.UserID != user.ID {
+		consumePasskeyCeremonyToken(token, state)
+		clearPasskeyCeremonyCookie(w, r)
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_registration_session")})
+		return
+	}
+	if challengeID != "" && subtle.ConstantTimeCompare([]byte(token), []byte(challengeID)) != 1 {
+		consumePasskeyCeremonyToken(token, state)
+		clearPasskeyCeremonyCookie(w, r)
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_registration_session")})
+		return
+	}
+	consumePasskeyCeremonyToken(token, state)
+	clearPasskeyCeremonyCookie(w, r)
+	if strings.TrimSpace(name) == "" {
+		name = state.Name
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || len([]rune(name)) > 64 || hasControlCharacters(name) {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_name")})
 		return
 	}
 
@@ -401,45 +517,35 @@ func (h *PasskeyHandler) finishPasskeyRegistration(w http.ResponseWriter, r *htt
 		return
 	}
 
-	credential, err := wa.FinishRegistration(waUser, state.SessionData, cloneRequestWithBody(r, body))
+	credentialRequest := cloneRequestWithBody(r, body)
+	credentialRequest.Header.Set("Content-Type", "application/json")
+	credential, err := wa.FinishRegistration(waUser, state.SessionData, credentialRequest)
 	if err != nil {
 		writePasskeyError(w, r, http.StatusBadRequest, err)
 		return
 	}
 
 	passkeyModel := &models.UserPasskeyModel{Store: h.DB}
-	passkey, err := passkeyModel.CreateUserPasskey(user.ID, state.Name, credential)
+	passkey, recoveryKeys, acknowledgementID, err := passkeyModel.CreatePendingUserPasskey(user.ID, name, credential)
 	if err != nil {
 		writePasskeyError(w, r, http.StatusBadRequest, err)
 		return
 	}
 
-	passkeyCeremonyCache.Delete(token)
-	clearPasskeyCeremonyCookie(w, r)
-
 	response := map[string]interface{}{
-		"ok":      true,
-		"message": Translate(r, "success.auth.passkey_registered"),
+		"ok":                 true,
+		"message":            Translate(r, "success.auth.passkey_registered"),
+		"status":             "pending_ack",
+		"recovery_keys":      recoveryKeys,
+		"acknowledgement_id": acknowledgementID,
 		"passkey": passkeySummary{
 			ID:         passkey.ID,
 			Name:       passkey.Name,
 			CreatedAt:  passkey.CreatedAt,
 			LastUsedAt: passkey.LastUsedAt,
+			PendingAck: passkey.PendingAck,
 		},
 	}
-
-	count, err := passkeyModel.CountByUserID(user.ID)
-	if err == nil && count == 1 {
-		recoveryKeyModel := &models.RecoveryKeyModel{Store: h.DB}
-		existingKeys, countErr := recoveryKeyModel.GetUnusedKeysCount(int(user.ID))
-		if countErr == nil && existingKeys == 0 {
-			recoveryKeys, generateErr := recoveryKeyModel.GenerateRecoveryKeys(int(user.ID))
-			if generateErr == nil {
-				response["recovery_keys"] = recoveryKeys
-			}
-		}
-	}
-
 	writeJSON(w, http.StatusOK, response)
 }
 
@@ -447,10 +553,10 @@ func (h *PasskeyHandler) finishPasskeyRegistration(w http.ResponseWriter, r *htt
 // @Description Delete a registered passkey by ID.
 // @Tags User
 // @Security BearerAuth
-// @Produce json
 // @Param passkey_id path string true "Passkey ID"
-// @Success 200 {object} map[string]interface{} "Passkey deleted"
-// @Failure 401 {object} map[string]interface{} "Not authenticated"
+// @Param body body object true "Current password"
+// @Success 204 "Passkey deleted"
+// @Failure 401 {object} map[string]interface{} "Wrong password or not authenticated"
 // @Failure 404 {object} map[string]interface{} "Passkey not found"
 // @Router /api/v1/users/security/passkeys/{passkey_id} [delete]
 func (h *PasskeyHandler) DeletePasskey(w http.ResponseWriter, r *http.Request) {
@@ -459,9 +565,34 @@ func (h *PasskeyHandler) DeletePasskey(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.not_authenticated")})
 		return
 	}
+	var currentPassword string
+	if isPasskeyFormRequest(r) {
+		if err := r.ParseForm(); err != nil {
+			writePasskeyError(w, r, http.StatusBadRequest, err)
+			return
+		}
+		currentPassword = strings.TrimSpace(r.FormValue("current_password"))
+	} else {
+		var req struct {
+			CurrentPassword string `json:"current_password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writePasskeyError(w, r, http.StatusBadRequest, fmt.Errorf("current password is required"))
+			return
+		}
+		currentPassword = strings.TrimSpace(req.CurrentPassword)
+	}
+	if currentPassword == "" {
+		writePasskeyError(w, r, http.StatusBadRequest, fmt.Errorf("current password is required"))
+		return
+	}
+	if !(&models.UserModel{Store: h.DB}).CheckPassword(user, currentPassword) {
+		writePasskeyError(w, r, http.StatusUnauthorized, fmt.Errorf("invalid password"))
+		return
+	}
 
-	passkeyID, err := strconv.ParseInt(strings.TrimSpace(chi.URLParam(r, "passkey_id")), 10, 64)
-	if err != nil || passkeyID <= 0 {
+	passkeyID := strings.TrimSpace(chi.URLParam(r, "passkey_id"))
+	if _, err := uuid.Parse(passkeyID); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_passkey_id")})
 		return
 	}
@@ -476,10 +607,11 @@ func (h *PasskeyHandler) DeletePasskey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":      true,
-		"message": Translate(r, "success.passkey.deleted"),
-	})
+	if isPasskeyFormRequest(r) {
+		http.Redirect(w, r, "/users/security", http.StatusSeeOther)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // @Summary Begin passkey auth challenge
@@ -538,7 +670,7 @@ func (h *PasskeyHandler) BeginPasskeyChallenge(w http.ResponseWriter, r *http.Re
 			return
 		}
 
-		if err := storePasskeyCeremonyState(w, r, &passkeyCeremonyState{
+		if _, err := storePasskeyCeremonyState(w, r, &passkeyCeremonyState{
 			Kind:                passkeyKindTwoFactor,
 			UserID:              user.ID,
 			PendingSessionToken: pendingSession.ID,
@@ -561,7 +693,7 @@ func (h *PasskeyHandler) BeginPasskeyChallenge(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	if err := storePasskeyCeremonyState(w, r, &passkeyCeremonyState{
+	if _, err := storePasskeyCeremonyState(w, r, &passkeyCeremonyState{
 		Kind:        passkeyKindLogin,
 		SessionData: *sessionData,
 	}); err != nil {

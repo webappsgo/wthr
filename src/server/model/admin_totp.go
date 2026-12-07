@@ -25,12 +25,12 @@ type AdminTOTPStatus struct {
 func AdminTOTPStatusFor(db *database.Store, adminID int64) (AdminTOTPStatus, error) {
 	var status AdminTOTPStatus
 	err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
-		`SELECT totp_enabled FROM admins WHERE id = ?`, adminID).Scan(&status.Enabled)
+		`SELECT CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'admin' AND user_id = ? AND state = 'active') THEN 1 ELSE 0 END`, adminID).Scan(&status.Enabled)
 	if err != nil || !status.Enabled {
 		return status, err
 	}
 	err = database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
-		`SELECT COUNT(*) FROM admin_recovery_keys WHERE admin_id = ? AND used_at IS NULL`, adminID).Scan(&status.RecoveryKeysCount)
+		`SELECT COUNT(*) FROM recovery_keys WHERE user_type = 'admin' AND user_id = ? AND state = 'active' AND used_at IS NULL`, adminID).Scan(&status.RecoveryKeysCount)
 	return status, err
 }
 
@@ -44,27 +44,55 @@ func StorePendingAdminTOTPSecret(db *database.Store, adminID int64, secret strin
 	if err != nil {
 		return err
 	}
-	result, err := database.ExecContext(context.Background(), db, database.TimeoutWrite,
-		`UPDATE admins SET totp_secret = ? WHERE id = ? AND totp_enabled = 0`, sealed, adminID)
-	if err != nil {
-		return err
-	}
-	if n, err := result.RowsAffected(); err != nil {
-		return err
-	} else if n != 1 {
-		return sql.ErrNoRows
-	}
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutWrite)
+	defer cancel()
+	return database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE user_type='admin' AND user_id=? AND state='pending_ack'`, adminID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_acknowledgements WHERE user_type='admin' AND user_id=?`, adminID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_acknowledgements WHERE user_type = 'admin' AND user_id = ?`, adminID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type = 'admin' AND user_id = ? AND state = 'pending_ack'`, adminID); err != nil {
+			return err
+		}
+		var state string
+		if err := tx.QueryRowContext(ctx, `SELECT state FROM totp_secrets WHERE user_type = 'admin' AND user_id = ?`, adminID).Scan(&state); err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if state == "active" {
+			return fmt.Errorf("TOTP is already enabled")
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM totp_secrets WHERE user_type = 'admin' AND user_id = ?`, adminID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx,
+			`INSERT INTO totp_secrets (user_type, user_id, secret, state, pending_expires_at) VALUES ('admin', ?, ?, 'pending_setup', ?)`,
+			adminID, sealed, time.Now().Add(15*time.Minute).Unix())
+		if err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 // PendingAdminTOTPSecret decrypts the staged setup secret for confirmation.
 func PendingAdminTOTPSecret(db *database.Store, adminID int64) (string, error) {
 	var sealed sql.NullString
+	var expiresRaw interface{}
 	if err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
-		`SELECT totp_secret FROM admins WHERE id = ? AND totp_enabled = 0`, adminID).Scan(&sealed); err != nil {
+		`SELECT secret, pending_expires_at FROM totp_secrets WHERE user_type = 'admin' AND user_id = ? AND state = 'pending_setup'`, adminID).Scan(&sealed, &expiresRaw); err != nil {
 		return "", err
 	}
-	if !sealed.Valid || sealed.String == "" {
+	expiresAt, parsed := parseStoredTimestamp(expiresRaw)
+	if !sealed.Valid || sealed.String == "" || !parsed || !expiresAt.After(time.Now()) {
+		if _, err := database.ExecContext(context.Background(), db, database.TimeoutWrite,
+			`DELETE FROM totp_secrets WHERE user_type = 'admin' AND user_id = ? AND state = 'pending_setup'`, adminID); err != nil {
+			return "", fmt.Errorf("clear expired TOTP setup: %w", err)
+		}
 		return "", sql.ErrNoRows
 	}
 	cfg := config.GetGlobalConfig()
@@ -74,36 +102,135 @@ func PendingAdminTOTPSecret(db *database.Store, adminID int64) (string, error) {
 	return decryptAdminTOTPSecret(cfg.Server.Security.EncryptionKey, sealed.String)
 }
 
-// EnableAdminTOTP enables TOTP and replaces recovery keys atomically.
-func EnableAdminTOTP(db *database.Store, adminID int64, secret string) ([]string, error) {
+// VerifyPendingAdminTOTP verifies the staged code and returns recovery keys and
+// a one-time acknowledgement ID while leaving TOTP inactive.
+func VerifyPendingAdminTOTP(db *database.Store, adminID int64, code string) ([]string, string, error) {
+	secret, err := PendingAdminTOTPSecret(db, adminID)
+	if err != nil {
+		return nil, "", err
+	}
+	valid, err := util.VerifyTOTP(secret, strings.TrimSpace(code))
+	if err != nil {
+		return nil, "", err
+	}
+	if !valid {
+		return nil, "", fmt.Errorf("invalid TOTP code")
+	}
 	keys, hashes, err := generateAdminRecoveryKeys()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
+	ackBytes := make([]byte, 32)
+	if _, err := rand.Read(ackBytes); err != nil {
+		return nil, "", fmt.Errorf("generate TOTP acknowledgement ID: %w", err)
+	}
+	ackID := hex.EncodeToString(ackBytes)
+	ackHash := HashAPIToken(ackID)
+	setID := hex.EncodeToString(ackBytes[:16])
 	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutWrite)
 	defer cancel()
 	err = database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM admin_recovery_keys WHERE admin_id = ?`, adminID); err != nil {
+		var pendingCount int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM recovery_acknowledgements WHERE user_type = 'admin' AND user_id = ? AND used_at IS NULL`, adminID).Scan(&pendingCount); err != nil {
 			return err
 		}
+		if pendingCount != 0 {
+			return fmt.Errorf("TOTP recovery acknowledgement is already pending")
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type = 'admin' AND user_id = ? AND state = 'pending_ack'`, adminID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_acknowledgements WHERE user_type = 'admin' AND user_id = ?`, adminID); err != nil {
+			return err
+		}
+		var credentialID int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM totp_secrets WHERE user_type = 'admin' AND user_id = ? AND state = 'pending_setup'`, adminID).Scan(&credentialID); err != nil {
+			return err
+		}
+		expires := time.Now().Add(15 * time.Minute).UTC().Unix()
 		for _, hash := range hashes {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO admin_recovery_keys (admin_id, key_hash, created_at) VALUES (?, ?, ?)`, adminID, hash, time.Now().UTC()); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO recovery_keys (user_type, user_id, set_id, key_hash, state, created_at) VALUES ('admin', ?, ?, ?, 'pending_ack', ?)`, adminID, setID, hash, expires); err != nil {
 				return err
 			}
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE admins SET totp_enabled = 1 WHERE id = ? AND totp_secret IS NOT NULL`, adminID)
+		result, err := tx.ExecContext(ctx, `UPDATE totp_secrets SET state = 'pending_ack', pending_expires_at = ? WHERE user_type = 'admin' AND user_id = ? AND state = 'pending_setup'`, expires, adminID)
 		if err != nil {
 			return err
 		}
-		if n, _ := result.RowsAffected(); n != 1 {
+		if count, err := result.RowsAffected(); err != nil || count != 1 {
+			if err != nil {
+				return err
+			}
 			return sql.ErrNoRows
 		}
-		return nil
+		_, err = tx.ExecContext(ctx, `INSERT INTO recovery_acknowledgements (id_hash, user_type, user_id, credential_kind, credential_id, set_id, expires_at) VALUES (?, 'admin', ?, 'totp', ?, ?, ?)`, ackHash, adminID, fmt.Sprint(credentialID), setID, expires)
+		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return keys, nil
+	return keys, ackID, nil
+}
+
+// AcknowledgeAdminTOTP activates the pending TOTP credential only after the
+// one-time recovery-key acknowledgement is verified.
+func AcknowledgeAdminTOTP(db *database.Store, adminID int64, acknowledgementID string) error {
+	if adminID <= 0 || acknowledgementID == "" {
+		return fmt.Errorf("invalid TOTP acknowledgement")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutWrite)
+	defer cancel()
+	ackHash := HashAPIToken(acknowledgementID)
+	var credentialID, setID string
+	var expiresAt int64
+	if err := database.QueryRowContext(ctx, db, database.TimeoutSimpleSelect, `SELECT credential_id, set_id, expires_at FROM recovery_acknowledgements WHERE user_type = 'admin' AND user_id = ? AND credential_kind = 'totp' AND id_hash = ? AND used_at IS NULL`, adminID, ackHash).Scan(&credentialID, &setID, &expiresAt); err != nil {
+		return err
+	}
+	if expiresAt <= time.Now().UTC().Unix() {
+		return fmt.Errorf("TOTP acknowledgement expired")
+	}
+	return database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
+		var state string
+		var credentialExpiry sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT state, pending_expires_at FROM totp_secrets WHERE id = ? AND user_type = 'admin' AND user_id = ?`, credentialID, adminID).Scan(&state, &credentialExpiry); err != nil {
+			return err
+		}
+		if state != "pending_ack" || !credentialExpiry.Valid || credentialExpiry.Int64 != expiresAt || expiresAt <= time.Now().UTC().Unix() {
+			return fmt.Errorf("TOTP acknowledgement expired")
+		}
+		var keyCount int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM recovery_keys WHERE user_type='admin' AND user_id=? AND set_id=? AND state='pending_ack'`, adminID, setID).Scan(&keyCount); err != nil {
+			return err
+		}
+		if keyCount != 10 {
+			return fmt.Errorf("pending recovery-key set is invalid")
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE recovery_acknowledgements SET used_at = ? WHERE id_hash = ? AND user_type = 'admin' AND user_id = ? AND used_at IS NULL AND expires_at > ?`, time.Now().UTC().Unix(), ackHash, adminID, time.Now().UTC().Unix())
+		if err != nil {
+			return err
+		}
+		if count, err := result.RowsAffected(); err != nil || count != 1 {
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("invalid TOTP acknowledgement")
+		}
+		result, err = tx.ExecContext(ctx, `UPDATE totp_secrets SET state = 'active', pending_expires_at = NULL WHERE id = ? AND user_type = 'admin' AND user_id = ? AND state = 'pending_ack'`, credentialID, adminID)
+		if err != nil {
+			return err
+		}
+		if count, err := result.RowsAffected(); err != nil || count != 1 {
+			if err != nil {
+				return err
+			}
+			return sql.ErrNoRows
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE recovery_keys SET state = 'active' WHERE user_type = 'admin' AND user_id = ? AND set_id = ? AND state = 'pending_ack'`, adminID, setID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type = 'admin' AND user_id = ? AND set_id <> ? AND state = 'active'`, adminID, setID)
+		return err
+	})
 }
 
 // VerifyAdminTOTP checks a TOTP code or consumes a one-time recovery key.
@@ -111,11 +238,13 @@ func VerifyAdminTOTP(db *database.Store, adminID int64, code string, useRecovery
 	if useRecoveryKey {
 		return consumeAdminRecoveryKey(db, adminID, code)
 	}
-	var enabled bool
 	var sealed sql.NullString
 	err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
-		`SELECT totp_enabled, totp_secret FROM admins WHERE id = ?`, adminID).Scan(&enabled, &sealed)
-	if err != nil || !enabled || !sealed.Valid {
+		`SELECT secret FROM totp_secrets WHERE user_type = 'admin' AND user_id = ? AND state = 'active'`, adminID).Scan(&sealed)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil || !sealed.Valid {
 		return false, err
 	}
 	cfg := config.GetGlobalConfig()
@@ -142,10 +271,19 @@ func DisableAdminTOTP(db *database.Store, adminID int64) error {
 	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutWrite)
 	defer cancel()
 	return database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM admin_recovery_keys WHERE admin_id = ?`, adminID); err != nil {
+		var activePasskeys int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM passkeys WHERE user_type='admin' AND user_id=? AND state='active'`, adminID).Scan(&activePasskeys); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE admins SET totp_enabled = 0, totp_secret = NULL WHERE id = ?`, adminID)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_acknowledgements WHERE user_type = 'admin' AND user_id = ?`, adminID); err != nil {
+			return err
+		}
+		if activePasskeys == 0 {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type = 'admin' AND user_id = ?`, adminID); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM totp_secrets WHERE user_type = 'admin' AND user_id = ?`, adminID)
 		return err
 	})
 }
@@ -160,17 +298,21 @@ func RegenerateAdminRecoveryKeys(db *database.Store, adminID int64) ([]string, e
 	defer cancel()
 	err = database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
 		var enabled bool
-		if err := tx.QueryRowContext(ctx, `SELECT totp_enabled FROM admins WHERE id = ?`, adminID).Scan(&enabled); err != nil || !enabled {
+		if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'admin' AND user_id = ? AND state = 'active') THEN 1 ELSE 0 END`, adminID).Scan(&enabled); err != nil || !enabled {
 			if err != nil {
 				return err
 			}
 			return sql.ErrNoRows
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM admin_recovery_keys WHERE admin_id = ?`, adminID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type = 'admin' AND user_id = ?`, adminID); err != nil {
+			return err
+		}
+		setID, err := GenerateSessionID()
+		if err != nil {
 			return err
 		}
 		for _, hash := range hashes {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO admin_recovery_keys (admin_id, key_hash, created_at) VALUES (?, ?, ?)`, adminID, hash, time.Now().UTC()); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO recovery_keys (user_type, user_id, set_id, key_hash, state, created_at) VALUES ('admin', ?, ?, ?, 'active', ?)`, adminID, setID, hash, time.Now().UTC().Unix()); err != nil {
 				return err
 			}
 		}
@@ -190,7 +332,7 @@ func consumeAdminRecoveryKey(db *database.Store, adminID int64, code string) (bo
 	}
 	code = plain[:8] + "-" + plain[8:]
 	result, err := database.ExecContext(context.Background(), db, database.TimeoutWrite,
-		`UPDATE admin_recovery_keys SET used_at = ? WHERE admin_id = ? AND key_hash = ? AND used_at IS NULL`, time.Now().UTC(), adminID, HashAPIToken(code))
+		`UPDATE recovery_keys SET used_at = ? WHERE user_type = 'admin' AND user_id = ? AND state = 'active' AND key_hash = ? AND used_at IS NULL`, time.Now().UTC().Unix(), adminID, HashAPIToken(code))
 	if err != nil {
 		return false, err
 	}

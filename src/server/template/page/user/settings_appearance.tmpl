@@ -1,13 +1,13 @@
 {{template "head" .}}
 
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
 
 
 <div class="profile-container">
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "settings.appearance_title"}}</h1>
-        <p class="text-comment">{{t .server.Lang "settings.appearance_subtitle"}}</p>
+        <p class="text-muted">{{t .server.Lang "settings.appearance_subtitle"}}</p>
     </header>
 
     {{template "flash" .}}
@@ -17,7 +17,7 @@
         <a href="/users/settings" class="settings-nav-item">{{t .server.Lang "settings.nav_account"}}</a>
         <a href="/users/settings/privacy" class="settings-nav-item">{{t .server.Lang "settings.nav_privacy"}}</a>
         <a href="/users/settings/notifications" class="settings-nav-item">{{t .server.Lang "settings.nav_notifications"}}</a>
-        <a href="/users/settings/appearance" class="settings-nav-item active">{{t .server.Lang "settings.nav_appearance"}}</a>
+        <a href="/users/settings/appearance" class="settings-nav-item" aria-current="page">{{t .server.Lang "settings.nav_appearance"}}</a>
         <a href="/users/security" class="settings-nav-item">{{t .server.Lang "settings.nav_security"}}</a>
         <a href="/users/tokens" class="settings-nav-item">{{t .server.Lang "settings.nav_api_tokens"}}</a>
     </div>
@@ -32,7 +32,7 @@
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
 
                 <div class="theme-options">
-                    <label class="theme-option {{if eq .preferences.Theme "dark"}}selected{{end}}">
+                    <label class="theme-option">
                         <input type="radio" name="theme" value="dark" {{if eq .preferences.Theme "dark"}}checked{{end}}>
                         <div class="theme-preview theme-preview--dark">
                             <div class="theme-icon">&#127769;</div>
@@ -40,7 +40,7 @@
                         </div>
                     </label>
 
-                    <label class="theme-option {{if eq .preferences.Theme "light"}}selected{{end}}">
+                    <label class="theme-option">
                         <input type="radio" name="theme" value="light" {{if eq .preferences.Theme "light"}}checked{{end}}>
                         <div class="theme-preview theme-preview--light">
                             <div class="theme-icon">&#9728;</div>
@@ -48,7 +48,7 @@
                         </div>
                     </label>
 
-                    <label class="theme-option {{if eq .preferences.Theme "auto"}}selected{{end}}">
+                    <label class="theme-option">
                         <input type="radio" name="theme" value="auto" {{if eq .preferences.Theme "auto"}}checked{{end}}>
                         <div class="theme-preview theme-preview--auto">
                             <div class="theme-icon">&#128187;</div>
@@ -56,24 +56,41 @@
                         </div>
                     </label>
                 </div>
-                <p class="text-comment margin-y-sm">{{t .server.Lang "settings.theme_default_dark"}}</p>
+                <p class="text-muted mt-2 mb-2">{{t .server.Lang "settings.theme_default_dark"}}</p>
 
                 <hr class="settings-divider">
 
                 <h3 class="section-title">{{t .server.Lang "settings.font_size_heading"}}</h3>
                 <div class="radio-group">
                     <label class="radio-label">
-                        <input type="radio" name="fontSize" value="small">
-                        <span>{{t .server.Lang "settings.font_size_small"}}</span>
+                        <input type="radio" name="fontSize" value="small" {{if eq .preferences.FontSize "small"}}checked{{end}}>
+                        <span class="break-anywhere">{{t .server.Lang "settings.font_size_small"}}</span>
                     </label>
                     <label class="radio-label">
-                        <input type="radio" name="fontSize" value="medium" checked>
-                        <span>{{t .server.Lang "settings.font_size_medium_default"}}</span>
+                        <input type="radio" name="fontSize" value="medium" {{if eq .preferences.FontSize "medium"}}checked{{end}}>
+                        <span class="break-anywhere">{{t .server.Lang "settings.font_size_medium_default"}}</span>
                     </label>
                     <label class="radio-label">
-                        <input type="radio" name="fontSize" value="large">
-                        <span>{{t .server.Lang "settings.font_size_large"}}</span>
+                        <input type="radio" name="fontSize" value="large" {{if eq .preferences.FontSize "large"}}checked{{end}}>
+                        <span class="break-anywhere">{{t .server.Lang "settings.font_size_large"}}</span>
                     </label>
+                </div>
+
+                <hr class="settings-divider">
+
+                <h3 class="section-title">{{t .server.Lang "settings.date_format_label"}}</h3>
+                <div class="radio-group">
+                    <label class="radio-label"><input type="radio" name="dateFormat" value="YYYY-MM-DD" {{if eq .preferences.DateFormat "YYYY-MM-DD"}}checked{{end}}><span>YYYY-MM-DD (2025-01-15)</span></label>
+                    <label class="radio-label"><input type="radio" name="dateFormat" value="MM/DD/YYYY" {{if eq .preferences.DateFormat "MM/DD/YYYY"}}checked{{end}}><span>MM/DD/YYYY (01/15/2025)</span></label>
+                    <label class="radio-label"><input type="radio" name="dateFormat" value="DD/MM/YYYY" {{if eq .preferences.DateFormat "DD/MM/YYYY"}}checked{{end}}><span>DD/MM/YYYY (15/01/2025)</span></label>
+                </div>
+
+                <hr class="settings-divider">
+
+                <h3 class="section-title">{{t .server.Lang "settings.time_format_label"}}</h3>
+                <div class="radio-group">
+                    <label class="radio-label"><input type="radio" name="timeFormat" value="24h" {{if eq .preferences.TimeFormat "24h"}}checked{{end}}><span>{{t .server.Lang "settings.time_format_24h"}} (14:30)</span></label>
+                    <label class="radio-label"><input type="radio" name="timeFormat" value="12h" {{if eq .preferences.TimeFormat "12h"}}checked{{end}}><span>{{t .server.Lang "settings.time_format_12h"}} (2:30 PM)</span></label>
                 </div>
 
                 <hr class="settings-divider">
@@ -81,10 +98,10 @@
                 <h3 class="section-title">{{t .server.Lang "settings.accessibility_heading"}}</h3>
                 <div class="toggle-group">
                     <label class="toggle-item">
-                        <input type="checkbox" id="reduceMotion" name="reduceMotion">
+                        <input type="checkbox" id="reduceMotion" name="reduceMotion" {{if .preferences.ReduceMotion}}checked{{end}}>
                         <div class="toggle-content">
-                            <strong>{{t .server.Lang "settings.reduce_motion_label"}}</strong>
-                            <p class="text-comment">{{t .server.Lang "settings.reduce_motion_hint"}}</p>
+                            <strong class="toggle-content-title">{{t .server.Lang "settings.reduce_motion_label"}}</strong>
+                            <p class="text-muted toggle-content-description">{{t .server.Lang "settings.reduce_motion_hint"}}</p>
                         </div>
                     </label>
                 </div>
@@ -100,6 +117,6 @@
 
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}
-</body>
-</html>

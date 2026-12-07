@@ -2,35 +2,164 @@ package secret
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	_ "modernc.org/sqlite"
 )
 
 func newTestStore(t *testing.T) (*Store, *time.Time) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "server.db"))
+	if config.GetGlobalConfig() == nil {
+		config.SetGlobalConfig(config.DefaultAppConfig())
+		t.Cleanup(func() { config.SetGlobalConfig(nil) })
+	}
+	db, err := database.OpenSQLite(filepath.Join(t.TempDir(), "server.db"), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.Exec(`CREATE TABLE app_secrets (
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close test database: %v", err)
+		}
+	})
+	if _, err := db.DB().Exec(`CREATE TABLE app_secrets (
 		name TEXT PRIMARY KEY,
 		value TEXT NOT NULL,
-		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		rotated_at DATETIME
+		version INTEGER NOT NULL DEFAULT 1,
+		updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`); err != nil {
 		t.Fatal(err)
 	}
+	for _, statement := range []string{
+		`CREATE TABLE cluster_nodes (node_id TEXT PRIMARY KEY)`,
+		`CREATE TABLE server_nodes (node_id TEXT PRIMARY KEY, status TEXT, last_heartbeat DATETIME)`,
+		`CREATE TABLE cluster_locks (lock_name VARCHAR(128) PRIMARY KEY, locked_at DATETIME NOT NULL)`,
+	} {
+		if _, err := db.DB().Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
 	clock := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	store := NewStore(database.NewStore(db))
+	store := NewStore(db)
 	store.now = func() time.Time { return clock }
 	return store, &clock
+}
+
+func TestSecretVersionIncrementsOnRotation(t *testing.T) {
+	store, _ := newTestStore(t)
+	if err := store.EnsureAll(); err != nil {
+		t.Fatal(err)
+	}
+	version, err := store.Version(InstallationSecret)
+	if err != nil || version != 1 {
+		t.Fatalf("initial version = %d, %v; want 1", version, err)
+	}
+	if err := store.Rotate(InstallationSecret, RotateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	version, err = store.Version(InstallationSecret)
+	if err != nil || version != 2 {
+		t.Fatalf("rotated version = %d, %v; want 2", version, err)
+	}
+}
+
+func TestClusterSecretRotationRequiresHealthyMajority(t *testing.T) {
+	store, _ := newTestStore(t)
+	if err := store.EnsureAll(); err != nil {
+		t.Fatal(err)
+	}
+	previousConfig := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Cluster.Enabled = true
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+
+	if _, err := store.db.ExecContext(context.Background(), `INSERT INTO cluster_nodes (node_id) VALUES ('node-a')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(context.Background(), `INSERT INTO server_nodes (node_id, status, last_heartbeat) VALUES ('node-a', 'healthy', ?)`, time.Now().UTC().Format(timestampLayout)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Rotate(InstallationSecret, RotateOptions{}); err != nil {
+		t.Fatalf("single-node cluster rotation: %v", err)
+	}
+
+	if _, err := store.db.ExecContext(context.Background(), `INSERT INTO cluster_nodes (node_id) VALUES ('node-b')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(context.Background(), `INSERT INTO server_nodes (node_id, status, last_heartbeat) VALUES ('node-b', 'offline', ?)`, time.Now().UTC().Add(-5*time.Minute).Format(timestampLayout)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Rotate(CookieSigningKey, RotateOptions{}); !errors.Is(err, ErrRotationNoQuorum) {
+		t.Fatalf("rotation without a majority error = %v, want ErrRotationNoQuorum", err)
+	}
+	version, err := store.Version(CookieSigningKey)
+	if err != nil || version != 1 {
+		t.Fatalf("cookie key version after rejected rotation = %d, %v; want 1", version, err)
+	}
+}
+
+func TestWithRotationLockHoldsLockDuringOperation(t *testing.T) {
+	store, _ := newTestStore(t)
+	previousConfig := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Cluster.Enabled = true
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+	if _, err := store.db.ExecContext(context.Background(), `INSERT INTO cluster_nodes (node_id) VALUES ('node-a')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(context.Background(), `INSERT INTO server_nodes (node_id, status, last_heartbeat) VALUES ('node-a', 'healthy', ?)`, time.Now().UTC().Format(timestampLayout)); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	err := store.WithRotationLock("server.security.encryption_key", func(tx *sql.Tx) error {
+		called = true
+		var count int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM cluster_locks WHERE lock_name = ?`, "rotate:server.security.encryption_key").Scan(&count); err != nil {
+			return err
+		}
+		if count != 1 {
+			t.Fatalf("rotation lock rows during callback = %d, want 1", count)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("with rotation lock: %v", err)
+	}
+	if !called {
+		t.Fatal("rotation callback was not called")
+	}
+}
+
+func TestWithRotationLockRequiresQuorumBeforeCallback(t *testing.T) {
+	store, _ := newTestStore(t)
+	previousConfig := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Cluster.Enabled = true
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+	if _, err := store.db.ExecContext(context.Background(), `INSERT INTO cluster_nodes (node_id) VALUES ('node-a'), ('node-b'), ('node-c')`); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	err := store.WithRotationLock("server.security.encryption_key", func(*sql.Tx) error {
+		called = true
+		return nil
+	})
+	if !errors.Is(err, ErrRotationNoQuorum) {
+		t.Fatalf("rotation lock error = %v, want ErrRotationNoQuorum", err)
+	}
+	if called {
+		t.Fatal("rotation callback ran without a healthy-node majority")
+	}
 }
 
 func TestEnsureAllGeneratesEverySecretOnce(t *testing.T) {

@@ -8,12 +8,12 @@
 
   <div class="content-header">
     <header class="page-header"><h1 class="page-title">{{t $lang "admin.security_encryption.title"}}</h1></header>
-    <p class="subtitle">{{t $lang "admin.security_encryption.subtitle"}}</p>
+    <p class="page-header-subtitle">{{t $lang "admin.security_encryption.subtitle"}}</p>
   </div>
   {{if .flash}}<div class="alert alert-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</div>{{end}}
   <section class="admin-section" aria-labelledby="encryption-status-heading">
     <h2 id="encryption-status-heading">{{t $lang "admin.security_encryption.status"}}</h2>
-    <dl class="detail-list">
+    <dl class="admin-detail-list">
       <dt>{{t $lang "admin.security_encryption.configured"}}</dt>
       <dd>{{if .Key.Configured}}{{t $lang "admin.security_encryption.yes"}}{{else}}{{t $lang "admin.security_encryption.no"}}{{end}}</dd>
       <dt>{{t $lang "admin.security_encryption.version"}}</dt>
@@ -32,8 +32,8 @@
     <form method="post" action="{{$ap}}/security/encryption">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       <div class="form-group">
-        <label for="encryption-password" class="form-label">{{t $lang "admin.security_reports.password"}}</label>
-        <input type="password" id="encryption-password" name="password" class="form-input" autocomplete="current-password" required>
+        <label for="encryption-password" class="form-label form-group-label">{{t $lang "admin.security_reports.password"}}</label>
+        <input type="password" id="encryption-password" name="password" class="form-input input" autocomplete="current-password" required>
       </div>
       <button type="submit" class="btn btn-danger">{{t $lang "admin.security_encryption.rotate_action"}}</button>
     </form>

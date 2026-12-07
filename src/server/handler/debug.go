@@ -10,6 +10,8 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/util"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -31,11 +33,35 @@ func NewDebugHandlers(db *database.Store, router chi.Router) *DebugHandlers {
 // RegisterDebugRoutes registers all debug endpoints
 func (h *DebugHandlers) RegisterDebugRoutes(debug chi.Router) {
 	debug.Get("/routes", h.ListRoutes)
+	debug.Get("/components", h.ShowComponents)
+	debug.Get("/error500", h.Error500)
 	debug.Get("/config", h.ShowConfig)
 	debug.Get("/memory", h.ShowMemory)
 	debug.Get("/db", h.ShowDatabase)
 	debug.Post("/reload", h.ReloadConfig)
 	debug.Post("/gc", h.TriggerGC)
+}
+
+// ShowComponents renders the shared and project component gallery for visual review.
+func (h *DebugHandlers) ShowComponents(w http.ResponseWriter, r *http.Request) {
+	modes := []map[string]string{
+		{"theme": "dark", "direction": "ltr"},
+		{"theme": "dark", "direction": "rtl"},
+		{"theme": "light", "direction": "ltr"},
+		{"theme": "light", "direction": "rtl"},
+	}
+	middleware.RenderHTML(w, r, http.StatusOK, "page/debug_components.tmpl", util.TemplateData(r, map[string]interface{}{
+		"title":           Translate(r, "debug.components.title"),
+		"page":            "debug-components",
+		"component_modes": modes,
+	}))
+}
+
+// Error500 renders the standard themed error page for browser verification.
+func (h *DebugHandlers) Error500(w http.ResponseWriter, r *http.Request) {
+	middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
+		"error": Translate(r, "error.unexpected"),
+	}))
 }
 
 // ListRoutes shows all registered routes

@@ -27,12 +27,10 @@ func buildTestArchive(t *testing.T, svc *BackupService, configDir, dataDir, pass
 		Contents:   files,
 	}
 
-	archiveData, checksum, err := svc.createArchive(configDir, dataDir, files, manifest)
+	archiveData, _, err := svc.createArchive(configDir, dataDir, files, manifest)
 	if err != nil {
 		t.Fatalf("createArchive() error = %v", err)
 	}
-	manifest.Checksum = checksum
-
 	if password == "" {
 		return archiveData
 	}
@@ -94,6 +92,120 @@ func TestRestoreRoundTrip(t *testing.T) {
 				t.Errorf("restored server.yml = %q, want %q", got, "mode: original")
 			}
 		})
+	}
+}
+
+func TestRestoreLimitFailureLeavesLiveFilesUntouched(t *testing.T) {
+	sourceConfig := t.TempDir()
+	if err := os.WriteFile(filepath.Join(sourceConfig, "server.yml"), []byte("source: value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := New(sourceConfig, t.TempDir())
+	archive := buildTestArchive(t, service, sourceConfig, service.dataDir, "")
+	backupPath := filepath.Join(t.TempDir(), "limited.tar.gz")
+	if err := os.WriteFile(backupPath, archive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configDir, dataDir := t.TempDir(), t.TempDir()
+	serverPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(serverPath, []byte("destination: unchanged\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := service.Restore(RestoreOptions{
+		BackupPath: backupPath,
+		ConfigDir:  configDir,
+		DataDir:    dataDir,
+		SameServer: true,
+		Limits: RestoreLimits{
+			MaxArchiveSize:  1 << 20,
+			MaxExpandedSize: 1,
+			MaxFiles:        10,
+			MaxFileSize:     1,
+		},
+	})
+	if err == nil {
+		t.Fatal("Restore() succeeded despite the expanded-size limit")
+	}
+	data, readErr := os.ReadFile(serverPath)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(data) != "destination: unchanged\n" {
+		t.Fatalf("live config changed after rejected restore: %q", data)
+	}
+}
+
+func TestRestoreSameServerDoesNotGenerateSetupToken(t *testing.T) {
+	srcConfigDir := t.TempDir()
+	srcDataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcConfigDir, "server.yml"), []byte("mode: original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(srcConfigDir, srcDataDir)
+	archive := buildTestArchive(t, svc, srcConfigDir, srcDataDir, "")
+	backupPath := filepath.Join(t.TempDir(), "same-server.tar.gz")
+	if err := os.WriteFile(backupPath, archive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configDir := t.TempDir()
+	if err := svc.Restore(RestoreOptions{BackupPath: backupPath, ConfigDir: configDir, DataDir: t.TempDir(), SameServer: true}); err != nil {
+		t.Fatalf("Restore(): %v", err)
+	}
+	if util.SetupTokenExists(configDir) {
+		t.Fatal("same-server restore generated a new-server setup token")
+	}
+}
+
+func TestRestorePreservesDestinationTokenAndNormalizesFileModes(t *testing.T) {
+	srcConfigDir := t.TempDir()
+	srcDataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcConfigDir, "server.yml"), []byte("mode: original"), 0755); err != nil {
+		t.Fatalf("seed server.yml: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcConfigDir, "secrets.yml"), []byte("server:\n  token: adm_source_token\n  security:\n    encryption_key: test-key\n"), 0600); err != nil {
+		t.Fatalf("seed secrets.yml: %v", err)
+	}
+
+	svc := New(srcConfigDir, srcDataDir)
+	manifest := Manifest{Version: "1.0.0", CreatedAt: time.Now(), AppVersion: "test", Contents: []string{"server.yml", "secrets.yml"}}
+	archive, _, err := svc.createArchive(srcConfigDir, srcDataDir, manifest.Contents, manifest)
+	if err != nil {
+		t.Fatalf("createArchive(): %v", err)
+	}
+	backupPath := filepath.Join(t.TempDir(), "restore.tar.gz")
+	if err := os.WriteFile(backupPath, archive, 0600); err != nil {
+		t.Fatalf("write backup: %v", err)
+	}
+
+	destConfigDir := t.TempDir()
+	destDataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(destConfigDir, "secrets.yml"), []byte("server:\n  token: adm_destination_token\n"), 0600); err != nil {
+		t.Fatalf("seed destination secrets.yml: %v", err)
+	}
+	if err := svc.Restore(RestoreOptions{BackupPath: backupPath, ConfigDir: destConfigDir, DataDir: destDataDir}); err != nil {
+		t.Fatalf("Restore(): %v", err)
+	}
+
+	secrets, err := os.ReadFile(filepath.Join(destConfigDir, "secrets.yml"))
+	if err != nil {
+		t.Fatalf("read restored secrets.yml: %v", err)
+	}
+	if got := serverToken(secrets); got != "adm_destination_token" {
+		t.Errorf("restored server.token = %q, want destination token", got)
+	}
+	secretInfo, err := os.Stat(filepath.Join(destConfigDir, "secrets.yml"))
+	if err != nil {
+		t.Fatalf("stat restored secrets.yml: %v", err)
+	}
+	if got := secretInfo.Mode().Perm(); got != 0600 {
+		t.Errorf("restored secrets.yml mode = %04o, want 0600", got)
+	}
+	configInfo, err := os.Stat(filepath.Join(destConfigDir, "server.yml"))
+	if err != nil {
+		t.Fatalf("stat restored server.yml: %v", err)
+	}
+	if got := configInfo.Mode().Perm(); got != 0644 {
+		t.Errorf("restored server.yml mode = %04o, want 0644", got)
 	}
 }
 

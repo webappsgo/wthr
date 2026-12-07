@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -35,37 +36,43 @@ import (
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/paths"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/util"
 )
 
 // SAMLProviderConfig contains the operator-controlled settings for one SAML IdP.
 type SAMLProviderConfig struct {
-	Name                 string              `json:"name" yaml:"name"`
-	DisplayName          string              `json:"display_name" yaml:"display_name"`
-	IDPMetadataURL       string              `json:"idp_metadata_url" yaml:"idp_metadata_url"`
-	IDPMetadataXML       string              `json:"idp_metadata_xml,omitempty" yaml:"idp_metadata_xml,omitempty"`
-	SPEntityID           string              `json:"sp_entity_id" yaml:"sp_entity_id"`
-	ACSURL               string              `json:"acs_url" yaml:"acs_url"`
-	WantAssertionsSigned bool                `json:"want_assertions_signed" yaml:"want_assertions_signed"`
-	SignRequests         bool                `json:"sign_requests" yaml:"sign_requests"`
-	ClockSkew            string              `json:"clock_skew" yaml:"clock_skew"`
-	AutoRegister         bool                `json:"auto_register" yaml:"auto_register"`
-	AttributeMapping     SAMLAttributeMap    `json:"attribute_mapping" yaml:"attribute_mapping"`
-	UsernameResolution   SAMLUsernameConfig  `json:"username_resolution" yaml:"username_resolution"`
-	AdminGroups          []string            `json:"admin_groups" yaml:"admin_groups"`
-	RoleMapping          map[string][]string `json:"role_mapping" yaml:"role_mapping"`
-	NameIDFormat         string              `json:"nameid_format" yaml:"nameid_format"`
-	AutoGenerateCert     bool                `json:"auto_generate_cert" yaml:"auto_generate_cert"`
-	SPCertPath           string              `json:"sp_cert_path" yaml:"sp_cert_path"`
-	SPKeyPath            string              `json:"sp_key_path" yaml:"sp_key_path"`
-	CertExpiryDays       int                 `json:"cert_expiry_days" yaml:"cert_expiry_days"`
-	SLOEnabled           bool                `json:"slo_enabled" yaml:"slo_enabled"`
-	IDPSLOURL            string              `json:"idp_slo_url" yaml:"idp_slo_url"`
-	AllowIDPInitiated    bool                `json:"allow_idp_initiated" yaml:"allow_idp_initiated"`
+	Name                       string              `json:"name" yaml:"name"`
+	DisplayName                string              `json:"display_name" yaml:"display_name"`
+	IDPMetadataURL             string              `json:"idp_metadata_url" yaml:"idp_metadata_url"`
+	IDPMetadataXML             string              `json:"idp_metadata_xml,omitempty" yaml:"idp_metadata_xml,omitempty"`
+	SPEntityID                 string              `json:"sp_entity_id" yaml:"sp_entity_id"`
+	ACSURL                     string              `json:"acs_url" yaml:"acs_url"`
+	WantAssertionsSigned       bool                `json:"want_assertions_signed" yaml:"want_assertions_signed"`
+	SignRequests               bool                `json:"sign_requests" yaml:"sign_requests"`
+	ClockSkew                  string              `json:"clock_skew" yaml:"clock_skew"`
+	AutoRegister               bool                `json:"auto_register" yaml:"auto_register"`
+	AttributeMapping           SAMLAttributeMap    `json:"attribute_mapping" yaml:"attribute_mapping"`
+	UsernameResolution         SAMLUsernameConfig  `json:"username_resolution" yaml:"username_resolution"`
+	AdminGroups                []string            `json:"admin_groups" yaml:"admin_groups"`
+	RoleMapping                map[string][]string `json:"role_mapping" yaml:"role_mapping"`
+	NameIDFormat               string              `json:"nameid_format" yaml:"nameid_format"`
+	AutoGenerateCert           bool                `json:"auto_generate_cert" yaml:"auto_generate_cert"`
+	SPCertPath                 string              `json:"sp_cert_path" yaml:"sp_cert_path"`
+	SPKeyPath                  string              `json:"sp_key_path" yaml:"sp_key_path"`
+	CertExpiryDays             int                 `json:"cert_expiry_days" yaml:"cert_expiry_days"`
+	PreviousSPCertificate      string              `json:"sp_previous_certificate,omitempty" yaml:"sp_previous_certificate,omitempty"`
+	PreviousSPCertificateUntil string              `json:"sp_previous_certificate_until,omitempty" yaml:"sp_previous_certificate_until,omitempty"`
+	SLOEnabled                 bool                `json:"slo_enabled" yaml:"slo_enabled"`
+	IDPSLOURL                  string              `json:"idp_slo_url" yaml:"idp_slo_url"`
+	AllowIDPInitiated          bool                `json:"allow_idp_initiated" yaml:"allow_idp_initiated"`
 }
 
-var samlClockSkewMu sync.Mutex
+var (
+	samlClockSkewMu sync.Mutex
+	samlSPKeyPairMu sync.Mutex
+)
 
 type SAMLAttributeMap struct {
 	Username   string `json:"username" yaml:"username"`
@@ -78,6 +85,17 @@ type SAMLAttributeMap struct {
 type SAMLUsernameConfig struct {
 	Mode                    string `json:"mode" yaml:"mode"`
 	AllowCustomOnFirstLogin bool   `json:"allow_custom_on_first_login" yaml:"allow_custom_on_first_login"`
+}
+
+func (p *SAMLProviderConfig) ActivePreviousSPCertificate(now time.Time) string {
+	if p == nil || strings.TrimSpace(p.PreviousSPCertificate) == "" {
+		return ""
+	}
+	until, err := time.Parse(time.RFC3339, p.PreviousSPCertificateUntil)
+	if err != nil || !until.After(now) {
+		return ""
+	}
+	return p.PreviousSPCertificate
 }
 
 // SAMLService resolves named provider configurations and builds validated SPs.
@@ -178,7 +196,7 @@ func (s *SAMLService) ServiceProvider(ctx context.Context, p *SAMLProviderConfig
 	}
 	if strings.TrimSpace(p.SPCertPath) != "" || strings.TrimSpace(p.SPKeyPath) != "" {
 		if _, _, err := LoadSAMLSPKeyPairFiles(p.SPCertPath, p.SPKeyPath); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("SAML provider %q SP certificate %q and private key %q: %w", p.Name, resolveSAMLSPPath(p.SPCertPath), resolveSAMLSPPath(p.SPKeyPath), err)
 		}
 	} else if p.AutoGenerateCert {
 		if err := s.ensureSAMLSPCertificate(p); err != nil {
@@ -217,10 +235,10 @@ func (s *SAMLService) ServiceProvider(ctx context.Context, p *SAMLProviderConfig
 	if strings.TrimSpace(p.SPCertPath) != "" || strings.TrimSpace(p.SPKeyPath) != "" {
 		signer, cert, err = LoadSAMLSPKeyPairFiles(p.SPCertPath, p.SPKeyPath)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("SAML provider %q SP certificate %q and private key %q: %w", p.Name, resolveSAMLSPPath(p.SPCertPath), resolveSAMLSPPath(p.SPKeyPath), err)
 		}
 	} else {
-		keyPEM, readErr := config.ReadSecret("server.auth.saml.providers." + p.Name + ".sp_private_key")
+		keyPEM, readErr := ReadSAMLSPPrivateKeySecret(p.Name)
 		if readErr != nil || keyPEM == "" {
 			return nil, errors.New("SAML SP signing key is not configured")
 		}
@@ -388,27 +406,149 @@ func ParseSAMLLogoutRequestIdentity(r *http.Request) (*SAMLParsedLogoutRequestId
 	return &SAMLParsedLogoutRequestIdentity{ID: request.ID, NameID: request.NameID.Value}, nil
 }
 
-// ensureSAMLSPCertificate rotates generated keys before they expire. It keeps
-// concurrent metadata and login requests from replacing the same keypair.
+// ensureSAMLSPCertificate creates the generated keypair once and reuses it.
 func (s *SAMLService) ensureSAMLSPCertificate(p *SAMLProviderConfig) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	days := p.CertExpiryDays
 	if days <= 0 || days > 36500 {
 		days = 3650
 	}
-	rotateBefore := 30 * 24 * time.Hour
-	if configured := time.Duration(days) * 24 * time.Hour / 3; configured < rotateBefore {
-		rotateBefore = configured
-	}
-	if rotateBefore < time.Hour {
-		rotateBefore = time.Hour
-	}
-	info, err := GetSAMLSPCertificateInfo(p.Name)
-	if err == nil && time.Until(info.ExpiresAt) > rotateBefore {
+	return EnsureSAMLSPKeyPair(p.Name, days)
+}
+
+func (s *SAMLService) RotateExpiringSAMLSPCertificates() error {
+	providers := s.Providers()
+	if len(providers) == 0 {
 		return nil
 	}
-	return GenerateSAMLSPKeyPair(p.Name, days)
+	now := time.Now().UTC()
+	changed := false
+	for i := range providers {
+		p := &providers[i]
+		if p.PreviousSPCertificate != "" {
+			until, err := time.Parse(time.RFC3339, p.PreviousSPCertificateUntil)
+			if err != nil || !until.After(now) {
+				p.PreviousSPCertificate = ""
+				p.PreviousSPCertificateUntil = ""
+				changed = true
+			}
+		}
+	}
+	if changed {
+		if err := s.saveProviders(providers); err != nil {
+			return fmt.Errorf("remove expired SAML SP certificate overlaps: %w", err)
+		}
+	}
+	for i := range providers {
+		p := &providers[i]
+		if !p.AutoGenerateCert || strings.TrimSpace(p.SPCertPath) != "" || strings.TrimSpace(p.SPKeyPath) != "" {
+			continue
+		}
+		currentPEM, err := config.ReadSecret("server.auth.saml.providers." + p.Name + ".sp_certificate")
+		if err != nil || currentPEM == "" {
+			if err == nil {
+				err = errors.New("generated SAML SP certificate is missing")
+			}
+			return fmt.Errorf("read SAML provider %q certificate for rotation: %w", p.Name, err)
+		}
+		if p.PreviousSPCertificate != "" && p.PreviousSPCertificate != currentPEM {
+			continue
+		}
+		info, err := GetSAMLSPCertificateInfo(p.Name)
+		if err != nil {
+			return fmt.Errorf("inspect SAML provider %q certificate for rotation: %w", p.Name, err)
+		}
+		days := p.CertExpiryDays
+		if days <= 0 || days > 36500 {
+			days = 3650
+		}
+		rotateBefore := 30 * 24 * time.Hour
+		if configured := time.Duration(days) * 24 * time.Hour / 10; configured < rotateBefore {
+			rotateBefore = configured
+		}
+		if info.ExpiresAt.Sub(now) > rotateBefore {
+			continue
+		}
+		if err := s.RotateSAMLSPProvider(p.Name); err != nil {
+			return fmt.Errorf("rotate SAML provider %q certificate: %w", p.Name, err)
+		}
+	}
+	return nil
+}
+
+func (s *SAMLService) RotateSAMLSPProvider(provider string) error {
+	samlSPKeyPairMu.Lock()
+	defer samlSPKeyPairMu.Unlock()
+	if !validSAMLProviderName(provider) {
+		return errors.New("invalid SAML provider name")
+	}
+	providers := s.Providers()
+	found := false
+	for i := range providers {
+		if providers[i].Name != provider {
+			continue
+		}
+		if !providers[i].AutoGenerateCert || strings.TrimSpace(providers[i].SPCertPath) != "" || strings.TrimSpace(providers[i].SPKeyPath) != "" {
+			return errors.New("operator-supplied SAML keys cannot be rotated automatically")
+		}
+		certificate, err := config.ReadSecret("server.auth.saml.providers." + provider + ".sp_certificate")
+		if err != nil || certificate == "" {
+			if err == nil {
+				err = errors.New("generated SAML SP certificate is missing")
+			}
+			return err
+		}
+		providers[i].PreviousSPCertificate = certificate
+		providers[i].PreviousSPCertificateUntil = time.Now().UTC().Add(7 * 24 * time.Hour).Format(time.RFC3339)
+		found = true
+		break
+	}
+	if !found {
+		return fmt.Errorf("SAML provider %q not found", provider)
+	}
+	if err := s.saveProviders(providers); err != nil {
+		return fmt.Errorf("save SAML provider certificate overlap: %w", err)
+	}
+	days := 3650
+	for _, p := range providers {
+		if p.Name == provider && p.CertExpiryDays > 0 && p.CertExpiryDays <= 36500 {
+			days = p.CertExpiryDays
+			break
+		}
+	}
+	return generateSAMLSPKeyPair(provider, days)
+}
+
+func NotifySAMLRotationFailure(cause error) error {
+	if cause == nil {
+		return nil
+	}
+	store := database.GetUsersStore()
+	if store == nil {
+		return errors.New("users database is unavailable for SAML rotation notice")
+	}
+	rows, err := database.QueryContext(context.Background(), store, database.TimeoutSimpleSelect, `SELECT id FROM admins WHERE is_active = 1`)
+	if err != nil {
+		return fmt.Errorf("list administrators for SAML rotation notice: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	model := &models.AdminNotificationModel{Store: store}
+	for rows.Next() {
+		var adminID int64
+		if err := rows.Scan(&adminID); err != nil {
+			return fmt.Errorf("read administrator for SAML rotation notice: %w", err)
+		}
+		if _, err := model.CreateAdminNotification(int(adminID), models.NotificationTypeError, models.NotificationDisplayCenter, "SAML certificate rotation failed", "A generated SAML service-provider certificate could not be rotated. The server will retry at the next daily run.", nil); err != nil {
+			return fmt.Errorf("create SAML rotation notice: %w", err)
+		}
+	}
+	return rows.Err()
+}
+
+func (s *SAMLService) saveProviders(providers []SAMLProviderConfig) error {
+	if err := config.WriteSetting("server.auth.saml.providers", providers); err != nil {
+		return err
+	}
+	return s.settings.SetJSON("server.auth.saml.providers", providers)
 }
 
 func validSAMLHTTPURL(raw string) bool {
@@ -417,20 +557,22 @@ func validSAMLHTTPURL(raw string) bool {
 }
 
 // LoadSAMLSPKeyPairFiles loads operator-supplied signing material. The private
-// key must be a regular, non-symlink file with owner-read-only permissions;
+// key must be a regular, non-symlink file with service-user-only permissions;
 // the public certificate may be readable by other users but must not be
 // writable by group or others.
 func LoadSAMLSPKeyPairFiles(certPath, keyPath string) (*rsa.PrivateKey, *x509.Certificate, error) {
 	if strings.TrimSpace(certPath) == "" || strings.TrimSpace(keyPath) == "" {
 		return nil, nil, errors.New("both SP certificate and private-key paths are required")
 	}
+	certPath = resolveSAMLSPPath(certPath)
+	keyPath = resolveSAMLSPPath(keyPath)
 	certPEM, err := readSAMLSPFile(certPath, false)
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid SAML SP certificate file")
+		return nil, nil, fmt.Errorf("invalid SAML SP certificate file %q: %w", certPath, err)
 	}
 	keyPEM, err := readSAMLSPFile(keyPath, true)
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid SAML SP private-key file")
+		return nil, nil, fmt.Errorf("invalid SAML SP private-key file %q: %w", keyPath, err)
 	}
 	key, err := parseSAMLPrivateKey(keyPEM)
 	if err != nil {
@@ -444,6 +586,17 @@ func LoadSAMLSPKeyPairFiles(certPath, keyPath string) (*rsa.PrivateKey, *x509.Ce
 		return nil, nil, err
 	}
 	return key, cert, nil
+}
+
+func resolveSAMLSPPath(path string) string {
+	return resolveSAMLSPPathUnder(path, paths.GetSSLDir())
+}
+
+func resolveSAMLSPPathUnder(path, sslDir string) string {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	return filepath.Join(sslDir, filepath.Clean(path))
 }
 
 func readSAMLSPFile(path string, private bool) ([]byte, error) {
@@ -464,8 +617,13 @@ func readSAMLSPFile(path string, private bool) ([]byte, error) {
 		return nil, errors.New("SAML key material changed while opening")
 	}
 	if private {
-		if info.Mode().Perm() != 0400 && info.Mode().Perm() != 0600 {
-			return nil, errors.New("SAML private key must have mode 0400 or 0600")
+		if err := file.Chmod(0600); err != nil {
+			return nil, fmt.Errorf("repair SAML private-key mode: %w", err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := file.Chown(os.Getuid(), os.Getgid()); err != nil {
+				return nil, fmt.Errorf("repair SAML private-key owner: %w", err)
+			}
 		}
 	} else if info.Mode().Perm()&0022 != 0 {
 		return nil, errors.New("SAML certificate file must not be group or world writable")
@@ -588,7 +746,7 @@ func (s *SAMLService) idpMetadata(ctx context.Context, p *SAMLProviderConfig) (*
 		if parseErr != nil || u.Scheme != "https" || u.Host == "" {
 			return nil, errors.New("SAML metadata URL must be a valid HTTPS URL")
 		}
-		client := &http.Client{Timeout: 10 * time.Second}
+		client := NewOutboundHTTPClient(ctx, 10*time.Second)
 		metadata, err = samlsp.FetchMetadata(ctx, client, *u)
 	}
 	if err != nil {
@@ -603,9 +761,51 @@ func (s *SAMLService) idpMetadata(ctx context.Context, p *SAMLProviderConfig) (*
 	return metadata, nil
 }
 
-// GenerateSAMLSPKeyPair creates a self-signed SP certificate and persists both
-// PEM values in the secrets store, never in ordinary YAML settings.
+// GenerateSAMLSPKeyPair replaces a self-signed SP keypair for explicit rotation.
 func GenerateSAMLSPKeyPair(provider string, expiryDays int) error {
+	samlSPKeyPairMu.Lock()
+	defer samlSPKeyPairMu.Unlock()
+	return generateSAMLSPKeyPair(provider, expiryDays)
+}
+
+// EnsureSAMLSPKeyPair creates a provider keypair only when no key is stored.
+func EnsureSAMLSPKeyPair(provider string, expiryDays int) error {
+	samlSPKeyPairMu.Lock()
+	defer samlSPKeyPairMu.Unlock()
+	if !validSAMLProviderName(provider) {
+		return errors.New("invalid SAML provider name")
+	}
+	sealedKey, err := ReadSAMLSPPrivateKeySecret(provider)
+	if err != nil {
+		return err
+	}
+	if sealedKey != "" {
+		cfg := config.GetGlobalConfig()
+		if cfg == nil || strings.TrimSpace(cfg.Server.Security.EncryptionKey) == "" {
+			return errors.New("SAML private-key encryption is not configured")
+		}
+		keyPEM, err := util.DecryptAtRest(cfg.Server.Security.EncryptionKey, sealedKey)
+		if err != nil {
+			return errors.New("SAML SP signing key could not be decrypted")
+		}
+		key, err := parseSAMLPrivateKey([]byte(keyPEM))
+		if err != nil {
+			return err
+		}
+		certPEM, err := config.ReadSecret("server.auth.saml.providers." + provider + ".sp_certificate")
+		if err != nil {
+			return err
+		}
+		cert, err := parseSAMLSPCertificate([]byte(certPEM))
+		if err != nil {
+			return err
+		}
+		return validateSAMLKeyPair(key, cert)
+	}
+	return generateSAMLSPKeyPair(provider, expiryDays)
+}
+
+func generateSAMLSPKeyPair(provider string, expiryDays int) error {
 	if !validSAMLProviderName(provider) {
 		return errors.New("invalid SAML provider name")
 	}
@@ -639,10 +839,39 @@ func GenerateSAMLSPKeyPair(provider string, expiryDays int) error {
 	if err != nil {
 		return err
 	}
-	if err := config.WriteSecret(prefix+"sp_private_key", sealedKey); err != nil {
-		return err
+	return config.WriteSecretValues(map[string]string{
+		prefix + "sp_private_key_pem": sealedKey,
+		prefix + "sp_certificate":     string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+	})
+}
+
+// ReadSAMLSPPrivateKeySecret migrates the prior secret name and removes it so
+// each generated key has one canonical storage path.
+func ReadSAMLSPPrivateKeySecret(provider string) (string, error) {
+	if !validSAMLProviderName(provider) {
+		return "", errors.New("invalid SAML provider name")
 	}
-	return config.WriteSecret(prefix+"sp_certificate", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+	prefix := "server.auth.saml.providers." + provider + "."
+	canonical, err := config.ReadSecret(prefix + "sp_private_key_pem")
+	if err != nil {
+		return "", err
+	}
+	legacy, err := config.ReadSecret(prefix + "sp_private_key")
+	if err != nil {
+		return "", err
+	}
+	if canonical == "" && legacy != "" {
+		canonical = legacy
+		if err := config.WriteSecret(prefix+"sp_private_key_pem", canonical); err != nil {
+			return "", err
+		}
+	}
+	if legacy != "" {
+		if err := config.DeleteSecret(prefix + "sp_private_key"); err != nil {
+			return "", err
+		}
+	}
+	return canonical, nil
 }
 
 type SAMLSPCertificateInfo struct {
@@ -667,11 +896,13 @@ func GetSAMLSPCertificateInfoForConfig(provider *SAMLProviderConfig) (*SAMLSPCer
 		return nil, errors.New("SAML provider is required")
 	}
 	if strings.TrimSpace(provider.SPCertPath) != "" || strings.TrimSpace(provider.SPKeyPath) != "" {
-		certPEM, err := readSAMLSPFile(provider.SPCertPath, false)
+		certPath := resolveSAMLSPPath(provider.SPCertPath)
+		keyPath := resolveSAMLSPPath(provider.SPKeyPath)
+		certPEM, err := readSAMLSPFile(certPath, false)
 		if err != nil {
 			return nil, err
 		}
-		keyPEM, err := readSAMLSPFile(provider.SPKeyPath, true)
+		keyPEM, err := readSAMLSPFile(keyPath, true)
 		if err != nil {
 			return nil, err
 		}
@@ -705,8 +936,63 @@ func samlSPCertificateInfo(cert *x509.Certificate) *SAMLSPCertificateInfo {
 }
 
 func MarshalSAMLMetadata(sp *saml.ServiceProvider) ([]byte, error) {
+	return MarshalSAMLMetadataWithPreviousCertificate(sp, "")
+}
+
+func MarshalSAMLMetadataWithPreviousCertificate(sp *saml.ServiceProvider, previousCertificatePEM string) ([]byte, error) {
 	if sp == nil {
 		return nil, errors.New("SAML service provider is required")
 	}
-	return xml.MarshalIndent(sp.Metadata(), "", "  ")
+	data, err := xml.MarshalIndent(sp.Metadata(), "", "  ")
+	if err != nil || strings.TrimSpace(previousCertificatePEM) == "" {
+		return data, err
+	}
+	return appendPreviousSAMLSPCertificate(data, previousCertificatePEM)
+}
+
+func appendPreviousSAMLSPCertificate(data []byte, previousCertificatePEM string) ([]byte, error) {
+	block, _ := pem.Decode([]byte(previousCertificatePEM))
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil, errors.New("invalid previous SAML SP certificate")
+	}
+	previous, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, errors.New("invalid previous SAML SP certificate")
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	var output bytes.Buffer
+	encoder := xml.NewEncoder(&output)
+	published := false
+	for {
+		token, decodeErr := decoder.Token()
+		if decodeErr == io.EOF {
+			break
+		}
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		if end, ok := token.(xml.EndElement); ok && end.Name.Local == "X509Data" {
+			published = true
+			start := xml.StartElement{Name: xml.Name{Space: end.Name.Space, Local: "X509Certificate"}}
+			if err := encoder.EncodeToken(start); err != nil {
+				return nil, err
+			}
+			if err := encoder.EncodeToken(xml.CharData([]byte(base64.StdEncoding.EncodeToString(previous.Raw)))); err != nil {
+				return nil, err
+			}
+			if err := encoder.EncodeToken(start.End()); err != nil {
+				return nil, err
+			}
+		}
+		if err := encoder.EncodeToken(token); err != nil {
+			return nil, err
+		}
+	}
+	if err := encoder.Flush(); err != nil {
+		return nil, err
+	}
+	if !published {
+		return nil, errors.New("SAML metadata has no certificate descriptor")
+	}
+	return output.Bytes(), nil
 }

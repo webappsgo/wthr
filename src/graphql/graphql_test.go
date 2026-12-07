@@ -1,18 +1,17 @@
 package graphql
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/handler"
-	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -128,7 +127,11 @@ func TestThemeCSS_DarkAndLightDiffer(t *testing.T) {
 }
 
 func TestGraphQLHandlerExecutesHealthAndSchemaIntrospection(t *testing.T) {
-	server := NewServer(NewResolver(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil))
+	publicRouter := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"project":{"name":"wthr","tagline":"","description":""},"status":"healthy","version":"test","go_version":"go","build":{"commit":"","date":""},"uptime":"1s","mode":"server","timestamp":"2026-01-01T00:00:00Z","cluster":{"enabled":false},"features":{"tor":{"enabled":false,"running":false,"status":"disabled","hostname":""},"i2p":{"enabled":false,"running":false,"status":"disabled","hostname":"","provider":""},"geoip":"disabled","multi_user":false},"checks":[],"stats":[]}`))
+	})
+	server := NewServer(NewResolver(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, publicRouter))
 	handler := GraphQLHandler(server)
 	queries := []struct {
 		name  string
@@ -136,14 +139,11 @@ func TestGraphQLHandlerExecutesHealthAndSchemaIntrospection(t *testing.T) {
 		check func(map[string]interface{}) bool
 	}{
 		{
-			name: "health",
-			query: `query { health { status message database { status latency error } memory { used total percentage } disk { used total percentage } ` +
-				`ssl { enabled expiresAt daysRemaining } scheduler { running tasks lastRun } sessions { active total } ` +
-				`requests { total perSecond } locationDatabases { countries { loaded count lastUpdated } cities { loaded count lastUpdated } ` +
-				`zipcodes { loaded count lastUpdated } geoip { loaded count lastUpdated } } uptime timestamp } }`,
+			name:  "health",
+			query: `query { health { status project { name } version checks { name status } stats { name value } } }`,
 			check: func(data map[string]interface{}) bool {
 				health, ok := data["health"].(map[string]interface{})
-				return ok && health["status"] != nil && health["memory"] != nil
+				return ok && health["status"] == "healthy" && health["project"] != nil
 			},
 		},
 		{
@@ -188,6 +188,166 @@ func TestGraphQLHandlerExecutesHealthAndSchemaIntrospection(t *testing.T) {
 				t.Fatalf("GraphQL response data failed check: %#v", result.Data)
 			}
 		})
+	}
+}
+
+func TestGraphQLIntrospectionExposesCompleteTypeMetadata(t *testing.T) {
+	server := NewServer(NewResolver(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil))
+	handler := GraphQLHandler(server)
+	query := `query {
+		__schema {
+			types {
+				kind name description specifiedByURL isOneOf
+				fields(includeDeprecated: true) {
+					name description isDeprecated deprecationReason
+					args(includeDeprecated: true) {
+						name description defaultValue isDeprecated deprecationReason
+						type { kind name ofType { kind name ofType { kind name ofType { kind name } } } }
+					}
+					type { kind name ofType { kind name ofType { kind name ofType { kind name } } } }
+				}
+				interfaces { kind name ofType { kind name } }
+				possibleTypes { kind name ofType { kind name } }
+				enumValues(includeDeprecated: true) { name description isDeprecated deprecationReason }
+				inputFields(includeDeprecated: true) {
+					name description defaultValue isDeprecated deprecationReason
+					type { kind name ofType { kind name ofType { kind name ofType { kind name } } } }
+				}
+			}
+			directives {
+				name description isRepeatable locations
+				args(includeDeprecated: true) {
+					name description defaultValue isDeprecated deprecationReason
+					type { kind name ofType { kind name ofType { kind name } } }
+				}
+			}
+		}
+	}`
+	body, err := json.Marshal(map[string]string{"query": query})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(string(body)))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GraphQL status = %d, body=%s", response.Code, response.Body.String())
+	}
+	var result struct {
+		Data   map[string]json.RawMessage `json:"data"`
+		Errors []json.RawMessage          `json:"errors"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode GraphQL response: %v; body=%s", err, response.Body.String())
+	}
+	if len(result.Errors) > 0 {
+		t.Fatalf("GraphQL introspection errors: %s", response.Body.String())
+	}
+	var schema struct {
+		Types []json.RawMessage `json:"types"`
+	}
+	if err := json.Unmarshal(result.Data["__schema"], &schema); err != nil {
+		t.Fatalf("decode introspection schema: %v", err)
+	}
+	if len(schema.Types) == 0 {
+		t.Fatal("complete introspection returned no schema types")
+	}
+}
+
+func TestGraphQLRejectsQueriesOverComplexityLimit(t *testing.T) {
+	var query strings.Builder
+	query.WriteString("query {")
+	for index := 0; index < 100; index++ {
+		fmt.Fprintf(&query, " health%d: health { project { name tagline description } status features { geoip multiUser } checks { name status message } stats { name value } }", index)
+	}
+	query.WriteByte('}')
+	for _, method := range []string{http.MethodPost, http.MethodGet} {
+		t.Run(method, func(t *testing.T) {
+			var request *http.Request
+			if method == http.MethodPost {
+				body, err := json.Marshal(map[string]string{"query": query.String()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				request = httptest.NewRequest(method, "/graphql", strings.NewReader(string(body)))
+				request.Header.Set("Content-Type", "application/json")
+			} else {
+				values := url.Values{"query": []string{query.String()}}
+				request = httptest.NewRequest(method, "/graphql?"+values.Encode(), nil)
+			}
+			handler := GraphQLHandler(NewServer(NewResolver(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("complex query status = %d, want %d; body=%s", response.Code, http.StatusUnprocessableEntity, response.Body.String())
+			}
+			var result struct {
+				Errors []struct {
+					Extensions struct {
+						Code   string `json:"code"`
+						Status int    `json:"status"`
+					} `json:"extensions"`
+				} `json:"errors"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatalf("decode complexity error: %v; body=%s", err, response.Body.String())
+			}
+			if len(result.Errors) != 1 || result.Errors[0].Extensions.Code != complexityLimitErrorCode || result.Errors[0].Extensions.Status != http.StatusUnprocessableEntity {
+				t.Fatalf("complexity error = %#v, want code %s and status %d", result.Errors, complexityLimitErrorCode, http.StatusUnprocessableEntity)
+			}
+		})
+	}
+}
+
+func TestGraphQLSevereWeatherDetailDispatchesToPublicAPI(t *testing.T) {
+	publicRouter := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("public API method = %q, want GET", r.Method)
+		}
+		if got, want := r.URL.Path, "/api/v1/severe-weather/alert-1"; got != want {
+			t.Errorf("public API path = %q, want %q", got, want)
+		}
+		if got := r.Header.Get("Accept"); got != "application/json" {
+			t.Errorf("public API Accept = %q, want application/json", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"ok":true,"alert":{"id":"alert-1","headline":"Severe weather"}}}`))
+	})
+	handler := GraphQLHandler(NewServer(NewResolver(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, publicRouter)))
+	body, err := json.Marshal(map[string]string{"query": `{ severeWeatherId(apiVersion: "v1", id: "alert-1") { ok alert { id headline } } }`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(string(body)))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GraphQL status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var result struct {
+		Data   map[string]json.RawMessage `json:"data"`
+		Errors []json.RawMessage          `json:"errors"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode GraphQL response: %v; body = %s", err, response.Body.String())
+	}
+	if len(result.Errors) != 0 {
+		t.Fatalf("GraphQL errors = %s", response.Body.String())
+	}
+	var detail struct {
+		OK    bool `json:"ok"`
+		Alert struct {
+			ID       string `json:"id"`
+			Headline string `json:"headline"`
+		} `json:"alert"`
+	}
+	if err := json.Unmarshal(result.Data["severeWeatherId"], &detail); err != nil {
+		t.Fatalf("decode severe-weather detail: %v", err)
+	}
+	if !detail.OK || detail.Alert.ID != "alert-1" || detail.Alert.Headline != "Severe weather" {
+		t.Fatalf("unexpected severe-weather detail: %+v", detail)
 	}
 }
 
@@ -278,109 +438,57 @@ func TestNewResolver(t *testing.T) {
 	}
 }
 
-// Fixed zones far from UTC in both directions, so the timestamp assertions in
-// this package hold on a host in any timezone: the stored wall-clock text of a
-// west-zone row reads as long past while the instant is still in the future,
-// and an east-zone row reads as far future while its instant has already gone.
-// The zone abbreviations must be three to five upper-case letters ending in T:
-// that is the only shape time.Parse accepts for the trailing "MST" element of
-// the local layout below, so a name like "EST13" would make every fixture
-// written in that zone unparseable and the tests would assert nothing.
-var (
-	graphQLZoneWest = time.FixedZone("WST", -11*60*60)
-	graphQLZoneEast = time.FixedZone("EAST", 13*60*60)
-)
-
-// graphQLLocalTimestampLayout is the layout modernc.org/sqlite writes when a Go
-// time.Time is bound directly, which is how older builds stored expires_at.
-const graphQLLocalTimestampLayout = "2006-01-02 15:04:05.999999999 -0700 MST"
-
-// newGraphQLTimestampTestDB brings up a real DualDB and installs it as the
-// package global, which is what buildGraphQLAdminSessionContext reads through
-// database.GetServerDB().
-func newGraphQLTimestampTestDB(t *testing.T) *database.DualDB {
-	t.Helper()
-	setupGraphQLTestConfig(t)
-	ddb, err := database.InitDualDB(t.TempDir())
-	if err != nil {
-		t.Fatalf("InitDualDB: %v", err)
-	}
-	database.SetGlobalDualDB(ddb)
-	t.Cleanup(func() {
-		database.SetGlobalDualDB(nil)
-		if err := ddb.Close(); err != nil {
-			t.Errorf("close test database: %v", err)
+func TestRenderPlaygroundHTMLIncludesAccessibleLocaleAndTheme(t *testing.T) {
+	html := renderPlaygroundHTML(ThemeLight, "ar", "/api/graphql?query=one&other=two")
+	for _, expected := range []string{
+		`<html lang="ar" dir="rtl" class="theme-light">`,
+		`<main id="main-content" class="site-main"><h1 class="page-title">`,
+		`class="graphiql-container theme-light"`,
+		`data-endpoint="/api/graphql?query=one&amp;other=two"`,
+		`data-query-label=`,
+		`data-variables-label=`,
+		`data-headers-label=`,
+		`/static/js/docs-graphql.js`,
+	} {
+		if !strings.Contains(html, expected) {
+			t.Errorf("playground HTML does not contain %q", expected)
 		}
-	})
-	return ddb
+	}
 }
 
-// TestBuildGraphQLAdminSessionContext_ExpiryIsJudgedByInstantNotText proves the
-// GraphQL admin session lookup decides expiry on the absolute instant in Go
-// rather than by a lexicographic TEXT comparison in SQL.
-//
-// Against the previous "WHERE id = ? AND expires_at > CURRENT_TIMESTAMP" query
-// both zone cases failed: the still-valid west-zone session sorted below
-// CURRENT_TIMESTAMP, produced sql.ErrNoRows and left the request anonymous,
-// while the already-expired east-zone session sorted above it and was handed a
-// full admin context. The unparseable case proves the replacement fails closed.
-func TestBuildGraphQLAdminSessionContext_ExpiryIsJudgedByInstantNotText(t *testing.T) {
-	now := time.Now()
-
-	cases := []struct {
+func TestPlaygroundAssetHandler(t *testing.T) {
+	handler := PlaygroundAssetHandler()
+	tests := []struct {
 		name        string
-		expiresAt   string
-		wantAdmin   bool
-		explanation string
+		path        string
+		contentType string
+		wantStatus  int
+		wantBody    bool
+		wantCache   bool
 	}{
-		{
-			name:        "live-west-zone-text-reads-as-past",
-			expiresAt:   now.Add(time.Hour).In(graphQLZoneWest).Format(graphQLLocalTimestampLayout),
-			wantAdmin:   true,
-			explanation: "session expires an hour from now and must authenticate",
-		},
-		{
-			name:        "expired-east-zone-text-reads-as-future",
-			expiresAt:   now.Add(-time.Hour).In(graphQLZoneEast).Format(graphQLLocalTimestampLayout),
-			wantAdmin:   false,
-			explanation: "session expired an hour ago and must stay anonymous",
-		},
-		{
-			name:        "unparseable-is-rejected",
-			expiresAt:   "whenever-o-clock",
-			wantAdmin:   false,
-			explanation: "an expiry this project cannot parse must fail closed",
-		},
+		{"javascript asset", playgroundAssetPrefix + "vendor/react.production.min.js", "application/javascript; charset=utf-8", http.StatusOK, true, true},
+		{"css asset", playgroundAssetPrefix + "graphiql-theme.css", "text/css; charset=utf-8", http.StatusOK, true, true},
+		{"missing asset", playgroundAssetPrefix + "missing.js", "text/plain; charset=utf-8", http.StatusNotFound, true, false},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			handler(response, request)
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ddb := newGraphQLTimestampTestDB(t)
-
-			admin, err := (&models.AdminModel{Store: ddb.GetUsersStore()}).CreateAdminAccount("sessionadmin", "sessionadmin@example.com", "password123", true)
-			if err != nil {
-				t.Fatalf("create admin: %v", err)
+			if response.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", response.Code, tt.wantStatus)
 			}
-
-			const token = "graphql-zone-safety-session"
-			if _, err := ddb.Server.Exec(`
-				INSERT INTO admin_sessions (id, token_hash, admin_id, ip_address, user_agent, expires_at, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?)
-			`, "00000000-0000-4000-8000-000000000004", models.HashAdminSessionToken(token), admin.ID, "127.0.0.1", "test-agent", tc.expiresAt, now.UTC().Format("2006-01-02 15:04:05")); err != nil {
-				t.Fatalf("seed admin session: %v", err)
+			if got := response.Header().Get("Cache-Control"); tt.wantCache && got != "public, max-age=31536000, immutable" {
+				t.Errorf("Cache-Control = %q", got)
+			} else if !tt.wantCache && got != "" {
+				t.Errorf("Cache-Control = %q, want empty", got)
 			}
-
-			ctx, err := buildGraphQLAdminSessionContext(context.Background(), token)
-			if err != nil {
-				t.Fatalf("buildGraphQLAdminSessionContext: %v", err)
+			if got := response.Header().Get("Content-Type"); got != tt.contentType {
+				t.Errorf("Content-Type = %q, want %q", got, tt.contentType)
 			}
-
-			gotAdminID, gotAdmin := ctx.Value(ctxKeyAdminID).(int)
-			if gotAdmin != tc.wantAdmin {
-				t.Errorf("admin context present = %v, want %v (%s)", gotAdmin, tc.wantAdmin, tc.explanation)
-			}
-			if tc.wantAdmin && gotAdminID != int(admin.ID) {
-				t.Errorf("admin_id = %d, want %d", gotAdminID, admin.ID)
+			if got := response.Body.Len() > 0; got != tt.wantBody {
+				t.Errorf("body nonempty = %t, want %t", got, tt.wantBody)
 			}
 		})
 	}

@@ -1,7 +1,7 @@
 {{template "head" .}}
 
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
 
 
@@ -11,7 +11,7 @@
     <p>{{t .server.Lang "examples.note"}}</p>
 
     <section class="section-card" aria-labelledby="examples-card-2">
-        <h2 class="text-cyan" id="examples-card-2">{{t .server.Lang "examples.console_title"}}</h2>
+        <h2 class="text-muted" id="examples-card-2">{{t .server.Lang "examples.console_title"}}</h2>
         <ul>
             {{range .ConsoleExamples}}
             <li><code>{{.}}</code></li>
@@ -20,7 +20,7 @@
     </section>
 
     <section class="section-card" aria-labelledby="examples-card-1">
-        <h2 class="text-cyan" id="examples-card-1">{{t .server.Lang "examples.json_title"}}</h2>
+        <h2 class="text-muted" id="examples-card-1">{{t .server.Lang "examples.json_title"}}</h2>
         <ul>
             {{range .JSONExamples}}
             <li><code>{{.}}</code></li>
@@ -31,4 +31,6 @@
 
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}

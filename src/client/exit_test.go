@@ -12,11 +12,11 @@ func TestExitCodes(t *testing.T) {
 	}{
 		{"ExitSuccess", 0, ExitSuccess},
 		{"ExitGeneralError", 1, ExitGeneralError},
-		{"ExitConfigError", 2, ExitConfigError},
-		{"ExitConnError", 3, ExitConnError},
-		{"ExitAuthError", 4, ExitAuthError},
-		{"ExitNotFound", 5, ExitNotFound},
-		{"ExitUsageError", 64, ExitUsageError},
+		{"ExitConfigError", 78, ExitConfigError},
+		{"ExitConnError", 69, ExitConnError},
+		{"ExitAuthError", 77, ExitAuthError},
+		{"ExitNotFound", 66, ExitNotFound},
+		{"ExitUsageError", 2, ExitUsageError},
 	}
 
 	for _, tt := range tests {

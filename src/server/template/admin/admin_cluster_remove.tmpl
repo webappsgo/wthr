@@ -5,16 +5,29 @@
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
 <div class="admin-header">
-  <header class="page-header"><h1 class="page-title">Remove This Node</h1></header>
-  <p class="admin-page-intro">This action removes only this node from cluster membership.</p>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.cluster_remove.title"}}</h1></header>
+  <p class="admin-page-intro">{{t $lang "admin.cluster_remove.intro"}}</p>
 </div>
 <section class="admin-section" aria-labelledby="cluster-remove-heading">
-  <h2 id="cluster-remove-heading">Return this node to standalone mode?</h2>
-  <p>Shared database and cache settings will be removed from this node. Its local SQLite database files will be replaced with fresh databases on restart.</p>
-  <form method="post" action="{{$ap}}/cluster/remove">
+  {{if .error}}<div class="alert alert-error" role="alert">{{.error}}</div>{{end}}
+  {{if .removed}}
+  <div class="alert alert-success" role="status">
+    <strong>{{t $lang "admin.cluster_remove.success_title"}}</strong>
+    <p>{{t $lang "admin.cluster_remove.success_message"}}</p>
+  </div>
+  {{else}}
+  <h2 id="cluster-remove-heading">{{t $lang "admin.cluster_remove.confirm_heading"}}</h2>
+  <p>{{t $lang "admin.cluster_remove.data_warning"}}</p>
+  <div class="alert alert-warning" role="alert">
+    <strong>{{t $lang "admin.cluster_remove.stop_service_heading"}}</strong>
+    <p>{{t $lang "admin.cluster_remove.stop_service_warning"}}</p>
+    <p>{{t $lang "admin.cluster_remove.key_rotation_warning"}}</p>
+  </div>
+  <form method="post" action="{{$ap}}/nodes/remove">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-    <button class="btn btn-danger" type="submit">Remove This Node from Cluster</button>
-    <a class="btn btn-secondary" href="{{$ap}}/cluster/nodes">Cancel</a>
+    <button class="btn btn-danger" type="submit">{{t $lang "admin.cluster_remove.confirm_button"}}</button>
+    <a class="btn btn-secondary" href="{{$ap}}/nodes">{{t $lang "admin.cluster_remove.cancel"}}</a>
   </form>
+  {{end}}
 </section>
 {{template "admin_footer" .}}

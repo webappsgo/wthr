@@ -2,6 +2,9 @@ package model
 
 import (
 	"testing"
+	"time"
+
+	"github.com/webappsgo/wthr/src/database"
 )
 
 // TestAdminPasskeyModel_CreateListCountDelete mirrors the user passkey
@@ -114,7 +117,7 @@ func TestAdminPasskeyModel_CreateListCountDelete(t *testing.T) {
 	})
 
 	t.Run("DeleteByID not found", func(t *testing.T) {
-		if err := model.DeleteByID(adminID, 999999); err == nil {
+		if err := model.DeleteByID(adminID, "00000000-0000-4000-8000-000000000001"); err == nil {
 			t.Error("DeleteByID() expected error for missing passkey")
 		}
 	})
@@ -133,5 +136,78 @@ func TestAdminPasskeyModel_GetDB_FallsBackToGlobal(t *testing.T) {
 	fallback := &AdminPasskeyModel{}
 	if fallback.getDB().DB() != db {
 		t.Error("getDB() should fall back to database.GetUsersStore() when DB field is nil")
+	}
+}
+
+func TestAdminPasskeyRecoveryAcknowledgementActivatesOnce(t *testing.T) {
+	db := newModelUsersDB(t)
+	store := database.NewStore(db)
+	admin, err := (&AdminModel{Store: store}).CreateAdminAccount("passkeyack", "passkeyack@example.com", "password123", false)
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	passkeyModel := &AdminPasskeyModel{Store: store}
+	passkey, err := passkeyModel.CreateAdminPasskey(admin.ID, "Recovery key", testCredential(5))
+	if err != nil {
+		t.Fatalf("create passkey: %v", err)
+	}
+	keys, ackID, err := PrepareAdminPasskeyAcknowledgement(store, admin.ID, passkey.StoredID)
+	if err != nil {
+		t.Fatalf("prepare acknowledgement: %v", err)
+	}
+	if len(keys) != 10 || ackID == "" {
+		t.Fatalf("got %d recovery keys and acknowledgement %q", len(keys), ackID)
+	}
+	credentials, err := passkeyModel.ListCredentialsByAdminID(admin.ID)
+	if err != nil || len(credentials) != 0 {
+		t.Fatalf("pending passkey was usable: %d credentials, err=%v", len(credentials), err)
+	}
+	if err := AcknowledgeAdminPasskey(store, admin.ID, "invalid"); err == nil {
+		t.Fatal("invalid acknowledgement accepted")
+	}
+	if err := AcknowledgeAdminPasskey(store, admin.ID, ackID); err != nil {
+		t.Fatalf("acknowledge recovery keys: %v", err)
+	}
+	if err := AcknowledgeAdminPasskey(store, admin.ID, ackID); err == nil {
+		t.Fatal("replayed acknowledgement accepted")
+	}
+	credentials, err = passkeyModel.ListCredentialsByAdminID(admin.ID)
+	if err != nil || len(credentials) != 1 {
+		t.Fatalf("acknowledged passkey not activated: %d credentials, err=%v", len(credentials), err)
+	}
+	renamed, err := passkeyModel.RenameByPublicID(admin.ID, passkey.ID, "  Admin key  ")
+	if err != nil || renamed.Name != "Admin key" {
+		t.Fatalf("rename passkey: %+v, err=%v", renamed, err)
+	}
+	if _, err := passkeyModel.RenameByPublicID(admin.ID, passkey.ID, "bad\nname"); err == nil {
+		t.Fatal("control character in passkey name accepted")
+	}
+}
+
+func TestAdminPasskeyPendingCredentialExpires(t *testing.T) {
+	db := newModelUsersDB(t)
+	store := database.NewStore(db)
+	admin, err := (&AdminModel{Store: store}).CreateAdminAccount("passkeyexpire", "passkeyexpire@example.com", "password123", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	passkeys := &AdminPasskeyModel{Store: store}
+	passkey, err := passkeys.CreateAdminPasskey(admin.ID, "Temporary", testCredential(6))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, acknowledgementID, err := PrepareAdminPasskeyAcknowledgement(store, admin.ID, passkey.StoredID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE recovery_acknowledgements SET expires_at = ? WHERE user_type='admin' AND user_id=? AND credential_kind='passkey'`, time.Now().Add(-time.Minute).UTC().Unix(), admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := AcknowledgeAdminPasskey(store, admin.ID, acknowledgementID); err == nil {
+		t.Fatal("expired acknowledgement accepted")
+	}
+	count, err := passkeys.CountByAdminID(admin.ID)
+	if err != nil || count != 0 {
+		t.Fatalf("expired credential remains: count=%d err=%v", count, err)
 	}
 }

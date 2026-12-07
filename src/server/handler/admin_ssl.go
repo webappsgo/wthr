@@ -17,6 +17,10 @@ import (
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
+func failDNSCheck(w http.ResponseWriter, r *http.Request, _ error) {
+	InternalError(w, r, Translate(r, "errors.admin.ssl.failed_to_obtain_certificate"))
+}
+
 type SSLHandler struct {
 	certsDir  string
 	leService *service.LetsEncryptService
@@ -235,6 +239,7 @@ func (h *SSLHandler) ObtainCertificate(w http.ResponseWriter, r *http.Request) {
 
 	// Obtain certificate
 	cert, err := h.leService.ObtainCertificate(request.Domain, request.AltNames, request.ChallengeType)
+	h.recordSSLAttempt(err)
 	if err != nil {
 		log.Printf("ssl obtain cert error: %v", err)
 		if wantsFormSubmission(r) {
@@ -339,6 +344,7 @@ func (h *SSLHandler) RenewCertificate(w http.ResponseWriter, r *http.Request) {
 
 	// Renew certificate
 	cert, err := h.leService.RenewCertificate(request.Domain, request.ChallengeType)
+	h.recordSSLAttempt(err)
 	if err != nil {
 		log.Printf("ssl renew error: %v", err)
 		if wantsFormSubmission(r) {

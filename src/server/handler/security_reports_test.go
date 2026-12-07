@@ -90,6 +90,24 @@ func TestInvalidSecurityField(t *testing.T) {
 	}
 }
 
+func TestSecurityReportEmailRecipientUsesOnlyConfiguredRoleFallback(t *testing.T) {
+	contact := config.ContactConfig{
+		Admin:    config.ContactRoleConfig{Email: "admin@example.com"},
+		Security: config.ContactRoleConfig{Email: " security@example.com "},
+	}
+	if got, fallback := securityReportEmailRecipient(contact); got != "security@example.com" || fallback {
+		t.Fatalf("security recipient = %q, admin fallback = %t", got, fallback)
+	}
+	contact.Security.Email = ""
+	if got, fallback := securityReportEmailRecipient(contact); got != "admin@example.com" || !fallback {
+		t.Fatalf("empty security recipient resolved to %q, admin fallback = %t", got, fallback)
+	}
+	contact.Admin.Email = ""
+	if got, fallback := securityReportEmailRecipient(contact); got != "" || !fallback {
+		t.Fatalf("empty role recipients resolved to %q, admin fallback = %t", got, fallback)
+	}
+}
+
 func TestSecurityFieldDescriptorsPublishConditionalRules(t *testing.T) {
 	raw, err := json.Marshal(securityFieldSpecs())
 	if err != nil {
@@ -355,7 +373,7 @@ func TestAdminSecurityReportUpdateAndThanks(t *testing.T) {
 	if securityPolicyText() != "Report in good faith." {
 		t.Errorf("policy = %q", securityPolicyText())
 	}
-	post("/server/administration/security/policy", url.Values{"policy": {strings.Repeat("a", 20001)}})
+	post("/server/administration/security/policy", url.Values{"policy": {strings.Repeat("a", 65537)}})
 	if securityPolicyText() != "Report in good faith." {
 		t.Error("an oversized policy must be refused")
 	}

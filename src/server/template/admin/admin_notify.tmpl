@@ -11,19 +11,19 @@
 {{$role := .}}
 <section class="admin-section" aria-labelledby="notify-{{.Key}}-heading">
   <div class="section-header">
-    <h2 id="notify-{{.Key}}-heading">{{t $.lang .TitleKey}}</h2>
+    <h2 id="notify-{{.Key}}-heading" class="section-header-title">{{t $.lang .TitleKey}}</h2>
   </div>
   <form class="settings-form" method="post" action="{{$.admin_path}}/notify">
     <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
     <input type="hidden" name="role" value="{{.Key}}">
     <div class="form-group">
-      <label class="form-label" for="notify-{{.Key}}-email">{{t $.lang "contact.email_label"}}</label>
-      <input class="form-control" id="notify-{{.Key}}-email" name="email" type="email" value="{{.Email}}" autocomplete="email">
+      <label class="form-label form-group-label" for="notify-{{.Key}}-email">{{t $.lang "contact.email_label"}}</label>
+      <input class="input" id="notify-{{.Key}}-email" name="email" type="email" value="{{.Email}}" autocomplete="email">
     </div>
     {{range .Transports}}
     <div class="form-group">
-      <label class="form-label" for="notify-{{$role.Key}}-{{.Name}}">{{.Name}} {{t $.lang "admin.notifications.webhook_url_label"}}</label>
-      <input class="form-control" id="notify-{{$role.Key}}-{{.Name}}" name="webhook_{{.Name}}" type="url" value="{{.URL}}" autocomplete="url">
+      <label class="form-label form-group-label" for="notify-{{$role.Key}}-{{.Name}}">{{.Name}} {{t $.lang "admin.notifications.webhook_url_label"}}</label>
+      <input class="input" id="notify-{{$role.Key}}-{{.Name}}" name="webhook_{{.Name}}" type="url" value="{{.URL}}" autocomplete="url">
     </div>
     {{end}}
     <p class="form-hint">{{t $.lang "admin.notify.secret_help"}}</p>

@@ -4,6 +4,7 @@ package handler
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -73,6 +74,7 @@ type APIPasswordResetRequest struct {
 type APIPasswordResetContext struct {
 	ClientIP string
 	FullHost string
+	Language string
 }
 
 type UserInviteValidationResponse struct {
@@ -121,6 +123,7 @@ type AuthLoginResponse struct {
 }
 
 type AuthRegisterResponse struct {
+	Status               string           `json:"status"`
 	VerificationRequired bool             `json:"verification_required"`
 	Token                string           `json:"token,omitempty"`
 	User                 *AuthUserSummary `json:"user"`
@@ -154,12 +157,18 @@ func validateAuthUser(user *models.User) error {
 	return nil
 }
 
-func createFullAuthSession(db *database.Store, user *models.User) (*AuthLoginResponse, error) {
+func createFullAuthSession(db *database.Store, user *models.User, source ...string) (*AuthLoginResponse, error) {
 	sessionModel := &models.SessionModel{Store: db}
-	session, err := sessionModel.CreateSession(user.ID, authSessionTTLSeconds)
+	loginSource := "local"
+	if len(source) > 0 && source[0] != "" {
+		loginSource = source[0]
+	}
+	session, err := sessionModel.CreateSessionWithSource(user.ID, authSessionTTLSeconds, loginSource)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
+	_ = models.ClearAccountLoginFailures(db, models.OwnerTypeUser, user.ID, time.Now())
+	_ = models.RecordAccountLoginEvent(db, user.ID, "success", time.Now())
 
 	return &AuthLoginResponse{
 		Token:     session.ID,
@@ -189,27 +198,31 @@ func userHasPasskeys(db *database.Store, userID int64) (bool, error) {
 	return passkeyModel.HasPasskeys(userID)
 }
 
-func createPendingTwoFactorSession(db *database.Store, userID int64) (*models.Session, error) {
+func createPendingTwoFactorSession(db *database.Store, userID int64, source ...string) (*models.Session, error) {
 	sessionModel := &models.SessionModel{Store: db}
-	session, err := sessionModel.CreateSession(userID, authPendingSessionTTLSeconds)
+	loginSource := "local"
+	if len(source) > 0 && source[0] != "" {
+		loginSource = source[0]
+	}
+	session, err := sessionModel.CreateSessionWithSource(userID, authPendingSessionTTLSeconds, loginSource)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create pending session: %w", err)
 	}
 
-	if err := sessionModel.UpdateData(session.ID, map[string]interface{}{
+	pendingData := map[string]interface{}{
 		"auth_stage":        authPendingStageTwoFactor,
 		"requires_2fa":      true,
 		"temporary_session": true,
-	}); err != nil {
+	}
+	if len(source) > 0 && source[0] != "" {
+		pendingData["session_source"] = source[0]
+	}
+	if err := sessionModel.UpdateData(session.ID, pendingData); err != nil {
 		_ = sessionModel.DeleteSession(session.ID)
 		return nil, fmt.Errorf("failed to store pending session: %w", err)
 	}
 
-	session.Data = map[string]interface{}{
-		"auth_stage":        authPendingStageTwoFactor,
-		"requires_2fa":      true,
-		"temporary_session": true,
-	}
+	session.Data = pendingData
 	return session, nil
 }
 
@@ -244,9 +257,23 @@ func LoginAPIUser(db *database.Store, req *APILoginRequest, clientIP string) (*A
 	if err != nil {
 		return nil, fmt.Errorf("invalid credentials")
 	}
+	locked, lockErr := models.AccountLocked(db, models.OwnerTypeUser, user.ID, time.Now())
+	if lockErr != nil {
+		return nil, fmt.Errorf("failed to check account lockout")
+	}
+	if locked {
+		return nil, fmt.Errorf("invalid credentials")
+	}
 
 	if !userModel.CheckPassword(user, req.Password) {
+		_ = models.RecordAccountLoginEvent(db, user.ID, "failed", time.Now())
+		if lockErr := models.RecordAccountLoginFailure(db, models.OwnerTypeUser, user.ID, time.Now()); lockErr != nil {
+			return nil, fmt.Errorf("failed to record authentication failure")
+		}
 		return nil, fmt.Errorf("invalid credentials")
+	}
+	if lockErr := models.ClearAccountLoginFailures(db, models.OwnerTypeUser, user.ID, time.Now()); lockErr != nil {
+		return nil, fmt.Errorf("failed to clear authentication failures")
 	}
 
 	if err := validateAuthUser(user); err != nil {
@@ -288,7 +315,7 @@ func LoginAPIUser(db *database.Store, req *APILoginRequest, clientIP string) (*A
 	return response, nil
 }
 
-func loginWithTwoFactorCode(db *database.Store, user *models.User, code string, clientIP string) (*AuthLoginResponse, error) {
+func loginWithTwoFactorCode(db *database.Store, user *models.User, code string, clientIP string, source ...string) (*AuthLoginResponse, error) {
 	secret, err := models.DecryptTwoFactorSecret(user.TwoFactorSecret)
 	if err != nil {
 		return nil, fmt.Errorf("invalid two-factor code")
@@ -296,10 +323,12 @@ func loginWithTwoFactorCode(db *database.Store, user *models.User, code string, 
 
 	verified, err := util.VerifyTOTP(secret, code)
 	if err != nil || !verified {
+		_ = models.RecordAccountLoginFailure(db, models.OwnerTypeUser, user.ID, time.Now())
+		_ = models.RecordAccountLoginEvent(db, user.ID, "failed", time.Now())
 		return nil, fmt.Errorf("invalid two-factor code")
 	}
 
-	response, err := createFullAuthSession(db, user)
+	response, err := createFullAuthSession(db, user, source...)
 	if err != nil {
 		return nil, err
 	}
@@ -309,14 +338,16 @@ func loginWithTwoFactorCode(db *database.Store, user *models.User, code string, 
 	return response, nil
 }
 
-func loginWithRecoveryKey(db *database.Store, user *models.User, recoveryKey string, clientIP string) (*AuthLoginResponse, error) {
+func loginWithRecoveryKey(db *database.Store, user *models.User, recoveryKey string, clientIP string, source ...string) (*AuthLoginResponse, error) {
 	recoveryKeyModel := &models.RecoveryKeyModel{Store: db}
 	verified, err := recoveryKeyModel.VerifyAndUseRecoveryKey(int(user.ID), recoveryKey)
 	if err != nil || !verified {
+		_ = models.RecordAccountLoginFailure(db, models.OwnerTypeUser, user.ID, time.Now())
+		_ = models.RecordAccountLoginEvent(db, user.ID, "failed", time.Now())
 		return nil, fmt.Errorf("invalid recovery key")
 	}
 
-	response, err := createFullAuthSession(db, user)
+	response, err := createFullAuthSession(db, user, source...)
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +379,8 @@ func CompleteAPIUserTwoFactor(db *database.Store, req *API2FARequest, clientIP s
 		return nil, err
 	}
 
-	response, err := loginWithTwoFactorCode(db, user, req.TwoFactorCode, clientIP)
+	source, _ := pendingSession.Data["session_source"].(string)
+	response, err := loginWithTwoFactorCode(db, user, req.TwoFactorCode, clientIP, source)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +407,8 @@ func UseAPIUserRecoveryKey(db *database.Store, req *APIRecoveryUseRequest, clien
 		return nil, err
 	}
 
-	response, err := loginWithRecoveryKey(db, user, req.RecoveryKey, clientIP)
+	source, _ := pendingSession.Data["session_source"].(string)
+	response, err := loginWithRecoveryKey(db, user, req.RecoveryKey, clientIP, source)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +419,7 @@ func UseAPIUserRecoveryKey(db *database.Store, req *APIRecoveryUseRequest, clien
 	return response, nil
 }
 
-func RegisterAPIUser(db *database.Store, req *APIRegisterRequest) (*AuthRegisterResponse, error) {
+func RegisterAPIUser(db *database.Store, req *APIRegisterRequest, request ...*http.Request) (*AuthRegisterResponse, error) {
 	if !config.IsMultiUserEnabled() {
 		return nil, fmt.Errorf("registration is not available")
 	}
@@ -411,7 +444,7 @@ func RegisterAPIUser(db *database.Store, req *APIRegisterRequest) (*AuthRegister
 	}
 
 	userModel := &models.UserModel{Store: db}
-	user, err := userModel.CreateUserAccount(username, req.Email, req.Password, "user")
+	user, err := userModel.CreateUserAccount(username, req.Email, req.Password)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") || strings.Contains(err.Error(), "duplicate key") {
 			return nil, fmt.Errorf("username or email already exists")
@@ -419,13 +452,29 @@ func RegisterAPIUser(db *database.Store, req *APIRegisterRequest) (*AuthRegister
 		return nil, fmt.Errorf("failed to create account")
 	}
 
+	verificationRequired := requiresEmailVerification()
+	if err := setUserRegistrationEmailState(db, user.ID, !verificationRequired); err != nil {
+		return nil, fmt.Errorf("failed to update registration state")
+	}
+	user.EmailVerified = !verificationRequired
+	user.AccountStatus = "active"
+	if verificationRequired {
+		user.AccountStatus = "pending_verification"
+	}
 	response := &AuthRegisterResponse{
-		User: buildAuthUserSummary(user),
+		Status: string(user.AccountStatus),
+		User:   buildAuthUserSummary(user),
 	}
 
-	if requiresEmailVerification() {
-		if _, err := createUserEmailVerification(user.ID, user.Email); err != nil {
+	if verificationRequired {
+		verification, err := createUserEmailVerification(user.ID, user.Email)
+		if err != nil {
 			return nil, fmt.Errorf("failed to start email verification")
+		}
+		if len(request) > 0 && request[0] != nil {
+			if err := sendUserEmailVerification(request[0], user.Email, verification); err != nil {
+				return nil, fmt.Errorf("failed to send email verification")
+			}
 		}
 		response.VerificationRequired = true
 		return response, nil
@@ -472,10 +521,27 @@ func RefreshCurrentUserSession(db *database.Store, session *models.Session, user
 }
 
 func VerifyAPIUserEmail(db *database.Store, req *APIVerifyEmailRequest) error {
+	_, valid, err := VerifyAndConsumeUserEmailVerification(db, req.Token, time.Now())
+	if err != nil {
+		return fmt.Errorf("failed to verify email: %w", err)
+	}
+	if !valid {
+		return fmt.Errorf("invalid or expired verification token")
+	}
+	return nil
+}
+
+// VerifyAndConsumeUserEmailVerification validates and consumes one email
+// verification token, applying the pending address associated with its purpose
+// in the same transaction.
+func VerifyAndConsumeUserEmailVerification(db *database.Store, token string, now time.Time) (int64, bool, error) {
+	verified := false
 	var verification struct {
 		ID        int64
+		UserType  string
 		UserID    int64
 		Email     string
+		Purpose   string
 		ExpiresAt time.Time
 	}
 
@@ -491,41 +557,69 @@ func VerifyAPIUserEmail(db *database.Store, req *APIVerifyEmailRequest) error {
 	// stores models.HashAPIToken(token) — PART 11 forbids keeping a usable
 	// token at rest. Querying the raw value here matched nothing, so no
 	// emailed verification link could ever be redeemed through this endpoint.
-	lookupStage := true
 	err := db.Write(context.Background(), func(tx *sql.Tx) error {
 		var storedExpiresAt interface{}
 		if err := tx.QueryRowContext(context.Background(), `
-			SELECT id, user_id, email, expires_at
+			SELECT id, user_type, user_id, email, purpose, expires_at
 			FROM email_verifications
-			WHERE token = ?
-		`, models.HashAPIToken(strings.TrimSpace(req.Token))).Scan(&verification.ID, &verification.UserID, &verification.Email, &storedExpiresAt); err != nil {
+			WHERE token_hash = ? OR (token_hash IS NULL AND token = ?)
+		`, models.HashAPIToken(strings.TrimSpace(token)), models.HashAPIToken(strings.TrimSpace(token))).Scan(&verification.ID, &verification.UserType, &verification.UserID, &verification.Email, &verification.Purpose, &storedExpiresAt); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
 			return err
 		}
-		if !dbtime.IsAfter(storedExpiresAt, time.Now()) {
-			return fmt.Errorf("verification token expired")
+		if !dbtime.IsAfter(storedExpiresAt, now.UTC()) {
+			return nil
 		}
 		if parsed, ok := dbtime.ParseStoredTimestamp(storedExpiresAt); ok {
 			verification.ExpiresAt = parsed
 		}
-		lookupStage = false
 		// updated_at is canonical UTC text, matching the stored timestamp contract.
-		if _, err := tx.ExecContext(context.Background(), `
-			UPDATE users
-			SET email_verified = 1, updated_at = ?
-			WHERE id = ?
-		`, dbtime.FormatSQLTimestamp(time.Now()), verification.UserID); err != nil {
+		var update string
+		ownerTable := ""
+		switch verification.UserType {
+		case "user":
+			ownerTable = "users"
+		case "admin":
+			ownerTable = "admins"
+		default:
+			return fmt.Errorf("unknown email verification owner")
+		}
+		switch verification.Purpose {
+		case "account":
+			update = `UPDATE ` + ownerTable + ` SET email = ?, email_verified = 1, updated_at = ? WHERE id = ?`
+			if verification.UserType == "user" {
+				update = `UPDATE users SET email = ?, email_verified = 1, account_status = 'active', updated_at = ? WHERE id = ?`
+			}
+		case "notification":
+			update = `UPDATE ` + ownerTable + ` SET notification_email = ?, notification_email_verified = 1, updated_at = ? WHERE id = ?`
+		default:
+			return fmt.Errorf("unknown email verification purpose")
+		}
+		if _, err := tx.ExecContext(context.Background(), update, verification.Email, dbtime.FormatSQLTimestamp(now.UTC()), verification.UserID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(context.Background(), `DELETE FROM email_verifications WHERE id = ?`, verification.ID)
+		_, err := tx.ExecContext(context.Background(), `
+			UPDATE email_verifications SET verified_at = ?, used_at = ?
+			WHERE id = ? AND verified_at IS NULL AND used_at IS NULL
+		`, dbtime.FormatSQLTimestamp(now.UTC()), dbtime.FormatSQLTimestamp(now.UTC()), verification.ID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(context.Background(), `DELETE FROM email_verifications WHERE id = ?`, verification.ID)
+		if err == nil {
+			verified = true
+		}
 		return err
 	})
 	if err != nil {
-		if lookupStage {
-			return fmt.Errorf("invalid or expired verification token")
-		}
-		return fmt.Errorf("failed to verify email")
+		return 0, false, err
 	}
-	return nil
+	if !verified {
+		return 0, false, nil
+	}
+	return verification.UserID, true, nil
 }
 
 // passwordResetGoroutineDone is a test-only synchronization hook, invoked
@@ -552,32 +646,30 @@ func RequestAPIUserPasswordReset(db *database.Store, req *APIPasswordForgotReque
 
 	clientIP := ""
 	fullHost := ""
+	userLang := "en"
 	if resetContext != nil {
 		clientIP = strings.TrimSpace(resetContext.ClientIP)
 		fullHost = strings.TrimSpace(resetContext.FullHost)
+		if language := strings.TrimSpace(resetContext.Language); language != "" {
+			userLang = language
+		}
 	}
 
-	go func(emailAddress string, requestIP string, baseURL string) {
+	go func(emailAddress string, requestIP string, baseURL string, userLang string) {
 		if passwordResetGoroutineDone != nil {
 			defer passwordResetGoroutineDone()
 		}
 
 		var user struct {
-			ID       int64
-			Email    string
-			Language sql.NullString
+			ID    int64
+			Email string
 		}
 
 		err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect, `
-			SELECT id, email, language FROM users WHERE email = ? AND is_active = 1
-		`, emailAddress).Scan(&user.ID, &user.Email, &user.Language)
+			SELECT id, email FROM users WHERE email = ? AND is_active = 1
+		`, emailAddress).Scan(&user.ID, &user.Email)
 		if err != nil {
 			return
-		}
-
-		userLang := user.Language.String
-		if userLang == "" {
-			userLang = "en"
 		}
 
 		token, err := models.GenerateSecureToken(32)
@@ -640,7 +732,7 @@ func RequestAPIUserPasswordReset(db *database.Store, req *APIPasswordForgotReque
 				_ = smtpService.SendEmail(user.Email, subject, body)
 			}
 		}
-	}(email, clientIP, fullHost)
+	}(email, clientIP, fullHost, userLang)
 
 	return nil
 }
@@ -693,6 +785,9 @@ func ResetAPIUserPassword(db *database.Store, req *APIPasswordResetRequest) erro
 			return err
 		}
 		if _, err := tx.ExecContext(context.Background(), `DELETE FROM password_resets WHERE id = ?`, reset.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(context.Background(), `DELETE FROM user_saml_sessions WHERE session_id IN (SELECT id FROM user_sessions WHERE user_id = ?)`, reset.UserID); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(context.Background(), `DELETE FROM user_sessions WHERE user_id = ?`, reset.UserID)
@@ -837,6 +932,11 @@ func CompleteAPIServerInvite(token string, username string, password string) (*S
 // @Failure 403 {object} map[string]interface{} "Account disabled or suspended"
 // @Router /api/v1/server/auth/login [post]
 func (h *AuthAPIHandler) HandleAPILogin(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	recorder := newAuthResponseRecorder(w)
+	w = recorder
+	defer recorder.finish(started)
+
 	var req APILoginRequest
 	if !DecodeAndValidate(w, r, &req) {
 		return
@@ -856,6 +956,9 @@ func (h *AuthAPIHandler) HandleAPILogin(w http.ResponseWriter, r *http.Request) 
 
 		if strings.Contains(err.Error(), "failed to create") || strings.Contains(err.Error(), "failed to store pending session") {
 			status = http.StatusInternalServerError
+		}
+		if status == http.StatusUnauthorized {
+			recordLoginFailure(r, req.Identifier)
 		}
 
 		writeJSON(w, status, map[string]interface{}{
@@ -884,12 +987,17 @@ func (h *AuthAPIHandler) HandleAPILogin(w http.ResponseWriter, r *http.Request) 
 // @Failure 409 {object} map[string]interface{} "Username or email already exists"
 // @Router /api/v1/server/auth/register [post]
 func (h *AuthAPIHandler) HandleAPIRegister(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	recorder := newAuthResponseRecorder(w)
+	w = recorder
+	defer recorder.finish(started)
+
 	var req APIRegisterRequest
 	if !DecodeAndValidate(w, r, &req) {
 		return
 	}
 
-	response, err := RegisterAPIUser(h.DB, &req)
+	response, err := RegisterAPIUser(h.DB, &req, r)
 	if err != nil {
 		status := http.StatusInternalServerError
 		switch err.Error() {
@@ -1083,6 +1191,11 @@ func (h *AuthAPIHandler) HandleAPIRefresh(w http.ResponseWriter, r *http.Request
 // @Failure 400 {object} map[string]interface{} "Bad request or invalid code"
 // @Router /api/v1/server/auth/verify [post]
 func (h *AuthAPIHandler) HandleAPIVerifyEmail(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	recorder := newAuthResponseRecorder(w)
+	w = recorder
+	defer recorder.finish(started)
+
 	var req APIVerifyEmailRequest
 
 	if !DecodeAndValidate(w, r, &req) {
@@ -1091,12 +1204,14 @@ func (h *AuthAPIHandler) HandleAPIVerifyEmail(w http.ResponseWriter, r *http.Req
 
 	if err := VerifyAPIUserEmail(h.DB, &req); err != nil {
 		status := http.StatusBadRequest
-		if err.Error() == "failed to verify email" {
+		message := err.Error()
+		if strings.HasPrefix(message, "failed to verify email:") {
 			status = http.StatusInternalServerError
+			message = "failed to verify email"
 		}
 		writeJSON(w, status, map[string]interface{}{
 			"ok":    false,
-			"error": err.Error(),
+			"error": message,
 		})
 		return
 	}
@@ -1118,6 +1233,8 @@ func (h *AuthAPIHandler) HandleAPIVerifyEmail(w http.ResponseWriter, r *http.Req
 // @Failure 400 {object} map[string]interface{} "Bad request"
 // @Router /api/v1/server/auth/password/forgot [post]
 func (h *AuthAPIHandler) HandleAPIPasswordForgot(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
 	var req APIPasswordForgotRequest
 
 	if !DecodeAndValidate(w, r, &req) {
@@ -1127,6 +1244,7 @@ func (h *AuthAPIHandler) HandleAPIPasswordForgot(w http.ResponseWriter, r *http.
 	if err := RequestAPIUserPasswordReset(h.DB, &req, &APIPasswordResetContext{
 		ClientIP: util.TrustedGetClientIP(r),
 		FullHost: util.GetHostInfo(r).FullHost,
+		Language: Lang(r),
 	}); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"ok":    false,
@@ -1154,6 +1272,8 @@ func (h *AuthAPIHandler) HandleAPIPasswordForgot(w http.ResponseWriter, r *http.
 // @Failure 400 {object} map[string]interface{} "Bad request or expired token"
 // @Router /api/v1/server/auth/password/reset [post]
 func (h *AuthAPIHandler) HandleAPIPasswordReset(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
 	var req APIPasswordResetRequest
 
 	if !DecodeAndValidate(w, r, &req) {

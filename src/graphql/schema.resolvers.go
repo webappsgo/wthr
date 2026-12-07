@@ -6,1694 +6,265 @@ package graphql
 
 import (
 	"context"
-	"database/sql"
-	"errors"
-	"fmt"
-	"log"
-	"runtime"
-	"sort"
-	"strconv"
-	"strings"
-	"time"
-
-	"github.com/webappsgo/wthr/src/common/dbtime"
-	"github.com/webappsgo/wthr/src/database"
-	"github.com/webappsgo/wthr/src/server/handler"
-	models "github.com/webappsgo/wthr/src/server/model"
-	"github.com/webappsgo/wthr/src/server/service"
-	utils "github.com/webappsgo/wthr/src/util"
 )
 
-// ExpiresAt is the resolver for the expiresAt field.
-func (r *aPITokenResolver) ExpiresAt(ctx context.Context, obj *models.APIToken) (*time.Time, error) {
+// Autodiscover is the resolver for the autodiscover field.
+func (r *queryResolver) Autodiscover(ctx context.Context) (*APIDiscoveryData, error) {
+	return resolvePublicObject[APIDiscoveryData](r, ctx, "autodiscover", nil)
+}
+
+// Health is the resolver for the health field.
+func (r *queryResolver) Health(ctx context.Context) (*PublicHealthData, error) {
+	return resolvePublicObject[PublicHealthData](r, ctx, "health", nil)
+}
+
+// Swagger is the resolver for the swagger field.
+func (r *queryResolver) Swagger(ctx context.Context) (*OpenAPIDocument, error) {
+	return resolvePublicObject[OpenAPIDocument](r, ctx, "swagger", nil)
+}
+
+// API is the resolver for the api field.
+func (r *queryResolver) API(ctx context.Context, apiVersion string) (*APIIndexData, error) {
+	return resolvePublicObject[APIIndexData](r, ctx, "api", publicArgs(apiVersion, nil))
+}
+
+// Blocklist is the resolver for the blocklist field.
+func (r *queryResolver) Blocklist(ctx context.Context, apiVersion string) (*BlocklistData, error) {
+	return resolvePublicObject[BlocklistData](r, ctx, "blocklist", publicArgs(apiVersion, nil))
+}
+
+// Docs is the resolver for the docs field.
+func (r *queryResolver) Docs(ctx context.Context, apiVersion string) (*APIDocsData, error) {
+	return resolvePublicObject[APIDocsData](r, ctx, "docs", publicArgs(apiVersion, nil))
+}
+
+// Earthquakes is the resolver for the earthquakes field.
+func (r *queryResolver) Earthquakes(ctx context.Context, apiVersion string, feed *string) (*EarthquakeCollectionData, error) {
+	return resolvePublicObject[EarthquakeCollectionData](r, ctx, "earthquakes", publicArgs(apiVersion, map[string]interface{}{"feed": feed}))
+}
+
+// EarthquakesID is the resolver for the earthquakesId field.
+func (r *queryResolver) EarthquakesID(ctx context.Context, apiVersion string, id string) (*EarthquakeDetailData, error) {
+	return resolvePublicObject[EarthquakeDetailData](r, ctx, "earthquakesId", publicArgs(apiVersion, map[string]interface{}{"id": id}))
+}
+
+// Forecasts is the resolver for the forecasts field.
+func (r *queryResolver) Forecasts(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, days *int, units *string) (*ForecastData, error) {
+	return resolvePublicObject[ForecastData](r, ctx, "forecasts", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "days": days, "units": units}))
+}
+
+// ForecastsLocation is the resolver for the forecastsLocation field.
+func (r *queryResolver) ForecastsLocation(ctx context.Context, apiVersion string, location string, days *int, units *string) (*ForecastData, error) {
+	return resolvePublicObject[ForecastData](r, ctx, "forecastsLocation", publicArgs(apiVersion, map[string]interface{}{"location": location, "days": days, "units": units}))
+}
+
+// History is the resolver for the history field.
+func (r *queryResolver) History(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, date *string, years *int) (*HistoricalData, error) {
+	return resolvePublicObject[HistoricalData](r, ctx, "history", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "date": date, "years": years}))
+}
+
+// IP is the resolver for the ip field.
+func (r *queryResolver) IP(ctx context.Context, apiVersion string) (*ClientIPData, error) {
+	return resolvePublicObject[ClientIPData](r, ctx, "ip", publicArgs(apiVersion, nil))
+}
+
+// LocationsLookupCoords is the resolver for the locationsLookupCoords field.
+func (r *queryResolver) LocationsLookupCoords(ctx context.Context, apiVersion string, lat float64, lon float64) (*CoordinateLocationData, error) {
+	return resolvePublicObject[CoordinateLocationData](r, ctx, "locationsLookupCoords", publicArgs(apiVersion, map[string]interface{}{"lat": lat, "lon": lon}))
+}
+
+// LocationsLookupZipCode is the resolver for the locationsLookupZipCode field.
+func (r *queryResolver) LocationsLookupZipCode(ctx context.Context, apiVersion string, code string) (*CoordinateLocationData, error) {
+	return resolvePublicObject[CoordinateLocationData](r, ctx, "locationsLookupZipCode", publicArgs(apiVersion, map[string]interface{}{"code": code}))
+}
+
+// LocationsSearch is the resolver for the locationsSearch field.
+func (r *queryResolver) LocationsSearch(ctx context.Context, apiVersion string, q string) ([]*LocationSearchAPIData, error) {
+	return resolvePublicList[LocationSearchAPIData](r, ctx, "locationsSearch", publicArgs(apiVersion, map[string]interface{}{"q": q}))
+}
+
+// Moon is the resolver for the moon field.
+func (r *queryResolver) Moon(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64) (*MoonAPIData, error) {
+	return resolvePublicObject[MoonAPIData](r, ctx, "moon", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon}))
+}
+
+// MoonCalendar is the resolver for the moonCalendar field.
+func (r *queryResolver) MoonCalendar(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, year *int, month *int) (*MoonCalendarData, error) {
+	return resolvePublicObject[MoonCalendarData](r, ctx, "moonCalendar", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "year": year, "month": month}))
+}
+
+// PublicUsersUsername is the resolver for the publicUsersUsername field.
+func (r *queryResolver) PublicUsersUsername(ctx context.Context, apiVersion string, username string) (*PublicUserAPIProfile, error) {
+	return resolvePublicObject[PublicUserAPIProfile](r, ctx, "publicUsersUsername", publicArgs(apiVersion, map[string]interface{}{"username": username}))
+}
+
+// ServerAbout is the resolver for the serverAbout field.
+func (r *queryResolver) ServerAbout(ctx context.Context, apiVersion string) (*ServerAboutData, error) {
+	return resolvePublicObject[ServerAboutData](r, ctx, "serverAbout", publicArgs(apiVersion, nil))
+}
+
+// ServerContact is the resolver for the serverContact field.
+func (r *queryResolver) ServerContact(ctx context.Context, apiVersion string) (*ServerContactData, error) {
+	return resolvePublicObject[ServerContactData](r, ctx, "serverContact", publicArgs(apiVersion, nil))
+}
+
+// ServerDpo is the resolver for the serverDpo field.
+func (r *queryResolver) ServerDpo(ctx context.Context, apiVersion string) (*ServerDPOData, error) {
+	return resolvePublicObject[ServerDPOData](r, ctx, "serverDpo", publicArgs(apiVersion, nil))
+}
+
+// ServerHealthz is the resolver for the serverHealthz field.
+func (r *queryResolver) ServerHealthz(ctx context.Context, apiVersion string) (*PublicHealthData, error) {
+	return resolvePublicObject[PublicHealthData](r, ctx, "serverHealthz", publicArgs(apiVersion, nil))
+}
+
+// ServerHelp is the resolver for the serverHelp field.
+func (r *queryResolver) ServerHelp(ctx context.Context, apiVersion string) (*ServerHelpData, error) {
+	return resolvePublicObject[ServerHelpData](r, ctx, "serverHelp", publicArgs(apiVersion, nil))
+}
+
+// ServerHelpMcp is the resolver for the serverHelpMcp field.
+func (r *queryResolver) ServerHelpMcp(ctx context.Context, apiVersion string) (*ServerMCPHelpData, error) {
+	return resolvePublicObject[ServerMCPHelpData](r, ctx, "serverHelpMcp", publicArgs(apiVersion, nil))
+}
+
+// ServerPrivacy is the resolver for the serverPrivacy field.
+func (r *queryResolver) ServerPrivacy(ctx context.Context, apiVersion string) (*ServerPrivacyData, error) {
+	return resolvePublicObject[ServerPrivacyData](r, ctx, "serverPrivacy", publicArgs(apiVersion, nil))
+}
+
+// ServerSecurity is the resolver for the serverSecurity field.
+func (r *queryResolver) ServerSecurity(ctx context.Context, apiVersion string) (*SecurityOverviewData, error) {
+	return resolvePublicObject[SecurityOverviewData](r, ctx, "serverSecurity", publicArgs(apiVersion, nil))
+}
+
+// ServerSecurityPolicy is the resolver for the serverSecurityPolicy field.
+func (r *queryResolver) ServerSecurityPolicy(ctx context.Context, apiVersion string) (*SecurityPolicyData, error) {
+	return resolvePublicObject[SecurityPolicyData](r, ctx, "serverSecurityPolicy", publicArgs(apiVersion, nil))
+}
+
+// ServerSecurityThanks is the resolver for the serverSecurityThanks field.
+func (r *queryResolver) ServerSecurityThanks(ctx context.Context, apiVersion string) (*SecurityThanksData, error) {
+	return resolvePublicObject[SecurityThanksData](r, ctx, "serverSecurityThanks", publicArgs(apiVersion, nil))
+}
+
+// ServerSwagger is the resolver for the serverSwagger field.
+func (r *queryResolver) ServerSwagger(ctx context.Context, apiVersion string) (*OpenAPIDocument, error) {
+	return resolvePublicObject[OpenAPIDocument](r, ctx, "serverSwagger", publicArgs(apiVersion, nil))
+}
+
+// ServerTerms is the resolver for the serverTerms field.
+func (r *queryResolver) ServerTerms(ctx context.Context, apiVersion string) (*ServerTermsData, error) {
+	return resolvePublicObject[ServerTermsData](r, ctx, "serverTerms", publicArgs(apiVersion, nil))
+}
+
+// SevereWeather is the resolver for the severeWeather field.
+func (r *queryResolver) SevereWeather(ctx context.Context, apiVersion string, location *string) (*SevereWeatherAPIData, error) {
+	return resolvePublicObject[SevereWeatherAPIData](r, ctx, "severeWeather", publicArgs(apiVersion, map[string]interface{}{"location": location}))
+}
+
+// SevereWeatherID is the resolver for the severeWeatherId field.
+func (r *queryResolver) SevereWeatherID(ctx context.Context, apiVersion string, id string) (*SevereWeatherDetailData, error) {
+	return resolvePublicObject[SevereWeatherDetailData](r, ctx, "severeWeatherId", publicArgs(apiVersion, map[string]interface{}{"id": id}))
+}
+
+// Sun is the resolver for the sun field.
+func (r *queryResolver) Sun(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, date *string) (*SunAPIData, error) {
+	return resolvePublicObject[SunAPIData](r, ctx, "sun", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "date": date}))
+}
+
+// Weather is the resolver for the weather field.
+func (r *queryResolver) Weather(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, cityID *int, nearest *bool, units *string) (*WeatherAPIData, error) {
+	return resolvePublicObject[WeatherAPIData](r, ctx, "weather", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "cityId": cityID, "nearest": nearest, "units": units}))
+}
+
+// WeatherAlerts is the resolver for the weatherAlerts field.
+func (r *queryResolver) WeatherAlerts(ctx context.Context, apiVersion string, location *string) (*WeatherAlertsAPIData, error) {
+	return resolvePublicObject[WeatherAlertsAPIData](r, ctx, "weatherAlerts", publicArgs(apiVersion, map[string]interface{}{"location": location}))
+}
+
+// WeatherForecast is the resolver for the weatherForecast field.
+func (r *queryResolver) WeatherForecast(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, days *int, units *string) (*ForecastData, error) {
+	return resolvePublicObject[ForecastData](r, ctx, "weatherForecast", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "days": days, "units": units}))
+}
+
+// WeatherHistory is the resolver for the weatherHistory field.
+func (r *queryResolver) WeatherHistory(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, date *string, years *int) (*WeatherHistoryAPIData, error) {
+	return resolvePublicObject[WeatherHistoryAPIData](r, ctx, "weatherHistory", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "date": date, "years": years}))
+}
+
+// WeatherLocations is the resolver for the weatherLocations field.
+func (r *queryResolver) WeatherLocations(ctx context.Context, apiVersion string) (*WeatherLocationsAPIData, error) {
+	return resolvePublicObject[WeatherLocationsAPIData](r, ctx, "weatherLocations", publicArgs(apiVersion, nil))
+}
+
+// WeatherMoon is the resolver for the weatherMoon field.
+func (r *queryResolver) WeatherMoon(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64) (*WeatherMoonAPIData, error) {
+	return resolvePublicObject[WeatherMoonAPIData](r, ctx, "weatherMoon", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon}))
+}
+
+// WeatherLocation is the resolver for the weatherLocation field.
+func (r *queryResolver) WeatherLocation(ctx context.Context, apiVersion string, location string, units *string) (*WeatherLocationAPIData, error) {
+	return resolvePublicObject[WeatherLocationAPIData](r, ctx, "weatherLocation", publicArgs(apiVersion, map[string]interface{}{"location": location, "units": units}))
+}
+
+// Query returns QueryResolver implementation.
+func (r *Resolver) Query() QueryResolver { return &queryResolver{r} }
+
+type queryResolver struct{ *Resolver }
+
+// !!! WARNING !!!
+// The code below was going to be deleted when updating resolvers. It has been copied here so you have
+// one last chance to move it out of harms way if you want. There are two reasons this happens:
+//  - When renaming or deleting a resolver the old code will be put in here. You can safely delete
+//    it when you're done.
+//  - You have helper methods in this file. Move them out to keep these resolver files clean.
+/*
+	func (r *aPITokenResolver) ExpiresAt(ctx context.Context, obj *models.APIToken) (*time.Time, error) {
 	if obj.ExpiresAt.Valid {
 		return &obj.ExpiresAt.Time, nil
 	}
 	return nil, nil
 }
-
-// LastUsedIP is the resolver for the lastUsedIP field.
 func (r *aPITokenResolver) LastUsedIP(ctx context.Context, obj *models.APIToken) (*string, error) {
 	if obj.LastUsedIP.Valid {
 		return &obj.LastUsedIP.String, nil
 	}
 	return nil, nil
 }
-
-// Type is the resolver for the type field. The model stores the value as a
-// NotificationType custom string type; the GraphQL schema exposes a plain
-// String, so this resolver does the str() coercion.
 func (r *notificationResolver) Type(ctx context.Context, obj *models.Notification) (string, error) {
 	if obj == nil {
 		return "", nil
 	}
 	return string(obj.Type), nil
 }
-
-// Health is the resolver for the health field.
-func (r *queryResolver) Health(ctx context.Context) (*HealthStatus, error) {
-	initStatus := handler.GetInitStatus()
-	now := time.Now()
-	uptime := now.Sub(initStatus.Started).Round(time.Second).String()
-
-	status := "healthy"
-	message := "Service is running"
-
-	var (
-		dbHealth  *DatabaseHealth
-		dbErrText *string
-	)
-	if r.ServerDB != nil {
-		start := time.Now()
-		err := r.ServerDB.Probe(ctx)
-		latency := int(time.Since(start).Milliseconds())
-		dbHealth = &DatabaseHealth{
-			Status:  "ok",
-			Latency: &latency,
-		}
-		if err != nil {
-			status = "unhealthy"
-			message = "Database connectivity check failed"
-			errText := err.Error()
-			dbErrText = &errText
-			dbHealth.Status = "error"
-			dbHealth.Error = dbErrText
-		}
-	}
-
-	if status == "healthy" && !handler.IsInitialized() {
-		status = "initializing"
-		message = "Services are still initializing"
-	}
-
-	var mem runtime.MemStats
-	runtime.ReadMemStats(&mem)
-	memoryHealth := &MemoryHealth{
-		Used:       float64(mem.Alloc),
-		Total:      float64(mem.Sys),
-		Percentage: 0,
-	}
-	if mem.Sys > 0 {
-		memoryHealth.Percentage = (float64(mem.Alloc) / float64(mem.Sys)) * 100
-	}
-
-	return &HealthStatus{
-		Status:   status,
-		Message:  &message,
-		Database: dbHealth,
-		Memory:   memoryHealth,
-		LocationDatabases: &LocationDatabasesHealth{
-			Countries: &LocationDBStatus{Loaded: initStatus.Countries},
-			Cities:    &LocationDBStatus{Loaded: initStatus.Cities},
-		},
-		Uptime:    uptime,
-		Timestamp: now,
-	}, nil
-}
-
-// Weather is the resolver for the weather field.
-func (r *queryResolver) Weather(ctx context.Context, location *string, lat *float64, lon *float64) (*Weather, error) {
-	if r.WeatherService == nil {
-		return nil, fmt.Errorf("weather service not initialized")
-	}
-
-	// Validate inputs
-	if (location == nil || *location == "") && (lat == nil || lon == nil) {
-		return nil, fmt.Errorf("either location name or coordinates (lat/lon) must be provided")
-	}
-
-	// Get coordinates from location or use provided lat/lon
-	var latitude, longitude float64
-	var locationName, country, timezone string
-
-	if lat != nil && lon != nil {
-		// Use provided coordinates
-		latitude = *lat
-		longitude = *lon
-		// Reverse geocode to get location name
-		coords, err := r.WeatherService.ReverseGeocode(latitude, longitude)
-		if err == nil && coords != nil {
-			locationName = coords.Name
-			country = coords.Country
-			timezone = coords.Timezone
-		} else {
-			locationName = fmt.Sprintf("%.4f, %.4f", latitude, longitude)
-			country = "Unknown"
-		}
-	} else if location != nil && *location != "" {
-		// Geocode location name to coordinates
-		coords, err := r.WeatherService.GetCoordinates(*location, "")
-		if err != nil {
-			return nil, fmt.Errorf("could not find location: %s", *location)
-		}
-		latitude = coords.Latitude
-		longitude = coords.Longitude
-		locationName = coords.Name
-		country = coords.Country
-		timezone = coords.Timezone
-	}
-
-	// Get current weather
-	current, err := r.WeatherService.GetCurrentWeather(latitude, longitude, "imperial")
-	if err != nil {
-		return nil, fmt.Errorf("failed to get weather: %w", err)
-	}
-
-	// Build response
-	feelsLike := current.FeelsLike
-	pressure := current.Pressure
-	precipitation := current.Precipitation
-	cloudCover := current.CloudCover
-
-	return &Weather{
-		Location: &Location{
-			Name:     locationName,
-			Country:  country,
-			Lat:      latitude,
-			Lon:      longitude,
-			Timezone: &timezone,
-		},
-		Current: &CurrentWeather{
-			Temperature:   current.Temperature,
-			FeelsLike:     &feelsLike,
-			Humidity:      current.Humidity,
-			Pressure:      &pressure,
-			WindSpeed:     current.WindSpeed,
-			Precipitation: &precipitation,
-			CloudCover:    &cloudCover,
-			Condition: &WeatherCondition{
-				Text: r.WeatherService.GetWeatherDescription(current.WeatherCode),
-				Icon: stringPtr(r.WeatherService.GetWeatherIcon(current.WeatherCode, current.IsDay == 1)),
-			},
-			LastUpdated: time.Now(),
-		},
-		Timestamp: time.Now(),
-	}, nil
-}
-
-// Forecast is the resolver for the forecast field.
-func (r *queryResolver) Forecast(ctx context.Context, location *string, lat *float64, lon *float64, days *int) (*Weather, error) {
-	if r.WeatherService == nil {
-		return nil, fmt.Errorf("weather service not initialized")
-	}
-
-	// Validate inputs
-	if (location == nil || *location == "") && (lat == nil || lon == nil) {
-		return nil, fmt.Errorf("either location name or coordinates (lat/lon) must be provided")
-	}
-
-	// Default to 7 days if not specified
-	numDays := 7
-	if days != nil && *days > 0 && *days <= 16 {
-		numDays = *days
-	}
-
-	// Get coordinates from location or use provided lat/lon
-	var latitude, longitude float64
-	var locationName, country, timezone string
-
-	if lat != nil && lon != nil {
-		// Use provided coordinates
-		latitude = *lat
-		longitude = *lon
-		// Reverse geocode to get location name
-		coords, err := r.WeatherService.ReverseGeocode(latitude, longitude)
-		if err == nil && coords != nil {
-			locationName = coords.Name
-			country = coords.Country
-			timezone = coords.Timezone
-		} else {
-			locationName = fmt.Sprintf("%.4f, %.4f", latitude, longitude)
-			country = "Unknown"
-		}
-	} else if location != nil && *location != "" {
-		// Geocode location name to coordinates
-		coords, err := r.WeatherService.GetCoordinates(*location, "")
-		if err != nil {
-			return nil, fmt.Errorf("could not find location: %s", *location)
-		}
-		latitude = coords.Latitude
-		longitude = coords.Longitude
-		locationName = coords.Name
-		country = coords.Country
-		timezone = coords.Timezone
-	}
-
-	// Get forecast
-	forecast, err := r.WeatherService.GetForecast(latitude, longitude, numDays, "imperial")
-	if err != nil {
-		return nil, fmt.Errorf("failed to get forecast: %w", err)
-	}
-
-	// Convert forecast days to GraphQL type
-	var forecastDays []*ForecastDay
-	for _, day := range forecast.Days {
-		precipitation := day.Precipitation
-		chanceOfRain := day.PrecipitationProbability
-		forecastDays = append(forecastDays, &ForecastDay{
-			Date: day.Date,
-			Day: &DayForecast{
-				MaxTemp:            day.TempMax,
-				MinTemp:            day.TempMin,
-				TotalPrecipitation: &precipitation,
-				ChanceOfRain:       &chanceOfRain,
-				Condition: &WeatherCondition{
-					Text: r.WeatherService.GetWeatherDescription(day.WeatherCode),
-					Icon: stringPtr(r.WeatherService.GetWeatherIcon(day.WeatherCode, true)),
-				},
-			},
-		})
-	}
-
-	return &Weather{
-		Location: &Location{
-			Name:     locationName,
-			Country:  country,
-			Lat:      latitude,
-			Lon:      longitude,
-			Timezone: &timezone,
-		},
-		Forecast:  forecastDays,
-		Timestamp: time.Now(),
-	}, nil
-}
-
-// SearchLocations is the resolver for the searchLocations field.
-func (r *queryResolver) SearchLocations(ctx context.Context, query string) ([]*LocationSearchResult, error) {
-	if r.WeatherService == nil {
-		return nil, fmt.Errorf("weather service not initialized")
-	}
-
-	if query == "" {
-		return []*LocationSearchResult{}, nil
-	}
-
-	// Search using WeatherService (limit to 10 results)
-	locations, err := r.WeatherService.SearchLocations(query, 10)
-	if err != nil {
-		return nil, fmt.Errorf("location search failed: %w", err)
-	}
-
-	// Convert to GraphQL type
-	results := make([]*LocationSearchResult, 0, len(locations))
-	for _, loc := range locations {
-		// Use admin1 as region
-		region := loc.Admin1
-		results = append(results, &LocationSearchResult{
-			Name:    loc.Name,
-			Region:  &region,
-			Country: loc.Country,
-			Lat:     loc.Latitude,
-			Lon:     loc.Longitude,
-		})
-	}
-
-	return results, nil
-}
-
-// IPGeolocation is the resolver for the ipGeolocation field.
-func (r *queryResolver) IPGeolocation(ctx context.Context, ip *string) (*IPGeolocation, error) {
-	if r.WeatherService == nil {
-		return nil, fmt.Errorf("weather service not initialized")
-	}
-
-	// Validate IP address is provided
-	if ip == nil || *ip == "" {
-		return nil, fmt.Errorf("IP address is required")
-	}
-
-	// Lookup IP using WeatherService
-	geoData, err := r.WeatherService.LookupIP(*ip)
-	if err != nil {
-		return nil, fmt.Errorf("IP geolocation failed: %w", err)
-	}
-
-	// Convert to GraphQL type
-	city := geoData.City
-	region := geoData.Region
-	timezone := geoData.Timezone
-
-	return &IPGeolocation{
-		IP:          geoData.IP,
-		City:        &city,
-		Region:      &region,
-		Country:     geoData.Country,
-		CountryCode: geoData.CountryCode,
-		Lat:         geoData.Latitude,
-		Lon:         geoData.Longitude,
-		Timezone:    &timezone,
-	}, nil
-}
-
-// CurrentLocation is the resolver for the currentLocation field.
-func (r *queryResolver) CurrentLocation(ctx context.Context) (*IPGeolocation, error) {
-	if r.WeatherService == nil {
-		return nil, fmt.Errorf("weather service not initialized")
-	}
-
-	// Get client IP from context (set by middleware)
-	clientIP, ok := ctx.Value(ctxKeyClientIP).(string)
-	if !ok || clientIP == "" {
-		return nil, fmt.Errorf("client IP not available in context")
-	}
-
-	// Lookup IP using WeatherService
-	geoData, err := r.WeatherService.LookupIP(clientIP)
-	if err != nil {
-		return nil, fmt.Errorf("IP geolocation failed: %w", err)
-	}
-
-	// Convert to GraphQL type
-	city := geoData.City
-	region := geoData.Region
-	timezone := geoData.Timezone
-
-	return &IPGeolocation{
-		IP:          geoData.IP,
-		City:        &city,
-		Region:      &region,
-		Country:     geoData.Country,
-		CountryCode: geoData.CountryCode,
-		Lat:         geoData.Latitude,
-		Lon:         geoData.Longitude,
-		Timezone:    &timezone,
-	}, nil
-}
-
-// HistoricalWeather is the resolver for the historicalWeather field.
-func (r *queryResolver) HistoricalWeather(ctx context.Context, location string, date string) (*HistoricalWeather, error) {
-	if r.WeatherService == nil {
-		return nil, fmt.Errorf("weather service not initialized")
-	}
-
-	// Parse the date (expected format: YYYY-MM-DD or MM-DD)
-	var month, day, year int
-	var err error
-
-	// Try YYYY-MM-DD format first
-	parsedDate, err := time.Parse("2006-01-02", date)
-	if err != nil {
-		// Try MM-DD format
-		parsedDate, err = time.Parse("01-02", date)
-		if err != nil {
-			return nil, fmt.Errorf("invalid date format: %s (use YYYY-MM-DD or MM-DD)", date)
-		}
-		// Use current year if not specified
-		year = time.Now().Year() - 1
-	} else {
-		year = parsedDate.Year()
-	}
-	month = int(parsedDate.Month())
-	day = parsedDate.Day()
-
-	// Get coordinates for location
-	coords, err := r.WeatherService.GetCoordinates(location, "")
-	if err != nil {
-		return nil, fmt.Errorf("could not find location: %s", location)
-	}
-
-	// Get historical weather data for 1 year
-	historical, err := r.WeatherService.GetHistoricalWeather(coords.Latitude, coords.Longitude, month, day, year, 1)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get historical weather: %w", err)
-	}
-
-	// Check if we got any data
-	if len(historical.Years) == 0 {
-		return nil, fmt.Errorf("no historical data available for %s on %s", location, date)
-	}
-
-	// Use the first (and only) year's data
-	histDay := historical.Years[0]
-
-	// Build the response
-	precipitation := histDay.Precipitation
-	humidity := histDay.HumidityMean
-	timezone := coords.Timezone
-
-	return &HistoricalWeather{
-		Location: &Location{
-			Name:     coords.Name,
-			Country:  coords.Country,
-			Lat:      coords.Latitude,
-			Lon:      coords.Longitude,
-			Timezone: &timezone,
-		},
-		Date: histDay.Date,
-		Day: &DayForecast{
-			MaxTemp:            histDay.TempMax,
-			MinTemp:            histDay.TempMin,
-			TotalPrecipitation: &precipitation,
-			// Use humidity as proxy since historical data doesn't have chance of rain
-			ChanceOfRain: &humidity,
-			Condition: &WeatherCondition{
-				Text: r.WeatherService.GetWeatherDescription(histDay.WeatherCode),
-				Icon: stringPtr(r.WeatherService.GetWeatherIcon(histDay.WeatherCode, true)),
-			},
-		},
-	}, nil
-}
-
-// LookupZipCode is the resolver for the lookupZipCode field.
-func (r *queryResolver) LookupZipCode(ctx context.Context, code string) (*ZipCodeLookup, error) {
-	if r.WeatherService == nil {
-		return nil, fmt.Errorf("weather service not initialized")
-	}
-
-	// Parse zipcode string to int
-	zipcode, err := strconv.Atoi(code)
-	if err != nil {
-		return nil, fmt.Errorf("invalid zipcode format: %s", code)
-	}
-
-	// Lookup zipcode using WeatherService
-	coords, err := r.WeatherService.LookupZipcode(zipcode)
-	if err != nil {
-		return nil, fmt.Errorf("zipcode lookup failed: %w", err)
-	}
-
-	return &ZipCodeLookup{
-		ZipCode: code,
-		City:    coords.Name,
-		State:   coords.Admin1,
-		Country: coords.Country,
-		Lat:     coords.Latitude,
-		Lon:     coords.Longitude,
-	}, nil
-}
-
-// LookupCoordinates is the resolver for the lookupCoordinates field.
-func (r *queryResolver) LookupCoordinates(ctx context.Context, lat float64, lon float64) (*CoordinatesLookup, error) {
-	if r.WeatherService == nil {
-		return nil, fmt.Errorf("weather service not initialized")
-	}
-
-	// Validate coordinate ranges
-	if lat < -90 || lat > 90 {
-		return nil, fmt.Errorf("latitude must be between -90 and 90")
-	}
-	if lon < -180 || lon > 180 {
-		return nil, fmt.Errorf("longitude must be between -180 and 180")
-	}
-
-	// Perform reverse geocoding
-	coords, err := r.WeatherService.ReverseGeocode(lat, lon)
-	if err != nil {
-		return nil, fmt.Errorf("reverse geocoding failed: %w", err)
-	}
-
-	// Build result
-	return &CoordinatesLookup{
-		Lat:      coords.Latitude,
-		Lon:      coords.Longitude,
-		City:     &coords.Name,
-		Region:   &coords.Admin1,
-		Country:  coords.Country,
-		Timezone: &coords.Timezone,
-	}, nil
-}
-
-// Earthquakes is the resolver for the earthquakes field.
-func (r *queryResolver) Earthquakes(ctx context.Context, minMagnitude *float64, limit *int) ([]*Earthquake, error) {
-	if r.EarthquakeHandler == nil {
-		return nil, fmt.Errorf("earthquake service not initialized")
-	}
-
-	if minMagnitude != nil && *minMagnitude < 0 {
-		return nil, fmt.Errorf("minMagnitude must be non-negative")
-	}
-
-	if limit != nil && *limit < 0 {
-		return nil, fmt.Errorf("limit must be non-negative")
-	}
-
-	earthquakes, err := r.EarthquakeHandler.ListEarthquakes("all_day", minMagnitude, limit)
-	if err != nil {
-		return nil, err
-	}
-
-	return mapGraphQLEarthquakes(earthquakes), nil
-}
-
-// Hurricanes is the resolver for the hurricanes field.
-func (r *queryResolver) Hurricanes(ctx context.Context, active *bool) ([]*Hurricane, error) {
-	if r.HurricaneHandler == nil {
-		return nil, fmt.Errorf("hurricane service not initialized")
-	}
-
-	if active != nil && !*active {
-		return nil, fmt.Errorf("inactive hurricanes are not available in the current runtime")
-	}
-
-	storms, err := r.HurricaneHandler.ListActiveStorms()
-	if err != nil {
-		return nil, err
-	}
-
-	return mapGraphQLHurricanes(storms), nil
-}
-
-// SevereWeather is the resolver for the severeWeather field.
-func (r *queryResolver) SevereWeather(ctx context.Context, location *string) ([]*SevereWeather, error) {
-	if r.SevereWeatherHandler == nil {
-		return nil, fmt.Errorf("severe weather service not initialized")
-	}
-
-	locationQuery := ""
-	if location != nil {
-		locationQuery = *location
-	}
-
-	data, err := r.SevereWeatherHandler.GetSevereWeatherData(locationQuery)
-	if err != nil {
-		return nil, err
-	}
-
-	return mapGraphQLSevereWeather(data), nil
-}
-
-// MoonPhase is the resolver for the moonPhase field.
-func (r *queryResolver) MoonPhase(ctx context.Context, date *string) (*MoonPhase, error) {
-	if r.MoonHandler == nil {
-		return nil, fmt.Errorf("moon service not initialized")
-	}
-
-	// Parse date or use current time
-	targetDate := time.Now()
-	if date != nil && *date != "" {
-		// Try parsing common date formats
-		formats := []string{"2006-01-02", "2006-01-02T15:04:05Z", time.RFC3339}
-		for _, format := range formats {
-			if parsed, err := time.Parse(format, *date); err == nil {
-				targetDate = parsed
-				break
-			}
-		}
-	}
-
-	// Get moon data (using 0,0 as default location since GraphQL query doesn't provide location)
-	moonData := r.MoonHandler.GetMoonData(0, 0, targetDate)
-
-	// Parse next moon dates from RFC3339 strings to time.Time
-	var nextNewMoon, nextFullMoon *time.Time
-	if nnn, err := time.Parse(time.RFC3339, moonData.NextNewMoon); err == nil {
-		nextNewMoon = &nnn
-	}
-	if nfm, err := time.Parse(time.RFC3339, moonData.NextFullMoon); err == nil {
-		nextFullMoon = &nfm
-	}
-
-	// Convert illumination from percentage (0-100) to fraction (0-1)
-	illumination := moonData.Illumination / 100.0
-
-	return &MoonPhase{
-		Phase:        moonData.Phase,
-		Illumination: illumination,
-		Age:          &moonData.Age,
-		Distance:     &moonData.Distance,
-		Angle:        &moonData.AngularSize,
-		Moonrise:     &moonData.Rise,
-		Moonset:      &moonData.Set,
-		NextNewMoon:  nextNewMoon,
-		NextFullMoon: nextFullMoon,
-	}, nil
-}
-
-// PublicUserProfile is the resolver for the publicUserProfile field.
-func (r *queryResolver) PublicUserProfile(ctx context.Context, username string) (*PublicUserProfile, error) {
-	viewerUserID := int64(getUserIDFromContext(ctx))
-
-	profile, err := handler.LoadPublicUserProfile(r.UsersDB, username, viewerUserID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("failed to load public user profile: %w", err)
-	}
-
-	return mapGraphQLPublicUserProfile(profile), nil
-}
-
-// ValidateUserInvite is the resolver for the validateUserInvite field.
-func (r *queryResolver) ValidateUserInvite(ctx context.Context, token string) (*UserInviteValidation, error) {
-	response, err := handler.ValidateAPIUserInvite(r.UsersDB, token)
-	if err != nil {
-		return nil, err
-	}
-
-	return mapGraphQLUserInviteValidation(response), nil
-}
-
-// ValidateServerInvite is the resolver for the validateServerInvite field.
-func (r *queryResolver) ValidateServerInvite(ctx context.Context, token string) (*ServerInviteValidation, error) {
-	response, err := handler.ValidateAPIServerInvite(token)
-	if err != nil {
-		return nil, err
-	}
-
-	return mapGraphQLServerInviteValidation(response), nil
-}
-
-// CurrentUser is the resolver for the currentUser field.
-func (r *queryResolver) CurrentUser(ctx context.Context) (*models.User, error) {
-	user, err := loadGraphQLCurrentUserAuth(ctx, r.UsersDB)
-	if err != nil {
-		return nil, err
-	}
-
-	return user, nil
-}
-
-// CurrentUserAvatar is the resolver for the currentUserAvatar field.
-func (r *queryResolver) CurrentUserAvatar(ctx context.Context) (*PublicAvatar, error) {
-	userID := getUserIDFromContext(ctx)
-	if userID == 0 {
-		return nil, fmt.Errorf("unauthorized: user not authenticated")
-	}
-
-	avatar, err := handler.LoadCurrentUserAvatar(r.UsersDB, int64(userID))
-	if err != nil {
-		return nil, fmt.Errorf("failed to load current user avatar: %w", err)
-	}
-
-	return &PublicAvatar{
-		Type: avatar.Type,
-		Urls: avatar.URLs,
-	}, nil
-}
-
-// CurrentUserTwoFactorStatus is the resolver for the currentUserTwoFactorStatus field.
-func (r *queryResolver) CurrentUserTwoFactorStatus(ctx context.Context) (*TOTPStatus, error) {
-	user, err := loadGraphQLCurrentUserAuth(ctx, r.UsersDB)
-	if err != nil {
-		return nil, err
-	}
-
-	status, err := handler.LoadCurrentUserTwoFactorStatus(r.UsersDB, user)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load current user two-factor status: %w", err)
-	}
-
-	return mapGraphQLTOTPStatus(status), nil
-}
-
-// CurrentUserTwoFactorSetup is the resolver for the currentUserTwoFactorSetup field.
-func (r *queryResolver) CurrentUserTwoFactorSetup(ctx context.Context) (*TOTPSetup, error) {
-	user, err := loadGraphQLCurrentUserAuth(ctx, r.UsersDB)
-	if err != nil {
-		return nil, err
-	}
-
-	setup, err := handler.PrepareCurrentUserTwoFactorSetup(r.UsersDB, user)
-	if err != nil {
-		return nil, err
-	}
-
-	return mapGraphQLTOTPSetup(setup), nil
-}
-
-// CurrentUserPasskeys is the resolver for the currentUserPasskeys field.
-func (r *queryResolver) CurrentUserPasskeys(ctx context.Context) ([]*UserPasskey, error) {
-	user, err := loadGraphQLCurrentUserAuth(ctx, r.UsersDB)
-	if err != nil {
-		return nil, err
-	}
-
-	summaries, err := handler.ListUserPasskeys(r.UsersDB, user.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	results := make([]*UserPasskey, 0, len(summaries))
-	for _, summary := range summaries {
-		mapped := mapGraphQLPasskey(summary)
-		if mapped != nil {
-			results = append(results, mapped)
-		}
-	}
-	return results, nil
-}
-
-// UserSettings is the resolver for the userSettings field.
-func (r *queryResolver) UserSettings(ctx context.Context) (*UserSettings, error) {
-	userID := getUserIDFromContext(ctx)
-	if userID == 0 {
-		return nil, fmt.Errorf("unauthorized: user not authenticated")
-	}
-
-	settings, err := handler.LoadUserSettings(r.UsersDB, int64(userID))
-	if err != nil {
-		return nil, fmt.Errorf("failed to load user settings: %w", err)
-	}
-
-	return mapGraphQLUserSettings(settings), nil
-}
-
-// UserTokens is the resolver for the userTokens field.
-func (r *queryResolver) UserTokens(ctx context.Context) ([]*UserToken, error) {
-	userID := getUserIDFromContext(ctx)
-	if userID == 0 {
-		return nil, fmt.Errorf("unauthorized: user not authenticated")
-	}
-
-	// Newest-first ordering is applied in Go, not by an SQL "ORDER BY created_at DESC".
-	// tokens.created_at holds two text encodings - the canonical UTC form every current writer binds, and the
-	// driver's local-zone time.Time.String() form left by earlier builds - and SQL compares those as text, by wall
-	// clock and leading character, so a legacy row interleaves wrongly with a current one. The scan stays bounded:
-	// it is filtered to a single user by idx_tokens_user, so resolving each value to a real instant is cheap.
-	// "ORDER BY id DESC" below is only a tie-break between tokens created in the same second.
-	rows, err := database.QueryContext(ctx, r.UsersDB, database.TimeoutComplexSelect, `
-		SELECT id, name, token_prefix, scope, created_at, expires_at, last_used_at
-		FROM tokens
-		WHERE owner_type = 'user' AND owner_id = ?
-		ORDER BY id DESC
-	`, userID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load user tokens: %w", err)
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			log.Printf("WARNING: failed to close GraphQL user token rows: %v", err)
-		}
-	}()
-
-	// Each token is carried alongside the instant its created_at resolves to, so the sort below never has to
-	// re-parse the stored text.
-	type userTokenRow struct {
-		token     *UserToken
-		createdAt time.Time
-	}
-
-	var collected []userTokenRow
-	for rows.Next() {
-		var id int64
-		var name sql.NullString
-		var tokenPrefix string
-		var scopes sql.NullString
-		var storedCreatedAt interface{}
-		var storedExpiresAt interface{}
-		var storedLastUsedAt interface{}
-
-		if err := rows.Scan(&id, &name, &tokenPrefix, &scopes, &storedCreatedAt, &storedExpiresAt, &storedLastUsedAt); err != nil {
-			return nil, fmt.Errorf("failed to scan user token: %w", err)
-		}
-
-		// A created_at that is NULL or in a layout the project never writes keeps the zero value, so the token
-		// sorts last and can never be reported as the newest, but is still listed - the token really exists.
-		createdAt, _ := dbtime.ParseStoredTimestamp(storedCreatedAt)
-
-		var expiresAt sql.NullTime
-		if parsed, ok := dbtime.ParseStoredTimestamp(storedExpiresAt); ok {
-			expiresAt = sql.NullTime{Time: parsed, Valid: true}
-		}
-
-		var lastUsedAt sql.NullTime
-		if parsed, ok := dbtime.ParseStoredTimestamp(storedLastUsedAt); ok {
-			lastUsedAt = sql.NullTime{Time: parsed, Valid: true}
-		}
-
-		collected = append(collected, userTokenRow{
-			token: buildGraphQLUserToken(
-				id,
-				name.String,
-				tokenPrefix,
-				scopes.String,
-				createdAt,
-				expiresAt,
-				lastUsedAt,
-				nil,
-			),
-			createdAt: createdAt,
-		})
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to iterate user tokens: %w", err)
-	}
-
-	sort.SliceStable(collected, func(i, j int) bool {
-		return collected[i].createdAt.After(collected[j].createdAt)
-	})
-
-	var tokens []*UserToken
-	for _, row := range collected {
-		tokens = append(tokens, row.token)
-	}
-
-	return tokens, nil
-}
-
-// SavedLocations is the resolver for the savedLocations field.
-func (r *queryResolver) SavedLocations(ctx context.Context) ([]*models.SavedLocation, error) {
-	userID := getUserIDFromContext(ctx)
-	if userID == 0 {
-		return nil, fmt.Errorf("unauthorized: user not authenticated")
-	}
-
-	// Newest-first ordering is applied in Go, not by an SQL "ORDER BY created_at DESC".
-	// user_saved_locations.created_at can hold canonical UTC text or the driver's local-zone time.Time.String()
-	// form written by earlier builds, and SQL compares those two encodings as text - by wall clock and leading
-	// character - so the two interleave by the wrong key. Scanning the raw value and resolving it to an absolute
-	// instant makes mixed on-disk data sort exactly like uniform data. The scan is bounded to one user by
-	// idx_locations_user, so the Go sort is cheap; "ORDER BY id DESC" is only a tie-break within one second.
-	rows, err := database.QueryContext(ctx, r.UsersDB, database.TimeoutComplexSelect,
-		"SELECT id, user_id, name, latitude, longitude, alerts_enabled, created_at, updated_at FROM user_saved_locations WHERE user_id = ? ORDER BY id DESC",
-		userID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get saved locations: %w", err)
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			log.Printf("WARNING: failed to close GraphQL saved location rows: %v", err)
-		}
-	}()
-
-	var locations []*models.SavedLocation
-	for rows.Next() {
-		var loc models.SavedLocation
-		var storedCreatedAt interface{}
-		var storedUpdatedAt interface{}
-		if err := rows.Scan(&loc.ID, &loc.UserID, &loc.Name, &loc.Latitude, &loc.Longitude, &loc.AlertsEnabled, &storedCreatedAt, &storedUpdatedAt); err != nil {
-			continue
-		}
-		// A NULL or unrecognised timestamp keeps the zero value, so the row sorts last and can never be
-		// reported as the newest saved location - but it is still listed, because the location does exist.
-		if parsed, ok := dbtime.ParseStoredTimestamp(storedCreatedAt); ok {
-			loc.CreatedAt = parsed
-		}
-		if parsed, ok := dbtime.ParseStoredTimestamp(storedUpdatedAt); ok {
-			loc.UpdatedAt = parsed
-		}
-		locations = append(locations, &loc)
-	}
-
-	sort.SliceStable(locations, func(i, j int) bool {
-		return locations[i].CreatedAt.After(locations[j].CreatedAt)
-	})
-
-	return locations, nil
-}
-
-// SavedLocation is the resolver for the savedLocation field.
-func (r *queryResolver) SavedLocation(ctx context.Context, id string) (*models.SavedLocation, error) {
-	userID := getUserIDFromContext(ctx)
-	if userID == 0 {
-		return nil, fmt.Errorf("unauthorized: user not authenticated")
-	}
-
-	var loc models.SavedLocation
-	err := database.QueryRowContext(ctx, r.UsersDB, database.TimeoutSimpleSelect,
-		"SELECT id, user_id, name, latitude, longitude, alerts_enabled, created_at, updated_at FROM user_saved_locations WHERE id = ? AND user_id = ?",
-		id, userID,
-	).Scan(&loc.ID, &loc.UserID, &loc.Name, &loc.Latitude, &loc.Longitude, &loc.AlertsEnabled, &loc.CreatedAt, &loc.UpdatedAt)
-	if err != nil {
-		return nil, fmt.Errorf("saved location not found: %w", err)
-	}
-
-	return &loc, nil
-}
-
-// Notifications is the resolver for the notifications field.
-func (r *queryResolver) Notifications(ctx context.Context) ([]*models.Notification, error) {
-	userID := getUserIDFromContext(ctx)
-	if userID == 0 {
-		return nil, fmt.Errorf("unauthorized: user not authenticated")
-	}
-
-	// Both the newest-first ordering and the 50-row cap moved out of SQL into Go, and the cap is the reason this
-	// site was the sharpest of the group. user_notifications.created_at holds two text encodings - the canonical
-	// UTC form current writers bind, and the driver's local-zone time.Time.String() form left by earlier builds -
-	// which SQL compares by wall clock and leading character rather than by instant. A LIMIT stacked on that wrong
-	// ordering does not merely reorder the page, it discards rows off the wrong end, so a genuinely recent
-	// notification could vanish from the list entirely while an older one was kept. Resolving every candidate to a
-	// real instant first, then cutting to 50, returns the same 50 rows uniform data would. The scan stays bounded
-	// to one user by idx_notif_user; "ORDER BY id DESC" only breaks ties within one second.
-	rows, err := database.QueryContext(ctx, r.UsersDB, database.TimeoutComplexSelect,
-		"SELECT id, user_id, type, display, title, message, read, dismissed, created_at, expires_at FROM user_notifications WHERE user_id = ? ORDER BY id DESC",
-		userID,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get notifications: %w", err)
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			log.Printf("WARNING: failed to close GraphQL notification rows: %v", err)
-		}
-	}()
-
-	var notifications []*models.Notification
-	for rows.Next() {
-		var notif models.Notification
-		var notificationUserID int
-		var storedCreatedAt interface{}
-		var storedExpiresAt interface{}
-		if err := rows.Scan(
-			&notif.ID,
-			&notificationUserID,
-			&notif.Type,
-			&notif.Display,
-			&notif.Title,
-			&notif.Message,
-			&notif.Read,
-			&notif.Dismissed,
-			&storedCreatedAt,
-			&storedExpiresAt,
-		); err != nil {
-			continue
-		}
-		// A NULL or unrecognised created_at keeps the zero value: the notification sorts last, so it can never
-		// be reported as the newest nor push a genuinely recent one out of the 50, but it is still listed.
-		if parsed, ok := dbtime.ParseStoredTimestamp(storedCreatedAt); ok {
-			notif.CreatedAt = parsed
-		}
-		if parsed, ok := dbtime.ParseStoredTimestamp(storedExpiresAt); ok {
-			expiresAt := parsed
-			notif.ExpiresAt = &expiresAt
-		}
-		notif.UserID = &notificationUserID
-		notifications = append(notifications, &notif)
-	}
-
-	sort.SliceStable(notifications, func(i, j int) bool {
-		return notifications[i].CreatedAt.After(notifications[j].CreatedAt)
-	})
-
-	if len(notifications) > graphQLNotificationListLimit {
-		notifications = notifications[:graphQLNotificationListLimit]
-	}
-
-	return notifications, nil
-}
-
-// UnreadNotifications is the resolver for the unreadNotifications field.
-func (r *queryResolver) UnreadNotifications(ctx context.Context) (*UnreadCount, error) {
-	userID := getUserIDFromContext(ctx)
-	if userID == 0 {
-		return nil, fmt.Errorf("unauthorized: user not authenticated")
-	}
-
-	var count int
-	err := database.QueryRowContext(ctx, r.UsersDB, database.TimeoutSimpleSelect,
-		"SELECT COUNT(*) FROM user_notifications WHERE user_id = ? AND read = 0",
-		userID,
-	).Scan(&count)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get unread count: %w", err)
-	}
-
-	return &UnreadCount{Count: count}, nil
-}
-
-// AdminUsers is the resolver for the adminUsers field.
-func (r *queryResolver) AdminUsers(ctx context.Context) ([]*models.User, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	// Newest-first ordering is applied in Go, not by an SQL "ORDER BY created_at DESC".
-	// users.created_at holds both the canonical UTC text current writers bind and the driver's local-zone
-	// time.Time.String() form left by earlier builds; SQL compares those as text, so a legacy account can be shown
-	// as newer or older than it is. This query has no LIMIT and already reads every account row, so resolving each
-	// value to an instant and sorting in Go adds no extra scan; "ORDER BY id DESC" is only a same-second tie-break.
-	rows, err := database.QueryContext(ctx, r.UsersDB, database.TimeoutComplexSelect,
-		"SELECT id, email, username, role, email_verified, two_factor_enabled, created_at, updated_at FROM users ORDER BY id DESC",
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get users: %w", err)
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			log.Printf("WARNING: failed to close GraphQL user rows: %v", err)
-		}
-	}()
-
-	var users []*models.User
-	for rows.Next() {
-		var user models.User
-		var storedCreatedAt interface{}
-		var storedUpdatedAt interface{}
-		if err := rows.Scan(&user.ID, &user.Email, &user.Username, &user.Role, &user.EmailVerified, &user.TwoFactorEnabled, &storedCreatedAt, &storedUpdatedAt); err != nil {
-			continue
-		}
-		// A NULL or unrecognised created_at keeps the zero value, so the account sorts last rather than being
-		// mistaken for the newest signup, but it is still listed - the account exists and admins must see it.
-		if parsed, ok := dbtime.ParseStoredTimestamp(storedCreatedAt); ok {
-			user.CreatedAt = parsed
-		}
-		if parsed, ok := dbtime.ParseStoredTimestamp(storedUpdatedAt); ok {
-			user.UpdatedAt = parsed
-		}
-		user.Email = utils.MaskEmail(user.Email)
-		users = append(users, &user)
-	}
-
-	sort.SliceStable(users, func(i, j int) bool {
-		return users[i].CreatedAt.After(users[j].CreatedAt)
-	})
-
-	return users, nil
-}
-
-// AdminServerAdmins is the resolver for the adminServerAdmins field.
-func (r *queryResolver) AdminServerAdmins(ctx context.Context) (*ServerAdminOverview, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	adminModel := &models.AdminModel{Store: r.adminAccountsDB()}
-	count, err := adminModel.GetCount()
-	if err != nil {
-		return nil, fmt.Errorf("failed to count admins: %w", err)
-	}
-
-	currentAdmin, err := loadGraphQLCurrentAdmin(ctx, r.adminAccountsDB())
-	if err != nil {
-		return nil, err
-	}
-
-	onlineAdmins, err := loadGraphQLOnlineAdminUsernames(ctx, r.ServerDB, r.adminAccountsDB())
-	if err != nil {
-		return nil, fmt.Errorf("failed to load online admins: %w", err)
-	}
-
-	return &ServerAdminOverview{
-		Count:         count,
-		CurrentAdmin:  buildGraphQLServerAdmin(currentAdmin),
-		OnlineAdmins:  onlineAdmins,
-		PrivacyNotice: "Server admin account details are private. You may view your own account and see currently online admin usernames.",
-	}, nil
-}
-
-// AdminServerAdmin is the resolver for the adminServerAdmin field.
-func (r *queryResolver) AdminServerAdmin(ctx context.Context, id string) (*ServerAdmin, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	adminID, err := strconv.ParseInt(id, 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("invalid admin id")
-	}
-
-	currentAdmin, err := loadGraphQLCurrentAdmin(ctx, r.adminAccountsDB())
-	if err != nil {
-		return nil, err
-	}
-	if adminID != currentAdmin.ID {
-		return nil, fmt.Errorf("server admin account details are private")
-	}
-
-	return buildGraphQLServerAdmin(currentAdmin), nil
-}
-
-// AdminUserInvites is the resolver for the adminUserInvites field.
-func (r *queryResolver) AdminUserInvites(ctx context.Context) ([]*UserInvite, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	inviteModel := &models.UserInviteModel{Store: r.UsersDB}
-	invites, err := inviteModel.ListInvites()
-	if err != nil {
-		return nil, fmt.Errorf("failed to load user invites: %w", err)
-	}
-
-	response := make([]*UserInvite, 0, len(invites))
-	for i := range invites {
-		invite := invites[i]
-		response = append(response, buildGraphQLUserInvite(&invite, ctx))
-	}
-
-	return response, nil
-}
-
-// AdminUserInvite is the resolver for the adminUserInvite field.
-func (r *queryResolver) AdminUserInvite(ctx context.Context, id string) (*UserInvite, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	inviteID, err := strconv.ParseInt(id, 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("invalid invite id")
-	}
-
-	inviteModel := &models.UserInviteModel{Store: r.UsersDB}
-	invite, err := inviteModel.GetByID(inviteID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load user invite: %w", err)
-	}
-	if invite == nil {
-		return nil, nil
-	}
-
-	return buildGraphQLUserInvite(invite, ctx), nil
-}
-
-// AdminSettings is the resolver for the adminSettings field.
-func (r *queryResolver) AdminSettings(ctx context.Context) ([]*models.Setting, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	settings, err := (&models.SettingsModel{}).List()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get settings: %w", err)
-	}
-	return settings, nil
-}
-
-// AdminSetting is the resolver for the adminSetting field.
-func (r *queryResolver) AdminSetting(ctx context.Context, key string) (*models.Setting, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	setting, err := loadGraphQLSetting(ctx, r.ServerDB, key)
-	if err != nil {
-		return nil, fmt.Errorf("setting not found: %w", err)
-	}
-
-	return setting, nil
-}
-
-// AdminTokens is the resolver for the adminTokens field.
-func (r *queryResolver) AdminTokens(ctx context.Context) ([]*models.APIToken, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	adminID, ok := ctx.Value(ctxKeyAdminID).(int)
-	if !ok || adminID <= 0 {
-		return nil, fmt.Errorf("unauthorized: admin session required")
-	}
-
-	adminModel := &models.AdminModel{Store: r.adminAccountsDB()}
-	admin, err := adminModel.GetByID(int64(adminID))
-	if err != nil {
-		return nil, fmt.Errorf("failed to load admin token metadata: %w", err)
-	}
-
-	if admin.APITokenPrefix == "" {
-		return []*models.APIToken{}, nil
-	}
-
-	return []*models.APIToken{
-		{
-			ID:          int(admin.ID),
-			Token:       "",
-			TokenPrefix: admin.APITokenPrefix,
-			CreatedAt:   admin.UpdatedAt,
-		},
-	}, nil
-}
-
-// AdminAuditLogs is the resolver for the adminAuditLogs field.
-func (r *queryResolver) AdminAuditLogs(ctx context.Context, limit *int, offset *int) ([]*AuditLog, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	limitVal := 50
-	if limit != nil {
-		limitVal = *limit
-	}
-	offsetVal := 0
-	if offset != nil {
-		offsetVal = *offset
-	}
-
-	if offsetVal < 0 {
-		offsetVal = 0
-	}
-	// SQL "LIMIT 0" (and any negative limit, which SQLite reads as unbounded but the other drivers reject)
-	// returned no rows; keep that contract now that the page is cut in Go.
-	if limitVal <= 0 {
-		return []*AuditLog{}, nil
-	}
-
-	// Newest-first ordering and the limit/offset page are applied in Go, not by "ORDER BY timestamp DESC LIMIT ?
-	// OFFSET ?". audit_log.timestamp holds both the canonical UTC text current writers bind and the
-	// driver's local-zone time.Time.String() form left by earlier builds, and SQL orders those two encodings as
-	// text - by wall clock and leading character - so the page boundary fell in the wrong place and legacy entries
-	// were served on the wrong page or dropped off the end entirely.
-	//
-	// SQL still bounds the scan, because this table is unbounded and reading all of it to serve one page would be
-	// worse than the bug. The prefilter takes the highest-id candidates, which is safe: id is AUTOINCREMENT, so
-	// insertion order tracks the real instant, and the overscan margin below absorbs any entry recorded slightly
-	// out of order. Only the SCAN is widened - the exact ordering and the exact page are computed in Go, so the
-	// rows returned are the ones the original query intended.
-	candidateLimit := offsetVal + limitVal + graphQLAuditLogCandidateOverscan
-	rows, err := database.QueryContext(ctx, r.ServerDB, database.TimeoutComplexSelect,
-		"SELECT id, actor_type, actor_id, action, resource_type, resource_id, details, ip_address, user_agent, timestamp FROM audit_log ORDER BY id DESC LIMIT ?",
-		candidateLimit,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get audit logs: %w", err)
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			log.Printf("WARNING: failed to close GraphQL audit log rows: %v", err)
-		}
-	}()
-
-	var logs []*AuditLog
-	for rows.Next() {
-		var log AuditLog
-		var actorType sql.NullString
-		var actorID sql.NullString
-		var resourceType sql.NullString
-		var resourceID sql.NullString
-		var details sql.NullString
-		var ip sql.NullString
-		var userAgent sql.NullString
-		var storedTimestamp interface{}
-		if err := rows.Scan(&log.ID, &actorType, &actorID, &log.Action, &resourceType, &resourceID, &details, &ip, &userAgent, &storedTimestamp); err != nil {
-			continue
-		}
-		// A NULL or unrecognised timestamp keeps the zero value, so the entry sorts to the very end of the last
-		// page and can never be reported as the most recent action, but it is still listed - suppressing an
-		// audit entry because its timestamp is unreadable would misreport the security record.
-		if parsed, ok := dbtime.ParseStoredTimestamp(storedTimestamp); ok {
-			log.CreatedAt = parsed
-		}
-		if actorType.Valid && actorType.String == "user" && actorID.Valid {
-			if parsedUserID, err := strconv.Atoi(actorID.String); err == nil {
-				log.UserID = &parsedUserID
-			}
-		}
-		if resourceType.Valid {
-			resource := resourceType.String
-			if resourceID.Valid && strings.TrimSpace(resourceID.String) != "" {
-				resource = fmt.Sprintf("%s:%s", resourceType.String, resourceID.String)
-			}
-			log.Resource = &resource
-		}
-		if details.Valid && strings.TrimSpace(details.String) != "" {
-			log.Details = &details.String
-		}
-		if ip.Valid && strings.TrimSpace(ip.String) != "" {
-			log.IP = &ip.String
-		}
-		if userAgent.Valid && strings.TrimSpace(userAgent.String) != "" {
-			log.UserAgent = &userAgent.String
-		}
-		logs = append(logs, &log)
-	}
-
-	sort.SliceStable(logs, func(i, j int) bool {
-		return logs[i].CreatedAt.After(logs[j].CreatedAt)
-	})
-
-	if offsetVal >= len(logs) {
-		return []*AuditLog{}, nil
-	}
-	logs = logs[offsetVal:]
-	if len(logs) > limitVal {
-		logs = logs[:limitVal]
-	}
-
-	return logs, nil
-}
-
-// AdminStats is the resolver for the adminStats field.
-func (r *queryResolver) AdminStats(ctx context.Context) (*SystemStats, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	var totalUsers, activeUsers int
-	var adminUsers int
-	var totalLocations int
-	var totalNotifications int
-	var unreadNotifications int
-
-	userModel := &models.UserModel{Store: r.UsersDB}
-	totalUsers, err := userModel.Count()
-	if err != nil {
-		return nil, fmt.Errorf("failed to count users: %w", err)
-	}
-	adminUsers, err = userModel.CountByRole("admin")
-	if err != nil {
-		return nil, fmt.Errorf("failed to count admin users: %w", err)
-	}
-	// The 30-day cutoff is applied in Go rather than with SQLite's
-	// datetime('now', '-30 days'): last_login_at can hold either the canonical
-	// UTC text CURRENT_TIMESTAMP emits or the driver's local-zone
-	// time.Time.String() layout, and datetime() returns NULL for the latter, so
-	// recently active accounts silently dropped out of the count. Comparing in
-	// Go also works on PostgreSQL and MySQL, which have no datetime('now', ...).
-	activeCutoff := time.Now().UTC().AddDate(0, 0, -30)
-	activeRows, err := database.QueryContext(ctx, r.UsersDB, database.TimeoutSimpleSelect, `
-		SELECT last_login_at
-		FROM users
-		WHERE last_login_at IS NOT NULL
-	`)
-	if err != nil {
-		return nil, fmt.Errorf("failed to count active users: %w", err)
-	}
-	defer func() { _ = activeRows.Close() }()
-	for activeRows.Next() {
-		var storedLastLogin interface{}
-		if scanErr := activeRows.Scan(&storedLastLogin); scanErr != nil {
-			return nil, fmt.Errorf("failed to count active users: %w", scanErr)
-		}
-		if lastLogin, ok := dbtime.ParseStoredTimestamp(storedLastLogin); ok && lastLogin.After(activeCutoff) {
-			activeUsers++
-		}
-	}
-	if rowsErr := activeRows.Err(); rowsErr != nil {
-		return nil, fmt.Errorf("failed to count active users: %w", rowsErr)
-	}
-	if err := database.QueryRowContext(ctx, r.UsersDB, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM user_saved_locations").Scan(&totalLocations); err != nil {
-		return nil, fmt.Errorf("failed to count saved locations: %w", err)
-	}
-	if err := database.QueryRowContext(ctx, r.UsersDB, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM user_notifications").Scan(&totalNotifications); err != nil {
-		return nil, fmt.Errorf("failed to count notifications: %w", err)
-	}
-	if err := database.QueryRowContext(ctx, r.UsersDB, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM user_notifications WHERE read = 0").Scan(&unreadNotifications); err != nil {
-		return nil, fmt.Errorf("failed to count unread notifications: %w", err)
-	}
-
-	requestStats, err := loadGraphQLRequestStats(ctx, r.ServerDB)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load request stats: %w", err)
-	}
-
-	databaseStats, err := loadGraphQLDatabaseStats(ctx, r.ServerDB, r.UsersDB)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load database stats: %w", err)
-	}
-
-	uptime := time.Since(handler.GetInitStatus().Started).Round(time.Second).String()
-	var perUser *float64
-	if totalUsers > 0 {
-		value := float64(totalLocations) / float64(totalUsers)
-		perUser = &value
-	}
-
-	return &SystemStats{
-		Uptime:   uptime,
-		Requests: requestStats,
-		Users: &UserStats{
-			Total:  totalUsers,
-			Active: &activeUsers,
-			Admins: &adminUsers,
-		},
-		Locations: &LocationStats{
-			Total:   totalLocations,
-			PerUser: perUser,
-		},
-		Notifications: &NotificationStats{
-			Total:  totalNotifications,
-			Unread: &unreadNotifications,
-		},
-		Database: databaseStats,
-	}, nil
-}
-
-// AdminTasks is the resolver for the adminTasks field.
-func (r *queryResolver) AdminTasks(ctx context.Context) ([]*ScheduledTask, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	rows, err := database.QueryContext(ctx, r.ServerDB, database.TimeoutComplexSelect,
-		"SELECT name, schedule, enabled, last_run, next_run, run_count, fail_count FROM scheduler_tasks ORDER BY name",
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get tasks: %w", err)
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			log.Printf("WARNING: failed to close GraphQL scheduled task rows: %v", err)
-		}
-	}()
-
-	var tasks []*ScheduledTask
-	for rows.Next() {
-		task, err := scanGraphQLScheduledTask(rows.Scan)
-		if err != nil {
-			continue
-		}
-		tasks = append(tasks, task)
-	}
-
-	return tasks, nil
-}
-
-// AdminTaskHistory is the resolver for the adminTaskHistory field.
-func (r *queryResolver) AdminTaskHistory(ctx context.Context, name string, limit *int) ([]*TaskHistory, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	if r.SchedulerHandler == nil || r.SchedulerHandler.Scheduler == nil {
-		return nil, fmt.Errorf("scheduler runtime unavailable")
-	}
-
-	limitValue := 50
-	if limit != nil && *limit > 0 {
-		limitValue = *limit
-	}
-
-	historyRuns, err := r.SchedulerHandler.Scheduler.GetTaskHistory(name, limitValue)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get task history: %w", err)
-	}
-
-	var history []*TaskHistory
-	for _, run := range historyRuns {
-		history = append(history, mapSchedulerTaskHistory(run))
-	}
-
-	return history, nil
-}
-
-// AdminChannels is the resolver for the adminChannels field.
-func (r *queryResolver) AdminChannels(ctx context.Context) ([]*NotificationChannel, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	rows, err := database.QueryContext(ctx, r.ServerDB, database.TimeoutComplexSelect,
-		"SELECT channel_type, enabled, config FROM server_notification_channels ORDER BY channel_type",
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get channels: %w", err)
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			log.Printf("WARNING: failed to close GraphQL notification channel rows: %v", err)
-		}
-	}()
-
-	var channels []*NotificationChannel
-	for rows.Next() {
-		channel, err := scanGraphQLNotificationChannel(rows.Scan)
-		if err != nil {
-			continue
-		}
-		channels = append(channels, channel)
-	}
-
-	return channels, nil
-}
-
-// AdminChannel is the resolver for the adminChannel field.
-func (r *queryResolver) AdminChannel(ctx context.Context, typeArg string) (*NotificationChannel, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	channel, err := loadGraphQLNotificationChannel(ctx, r.ServerDB, typeArg)
-	if err != nil {
-		return nil, fmt.Errorf("channel not found: %w", err)
-	}
-
-	return channel, nil
-}
-
-// AdminChannelStats is the resolver for the adminChannelStats field.
-func (r *queryResolver) AdminChannelStats(ctx context.Context, typeArg string) (*ChannelStats, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	var sent, failed int
-	var lastSent sql.NullTime
-	if err := database.QueryRowContext(ctx, r.ServerDB, database.TimeoutSimpleSelect, `
-		SELECT
-			COUNT(CASE WHEN state = 'delivered' THEN 1 END),
-			COUNT(CASE WHEN state IN ('failed', 'dead_letter') THEN 1 END),
-			MAX(delivered_at)
-		FROM notification_queue
-		WHERE channel_type = ?
-	`, typeArg).Scan(&sent, &failed, &lastSent); err != nil {
-		return nil, fmt.Errorf("failed to load channel stats: %w", err)
-	}
-
-	var lastSentAt *time.Time
-	if lastSent.Valid {
-		lastSentAt = &lastSent.Time
-	}
-
-	return &ChannelStats{
-		Sent:     sent,
-		Failed:   failed,
-		LastSent: lastSentAt,
-	}, nil
-}
-
-// AdminQueueStats is the resolver for the adminQueueStats field.
-func (r *queryResolver) AdminQueueStats(ctx context.Context) (*QueueStats, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	var pending, processing, completed, failed int
-	if err := database.QueryRowContext(ctx, r.ServerDB, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM notification_queue WHERE state IN ('created', 'queued')").Scan(&pending); err != nil {
-		return nil, fmt.Errorf("failed to load pending queue count: %w", err)
-	}
-	if err := database.QueryRowContext(ctx, r.ServerDB, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM notification_queue WHERE state = 'sending'").Scan(&processing); err != nil {
-		return nil, fmt.Errorf("failed to load processing queue count: %w", err)
-	}
-	if err := database.QueryRowContext(ctx, r.ServerDB, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM notification_queue WHERE state = 'delivered'").Scan(&completed); err != nil {
-		return nil, fmt.Errorf("failed to load completed queue count: %w", err)
-	}
-	if err := database.QueryRowContext(ctx, r.ServerDB, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM notification_queue WHERE state IN ('failed', 'dead_letter')").Scan(&failed); err != nil {
-		return nil, fmt.Errorf("failed to load failed queue count: %w", err)
-	}
-
-	return &QueueStats{
-		Pending:    pending,
-		Processing: processing,
-		Completed:  completed,
-		Failed:     failed,
-	}, nil
-}
-
-// AdminSMTPProviders is the resolver for the adminSMTPProviders field.
-func (r *queryResolver) AdminSMTPProviders(ctx context.Context) ([]*SMTPProvider, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	presets := service.ListProviderPresets()
-	providers := make([]*SMTPProvider, 0, len(presets))
-	for _, preset := range presets {
-		port, err := strconv.Atoi(preset.Port)
-		if err != nil {
-			return nil, fmt.Errorf("invalid SMTP preset port %q for %s: %w", preset.Port, preset.Name, err)
-		}
-
-		providers = append(providers, &SMTPProvider{
-			Name:   preset.Name,
-			Host:   preset.Host,
-			Port:   port,
-			Secure: preset.UseTLS,
-		})
-	}
-
-	return providers, nil
-}
-
-// AdminPasskeys is the resolver for the adminPasskeys field.
-// Returns the passkeys registered for the currently authenticated admin.
-func (r *queryResolver) AdminPasskeys(ctx context.Context) ([]*AdminPasskey, error) {
-	userRole, ok := ctx.Value(ctxKeyUserRole).(string)
-	if !ok || userRole != "admin" {
-		return nil, fmt.Errorf("unauthorized: admin access required")
-	}
-
-	admin, err := loadGraphQLCurrentAdmin(ctx, r.adminAccountsDB())
-	if err != nil {
-		return nil, err
-	}
-
-	summaries, err := handler.ListAdminPasskeys(r.adminAccountsDB(), admin.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	out := make([]*AdminPasskey, 0, len(summaries))
-	for _, s := range summaries {
-		out = append(out, mapGraphQLAdminPasskey(s))
-	}
-	return out, nil
-}
-
-// Lat is the resolver for the lat field.
 func (r *savedLocationResolver) Lat(ctx context.Context, obj *models.SavedLocation) (float64, error) {
 	return obj.Latitude, nil
 }
-
-// Lon is the resolver for the lon field.
 func (r *savedLocationResolver) Lon(ctx context.Context, obj *models.SavedLocation) (float64, error) {
 	return obj.Longitude, nil
 }
-
-// Country is the resolver for the country field.
 func (r *savedLocationResolver) Country(ctx context.Context, obj *models.SavedLocation) (*string, error) {
 	country := ""
 	return &country, nil
 }
-
-// Region is the resolver for the region field.
 func (r *savedLocationResolver) Region(ctx context.Context, obj *models.SavedLocation) (*string, error) {
 	region := ""
 	return &region, nil
 }
-
-// Alerts is the resolver for the alerts field.
 func (r *savedLocationResolver) Alerts(ctx context.Context, obj *models.SavedLocation) (bool, error) {
 	return obj.AlertsEnabled, nil
 }
-
-// UpdatedBy is the resolver for the updatedBy field.
 func (r *settingResolver) UpdatedBy(ctx context.Context, obj *models.Setting) (*string, error) {
 	// Setting doesn't have UpdatedBy field
 	return nil, nil
 }
-
-// APIToken returns APITokenResolver implementation.
 func (r *Resolver) APIToken() APITokenResolver { return &aPITokenResolver{r} }
-
-// Notification returns NotificationResolver implementation.
 func (r *Resolver) Notification() NotificationResolver { return &notificationResolver{r} }
-
-// Query returns QueryResolver implementation.
-func (r *Resolver) Query() QueryResolver { return &queryResolver{r} }
-
-// SavedLocation returns SavedLocationResolver implementation.
 func (r *Resolver) SavedLocation() SavedLocationResolver { return &savedLocationResolver{r} }
-
-// Setting returns SettingResolver implementation.
 func (r *Resolver) Setting() SettingResolver { return &settingResolver{r} }
-
 type aPITokenResolver struct{ *Resolver }
 type notificationResolver struct{ *Resolver }
-type queryResolver struct{ *Resolver }
 type savedLocationResolver struct{ *Resolver }
 type settingResolver struct{ *Resolver }
-
-const graphQLNotificationListLimit = 50
-const graphQLAuditLogCandidateOverscan = 500
+*/

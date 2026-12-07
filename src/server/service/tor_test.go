@@ -1,14 +1,14 @@
 package service
 
 import (
-	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/cretz/bine/control"
-	"github.com/cretz/bine/tor"
+	"github.com/webappsgo/wthr/src/config"
 )
 
 // TestTor_NewTorService covers the constructor: directory creation, initial
@@ -104,14 +104,11 @@ func TestTor_GetStatus(t *testing.T) {
 			dataDir:      "/tmp/x",
 		}
 		status := ts.GetStatus()
-		if status["enabled"] != false {
-			t.Errorf("enabled = %v, want false", status["enabled"])
+		if status["state"] != "disconnected" {
+			t.Errorf("state = %v, want disconnected", status["state"])
 		}
-		if status["status"] != "disconnected" {
-			t.Errorf("status = %v, want disconnected", status["status"])
-		}
-		if _, ok := status["uptime"]; ok {
-			t.Error("uptime should not be present when not running")
+		if status["uptime_seconds"] != int64(0) {
+			t.Errorf("uptime_seconds = %v, want 0", status["uptime_seconds"])
 		}
 	})
 
@@ -127,21 +124,14 @@ func TestTor_GetStatus(t *testing.T) {
 			lastHealthCheck: time.Now(),
 		}
 		status := ts.GetStatus()
-		if status["status"] != "connected" {
-			t.Errorf("status = %v, want connected", status["status"])
+		if status["state"] != "connected" {
+			t.Errorf("state = %v, want connected", status["state"])
 		}
 		if status["onion_address"] != "abc.onion" {
 			t.Errorf("onion_address = %v, want abc.onion", status["onion_address"])
 		}
-		if status["restart_count"] != 2 {
-			t.Errorf("restart_count = %v, want 2", status["restart_count"])
-		}
-		uptime, ok := status["uptime"].(string)
-		if !ok || uptime == "" {
-			t.Errorf("uptime = %v, want non-empty string", status["uptime"])
-		}
-		if _, ok := status["last_health_check"].(string); !ok {
-			t.Error("last_health_check should be a formatted string when running")
+		if uptime, ok := status["uptime_seconds"].(int64); !ok || uptime <= 0 {
+			t.Errorf("uptime_seconds = %v, want a positive integer", status["uptime_seconds"])
 		}
 	})
 }
@@ -198,58 +188,52 @@ func TestTor_Stop_NilTor(t *testing.T) {
 	}
 }
 
-// TestTor_PerformHealthCheck covers the three branches of the health check:
-// not running (no-op), running with nil dependencies (unhealthy), and
-// running with live dependencies (healthy, timestamp refreshed).
-func TestTor_PerformHealthCheck(t *testing.T) {
-	tests := []struct {
-		name             string
-		isRunning        bool
-		onionServiceID   string
-		torInstance      *tor.Tor
-		initialStatus    string
-		wantStatus       string
-		wantStatusChange bool
-	}{
-		{
-			name:          "not running leaves status untouched",
-			isRunning:     false,
-			initialStatus: "healthy",
-			wantStatus:    "healthy",
-		},
-		{
-			name:           "running with nil deps is unhealthy",
-			isRunning:      true,
-			onionServiceID: "",
-			torInstance:    nil,
-			initialStatus:  "healthy",
-			wantStatus:     "unhealthy",
-		},
-		{
-			name:             "running with live deps is healthy",
-			isRunning:        true,
-			onionServiceID:   "abcdefghijklmnop",
-			torInstance:      &tor.Tor{},
-			initialStatus:    "unhealthy",
-			wantStatus:       "healthy",
-			wantStatusChange: true,
-		},
+// TestTorrcContentUsesDedicatedBackend verifies torrc owns the hidden service
+// and only exposes the dedicated loopback backend and app-local listeners.
+func TestTorrcContentUsesDedicatedBackend(t *testing.T) {
+	cfg := config.DefaultTorConfig()
+	cfg.AllowUserPreference = false
+	content := torrcContent(cfg, "/data/tor", "/data/tor/site", 12345)
+	for _, expected := range []string{
+		"ControlPort 127.0.0.1:auto",
+		"ControlPortWriteToFile",
+		"CookieAuthentication 1",
+		"__OwningControllerProcess",
+		"PidFile",
+		"HiddenServicePort 80 127.0.0.1:12345",
+		"SocksPort 0",
+		"ORPort 0",
+	} {
+		if !strings.Contains(content, expected) {
+			t.Errorf("torrc missing %q", expected)
+		}
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ts := &TorService{
-				isRunning:      tt.isRunning,
-				onionServiceID: tt.onionServiceID,
-				tor:            tt.torInstance,
-				healthStatus:   tt.initialStatus,
-			}
-			before := ts.lastHealthCheck
-			ts.performHealthCheck()
-			if ts.healthStatus != tt.wantStatus {
-				t.Errorf("healthStatus = %q, want %q", ts.healthStatus, tt.wantStatus)
-			}
-			if tt.wantStatusChange && !ts.lastHealthCheck.After(before) {
-				t.Error("lastHealthCheck should have been refreshed")
+	if strings.Contains(strings.ToUpper(content), "ADD_ONION") {
+		t.Error("torrc must not configure ADD_ONION")
+	}
+	if !strings.Contains(content, "__OwningControllerProcess "+strconv.Itoa(os.Getpid())) {
+		t.Error("torrc must bind the Tor child lifetime to this server process")
+	}
+}
+
+func TestTorShouldUseTorPreferencePrecedence(t *testing.T) {
+	falseValue, trueValue := false, true
+	for _, tc := range []struct {
+		name       string
+		server     bool
+		allow      bool
+		preference *bool
+		want       bool
+	}{
+		{name: "server default", server: true, allow: false, preference: &falseValue, want: true},
+		{name: "inherit server false", server: false, allow: true, want: false},
+		{name: "user enables", server: false, allow: true, preference: &trueValue, want: true},
+		{name: "user disables", server: true, allow: true, preference: &falseValue, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := &TorService{torConfig: config.TorConfig{UseNetwork: tc.server, AllowUserPreference: tc.allow}}
+			if got := ts.ShouldUseTor(tc.preference); got != tc.want {
+				t.Errorf("ShouldUseTor() = %t, want %t", got, tc.want)
 			}
 		})
 	}
@@ -329,52 +313,5 @@ func TestTor_StopMonitorLockedIsIdempotent(t *testing.T) {
 	}
 	if !ts.monitorStopClosed {
 		t.Fatal("monitorStopClosed = false after stopping monitor")
-	}
-}
-
-// TestOnionKeyPersistence verifies a missing key asks Tor to generate one, a saved key is
-// reloaded, and the key file and directory are private.
-func TestOnionKeyPersistence(t *testing.T) {
-	keyPath := filepath.Join(t.TempDir(), "site", "private_key")
-
-	generated, err := loadOrCreateOnionKey(keyPath)
-	if err != nil {
-		t.Fatalf("loadOrCreateOnionKey(missing) error = %v", err)
-	}
-	if generated.Type() != control.KeyTypeNew {
-		t.Errorf("a missing key must request a new one, got type %q", generated.Type())
-	}
-
-	if err := os.WriteFile(keyPath, []byte("not base64!"), 0o600); err == nil {
-		t.Fatal("the key directory must not exist before saveOnionKey creates it")
-	}
-
-	blob := base64.StdEncoding.EncodeToString(make([]byte, 64))
-	if err := saveOnionKey(keyPath, blob); err != nil {
-		t.Fatalf("saveOnionKey() error = %v", err)
-	}
-
-	info, err := os.Stat(keyPath)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("key file mode = %v, %v; want 0600", info.Mode().Perm(), err)
-	}
-	dirInfo, err := os.Stat(filepath.Dir(keyPath))
-	if err != nil || dirInfo.Mode().Perm() != 0o700 {
-		t.Errorf("key directory mode = %v, %v; want 0700", dirInfo.Mode().Perm(), err)
-	}
-
-	loaded, err := loadOrCreateOnionKey(keyPath)
-	if err != nil {
-		t.Fatalf("loadOrCreateOnionKey(saved) error = %v", err)
-	}
-	if loaded.Type() != control.KeyTypeED25519V3 {
-		t.Errorf("a saved key must load as ED25519-V3, got %q", loaded.Type())
-	}
-
-	if err := os.WriteFile(keyPath, []byte("not base64!"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadOrCreateOnionKey(keyPath); err == nil {
-		t.Error("an unreadable saved key must return an error, not silently become a new address")
 	}
 }

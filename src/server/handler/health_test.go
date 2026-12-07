@@ -4,9 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/server/service"
 )
 
 // resetInitStatus restores package-level init state to "nothing initialized"
@@ -214,13 +219,18 @@ func TestCheckmark(t *testing.T) {
 // separate server and users stores used by the health response.
 func TestAPIHealthCheck(t *testing.T) {
 	t.Run("healthy when initialized and db reachable", func(t *testing.T) {
-		t.Setenv("DATA_DIR", t.TempDir())
+		dataDir := t.TempDir()
+		t.Setenv("DATA_DIR", dataDir)
 		t.Setenv("LOG_DIR", t.TempDir())
+		previousDataDir, previousLogDir := globalDataDir, globalLogDir
+		SetDirectoryPaths(dataDir, "")
+		t.Cleanup(func() { SetDirectoryPaths(previousDataDir, previousLogDir) })
 		resetInitStatus(t)
 		SetInitStatus(true, true, true)
 		serverDB := newTestServerDB(t)
 		setGlobalTestDualDB(t, serverDB, nil)
 		db := storeForDB(serverDB)
+		RefreshCoreHealthChecks(db)
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
 		// AI.md PART 14 API negotiation: explicit Accept: application/json
 		// wins over the non-interactive-client (empty UA) default of plain
@@ -237,17 +247,11 @@ func TestAPIHealthCheck(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 			t.Fatalf("unmarshal: %v; body=%s", err, w.Body.String())
 		}
-		// Overall "status" also folds in disk/scheduler checks that read real
-		// host state (disk usage, scheduler goroutine) unrelated to the DB
-		// path under test here and are "degraded" in this sandboxed
-		// container, so assert the DB-specific check instead of the
-		// aggregated status field.
+		// The endpoint's response includes live disk and scheduler state; this
+		// assertion covers only the database check under test.
 		checks, _ := body["checks"].(map[string]interface{})
 		if checks["database"] != "ok" {
 			t.Errorf("checks.database = %v, want ok; body=%v", checks["database"], body)
-		}
-		if body["status"] == "unhealthy" || body["status"] == "maintenance" {
-			t.Errorf("status = %v, want healthy or degraded (not unhealthy/maintenance); body=%v", body["status"], body)
 		}
 	})
 
@@ -256,6 +260,7 @@ func TestAPIHealthCheck(t *testing.T) {
 		serverDB := newTestServerDB(t)
 		setGlobalTestDualDB(t, serverDB, nil)
 		db := storeForDB(serverDB)
+		RefreshCoreHealthChecks(db)
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
 		// AI.md PART 14 API negotiation: explicit Accept: application/json
 		// wins over the non-interactive-client (empty UA) default of plain
@@ -286,6 +291,7 @@ func TestAPIHealthCheck(t *testing.T) {
 		if err := db.Close(); err != nil {
 			t.Fatalf("close test database: %v", err)
 		}
+		RefreshCoreHealthChecks(db)
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
 		w := httptest.NewRecorder()
 
@@ -295,6 +301,146 @@ func TestAPIHealthCheck(t *testing.T) {
 			t.Errorf("status = %d, want 503 when db is closed", w.Code)
 		}
 	})
+}
+
+func TestBuildPublicHealthResponseUsesCachedCoreChecks(t *testing.T) {
+	coreHealthMu.Lock()
+	previous := coreHealthCache
+	coreHealthCache = cachedCoreHealthChecks{
+		database:    "ok",
+		cache:       "ok",
+		disk:        "ok",
+		scheduler:   "ok",
+		refreshedAt: time.Now(),
+	}
+	coreHealthMu.Unlock()
+	t.Cleanup(func() {
+		coreHealthMu.Lock()
+		coreHealthCache = previous
+		coreHealthMu.Unlock()
+	})
+
+	db := storeForDB(newTestServerDB(t))
+	if err := db.Close(); err != nil {
+		t.Fatalf("close test database: %v", err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	_, response := buildPublicHealthResponse(db, time.Now(), r)
+	if response.Checks.Database != "ok" || response.Checks.Disk != "ok" || response.Checks.Cache != "ok" {
+		t.Fatalf("health checks = %+v, want cached ok values despite closed database", response.Checks)
+	}
+}
+
+func TestPublicHealthIPsFromSnapshot(t *testing.T) {
+	checkedAt := time.Date(2026, time.December, 6, 18, 0, 0, 0, time.FixedZone("offset", -5*60*60))
+	got := publicHealthIPsFromSnapshot(service.PublicIPSnapshot{
+		IPv4:        "203.0.113.4",
+		IPv6:        "2001:db8::4",
+		LastChecked: checkedAt,
+	})
+	if got.IPv4 != "203.0.113.4" || got.IPv6 != "2001:db8::4" || got.LastChecked != "2026-12-06T23:00:00Z" {
+		t.Fatalf("public health IP snapshot = %+v", got)
+	}
+	body, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("marshal public health IP snapshot: %v", err)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatalf("decode public health IP snapshot: %v", err)
+	}
+	if payload["ipv4"] != got.IPv4 || payload["ipv6"] != got.IPv6 || payload["last_checked"] != got.LastChecked {
+		t.Fatalf("public health IP JSON = %s", body)
+	}
+}
+
+func TestBuildPublicHealthResponseReportsInvalidOperatorToken(t *testing.T) {
+	previousConfig := config.GetGlobalConfig()
+	config.SetGlobalConfig(config.DefaultAppConfig())
+	config.GetGlobalConfig().Server.Token = "malformed-secret-value"
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+
+	previousChecks := currentCoreHealthChecks()
+	coreHealthMu.Lock()
+	coreHealthCache = cachedCoreHealthChecks{
+		database: "ok", cache: "ok", disk: "ok", scheduler: "ok", refreshedAt: time.Now(),
+	}
+	coreHealthMu.Unlock()
+	t.Cleanup(func() {
+		coreHealthMu.Lock()
+		coreHealthCache = previousChecks
+		coreHealthMu.Unlock()
+	})
+
+	previousInit := IsInitialized()
+	SetInitStatus(true, true, true)
+	t.Cleanup(func() { SetInitStatus(previousInit, previousInit, previousInit) })
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	db := storeForDB(newTestServerDB(t))
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close health test database: %v", err)
+		}
+	})
+	_, response := buildPublicHealthResponse(db, time.Now(), request)
+	if response.Status != "degraded" {
+		t.Fatalf("status = %q, want degraded", response.Status)
+	}
+	if len(response.DegradedReasons) != 1 || response.DegradedReasons[0] != "server_token_invalid" {
+		t.Fatalf("degraded reasons = %v, want [server_token_invalid]", response.DegradedReasons)
+	}
+	if strings.Contains(formatPublicHealthText(response), "malformed-secret-value") {
+		t.Fatal("health output exposed the malformed token value")
+	}
+}
+
+func TestBuildPublicHealthResponseReportsUnreadableSecrets(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte("server: [broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.ReadSecret("server.token"); err != nil {
+		t.Fatal(err)
+	}
+	previousConfig := config.GetGlobalConfig()
+	currentConfig := config.DefaultAppConfig()
+	currentConfig.Server.Token = "adm_0123456789abcdef0123456789abcdef"
+	config.SetGlobalConfig(currentConfig)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+
+	previousChecks := currentCoreHealthChecks()
+	coreHealthMu.Lock()
+	coreHealthCache = cachedCoreHealthChecks{
+		database: "ok", cache: "ok", disk: "ok", scheduler: "ok", refreshedAt: time.Now(),
+	}
+	coreHealthMu.Unlock()
+	t.Cleanup(func() {
+		coreHealthMu.Lock()
+		coreHealthCache = previousChecks
+		coreHealthMu.Unlock()
+	})
+	previousInit := IsInitialized()
+	SetInitStatus(true, true, true)
+	t.Cleanup(func() { SetInitStatus(previousInit, previousInit, previousInit) })
+
+	db := storeForDB(newTestServerDB(t))
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close health test database: %v", err)
+		}
+	})
+	_, response := buildPublicHealthResponse(db, time.Now(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if response.Status != "degraded" {
+		t.Fatalf("status = %q, want degraded", response.Status)
+	}
+	if len(response.DegradedReasons) != 1 || response.DegradedReasons[0] != "secrets_unreadable" {
+		t.Fatalf("degraded reasons = %v, want [secrets_unreadable]", response.DegradedReasons)
+	}
+	if !strings.Contains(formatPublicHealthText(response), "degraded_reasons: secrets_unreadable") {
+		t.Fatal("plain-text health omitted secrets_unreadable")
+	}
 }
 
 // TestServeLoadingPage_JSON confirms the API-negotiated branch of the
@@ -424,6 +570,48 @@ func TestPublicHealthStatusText(t *testing.T) {
 // TestFormatPublicHealthText covers the plaintext report formatter across a
 // fully-populated response (including optional Tagline and Maintenance
 // fields) and a minimal response with those optional fields empty/nil.
+func TestPublicHealthDatabaseFeatureOnlyAppearsForRemotePrimary(t *testing.T) {
+	tests := []struct {
+		name          string
+		remotePrimary bool
+		degraded      bool
+	}{
+		{name: "local SQLite omits fallback"},
+		{name: "remote healthy", remotePrimary: true},
+		{name: "remote degraded", remotePrimary: true, degraded: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			features := publicHealthFeatures{Database: publicHealthDatabaseFeature(tt.remotePrimary, tt.degraded)}
+			encoded, err := json.Marshal(features)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &got); err != nil {
+				t.Fatal(err)
+			}
+			databaseJSON, exists := got["database"]
+			if !tt.remotePrimary {
+				if exists {
+					t.Fatalf("local features JSON contains database fallback: %s", databaseJSON)
+				}
+				return
+			}
+			if !exists {
+				t.Fatalf("remote features JSON omits database fallback: %s", encoded)
+			}
+			var databaseFeature publicHealthDatabase
+			if err := json.Unmarshal(databaseJSON, &databaseFeature); err != nil {
+				t.Fatal(err)
+			}
+			if databaseFeature.Fallback != tt.degraded {
+				t.Fatalf("database fallback = %v, want %v", databaseFeature.Fallback, tt.degraded)
+			}
+		})
+	}
+}
+
 func TestFormatPublicHealthText(t *testing.T) {
 	t.Run("fully populated response", func(t *testing.T) {
 		resp := publicHealthResponse{
@@ -442,6 +630,7 @@ func TestFormatPublicHealthText(t *testing.T) {
 			Uptime:    "1h0m0s",
 			Mode:      "production",
 			Timestamp: "2026-01-01T00:00:00Z",
+			PublicIPs: &publicHealthIPs{IPv4: "203.0.113.4", LastChecked: "2026-01-01T00:00:00Z"},
 			Cluster: publicHealthCluster{
 				Enabled: true,
 				Status:  "connected",
@@ -451,7 +640,7 @@ func TestFormatPublicHealthText(t *testing.T) {
 			Features: publicHealthFeatures{
 				MultiUser: true,
 				Tor:       publicHealthTor{Enabled: true, Running: true, Status: "ok", Hostname: "abc.onion"},
-				GeoIP:     true,
+				GeoIP:     "active",
 			},
 			Checks: publicHealthChecks{
 				Database:  "ok",
@@ -482,6 +671,9 @@ func TestFormatPublicHealthText(t *testing.T) {
 			"abc123",
 			"node-1",
 			"Upgrading database",
+			"features.geoip: active",
+			"public_ips.ipv4: 203.0.113.4",
+			"public_ips.last_checked: 2026-01-01T00:00:00Z",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("formatPublicHealthText output missing %q\nfull output:\n%s", want, out)

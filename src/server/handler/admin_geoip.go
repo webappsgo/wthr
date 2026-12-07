@@ -17,6 +17,7 @@ import (
 )
 
 var countryCodePattern = regexp.MustCompile(`^[A-Z]{2}$`)
+var contentResourceTypePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // AdminGeoIPHandler handles GeoIP settings.
 type AdminGeoIPHandler struct {
@@ -30,6 +31,15 @@ func (h *AdminGeoIPHandler) ShowGeoIPSettings(w http.ResponseWriter, r *http.Req
 	geoip := config.GeoIPConfig{}
 	if cfg != nil {
 		geoip = cfg.Server.GeoIP
+	}
+	if geoip.UnknownBehavior == "" {
+		geoip.UnknownBehavior = "allow"
+	}
+	if geoip.TorBehavior == "" {
+		geoip.TorBehavior = "allow"
+	}
+	if geoip.ContentRestrictions == nil {
+		geoip.ContentRestrictions = map[string][]string{}
 	}
 	selectedPreset := r.URL.Query().Get("preset")
 	selectedMode := r.URL.Query().Get("mode")
@@ -50,6 +60,10 @@ func (h *AdminGeoIPHandler) ShowGeoIPSettings(w http.ResponseWriter, r *http.Req
 		presetNames = append(presetNames, name)
 	}
 	sort.Strings(presetNames)
+	presetLines := make([]string, 0, len(presetNames))
+	for _, name := range presetNames {
+		presetLines = append(presetLines, name+": "+strings.Join(geoip.Presets[name], ","))
+	}
 	updateSchedule := ""
 	if h.Scheduler != nil {
 		for _, task := range h.Scheduler.GetTaskStatus() {
@@ -60,12 +74,19 @@ func (h *AdminGeoIPHandler) ShowGeoIPSettings(w http.ResponseWriter, r *http.Req
 		}
 	}
 	lastUpdate, databaseSize, databasesPresent := geoIPDatabaseStatus(h.DataDir)
+	contentRestrictions, _ := json.MarshalIndent(geoip.ContentRestrictions, "", "  ")
+	if len(contentRestrictions) == 0 {
+		contentRestrictions = []byte("{}")
+	}
 	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_geoip.tmpl", AdminTemplateData(r, map[string]interface{}{
 		"Title":                 Translate(r, "admin.geoip.geoip_settings"),
-		"GeoIPEnabled":          geoip.Enabled,
 		"DenyCountries":         strings.Join(geoip.DenyCountries, ", "),
 		"AllowCountries":        strings.Join(geoip.AllowCountries, ", "),
+		"UnknownBehavior":       geoip.UnknownBehavior,
+		"TorBehavior":           geoip.TorBehavior,
+		"ContentRestrictions":   string(contentRestrictions),
 		"Presets":               geoip.Presets,
+		"PresetsText":           strings.Join(presetLines, "\n"),
 		"PresetNames":           presetNames,
 		"SelectedPreset":        selectedPreset,
 		"SelectedMode":          selectedMode,
@@ -81,7 +102,7 @@ func geoIPDatabaseStatus(dataDir string) (string, int64, int) {
 	if dataDir == "" {
 		return "", 0, 0
 	}
-	files := []string{"dbip-city-ipv4.mmdb", "dbip-city-ipv6.mmdb", "iptoasn-country.mmdb", "iptoasn-asn.mmdb"}
+	files := []string{"dbip-city-ipv4.mmdb", "dbip-city-ipv6.mmdb", "user-country.mmdb", "origin-asn.mmdb"}
 	var lastUpdate string
 	var oldest time.Time
 	var totalSize int64
@@ -93,7 +114,20 @@ func geoIPDatabaseStatus(dataDir string) (string, int64, int) {
 		}
 		present++
 		totalSize += info.Size()
-		modified := info.ModTime()
+		markerID := map[string]string{
+			"dbip-city-ipv4.mmdb": "city_ipv4",
+			"dbip-city-ipv6.mmdb": "city_ipv6",
+			"user-country.mmdb":   "country",
+			"origin-asn.mmdb":     "asn",
+		}[name]
+		marker, err := os.ReadFile(filepath.Join(dataDir, "security", "geoip", markerID+".last_updated"))
+		if err != nil {
+			continue
+		}
+		modified, err := time.Parse(time.RFC3339, strings.TrimSpace(string(marker)))
+		if err != nil {
+			continue
+		}
 		if oldest.IsZero() || modified.Before(oldest) {
 			oldest = modified
 		}
@@ -106,34 +140,58 @@ func geoIPDatabaseStatus(dataDir string) (string, int64, int) {
 
 // UpdateGeoIPSettings accepts a server-rendered form or the admin JSON API.
 func (h *AdminGeoIPHandler) UpdateGeoIPSettings(w http.ResponseWriter, r *http.Request) {
-	var enabled bool
-	var deny, allow, presetName, presetMode string
+	var deny, allow, presetName, presetSource, presetLines string
+	var unknownBehavior, torBehavior, contentRestrictionsJSON string
+	var contentRestrictions map[string][]string
+	var presets map[string][]string
+	var presetsProvided bool
+	var err error
 	var removePreset bool
 	var saveFailed bool
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		var request struct {
-			Enabled bool     `json:"enabled"`
-			Deny    []string `json:"deny_countries"`
-			Allow   []string `json:"allow_countries"`
-			Preset  string   `json:"preset_name"`
-			SaveAs  string   `json:"preset_mode"`
+			Deny                []string            `json:"deny_countries"`
+			Allow               []string            `json:"allow_countries"`
+			UnknownBehavior     string              `json:"unknown_behavior"`
+			TorBehavior         string              `json:"tor_behavior"`
+			ContentRestrictions map[string][]string `json:"content_restrictions"`
+			Preset              string              `json:"preset_name"`
+			PresetSource        string              `json:"preset_source"`
+			Presets             map[string][]string `json:"presets"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			BadRequest(w, r, err.Error())
 			return
 		}
-		enabled = request.Enabled
 		deny = strings.Join(request.Deny, ",")
 		allow = strings.Join(request.Allow, ",")
-		presetName, presetMode = request.Preset, request.SaveAs
+		unknownBehavior, torBehavior = request.UnknownBehavior, request.TorBehavior
+		contentRestrictions = request.ContentRestrictions
+		presetName, presetSource = request.Preset, request.PresetSource
+		presets, presetsProvided = request.Presets, request.Presets != nil
 	} else {
 		if err := r.ParseForm(); err != nil {
 			redirectAdminForm(w, r, adminPagePath(r, "/network/geoip"), "flash.settings_saved", "flash.settings_save_failed", err)
 			return
 		}
-		enabled = r.PostForm.Get("enabled") == "on"
 		deny, allow = r.PostForm.Get("deny_countries"), r.PostForm.Get("allow_countries")
-		presetName, presetMode = r.PostForm.Get("preset_name"), r.PostForm.Get("preset_mode")
+		unknownBehavior, torBehavior = r.PostForm.Get("unknown_behavior"), r.PostForm.Get("tor_behavior")
+		contentRestrictionsJSON = r.PostForm.Get("content_restrictions")
+		if contentRestrictionsJSON != "" {
+			if err := json.Unmarshal([]byte(contentRestrictionsJSON), &contentRestrictions); err != nil {
+				BadRequest(w, r, "Content restrictions must be a JSON object of rule keys to content ID lists")
+				return
+			}
+		}
+		presetName, presetSource = r.PostForm.Get("preset_name"), r.PostForm.Get("preset_source")
+		presetLines, presetsProvided = r.PostForm.Get("presets"), r.PostForm.Has("presets")
+		if presetsProvided {
+			presets, err = parseGeoIPPresetLines(presetLines)
+			if err != nil {
+				redirectAdminForm(w, r, adminPagePath(r, "/network/geoip"), "flash.settings_saved", "flash.settings_save_failed", err)
+				return
+			}
+		}
 		removePreset = r.PostForm.Get("remove_preset") == "1"
 	}
 	denyCountries, err := parseCountryCodes(deny)
@@ -141,23 +199,66 @@ func (h *AdminGeoIPHandler) UpdateGeoIPSettings(w http.ResponseWriter, r *http.R
 		var allowCountries []string
 		allowCountries, err = parseCountryCodes(allow)
 		if err == nil {
-			geoip := config.GeoIPConfig{Enabled: enabled, DenyCountries: denyCountries, AllowCountries: allowCountries}
+			geoip := config.DefaultGeoIPConfig()
+			geoip.DenyCountries = denyCountries
+			geoip.AllowCountries = allowCountries
+			geoip.UnknownBehavior = strings.ToLower(strings.TrimSpace(unknownBehavior))
+			geoip.TorBehavior = strings.ToLower(strings.TrimSpace(torBehavior))
+			if geoip.UnknownBehavior == "" {
+				geoip.UnknownBehavior = "allow"
+			}
+			if geoip.TorBehavior == "" {
+				geoip.TorBehavior = "allow"
+			}
+			geoip.ContentRestrictions = contentRestrictions
+			if geoip.ContentRestrictions == nil {
+				geoip.ContentRestrictions = map[string][]string{}
+			}
+			if geoip.UnknownBehavior != "allow" && geoip.UnknownBehavior != "block" {
+				err = fmt.Errorf("unknown-location behavior must be allow or block")
+			} else if geoip.TorBehavior != "allow" && geoip.TorBehavior != "block" {
+				err = fmt.Errorf("tor behavior must be allow or block")
+			} else {
+				restrictions, normalizeErr := normalizeGeoIPContentRestrictions(geoip.ContentRestrictions)
+				if normalizeErr != nil {
+					err = normalizeErr
+				} else {
+					geoip.ContentRestrictions = restrictions
+				}
+			}
 			if current := config.GetGlobalConfig(); current != nil {
 				geoip.Presets = current.Server.GeoIP.Presets
+				if unknownBehavior == "" && current.Server.GeoIP.UnknownBehavior != "" {
+					geoip.UnknownBehavior = current.Server.GeoIP.UnknownBehavior
+				}
+				if torBehavior == "" && current.Server.GeoIP.TorBehavior != "" {
+					geoip.TorBehavior = current.Server.GeoIP.TorBehavior
+				}
+				if contentRestrictionsJSON == "" && contentRestrictions == nil && current.Server.GeoIP.ContentRestrictions != nil {
+					geoip.ContentRestrictions = current.Server.GeoIP.ContentRestrictions
+				}
 			}
 			if geoip.Presets == nil {
 				geoip.Presets = make(map[string][]string)
 			}
+			if presetsProvided {
+				if err = validateGeoIPPresetMap(presets); err == nil {
+					geoip.Presets = cloneGeoIPPresetMap(presets)
+				}
+			}
+			if geoip.ContentRestrictions == nil {
+				geoip.ContentRestrictions = make(map[string][]string)
+			}
 			presetName = strings.TrimSpace(presetName)
-			if len(presetName) > 64 {
-				err = fmt.Errorf("preset name must be 64 characters or fewer")
+			if err == nil && presetName != "" {
+				err = validateGeoIPPresetName(presetName)
 			}
 			if err == nil && removePreset && presetName != "" {
 				delete(geoip.Presets, presetName)
 			} else if err == nil && presetName != "" {
-				if presetMode != "deny" && presetMode != "allow" {
+				if presetSource != "deny" && presetSource != "allow" {
 					err = fmt.Errorf("choose whether the preset contains the deny or allow list")
-				} else if presetMode == "allow" {
+				} else if presetSource == "allow" {
 					geoip.Presets[presetName] = append([]string(nil), allowCountries...)
 				} else {
 					geoip.Presets[presetName] = append([]string(nil), denyCountries...)
@@ -207,4 +308,56 @@ func parseCountryCodes(value string) ([]string, error) {
 		}
 	}
 	return countries, nil
+}
+
+func parseGeoIPPresetLines(value string) (map[string][]string, error) {
+	presets := make(map[string][]string)
+	for index, line := range strings.Split(value, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		name, codesText, ok := strings.Cut(line, ":")
+		name = strings.TrimSpace(name)
+		if !ok {
+			return nil, fmt.Errorf("preset line %d must use name: CODE,CODE format", index+1)
+		}
+		if err := validateGeoIPPresetName(name); err != nil {
+			return nil, fmt.Errorf("preset line %d: %w", index+1, err)
+		}
+		if _, exists := presets[name]; exists {
+			return nil, fmt.Errorf("preset line %d duplicates name %q", index+1, name)
+		}
+		codes, err := parseCountryCodes(codesText)
+		if err != nil {
+			return nil, fmt.Errorf("preset line %d: %w", index+1, err)
+		}
+		presets[name] = codes
+	}
+	if err := validateGeoIPPresetMap(presets); err != nil {
+		return nil, err
+	}
+	return presets, nil
+}
+
+func normalizeGeoIPContentRestrictions(restrictions map[string][]string) (map[string][]string, error) {
+	normalized := make(map[string][]string, len(restrictions))
+	for key, contentIDs := range restrictions {
+		key = strings.ToUpper(strings.TrimSpace(key))
+		if key != "UNKNOWN" && key != "TOR" && !countryCodePattern.MatchString(key) {
+			return nil, fmt.Errorf("invalid content restriction key %q", key)
+		}
+		if _, exists := normalized[key]; exists {
+			return nil, fmt.Errorf("duplicate content restriction key %q", key)
+		}
+		for _, contentID := range contentIDs {
+			resourceType, canonicalID, ok := strings.Cut(contentID, ":")
+			if !ok || !contentResourceTypePattern.MatchString(resourceType) || !middleware.IsRegisteredGeoIPResourceType(resourceType) || canonicalID == "" ||
+				strings.TrimSpace(contentID) != contentID || strings.ContainsAny(canonicalID, " \t\r\n/?#") {
+				return nil, fmt.Errorf("invalid canonical content ID %q", contentID)
+			}
+		}
+		normalized[key] = append([]string(nil), contentIDs...)
+	}
+	return normalized, nil
 }

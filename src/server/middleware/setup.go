@@ -10,7 +10,7 @@ import (
 	"github.com/webappsgo/wthr/src/common/i18n"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
-	"github.com/webappsgo/wthr/src/path"
+	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/reqctx"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -107,7 +107,7 @@ func SetupTokenRequired(cfg *config.AppConfig) func(http.Handler) http.Handler {
 			}
 
 			// No admin exists - check for setup token file
-			configDir := path.GetConfigDir()
+			configDir := paths.GetConfigDir()
 			if !util.SetupTokenExists(configDir) {
 				// No setup token file - setup was somehow skipped, show error
 				renderHTML(w, http.StatusServiceUnavailable, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
@@ -171,7 +171,7 @@ func BlockSetupAfterComplete(cfg *config.AppConfig) func(http.Handler) http.Hand
 			}
 
 			// Check if setup token file still exists
-			configDir := path.GetConfigDir()
+			configDir := paths.GetConfigDir()
 			if !util.SetupTokenExists(configDir) {
 				// No setup token file and no admin - should not happen
 				adminPath := "/server/" + cfg.GetAdminPath()

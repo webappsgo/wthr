@@ -1,0 +1,26 @@
+{{template "head" .}}
+{{template "admin_header" .}}
+    <header class="page-header"><h1 class="page-title">{{t .server.Lang "admin.passkey.setup_title"}}</h1></header>
+    <p>{{t .server.Lang "admin.passkey.setup_description"}}</p>
+    <p class="alert alert-info">{{t .server.Lang "admin.passkey.no_javascript_totp"}} <a href="{{.admin_self_path}}/profile/security/totp/setup">{{t .server.Lang "admin.totp.setup_button"}}</a></p>
+    <form method="post" action="{{.admin_self_path}}/profile/security/passkey/setup" data-admin-passkey-setup data-api-path="{{.admin_self_api_path}}/profile/security" data-msg-unsupported="{{t .server.Lang "admin.passkey.browser_unsupported"}}" data-msg-waiting="{{t .server.Lang "admin.passkey.waiting"}}" data-msg-failed="{{t .server.Lang "admin.passkey.failed"}}" data-msg-cancelled="{{t .server.Lang "admin.passkey.cancelled"}}" data-msg-save-keys="{{t .server.Lang "admin.passkey.save_keys"}}">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <div class="form-group">
+            <label for="admin-passkey-password">{{t .server.Lang "admin.passkey.setup_password_label"}}</label>
+            <input id="admin-passkey-password" type="password" name="current_password" autocomplete="current-password" required>
+        </div>
+        <button class="btn btn-primary" type="submit">{{t .server.Lang "admin.passkey.begin_setup"}}</button>
+    </form>
+    <p id="admin-passkey-status" class="alert alert-info" role="status" aria-live="polite" hidden></p>
+    <section id="admin-passkey-recovery" class="section-card" aria-labelledby="admin-passkey-recovery-heading" hidden>
+        <h2 id="admin-passkey-recovery-heading">{{t .server.Lang "admin.totp.recovery_codes_title"}}</h2>
+        <p>{{t .server.Lang "admin.totp.recovery_codes_once"}}</p>
+        <ul id="admin-passkey-recovery-list" class="passkey-recovery-list"></ul>
+        <form method="post" action="{{.admin_self_path}}/profile/security/recovery-keys/ack">
+            <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+            <input type="hidden" name="acknowledgement_id" value="" data-acknowledgement-id>
+            <label><input type="checkbox" name="acknowledged" value="true" required> {{t .server.Lang "admin.passkey.acknowledge"}}</label>
+            <button type="submit">{{t .server.Lang "admin.passkey.save_keys"}}</button>
+        </form>
+    </section>
+{{template "admin_footer" .}}

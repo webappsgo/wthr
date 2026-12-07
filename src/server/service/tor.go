@@ -5,18 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/cretz/bine/control"
-	"github.com/cretz/bine/tor"
-	"github.com/webappsgo/wthr/src/common/display"
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
-	paths "github.com/webappsgo/wthr/src/path"
 	"github.com/webappsgo/wthr/src/server/model"
 )
 
@@ -33,15 +33,18 @@ var ErrTorBinaryMissing = errors.New("tor binary not found")
 
 // torBinaryFound reports whether a tor binary is on PATH; a missing binary is a
 // normal state (disabled), never an error.
-func torBinaryFound() bool {
-	_, err := exec.LookPath("tor")
+func torBinaryFound(binary ...string) bool {
+	path := "tor"
+	if len(binary) > 0 && strings.TrimSpace(binary[0]) != "" {
+		path = strings.TrimSpace(binary[0])
+	}
+	_, err := exec.LookPath(path)
 	return err == nil
 }
 
 // TorService manages the Tor hidden service
 type TorService struct {
-	tor               *tor.Tor
-	onionServiceID    string
+	runtime           *torRuntime
 	dataDir           string
 	db                *database.Store
 	ctx               context.Context
@@ -58,14 +61,67 @@ type TorService struct {
 	monitorStopClosed bool
 	stopMu            sync.Mutex
 	// lifecycle is idle (never launched), starting, running or failed; it feeds Status()
-	lifecycle string
+	lifecycle     string
+	torConfig     config.TorConfig
+	binaryVersion string
 	// httpPort is the local HTTP port the hidden service forwards to, kept for Restart
-	httpPort int
+	httpPort           int
+	backendHandler     http.Handler
+	accountingPeriod   string
+	accountingWarnings map[int]bool
+}
+
+// ShouldUseTor applies the nullable user override to server Tor policy.
+func (ts *TorService) ShouldUseTor(userPreference *bool) bool {
+	cfg := ts.Config()
+	if !cfg.AllowUserPreference || userPreference == nil {
+		return cfg.UseNetwork
+	}
+	return *userPreference
+}
+
+// GetHTTPClient selects a direct client or the app-owned Tor SOCKS client.
+// A requested Tor route fails explicitly when Tor is unavailable.
+func (ts *TorService) GetHTTPClient(useTor bool) *http.Client {
+	if !useTor {
+		return &http.Client{Timeout: 30 * time.Second}
+	}
+	ts.mu.RLock()
+	runtime := ts.runtime
+	ts.mu.RUnlock()
+	if runtime == nil || runtime.dialer == nil {
+		return &http.Client{Timeout: 60 * time.Second, Transport: unavailableTorTransport{}}
+	}
+	return &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{DialContext: runtime.dialer.DialContext}}
+}
+
+// GetHTTPClientForPreference uses the server policy and optional user override.
+func (ts *TorService) GetHTTPClientForPreference(userPreference *bool) *http.Client {
+	return ts.GetHTTPClient(ts.ShouldUseTor(userPreference))
+}
+
+func (ts *TorService) outboundDialer(userPreference *bool) (func(context.Context, string, string) (net.Conn, error), bool) {
+	if !ts.ShouldUseTor(userPreference) {
+		return nil, false
+	}
+	ts.mu.RLock()
+	runtime := ts.runtime
+	ts.mu.RUnlock()
+	if runtime == nil || runtime.dialer == nil {
+		return func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("tor outbound networking is unavailable")
+		}, true
+	}
+	return runtime.dialer.DialContext, true
 }
 
 // NewTorService creates a new Tor service instance
-func NewTorService(db *database.Store, dataDir string) *TorService {
+func NewTorService(db *database.Store, dataDir string, configured ...config.TorConfig) *TorService {
 	ctx, cancel := context.WithCancel(context.Background())
+	torConfig := config.DefaultTorConfig()
+	if len(configured) > 0 {
+		torConfig = configured[0]
+	}
 
 	torDataDir := filepath.Join(dataDir, "tor")
 	if err := os.MkdirAll(torDataDir, 0700); err != nil {
@@ -73,30 +129,63 @@ func NewTorService(db *database.Store, dataDir string) *TorService {
 	}
 
 	return &TorService{
-		dataDir:        torDataDir,
-		db:             db,
-		ctx:            ctx,
-		cancel:         cancel,
-		isRunning:      false,
-		healthStatus:   "not_started",
-		lifecycle:      torLifecycleStarting,
-		monitorEnabled: true,
-		monitorStop:    make(chan struct{}),
+		dataDir:            torDataDir,
+		db:                 db,
+		ctx:                ctx,
+		cancel:             cancel,
+		isRunning:          false,
+		healthStatus:       "not_started",
+		lifecycle:          torLifecycleStarting,
+		monitorEnabled:     true,
+		monitorStop:        make(chan struct{}),
+		torConfig:          torConfig,
+		accountingWarnings: make(map[int]bool),
 	}
+}
+
+func (ts *TorService) SetBackendHandler(handler http.Handler) {
+	ts.mu.Lock()
+	ts.backendHandler = handler
+	ts.mu.Unlock()
+}
+
+func (ts *TorService) SetConfig(value config.TorConfig) {
+	ts.mu.Lock()
+	ts.torConfig = value
+	ts.mu.Unlock()
+}
+
+func (ts *TorService) Config() config.TorConfig {
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+	return ts.torConfig
 }
 
 // StartTorService initializes and starts the Tor hidden service
 func (ts *TorService) StartTorService(httpPort int) error {
 	ts.mu.Lock()
+	if ts.ctx == nil || ts.ctx.Err() != nil {
+		ts.ctx, ts.cancel = context.WithCancel(context.Background())
+	}
 	if ts.monitorStopClosed && ts.monitorEnabled {
 		ts.monitorStop = make(chan struct{})
 		ts.monitorStopClosed = false
 	}
 	ts.httpPort = httpPort
+	torConfig := ts.torConfig
+	_, binaryErr := resolveTorBinary(torConfig)
 	ts.mu.Unlock()
-	if !torBinaryFound() {
+	binaryPath, _ := resolveTorBinary(torConfig)
+	version := torBinaryVersion(binaryPath)
+	ts.mu.Lock()
+	ts.binaryVersion = version
+	ts.mu.Unlock()
+	if binaryErr != nil {
 		ts.setLifecycle(torLifecycleDisabled)
-		return ErrTorBinaryMissing
+		if strings.TrimSpace(torConfig.Binary) == "" {
+			return ErrTorBinaryMissing
+		}
+		return binaryErr
 	}
 	ts.setLifecycle(torLifecycleStarting)
 	if err := ts.startTorService(httpPort); err != nil {
@@ -117,11 +206,6 @@ func (ts *TorService) Restart() error {
 	return ts.StartTorService(httpPort)
 }
 
-// SetDisabled records an admin switching the hidden service off.
-func (ts *TorService) SetDisabled() {
-	ts.setLifecycle(torLifecycleDisabled)
-}
-
 // setLifecycle records the launch state used by Status().
 func (ts *TorService) setLifecycle(state string) {
 	ts.mu.Lock()
@@ -130,120 +214,38 @@ func (ts *TorService) setLifecycle(state string) {
 }
 
 // startTorService launches the dedicated Tor process and the hidden service.
-func (ts *TorService) startTorService(httpPort int) error {
-	settingsModel := &model.SettingsModel{Store: database.GetServerStore()}
-
-	// Check if Tor is enabled
-	enabled := settingsModel.GetBool("tor.enabled", true)
-	if !enabled {
-		ts.setLifecycle(torLifecycleDisabled)
-		log.Printf("%s Tor hidden service is disabled in settings", display.Emoji("ℹ️", "INFO:"))
-		return nil
-	}
-
-	log.Println("INFO: Starting Tor hidden service...")
-
-	// Start OUR OWN dedicated Tor process (completely separate from system Tor)
-	// This uses the tor binary but with our own DataDir and random ports
-	// CGO_ENABLED=0 compatible via github.com/cretz/bine
-	conf := &tor.StartConf{
-		// Our isolated data directory
-		DataDir: ts.dataDir,
-		// Show startup messages
-		NoHush:          false,
-		TempDataDirBase: filepath.Join(os.TempDir(), "webappsgo", "wthr-tor"),
-		// Let bine pick available ports (avoids system Tor 9050/9051)
-		NoAutoSocksPort: false,
-		// ExePath is not set - bine will find 'tor' in PATH
-		// This creates a DEDICATED Tor process separate from any system Tor
-	}
-
-	t, err := tor.Start(ts.ctx, conf)
+func (ts *TorService) startTorService(_ int) error {
+	ts.mu.RLock()
+	ctx, backend := ts.ctx, ts.backendHandler
+	cfg := ts.torConfig
+	ts.mu.RUnlock()
+	log.Printf("INFO: Starting dedicated Tor process")
+	runtime, err := startDedicatedTor(ctx, cfg, ts.dataDir, backend)
 	if err != nil {
-		return fmt.Errorf("failed to start dedicated Tor process: %w (install tor: apt install tor / brew install tor)", err)
+		return err
 	}
-	ts.tor = t
-
-	log.Println("   Started dedicated Tor process (isolated from system Tor)")
-
-	log.Println("INFO: Waiting for Tor to be ready...")
-
-	// Wait for Tor to be ready with timeout
-	readyCtx, readyCancel := context.WithTimeout(ts.ctx, 3*time.Minute)
-	defer readyCancel()
-
-	if err := t.EnableNetwork(readyCtx, true); err != nil {
-		_ = ts.StopTorService()
-		return fmt.Errorf("failed to enable Tor network: %w", err)
-	}
-
-	log.Println("OK: Tor is ready, creating hidden service...")
-
-	// Create or load the v3 hidden service: ADD_ONION forwards .onion:80 to the server's own
-	// port, so Tor never binds a second listener on that port (AI.md PART 32.1)
-	keyPath := filepath.Join(ts.dataDir, "site", "private_key")
-	onionKey, err := loadOrCreateOnionKey(keyPath)
+	hostname, err := os.ReadFile(filepath.Join(ts.dataDir, "site", "hostname"))
 	if err != nil {
-		_ = ts.StopTorService()
-		return fmt.Errorf("failed to prepare the hidden service key: %w", err)
+		_ = runtime.close()
+		return fmt.Errorf("read Tor hidden service hostname: %w", err)
 	}
-
-	onionResponse, err := t.Control.AddOnion(&control.AddOnionRequest{
-		Key:   onionKey,
-		Ports: []*control.KeyVal{control.NewKeyVal("80", fmt.Sprintf("127.0.0.1:%d", httpPort))},
-	})
-	if err != nil {
-		_ = ts.StopTorService()
-		return fmt.Errorf("failed to create hidden service: %w", err)
-	}
-	ts.onionServiceID = onionResponse.ServiceID
-
-	// The config-side Tor directory is private like every private path (AI.md PART 32.1)
-	if err := os.MkdirAll(filepath.Join(paths.GetConfigDir(), "tor"), 0o700); err != nil {
-		log.Printf("WARNING: Failed to create the Tor config directory: %v", err)
-	}
-
-	// A generated key is saved so the .onion address survives restarts
-	if onionResponse.Key != nil {
-		if err := saveOnionKey(keyPath, onionResponse.Key.Blob()); err != nil {
-			log.Printf("WARNING: Failed to save the hidden service key: %v", err)
-		}
-	}
-
-	// Get the .onion address
-	onionAddr := onionResponse.ServiceID + ".onion"
-
-	// The hostname file next to the key records the address for the operator
-	if err := os.WriteFile(filepath.Join(ts.dataDir, "site", "hostname"), []byte(onionAddr+"\n"), 0o600); err != nil {
-		log.Printf("WARNING: Failed to write the onion hostname file: %v", err)
-	}
-
+	onionAddress := strings.TrimSpace(string(hostname))
 	ts.mu.Lock()
-	ts.onionAddress = onionAddr
+	ts.runtime = runtime
+	ts.onionAddress = onionAddress
 	ts.isRunning = true
 	ts.startTime = time.Now()
 	ts.healthStatus = "healthy"
 	ts.lifecycle = torLifecycleRunning
 	ts.lastHealthCheck = time.Now()
 	ts.mu.Unlock()
-
-	// Save .onion address to database
-	if err := settingsModel.SetSetting("tor.onion_address", onionAddr, "string"); err != nil {
-		log.Printf("WARNING: Failed to save .onion address to database: %v", err)
+	if err := (&model.SettingsModel{Store: database.GetServerStore()}).SetSetting("tor.onion_address", onionAddress, "string"); err != nil {
+		log.Printf("WARN: unable to persist Tor address")
 	}
-
-	// Save Tor data directory path
-	if err := settingsModel.SetSetting("tor.data_dir", ts.dataDir, "string"); err != nil {
-		log.Printf("WARNING: Failed to save Tor data directory: %v", err)
-	}
-
-	log.Printf("INFO: Tor hidden service active: http://%s", onionAddr)
-
-	// Start monitoring in background
+	log.Printf("Tor: %s", onionAddress)
 	if ts.monitorEnabled {
 		go ts.monitorHealth()
 	}
-
 	return nil
 }
 
@@ -253,8 +255,9 @@ func (ts *TorService) StopTorService() error {
 	defer ts.stopMu.Unlock()
 
 	ts.mu.Lock()
-	torInstance := ts.tor
-	if torInstance == nil {
+	runtime := ts.runtime
+	ts.runtime = nil
+	if runtime == nil {
 		cancel := ts.cancel
 		ts.mu.Unlock()
 		// Nothing runs yet; cancelling also stops a start that is still launching the process
@@ -266,25 +269,16 @@ func (ts *TorService) StopTorService() error {
 	if ts.monitorEnabled {
 		ts.stopMonitorLocked()
 	}
-	onionServiceID := ts.onionServiceID
-	ts.onionServiceID = ""
 	ts.mu.Unlock()
 
 	log.Println("INFO: Stopping Tor hidden service...")
 
-	if onionServiceID != "" {
-		_ = torInstance.Control.DelOnion(onionServiceID)
-	}
-
-	err := torInstance.Close()
+	err := runtime.close()
 	if err != nil {
 		log.Printf("WARNING: Error stopping Tor: %v", err)
 	}
 
 	ts.mu.Lock()
-	if ts.tor == torInstance {
-		ts.tor = nil
-	}
 	ts.isRunning = false
 	ts.healthStatus = "stopped"
 	if ts.lifecycle == torLifecycleRunning {
@@ -328,7 +322,7 @@ func (ts *TorService) IsRunning() bool {
 func (ts *TorService) Enabled() bool {
 	ts.mu.RLock()
 	defer ts.mu.RUnlock()
-	return ts.lifecycle != torLifecycleDisabled && torBinaryFound()
+	return ts.lifecycle != torLifecycleDisabled && torBinaryFound(ts.torConfig.Binary)
 }
 
 // Status returns one of the four health-contract words: disabled, starting,
@@ -336,7 +330,7 @@ func (ts *TorService) Enabled() bool {
 func (ts *TorService) Status() string {
 	ts.mu.RLock()
 	defer ts.mu.RUnlock()
-	if ts.lifecycle == torLifecycleDisabled || !torBinaryFound() {
+	if ts.lifecycle == torLifecycleDisabled || !torBinaryFound(ts.torConfig.Binary) {
 		return "disabled"
 	}
 	switch {
@@ -352,25 +346,76 @@ func (ts *TorService) Status() string {
 // GetStatus returns the current Tor service status
 func (ts *TorService) GetStatus() map[string]interface{} {
 	ts.mu.RLock()
-	defer ts.mu.RUnlock()
-
-	status := map[string]interface{}{
-		"enabled":       ts.isRunning,
-		"onion_address": ts.onionAddress,
-		"data_dir":      ts.dataDir,
-		"health":        ts.healthStatus,
-		"restart_count": ts.restartCount,
+	running := ts.isRunning
+	onionAddress := ts.onionAddress
+	startTime := ts.startTime
+	version := ts.binaryVersion
+	runtime := ts.runtime
+	config := ts.torConfig
+	lifecycle := ts.lifecycle
+	ts.mu.RUnlock()
+	state := "disconnected"
+	if running {
+		state = "connected"
+	} else if lifecycle == torLifecycleStarting {
+		state = "starting"
+	} else if lifecycle == torLifecycleFailed {
+		state = "unavailable"
+	} else if lifecycle == torLifecycleDisabled {
+		state = "disabled"
 	}
-
-	if ts.isRunning {
-		status["status"] = "connected"
-		status["uptime"] = time.Since(ts.startTime).String()
-		status["last_health_check"] = ts.lastHealthCheck.Format(time.RFC3339)
-	} else {
-		status["status"] = "disconnected"
+	binaryPath := strings.TrimSpace(config.Binary)
+	if binaryPath == "" {
+		binaryPath, _ = resolveTorBinary(config)
 	}
+	if version == "" && torBinaryFound(config.Binary) {
+		version = torBinaryVersion(binaryPath)
+	}
+	activeCircuits := 0
+	if running && runtime != nil && runtime.ctrl != nil {
+		if values, err := runtime.ctrl.GetInfo("circuit-status"); err == nil {
+			for _, value := range values {
+				for _, line := range strings.Split(value.Val, "\n") {
+					if strings.TrimSpace(line) != "" {
+						activeCircuits++
+					}
+				}
+			}
+		}
+	}
+	var uptime int64
+	if running {
+		uptime = int64(time.Since(startTime).Seconds())
+	}
+	return map[string]interface{}{
+		"state":           state,
+		"binary_path":     binaryPath,
+		"binary_version":  version,
+		"onion_address":   onionAddress,
+		"uptime_seconds":  uptime,
+		"circuits_active": activeCircuits,
+	}
+}
 
-	return status
+func torBinaryVersion(path string) string {
+	if path == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		fields := strings.Fields(line)
+		for i, field := range fields {
+			if strings.EqualFold(field, "version") && i+1 < len(fields) {
+				return strings.TrimRight(fields[i+1], ".")
+			}
+		}
+	}
+	return ""
 }
 
 // RegenerateAddress stops the service, deletes keys, and restarts with new address
@@ -383,9 +428,10 @@ func (ts *TorService) RegenerateAddress(httpPort int) error {
 	}
 
 	// Delete existing keys
-	keysDir := filepath.Join(ts.dataDir, "site")
-	if err := os.RemoveAll(keysDir); err != nil {
-		log.Printf("WARNING: Failed to delete old keys: %v", err)
+	for _, name := range []string{"hs_ed25519_secret_key", "hs_ed25519_public_key", "hostname"} {
+		if err := os.Remove(filepath.Join(ts.dataDir, "site", name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("failed to remove the previous onion identity: %w", err)
+		}
 	}
 
 	// Restart with new keys
@@ -398,13 +444,108 @@ func (ts *TorService) monitorHealth() {
 	defer ticker.Stop()
 
 	for {
+		ts.mu.RLock()
+		runtime := ts.runtime
+		stop := ts.monitorStop
+		ts.mu.RUnlock()
+		var failures <-chan error
+		var processDone <-chan error
+		if runtime != nil {
+			failures = runtime.failure
+			processDone = runtime.processDone
+		}
 		select {
-		case <-ts.monitorStop:
+		case <-stop:
 			return
+		case err := <-failures:
+			if !ts.restartAfterRuntimeFailure(runtime, err) {
+				return
+			}
+		case processErr := <-processDone:
+			if processErr == nil {
+				processErr = errors.New("tor process exited")
+			}
+			if !ts.restartAfterRuntimeFailure(runtime, processErr) {
+				return
+			}
 		case <-ticker.C:
 			ts.performHealthCheck()
+			ts.mu.RLock()
+			unhealthy := ts.runtime == runtime && ts.isRunning && ts.healthStatus == "unhealthy"
+			ts.mu.RUnlock()
+			if unhealthy && !ts.restartAfterRuntimeFailure(runtime, errors.New("tor health check failed")) {
+				return
+			}
 		}
 	}
+}
+
+func (ts *TorService) restartAfterRuntimeFailure(failedRuntime *torRuntime, cause error) bool {
+	ts.stopMu.Lock()
+	defer ts.stopMu.Unlock()
+	ts.mu.Lock()
+	if failedRuntime == nil || ts.runtime != failedRuntime || ts.monitorStopClosed {
+		ts.mu.Unlock()
+		return ts.monitorEnabled && !ts.monitorStopClosed
+	}
+	ts.runtime = nil
+	ts.isRunning = false
+	ts.healthStatus = "unavailable"
+	ts.lifecycle = torLifecycleFailed
+	ctx, cfg, backend, dataDir := ts.ctx, ts.torConfig, ts.backendHandler, ts.dataDir
+	ts.mu.Unlock()
+
+	log.Printf("WARN: Tor runtime failed (%v), attempting restart", cause)
+	_ = failedRuntime.close()
+	for attempt, delay := range []time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second} {
+		timer := time.NewTimer(delay)
+		select {
+		case <-ts.monitorStop:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return false
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return false
+		case <-timer.C:
+		}
+		runtime, err := startDedicatedTor(ctx, cfg, dataDir, backend)
+		if err == nil {
+			var address []byte
+			address, err = os.ReadFile(filepath.Join(dataDir, "site", "hostname"))
+			if err == nil {
+				ts.mu.Lock()
+				if ts.monitorStopClosed || ctx.Err() != nil {
+					ts.mu.Unlock()
+					_ = runtime.close()
+					return false
+				}
+				ts.runtime = runtime
+				ts.onionAddress = strings.TrimSpace(string(address))
+				ts.isRunning = true
+				ts.startTime = time.Now()
+				ts.healthStatus = "healthy"
+				ts.lifecycle = torLifecycleRunning
+				ts.lastHealthCheck = time.Now()
+				ts.restartCount++
+				ts.mu.Unlock()
+				log.Printf("INFO: Tor runtime restarted")
+				return true
+			}
+			_ = runtime.close()
+		}
+		log.Printf("WARN: Tor restart failed (attempt %d/3): %v", attempt+1, err)
+	}
+	return false
 }
 
 // performHealthCheck checks if Tor is still running and responsive
@@ -416,17 +557,96 @@ func (ts *TorService) performHealthCheck() {
 		return
 	}
 
-	// Check if the Tor instance is still alive
-	// bine doesn't expose a direct health check, but we can verify the onion service
-	if ts.onionServiceID == "" || ts.tor == nil {
+	runtime := ts.runtime
+	if runtime == nil || runtime.ctrl == nil {
 		ts.healthStatus = "unhealthy"
-		log.Printf("WARNING: Tor health check failed: service or instance is nil")
+		log.Printf("WARN: Tor control connection is unavailable")
 		return
 	}
+	select {
+	case processErr := <-runtime.processDone:
+		ts.healthStatus = "unhealthy"
+		ts.lifecycle = torLifecycleFailed
+		if processErr != nil {
+			log.Printf("WARN: Tor process exited: %v", processErr)
+		}
+		return
+	default:
+	}
+	if _, err := runtime.ctrl.GetInfo("status/bootstrap-phase"); err != nil {
+		ts.healthStatus = "unhealthy"
+		ts.lifecycle = torLifecycleFailed
+		return
+	}
+	ts.checkAccountingLocked(runtime)
 
 	// Update last health check time
 	ts.lastHealthCheck = time.Now()
 	ts.healthStatus = "healthy"
+}
+
+func (ts *TorService) checkAccountingLocked(runtime *torRuntime) {
+	limit, enabled := torMonthlyLimit(ts.torConfig.MaxMonthlyBandwidth)
+	if !enabled {
+		return
+	}
+	used, err := runtime.accounting()
+	if err != nil {
+		return
+	}
+	period := time.Now().UTC().Format("2006-01")
+	if ts.accountingPeriod != period {
+		ts.accountingPeriod = period
+		ts.accountingWarnings = make(map[int]bool)
+		if data, err := os.ReadFile(filepath.Join(ts.dataDir, "accounting-warnings")); err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) != 2 || fields[0] != period {
+					continue
+				}
+				if level, err := strconv.Atoi(fields[1]); err == nil {
+					ts.accountingWarnings[level] = true
+				}
+			}
+		}
+	}
+	for _, threshold := range []int{80, 90, 95} {
+		thresholdBytes := limit/100*uint64(threshold) + limit%100*uint64(threshold)/100
+		if ts.accountingWarnings[threshold] || used < thresholdBytes {
+			continue
+		}
+		log.Printf("WARN: Tor monthly bandwidth usage reached %d%% of the configured limit", threshold)
+		ts.accountingWarnings[threshold] = true
+		file, err := os.OpenFile(filepath.Join(ts.dataDir, "accounting-warnings"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err == nil {
+			_, _ = fmt.Fprintf(file, "%s %d\n", period, threshold)
+			_ = file.Close()
+		}
+	}
+}
+
+func torMonthlyLimit(value string) (uint64, bool) {
+	fields := strings.Fields(strings.ToUpper(strings.TrimSpace(value)))
+	if len(fields) != 2 {
+		return 0, false
+	}
+	amount, err := strconv.ParseUint(fields[0], 10, 64)
+	if err != nil || amount == 0 {
+		return 0, false
+	}
+	multiplier := uint64(0)
+	switch fields[1] {
+	case "GB":
+		multiplier = 1 << 30
+	case "TB":
+		multiplier = 1 << 40
+	default:
+		return 0, false
+	}
+	if amount > ^uint64(0)/multiplier {
+		return 0, false
+	}
+	return amount * multiplier, true
 }
 
 // GetHealthStatus returns the current health status
@@ -468,32 +688,4 @@ func (ts *TorService) DisableMonitoring() {
 		ts.monitorEnabled = false
 		ts.stopMonitorLocked()
 	}
-}
-
-// loadOrCreateOnionKey returns the saved v3 key, or a request for Tor to generate a new one.
-func loadOrCreateOnionKey(keyPath string) (control.Key, error) {
-	blob, err := os.ReadFile(keyPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return control.GenKey(control.KeyAlgoED25519V3), nil
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	key, err := control.ED25519KeyFromBlob(strings.TrimSpace(string(blob)))
-	if err != nil {
-		return nil, fmt.Errorf("the saved hidden service key is unreadable: %w", err)
-	}
-
-	return key, nil
-}
-
-// saveOnionKey writes the hidden service key into its private directory (0700 directory,
-// 0600 file) so the address is stable across restarts.
-func saveOnionKey(keyPath, blob string) error {
-	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
-		return err
-	}
-
-	return os.WriteFile(keyPath, []byte(blob), 0o600)
 }

@@ -31,6 +31,25 @@ func TestNewHTTPClient(t *testing.T) {
 	}
 }
 
+func TestNewHTTPClientUsesConfiguredTimeout(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		setting string
+		want    time.Duration
+	}{
+		{name: "configured", setting: "45s", want: 45 * time.Second},
+		{name: "invalid", setting: "invalid", want: DefaultTimeout},
+		{name: "non-positive", setting: "0s", want: DefaultTimeout},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := NewHTTPClient(&CLIConfig{Server: ServerConfig{Timeout: test.setting}})
+			if client.HTTPClient.Timeout != test.want {
+				t.Fatalf("timeout = %v, want %v", client.HTTPClient.Timeout, test.want)
+			}
+		})
+	}
+}
+
 func TestHTTPClientGet(t *testing.T) {
 	// Create test server
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

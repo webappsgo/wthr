@@ -65,7 +65,7 @@ func (h *WebHandler) ServeWebInterface(w http.ResponseWriter, r *http.Request) {
 
 		// If still no location, use IP geolocation as fallback
 		if location == "" {
-			coords, err := h.weatherService.GetCoordinatesFromIP(clientIP)
+			coords, err := h.weatherService.GetCoordinatesFromIP(clientIP, r.Context())
 			if err == nil {
 				enhanced := h.locationEnhancer.EnhanceLocation(coords)
 				location = enhanced.ShortName
@@ -75,7 +75,7 @@ func (h *WebHandler) ServeWebInterface(w http.ResponseWriter, r *http.Request) {
 
 	// If location is available (provided or auto-detected), fetch weather
 	if location != "" {
-		coords, err := h.weatherService.ParseAndResolveLocation(location, clientIP)
+		coords, err := h.weatherService.ParseAndResolveLocation(location, clientIP, r.Context())
 		if err != nil {
 			errorMsg = err.Error()
 		} else {
@@ -83,11 +83,11 @@ func (h *WebHandler) ServeWebInterface(w http.ResponseWriter, r *http.Request) {
 			enhanced := h.locationEnhancer.EnhanceLocation(coords)
 
 			// Get current weather and forecast
-			current, err := h.weatherService.GetCurrentWeather(enhanced.Latitude, enhanced.Longitude, units)
+			current, err := h.weatherService.GetCurrentWeatherContext(r.Context(), enhanced.Latitude, enhanced.Longitude, units)
 			if err != nil {
 				errorMsg = err.Error()
 			} else {
-				forecast, forecastErr := h.weatherService.GetForecast(enhanced.Latitude, enhanced.Longitude, 16, units)
+				forecast, forecastErr := h.weatherService.GetForecastContext(r.Context(), enhanced.Latitude, enhanced.Longitude, 16, units)
 				if forecastErr != nil || forecast == nil {
 					// The page template always renders its forecast section after
 					// current conditions succeed. Keep that section iterable when
@@ -141,7 +141,7 @@ func (h *WebHandler) ServeWebInterface(w http.ResponseWriter, r *http.Request) {
 	// Format location for URLs (replace spaces with +, keep commas)
 	locationFormatted := strings.ReplaceAll(location, " ", "+")
 
-	NegotiateResponse(w, r, "page/weather.tmpl", util.TemplateData(r, map[string]interface{}{
+	NegotiateResponse(w, r, "page/weather.tmpl", map[string]interface{}{
 		"Title":             Translate(r, "app.name"),
 		"WeatherData":       weatherData,
 		"HostInfo":          hostInfo,
@@ -150,7 +150,7 @@ func (h *WebHandler) ServeWebInterface(w http.ResponseWriter, r *http.Request) {
 		"Units":             units,
 		"Error":             errorMsg,
 		"HideFooter":        false,
-	}))
+	})
 }
 
 func formatForecastForWeb(weatherService *service.WeatherService, forecast *service.Forecast) map[string]interface{} {
@@ -228,7 +228,7 @@ func (h *WebHandler) ServeMoonInterface(w http.ResponseWriter, r *http.Request) 
 
 		// If still no location, use IP geolocation as fallback
 		if location == "" {
-			coords, err := h.weatherService.GetCoordinatesFromIP(clientIP)
+			coords, err := h.weatherService.GetCoordinatesFromIP(clientIP, r.Context())
 			if err == nil {
 				enhanced := h.locationEnhancer.EnhanceLocation(coords)
 				location = enhanced.ShortName
@@ -238,32 +238,32 @@ func (h *WebHandler) ServeMoonInterface(w http.ResponseWriter, r *http.Request) 
 
 	// If still no location, show empty moon page
 	if location == "" {
-		NegotiateResponse(w, r, "page/moon.tmpl", util.TemplateData(r, map[string]interface{}{
+		NegotiateResponse(w, r, "page/moon.tmpl", map[string]interface{}{
 			"Title":      Translate(r, "moon.title"),
 			"HostInfo":   util.GetHostInfo(r),
 			"Location":   "",
 			"Units":      units,
 			"HideFooter": false,
-		}))
+		})
 		return
 	}
 
 	var coords *service.Coordinates
 	var err error
 
-	coords, err = h.weatherService.ParseAndResolveLocation(location, clientIP)
+	coords, err = h.weatherService.ParseAndResolveLocation(location, clientIP, r.Context())
 
 	if err != nil {
 		// AI.md PART 11: internal error details go to the log only, never to
 		// the response body, which carries the translated user-facing message.
 		log.Printf("ERROR: moon location resolution failed for %q: %v", location, err)
-		NegotiateErrorResponse(w, r, http.StatusInternalServerError, "page/moon.tmpl", ErrInternal, Translate(r, "errors.moon_location_failed"), util.TemplateData(r, map[string]interface{}{
+		NegotiateErrorResponse(w, r, http.StatusInternalServerError, "page/moon.tmpl", ErrInternal, Translate(r, "errors.moon_location_failed"), map[string]interface{}{
 			"Title":      Translate(r, "nav.moon"),
 			"HostInfo":   util.GetHostInfo(r),
 			"Location":   location,
 			"Units":      units,
 			"HideFooter": false,
-		}))
+		})
 		return
 	}
 

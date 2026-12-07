@@ -1,33 +1,21 @@
-<!DOCTYPE html>
-<html lang="{{if .server.Lang}}{{.server.Lang}}{{else}}en{{end}}" dir="{{if eq (printf "%v" .server.Lang) "ar"}}rtl{{else}}ltr{{end}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>🌍 {{t .server.Lang "earthquake.page_title"}}</title>
-    <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/public.css"}}">
-    <script src="{{asset "/static/js/app.js"}}" defer></script>
-    <link rel="stylesheet" href="{{asset "/static/vendor/leaflet/leaflet.css"}}">
-</head>
-<body>
-<a href="#main-content" class="skip-link">{{t .server.Lang "aria.skip_to_main"}}</a>
-<a href="#navigation" class="skip-link">{{t .server.Lang "aria.skip_to_nav"}}</a>
+{{template "head" .}}
+
+
     {{template "header" .}}
     {{template "navbar" .}}
 
-    <main id="main-content">
-  <div class="container container-md">
+    <main id="main-content" class="site-main">
+  <div class="container container-md stack">
         <header class="page-header"><h1 class="page-title">{{t .server.Lang "earthquake.title"}}</h1></header>
 
         <!-- Location Search Form -->
         <form action="/earthquakes" method="get" id="earthquake-form" class="search-form" role="form" aria-label="{{t .server.Lang "earthquake.search_filters_aria"}}">
-            <div class="search-row-single flex-column-mobile">
+            <div class="search-row-single">
                 <input
                     type="text"
                     name="location"
                     id="eq-location-input"
-                    class="location-input flex-1"
+                    class="location-input"
                     placeholder="🔍 {{t .server.Lang "earthquake.search_placeholder"}}"
                     value="{{if .Location}}{{.Location}}{{end}}"
                     autocomplete="off"
@@ -36,9 +24,9 @@
                 >
             </div>
 
-            <div class="search-row flex-column-mobile">
+            <div class="grid">
                 <select name="feed"
-                        class="select-input flex-1"
+                        class="select-input"
                         aria-label="{{t .server.Lang "earthquake.feed_select_aria"}}"
                         title="{{t .server.Lang "earthquake.feed_select_title"}}">
                     <option value="all_hour" {{if eq .FeedType "all_hour"}}selected{{end}}>{{t .server.Lang "earthquake.feed_past_hour"}}</option>
@@ -51,7 +39,7 @@
                     <option value="significant_week" {{if eq .FeedType "significant_week"}}selected{{end}}>{{t .server.Lang "earthquake.feed_significant_week"}}</option>
                 </select>
                 <select name="sort"
-                        class="select-input flex-1"
+                        class="select-input"
                         aria-label="{{t .server.Lang "earthquake.sort_aria"}}"
                         title="{{t .server.Lang "earthquake.sort_title"}}">
                     <option value="newest" {{if or (eq .SortBy "newest") (not .SortBy)}}selected{{end}}>{{t .server.Lang "earthquake.sort_newest"}}</option>
@@ -68,7 +56,7 @@
                     placeholder="{{t .server.Lang "earthquake.limit_placeholder"}}"
                     min="0"
                     value="{{if .Number}}{{.Number}}{{end}}"
-                    class="location-input flex-1"
+                    class="location-input"
                     aria-label="{{t .server.Lang "earthquake.limit_aria"}}"
                     title="{{t .server.Lang "earthquake.limit_title"}}"
                 >
@@ -90,16 +78,16 @@
             </div>
             {{end}}
 
-            <div class="search-row-single">
+            <div class="grid">
                 <button type="submit"
-                        class="search-button primary flex-1"
+                        class="search-button search-button--primary"
                         aria-label="{{t .server.Lang "earthquake.search_submit_aria"}}"
                         title="{{t .server.Lang "earthquake.search_submit_title"}}">
                     🌍 {{t .server.Lang "earthquake.search_submit_label"}}
                 </button>
                 {{if .Location}}
                 <button type="button"
-                        class="search-button secondary flex-1"
+                        class="search-button search-button--secondary"
                         data-action="navigate"
                         data-href="/earthquakes?feed={{.FeedType}}"
                         aria-label="{{t .server.Lang "earthquake.view_all_aria"}}"
@@ -115,35 +103,40 @@
         {{end}}
 
         <!-- Statistics -->
-        <div class="grid-auto-fit-200 margin-y-lg">
+        <div class="grid">
             <div class="stat-box">
-                <div class="stat-box__value stat-box__value--cyan">{{len .Earthquakes}}</div>
-                <div class="stat-box__label">{{t .server.Lang "earthquake.stat_total"}}</div>
+                <div class="stat-box-value">{{len .Earthquakes}}</div>
+                <div class="stat-box-label">{{t .server.Lang "earthquake.stat_total"}}</div>
             </div>
             <div class="stat-box">
                 {{ $maxMag := 0.0 }}
                 {{range .Earthquakes}}
                     {{if gt .Magnitude $maxMag}}{{$maxMag = .Magnitude}}{{end}}
                 {{end}}
-                <div class="stat-box__value stat-box__value--orange">{{printf "%.1f" $maxMag}}</div>
-                <div class="stat-box__label">{{t .server.Lang "earthquake.stat_largest_magnitude"}}</div>
+                <div class="stat-box-value">{{printf "%.1f" $maxMag}}</div>
+                <div class="stat-box-label">{{t .server.Lang "earthquake.stat_largest_magnitude"}}</div>
             </div>
             <div class="stat-box">
                 {{ $tsunami := 0 }}
                 {{range .Earthquakes}}
                     {{if eq .Tsunami 1}}{{$tsunami = 1}}{{end}}
                 {{end}}
-                <div class="stat-box__value stat-box__value--purple">{{if gt $tsunami 0}}⚠️{{else}}✓{{end}}</div>
-                <div class="stat-box__label">{{t .server.Lang "earthquake.stat_tsunami_warnings"}}</div>
+                <div class="stat-box-value">{{if gt $tsunami 0}}⚠️{{else}}✓{{end}}</div>
+                <div class="stat-box-label">{{t .server.Lang "earthquake.stat_tsunami_warnings"}}</div>
             </div>
         </div>
 
         <!-- Interactive Map -->
-        <div id="map" class="map-container"></div>
+        <div id="map" class="map-container" data-error-text="{{t .server.Lang "earthquake.map_load_error"}}" data-map-label="{{t .server.Lang "earthquake.map_aria_label"}}" data-zoom-in-label="{{t .server.Lang "earthquake.map_zoom_in"}}" data-zoom-out-label="{{t .server.Lang "earthquake.map_zoom_out"}}" data-depth-label="{{t .server.Lang "earthquake.map_depth_label"}}" data-tsunami-label="{{t .server.Lang "earthquake.map_tsunami_label"}}" data-detail-label="{{t .server.Lang "earthquake.map_detail_action"}}" data-close-label="{{t .server.Lang "earthquake.map_close_action"}}">
+            <div class="map-fallback">
+                <p>{{t .server.Lang "earthquake.map_fallback"}}</p>
+                <a class="btn btn-secondary" href="https://www.openstreetmap.org/?mlat={{.CenterLat}}&amp;mlon={{.CenterLon}}#map=5/{{.CenterLat}}/{{.CenterLon}}" target="_blank" rel="noopener noreferrer">{{t .server.Lang "earthquake.map_open_action"}}</a>
+            </div>
+        </div>
 
         <!-- Earthquake List -->
-        <div class="margin-y-lg">
-            <h2 class="text-cyan">{{t .server.Lang "earthquake.recent_heading"}}</h2>
+        <div class="stack">
+            <h2 class="text-muted">{{t .server.Lang "earthquake.recent_heading"}}</h2>
             <div class="scroll-container">
                 {{range .Earthquakes}}
                 {{ $severity := "earthquake-item--moderate" }}
@@ -172,32 +165,34 @@
                     {{ $badge = "magnitude-badge--major" }}
                 {{ end }}
 
-                <div data-action="earthquake-item" data-lat="{{.Latitude}}" data-lng="{{.Longitude}}" class="earthquake-item {{$severity}}">
-                    <div class="flex gap-md flex-column-mobile">
+                <article class="earthquake-item {{$severity}}">
+                    <div class="cluster gap-4">
                         <span class="magnitude-badge {{$badge}}">
                             {{printf "%.1f" .Magnitude}}
                         </span>
-                        <div class="flex-1">
-                            <div class="font-semibold">{{.Place}}</div>
-                            {{if eq .Tsunami 1}}<span class="text-cyan font-semibold">🌊 {{t $.server.Lang "earthquake.tsunami_badge"}}</span>{{end}}
+                        <div class="stack earthquake-item-content">
+                            <strong>{{.Place}}</strong>
+                            <button type="button" class="btn btn-ghost btn-sm" data-action="earthquake-focus-map" data-lat="{{.Latitude}}" data-lng="{{.Longitude}}">{{t $.server.Lang "earthquake.map_focus_action"}}</button>
+                            {{if eq .Tsunami 1}}<strong class="text-muted">🌊 {{t $.server.Lang "earthquake.tsunami_badge"}}</strong>{{end}}
                             <div class="eq-info">
-                                {{.Time.Format "2006-01-02 15:04:05"}} • {{t $.server.Lang "earthquake.depth_label"}} {{printf "%.1f" .Depth}}km
-                                {{if .DistanceFmt}} • <span class="text-cyan">📍 {{.DistanceFmt}} {{t $.server.Lang "earthquake.away_label"}}</span>{{end}}
+                                {{call $.formatTimestamp .Time "datetime"}} • {{t $.server.Lang "earthquake.depth_label"}} {{printf "%.1f" .Depth}}km
+                                {{if .DistanceFmt}} • <span class="text-muted">📍 {{.DistanceFmt}} {{t $.server.Lang "earthquake.away_label"}}</span>{{end}}
                                 {{if .Felt}} • {{t $.server.Lang "earthquake.felt_by_label"}} {{.Felt}} {{t $.server.Lang "earthquake.detail_felt_people"}}{{end}}
                             </div>
-                            <div class="eq-details">
+                            <button type="button" class="btn btn-ghost btn-sm" data-action="earthquake-toggle-details" aria-expanded="false">{{t $.server.Lang "earthquake.details_link"}}</button>
+                            <div class="eq-details" hidden>
                                 <div><strong>{{t $.server.Lang "earthquake.coordinates_label"}}:</strong> {{.Latitude}}, {{.Longitude}}</div>
                                 <div><strong>{{t $.server.Lang "earthquake.detail_type_label"}}:</strong> {{.MagnitudeType}} {{.Type}}</div>
                                 <div><strong>{{t $.server.Lang "earthquake.detail_status_label"}}:</strong> {{.Status}}</div>
                                 {{if .CDI}}<div><strong>CDI:</strong> {{printf "%.1f" .CDI}}</div>{{end}}
                                 {{if .MMI}}<div><strong>MMI:</strong> {{printf "%.1f" .MMI}}</div>{{end}}
                             </div>
+                            <a href="/earthquakes/detail/{{.ID}}" class="text-muted">{{t $.server.Lang "earthquake.details_link"}} →</a>
                         </div>
-                        <a href="/earthquakes/detail/{{.ID}}" data-action="stop-propagation" class="text-cyan font-medium">{{t $.server.Lang "earthquake.details_link"}} →</a>
                     </div>
-                </div>
+                </article>
                 {{else}}
-                <p class="text-center text-comment margin-y-lg">{{t .server.Lang "earthquake.none_found"}}</p>
+                <p class="text-center text-muted">{{t .server.Lang "earthquake.none_found"}}</p>
                 {{end}}
             </div>
         </div>
@@ -205,21 +200,21 @@
         {{if .Earthquakes}}
         <!-- Console Commands -->
         <div class="console-section">
-            <h3 class="console-section__title text-green">📟 {{t .server.Lang "earthquake.console_heading"}}</h3>
+            <h3 class="console-section-title text-muted">📟 {{t .server.Lang "earthquake.console_heading"}}</h3>
             <div class="console-commands">
                 <div class="command-item">
-                    <strong class="console-section__label">{{t .server.Lang "earthquake.console_all_label"}}</strong>
+                    <strong class="console-section-label">{{t .server.Lang "earthquake.console_all_label"}}</strong>
                     <div class="code-wrapper">
                         <code class="mobile-code">curl -s {{.HostInfo.FullHost}}/api/v1/earthquakes?feed={{.FeedType}}</code>
-                        <button class="copy-btn" data-action="copy-command" data-text="curl -s {{.HostInfo.FullHost}}/api/v1/earthquakes?feed={{.FeedType}}">{{t .server.Lang "admin.tor.copy_action"}}</button>
+                        <button type="button" class="copy-btn" data-js-copy data-copy="curl -s {{.HostInfo.FullHost}}/api/v1/earthquakes?feed={{.FeedType}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "admin.tor.copy_action"}}</button>
                     </div>
                 </div>
                 {{if .Location}}
                 <div class="command-item">
-                    <strong class="console-section__label">{{t .server.Lang "earthquake.console_selected_feed_label"}}</strong>
+                    <strong class="console-section-label">{{t .server.Lang "earthquake.console_selected_feed_label"}}</strong>
                     <div class="code-wrapper">
                         <code class="mobile-code">curl -s {{.HostInfo.FullHost}}/api/v1/earthquakes?feed={{.FeedType}}</code>
-                        <button class="copy-btn" data-action="copy-command" data-text="curl -s {{.HostInfo.FullHost}}/api/v1/earthquakes?feed={{.FeedType}}">{{t .server.Lang "admin.tor.copy_action"}}</button>
+                        <button type="button" class="copy-btn" data-js-copy data-copy="curl -s {{.HostInfo.FullHost}}/api/v1/earthquakes?feed={{.FeedType}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "admin.tor.copy_action"}}</button>
                     </div>
                 </div>
                 {{end}}
@@ -228,17 +223,19 @@
         {{end}}
 
         <div class="data-footer">
-            <p class="data-footer__text">
-                {{t .server.Lang "earthquake.data_from"}} <a href="https://earthquake.usgs.gov/" target="_blank" class="data-footer__link">{{t .server.Lang "earthquake.detail_usgs_program"}}</a><br>
+            <p class="data-footer-text">
+                {{t .server.Lang "earthquake.data_from"}} <a href="https://earthquake.usgs.gov/" target="_blank" class="data-footer-link">{{t .server.Lang "earthquake.detail_usgs_program"}}</a><br>
                 {{t .server.Lang "earthquake.detail_updated_frequently"}}
             </p>
         </div>
       </div>
 </main>
 
+{{template "nav-panel" .}}
+
 
     <textarea hidden id="earthquake-page-data">
-    {"centerLat": {{.CenterLat}}, "centerLon": {{.CenterLon}}, "hasLocation": {{if .Location}}true{{else}}false{{end}}, "earthquakes": [{{range $i, $e := .Earthquakes}}{{if $i}},{{end}}{"lat": {{$e.Latitude}}, "lng": {{$e.Longitude}}, "mag": {{$e.Magnitude}}, "place": {{$e.Place | printf "%q"}}, "time": {{$e.Time.Format "2006-01-02 15:04:05" | printf "%q"}}, "depth": {{$e.Depth}}, "tsunami": {{$e.Tsunami}}, "url": {{$e.URL | printf "%q"}}}{{end}}]}
+    {"centerLat": {{.CenterLat}}, "centerLon": {{.CenterLon}}, "hasLocation": {{if .Location}}true{{else}}false{{end}}, "earthquakes": [{{range $i, $e := .Earthquakes}}{{if $i}},{{end}}{"lat": {{$e.Latitude}}, "lng": {{$e.Longitude}}, "mag": {{$e.Magnitude}}, "place": {{$e.Place | printf "%q"}}, "time": {{call $.timestampRFC3339 $e.Time | printf "%q"}}, "depth": {{$e.Depth}}, "tsunami": {{$e.Tsunami}}, "url": {{$e.URL | printf "%q"}}}{{end}}]}
     </textarea>
 
 {{template "footer" .}}

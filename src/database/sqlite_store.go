@@ -9,9 +9,11 @@ import (
 	"io"
 	"log"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/webappsgo/wthr/src/server/metric"
@@ -19,6 +21,8 @@ import (
 )
 
 const sqliteStoreWriteTimeout = 10 * time.Second
+
+var ErrDatabaseMaintenance = errors.New("database is in maintenance mode")
 
 var sqliteStoresByDB sync.Map
 
@@ -30,11 +34,20 @@ type Store struct {
 	readDB  *sql.DB
 	db      *sql.DB
 
-	closeOnce sync.Once
-	closeErr  error
-	owned     bool
-	sqlite    bool
+	closeOnce   sync.Once
+	closeErr    error
+	owned       bool
+	sqlite      bool
+	maintenance atomic.Bool
 }
+
+func (s *Store) EnterMaintenance() {
+	if s != nil {
+		s.maintenance.Store(true)
+	}
+}
+
+func (s *Store) InMaintenance() bool { return s != nil && s.maintenance.Load() }
 
 // ReadSession holds a query-only connection checked out from a Store.
 type ReadSession struct {
@@ -373,11 +386,100 @@ func (s *Store) Vacuum(ctx context.Context) error {
 	return err
 }
 
+// SnapshotSQLite writes a consistent SQLite snapshot through the store's
+// serialized write handle without copying a live database file.
+func (s *Store) SnapshotSQLite(ctx context.Context, destination string) error {
+	if s == nil || !s.sqlite || s.writeDB == nil {
+		return errors.New("SQLite snapshots are available only for local databases")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if destination == "" {
+		return errors.New("SQLite snapshot destination is empty")
+	}
+	destination, err := filepath.Abs(destination)
+	if err != nil {
+		return fmt.Errorf("resolve SQLite snapshot destination: %w", err)
+	}
+	if _, err := os.Lstat(destination); err == nil {
+		return fmt.Errorf("SQLite snapshot destination already exists")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect SQLite snapshot destination: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, sqliteStoreWriteTimeout)
+	defer cancel()
+	for attempt := 0; attempt < 5; attempt++ {
+		started := time.Now()
+		conn, connErr := s.writeDB.Conn(ctx)
+		recordSQLiteWriteWait(started)
+		if connErr == nil {
+			var sourcePath string
+			rows, queryErr := conn.QueryContext(ctx, "PRAGMA database_list")
+			if queryErr == nil {
+				for rows.Next() {
+					var sequence int
+					var name, path string
+					if scanErr := rows.Scan(&sequence, &name, &path); scanErr != nil {
+						queryErr = scanErr
+						break
+					}
+					if name == "main" {
+						sourcePath = path
+						break
+					}
+				}
+				if rowsErr := rows.Err(); queryErr == nil {
+					queryErr = rowsErr
+				}
+				if closeErr := rows.Close(); queryErr == nil {
+					queryErr = closeErr
+				}
+			}
+			if queryErr == nil && sourcePath == "" {
+				queryErr = errors.New("SQLite main database path is unavailable")
+			}
+			if queryErr == nil {
+				var sourceAbs string
+				sourceAbs, queryErr = filepath.Abs(sourcePath)
+				if queryErr == nil && filepath.Clean(sourceAbs) == filepath.Clean(destination) {
+					queryErr = errors.New("SQLite snapshot destination is the source database")
+				}
+			}
+			if queryErr == nil {
+				started = time.Now()
+				_, queryErr = conn.ExecContext(ctx, "VACUUM INTO ?", destination)
+				recordSQLiteWriteWait(started)
+			}
+			closeErr := conn.Close()
+			if queryErr == nil {
+				queryErr = closeErr
+			}
+			if queryErr == nil {
+				return nil
+			}
+			connErr = queryErr
+		}
+		if !isSQLiteBusyError(connErr) || attempt == 4 {
+			return fmt.Errorf("create SQLite snapshot: %w", connErr)
+		}
+		metric.RecordDBBusy()
+		if err := waitSQLiteRetry(ctx, attempt); err != nil {
+			return fmt.Errorf("create SQLite snapshot: %w", err)
+		}
+	}
+	return errors.New("create SQLite snapshot: retry limit exceeded")
+}
+
 // Write runs fn in one immediate write transaction and retries SQLite busy
 // errors within the ten-second transaction deadline.
 func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 	if s == nil || s.writeDB == nil {
 		return errors.New("SQLite write store is unavailable")
+	}
+	if s.maintenance.Load() {
+		return ErrDatabaseMaintenance
 	}
 	if fn == nil {
 		return errors.New("SQLite write callback is nil")
@@ -393,6 +495,10 @@ func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
 		err = s.writeOnce(ctx, fn)
+		if IsDatabaseAnomalyError(err, s.Dialect()) {
+			s.maintenance.Store(true)
+			return err
+		}
 		if !isSQLiteBusyError(err) {
 			return err
 		}

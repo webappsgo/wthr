@@ -1,20 +1,8 @@
-<!DOCTYPE html>
-<html lang="{{if .server.Lang}}{{.server.Lang}}{{else}}en{{end}}" dir="{{if eq (printf "%v" .server.Lang) "ar"}}rtl{{else}}ltr{{end}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{.Title}} - {{t .server.Lang "hurricane.page_title_suffix"}}</title>
-    <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/public.css"}}">
-    <script src="{{asset "/static/js/app.js"}}" defer></script>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌀</text></svg>">
-</head>
-<body data-auto-refresh-seconds="300">
-<a href="#main-content" class="skip-link">{{t .server.Lang "aria.skip_to_main"}}</a>
-<a href="#navigation" class="skip-link">{{t .server.Lang "aria.skip_to_nav"}}</a>
+{{template "head" .}}
+
+
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main" data-auto-refresh-seconds="300">
   <div class="container container-md">
     <div>
 
@@ -36,7 +24,7 @@
             <div class="no-storms-icon">🌊</div>
             <h3>{{t .server.Lang "hurricane.all_clear_heading"}}</h3>
             <p>{{t .server.Lang "hurricane.all_clear_message"}}</p>
-            <p class="text-sm margin-y-md">{{t .server.Lang "hurricane.data_source_noaa"}}</p>
+            <p class="mt-4 mb-4">{{t .server.Lang "hurricane.data_source_noaa"}}</p>
         </div>
         {{ else }}
         <div>
@@ -108,8 +96,8 @@
         {{ end }}
 
         <div class="data-footer">
-            <p class="data-footer__text">
-                {{t .server.Lang "hurricane.data_provided_by"}} <a href="https://www.nhc.noaa.gov" target="_blank" class="data-footer__link">{{t .server.Lang "hurricane.noaa_nhc_name"}}</a>
+            <p class="data-footer-text">
+                {{t .server.Lang "hurricane.data_provided_by"}} <a href="https://www.nhc.noaa.gov" target="_blank" class="data-footer-link">{{t .server.Lang "hurricane.noaa_nhc_name"}}</a>
                 <br>
                 {{t .server.Lang "hurricane.updates_frequency"}}
             </p>
@@ -118,4 +106,6 @@
 
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}

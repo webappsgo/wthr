@@ -8,6 +8,7 @@ ARG VERSION=dev
 ARG BUILD_DATE
 ARG BUILD_EPOCH
 ARG COMMIT_ID
+ARG PROJECT_TMP_DIR=/tmp/webappsgo/wthr
 # Optional: set via --build-arg OFFICIAL_SITE=... (empty by default)
 ARG OFFICIAL_SITE
 
@@ -19,7 +20,14 @@ RUN go mod download
 
 # Copy source and build
 COPY . .
-RUN go generate ./src/swagger
+RUN set -eu; \
+    mkdir -p "${PROJECT_TMP_DIR}/runs"; \
+    API_RUN="$(mktemp -d "${PROJECT_TMP_DIR}/runs/wthr-docker-XXXXXX")"; \
+    trap 'rm -r -- "$API_RUN"' EXIT; \
+    mkdir -m 0700 "${API_RUN}/generated-api"; \
+    go run ./src/swagger/generate --output-dir "${API_RUN}/generated-api"; \
+    cmp src/swagger/openapi.json "${API_RUN}/generated-api/openapi.json"; \
+    cmp src/graphql/schema.graphql "${API_RUN}/generated-api/schema.graphql"
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
     -buildvcs=false -trimpath \
     -ldflags "-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'" \
@@ -55,7 +63,9 @@ RUN apk upgrade --no-cache && \
     bash \
     tini \
     tor \
-    i2pd
+    i2pd \
+    tzdata \
+    ca-certificates
 
 # NO directory creation - binary handles ALL setup based on env vars
 # This allows users to override CONFIG_DIR, DATA_DIR, etc.

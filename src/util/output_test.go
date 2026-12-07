@@ -6,22 +6,21 @@ import (
 	"github.com/webappsgo/wthr/src/common/display"
 )
 
-// emojiGateCases enumerates the NO_COLOR / TERM=dumb gate behavior mandated by
-// AI.md PART 8. EmojiEnabled and Emoji both delegate to src/common/display, so
-// these cases double as a parity check against the canonical gate.
+// emojiGateCases checks environment behavior with the non-TTY stdout used by
+// go test. Enabled behavior is covered by the pure display policy tests.
 var emojiGateCases = []struct {
 	name    string
 	noColor string
 	term    string
 	want    bool
 }{
-	{"default_enabled", "", "xterm", true},
+	{"default_non_tty_disabled", "", "xterm", false},
 	{"no_color_1_disables", "1", "xterm", false},
 	{"no_color_0_disables", "0", "xterm", false},
 	{"no_color_any_value_disables", "anything", "xterm", false},
 	{"term_dumb_disables", "", "dumb", false},
 	{"no_color_and_term_dumb_disables", "1", "dumb", false},
-	{"empty_term_still_enabled", "", "", true},
+	{"empty_term_non_tty_disabled", "", "", false},
 }
 
 // TestEmojiEnabled covers every branch of the emoji gate.
@@ -72,10 +71,8 @@ func TestEmoji(t *testing.T) {
 	}
 }
 
-// colorGateCases enumerates the AI.md PART 8 color precedence chain:
-// CLI flag (CLI_COLOR_MODE) -> config -> NO_COLOR -> auto-detect (TTY + TERM).
-// Under `go test` stdout is never a TTY, so every case that reaches the
-// auto-detect layer resolves to false regardless of TERM.
+// colorGateCases checks the shared gate with the non-TTY stdout used by
+// go test. TTY precedence is covered by the pure display policy tests.
 var colorGateCases = []struct {
 	name      string
 	colorMode string
@@ -83,8 +80,8 @@ var colorGateCases = []struct {
 	term      string
 	want      bool
 }{
-	{"flag_yes_beats_no_color_and_dumb_term", "yes", "1", "dumb", true},
-	{"flag_yes_beats_non_tty", "yes", "", "xterm", true},
+	{"no_color_blocks_flag_on", "yes", "1", "dumb", false},
+	{"flag_on_cannot_force_non_tty", "yes", "", "xterm", false},
 	{"flag_no_forces_off", "no", "", "xterm", false},
 	{"flag_no_beats_everything", "no", "", "dumb", false},
 	{"flag_auto_falls_through_to_autodetect", "auto", "", "xterm", false},
@@ -154,13 +151,13 @@ func TestGetIndicators(t *testing.T) {
 		{"GetLock", GetLock, EmojiLock, PlainLock},
 	}
 
-	t.Run("emoji_enabled", func(t *testing.T) {
+	t.Run("non_tty_stdout_uses_plain_fallbacks", func(t *testing.T) {
 		t.Setenv("NO_COLOR", "")
 		t.Setenv("TERM", "xterm")
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				if got := tt.fn(); got != tt.emoji {
-					t.Errorf("%s() = %q, want %q", tt.name, got, tt.emoji)
+				if got := tt.fn(); got != tt.plain {
+					t.Errorf("%s() = %q, want %q", tt.name, got, tt.plain)
 				}
 			})
 		}

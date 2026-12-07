@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -188,6 +187,7 @@ func TestModernProtocolRejectsHeaderMismatchAndUnsupportedVersion(t *testing.T) 
 }
 
 func TestLLMSUsesPublicRouteCatalog(t *testing.T) {
+	t.Setenv("DOMAIN", "")
 	router := chi.NewRouter()
 	router.Get("/api/v1/weather/{location}", func(http.ResponseWriter, *http.Request) {})
 	router.Get("/api/v1/server/administration/status", func(http.ResponseWriter, *http.Request) {})
@@ -204,11 +204,7 @@ func TestLLMSUsesPublicRouteCatalog(t *testing.T) {
 		t.Fatalf("LLMS status = %d, want 200", response.Code)
 	}
 	body := response.Body.String()
-	hostname, err := os.Hostname()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"# Weather", "Base URL: http://" + hostname + "/api/v1", "GET /weather/{location}", "MCP: http://" + hostname + "/mcp"} {
+	for _, want := range []string{"# Weather", "Base URL: http://example.com/api/v1", "GET /weather/{location}", "MCP: http://example.com/mcp"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("llms.txt missing %q: %s", want, body)
 		}
@@ -220,13 +216,13 @@ func TestLLMSUsesPublicRouteCatalog(t *testing.T) {
 	}
 }
 
-func TestLLMSCanBeDisabled(t *testing.T) {
+func TestLLMSIsAlwaysAvailable(t *testing.T) {
 	cfg := &config.AppConfig{}
 	cfg.Web.LLMS.Enabled = false
 	server := NewServer(chi.NewRouter(), cfg, nil, "test")
 	response := httptest.NewRecorder()
 	server.LLMS(response, httptest.NewRequest(http.MethodGet, "/llms.txt", nil))
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("disabled llms status = %d, want 404", response.Code)
+	if response.Code != http.StatusOK {
+		t.Fatalf("llms status = %d, want 200", response.Code)
 	}
 }

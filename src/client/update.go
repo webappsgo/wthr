@@ -33,6 +33,8 @@ type cliUpdateInfo struct {
 }
 
 type autodiscoverResponse struct {
+	OK            bool                        `json:"ok"`
+	Name          string                      `json:"name"`
 	Primary       string                      `json:"primary"`
 	Cluster       []string                    `json:"cluster"`
 	APIVersion    string                      `json:"api_version"`

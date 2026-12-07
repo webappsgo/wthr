@@ -1,7 +1,12 @@
 package service
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +20,9 @@ func TestCacheManagerDefaultsToMemory(t *testing.T) {
 	if !cm.IsEnabled() || cm.backend != "memory" {
 		t.Fatalf("default manager = enabled %v, backend %q; want memory enabled", cm.IsEnabled(), cm.backend)
 	}
+	if cm.IsDistributed() {
+		t.Fatal("memory cache must not be used as a distributed rate limit authority")
+	}
 	if cm.BackendType() != "memory" {
 		t.Fatalf("BackendType() = %q, want memory", cm.BackendType())
 	}
@@ -24,6 +32,14 @@ func TestCacheManagerDefaultsToMemory(t *testing.T) {
 	got, err := cm.GetCachedValue("weather")
 	if err != nil || got != "sunny" {
 		t.Fatalf("GetCachedValue() = %q, %v; want sunny, nil", got, err)
+	}
+}
+
+func TestSlidingWindowRequiresDistributedCache(t *testing.T) {
+	t.Setenv("CACHE_URL", "")
+	cm := NewCacheManager()
+	if _, _, err := cm.SlidingWindow("rate", time.Minute); err == nil {
+		t.Fatal("SlidingWindow() on memory cache should fail")
 	}
 }
 
@@ -228,5 +244,196 @@ func TestRedisOptionsRejectInvalidURLAndScheme(t *testing.T) {
 		if _, err := redisOptions(cfg); err == nil {
 			t.Errorf("redisOptions(%q) returned nil error", cacheURL)
 		}
+	}
+}
+
+func TestDatabaseChangeStreamValidationAndDecode(t *testing.T) {
+	for _, name := range []string{"server:events", "users.events-1", "db_stream"} {
+		if err := validateDatabaseStreamName(name); err != nil {
+			t.Errorf("validateDatabaseStreamName(%q) = %v, want nil", name, err)
+		}
+	}
+	for _, name := range []string{"", "with spaces", "a/../b", strings.Repeat("x", 129)} {
+		if err := validateDatabaseStreamName(name); err == nil {
+			t.Errorf("validateDatabaseStreamName(%q) = nil, want error", name)
+		}
+	}
+	event := DatabaseChangeEvent{
+		EventID:        "01J00000000000000000000000",
+		CommitSequence: 1,
+		OriginNode:     "node-1",
+		Database:       "users",
+		Table:          "users",
+		Operation:      "insert",
+		PrimaryKey:     `{"id":"user-1"}`,
+		OccurredAt:     time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		Payload:        json.RawMessage(`{"id":"user-1"}`),
+	}
+	if err := validateDatabaseChangeEvent(event); err != nil {
+		t.Fatalf("validateDatabaseChangeEvent() = %v, want nil", err)
+	}
+	for _, primaryKey := range []string{"", "user-1", "[]", `{"id":`} {
+		invalid := event
+		invalid.PrimaryKey = primaryKey
+		if err := validateDatabaseChangeEvent(invalid); err == nil {
+			t.Errorf("validateDatabaseChangeEvent() accepted primary key %q", primaryKey)
+		}
+	}
+	message := redis.XMessage{ID: "1735787045000-0", Values: map[string]interface{}{
+		"event_id": event.EventID, "primary_commit_seq": "1", "origin_node_id": event.OriginNode, "database": event.Database, "table": event.Table,
+		"operation": event.Operation, "primary_key": event.PrimaryKey,
+		"occurred_at": event.OccurredAt.Format(time.RFC3339Nano), "payload": string(event.Payload),
+	}}
+	decoded, err := decodeDatabaseChangeEvent(message)
+	if err != nil {
+		t.Fatalf("decodeDatabaseChangeEvent() error = %v", err)
+	}
+	if decoded.EventID != event.EventID || decoded.OriginNode != event.OriginNode || decoded.Table != event.Table || decoded.Operation != event.Operation || decoded.PrimaryKey != event.PrimaryKey || !decoded.OccurredAt.Equal(event.OccurredAt) || string(decoded.Payload) != string(event.Payload) {
+		t.Errorf("decoded event = %#v, want %#v", decoded, event)
+	}
+	if decoded.MessageID != "" {
+		t.Errorf("decoded MessageID = %q, want unset until stream reader assigns it", decoded.MessageID)
+	}
+}
+
+func TestDatabaseChangeStreamsRequireDistributedCache(t *testing.T) {
+	t.Setenv("CACHE_URL", "")
+	cm := NewCacheManager()
+	event := DatabaseChangeEvent{EventID: "event-1", CommitSequence: 1, OriginNode: "node-1", Database: "server", Table: "users", Operation: "insert", PrimaryKey: `{"id":"user-1"}`, OccurredAt: time.Now(), Payload: json.RawMessage(`{"id":"user-1"}`)}
+	if err := cm.EnsureDatabaseChangeConsumerGroup(t.Context(), "db:events", "node-1"); err == nil {
+		t.Fatal("EnsureDatabaseChangeConsumerGroup() on memory cache must fail")
+	}
+	if _, err := cm.PublishDatabaseChange(t.Context(), "db:events", event); err == nil {
+		t.Fatal("PublishDatabaseChange() on memory cache must fail")
+	}
+	if _, err := cm.ReadDatabaseChanges(t.Context(), "db:events", "nodes", "node-1", 10, time.Second); err == nil {
+		t.Fatal("ReadDatabaseChanges() on memory cache must fail")
+	}
+	if _, err := cm.ReadPendingDatabaseChanges(t.Context(), "db:events", "nodes", "node-1", 10); err == nil {
+		t.Fatal("ReadPendingDatabaseChanges() on memory cache must fail")
+	}
+	if err := cm.AcknowledgeDatabaseChanges(t.Context(), "db:events", "nodes", "1-0"); err == nil {
+		t.Fatal("AcknowledgeDatabaseChanges() on memory cache must fail")
+	}
+}
+
+func TestDatabaseChangeConsumerGroupFromLatestSkipsRetainedHistory(t *testing.T) {
+	redisURL := strings.TrimSpace(os.Getenv("WTHR_TEST_REDIS_URL"))
+	if redisURL == "" {
+		t.Skip("WTHR_TEST_REDIS_URL is not configured")
+	}
+	prefix := fmt.Sprintf("wthr:test:%d:", time.Now().UnixNano())
+	cm := NewCacheManager(config.CacheConfig{Type: "redis", URL: redisURL, Prefix: prefix, Timeout: "2s"})
+	if !cm.IsEnabled() || !cm.IsDistributed() {
+		_ = cm.Close()
+		t.Fatalf("test Redis cache did not initialize (backend %q)", cm.backend)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = cm.client.Del(ctx, cm.cacheKey("db:events")).Err()
+		if err := cm.Close(); err != nil {
+			t.Errorf("close Redis test cache: %v", err)
+		}
+	})
+	stream, group, consumer := "db:events", "replica-1", "node-1"
+	if _, err := cm.PublishDatabaseChange(t.Context(), stream, DatabaseChangeEvent{EventID: "before", CommitSequence: 1, OriginNode: "primary", Database: "server", Table: "items", Operation: "insert", PrimaryKey: `{"id":1}`, OccurredAt: time.Now(), Payload: json.RawMessage(`{"id":1}`)}); err != nil {
+		t.Fatalf("publish retained event: %v", err)
+	}
+	if err := cm.EnsureDatabaseChangeConsumerGroupFromLatest(t.Context(), stream, group); err != nil {
+		t.Fatalf("create consumer group at stream tail: %v", err)
+	}
+	if _, err := cm.PublishDatabaseChange(t.Context(), stream, DatabaseChangeEvent{EventID: "after", CommitSequence: 2, OriginNode: "primary", Database: "server", Table: "items", Operation: "insert", PrimaryKey: `{"id":2}`, OccurredAt: time.Now(), Payload: json.RawMessage(`{"id":2}`)}); err != nil {
+		t.Fatalf("publish post-snapshot event: %v", err)
+	}
+	events, err := cm.ReadDatabaseChanges(t.Context(), stream, group, consumer, 10, time.Second)
+	if err != nil {
+		t.Fatalf("read post-snapshot event: %v", err)
+	}
+	if len(events) != 1 || events[0].EventID != "after" {
+		t.Fatalf("consumer received events %#v; want only the event after group creation", events)
+	}
+}
+
+func TestDatabasePublisherLeaseHasSingleRenewableOwner(t *testing.T) {
+	redisURL := strings.TrimSpace(os.Getenv("WTHR_TEST_REDIS_URL"))
+	if redisURL == "" {
+		t.Skip("WTHR_TEST_REDIS_URL is not configured")
+	}
+	prefix := fmt.Sprintf("wthr:test:%d:", time.Now().UnixNano())
+	cm := NewCacheManager(config.CacheConfig{Type: "redis", URL: redisURL, Prefix: prefix, Timeout: "2s"})
+	if !cm.IsEnabled() || !cm.IsDistributed() {
+		_ = cm.Close()
+		t.Fatalf("test Redis cache did not initialize (backend %q)", cm.backend)
+	}
+	t.Cleanup(func() {
+		if err := cm.Close(); err != nil {
+			t.Errorf("close Redis test cache: %v", err)
+		}
+	})
+	key := "db:publisher:primary"
+	ttl := 10 * time.Second
+	acquired, err := cm.AcquireDatabasePublisherLease(t.Context(), key, "node-a:process-1", ttl)
+	if err != nil || !acquired {
+		t.Fatalf("first owner acquire = %v, %v", acquired, err)
+	}
+	if acquired, err := cm.AcquireDatabasePublisherLease(t.Context(), key, "node-b:process-2", ttl); err != nil || acquired {
+		t.Fatalf("second owner acquire = %v, %v; want lease held", acquired, err)
+	}
+	if renewed, err := cm.RenewDatabasePublisherLease(t.Context(), key, "node-b:process-2", ttl); err != nil || renewed {
+		t.Fatalf("non-owner renew = %v, %v; want false", renewed, err)
+	}
+	if renewed, err := cm.RenewDatabasePublisherLease(t.Context(), key, "node-a:process-1", ttl); err != nil || !renewed {
+		t.Fatalf("owner renew = %v, %v; want true", renewed, err)
+	}
+	if err := cm.ReleaseDatabasePublisherLease(t.Context(), key, "node-b:process-2"); err != nil {
+		t.Fatalf("non-owner release: %v", err)
+	}
+	if err := cm.ReleaseDatabasePublisherLease(t.Context(), key, "node-a:process-1"); err != nil {
+		t.Fatalf("owner release: %v", err)
+	}
+	if acquired, err := cm.AcquireDatabasePublisherLease(t.Context(), key, "node-b:process-2", ttl); err != nil || !acquired {
+		t.Fatalf("acquire after release = %v, %v; want true", acquired, err)
+	}
+	if err := cm.ReleaseDatabasePublisherLease(t.Context(), key, "node-b:process-2"); err != nil {
+		t.Fatalf("release second owner: %v", err)
+	}
+}
+
+func TestDatabaseChangePendingCanBeRecoveredBySuccessor(t *testing.T) {
+	redisURL := strings.TrimSpace(os.Getenv("WTHR_TEST_REDIS_URL"))
+	if redisURL == "" {
+		t.Skip("WTHR_TEST_REDIS_URL is not configured")
+	}
+	prefix := fmt.Sprintf("wthr:test:%d:", time.Now().UnixNano())
+	cm := NewCacheManager(config.CacheConfig{Type: "redis", URL: redisURL, Prefix: prefix, Timeout: "2s"})
+	if !cm.IsDistributed() {
+		_ = cm.Close()
+		t.Fatalf("test Redis cache did not initialize (backend %q)", cm.backend)
+	}
+	t.Cleanup(func() {
+		if err := cm.Close(); err != nil {
+			t.Errorf("close Redis test cache: %v", err)
+		}
+	})
+	stream, group := "db:changes:primary", "replica-successor"
+	if err := cm.EnsureDatabaseChangeConsumerGroup(t.Context(), stream, group); err != nil {
+		t.Fatal(err)
+	}
+	event := DatabaseChangeEvent{
+		EventID: "successor-event", CommitSequence: 1, OriginNode: "primary", Database: "server",
+		Table: "items", Operation: "insert", PrimaryKey: `{"id":1}`,
+		OccurredAt: time.Now().UTC(), Payload: json.RawMessage(`{"id":1}`),
+	}
+	if _, err := cm.PublishDatabaseChange(t.Context(), stream, event); err != nil {
+		t.Fatal(err)
+	}
+	delivered, err := cm.ReadDatabaseChanges(t.Context(), stream, group, "old-consumer", 1, time.Second)
+	if err != nil || len(delivered) != 1 {
+		t.Fatalf("initial delivery = %#v, %v", delivered, err)
+	}
+	recovered, err := cm.ReadPendingDatabaseChanges(t.Context(), stream, group, "new-consumer", 1)
+	if err != nil || len(recovered) != 1 || recovered[0].MessageID != delivered[0].MessageID {
+		t.Fatalf("successor recovery = %#v, %v; want original pending delivery", recovered, err)
 	}
 }

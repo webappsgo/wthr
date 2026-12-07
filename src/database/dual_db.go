@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/paths"
 	_ "modernc.org/sqlite"
 )
 
@@ -25,8 +27,11 @@ type DualDB struct {
 	// Users database (users.db) - Server Admins, user accounts, tokens, sessions, passkeys, etc.
 	Users *sql.DB
 
-	serverStore *Store
-	usersStore  *Store
+	serverStore  *Store
+	usersStore   *Store
+	Mirror       *LocalSQLiteMirror
+	remoteServer *sql.DB
+	remoteUsers  *sql.DB
 }
 
 // InitDualDB initializes both server and users databases
@@ -36,6 +41,9 @@ func InitDualDB(dataDir string) (*DualDB, error) {
 		dataDir = "./data"
 	}
 	if err := seedDatabaseEnvironmentOnFirstRun(dataDir); err != nil {
+		return nil, err
+	}
+	if err := normalizeLibSQLConnectionSettings(); err != nil {
 		return nil, err
 	}
 	driverValue, _, driverErr := config.ReadSetting("server.database.driver")
@@ -133,11 +141,16 @@ func seedDatabaseEnvironmentOnFirstRun(dataDir string) error {
 		return nil
 	}
 	if envURL := strings.TrimSpace(os.Getenv("DATABASE_URL")); envURL != "" {
-		parsed, err := ParseConnectionString(envURL)
-		if err != nil {
-			return err
+		var parsed *DatabaseConfig
+		if isLibSQLURLScheme(envURL) {
+			parsed = &DatabaseConfig{Type: "libsql"}
+		} else {
+			parsed, err = ParseConnectionString(envURL)
+			if err != nil {
+				return err
+			}
 		}
-		if parsed.Type != "sqlite" && parsed.Type != "postgres" && parsed.Type != "mysql" {
+		if parsed.Type != "sqlite" && parsed.Type != "postgres" && parsed.Type != "mysql" && parsed.Type != "mssql" && parsed.Type != "libsql" {
 			return fmt.Errorf("DATABASE_URL uses an unsupported database driver")
 		}
 		if err := config.WriteSetting("server.database.url", envURL); err != nil {
@@ -154,7 +167,7 @@ func seedDatabaseEnvironmentOnFirstRun(dataDir string) error {
 			driver = canonical
 		}
 		switch driver {
-		case "sqlite", "postgres", "mysql":
+		case "sqlite", "postgres", "mysql", "mssql":
 			return config.WriteSetting("server.database.driver", driver)
 		default:
 			return fmt.Errorf("DATABASE_DRIVER uses an unsupported database driver")
@@ -164,7 +177,94 @@ func seedDatabaseEnvironmentOnFirstRun(dataDir string) error {
 }
 
 func remoteURLScheme(connectionURL string) bool {
-	return strings.HasPrefix(connectionURL, "postgres://") || strings.HasPrefix(connectionURL, "postgresql://") || strings.HasPrefix(connectionURL, "mysql://") || strings.HasPrefix(connectionURL, "mariadb://")
+	connectionURL = strings.ToLower(strings.TrimSpace(connectionURL))
+	return strings.HasPrefix(connectionURL, "postgres://") || strings.HasPrefix(connectionURL, "postgresql://") || strings.HasPrefix(connectionURL, "mysql://") || strings.HasPrefix(connectionURL, "mariadb://") || strings.HasPrefix(connectionURL, "sqlserver://") || strings.HasPrefix(connectionURL, "mssql://") || isLibSQLURLScheme(connectionURL)
+}
+
+func isLibSQLURLScheme(connectionURL string) bool {
+	connectionURL = strings.ToLower(strings.TrimSpace(connectionURL))
+	return strings.HasPrefix(connectionURL, "libsql://") || strings.HasPrefix(connectionURL, "https://") || strings.HasPrefix(connectionURL, "http://")
+}
+
+func normalizeLibSQLConnectionSettings() error {
+	driverValue, driverExists, err := config.ReadSetting("server.database.driver")
+	if err != nil {
+		return fmt.Errorf("read configured database driver: %w", err)
+	}
+	urlValue, urlExists, err := config.ReadSetting("server.database.url")
+	if err != nil {
+		return fmt.Errorf("read configured database URL: %w", err)
+	}
+	driver := strings.ToLower(settingText(driverValue))
+	connectionURL := settingText(urlValue)
+	parsedURL, parseErr := url.Parse(connectionURL)
+	urlScheme := ""
+	if parseErr == nil && parsedURL != nil {
+		urlScheme = strings.ToLower(parsedURL.Scheme)
+	}
+	isLibSQL := driver == "libsql" || driver == "turso" || ((driver == "" || driver == "file" || driver == "sqlite") && (urlScheme == "libsql" || urlScheme == "http" || urlScheme == "https"))
+	if !isLibSQL {
+		return nil
+	}
+	if driver != "libsql" {
+		if err := config.WriteSetting("server.database.driver", "libsql"); err != nil {
+			return fmt.Errorf("normalize libSQL database driver: %w", err)
+		}
+	}
+	if connectionURL == "" {
+		return nil
+	}
+	if parseErr != nil || parsedURL.Hostname() == "" {
+		return fmt.Errorf("invalid libSQL server URL")
+	}
+	query := parsedURL.Query()
+	var urlToken string
+	hasURLToken := false
+	for key := range query {
+		if strings.EqualFold(key, "tls") {
+			return fmt.Errorf("server.database.url contains forbidden libSQL query parameter %q", key)
+		}
+		if !strings.EqualFold(key, "authtoken") && !strings.EqualFold(key, "auth_token") && !strings.EqualFold(key, "jwt") {
+			continue
+		}
+		hasURLToken = true
+		for _, value := range query[key] {
+			if urlToken != "" && urlToken != value {
+				return fmt.Errorf("server.database.url contains conflicting libSQL authentication parameters")
+			}
+			urlToken = value
+		}
+		query.Del(key)
+	}
+	if hasURLToken {
+		savedToken, tokenExists, err := config.ReadSetting("server.database.token")
+		if err != nil {
+			return fmt.Errorf("read libSQL authentication token: %w", err)
+		}
+		if !tokenExists || settingText(savedToken) == "" {
+			if err := config.WriteSetting("server.database.token", urlToken); err != nil {
+				return fmt.Errorf("store libSQL authentication token: %w", err)
+			}
+		} else if settingText(savedToken) != urlToken {
+			log.Printf("WARNING: server.database.url token was dropped because server.database.token already has a value")
+		}
+		parsedURL.RawQuery = query.Encode()
+		connectionURL = parsedURL.String()
+		if err := config.WriteSetting("server.database.url", connectionURL); err != nil {
+			return fmt.Errorf("remove libSQL token from server.database.url: %w", err)
+		}
+	}
+	if !urlExists && !driverExists {
+		return nil
+	}
+	ca, _, err := config.ReadSetting("server.database.ssl_ca")
+	if err != nil {
+		return fmt.Errorf("read database CA setting: %w", err)
+	}
+	if settingText(ca) != "" {
+		log.Printf("WARNING: server.database.ssl_ca is ignored for libSQL; install a private CA in the system trust store")
+	}
+	return nil
 }
 
 // RemoteDatabaseConfigured reports whether server.yml or secrets.yml selects
@@ -173,13 +273,33 @@ func RemoteDatabaseConfigured() bool {
 	driverValue, _, _ := config.ReadSetting("server.database.driver")
 	urlValue, _, _ := config.ReadSetting("server.database.url")
 	driver := strings.ToLower(settingText(driverValue))
-	return remoteURLScheme(settingText(urlValue)) || driver == "postgres" || driver == "postgresql" || driver == "pgsql" || driver == "mysql" || driver == "mariadb"
+	envDriver := strings.ToLower(strings.TrimSpace(os.Getenv("DATABASE_DRIVER")))
+	return remoteURLScheme(settingText(urlValue)) || remoteURLScheme(os.Getenv("DATABASE_URL")) || driver == "postgres" || driver == "postgresql" || driver == "pgsql" || driver == "mysql" || driver == "mariadb" || driver == "mssql" || driver == "sqlserver" || driver == "libsql" || driver == "turso" || envDriver == "libsql" || envDriver == "turso"
 }
 
 func initRemoteDualDB(driver, connectionURL, dataDir string) (*DualDB, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		dataDir = "./data"
 	}
+	configuredMirrorPath, configuredMirrorPathExists, err := config.ReadSetting("server.database.cache.path")
+	if err != nil {
+		return nil, fmt.Errorf("read configured database mirror path: %w", err)
+	}
+	mirrorPath := settingText(configuredMirrorPath)
+	if !configuredMirrorPathExists || strings.TrimSpace(mirrorPath) == "" {
+		mirrorPath = config.DefaultDatabaseMirrorConfig().Path
+	}
+	mirrorPath = resolveLocalMirrorPath(dataDir, mirrorPath)
+	mirror, err := OpenLocalSQLiteMirrorAt(mirrorPath)
+	if err != nil {
+		return nil, fmt.Errorf("initialize remote database mirror: %w", err)
+	}
+	keepMirror := false
+	defer func() {
+		if !keepMirror {
+			_ = mirror.Close()
+		}
+	}()
 	localServerPath := filepath.Join(dataDir, "db", "server.db")
 	if _, err := os.Stat(localServerPath); err == nil {
 		localStore, openErr := OpenSQLite(localServerPath, 1)
@@ -200,86 +320,290 @@ func initRemoteDualDB(driver, connectionURL, dataDir string) (*DualDB, error) {
 	}
 	portValue, _, _ := config.ReadSetting("server.database.port")
 	port, _ := strconv.Atoi(settingText(portValue))
-	db, err := OpenConfigured(driver, connectionURL, readString("server.database.host"), port, readString("server.database.name"), readString("server.database.username"), readString("server.database.password"), readString("server.database.sslmode"))
+	openScoped := func(prefix string) (*sql.DB, error) {
+		return openConfiguredScoped(driver, connectionURL, readString("server.database.host"), port, readString("server.database.name"), readString("server.database.username"), readString("server.database.password"), readString("server.database.sslmode"), prefix)
+	}
+	serverDB, err := openScoped("srv_")
 	if err != nil {
-		return nil, err
+		keepMirror = true
+		return remoteUnavailableDualDB(mirror, err), nil
 	}
-	configurePool(db)
-	if err := PingWithTimeout(db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("connect to configured remote database: %w", err)
+	usersDB, err := openScoped("usr_")
+	if err != nil {
+		_ = serverDB.Close()
+		keepMirror = true
+		return remoteUnavailableDualDB(mirror, err), nil
 	}
-	if err := initializeRemoteSchema(db, driver); err != nil {
-		_ = db.Close()
+	configurePool(serverDB)
+	configurePool(usersDB)
+	if err := PingWithTimeout(serverDB); err != nil {
+		keepMirror = true
+		return remoteUnavailableDualDBWithHandles(mirror, err, serverDB, usersDB), nil
+	}
+	if err := PingWithTimeout(usersDB); err != nil {
+		keepMirror = true
+		return remoteUnavailableDualDBWithHandles(mirror, err, serverDB, usersDB), nil
+	}
+	roleColumnExists, err := remoteColumnExists(usersDB, driver, "usr_users", "role_id")
+	if err != nil {
+		_ = serverDB.Close()
+		_ = usersDB.Close()
+		return nil, fmt.Errorf("inspect configured remote role schema: %w", err)
+	}
+	if err := initializeRemoteSchema(serverDB, driver); err != nil {
+		_ = serverDB.Close()
+		_ = usersDB.Close()
 		return nil, fmt.Errorf("initialize configured remote database schema: %w", err)
 	}
-	if err := migrateLocalSQLiteData(dataDir, db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate local SQLite data into remote database: %w", err)
+	if err := migrateLegacyPasskeyState(usersDB, "usr_"); err != nil {
+		_ = serverDB.Close()
+		_ = usersDB.Close()
+		return nil, fmt.Errorf("migrate configured remote passkey state: %w", err)
 	}
-	if RemoteDatabaseDialect(db) == "postgres" {
-		if err := synchronizePostgresSequences(db); err != nil {
-			_ = db.Close()
+	hasRemoteData, err := remoteDatabaseHasApplicationData(serverDB, usersDB)
+	if err != nil {
+		_ = serverDB.Close()
+		_ = usersDB.Close()
+		return nil, fmt.Errorf("check configured remote database contents: %w", err)
+	}
+	if !hasRemoteData {
+		if err := migrateLocalSQLiteData(dataDir, serverDB, usersDB); err != nil {
+			_ = serverDB.Close()
+			_ = usersDB.Close()
+			return nil, fmt.Errorf("migrate local SQLite data into empty remote database: %w", err)
+		}
+	}
+	if err := migrateUserRoles(usersDB, "usr_", !roleColumnExists); err != nil {
+		_ = serverDB.Close()
+		_ = usersDB.Close()
+		return nil, fmt.Errorf("migrate configured remote regular-user roles: %w", err)
+	}
+	if err := migrateLegacyTOTPCredentials(usersDB, "usr_"); err != nil {
+		_ = serverDB.Close()
+		_ = usersDB.Close()
+		return nil, fmt.Errorf("migrate configured remote TOTP credentials: %w", err)
+	}
+	if err := migrateLegacyRecoveryKeys(usersDB, "usr_"); err != nil {
+		_ = serverDB.Close()
+		_ = usersDB.Close()
+		return nil, fmt.Errorf("migrate configured remote recovery keys: %w", err)
+	}
+	if err := migrateLegacyAdminRecoveryKeys(usersDB, "usr_"); err != nil {
+		_ = serverDB.Close()
+		_ = usersDB.Close()
+		return nil, fmt.Errorf("migrate configured remote admin recovery keys: %w", err)
+	}
+	if err := migrateLegacyRecoveryAcknowledgements(usersDB, "usr_"); err != nil {
+		_ = serverDB.Close()
+		_ = usersDB.Close()
+		return nil, fmt.Errorf("migrate configured remote recovery acknowledgements: %w", err)
+	}
+	if RemoteDatabaseDialect(serverDB) == "postgres" {
+		if err := synchronizePostgresSequences(serverDB); err != nil {
+			_ = serverDB.Close()
+			_ = usersDB.Close()
 			return nil, fmt.Errorf("synchronize PostgreSQL sequences after local data migration: %w", err)
 		}
 	}
-	store := NewStore(db)
-	return &DualDB{Server: db, Users: db, serverStore: store, usersStore: store}, nil
+	if err := mirror.Snapshot(context.Background(), serverDB, usersDB); err != nil {
+		_ = serverDB.Close()
+		_ = usersDB.Close()
+		return nil, fmt.Errorf("synchronize local database mirror: %w", err)
+	}
+	mirror.SetState("connected", nil)
+	maxAge := configuredMirrorMaxAge()
+	routedServer := newMirrorRoutingDB(serverDB, mirror, false, maxAge)
+	routedUsers := newMirrorRoutingDB(usersDB, mirror, true, maxAge)
+	serverStore := NewStore(routedServer)
+	usersStore := NewStore(routedUsers)
+	keepMirror = true
+	return &DualDB{Server: routedServer, Users: routedUsers, serverStore: serverStore, usersStore: usersStore, Mirror: mirror, remoteServer: serverDB, remoteUsers: usersDB}, nil
+}
+
+func configuredMirrorMaxAge() time.Duration {
+	value, exists, err := config.ReadSetting("server.database.cache.max_age")
+	if err != nil || !exists || strings.TrimSpace(settingText(value)) == "" {
+		parsed, _ := time.ParseDuration(config.DefaultDatabaseMirrorConfig().MaxAge)
+		return parsed
+	}
+	parsed, err := time.ParseDuration(settingText(value))
+	if err != nil || parsed <= 0 {
+		parsed, _ = time.ParseDuration(config.DefaultDatabaseMirrorConfig().MaxAge)
+	}
+	return parsed
+}
+
+func newMirrorRoutingDB(remote *sql.DB, mirror *LocalSQLiteMirror, users bool, maxAge time.Duration) *sql.DB {
+	db := sql.OpenDB(mirrorRoutingConnector{remote: remote, mirror: mirror, users: users, maxAge: maxAge})
+	driverName := RemoteDatabaseDialect(remote)
+	remoteDBHandles.Store(db, driverName)
+	prefix := "srv_"
+	if users {
+		prefix = "usr_"
+	}
+	remoteDBTablePrefixes.Store(db, prefix)
+	configurePool(db)
+	return db
+}
+
+func resolveLocalMirrorPath(dataDir, configuredPath string) string {
+	if strings.TrimSpace(configuredPath) == "" {
+		configuredPath = config.DefaultDatabaseMirrorConfig().Path
+	}
+	configuredPath = strings.ReplaceAll(configuredPath, "{data_dir}", dataDir)
+	return paths.ResolvePath(configuredPath)
+}
+
+func remoteUnavailableDualDB(mirror *LocalSQLiteMirror, cause error) *DualDB {
+	return remoteUnavailableDualDBWithHandles(mirror, cause, nil, nil)
+}
+
+func remoteUnavailableDualDBWithHandles(mirror *LocalSQLiteMirror, cause error, remoteServer, remoteUsers *sql.DB) *DualDB {
+	state := "maintenance"
+	if mirror.Status(context.Background()).Synced {
+		state = "degraded"
+	}
+	mirror.SetState(state, cause)
+	serverDB, usersDB := mirror.DB(), mirror.UsersDB()
+	if remoteServer != nil {
+		serverDB = newMirrorRoutingDB(remoteServer, mirror, false, configuredMirrorMaxAge())
+	}
+	if remoteUsers != nil {
+		usersDB = newMirrorRoutingDB(remoteUsers, mirror, true, configuredMirrorMaxAge())
+	}
+	serverStore := NewStore(serverDB)
+	usersStore := NewStore(usersDB)
+	if state == "maintenance" {
+		if remoteServer == nil {
+			serverStore = mirror.store
+			serverStore.EnterMaintenance()
+		}
+		if remoteUsers == nil {
+			usersStore.EnterMaintenance()
+		}
+	}
+	return &DualDB{Server: serverDB, Users: usersDB, serverStore: serverStore, usersStore: usersStore, Mirror: mirror, remoteServer: remoteServer, remoteUsers: remoteUsers}
+}
+
+// InitializeRemoteReplicaSchema installs the standard prefixed server and users
+// schemas on a configured Mixed Mode destination.
+func InitializeRemoteReplicaSchema(db *sql.DB, driver string) error {
+	if db == nil {
+		return fmt.Errorf("replica database is unavailable")
+	}
+	if driver != "postgres" && driver != "postgresql" && driver != "pgsql" && driver != "mysql" && driver != "mariadb" && driver != "mssql" && driver != "sqlserver" {
+		return fmt.Errorf("unsupported replica database driver %q", driver)
+	}
+	if err := initializeRemoteSchema(db, driver); err != nil {
+		return err
+	}
+	if err := migrateLegacyPasskeyState(db, "usr_"); err != nil {
+		return fmt.Errorf("migrate replica passkey state: %w", err)
+	}
+	if err := migrateLegacyTOTPCredentials(db, "usr_"); err != nil {
+		return fmt.Errorf("migrate replica TOTP credentials: %w", err)
+	}
+	if err := migrateLegacyRecoveryKeys(db, "usr_"); err != nil {
+		return fmt.Errorf("migrate replica recovery keys: %w", err)
+	}
+	if err := migrateLegacyAdminRecoveryKeys(db, "usr_"); err != nil {
+		return fmt.Errorf("migrate replica admin recovery keys: %w", err)
+	}
+	if err := migrateLegacyRecoveryAcknowledgements(db, "usr_"); err != nil {
+		return fmt.Errorf("migrate replica recovery acknowledgements: %w", err)
+	}
+	return migrateUserRoles(db, "usr_", false)
+}
+
+func remoteDatabaseHasApplicationData(serverDB *sql.DB, otherUsersDB ...*sql.DB) (bool, error) {
+	usersDB := serverDB
+	if len(otherUsersDB) > 0 && otherUsersDB[0] != nil {
+		usersDB = otherUsersDB[0]
+	}
+	if serverDB == nil || usersDB == nil {
+		return false, fmt.Errorf("remote database is unavailable")
+	}
+	for _, source := range []struct {
+		prefix string
+		schema string
+		db     *sql.DB
+	}{{"srv_", ServerSchema, serverDB}, {"usr_", UsersSchema, usersDB}} {
+		for _, match := range regexp.MustCompile(`(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindAllStringSubmatch(source.schema, -1) {
+			var count int64
+			table := source.prefix + match[1]
+			if err := source.db.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&count); err != nil {
+				return false, fmt.Errorf("count remote table %s: %w", table, err)
+			}
+			if count > 0 {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func synchronizePostgresSequences(db *sql.DB) error {
-	remoteTablesOnce.Do(func() { _ = rewriteRemoteTableNames("") })
-	for name := range remoteAutoIDTables {
-		table := remoteTableName(name)
-		var maxID int64
-		if err := db.QueryRow("SELECT COALESCE(MAX(id), 0) FROM " + table).Scan(&maxID); err != nil {
-			return fmt.Errorf("read maximum ID for %s: %w", table, err)
-		}
-		if maxID == 0 {
-			continue
-		}
-		var sequence sql.NullString
-		if err := db.QueryRow("SELECT pg_get_serial_sequence($1, 'id')", table).Scan(&sequence); err != nil {
-			return fmt.Errorf("find sequence for %s: %w", table, err)
-		}
-		if !sequence.Valid || sequence.String == "" {
-			continue
-		}
-		var lastValue sql.NullInt64
-		if err := db.QueryRow(`
+	for _, source := range []struct{ prefix, schema string }{{"srv_", ServerSchema}, {"usr_", UsersSchema}} {
+		for _, match := range regexp.MustCompile(`(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindAllStringSubmatch(source.schema, -1) {
+			if len(match) != 2 {
+				continue
+			}
+			body := regexp.MustCompile(`(?is)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+` + regexp.QuoteMeta(match[1]) + `\s*\((.*?)\n\)`).FindStringSubmatch(source.schema)
+			if len(body) != 2 || !regexp.MustCompile(`(?i)\bid\s+INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b`).MatchString(body[1]) {
+				continue
+			}
+			table := source.prefix + match[1]
+			var maxID int64
+			if err := db.QueryRow("SELECT COALESCE(MAX(id), 0) FROM " + table).Scan(&maxID); err != nil {
+				return fmt.Errorf("read maximum ID for %s: %w", table, err)
+			}
+			if maxID == 0 {
+				continue
+			}
+			var sequence sql.NullString
+			if err := db.QueryRow("SELECT pg_get_serial_sequence($1, 'id')", table).Scan(&sequence); err != nil {
+				return fmt.Errorf("find sequence for %s: %w", table, err)
+			}
+			if !sequence.Valid || sequence.String == "" {
+				continue
+			}
+			var lastValue sql.NullInt64
+			if err := db.QueryRow(`
 			SELECT ps.last_value
 			FROM pg_sequences ps
 			JOIN pg_class seq ON seq.relname = ps.sequencename
 			JOIN pg_namespace ns ON ns.nspname = ps.schemaname AND ns.oid = seq.relnamespace
 			WHERE seq.oid = $1::regclass`, sequence.String).Scan(&lastValue); err != nil {
-			return fmt.Errorf("read current sequence value for %s: %w", table, err)
-		}
-		if lastValue.Valid && lastValue.Int64 >= maxID {
-			continue
-		}
-		// Advance with nextval rather than setval: nextval is atomic across
-		// server nodes, and cannot move a live sequence backward after deletes.
-		for {
-			var nextID int64
-			if err := db.QueryRow("SELECT nextval($1::regclass)", sequence.String).Scan(&nextID); err != nil {
-				return fmt.Errorf("advance sequence for %s: %w", table, err)
+				return fmt.Errorf("read current sequence value for %s: %w", table, err)
 			}
-			if nextID >= maxID {
-				break
+			if lastValue.Valid && lastValue.Int64 >= maxID {
+				continue
+			}
+			// Advance with nextval rather than setval: nextval is atomic across
+			// server nodes, and cannot move a live sequence backward after deletes.
+			for {
+				var nextID int64
+				if err := db.QueryRow("SELECT nextval($1::regclass)", sequence.String).Scan(&nextID); err != nil {
+					return fmt.Errorf("advance sequence for %s: %w", table, err)
+				}
+				if nextID >= maxID {
+					break
+				}
 			}
 		}
 	}
 	return nil
 }
 
-func migrateLocalSQLiteData(dataDir string, remote *sql.DB) error {
+func migrateLocalSQLiteData(dataDir string, serverRemote, usersRemote *sql.DB) error {
 	for _, source := range []struct {
 		file    string
 		renames []legacyRename
 		schemas []string
+		remote  *sql.DB
 	}{
-		{filepath.Join(dataDir, "db", "server.db"), serverLegacyRenames, []string{ServerSchema}},
-		{filepath.Join(dataDir, "db", "users.db"), usersLegacyRenames, []string{UsersSchema}},
+		{filepath.Join(dataDir, "db", "server.db"), serverLegacyRenames, []string{ServerSchema}, serverRemote},
+		{filepath.Join(dataDir, "db", "users.db"), usersLegacyRenames, []string{UsersSchema}, usersRemote},
 	} {
 		if _, err := os.Stat(source.file); err != nil {
 			if os.IsNotExist(err) {
@@ -339,7 +663,7 @@ func migrateLocalSQLiteData(dataDir string, remote *sql.DB) error {
 					_ = localStore.Close()
 					return err
 				}
-				if _, err := remote.Exec(insert, values...); err != nil {
+				if _, err := source.remote.Exec(insert, values...); err != nil {
 					_ = rows.Close()
 					_ = localStore.Close()
 					return fmt.Errorf("copy %s row: %w", table, err)
@@ -402,6 +726,14 @@ func initServerDB(path string) (*Store, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to create server schema: %w", err)
 	}
+	if err := migrateLegacyClusterState(db); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to carry legacy cluster state forward: %w", err)
+	}
+	if err := migrateRateLimitSchema(db); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate rate-limit schema: %w", err)
+	}
 
 	if err := copyLegacyAdminSessions(db); err != nil {
 		_ = store.Close()
@@ -449,13 +781,213 @@ func initUsersDB(path string) (*Store, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to create users schema: %w", err)
 	}
+	adminPreferenceColumns, err := tableColumns(context.Background(), db, "admin_preferences")
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to inspect admin preferences schema: %w", err)
+	}
+	migrateAdminPreferenceBlob := adminPreferenceColumns["preferences"] && !adminPreferenceColumns["notifications"]
+	// Copy rows from legacy child tables before rebuilding users.password_hash.
+	// SQLite may remove child rows when the parent table is rebuilt.
+	if err := migrateLegacyUserTokens(db); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to carry legacy user tokens forward: %w", err)
+	}
+	if _, err := copyLegacyRows(db, db, "user_passkeys", "passkeys", nil,
+		map[string]interface{}{"user_type": "user"}, map[string]bool{"id": true}, "", false); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to carry legacy user passkeys forward: %w", err)
+	}
+	if err := migrateSQLiteNullablePasswordHash(db); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to allow passwordless pending users: %w", err)
+	}
+	roleBackfill, err := migrateSQLiteUserRoleID(db)
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to add canonical user role references: %w", err)
+	}
 
 	if err := applySchemaUpdates(db, usersSchemaUpdates); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to apply users schema updates: %w", err)
 	}
+	if err := migrateLegacyPasskeyState(db, ""); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate legacy passkey state: %w", err)
+	}
+	if err := migrateLegacyTOTPCredentials(db, ""); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate legacy TOTP credentials: %w", err)
+	}
+	if err := migrateLegacyRecoveryKeys(db, ""); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate legacy recovery keys: %w", err)
+	}
+	if err := migrateLegacyAdminRecoveryKeys(db, ""); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate legacy admin recovery keys: %w", err)
+	}
+	if err := migrateLegacyRecoveryAcknowledgements(db, ""); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate legacy recovery acknowledgements: %w", err)
+	}
+	if err := migrateSQLiteEmailVerificationOwners(db); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate email verification owners: %w", err)
+	}
+	if err := migrateUserRoles(db, "", roleBackfill); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate regular-user roles: %w", err)
+	}
+	if migrateAdminPreferenceBlob {
+		if err := migrateLegacyAdminPreferences(db); err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("failed to migrate admin preference values: %w", err)
+		}
+	}
 
 	return store, nil
+}
+
+func migrateSQLiteNullablePasswordHash(db *sql.DB) error {
+	return migrateSQLiteNullablePasswordHashForTable(db, "users")
+}
+
+func migrateSQLiteNullablePasswordHashForTable(db *sql.DB, table string) error {
+	if !regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`).MatchString(table) {
+		return fmt.Errorf("invalid database table for password-hash migration")
+	}
+	legacyTable := table + "_activation_legacy"
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+
+	columns, err := conn.QueryContext(context.Background(), `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return err
+	}
+	passwordRequired := false
+	foundPassword := false
+	for columns.Next() {
+		var cid, notNull, primaryKey int
+		var name, dataType string
+		var defaultValue sql.NullString
+		if err := columns.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			_ = columns.Close()
+			return err
+		}
+		if name == "password_hash" {
+			foundPassword = true
+			passwordRequired = notNull != 0
+		}
+	}
+	if err := columns.Err(); err != nil {
+		_ = columns.Close()
+		return err
+	}
+	_ = columns.Close()
+	if !foundPassword || !passwordRequired {
+		return nil
+	}
+
+	var tableDDL string
+	if err := conn.QueryRowContext(context.Background(), `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&tableDDL); err != nil {
+		return err
+	}
+	newDDL := regexp.MustCompile(`(?i)(password_hash\s+TEXT)\s+NOT\s+NULL`).ReplaceAllString(tableDDL, `${1}`)
+	if newDDL == tableDDL {
+		return fmt.Errorf("users.password_hash nullability could not be rewritten")
+	}
+
+	var columnsList []string
+	columnRows, err := conn.QueryContext(context.Background(), `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return err
+	}
+	for columnRows.Next() {
+		var cid, notNull, primaryKey int
+		var name, dataType string
+		var defaultValue sql.NullString
+		if err := columnRows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			_ = columnRows.Close()
+			return err
+		}
+		columnsList = append(columnsList, `"`+strings.ReplaceAll(name, `"`, `""`)+`"`)
+	}
+	if err := columnRows.Err(); err != nil {
+		_ = columnRows.Close()
+		return err
+	}
+	_ = columnRows.Close()
+	if len(columnsList) == 0 {
+		return fmt.Errorf("database table has no columns")
+	}
+
+	objects, err := conn.QueryContext(context.Background(), `SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY type, name`, table)
+	if err != nil {
+		return err
+	}
+	var objectDDLs []string
+	for objects.Next() {
+		var ddl string
+		if err := objects.Scan(&ddl); err != nil {
+			_ = objects.Close()
+			return err
+		}
+		objectDDLs = append(objectDDLs, ddl)
+	}
+	if err := objects.Err(); err != nil {
+		_ = objects.Close()
+		return err
+	}
+	_ = objects.Close()
+
+	if _, err := conn.ExecContext(context.Background(), `PRAGMA foreign_keys = OFF`); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(context.Background(), `PRAGMA legacy_alter_table = ON`); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.Background(), `PRAGMA legacy_alter_table = OFF`)
+		_, _ = conn.ExecContext(context.Background(), `PRAGMA foreign_keys = ON`)
+	}()
+	tx, err := conn.BeginTx(context.Background(), nil)
+	if err != nil {
+		return err
+	}
+	rollback := true
+	defer func() {
+		if rollback {
+			_ = tx.Rollback()
+		}
+	}()
+	if _, err := tx.ExecContext(context.Background(), `ALTER TABLE `+table+` RENAME TO `+legacyTable); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(context.Background(), newDDL); err != nil {
+		return err
+	}
+	quotedColumns := strings.Join(columnsList, ", ")
+	if _, err := tx.ExecContext(context.Background(), `INSERT INTO `+table+` (`+quotedColumns+`) SELECT `+quotedColumns+` FROM `+legacyTable); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(context.Background(), `DROP TABLE `+legacyTable); err != nil {
+		return err
+	}
+	for _, ddl := range objectDDLs {
+		if _, err := tx.ExecContext(context.Background(), ddl); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	rollback = false
+	return nil
 }
 
 // Close closes both database connections
@@ -481,6 +1013,21 @@ func (ddb *DualDB) Close() error {
 			errs = append(errs, fmt.Sprintf("users db: %v", err))
 		}
 	}
+	closedRemote := make(map[*sql.DB]bool)
+	for _, remoteDB := range []*sql.DB{ddb.remoteServer, ddb.remoteUsers} {
+		if remoteDB == nil || closedRemote[remoteDB] {
+			continue
+		}
+		closedRemote[remoteDB] = true
+		if err := remoteDB.Close(); err != nil {
+			errs = append(errs, fmt.Sprintf("remote database: %v", err))
+		}
+	}
+	if ddb.Mirror != nil {
+		if err := ddb.Mirror.Close(); err != nil {
+			errs = append(errs, fmt.Sprintf("database mirror: %v", err))
+		}
+	}
 
 	if len(errs) > 0 {
 		return fmt.Errorf("failed to close databases: %s", strings.Join(errs, "; "))
@@ -492,6 +1039,9 @@ func (ddb *DualDB) Close() error {
 // HealthCheck checks health of both databases
 func (ddb *DualDB) HealthCheck() (string, int64, error) {
 	start := time.Now()
+	if ddb.Mirror != nil && ddb.Mirror.State() == "degraded" {
+		return "degraded", time.Since(start).Milliseconds(), nil
+	}
 
 	// Check server database
 	if err := PingWithTimeout(ddb.Server); err != nil {
@@ -505,6 +1055,35 @@ func (ddb *DualDB) HealthCheck() (string, int64, error) {
 
 	latency := time.Since(start).Milliseconds()
 	return "connected", latency, nil
+}
+
+// SyncMirror refreshes a connected mirror or replays and fully reconciles a
+// degraded mirror before returning traffic to the remote primary.
+func (ddb *DualDB) SyncMirror(ctx context.Context) error {
+	if ddb == nil || ddb.Mirror == nil {
+		return nil
+	}
+	if ddb.remoteServer == nil || ddb.remoteUsers == nil {
+		return ErrDatabaseMaintenance
+	}
+	if ddb.Mirror.State() == "connected" {
+		if err := PingWithTimeout(ddb.remoteServer); err != nil {
+			ddb.Mirror.SetState("degraded", err)
+			return err
+		}
+		if err := PingWithTimeout(ddb.remoteUsers); err != nil {
+			ddb.Mirror.SetState("degraded", err)
+			return err
+		}
+		if err := ddb.Mirror.Reconcile(ctx, ddb.remoteServer, ddb.remoteUsers); err != nil {
+			if isRemoteConnectionError(err) {
+				ddb.Mirror.SetState("degraded", err)
+			}
+			return err
+		}
+		return nil
+	}
+	return ddb.Mirror.Recover(ctx, ddb.remoteServer, ddb.remoteUsers)
 }
 
 // GetServerDB returns the server database connection

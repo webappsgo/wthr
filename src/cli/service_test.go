@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/svcmgr"
 )
 
 // TestServiceCommand_Dispatch covers the command-routing paths that are
@@ -154,9 +156,12 @@ func TestIsServiceOwnedDir(t *testing.T) {
 // TestRemoveServiceDirs verifies owned directories are deleted, the empty organization
 // directory goes with them and a directory outside {internal_org}/{internal_name} is kept.
 func TestRemoveServiceDirs(t *testing.T) {
+	if projectTmpDir := os.Getenv("PROJECT_TMP_DIR"); projectTmpDir != "" {
+		t.Setenv("TMPDIR", filepath.Dir(projectTmpDir))
+	}
 	root := t.TempDir()
 	owned := filepath.Join(root, serviceOrg, serviceName, "data")
-	foreign := filepath.Join(root, "foreign")
+	foreign := filepath.Join(root, "unrelated", "foreign")
 	for _, dir := range []string{owned, foreign} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -272,22 +277,22 @@ func TestUserUnitPaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
-	unit, err := (&systemdManager{user: true}).unitPath()
+	unit, err := svcmgr.SystemdUnitPath(true)
 	if err != nil || unit != filepath.Join(home, ".config", "systemd", "user", serviceName+".service") {
 		t.Errorf("user unit path = %q, %v", unit, err)
 	}
 
-	system, _ := (&systemdManager{}).unitPath()
+	system, _ := svcmgr.SystemdUnitPath(false)
 	if system != "/etc/systemd/system/"+serviceName+".service" {
 		t.Errorf("system unit path = %q", system)
 	}
 
-	agent, err := (&launchdManager{user: true}).plistPath()
+	agent, err := svcmgr.LaunchdPlistPath(true)
 	if err != nil || agent != filepath.Join(home, "Library", "LaunchAgents", plistName+".plist") {
 		t.Errorf("user agent path = %q, %v", agent, err)
 	}
 
-	daemon, _ := (&launchdManager{}).plistPath()
+	daemon, _ := svcmgr.LaunchdPlistPath(false)
 	if daemon != "/Library/LaunchDaemons/"+plistName+".plist" {
 		t.Errorf("system daemon path = %q", daemon)
 	}
@@ -295,14 +300,13 @@ func TestUserUnitPaths(t *testing.T) {
 
 // TestManagerIdentity verifies which managers are system services.
 func TestManagerIdentity(t *testing.T) {
-	system := []serviceManager{&systemdManager{}, &openRCManager{}, &sysVManager{}, &runitManager{}, &launchdManager{}, &rcdManager{}, newWindowsManager()}
-	for _, manager := range system {
+	for _, manager := range svcmgr.KnownSystemManagers() {
 		if !manager.IsSystem() || manager.Name() == "" {
 			t.Errorf("%T must be a named system manager", manager)
 		}
 	}
 
-	for _, manager := range []serviceManager{&systemdManager{user: true}, &launchdManager{user: true}} {
+	for _, manager := range svcmgr.KnownUserManagers() {
 		if manager.IsSystem() {
 			t.Errorf("%T with user=true must not be a system manager", manager)
 		}
@@ -315,7 +319,7 @@ func TestWindowsManagerOffWindows(t *testing.T) {
 		t.Skip("exercises the non-Windows stub")
 	}
 
-	manager := newWindowsManager()
+	manager := svcmgr.NewWindowsManager()
 	if manager.Install() == nil || manager.Uninstall() == nil || manager.Disable() == nil || manager.Control("start") == nil {
 		t.Error("the non-Windows stub must return an error from every operation")
 	}

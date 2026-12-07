@@ -10,14 +10,23 @@
 FROM casjaysdev/go:latest AS builder
 
 WORKDIR /build
+ARG PROJECT_TMP_DIR=/tmp/webappsgo/wthr
 
 # Copy go.mod/go.sum first for better layer caching
 COPY go.mod go.sum ./
 RUN go mod download
 
 # Copy source code
+COPY AI.md IDEA.md ./
 COPY src/ ./src/
-RUN go generate ./src/swagger
+RUN set -eu; \
+    mkdir -p "${PROJECT_TMP_DIR}/runs"; \
+    API_RUN="$(mktemp -d "${PROJECT_TMP_DIR}/runs/wthr-docker-XXXXXX")"; \
+    trap 'rm -r -- "$API_RUN"' EXIT; \
+    mkdir -m 0700 "${API_RUN}/generated-api"; \
+    go run ./src/swagger/generate --output-dir "${API_RUN}/generated-api"; \
+    cmp src/swagger/openapi.json "${API_RUN}/generated-api/openapi.json"; \
+    cmp src/graphql/schema.graphql "${API_RUN}/generated-api/schema.graphql"
 
 # Build static binary (CGO_ENABLED=0)
 ARG VERSION=dev
@@ -26,7 +35,7 @@ ARG BUILD_DATE=unknown
 ARG BUILD_EPOCH=0
 ARG OFFICIAL_SITE=
 
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath \
     -ldflags="-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}' -X 'main.OfficialSite=${OFFICIAL_SITE}'" \
     -o wthr ./src
 
@@ -41,6 +50,7 @@ FROM debian:latest
 
 # Install dependencies (PostgreSQL + Valkey + Tor + Supervisor)
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
     ca-certificates \
     curl \
     postgresql \

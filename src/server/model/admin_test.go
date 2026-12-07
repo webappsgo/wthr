@@ -174,6 +174,47 @@ func TestAdminSessionExpired(t *testing.T) {
 	})
 }
 
+func TestCreateOrRotateProfileAPITokenPreservesItsSettings(t *testing.T) {
+	newAdminTestDB(t)
+	m := &AdminModel{}
+	admin, err := m.CreateAdminAccount("profile-token-admin", "profile-token@example.com", testAdminPassword, true)
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	var defaultHash string
+	if err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, "SELECT token_hash FROM tokens WHERE owner_type = 'admin' AND owner_id = ? AND name = 'default'", admin.ID).Scan(&defaultHash); err != nil {
+		t.Fatalf("load default token hash: %v", err)
+	}
+	first, tokenID, created, err := m.CreateOrRotateProfileAPIToken(admin.ID)
+	if err != nil {
+		t.Fatalf("create profile token: %v", err)
+	}
+	if !created || tokenID <= 0 || !strings.HasPrefix(first, "adm_") {
+		t.Fatalf("unexpected initial profile token result: id=%d created=%t", tokenID, created)
+	}
+	expiresAt := "2030-01-02T03:04:05Z"
+	if _, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, "UPDATE tokens SET scope = ?, expires_at = ? WHERE id = ?", "read-write", expiresAt, tokenID); err != nil {
+		t.Fatalf("set profile token settings: %v", err)
+	}
+	second, rotatedID, created, err := m.CreateOrRotateProfileAPIToken(admin.ID)
+	if err != nil {
+		t.Fatalf("rotate profile token: %v", err)
+	}
+	if created || rotatedID != tokenID || second == first {
+		t.Fatalf("rotation did not retain the profile token row: id=%d want=%d created=%t", rotatedID, tokenID, created)
+	}
+	var gotHash, gotScope, gotExpiry, gotDefaultHash string
+	if err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, "SELECT token_hash, scope, expires_at FROM tokens WHERE id = ?", tokenID).Scan(&gotHash, &gotScope, &gotExpiry); err != nil {
+		t.Fatalf("load rotated profile token: %v", err)
+	}
+	if err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, "SELECT token_hash FROM tokens WHERE owner_type = 'admin' AND owner_id = ? AND name = 'default'", admin.ID).Scan(&gotDefaultHash); err != nil {
+		t.Fatalf("reload default token hash: %v", err)
+	}
+	if gotHash != HashAPIToken(second) || gotScope != "read-write" || gotExpiry != expiresAt || gotDefaultHash != defaultHash {
+		t.Fatalf("rotation changed token settings or unrelated token: scope=%q expiry=%q", gotScope, gotExpiry)
+	}
+}
+
 // newAdminTestDB creates an in-memory server DB with ServerSchema applied
 // and wires it as the global server DB for AdminModel/AdminInviteModel/
 // AdminSessionModel, all of which read via database.GetServerStore().
@@ -183,8 +224,6 @@ func newAdminTestDB(t *testing.T) {
 	setModelGlobalDualDB(t, newModelServerDB(t), newModelUsersDB(t))
 }
 
-// TestAdminModelCreateAndGet covers Create, GetByID, GetByEmail, GetAll,
-// GetCount, and GetByAPIToken happy paths plus not-found error paths.
 func TestAdminModelCreateAndGet(t *testing.T) {
 	newAdminTestDB(t)
 	m := &AdminModel{}

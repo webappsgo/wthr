@@ -178,3 +178,51 @@ func TestConfigWatcher_ConfigFileWrite_DoesNotPanic(t *testing.T) {
 	_ = lastCfg
 	mu.Unlock()
 }
+
+func TestConfigWatcher_SecretsFileWriteReloadsConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CONFIG_DIR", dir)
+	cfgPath := filepath.Join(dir, "server.yml")
+	secretsPath := filepath.Join(dir, "secrets.yml")
+	if err := os.WriteFile(cfgPath, []byte("server:\n  port: 8080\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	initial := "server:\n  token: adm_00000000000000000000000000000000\n"
+	if err := os.WriteFile(secretsPath, []byte(initial), 0o600); err != nil {
+		t.Fatalf("write secrets: %v", err)
+	}
+
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(config.DefaultAppConfig())
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	loaded := make(chan *config.AppConfig, 1)
+	cw, err := NewConfigWatcher(cfgPath, func(cfg *config.AppConfig) error {
+		select {
+		case loaded <- cfg:
+		default:
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("create watcher: %v", err)
+	}
+	if err := cw.StartConfigWatcher(); err != nil {
+		t.Fatalf("start watcher: %v", err)
+	}
+	defer func() { _ = cw.StopConfigWatcher() }()
+
+	updated := "server:\n  token: adm_11111111111111111111111111111111\n"
+	if err := os.WriteFile(secretsPath, []byte(updated), 0o600); err != nil {
+		t.Fatalf("rewrite secrets: %v", err)
+	}
+
+	select {
+	case cfg := <-loaded:
+		if cfg.Server.Token != "adm_11111111111111111111111111111111" {
+			t.Fatalf("reloaded token = %q, want updated token", cfg.Server.Token)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("secrets.yml change did not reload configuration")
+	}
+}

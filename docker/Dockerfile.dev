@@ -8,6 +8,7 @@ ARG VERSION=devel
 ARG BUILD_DATE
 ARG BUILD_EPOCH
 ARG COMMIT_ID
+ARG PROJECT_TMP_DIR=/tmp/webappsgo/wthr
 
 WORKDIR /app
 
@@ -17,7 +18,14 @@ RUN go mod download
 
 # Copy source and build
 COPY . .
-RUN go generate ./src/swagger
+RUN set -eu; \
+    mkdir -p "${PROJECT_TMP_DIR}/runs"; \
+    API_RUN="$(mktemp -d "${PROJECT_TMP_DIR}/runs/wthr-docker-XXXXXX")"; \
+    trap 'rm -r -- "$API_RUN"' EXIT; \
+    mkdir -m 0700 "${API_RUN}/generated-api"; \
+    go run ./src/swagger/generate --output-dir "${API_RUN}/generated-api"; \
+    cmp src/swagger/openapi.json "${API_RUN}/generated-api/openapi.json"; \
+    cmp src/graphql/schema.graphql "${API_RUN}/generated-api/schema.graphql"
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
     -buildvcs=false -trimpath \
     -ldflags "-s -w -X 'main.Version=${VERSION}' -X 'main.CommitID=${COMMIT_ID}' -X 'main.BuildEpoch=${BUILD_EPOCH}'" \
@@ -50,6 +58,8 @@ RUN apk upgrade --no-cache && \
     git \
     curl \
     bash \
+    tzdata \
+    ca-certificates \
     tini \
     tor \
     i2pd

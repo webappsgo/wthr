@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -16,7 +18,7 @@ import (
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
-	"github.com/webappsgo/wthr/src/path"
+	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
@@ -44,12 +46,12 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
 		Email    string `json:"email"`
-		Password string `json:"password"`
 		Role     string `json:"role"`
 	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, r, err.Error())
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		BadRequest(w, r, Translate(r, "errors.common.invalid_request_body"))
 		return
 	}
 
@@ -61,15 +63,57 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		BadRequest(w, r, err.Error())
 		return
 	}
-
-	userModel := &model.UserModel{Store: h.DB}
-	user, err := userModel.CreateUserAccount(username, req.Email, req.Password, req.Role)
+	email := util.NormalizeEmail(req.Email)
+	if err := util.ValidateEmail(email); err != nil {
+		BadRequest(w, r, err.Error())
+		return
+	}
+	if err := util.ValidateEmailWithBlocklist(email); err != nil {
+		BadRequest(w, r, err.Error())
+		return
+	}
+	role := strings.TrimSpace(req.Role)
+	if role == "" {
+		role = "user"
+	}
+	if role != "admin" && role != "moderator" && role != "user" {
+		BadRequest(w, r, "invalid user role")
+		return
+	}
+	origin, err := directActivationOrigin(r)
 	if err != nil {
+		RespondError(w, r, http.StatusServiceUnavailable, "PUBLIC_ORIGIN_REQUIRED", "A valid public origin is required to create an activation link")
+		return
+	}
+	userModel := &model.UserModel{Store: h.DB}
+	userID, token, err := userModel.CreatePendingActivationAccount(username, email, role)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") || strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+			Conflict(w, r, "username or email already exists")
+			return
+		}
 		InternalError(w, r, Translate(r, "errors.admin.core.failed_to_create_user"))
 		return
 	}
-
-	writeJSON(w, http.StatusCreated, user)
+	basePath := ""
+	if cfg := config.GetGlobalConfig(); cfg != nil {
+		basePath = strings.Trim(cfg.Server.BaseURL, "/")
+	}
+	activationPath := "/server/auth/activate/" + url.PathEscape(token)
+	if basePath != "" {
+		activationPath = "/" + basePath + activationPath
+	}
+	activationURL := origin + activationPath
+	delivery := "unavailable"
+	var activationLink any = activationURL
+	if err := sendUserActivationEmail(r, email, activationURL); err == nil {
+		delivery = "sent"
+		activationLink = nil
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id": userID, "username": username, "email": util.MaskEmail(email),
+		"status": "pending_activation", "activation_url": activationLink, "delivery": delivery,
+	})
 }
 
 func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
@@ -252,7 +296,7 @@ func (h *AdminHandler) ListTokens(w http.ResponseWriter, r *http.Request) {
 
 	// Get all tokens for admin view - tokens lives in users.db (real UsersSchema)
 	rows, err = database.QueryContext(context.Background(), database.GetUsersStore(), database.TimeoutComplexSelect, `
-		SELECT t.id, t.owner_id, u.email, t.name, t.token_prefix, t.created_at, t.last_used_at, t.expires_at
+		SELECT t.id, t.owner_id, u.email, t.name, t.token_prefix, t.token_last4, t.created_at, t.last_used_at, t.expires_at
 		FROM tokens t
 		LEFT JOIN users u ON t.owner_id = u.id
 		WHERE t.owner_type = 'user'
@@ -277,13 +321,13 @@ func (h *AdminHandler) ListTokens(w http.ResponseWriter, r *http.Request) {
 	var tokens []map[string]interface{}
 	for rows.Next() {
 		var id, ownerID int
-		var name, tokenPrefix string
+		var name, tokenPrefix, tokenLast4 string
 		// email comes from a LEFT JOIN and is NULL when the owning account row
 		// is missing, so it cannot be scanned into a plain string.
 		var email sql.NullString
 		var storedCreatedAt, storedLastUsedAt, storedExpiresAt interface{}
 
-		if err := rows.Scan(&id, &ownerID, &email, &name, &tokenPrefix, &storedCreatedAt, &storedLastUsedAt, &storedExpiresAt); err != nil {
+		if err := rows.Scan(&id, &ownerID, &email, &name, &tokenPrefix, &tokenLast4, &storedCreatedAt, &storedLastUsedAt, &storedExpiresAt); err != nil {
 			InternalError(w, r, Translate(r, "errors.admin.core.failed_to_fetch_tokens"))
 			return
 		}
@@ -294,6 +338,7 @@ func (h *AdminHandler) ListTokens(w http.ResponseWriter, r *http.Request) {
 			"user_email":   email.String,
 			"name":         name,
 			"token_prefix": tokenPrefix,
+			"token_masked": model.MaskToken(tokenPrefix, tokenLast4),
 		}
 
 		if createdAt, ok := dbtime.ParseStoredTimestamp(storedCreatedAt); ok {
@@ -359,6 +404,65 @@ func (h *AdminHandler) RevokeToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{"message": Translate(r, "success.admin.core.token_revoked_successfully")})
+}
+
+// ListOwnAdminTokens returns metadata only for tokens owned by the caller.
+func (h *AdminHandler) ListOwnAdminTokens(w http.ResponseWriter, r *http.Request) {
+	adminID := AdminID(r)
+	if adminID <= 0 {
+		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authenticated administrator is required")
+		return
+	}
+	tokens, err := (&model.TokenModelV2{Store: database.GetUsersStore()}).ListTokens(model.OwnerTypeAdmin, adminID)
+	if err != nil {
+		InternalError(w, r, err.Error())
+		return
+	}
+	for _, token := range tokens {
+		token.Token = ""
+		token.TokenHash = ""
+	}
+	RespondData(w, r, tokens)
+}
+
+// RotateOwnAdminToken replaces a token owned by the caller and reveals the new secret once.
+func (h *AdminHandler) RotateOwnAdminToken(w http.ResponseWriter, r *http.Request) {
+	adminID := AdminID(r)
+	if adminID <= 0 {
+		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authenticated administrator is required")
+		return
+	}
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "token not found")
+		return
+	}
+	token, err := (&model.TokenModelV2{Store: database.GetUsersStore()}).RotateToken(id, model.OwnerTypeAdmin, adminID)
+	if err != nil {
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "token not found")
+		return
+	}
+	RespondData(w, r, token)
+}
+
+// RevokeOwnAdminToken revokes only a token owned by the authenticated admin.
+func (h *AdminHandler) RevokeOwnAdminToken(w http.ResponseWriter, r *http.Request) {
+	adminID := AdminID(r)
+	if adminID <= 0 {
+		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authenticated administrator is required")
+		return
+	}
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "token not found")
+		return
+	}
+	err = (&model.TokenModelV2{Store: database.GetUsersStore()}).DeleteToken(id, model.OwnerTypeAdmin, adminID)
+	if err != nil {
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "token not found")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // Audit Log APIs
@@ -709,7 +813,7 @@ func (h *AdminHandler) ShowSettingsPage(w http.ResponseWriter, r *http.Request) 
 	settings["backup_enabled"] = settingsModel.GetBool("backup.enabled", true)
 	settings["backup_interval"] = settingsModel.GetInt("backup.interval", 6)
 	settings["backup_retention"] = settingsModel.GetInt("backup.retention", 30)
-	settings["backup_location"] = settingsModel.GetString("backup.location", path.GetBackupDir())
+	settings["backup_location"] = settingsModel.GetString("backup.location", paths.GetBackupDir())
 
 	// Logging settings
 	settings["logging_level"] = settingsModel.GetString("logging.level", "info")
@@ -730,13 +834,6 @@ func (h *AdminHandler) ShowSettingsPage(w http.ResponseWriter, r *http.Request) 
 	settings["smtp_from_name"] = settingsModel.GetString("smtp.from_name", "Weather")
 	settings["smtp_use_tls"] = settingsModel.GetBool("smtp.use_tls", true)
 
-	// Rate limiting settings
-	settings["rate_limit_enabled"] = settingsModel.GetBool("rate_limit.enabled", true)
-	settings["rate_limit_global"] = settingsModel.GetInt("rate_limit.global", 100)
-	settings["rate_limit_api"] = settingsModel.GetInt("rate_limit.api", 120)
-	settings["rate_limit_admin"] = settingsModel.GetInt("rate_limit.admin", 300)
-	settings["rate_limit_window"] = settingsModel.GetInt("rate_limit.window", 900)
-
 	// SSL/TLS settings
 	settings["ssl_enabled"] = settingsModel.GetBool("ssl.enabled", false)
 	settings["ssl_cert_file"] = settingsModel.GetString("ssl.cert_file", "")
@@ -751,13 +848,11 @@ func (h *AdminHandler) ShowSettingsPage(w http.ResponseWriter, r *http.Request) 
 	settings["weather_cache_enabled"] = settingsModel.GetBool("weather.cache_enabled", true)
 	var cacheConfigSettings map[string]interface{}
 	cacheConfig := config.GetGlobalConfig()
-	rateLimitConfig := config.DefaultRateLimitConfig()
 	if cacheConfig == nil {
 		defaults := config.DefaultCacheConfig()
 		cacheConfigSettings = cacheConfigView(defaults)
 	} else {
 		cacheConfigSettings = cacheConfigView(cacheConfig.Server.Cache)
-		rateLimitConfig = cacheConfig.Server.RateLimit
 	}
 	settings["alerts_enabled"] = settingsModel.GetBool("alerts.enabled", true)
 	settings["alerts_check_interval"] = settingsModel.GetInt("alerts.check_interval", 900)
@@ -767,10 +862,6 @@ func (h *AdminHandler) ShowSettingsPage(w http.ResponseWriter, r *http.Request) 
 	settings["notifications_queue_workers"] = settingsModel.GetInt("notifications.queue_workers", 4)
 	settings["notifications_retry_max"] = settingsModel.GetInt("notifications.retry_max", 3)
 	settings["notifications_retry_backoff"] = settingsModel.GetString("notifications.retry_backoff", "exponential")
-
-	// GeoIP settings
-	settings["geoip_enabled"] = settingsModel.GetBool("geoip.enabled", true)
-	settings["geoip_update_interval"] = settingsModel.GetInt("geoip.update_interval", 604800)
 
 	// CORS settings
 	settings["cors_enabled"] = settingsModel.GetBool("cors.enabled", true)
@@ -807,13 +898,12 @@ func (h *AdminHandler) ShowSettingsPage(w http.ResponseWriter, r *http.Request) 
 	}
 
 	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_settings.tmpl", util.TemplateData(r, map[string]interface{}{
-		"title":             Translate(r, "admin.server_settings"),
-		"user":              admin,
-		"settings":          settings,
-		"cache_config":      cacheConfigSettings,
-		"rate_limit_config": rateLimitConfigView(rateLimitConfig),
-		"Settings":          historySettings,
-		"dropin_owned":      dropinOwnedSettings(),
+		"title":        Translate(r, "admin.server_settings"),
+		"user":         admin,
+		"settings":     settings,
+		"cache_config": cacheConfigSettings,
+		"Settings":     historySettings,
+		"dropin_owned": dropinOwnedSettings(),
 	}))
 }
 

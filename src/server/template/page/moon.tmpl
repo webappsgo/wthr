@@ -1,57 +1,45 @@
-<!DOCTYPE html>
-<html lang="{{if .server.Lang}}{{.server.Lang}}{{else}}en{{end}}" dir="{{if eq (printf "%v" .server.Lang) "ar"}}rtl{{else}}ltr{{end}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{.Title}}</title>
-    <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/public.css"}}">
-    <script src="{{asset "/static/js/app.js"}}" defer></script>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌙</text></svg>">
-</head>
-<body>
-<a href="#main-content" class="skip-link">{{t .server.Lang "aria.skip_to_main"}}</a>
-<a href="#navigation" class="skip-link">{{t .server.Lang "aria.skip_to_nav"}}</a>
+{{template "head" .}}
+
+
     {{template "header" .}}
     {{template "navbar" .}}
 
-    <main id="main-content">
-  <div class="container container-md">
+    <main id="main-content" class="site-main">
+  <div class="container container-md stack">
         <header class="page-header"><h1 class="page-title">{{t .server.Lang "moon.title"}}</h1></header>
 
         <!-- Location Search Form - Mobile First -->
         <form action="/moon" method="get" id="moon-form" class="moon-form">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-            <div class="moon-form__wrapper">
+            <div class="moon-form-wrapper">
                 <!-- First row: Location input and units -->
-                <div class="moon-form__row">
-                    <div class="moon-form__input-wrapper">
-                        <label for="moon-location-input" class="sr-only">{{t .server.Lang "index.location_label"}}</label>
+                <div class="moon-form-row">
+                    <div class="moon-form-input-wrapper">
+                        <label for="moon-location-input" class="visually-hidden">{{t .server.Lang "index.location_label"}}</label>
                         <input
                             type="text"
                             id="moon-location-input"
                             name="location"
-                            class="location-input moon-form__input"
+                            class="location-input moon-form-input"
                             placeholder="{{t .server.Lang "moon.location_placeholder"}}"
                             value="{{.Location}}"
                             autocomplete="off"
                         >
-                        <div id="moon-autocomplete-dropdown" class="autocomplete-dropdown"></div>
+                        <div id="moon-autocomplete-dropdown" class="autocomplete-dropdown" hidden></div>
                     </div>
-                    <label for="moon-units-select" class="sr-only">{{t .server.Lang "index.temperature_unit_label"}}</label>
-                    <select name="units" id="moon-units-select" class="location-input moon-form__units">
+                    <label for="moon-units-select" class="visually-hidden">{{t .server.Lang "index.temperature_unit_label"}}</label>
+                    <select name="units" id="moon-units-select" class="location-input moon-form-units">
                         <option value="imperial"{{if eq .Units "imperial"}} selected{{end}}>°F</option>
                         <option value="metric"{{if eq .Units "metric"}} selected{{end}}>°C</option>
                     </select>
                 </div>
 
                 <!-- Second row: Buttons -->
-                <div class="moon-form__row">
-                    <button type="submit" class="search-button moon-form__button">
+                <div class="moon-form-row">
+                    <button type="submit" class="search-button moon-form-button">
                         🌙 {{t .server.Lang "moon.moon_info_button"}}
                     </button>
-                    <button type="button" id="moon-location-btn" class="search-button moon-form__button--location">
+                    <button type="button" id="moon-location-btn" class="search-button moon-form-button--location">
                         📍 {{t .server.Lang "index.my_location_button"}}
                     </button>
                 </div>
@@ -70,7 +58,7 @@
                     <div class="temperature moon-temp-display">
                         {{.MoonData.Moon.Phase}}
                     </div>
-                    <div class="description">
+                    <div class="weather-description">
                         {{.MoonData.Moon.Illumination}}% {{t .server.Lang "moon.illuminated_suffix"}}
                     </div>
                     <div class="weather-stats">
@@ -83,78 +71,78 @@
             </div>
 
             <!-- Moon and Sun Times -->
-            <div class="grid-auto-fit-300">
+            <div class="grid">
                 <!-- Moon Times -->
                 <div class="info-box">
-                    <h3 class="info-box__title info-box__title--lunar">🌙 {{t .server.Lang "moon.lunar_information_heading"}}</h3>
-                    <div class="info-box__content">
-                        <div class="info-box__item">
-                            <strong class="info-box__label">{{t .server.Lang "moon.phase_label"}}</strong>
-                            <span class="info-box__value--primary">{{.MoonData.Moon.Phase}}</span>
+                    <h3 class="info-box-title info-box-title--lunar">🌙 {{t .server.Lang "moon.lunar_information_heading"}}</h3>
+                    <div class="info-box-content">
+                        <div class="info-box-item">
+                            <strong class="info-box-label">{{t .server.Lang "moon.phase_label"}}</strong>
+                            <span class="info-box-value--primary">{{.MoonData.Moon.Phase}}</span>
                         </div>
-                        <div class="info-box__item">
-                            <strong class="info-box__label">{{t .server.Lang "moon.illumination_label"}}</strong>
-                            <span class="info-box__value--green">{{.MoonData.Moon.Illumination}}%</span>
+                        <div class="info-box-item">
+                            <strong class="info-box-label">{{t .server.Lang "moon.illumination_label"}}</strong>
+                            <span class="info-box-value">{{.MoonData.Moon.Illumination}}%</span>
                         </div>
-                        <div class="info-box__item">
-                            <strong class="info-box__label">{{t .server.Lang "moon.age_label"}}</strong>
-                            <span class="info-box__value--pink">{{.MoonData.Moon.AgeFmt}} {{t .server.Lang "moon.days_suffix"}}</span>
+                        <div class="info-box-item">
+                            <strong class="info-box-label">{{t .server.Lang "moon.age_label"}}</strong>
+                            <span class="info-box-value">{{.MoonData.Moon.AgeFmt}} {{t .server.Lang "moon.days_suffix"}}</span>
                         </div>
                         {{if and .MoonData.Moon.Rise .MoonData.Moon.Set}}
-                        <div class="info-box__item">
-                            <strong class="info-box__label">{{t .server.Lang "moon.moonrise_label"}}</strong>
-                            <span class="info-box__value--orange">{{.MoonData.Moon.RiseFormatted}}</span>
+                        <div class="info-box-item">
+                            <strong class="info-box-label">{{t .server.Lang "moon.moonrise_label"}}</strong>
+                            <span class="info-box-value">{{.MoonData.Moon.RiseFormatted}}</span>
                         </div>
-                        <div class="info-box__item">
-                            <strong class="info-box__label">{{t .server.Lang "moon.moonset_label"}}</strong>
-                            <span class="info-box__value--orange">{{.MoonData.Moon.SetFormatted}}</span>
+                        <div class="info-box-item">
+                            <strong class="info-box-label">{{t .server.Lang "moon.moonset_label"}}</strong>
+                            <span class="info-box-value">{{.MoonData.Moon.SetFormatted}}</span>
                         </div>
                         {{end}}
-                        <div class="info-box__item">
-                            <strong class="info-box__label">{{t .server.Lang "moon.distance_label"}}</strong>
-                            <span class="info-box__value--cyan">{{.MoonData.Moon.DistanceFormatted}}</span>
+                        <div class="info-box-item">
+                            <strong class="info-box-label">{{t .server.Lang "moon.distance_label"}}</strong>
+                            <span class="info-box-value">{{.MoonData.Moon.DistanceFormatted}}</span>
                         </div>
-                        <div class="info-box__item">
-                            <strong class="info-box__label">{{t .server.Lang "moon.angular_size_label"}}</strong>
-                            <span class="info-box__value--purple">{{.MoonData.Moon.AngularSizeFmt}}</span>
+                        <div class="info-box-item">
+                            <strong class="info-box-label">{{t .server.Lang "moon.angular_size_label"}}</strong>
+                            <span class="info-box-value">{{.MoonData.Moon.AngularSizeFmt}}</span>
                         </div>
                     </div>
                 </div>
 
                 <!-- Upcoming Phases -->
                 <div class="info-box">
-                    <h3 class="info-box__title info-box__title--upcoming">📅 {{t .server.Lang "moon.upcoming_phases_heading"}}</h3>
-                    <div class="info-box__content">
-                        <div class="info-box__item">
-                            <strong class="info-box__label">🌑 {{t .server.Lang "moon.next_new_moon_label"}}</strong>
-                            <span class="info-box__value--primary">{{.MoonData.Moon.NextNewMoonFmt}}</span>
+                    <h3 class="info-box-title">📅 {{t .server.Lang "moon.upcoming_phases_heading"}}</h3>
+                    <div class="info-box-content">
+                        <div class="info-box-item">
+                            <strong class="info-box-label">🌑 {{t .server.Lang "moon.next_new_moon_label"}}</strong>
+                            <span class="info-box-value--primary">{{.MoonData.Moon.NextNewMoonFmt}}</span>
                         </div>
-                        <div class="info-box__item">
-                            <strong class="info-box__label">🌕 {{t .server.Lang "moon.next_full_moon_label"}}</strong>
-                            <span class="info-box__value--yellow">{{.MoonData.Moon.NextFullMoonFmt}}</span>
+                        <div class="info-box-item">
+                            <strong class="info-box-label">🌕 {{t .server.Lang "moon.next_full_moon_label"}}</strong>
+                            <span class="info-box-value">{{.MoonData.Moon.NextFullMoonFmt}}</span>
                         </div>
                     </div>
                 </div>
 
                 <!-- Sun Times -->
                 <div class="info-box">
-                    <h3 class="info-box__title info-box__title--solar">☀️ {{t .server.Lang "moon.solar_information_heading"}}</h3>
-                    <div class="info-box__content">
-                        <div class="info-box__item">
-                            <strong class="info-box__label">{{t .server.Lang "moon.sunrise_label"}}</strong>
-                            <span class="info-box__value--primary">{{.MoonData.Sun.SunriseFormatted}}</span>
+                    <h3 class="info-box-title info-box-title--solar">☀️ {{t .server.Lang "moon.solar_information_heading"}}</h3>
+                    <div class="info-box-content">
+                        <div class="info-box-item">
+                            <strong class="info-box-label">{{t .server.Lang "moon.sunrise_label"}}</strong>
+                            <span class="info-box-value--primary">{{.MoonData.Sun.SunriseFormatted}}</span>
                         </div>
-                        <div class="info-box__item">
-                            <strong class="info-box__label">{{t .server.Lang "moon.sunset_label"}}</strong>
-                            <span class="info-box__value--red">{{.MoonData.Sun.SunsetFormatted}}</span>
+                        <div class="info-box-item">
+                            <strong class="info-box-label">{{t .server.Lang "moon.sunset_label"}}</strong>
+                            <span class="info-box-value">{{.MoonData.Sun.SunsetFormatted}}</span>
                         </div>
-                        <div class="info-box__item">
-                            <strong class="info-box__label">{{t .server.Lang "moon.solar_noon_label"}}</strong>
-                            <span class="info-box__value--green">{{.MoonData.Sun.SolarNoonFormatted}}</span>
+                        <div class="info-box-item">
+                            <strong class="info-box-label">{{t .server.Lang "moon.solar_noon_label"}}</strong>
+                            <span class="info-box-value">{{.MoonData.Sun.SolarNoonFormatted}}</span>
                         </div>
-                        <div class="info-box__item">
-                            <strong class="info-box__label">{{t .server.Lang "moon.day_length_label"}}</strong>
-                            <span class="info-box__value--pink">{{.MoonData.Sun.DayLengthFormatted}}</span>
+                        <div class="info-box-item">
+                            <strong class="info-box-label">{{t .server.Lang "moon.day_length_label"}}</strong>
+                            <span class="info-box-value">{{.MoonData.Sun.DayLengthFormatted}}</span>
                         </div>
                     </div>
                 </div>
@@ -162,41 +150,41 @@
 
             <!-- Console Command Examples -->
             <div class="console-section">
-                <h3 class="console-section__title">{{t .server.Lang "index.console_access_heading"}}</h3>
+                <h3 class="console-section-title">{{t .server.Lang "index.console_access_heading"}}</h3>
                 <div class="console-commands">
                     <div class="command-item">
-                        <strong class="console-section__label">{{t .server.Lang "index.console_weather_label"}}</strong>
+                        <strong class="console-section-label">{{t .server.Lang "index.console_weather_label"}}</strong>
                         <div class="code-wrapper">
                             <code class="mobile-code">curl -q -LSs {{.HostInfo.FullHost}}/{{.MoonData.Location.NameEncoded}}</code>
-                            <button class="copy-btn" data-action="copy-command" data-text="curl -q -LSs {{.HostInfo.FullHost}}/{{.MoonData.Location.NameEncoded}}">{{t .server.Lang "moon.copy_button"}}</button>
+                            <button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSs {{.HostInfo.FullHost}}/{{.MoonData.Location.NameEncoded}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "moon.copy_button"}}</button>
                         </div>
                     </div>
                     <div class="command-item">
-                        <strong class="console-section__label">{{t .server.Lang "index.console_oneline_label"}}</strong>
+                        <strong class="console-section-label">{{t .server.Lang "index.console_oneline_label"}}</strong>
                         <div class="code-wrapper">
                             <code class="mobile-code">curl -q -LSs {{.HostInfo.FullHost}}/{{.MoonData.Location.NameEncoded}}?format=3</code>
-                            <button class="copy-btn" data-action="copy-command" data-text="curl -q -LSs {{.HostInfo.FullHost}}/{{.MoonData.Location.NameEncoded}}?format=3">{{t .server.Lang "moon.copy_button"}}</button>
+                            <button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSs {{.HostInfo.FullHost}}/{{.MoonData.Location.NameEncoded}}?format=3" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "moon.copy_button"}}</button>
                         </div>
                     </div>
                     <div class="command-item">
-                        <strong class="console-section__label">{{t .server.Lang "index.console_moon_label"}}</strong>
+                        <strong class="console-section-label">{{t .server.Lang "index.console_moon_label"}}</strong>
                         <div class="code-wrapper">
                             <code class="mobile-code">curl -q -LSs {{.HostInfo.FullHost}}/moon</code>
-                            <button class="copy-btn" data-action="copy-command" data-text="curl -q -LSs {{.HostInfo.FullHost}}/moon">{{t .server.Lang "moon.copy_button"}}</button>
+                            <button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSs {{.HostInfo.FullHost}}/moon" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "moon.copy_button"}}</button>
                         </div>
                     </div>
                     <div class="command-item">
-                        <strong class="console-section__label">{{t .server.Lang "index.console_moon_location_label"}}</strong>
+                        <strong class="console-section-label">{{t .server.Lang "index.console_moon_location_label"}}</strong>
                         <div class="code-wrapper">
                             <code class="mobile-code">curl -q -LSs {{.HostInfo.FullHost}}/moon/{{.MoonData.Location.NameEncoded}}</code>
-                            <button class="copy-btn" data-action="copy-command" data-text="curl -q -LSs {{.HostInfo.FullHost}}/moon/{{.MoonData.Location.NameEncoded}}">{{t .server.Lang "moon.copy_button"}}</button>
+                            <button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSs {{.HostInfo.FullHost}}/moon/{{.MoonData.Location.NameEncoded}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "moon.copy_button"}}</button>
                         </div>
                     </div>
                 </div>
             </div>
         {{else}}
             <div class="welcome-section">
-                <h2 class="welcome-section__title">🌙 {{t .server.Lang "moon.welcome_heading"}}</h2>
+                <h2 class="welcome-section-title">🌙 {{t .server.Lang "moon.welcome_heading"}}</h2>
                 <p>{{t .server.Lang "moon.welcome_text"}}</p>
                 <div class="city-links-grid">
                     <a href="?location=London" class="city-link">🇬🇧 London</a>
@@ -210,18 +198,15 @@
       </div>
 </main>
 
+{{template "nav-panel" .}}
+
     <textarea hidden id="moon-data">
         {
-            "apiPath": "{{.api_path}}",
-            "gettingLocation": "{{t .server.Lang "moon.js_getting_location"}}",
-            "foundLocation": "{{t .server.Lang "moon.js_found_location"}}",
-            "locationError": "{{t .server.Lang "moon.js_location_error"}}"
+ "apiPath": "{{.api_path}}",
+ "gettingLocation": "{{t .server.Lang "moon.js_getting_location"}}",
+ "foundLocation": "{{t .server.Lang "moon.js_found_location"}}",
+ "locationError": "{{t .server.Lang "moon.js_location_error"}}"
         }
     </textarea>
 
-{{if not .HideFooter}}
 {{template "footer" .}}
-{{else}}
-</body>
-</html>
-{{end}}

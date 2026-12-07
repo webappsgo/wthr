@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -52,6 +54,30 @@ func TestSevereWeatherHandler_GetSevereWeatherData_NilWeatherService(t *testing.
 	}
 }
 
+func TestSevereWeatherHandler_RequestRendersNegotiatedLocationResults(t *testing.T) {
+	for _, filter := range []string{"", "hurricanes", "tornadoes", "storms", "winter", "floods", "invalid"} {
+		t.Run(filter, func(t *testing.T) {
+			target := "/severe-weather?location=40,-74&distance=25"
+			if filter != "" {
+				target += "&type=" + filter
+			}
+			r, w := newSevereWeatherTestContext(target)
+			r.Header.Set("Accept", "application/json")
+			ctx, cancel := context.WithCancel(r.Context())
+			cancel()
+			r = r.WithContext(ctx)
+			h := NewSevereWeatherHandler(service.NewSevereWeatherService(), service.NewLocationEnhancer(nil), nil)
+			h.HandleSevereWeatherRequest(w, r)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+			}
+			if !strings.Contains(w.Header().Get("Content-Type"), "application/json") || !strings.Contains(w.Body.String(), "40.0000") {
+				t.Fatalf("response headers/body = %v %s; want JSON with resolved coordinates", w.Header(), w.Body.String())
+			}
+		})
+	}
+}
+
 // HandleAlertByIDAPI validates the id path param before touching the (here
 // nil) severeWeatherService.
 func TestSevereWeatherHandler_HandleAlertByIDAPI_MissingID(t *testing.T) {
@@ -63,6 +89,54 @@ func TestSevereWeatherHandler_HandleAlertByIDAPI_MissingID(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body=%s", w.Code, http.StatusBadRequest, w.Body.String())
 	}
+}
+
+func TestSevereWeatherHandler_HandleSevereWeatherByType(t *testing.T) {
+	types := []string{"hurricanes", "tornadoes", "storms", "winter", "floods"}
+	for _, alertType := range types {
+		t.Run(alertType, func(t *testing.T) {
+			r, w := newSevereWeatherTestContext("/severe-weather/" + alertType + "/40,-74")
+			r.Header.Set("Accept", "application/json")
+			ctx, cancel := context.WithCancel(r.Context())
+			cancel()
+			r = r.WithContext(ctx)
+			routeContext := chi.NewRouteContext()
+			routeContext.URLParams.Add("type", alertType)
+			routeContext.URLParams.Add("location", "40,-74")
+			r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, routeContext))
+
+			h := NewSevereWeatherHandler(service.NewSevereWeatherService(), nil, nil)
+			h.HandleSevereWeatherByType(w, r)
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d; body=%s", w.Code, http.StatusOK, w.Body.String())
+			}
+			if got := w.Header().Get("Content-Type"); !strings.Contains(got, "application/json") {
+				t.Errorf("Content-Type = %q, want JSON", got)
+			}
+		})
+	}
+
+	t.Run("unknown type", func(t *testing.T) {
+		r, w := newSevereWeatherTestContext("/severe-weather/unknown/40,-74")
+		ctx, cancel := context.WithCancel(r.Context())
+		cancel()
+		r = r.WithContext(ctx)
+		routeContext := chi.NewRouteContext()
+		routeContext.URLParams.Add("type", "unknown")
+		routeContext.URLParams.Add("location", "40,-74")
+		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, routeContext))
+		h := NewSevereWeatherHandler(service.NewSevereWeatherService(), nil, nil)
+
+		h.HandleSevereWeatherByType(w, r)
+
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d; body=%s", w.Code, http.StatusBadRequest, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "Invalid alert type") {
+			t.Errorf("body = %q, want invalid alert type message", w.Body.String())
+		}
+	})
 }
 
 func TestSevereWeatherHandler_renderConsoleOutput(t *testing.T) {

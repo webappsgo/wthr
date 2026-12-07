@@ -54,14 +54,14 @@ func (h *HistoryHandler) ShowHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if location == "" && dateStr == "" {
-		NegotiateResponse(w, r, "page/history.tmpl", util.TemplateData(r, data))
+		NegotiateResponse(w, r, "page/history.tmpl", data)
 		return
 	}
 
 	month, day, startYear, err := parseHistoricalDate(dateStr)
 	if err != nil {
 		data["error"] = fmt.Sprintf("Invalid date format: %v", err)
-		NegotiateResponse(w, r, "page/history.tmpl", util.TemplateData(r, data))
+		NegotiateResponse(w, r, "page/history.tmpl", data)
 		return
 	}
 
@@ -72,10 +72,10 @@ func (h *HistoryHandler) ShowHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	coords, err := h.weatherService.GetCoordinates(location, "")
+	coords, err := h.weatherService.GetCoordinates(location, "", r.Context())
 	if err != nil {
 		data["error"] = fmt.Sprintf("Could not find location: %v", err)
-		NegotiateResponse(w, r, "page/history.tmpl", util.TemplateData(r, data))
+		NegotiateResponse(w, r, "page/history.tmpl", data)
 		return
 	}
 
@@ -86,10 +86,11 @@ func (h *HistoryHandler) ShowHistory(w http.ResponseWriter, r *http.Request) {
 		day,
 		startYear,
 		numberOfYears,
+		r.Context(),
 	)
 	if err != nil {
 		data["error"] = fmt.Sprintf("Error fetching historical weather: %v", err)
-		NegotiateResponse(w, r, "page/history.tmpl", util.TemplateData(r, data))
+		NegotiateResponse(w, r, "page/history.tmpl", data)
 		return
 	}
 
@@ -98,7 +99,7 @@ func (h *HistoryHandler) ShowHistory(w http.ResponseWriter, r *http.Request) {
 	data["startYear"] = startYear
 	data["historical"] = historical
 
-	NegotiateResponse(w, r, "page/history.tmpl", util.TemplateData(r, data))
+	NegotiateResponse(w, r, "page/history.tmpl", data)
 }
 
 // parseHistoricalDate parses a date string with smart year detection.

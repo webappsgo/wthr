@@ -4,9 +4,6 @@ import (
 	"flag"
 	"fmt"
 	"net/url"
-	"os"
-	"strconv"
-	"strings"
 )
 
 // handleCurrentCommand handles the current weather command
@@ -25,7 +22,7 @@ func handleCurrentCommand(config *CLIConfig, args []string) error {
 	apiPath := config.GetAPIPath()
 	path := buildWeatherPath(apiPath, "/weather", *lat, *lon, *zip, *location, config)
 	if path == "" {
-		return NewUsageError("must specify --lat/--lon, --zip, or --location (or set MYLOCATION_NAME, MYLOCATION_ZIP, or MYLOCATION_CITY_ID)")
+		return NewUsageError("must specify --lat/--lon, --zip, or --location (or configure a default location)")
 	}
 
 	// Make API request
@@ -60,7 +57,7 @@ func handleForecastCommand(config *CLIConfig, args []string) error {
 	apiPath := config.GetAPIPath()
 	path := buildWeatherPath(apiPath, "/forecasts", *lat, *lon, *zip, *location, config)
 	if path == "" {
-		return NewUsageError("must specify --lat/--lon, --zip, or --location (or set MYLOCATION_NAME, MYLOCATION_ZIP, or MYLOCATION_CITY_ID)")
+		return NewUsageError("must specify --lat/--lon, --zip, or --location (or configure a default location)")
 	}
 	path += fmt.Sprintf("&days=%d", *days)
 
@@ -94,7 +91,7 @@ func handleAlertsCommand(config *CLIConfig, args []string) error {
 	apiPath := config.GetAPIPath()
 	path := buildWeatherPath(apiPath, "/weather/alerts", *lat, *lon, *zip, *location, config)
 	if path == "" {
-		return NewUsageError("must specify --lat/--lon, --zip, or --location (or set MYLOCATION_NAME, MYLOCATION_ZIP, or MYLOCATION_CITY_ID)")
+		return NewUsageError("must specify --lat/--lon, --zip, or --location (or configure a default location)")
 	}
 
 	// Make API request
@@ -163,7 +160,7 @@ func handleHistoryCommand(config *CLIConfig, args []string) error {
 	apiPath := config.GetAPIPath()
 	path := buildWeatherPath(apiPath, "/weather/history", *lat, *lon, *zip, *location, config)
 	if path == "" {
-		return NewUsageError("must specify --lat/--lon, --zip, or --location (or set MYLOCATION_NAME, MYLOCATION_ZIP, or MYLOCATION_CITY_ID)")
+		return NewUsageError("must specify --lat/--lon, --zip, or --location (or configure a default location)")
 	}
 	path += fmt.Sprintf("&date=%s", url.QueryEscape(*date))
 
@@ -194,35 +191,9 @@ func buildWeatherPath(apiPath, endpoint string, lat, lon float64, zip, location 
 		return fmt.Sprintf("%s%s?location=%s", apiPath, endpoint, url.QueryEscape(location))
 	}
 
-	// Check for default location from config/env vars
-	// Priority per AI.md: config.Location > MYLOCATION_NAME > MYLOCATION_ZIP > MYLOCATION_CITY_ID
-	if config.Location != "" {
-		return fmt.Sprintf("%s%s?location=%s", apiPath, endpoint, url.QueryEscape(config.Location))
-	}
-
-	// Check MYLOCATION_NAME env var
-	if loc := getEnv("MYLOCATION_NAME"); loc != "" {
-		return fmt.Sprintf("%s%s?location=%s", apiPath, endpoint, url.QueryEscape(loc))
-	}
-
-	// Check MYLOCATION_ZIP env var
-	if zipCode := getEnv("MYLOCATION_ZIP"); zipCode != "" {
-		return fmt.Sprintf("%s%s?zip=%s", apiPath, endpoint, url.QueryEscape(zipCode))
-	}
-
-	// Check MYLOCATION_CITY_ID env var - use city_id parameter
-	if cityID := getEnv("MYLOCATION_CITY_ID"); cityID != "" {
-		// Validate it's a number
-		if _, err := strconv.Atoi(cityID); err == nil {
-			return fmt.Sprintf("%s%s?city_id=%s", apiPath, endpoint, cityID)
-		}
+	if location := config.GetDefaultLocation(); location != "" {
+		return fmt.Sprintf("%s%s?location=%s", apiPath, endpoint, url.QueryEscape(location))
 	}
 
 	return ""
-}
-
-// getEnv is a helper to get environment variables
-// Wraps os.Getenv for easier testing
-func getEnv(key string) string {
-	return strings.TrimSpace(os.Getenv(key))
 }

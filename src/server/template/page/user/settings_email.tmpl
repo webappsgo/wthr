@@ -1,0 +1,74 @@
+{{template "head" .}}
+{{template "navbar" .}}
+<main id="main-content" class="site-main">
+  <div class="container container-md">
+    <header class="page-header">
+      <h1 class="page-title">{{t .server.Lang "user.email.settings_title"}}</h1>
+    </header>
+    {{template "flash" .}}
+    <nav class="settings-nav" aria-label="{{t .server.Lang "user.settings.navigation"}}">
+      <a href="/users/settings" class="settings-nav-item">{{t .server.Lang "settings.nav_account"}}</a>
+      <a href="/users/settings/privacy" class="settings-nav-item">{{t .server.Lang "settings.nav_privacy"}}</a>
+      <a href="/users/settings/notifications" class="settings-nav-item">{{t .server.Lang "settings.nav_notifications"}}</a>
+      <a href="/users/settings/appearance" class="settings-nav-item">{{t .server.Lang "settings.nav_appearance"}}</a>
+      <a href="/users/settings/email" class="settings-nav-item" aria-current="page">{{t .server.Lang "user.email.nav_label"}}</a>
+    </nav>
+    <section class="card profile-card">
+      <div class="card-header"><h2 class="profile-card-header-title">{{t .server.Lang "user.email.account_label"}}</h2></div>
+      <div class="card-body">
+        <p>{{.account.Email}}</p>
+        {{if .account.Verified}}<p class="status-text">{{t .server.Lang "user.email.verified"}}</p>{{else}}<p class="status-text">{{t .server.Lang "user.email.unverified"}}</p>{{end}}
+        {{if .account.Pending}}<p>{{t .server.Lang "user.email.pending"}}: {{.account.Pending}}</p>{{end}}
+        <form method="post" action="/users/settings/email/account">
+          <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+          <div class="form-group">
+            <label class="form-group-label" for="account-email">{{t .server.Lang "user.email.new_address"}}</label>
+            <input id="account-email" class="form-input input" type="email" name="email" autocomplete="email" required>
+          </div>
+          <div class="form-group">
+            <label class="form-group-label" for="account-password">{{t .server.Lang "user.email.current_password"}}</label>
+            <input id="account-password" class="form-input input" type="password" name="current_password" autocomplete="current-password" required>
+          </div>
+          <div class="form-group">
+            <label class="form-group-label" for="account-totp">{{t .server.Lang "user.email.totp_code"}}</label>
+            <input id="account-totp" class="form-input input" inputmode="numeric" name="totp_code" autocomplete="one-time-code">
+          </div>
+          <button type="submit" class="btn btn-primary">{{t .server.Lang "user.email.change_account"}}</button>
+        </form>
+      </div>
+    </section>
+    <section class="card profile-card">
+      <div class="card-header"><h2 class="profile-card-header-title">{{t .server.Lang "user.email.notification_label"}}</h2></div>
+      <div class="card-body">
+        {{if .notification.HasEmail}}<p>{{.notification.Email}}</p>{{else}}<p>{{t .server.Lang "user.email.using_account"}}</p>{{end}}
+        {{if .notification.Verified}}<p class="status-text">{{t .server.Lang "user.email.verified"}}</p>{{else if .notification.HasEmail}}<p class="status-text">{{t .server.Lang "user.email.unverified"}}</p>{{end}}
+        {{if .notification.Pending}}<p>{{t .server.Lang "user.email.pending"}}: {{.notification.Pending}}</p>{{end}}
+        <form method="post" action="/users/settings/email/notification">
+          <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+          <div class="form-group">
+            <label class="form-group-label" for="notification-email">{{t .server.Lang "user.email.new_address"}}</label>
+            <input id="notification-email" class="form-input input" type="email" name="email" autocomplete="email" required>
+          </div>
+          <div class="form-group">
+            <label class="form-group-label" for="notification-password">{{t .server.Lang "user.email.current_password"}}</label>
+            <input id="notification-password" class="form-input input" type="password" name="current_password" autocomplete="current-password" required>
+          </div>
+          <button type="submit" class="btn btn-primary">{{t .server.Lang "user.email.change_notification"}}</button>
+        </form>
+        <div class="profile-form-actions">
+          <form method="post" action="/users/settings/email/notification/remove">
+            <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+            <button type="submit" class="btn btn-secondary">{{t .server.Lang "user.email.remove_notification"}}</button>
+          </form>
+          <form method="post" action="/users/settings/email/use-account">
+            <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+            <input type="hidden" name="use_account_email" value="on">
+            <button type="submit" class="btn btn-secondary">{{t .server.Lang "user.email.use_account"}}</button>
+          </form>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+{{template "nav-panel" .}}
+{{template "footer" .}}

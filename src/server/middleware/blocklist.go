@@ -47,7 +47,7 @@ func BlocklistMiddleware(store *database.Store) func(http.Handler) http.Handler 
 				next.ServeHTTP(w, r)
 				return
 			}
-			log.Printf("SECURITY: ip_blocked client_ip=%s path=%s", address, r.URL.Path)
+			log.Printf("SECURITY: ip_blocked client_ip=%s path=%s", address, RedactOneShotTokenPath(r.URL.Path))
 			writeIPBlockError(w, r)
 		})
 	}

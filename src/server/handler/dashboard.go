@@ -8,7 +8,6 @@ import (
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
-	"github.com/webappsgo/wthr/src/util"
 )
 
 type DashboardHandler struct {
@@ -38,14 +37,14 @@ func (h *DashboardHandler) ShowDashboard(w http.ResponseWriter, r *http.Request)
 		unreadCount = 0
 	}
 
-	NegotiateResponse(w, r, "page/dashboard.tmpl", util.TemplateData(r, map[string]interface{}{
+	NegotiateResponse(w, r, "page/dashboard.tmpl", map[string]interface{}{
 		"title":         "Dashboard - Weather",
 		"user":          user,
 		"locations":     locations,
 		"unreadCount":   unreadCount,
 		"locationCount": len(locations),
 		"page":          "dashboard",
-	}))
+	})
 }
 
 // ShowAdminPanel renders the admin panel

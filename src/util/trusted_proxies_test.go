@@ -65,7 +65,7 @@ func TestIsTrustedPeer_NilConfig(t *testing.T) {
 
 func TestIsTrustedPeer_SameSlash24AsListenAddress(t *testing.T) {
 	withTestConfig(t, &config.AppConfig{
-		Server: config.ServerConfig{Address: "203.0.113.5:8080"},
+		Server: config.ServerSettings{Address: "203.0.113.5:8080"},
 	})
 
 	if !isTrustedPeer("203.0.113.20:80") {
@@ -78,7 +78,7 @@ func TestIsTrustedPeer_SameSlash24AsListenAddress(t *testing.T) {
 
 func TestIsTrustedPeer_AdditionalIPAndCIDR(t *testing.T) {
 	withTestConfig(t, &config.AppConfig{
-		Server: config.ServerConfig{
+		Server: config.ServerSettings{
 			TrustedProxies: config.TrustedProxiesConfig{
 				Additional: []string{"203.0.113.10", "198.51.100.0/24"},
 			},
@@ -98,7 +98,7 @@ func TestIsTrustedPeer_AdditionalIPAndCIDR(t *testing.T) {
 
 func TestIsTrustedPeer_AdditionalDNSName(t *testing.T) {
 	withTestConfig(t, &config.AppConfig{
-		Server: config.ServerConfig{
+		Server: config.ServerSettings{
 			TrustedProxies: config.TrustedProxiesConfig{
 				Additional: []string{"localhost"},
 			},

@@ -22,18 +22,22 @@
 # - - - - - - - - - - - - - - - - - - - - - - - -
 # AI.md PART 29: runs INSIDE the test container; expects the server and CLI in /usr/local/bin
 set -euo pipefail
+umask 077
 
 PROJECTNAME="$1"
 PROJECTORG="$2"
 BASE_URL="http://127.0.0.1:80"
 FAILURES=0
-mkdir -p "${TMPDIR:-/tmp}/${PROJECTORG}"
-TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/${PROJECTORG}/${PROJECTNAME}-XXXXXX")
+TMPDIR="${TMPDIR:-/tmp}"
+PROJECT_TMP_DIR="${PROJECT_TMP_DIR:-${TMPDIR:-$HOME/.local/tmp}/${PROJECTORG}/${PROJECTNAME}}"
+mkdir -p "$PROJECT_TMP_DIR/runs"
+chmod 0711 "$TMPDIR/$PROJECTORG" "$PROJECT_TMP_DIR" "$PROJECT_TMP_DIR/runs"
+TEST_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${PROJECTNAME}-XXXXXX")
 SERVER_PID=""
 SETUP_COOKIE="$TEST_DIR/setup.cookies"
 USER_COOKIE="$TEST_DIR/user.cookies"
 ADMIN_TOKEN=""
-ADMIN_USERNAME="primaryadmin"
+ADMIN_USERNAME="steward"
 ADMIN_PASSWORD="VeryStrongPassword123!"
 
 __cleanup() {
@@ -135,7 +139,7 @@ __frontend_matrix() {
         # AI.md PART 14 keeps /server/{admin_path}/* HTML for every client.
         text_accept_type="text/html"
     fi
-    shift $(( $# > 0 ? 2 : 1 )) || true
+    shift $(($# > 0 ? 2 : 1)) || true
     local path
     for path in "$@"; do
         if [ -n "$cookie_file" ]; then
@@ -151,7 +155,7 @@ __frontend_matrix() {
 __api_matrix() {
     local scope="$1"
     local cookie_file="${2:-}"
-    shift $(( $# > 0 ? 2 : 1 )) || true
+    shift $(($# > 0 ? 2 : 1)) || true
     local path
     for path in "$@"; do
         if [ -n "$cookie_file" ]; then
@@ -174,7 +178,7 @@ __bootstrap_server() {
 
     # mktemp creates the directory 0700 for root; the server drops to its service account after
     # startup and that account must be able to reach the directories it was given
-    chmod 0755 "$TEST_DIR" "$(dirname "$TEST_DIR")"
+    chmod 0711 "$TEST_DIR" "$(dirname "$TEST_DIR")" "$TEST_DIR/volumes"
 
     # AI.md PART 12 keeps the production rate limits (read 120/min, write
     # 10/min, global burst 240/min), but the route/header matrix deliberately
@@ -205,7 +209,13 @@ users:
     require_email_verification: false
 EOF
 
-    COLUMNS=120 "/usr/local/bin/$PROJECTNAME" \
+    COLUMNS=120 \
+        CONFIG_DIR="$TEST_DIR/volumes/config" \
+        DATA_DIR="$TEST_DIR/volumes/data" \
+        LOG_DIR="$TEST_DIR/volumes/logs" \
+        CACHE_DIR="$TEST_DIR/volumes/cache" \
+        BACKUP_DIR="$TEST_DIR/volumes/backup" \
+        "/usr/local/bin/$PROJECTNAME" \
         --mode development \
         --config "$TEST_DIR/volumes/config" \
         --data "$TEST_DIR/volumes/data" \
@@ -230,46 +240,101 @@ EOF
 }
 
 __extract_setup_token() {
-    local token=""
-    for _ in $(seq 1 30); do
-        token=$(grep -o -- 'Setup Token: [A-Za-z0-9]\{16,\}' "$TEST_DIR/server.log" | head -n1 | awk '{print $3}' || true)
-        if [ -n "$token" ]; then
-            printf '%s\n' "$token"
-            return 0
-        fi
-        sleep 1
-    done
-    return 1
+    CONFIG_DIR="$TEST_DIR/volumes/config" \
+        script -q -c "/usr/local/bin/$PROJECTNAME --maintenance setup-token" /dev/null |
+        grep -o -E -- 'Setup token \(shown once\): [[:xdigit:]]{32}' |
+        head -n1 |
+        awk '{print $5}'
 }
 
 __create_admin() {
     local setup_token="$1"
-    local hdr="$TEST_DIR/admin-setup.headers"
-    local body="$TEST_DIR/admin-setup.body"
+    local hdr="$TEST_DIR/setup-status.headers"
+    local body="$TEST_DIR/setup-status.body"
+    local setup_api="$BASE_URL/api/v1/server/administration/setup"
 
-    curl -q -LSsf -L -c "$SETUP_COOKIE" -b "$SETUP_COOKIE" \
-        --data-urlencode "setup_token=$setup_token" \
-        "$BASE_URL/server/administration/verify-token" >/dev/null
-
-    curl -q -LSs -D "$hdr" -o "$body" -c "$SETUP_COOKIE" -b "$SETUP_COOKIE" \
-        -H "Accept: application/json" \
-        --data-urlencode "username=$ADMIN_USERNAME" \
-        --data-urlencode "email=admin@example.com" \
-        --data-urlencode "password=$ADMIN_PASSWORD" \
-        --data-urlencode "confirm_password=$ADMIN_PASSWORD" \
-        "$BASE_URL/server/administration/setup"
-
+    curl -q -LSs -D "$hdr" -o "$body" \
+        -H "Authorization: Bearer $setup_token" "$setup_api"
     if [ "$(__http_code "$hdr")" != "200" ]; then
-        __fail "admin bootstrap :: expected status 200, got $(__http_code "$hdr")"
+        __fail "setup status :: expected status 200, got $(__http_code "$hdr")"
         head -c 8000 "$body" >&2 || true
         printf '\n' >&2
         return 1
-        head -c 200 "$body" >&2 || true
-        printf '\n' >&2
-        return
     fi
 
-    ADMIN_TOKEN=$(jq -r '.api_token // empty' "$body")
+    curl -q -LSs -D "$hdr" -o "$body" -X POST \
+        -H "Authorization: Bearer $setup_token" "$setup_api/verify"
+    if [ "$(__http_code "$hdr")" != "200" ]; then
+        __fail "setup token verification :: expected status 200, got $(__http_code "$hdr")"
+        head -c 8000 "$body" >&2 || true
+        printf '\n' >&2
+        return 1
+    fi
+
+    curl -q -LSs -D "$hdr" -o "$body" -c "$SETUP_COOKIE" -b "$SETUP_COOKIE" \
+        -X POST -H "Authorization: Bearer $setup_token" \
+        -H "Content-Type: application/json" \
+        --data-binary "{\"username\":\"$ADMIN_USERNAME\",\"email\":\"admin@example.com\",\"password\":\"$ADMIN_PASSWORD\",\"confirm_password\":\"$ADMIN_PASSWORD\"}" \
+        "$setup_api/account"
+    if [ "$(__http_code "$hdr")" != "200" ]; then
+        __fail "admin account creation :: expected status 200, got $(__http_code "$hdr")"
+        head -c 8000 "$body" >&2 || true
+        printf '\n' >&2
+        return 1
+    fi
+
+    curl -q -LSs -D "$hdr" -o "$body" -c "$SETUP_COOKIE" -b "$SETUP_COOKIE" \
+        -X POST -H "Authorization: Bearer $setup_token" "$setup_api/token"
+    if [ "$(__http_code "$hdr")" != "200" ]; then
+        __fail "API token step :: expected status 200, got $(__http_code "$hdr")"
+        head -c 8000 "$body" >&2 || true
+        printf '\n' >&2
+        return 1
+    fi
+    ADMIN_TOKEN=$(jq -r '.token // empty' "$body")
+
+    curl -q -LSs -D "$hdr" -o "$body" \
+        -X POST -H "Authorization: Bearer $setup_token" \
+        -H "Content-Type: application/json" \
+        --data-binary '{"app_name":"Weather","domain":"","mode":"production","timezone":"UTC","skip":true}' \
+        "$setup_api/config"
+    if [ "$(__http_code "$hdr")" != "200" ]; then
+        __fail "server config step :: expected status 200, got $(__http_code "$hdr")"
+        head -c 8000 "$body" >&2 || true
+        printf '\n' >&2
+        return 1
+    fi
+
+    curl -q -LSs -D "$hdr" -o "$body" \
+        -X POST -H "Authorization: Bearer $setup_token" \
+        -H "Content-Type: application/json" --data-binary '{"skip":true}' \
+        "$setup_api/security"
+    if [ "$(__http_code "$hdr")" != "200" ]; then
+        __fail "security step :: expected status 200, got $(__http_code "$hdr")"
+        head -c 8000 "$body" >&2 || true
+        printf '\n' >&2
+        return 1
+    fi
+
+    curl -q -LSs -D "$hdr" -o "$body" \
+        -X POST -H "Authorization: Bearer $setup_token" \
+        -H "Content-Type: application/json" --data-binary '{"skip":true}' \
+        "$setup_api/services"
+    if [ "$(__http_code "$hdr")" != "200" ]; then
+        __fail "services step :: expected status 200, got $(__http_code "$hdr")"
+        head -c 8000 "$body" >&2 || true
+        printf '\n' >&2
+        return 1
+    fi
+
+    curl -q -LSs -D "$hdr" -o "$body" \
+        -X POST -H "Authorization: Bearer $setup_token" "$setup_api/complete"
+    if [ "$(__http_code "$hdr")" != "200" ]; then
+        __fail "setup completion :: expected status 200, got $(__http_code "$hdr")"
+        head -c 8000 "$body" >&2 || true
+        printf '\n' >&2
+        return 1
+    fi
 
     if [ -z "$(__cookie_value "$SETUP_COOKIE" "admin_session")" ]; then
         __fail "admin bootstrap :: admin_session cookie missing"
@@ -464,7 +529,6 @@ USER_API_ROUTES=(
     "/api/v1/users/tokens"
     "/api/v1/users/avatar"
     "/api/v1/users/security/2fa"
-    "/api/v1/users/security/2fa/setup"
     "/api/v1/users/sessions"
     "/api/v1/users/locations"
     "/api/v1/users/preferences"
@@ -491,7 +555,6 @@ ADMIN_FRONTEND_ROUTES=(
 )
 
 ADMIN_API_ROUTES=(
-    "/api/v1/server/administration/setup"
     "/api/v1/server/administration/users"
     "/api/v1/server/administration/settings"
     "/api/v1/server/administration/settings/all"
@@ -505,7 +568,7 @@ ADMIN_API_ROUTES=(
     "/api/v1/server/administration/status/health"
     "/api/v1/server/administration/scheduler"
     "/api/v1/server/administration/notifications/channels"
-    "/api/v1/server/administration/admins"
+    "/api/v1/server/administration/admins/count"
     "/api/v1/server/administration/backup"
     "/api/v1/server/administration/notifications/templates"
     "/api/v1/server/administration/email/smtp/providers"
@@ -528,10 +591,12 @@ __check_binary_rename() {
 
     if ! "$renamed" --version >"$TEST_DIR/rename.out" 2>&1; then
         __fail "$label rename :: --version failed after rename"
+        sed -n '1,8p' "$TEST_DIR/rename.out" >&2 || true
         return
     fi
     if ! "$renamed" --help >"$TEST_DIR/rename.out" 2>&1; then
         __fail "$label rename :: --help failed after rename"
+        sed -n '1,8p' "$TEST_DIR/rename.out" >&2 || true
         return
     fi
     if ! grep -q -- "renamed-${label}-binary" "$TEST_DIR/rename.out"; then
@@ -608,13 +673,13 @@ __a11y_check_skip_link() {
     local body before
 
     body=$(sed 's/.*<body[^>]*>//' "$flat")
-    if ! printf '%s' "$body" | grep -q 'class="[^"]*skip-link'; then
+    if ! printf '%s' "$body" | grep -q -- 'class="[^"]*skip-link'; then
         __fail "$label :: no skip link found"
         return
     fi
 
     before=$(printf '%s' "$body" | sed 's/<a [^>]*class="[^"]*skip-link.*//')
-    if printf '%s' "$before" | grep -qiE '<(a |button|select|textarea|input)'; then
+    if printf '%s' "$before" | grep -qiE -- '<(a |button|select|textarea|input)'; then
         __fail "$label :: skip link is not the first focusable element"
     fi
 }
@@ -625,7 +690,7 @@ __a11y_check_images() {
     local label="$2"
     local missing
 
-    missing=$(grep -o '<img[^>]*>' "$flat" | grep -cv 'alt=' || true)
+    missing=$(grep -o -- '<img[^>]*>' "$flat" | grep -cv -- 'alt=' || true)
     if [ "${missing:-0}" -gt 0 ]; then
         __fail "$label :: $missing <img> element(s) without an alt attribute"
     fi
@@ -650,11 +715,11 @@ __a11y_check_form_labels() {
             __fail "$label :: form control without id or aria-label: $tag"
             continue
         fi
-        if ! grep -q "for=\"$id\"" "$flat"; then
+        if ! grep -q -- "for=\"$id\"" "$flat"; then
             __fail "$label :: form control id=\"$id\" has no associated <label for>"
         fi
     done <<EOF
-$(grep -o '<\(input\|select\|textarea\)[^>]*>' "$flat" || true)
+$(grep -o -- '<\(input\|select\|textarea\)[^>]*>' "$flat" || true)
 EOF
 }
 
@@ -664,13 +729,13 @@ __a11y_check_headings() {
     local label="$2"
     local levels count_h1 previous=0 level
 
-    levels=$(grep -o '<h[1-6][ />]' "$flat" | sed 's/<h\([1-6]\).*/\1/' || true)
+    levels=$(grep -o -- '<h[1-6][ />]' "$flat" | sed 's/<h\([1-6]\).*/\1/' || true)
     if [ -z "$levels" ]; then
         __fail "$label :: page has no headings"
         return
     fi
 
-    count_h1=$(printf '%s\n' "$levels" | grep -c '^1$' || true)
+    count_h1=$(printf '%s\n' "$levels" | grep -c -- '^1$' || true)
     if [ "${count_h1:-0}" -ne 1 ]; then
         __fail "$label :: expected exactly one <h1>, found ${count_h1:-0}"
     fi
@@ -689,10 +754,10 @@ __a11y_check_landmarks() {
     local flat="$1"
     local label="$2"
 
-    grep -qE '<main[ >]|role="main"' "$flat" || __fail "$label :: missing main landmark"
-    grep -qE '<nav[ >]|role="navigation"' "$flat" || __fail "$label :: missing navigation landmark"
-    grep -qE '<header[ >]|role="banner"' "$flat" || __fail "$label :: missing banner landmark"
-    grep -qE '<footer[ >]|role="contentinfo"' "$flat" || __fail "$label :: missing contentinfo landmark"
+    grep -qE -- '<main[ >]|role="main"' "$flat" || __fail "$label :: missing main landmark"
+    grep -qE -- '<nav[ >]|role="navigation"' "$flat" || __fail "$label :: missing navigation landmark"
+    grep -qE -- '<header[ >]|role="banner"' "$flat" || __fail "$label :: missing banner landmark"
+    grep -qE -- '<footer[ >]|role="contentinfo"' "$flat" || __fail "$label :: missing contentinfo landmark"
 }
 
 __a11y_page() {
@@ -708,7 +773,7 @@ __a11y_page() {
         return
     fi
 
-    tr '\n' ' ' < "$raw" > "$flat"
+    tr '\n' ' ' <"$raw" >"$flat"
 
     __a11y_check_skip_link "$flat" "$label"
     __a11y_check_images "$flat" "$label"
@@ -718,8 +783,8 @@ __a11y_page() {
     if [ "$FAILURES" -gt "$failures_before" ]; then
         local content_type title structure
         content_type=$(__content_type "$TEST_DIR/a11y.headers")
-        title=$(grep -o '<title>[^<]*</title>' "$flat" | head -n1 || true)
-        structure=$(grep -oE '<(h[1-6]|main|header|nav|footer)[^>]*>|<a[^>]*skip-link[^>]*>' "$flat" | head -n 12 | tr '\n' ' ')
+        title=$(grep -o -- '<title>[^<]*</title>' "$flat" | head -n1 || true)
+        structure=$(grep -oE -- '<(h[1-6]|main|header|nav|footer)[^>]*>|<a[^>]*skip-link[^>]*>' "$flat" | head -n 12 | tr '\n' ' ')
         printf '  Diagnostic: Content-Type=%s title=%s bytes=%s structure=%s\n' "$content_type" "$title" "$(wc -c <"$raw")" "$structure" >&2
     fi
 }
@@ -745,15 +810,15 @@ __i18n_matrix() {
             __fail "i18n ?lang=$lang :: curl transport failed"
             continue
         fi
-        tr '\n' ' ' < "$raw" > "$flat"
+        tr '\n' ' ' <"$raw" >"$flat"
 
-        if ! grep -q "lang=\"$lang\"" "$flat"; then
+        if ! grep -q -- "lang=\"$lang\"" "$flat"; then
             __fail "i18n ?lang=$lang :: <html lang> was not set to $lang"
         fi
 
         if [ "$lang" = "ar" ]; then
-            grep -q 'dir="rtl"' "$flat" || __fail "i18n ?lang=ar :: <html dir> is not rtl"
-        elif grep -q 'dir="rtl"' "$flat"; then
+            grep -q -- 'dir="rtl"' "$flat" || __fail "i18n ?lang=ar :: <html dir> is not rtl"
+        elif grep -q -- 'dir="rtl"' "$flat"; then
             __fail "i18n ?lang=$lang :: <html dir> must not be rtl"
         fi
     done
@@ -762,8 +827,8 @@ __i18n_matrix() {
         __fail "i18n ?lang=zz :: unsupported language must fall back, not error"
         return
     fi
-    tr '\n' ' ' < "$raw" > "$flat"
-    grep -q 'lang="en"' "$flat" || __fail "i18n ?lang=zz :: unsupported language did not fall back to en"
+    tr '\n' ' ' <"$raw" >"$flat"
+    grep -q -- 'lang="en"' "$flat" || __fail "i18n ?lang=zz :: unsupported language did not fall back to en"
 }
 
 __log "Version and binary checks"
@@ -784,11 +849,11 @@ __bootstrap_server
 __log "Extracting setup token"
 SETUP_TOKEN=$(__extract_setup_token || true)
 if [ -z "$SETUP_TOKEN" ]; then
-    echo "Failed to extract setup token from server log" >&2
+    echo "Failed to rotate pending setup token through an interactive terminal" >&2
     tail -n 200 "$TEST_DIR/server.log" >&2 || true
     exit 1
 fi
-printf 'Setup token extracted: %s\n' "$SETUP_TOKEN"
+printf 'Setup token extracted successfully\n'
 
 __log "Checking unauthenticated protection"
 __check_unauth_protection

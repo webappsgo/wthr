@@ -26,6 +26,8 @@ import (
 // Preference values are stored only in the browser's allowlisted cookies.
 type PreferencesHandler struct{}
 
+var announcementIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
 // NewPreferencesHandler creates a preferences handler bound to the user database.
 func NewPreferencesHandler(_ *database.Store) *PreferencesHandler {
 	return &PreferencesHandler{}
@@ -36,8 +38,12 @@ func NewPreferencesHandler(_ *database.Store) *PreferencesHandler {
 func (h *PreferencesHandler) ShowPreferences(w http.ResponseWriter, r *http.Request) {
 	theme := server.ResolveTheme(r)
 	_, authenticated := middleware.GetCurrentUser(r)
-	state, shareURL, shareCode := exportPreferencePayload(r)
+	state, _, _ := exportPreferencePayload(r)
 	consent := guestConsent(r)
+	selectedLanguage := ""
+	if cookie, err := r.Cookie("lang"); err == nil {
+		selectedLanguage = cookie.Value
+	}
 	cfg := config.GetGlobalConfig()
 	ccpaEnabled := cfg != nil && cfg.Server.Privacy.Data.Sold
 	ccpaOptedOut := false
@@ -46,22 +52,32 @@ func (h *PreferencesHandler) ShowPreferences(w http.ResponseWriter, r *http.Requ
 	}
 
 	data := map[string]interface{}{
-		"page":               "preferences",
-		"theme":              theme,
-		"next_theme":         server.NextTheme(theme),
-		"themes":             []string{"dark", "light", "auto"},
-		"authenticated":      authenticated,
-		"preferences_url":    shareURL,
-		"preferences_code":   shareCode,
-		"preference_state":   state,
-		"weather_units":      preferenceWeatherUnits(r),
-		"cookie_preferences": consent,
-		"ccpa_enabled":       ccpaEnabled,
-		"ccpa_opted_out":     ccpaOptedOut,
-		"gpc_received":       middleware.GPCOptOut(r),
+		"page":                "preferences",
+		"theme":               theme,
+		"next_theme":          server.NextTheme(theme),
+		"themes":              []string{"dark", "light", "auto"},
+		"authenticated":       authenticated,
+		"preference_state":    state,
+		"weather_units":       preferenceWeatherUnits(r),
+		"cookie_preferences":  consent,
+		"ccpa_enabled":        ccpaEnabled,
+		"ccpa_opted_out":      ccpaOptedOut,
+		"gpc_received":        middleware.GPCOptOut(r),
+		"available_languages": availablePreferenceLanguages(),
+		"selected_language":   selectedLanguage,
+		"cancel_url":          preferencesRedirectTarget(r),
+		"preferences_pages":   []map[string]string{{"Path": "/server/preferences/sync", "TitleKey": "preferences.sync.title", "DescKey": "preferences.sync.description"}},
+		"consent_required":    r.URL.Query().Get("consent_required") == "1",
 	}
 
 	NegotiateResponse(w, r, "page/preferences.tmpl", data)
+}
+
+func availablePreferenceLanguages() []util.LanguageInfo {
+	if service := i18n.GetGlobalI18n(); service != nil {
+		return service.GetLanguageInfos()
+	}
+	return []util.LanguageInfo{{Code: "en", NativeName: "English"}}
 }
 
 // GuestConsent is the portable page's per-browser consent state.
@@ -99,9 +115,9 @@ func (h *PreferencesHandler) SaveConsent(w http.ResponseWriter, r *http.Request)
 			state.Preferences, state.Analytics = true, true
 		case "decline":
 		case "save":
-			state.Preferences, state.Analytics = r.FormValue("preferences") == "on", r.FormValue("analytics") == "on"
+			state.Preferences, state.Analytics = r.FormValue("consent_preferences") == "on", r.FormValue("consent_analytics") == "on"
 		default:
-			state.Preferences, state.Analytics = r.FormValue("preferences") == "on", r.FormValue("analytics") == "on"
+			state.Preferences, state.Analytics = r.FormValue("consent_preferences") == "on", r.FormValue("consent_analytics") == "on"
 		}
 	}
 	data, _ := json.Marshal(state)
@@ -136,17 +152,113 @@ func (h *PreferencesHandler) SaveCCPA(w http.ResponseWriter, r *http.Request) {
 // Route: POST /server/preferences
 func (h *PreferencesHandler) SavePreferences(w http.ResponseWriter, r *http.Request) {
 	values := requestPreferenceValues(r)
+	if !isPreferencesAPIRequest(r) && r.FormValue("action") == "reset" {
+		resetGuestPreferences(w, r)
+		writePreferencesRedirect(w, r)
+		return
+	}
+	if !isPreferencesAPIRequest(r) && r.FormValue("consent_form") == "1" {
+		preferencesAccepted := r.FormValue("consent_preferences") == "on" && !middleware.GPCOptOut(r)
+		state := GuestConsent{Essential: true, Preferences: preferencesAccepted, Analytics: preferencesAccepted && r.FormValue("consent_analytics") == "on" && !middleware.GPCOptOut(r), Timestamp: time.Now().Unix()}
+		encoded, _ := json.Marshal(state)
+		setPreferenceControlCookie(w, r, "cookie_consent", url.QueryEscape(string(encoded)), 31536000)
+		if cfg := config.GetGlobalConfig(); cfg != nil && cfg.Server.Privacy.Data.Sold {
+			if middleware.GPCOptOut(r) || r.FormValue("ccpa_opt_out") == "true" {
+				setPreferenceControlCookie(w, r, "ccpa_opt_out", "true", 31536000)
+			} else {
+				setPreferenceControlCookie(w, r, "ccpa_opt_out", "", -1)
+			}
+		}
+		replaceRequestCookie(r, &http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(string(encoded))})
+	}
 	result, applied, ignored := applyGuestPreferences(w, r, values)
 	w.Header().Set("Cache-Control", "no-store")
 	if isPreferencesAPIRequest(r) {
-		if len(applied) == 0 && (!middleware.GPCOptOut(r) || len(values) <= 0) {
+		if len(applied) == 0 && !result.ConsentRequired && (!middleware.GPCOptOut(r) || len(values) <= 0) {
 			RespondError(w, r, http.StatusBadRequest, ErrValidationFailed, "No supplied preference value was valid")
 			return
 		}
 		writePreferenceData(w, preferenceResponse(result, applied, ignored))
 		return
 	}
+	if result.ConsentRequired {
+		target := preferencesRedirectTarget(r)
+		separator := "?"
+		if strings.Contains(target, "?") {
+			separator = "&"
+		}
+		w.Header().Set("Location", target+separator+"consent_required=1")
+		w.WriteHeader(http.StatusSeeOther)
+		return
+	}
 	writePreferencesRedirect(w, r)
+}
+
+// DismissAnnouncement appends an announcement ID to the browser's dismissal cookie.
+func (h *PreferencesHandler) DismissAnnouncement(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil || !middleware.ValidateCSRFRequest(r) {
+		http.Error(w, "Invalid request", http.StatusForbidden)
+		return
+	}
+	id := strings.TrimSpace(r.PostForm.Get("id"))
+	if !announcementIDPattern.MatchString(id) {
+		http.Error(w, "Invalid announcement", http.StatusBadRequest)
+		return
+	}
+
+	var dismissed []string
+	if cookie, err := r.Cookie("dismissed_announcements"); err == nil {
+		if value, decodeErr := url.PathUnescape(cookie.Value); decodeErr == nil {
+			for _, existing := range strings.Split(value, ",") {
+				if announcementIDPattern.MatchString(existing) {
+					dismissed = append(dismissed, existing)
+				}
+			}
+		}
+	}
+	found := false
+	for _, existing := range dismissed {
+		if existing == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		dismissed = append(dismissed, id)
+	}
+	setPreferenceControlCookie(w, r, "dismissed_announcements", url.QueryEscape(strings.Join(dismissed, ",")), 31536000)
+	writePreferencesRedirect(w, r)
+}
+
+func replaceRequestCookie(r *http.Request, replacement *http.Cookie) {
+	cookies := r.Cookies()
+	r.Header.Del("Cookie")
+	for _, cookie := range cookies {
+		if cookie.Name != replacement.Name {
+			r.AddCookie(cookie)
+		}
+	}
+	r.AddCookie(replacement)
+}
+
+func resetGuestPreferences(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Clear-Site-Data", `"storage"`)
+	names := map[string]bool{}
+	for _, name := range []string{"theme", "lang", "cookie_consent", "ccpa_opt_out", "wthr_build", "dismissed_announcements", "flash", "admin_nav", "user_lat", "user_lon", "user_location_name", "user_location_set_at"} {
+		names[name] = true
+	}
+	for _, cookie := range r.Cookies() {
+		if strings.HasPrefix(cookie.Name, "wthr_pref_") {
+			names[cookie.Name] = true
+		}
+	}
+	for name := range names {
+		setPreferenceControlCookie(w, r, name, "", -1)
+	}
+}
+
+func setPreferenceControlCookie(w http.ResponseWriter, r *http.Request, name, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: maxAge, Secure: util.TrustedIsHTTPS(r), SameSite: http.SameSiteLaxMode})
 }
 
 func writePreferencesRedirect(w http.ResponseWriter, r *http.Request) {
@@ -162,11 +274,12 @@ func writePreferenceData(w http.ResponseWriter, data interface{}) {
 // PreferenceSyncData is the exact response data shape used by the preference
 // import and partial-save endpoints.
 type PreferenceSyncData struct {
-	Theme   string            `json:"theme"`
-	Lang    string            `json:"lang"`
-	Prefs   map[string]string `json:"prefs"`
-	Applied []string          `json:"applied"`
-	Ignored []string          `json:"ignored"`
+	Theme           string            `json:"theme"`
+	Lang            string            `json:"lang"`
+	Prefs           map[string]string `json:"prefs"`
+	Applied         []string          `json:"applied"`
+	Ignored         []string          `json:"ignored"`
+	ConsentRequired bool              `json:"consent_required,omitempty"`
 }
 
 var preferenceKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -221,12 +334,31 @@ func applyGuestPreferences(w http.ResponseWriter, r *http.Request, values url.Va
 		}
 	}
 	sort.Strings(keys)
+	controls := map[string]bool{"csrf_token": true, "code": true, "redirect": true, "action": true, "consent_form": true, "consent_preferences": true, "consent_analytics": true, "ccpa_opt_out": true}
+	validKeys := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if !controls[key] {
+			validKeys = append(validKeys, key)
+		}
+	}
 	if middleware.GPCOptOut(r) {
-		return state, applied, keys
+		ignored = append(ignored, validKeys...)
+		return state, applied, ignored
+	}
+	consent := guestConsent(r)
+	if !consent.Preferences {
+		consentRequired := false
+		for _, name := range validKeys {
+			ignored = append(ignored, name)
+			if isPreferenceName(name) && validPreferenceRequestValue(name, values.Get(name)) {
+				consentRequired = true
+			}
+		}
+		state.ConsentRequired = consentRequired
+		return state, applied, ignored
 	}
 	for _, name := range keys {
-		if name == "redirect" {
-			ignored = append(ignored, name)
+		if controls[name] {
 			continue
 		}
 		value := values.Get(name)
@@ -245,6 +377,17 @@ func applyGuestPreferences(w http.ResponseWriter, r *http.Request, values url.Va
 			continue
 		}
 		if name == "lang" {
+			if value == "" {
+				http.SetCookie(w, &http.Cookie{Name: "lang", Value: "", Path: "/", MaxAge: -1, Secure: util.TrustedIsHTTPS(r), SameSite: http.SameSiteLaxMode})
+				state.Lang = "en"
+				if lang, ok := reqctx.GetValue(r.Context(), "lang"); ok {
+					if value, ok := lang.(string); ok && value != "" {
+						state.Lang = value
+					}
+				}
+				applied = append(applied, name)
+				continue
+			}
 			lang, ok := canonicalPreferenceLanguage(value)
 			if !ok {
 				ignored = append(ignored, name)
@@ -270,6 +413,34 @@ func applyGuestPreferences(w http.ResponseWriter, r *http.Request, values url.Va
 		applied = append(applied, name)
 	}
 	return state, applied, ignored
+}
+
+func isPreferenceName(name string) bool {
+	return name == "theme" || name == "lang" || strings.HasPrefix(name, "wthr_pref_")
+}
+
+func validPreferenceRequestValue(name, value string) bool {
+	if len(value) > 64 {
+		return false
+	}
+	if name == "theme" {
+		return server.IsValidTheme(value)
+	}
+	if name == "lang" {
+		if value == "" {
+			return true
+		}
+		_, ok := canonicalPreferenceLanguage(value)
+		return ok
+	}
+	key := strings.TrimPrefix(name, "wthr_pref_")
+	if !strings.HasPrefix(name, "wthr_pref_") || !preferenceKeyPattern.MatchString(key) {
+		return false
+	}
+	if key == "units" {
+		return value == "metric" || value == "imperial"
+	}
+	return preferenceValuePattern.MatchString(value)
 }
 
 func currentGuestPreferences(r *http.Request) PreferenceSyncData {
@@ -354,7 +525,7 @@ func exportPreferencePayload(r *http.Request) (PreferenceSyncData, string, strin
 	}
 	query := values.Encode()
 	origin := util.BuildURL(r, "")
-	fullURL := strings.TrimRight(origin, "/") + "/server/preferences/import?" + query
+	fullURL := strings.TrimRight(origin, "/") + "/server/preferences/sync/import?" + query
 	code := base64.RawURLEncoding.EncodeToString([]byte(query))
 	return state, fullURL, code
 }
@@ -371,7 +542,7 @@ func (h *PreferencesHandler) ExportPreferences(w http.ResponseWriter, r *http.Re
 		_, _ = fmt.Fprintf(w, "URL: %s\nCode: %s\n", fullURL, code)
 	default:
 		w.Header().Set("Cache-Control", "no-store")
-		NegotiateResponse(w, r, "page/preferences.tmpl", map[string]interface{}{"page": "preferences", "theme": state.Theme, "preferences_url": fullURL, "preferences_code": code})
+		NegotiateResponse(w, r, "page/preferences_sync.tmpl", map[string]interface{}{"page": "preferences-sync", "theme": state.Theme, "preferences_url": fullURL, "preferences_code": code})
 	}
 }
 
@@ -495,6 +666,9 @@ func preferencesRedirectTarget(r *http.Request) string {
 			}
 		}
 	}
+	if strings.TrimSuffix(r.URL.Path, "/") == "/server/preferences/sync" {
+		return "/server/preferences/sync"
+	}
 	return "/"
 }
 
@@ -506,7 +680,7 @@ func validPreferenceRedirect(candidate string) string {
 	if target == "" {
 		return ""
 	}
-	for _, blocked := range []string{"/server/preferences/import", "/server/preferences/export", "/server/preferences"} {
+	for _, blocked := range []string{"/server/preferences/sync/import", "/server/preferences/sync", "/server/preferences"} {
 		if strings.HasPrefix(target, blocked) {
 			return ""
 		}

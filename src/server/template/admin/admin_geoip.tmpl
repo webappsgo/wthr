@@ -3,14 +3,13 @@
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 <div class="admin-header"><header class="page-header"><h1 class="page-title">🌍 {{t $lang "admin.geoip.title"}}</h1></header></div>
-{{if .flash}}<p class="flash flash-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</p>{{end}}
+{{if .flash}}<p class="flash-alert flash-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</p>{{end}}
 <form method="post" action="/server/{{.admin_path}}/network/geoip">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
     <section class="section-card" aria-labelledby="admin_geoip-section-1">
         <h2 id="admin_geoip-section-1">{{t $lang "admin.geoip.config_heading"}}</h2>
-        <label><input type="checkbox" name="enabled" {{if .GeoIPEnabled}}checked{{end}}> {{t $lang "admin.geoip.enable_label"}}</label>
         <p>{{t $lang "admin.geoip.failure_note"}}</p>
-        <p class="note">{{t $lang "admin.geoip.data_source_label"}} <a href="https://github.com/sapics/ip-location-db">sapics/ip-location-db</a></p>
+        <p class="text-muted">{{t $lang "admin.geoip.data_source_label"}} <a class="admin-action-link" href="https://github.com/sapics/ip-location-db">sapics/ip-location-db</a></p>
     </section>
     <section class="section-card" aria-labelledby="admin_geoip-section-2">
         <h2 id="admin_geoip-section-2">{{t $lang "admin.geoip.country_blocking_heading"}}</h2>
@@ -18,8 +17,23 @@
         <textarea id="deny-countries" name="deny_countries" rows="4" aria-describedby="country-code-note">{{.DenyCountries}}</textarea>
         <label for="allow-countries">{{t $lang "admin.geoip.allow_countries_label"}}</label>
         <textarea id="allow-countries" name="allow_countries" rows="4" aria-describedby="country-code-note">{{.AllowCountries}}</textarea>
-        <p id="country-code-note" class="note">{{t $lang "admin.geoip.iso_codes_note"}}</p>
+        <p id="country-code-note" class="text-muted">{{t $lang "admin.geoip.iso_codes_note"}}</p>
         <p>{{t $lang "admin.geoip.allow_precedence_note"}}</p>
+        <label for="unknown-behavior">{{t $lang "admin.geoip.unknown_behavior_label"}}</label>
+        <select id="unknown-behavior" name="unknown_behavior">
+            <option value="allow" {{if eq .UnknownBehavior "allow"}}selected{{end}}>{{t $lang "admin.geoip.allow_option"}}</option>
+            <option value="block" {{if eq .UnknownBehavior "block"}}selected{{end}}>{{t $lang "admin.geoip.block_option"}}</option>
+        </select>
+        <label for="tor-behavior">{{t $lang "admin.geoip.tor_behavior_label"}}</label>
+        <select id="tor-behavior" name="tor_behavior">
+            <option value="allow" {{if eq .TorBehavior "allow"}}selected{{end}}>{{t $lang "admin.geoip.allow_option"}}</option>
+            <option value="block" {{if eq .TorBehavior "block"}}selected{{end}}>{{t $lang "admin.geoip.block_option"}}</option>
+        </select>
+        <label for="content-restrictions">{{t $lang "admin.geoip.content_restrictions_label"}}</label>
+        <textarea id="content-restrictions" name="content_restrictions" rows="6" aria-describedby="content-restrictions-note">{{.ContentRestrictions}}</textarea>
+        <p id="content-restrictions-note" class="text-muted">{{t $lang "admin.geoip.content_restrictions_help"}}</p>
+        <label for="geoip-presets">{{t $lang "admin.geoip.presets_editor_label"}}</label>
+        <textarea id="geoip-presets" name="presets" rows="6">{{.PresetsText}}</textarea>
     </section>
     <button type="submit">{{t $lang "admin.common.save_settings"}}</button>
 </form>
@@ -35,6 +49,10 @@
         <dt>{{t $lang "admin.geoip.database_files"}}</dt>
         <dd>{{.GeoIPDatabasesPresent}} / 4</dd>
     </dl>
+    <form method="post" action="/server/{{.admin_path}}/network/geoip/update">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <button type="submit">{{t $lang "admin.geoip.update_now"}}</button>
+    </form>
 </section>
 <section class="section-card" aria-labelledby="admin_geoip-section-4">
     <h2 id="admin_geoip-section-4">{{t $lang "admin.geoip.presets_heading"}}</h2>
@@ -42,13 +60,16 @@
     <ul>
     {{range .PresetNames}}
         <li>{{.}} —
-            <a href="?preset={{urlquery .}}&amp;mode=deny">{{t $lang "admin.geoip.apply_to_deny"}}</a> ·
-            <a href="?preset={{urlquery .}}&amp;mode=allow">{{t $lang "admin.geoip.apply_to_allow"}}</a>
+            <a class="admin-action-link" href="?preset={{urlquery .}}&amp;mode=deny">{{t $lang "admin.geoip.apply_to_deny"}}</a> ·
+            <a class="admin-action-link" href="?preset={{urlquery .}}&amp;mode=allow">{{t $lang "admin.geoip.apply_to_allow"}}</a>
             <form method="post" action="/server/{{$.admin_path}}/network/geoip">
                 <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
-                {{if $.GeoIPEnabled}}<input type="hidden" name="enabled" value="on">{{end}}
                 <input type="hidden" name="deny_countries" value="{{$.DenyCountries}}">
                 <input type="hidden" name="allow_countries" value="{{$.AllowCountries}}">
+                <input type="hidden" name="unknown_behavior" value="{{$.UnknownBehavior}}">
+                <input type="hidden" name="tor_behavior" value="{{$.TorBehavior}}">
+                <input type="hidden" name="content_restrictions" value="{{$.ContentRestrictions}}">
+                <input type="hidden" name="presets" value="{{$.PresetsText}}">
                 <input type="hidden" name="preset_name" value="{{.}}">
                 <input type="hidden" name="remove_preset" value="1">
                 <button type="submit">{{t $lang "admin.geoip.remove_preset"}}</button>
@@ -61,16 +82,19 @@
     {{end}}
     <form method="post" action="/server/{{.admin_path}}/network/geoip">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-        {{if .GeoIPEnabled}}<input type="hidden" name="enabled" value="on">{{end}}
         <label for="preset-name">{{t $lang "admin.geoip.preset_name_label"}}</label>
         <input id="preset-name" name="preset_name" required maxlength="64">
-        <label for="preset-mode">{{t $lang "admin.geoip.preset_mode_label"}}</label>
-        <select id="preset-mode" name="preset_mode">
+        <label for="preset-source">{{t $lang "admin.geoip.preset_source_label"}}</label>
+        <select id="preset-source" name="preset_source">
             <option value="deny">{{t $lang "admin.geoip.deny_list_option"}}</option>
             <option value="allow">{{t $lang "admin.geoip.allow_list_option"}}</option>
         </select>
         <input type="hidden" name="deny_countries" value="{{.DenyCountries}}">
         <input type="hidden" name="allow_countries" value="{{.AllowCountries}}">
+        <input type="hidden" name="unknown_behavior" value="{{.UnknownBehavior}}">
+        <input type="hidden" name="tor_behavior" value="{{.TorBehavior}}">
+        <input type="hidden" name="content_restrictions" value="{{.ContentRestrictions}}">
+        <input type="hidden" name="presets" value="{{.PresetsText}}">
         <button type="submit">{{t $lang "admin.geoip.save_preset"}}</button>
     </form>
 </section>

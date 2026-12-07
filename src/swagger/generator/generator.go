@@ -2,8 +2,6 @@ package generator
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"go/ast"
@@ -15,6 +13,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	gqlast "github.com/vektah/gqlparser/v2/ast"
 )
 
 // Route identifies one method and path declared by the HTTP router.
@@ -28,19 +28,34 @@ var routeMethods = map[string]bool{
 }
 
 var apiPathPattern = regexp.MustCompile(`^/api(?:/|$)`)
+var apiVersionSegmentPattern = regexp.MustCompile(`^v[0-9]+$`)
+
+func routerSourceFile(root string) string {
+	appRouter := filepath.Join(root, "src", "app", "run.go")
+	if info, err := os.Stat(appRouter); err == nil && !info.IsDir() {
+		return appRouter
+	}
+	return filepath.Join(root, "src", "main.go")
+}
 
 // ExtractRegisteredAPIRoutes reads the router declarations and returns the
-// normalized API route set. The router is assembled in main.go; mounted
-// subrouters are resolved through their Mount calls rather than by guessing
-// from handler names.
+// normalized API route set. The router is assembled in app/run.go (or the
+// legacy main.go in generator fixtures); mounted subrouters are resolved
+// through their Mount calls rather than by guessing from handler names.
 func ExtractRegisteredAPIRoutes(root string) ([]Route, error) {
-	filename := filepath.Join(root, "src", "main.go")
+	filename := routerSourceFile(root)
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, filename, nil, parser.ParseComments)
 	if err != nil {
 		return nil, fmt.Errorf("parse router declarations: %w", err)
 	}
 
+	functionEnvironments := make(map[*ast.FuncDecl]map[string]string)
+	for _, declaration := range file.Decls {
+		if function, ok := declaration.(*ast.FuncDecl); ok && function.Body != nil {
+			functionEnvironments[function] = functionRouteEnvironment(function)
+		}
+	}
 	prefixes := map[string]string{"r": ""}
 	for pass := 0; pass < 8; pass++ {
 		changed := false
@@ -65,7 +80,8 @@ func ExtractRegisteredAPIRoutes(root string) ([]Route, error) {
 			if !exists {
 				return true
 			}
-			mount, ok := routeExpression(call.Args[0], nil)
+			environment := environmentForCall(call, functionEnvironments)
+			mount, ok := routeExpression(call.Args[0], environment)
 			if !ok {
 				return true
 			}
@@ -115,7 +131,8 @@ func ExtractRegisteredAPIRoutes(root string) ([]Route, error) {
 			return true
 		}
 		if routeMethods[selector.Sel.Name] {
-			path, ok := routeExpression(call.Args[0], nil)
+			environment := environmentForCall(call, functionEnvironments)
+			path, ok := routeExpression(call.Args[0], environment)
 			if ok {
 				add(selector.Sel.Name, joinRoute(prefix, path))
 			} else if apiPathPattern.MatchString(prefix) {
@@ -128,7 +145,8 @@ func ExtractRegisteredAPIRoutes(root string) ([]Route, error) {
 			unmodeled = append(unmodeled, fmt.Sprintf("%s:%d: unsupported chi.Router.%s registration", filepath.Base(filename), position.Line, selector.Sel.Name))
 		}
 		if selector.Sel.Name == "Handle" {
-			path, ok := routeExpression(call.Args[0], nil)
+			environment := environmentForCall(call, functionEnvironments)
+			path, ok := routeExpression(call.Args[0], environment)
 			if ok {
 				full := joinRoute(prefix, path)
 				if full == "/mcp" || full == "/api/mcp" || strings.HasSuffix(full, "/server/mcp") {
@@ -142,7 +160,7 @@ func ExtractRegisteredAPIRoutes(root string) ([]Route, error) {
 		return true
 	})
 
-	for _, functionName := range []string{"registerHealthRoutes", "registerMetricsRoutes", "registerGraphQLRoutes", "registerSwaggerRoutes", "registerAPIRoot"} {
+	for _, functionName := range []string{"registerHealthRoutes", "registerMetricsRoutes", "registerAdminMetricsAPIRoutes", "registerGraphQLRoutes", "registerSwaggerRoutes", "registerAPIRoot"} {
 		declaration := findFunction(file, functionName)
 		if declaration == nil || declaration.Body == nil {
 			continue
@@ -156,6 +174,8 @@ func ExtractRegisteredAPIRoutes(root string) ([]Route, error) {
 						env[name.Name] = "/api/{api_version}"
 					case "api":
 						env[name.Name] = "/api/{api_version}"
+					case "adminAPI":
+						env[name.Name] = "/api/{api_version}/server/{admin_path}"
 					case "r":
 						env[name.Name] = ""
 					}
@@ -198,6 +218,68 @@ func ExtractRegisteredAPIRoutes(root string) ([]Route, error) {
 	return routes, nil
 }
 
+func callWithinFunction(call *ast.CallExpr, function *ast.FuncDecl) bool {
+	return function != nil && function.Body != nil && call.Pos() >= function.Body.Pos() && call.End() <= function.Body.End()
+}
+
+func environmentForCall(call *ast.CallExpr, environments map[*ast.FuncDecl]map[string]string) map[string]string {
+	var matched *ast.FuncDecl
+	for function := range environments {
+		if !callWithinFunction(call, function) {
+			continue
+		}
+		if matched == nil || function.Body.End()-function.Body.Pos() < matched.Body.End()-matched.Body.Pos() {
+			matched = function
+		}
+	}
+	if matched == nil {
+		return nil
+	}
+	return environments[matched]
+}
+
+func functionRouteEnvironment(function *ast.FuncDecl) map[string]string {
+	environment := map[string]string{}
+	if function == nil || function.Body == nil {
+		return environment
+	}
+	for pass := 0; pass < 8; pass++ {
+		changed := false
+		ast.Inspect(function.Body, func(node ast.Node) bool {
+			switch statement := node.(type) {
+			case *ast.AssignStmt:
+				for index, lhs := range statement.Lhs {
+					identifier, ok := lhs.(*ast.Ident)
+					if !ok || index >= len(statement.Rhs) {
+						continue
+					}
+					resolved, ok := routeExpression(statement.Rhs[index], environment)
+					if ok && environment[identifier.Name] != resolved {
+						environment[identifier.Name] = resolved
+						changed = true
+					}
+				}
+			case *ast.ValueSpec:
+				for index, name := range statement.Names {
+					if index >= len(statement.Values) {
+						continue
+					}
+					resolved, ok := routeExpression(statement.Values[index], environment)
+					if ok && environment[name.Name] != resolved {
+						environment[name.Name] = resolved
+						changed = true
+					}
+				}
+			}
+			return true
+		})
+		if !changed {
+			break
+		}
+	}
+	return environment
+}
+
 func routeReceiverName(expression ast.Expr) (string, bool) {
 	switch value := expression.(type) {
 	case *ast.Ident:
@@ -206,8 +288,6 @@ func routeReceiverName(expression ast.Expr) (string, bool) {
 		if selector, ok := value.Fun.(*ast.SelectorExpr); ok {
 			return routeReceiverName(selector.X)
 		}
-	case *ast.SelectorExpr:
-		return routeReceiverName(value.X)
 	}
 	return "", false
 }
@@ -268,21 +348,83 @@ func normalizeAPIRoute(path string) string {
 
 // GenerateOpenAPI writes the deterministic OpenAPI artifact used by the server.
 func GenerateOpenAPI(root string) error {
-	routes, err := ExtractRegisteredAPIRoutes(root)
-	if err != nil {
-		return err
-	}
-	data, err := marshalOpenAPI(routes)
+	data, _, err := generateAPISnapshots(root)
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(filepath.Join(root, "src", "swagger", "openapi.json"), data, 0644)
 }
 
+// GenerateAPICandidates writes deterministic OpenAPI and GraphQL candidates
+// into the supplied generated-api directory without modifying source snapshots.
+func GenerateAPICandidates(root, outputDir string) error {
+	if strings.TrimSpace(outputDir) == "" {
+		return fmt.Errorf("candidate output directory is required")
+	}
+	openAPI, graphQL, err := generateAPISnapshots(root)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(outputDir, 0o700); err != nil {
+		return fmt.Errorf("create API candidate directory: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(outputDir, "openapi.json"), openAPI, 0o644); err != nil {
+		return fmt.Errorf("write OpenAPI candidate: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(outputDir, "schema.graphql"), graphQL, 0o644); err != nil {
+		return fmt.Errorf("write GraphQL candidate: %w", err)
+	}
+	return nil
+}
+
+func generateAPISnapshots(root string) ([]byte, []byte, error) {
+	routes, err := ExtractRegisteredAPIRoutes(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	schema, err := readGraphQLSchema(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	inventory, err := readRouteInventory(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	data, err := marshalOpenAPIWithGraphQL(routes, schema, inventory)
+	if err != nil {
+		return nil, nil, err
+	}
+	graphQL, err := os.ReadFile(filepath.Join(root, "src", "graphql", "schema.graphqls"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read GraphQL schema snapshot source: %w", err)
+	}
+	return data, graphQL, nil
+}
+
 func marshalOpenAPI(routes []Route) ([]byte, error) {
+	return marshalOpenAPIWithGraphQL(routes, nil, nil)
+}
+
+func marshalOpenAPIWithGraphQL(routes []Route, graphSchema *gqlast.Schema, inventory map[string]routeInventoryEntry) ([]byte, error) {
 	paths := make(map[string]map[string]interface{})
 	operationIDs := make(map[string]string, len(routes))
+	components := map[string]interface{}{
+		"APIResponse": map[string]interface{}{"type": "object", "properties": map[string]interface{}{"ok": map[string]string{"type": "boolean"}, "data": map[string]interface{}{}, "message": map[string]string{"type": "string"}}},
+		"APIError":    map[string]interface{}{"type": "object", "required": []string{"ok", "error", "message"}, "properties": map[string]interface{}{"ok": map[string]interface{}{"type": "boolean", "enum": []bool{false}}, "error": map[string]string{"type": "string"}, "message": map[string]string{"type": "string"}, "details": map[string]interface{}{}}},
+	}
+	graphQLFieldNames := graphqlFieldNamesForRoutes(routes, inventory)
 	for _, route := range routes {
+		entry := routeInventoryEntry{}
+		if inventory != nil {
+			var exists bool
+			entry, exists = inventory[strings.ToUpper(route.Method)+" "+normalizeInventoryRoute(route.Path)]
+			if !exists {
+				return nil, fmt.Errorf("IDEA.md API route inventory is missing %s %s", route.Method, route.Path)
+			}
+			if strings.Contains(strings.ToLower(entry.GraphQLField), "internal") {
+				continue
+			}
+		}
 		pathItem := paths[route.Path]
 		if pathItem == nil {
 			pathItem = map[string]interface{}{}
@@ -293,6 +435,31 @@ func marshalOpenAPI(routes []Route) ([]byte, error) {
 			return nil, fmt.Errorf("duplicate OpenAPI operationId %q for %s and %s", id, previous, route.Method+" "+route.Path)
 		}
 		operationIDs[id] = route.Method + " " + route.Path
+		security := []map[string][]string{{}, {"BearerAuth": {}}}
+		var graphField *gqlast.FieldDefinition
+		var graphFieldName string
+		if inventory != nil {
+			if !inventoryRouteIsPublic(entry.Authentication) {
+				security = []map[string][]string{{"BearerAuth": {}}}
+			}
+			if route.Method == "GET" && inventoryRouteIsPublic(entry.Authentication) {
+				if !strings.HasPrefix(strings.TrimSpace(entry.GraphQLField), "-") {
+					graphFieldName = graphQLFieldNames[id]
+					graphField = graphqlFieldForName(graphSchema, graphFieldName)
+					if entry.GraphQLField == "" || entry.GraphQLField != graphFieldName {
+						return nil, fmt.Errorf("IDEA.md GraphQL field for GET %s is %q, want %q from operationId %q", route.Path, entry.GraphQLField, graphFieldName, id)
+					}
+					if graphField == nil {
+						return nil, fmt.Errorf("GraphQL Query.%s for GET %s does not exist", graphFieldName, route.Path)
+					}
+				} else if !isGraphQLExclusionReason(entry.GraphQLField) {
+					return nil, fmt.Errorf("public GET %s may omit GraphQL only with a recognized inventory exclusion reason", route.Path)
+				}
+			}
+		}
+		if isSetupAPIRoute(route.Path) {
+			security = []map[string][]string{{"BearerAuth": {}}}
+		}
 		operation := map[string]interface{}{
 			"operationId": id,
 			"summary":     route.Method + " " + route.Path,
@@ -303,7 +470,38 @@ func marshalOpenAPI(routes []Route) ([]byte, error) {
 				"401": map[string]interface{}{"description": "Authentication required", "content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{"$ref": "#/components/schemas/APIError"}}}},
 				"500": map[string]interface{}{"description": "Server error", "content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{"$ref": "#/components/schemas/APIError"}}}},
 			},
-			"security": []map[string][]string{{}, {"BearerAuth": {}}},
+			"security": security,
+		}
+		if route.Method == "GET" && route.Path == "/api/{api_version}/earthquakes" {
+			responses := operation["responses"].(map[string]interface{})
+			responses["503"] = map[string]interface{}{"description": "Earthquake feed is temporarily unavailable", "content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{"$ref": "#/components/schemas/APIError"}}}}
+		}
+		if graphField != nil {
+			parameters, err := graphqlFieldParameters(route, graphField)
+			if err != nil {
+				return nil, fmt.Errorf("GET %s GraphQL parameter mapping: %w", route.Path, err)
+			}
+			if len(parameters) > 0 {
+				operation["parameters"] = parameters
+			}
+			dataSchema, graphComponents, err := graphqlOperationDataSchema(graphSchema, graphFieldName)
+			if err != nil {
+				return nil, fmt.Errorf("GET %s GraphQL response mapping: %w", route.Path, err)
+			}
+			for name, value := range graphComponents {
+				components[name] = value
+			}
+			responses := operation["responses"].(map[string]interface{})
+			response := responses["200"].(map[string]interface{})
+			content := response["content"].(map[string]interface{})
+			jsonContent := content["application/json"].(map[string]interface{})
+			jsonContent["schema"] = map[string]interface{}{
+				"type": "object", "required": []string{"ok", "data"},
+				"properties": map[string]interface{}{
+					"ok": map[string]string{"type": "boolean"}, "data": dataSchema,
+					"message": map[string]string{"type": "string"},
+				},
+			}
 		}
 		maintenanceVacuum := route.Method == "POST" && route.Path == "/api/{api_version}/server/{admin_path}/database/vacuum"
 		if maintenanceVacuum {
@@ -317,12 +515,14 @@ func marshalOpenAPI(routes []Route) ([]byte, error) {
 				"503": map[string]interface{}{"description": "Maintenance task could not be scheduled", "content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{"$ref": "#/components/schemas/APIError"}}}},
 			}
 		}
-		parameters := []map[string]interface{}{}
-		for _, name := range routePathParams(route.Path) {
-			parameters = append(parameters, map[string]interface{}{"name": name, "in": "path", "required": true, "schema": map[string]string{"type": "string"}})
-		}
-		if len(parameters) > 0 {
-			operation["parameters"] = parameters
+		if graphField == nil {
+			parameters := []map[string]interface{}{}
+			for _, name := range routePathParams(route.Path) {
+				parameters = append(parameters, map[string]interface{}{"name": name, "in": "path", "required": true, "schema": map[string]string{"type": "string"}})
+			}
+			if len(parameters) > 0 {
+				operation["parameters"] = parameters
+			}
 		}
 		if (route.Method == "POST" || route.Method == "PUT" || route.Method == "PATCH") && !maintenanceVacuum {
 			operation["requestBody"] = map[string]interface{}{"required": false, "content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{"type": "object", "additionalProperties": true}}}}
@@ -340,10 +540,7 @@ func marshalOpenAPI(routes []Route) ([]byte, error) {
 		"paths":   paths,
 		"components": map[string]interface{}{
 			"securitySchemes": map[string]interface{}{"BearerAuth": map[string]string{"type": "http", "scheme": "bearer"}},
-			"schemas": map[string]interface{}{
-				"APIResponse": map[string]interface{}{"type": "object", "properties": map[string]interface{}{"ok": map[string]string{"type": "boolean"}, "data": map[string]interface{}{}, "message": map[string]string{"type": "string"}}},
-				"APIError":    map[string]interface{}{"type": "object", "required": []string{"ok", "error", "message"}, "properties": map[string]interface{}{"ok": map[string]interface{}{"type": "boolean", "enum": []bool{false}}, "error": map[string]string{"type": "string"}, "message": map[string]string{"type": "string"}, "details": map[string]interface{}{}}},
-			},
+			"schemas":         components,
 		},
 	}
 	var buffer bytes.Buffer
@@ -355,17 +552,34 @@ func marshalOpenAPI(routes []Route) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
+func isSetupAPIRoute(path string) bool {
+	const setupPrefix = "/api/{api_version}/server/{admin_path}/setup"
+	return path == setupPrefix || strings.HasPrefix(path, setupPrefix+"/")
+}
+
 func operationID(method, path string) string {
+	if path == "/mcp" {
+		return strings.ToLower(method) + "McpRootAlias"
+	}
+	if strings.EqualFold(method, "GET") && path == "/api/healthz" {
+		return "getHealth"
+	}
 	var words []string
-	for _, part := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '{' || r == '}' || r == '-' || r == '_' }) {
-		if part == "api" || part == "v1" || part == "v2" {
+	for _, segment := range strings.Split(strings.Trim(path, "/"), "/") {
+		part := strings.Trim(segment, "{}")
+		if part == "" || part == "api" || part == "api_version" || apiVersionSegmentPattern.MatchString(part) {
 			continue
 		}
-		words = append(words, strings.ToUpper(part[:1])+part[1:])
+		for _, word := range strings.FieldsFunc(part, func(r rune) bool { return r == '-' || r == '_' }) {
+			if word != "" {
+				words = append(words, strings.ToUpper(word[:1])+word[1:])
+			}
+		}
 	}
-	base := strings.ToLower(method) + strings.Join(words, "")
-	digest := sha256.Sum256([]byte(method + " " + path))
-	return base + "_" + hex.EncodeToString(digest[:4])
+	if len(words) == 0 {
+		words = []string{"Api"}
+	}
+	return strings.ToLower(method) + strings.Join(words, "")
 }
 
 func routePathParams(path string) []string {

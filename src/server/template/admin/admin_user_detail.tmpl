@@ -10,7 +10,7 @@
   </div>
   {{if .flash}}<div class="alert alert-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</div>{{end}}
   <section class="admin-section" aria-labelledby="user-detail-identity-heading">
-    <div class="section-header"><h2 id="user-detail-identity-heading">{{t $lang "admin.user_detail.identity_heading"}}</h2></div>
+    <div class="section-header"><h2 id="user-detail-identity-heading" class="section-header-title">{{t $lang "admin.user_detail.identity_heading"}}</h2></div>
     <dl class="admin-detail-list">
       <dt>{{t $lang "admin.user_detail.id_label"}}</dt><dd>{{.user.ID}}</dd>
       <dt>{{t $lang "admin.moderation.username"}}</dt><dd>{{.user.Username}}</dd>
@@ -25,25 +25,20 @@
     <div class="admin-actions"><a class="btn btn-secondary" href="{{$ap}}/moderation/users">{{t $lang "admin.user_detail.back_action"}}</a></div>
   </section>
   <section class="admin-section" aria-labelledby="user-detail-security-heading">
-    <div class="section-header"><h2 id="user-detail-security-heading">{{t $lang "admin.user_detail.sessions_heading"}}</h2></div>
-    {{if .sessions}}
-      <div class="table-responsive"><div class="table-wrapper"><table class="admin-table data-table"><thead><tr><th>{{t $lang "admin.user_detail.ip_address"}}</th><th>{{t $lang "admin.user_detail.user_agent"}}</th><th>{{t $lang "admin.user_detail.last_used"}}</th></tr></thead><tbody>
-      {{range .sessions}}<tr><td>{{.ip_address}}</td><td>{{.user_agent}}</td><td>{{.last_used_at}}</td></tr>{{end}}
-      </tbody></table></div></div>
-    {{else}}<p>{{t $lang "admin.user_detail.no_sessions"}}</p>{{end}}
+    <div class="section-header"><h2 id="user-detail-security-heading" class="section-header-title">{{t $lang "admin.user_detail.sessions_heading"}}</h2></div>
     <form method="post" action="{{$ap}}/moderation/users/{{.user.ID}}">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}"><input type="hidden" name="action" value="revoke_sessions">
       <button class="btn btn-secondary" type="submit">{{t $lang "admin.user_detail.revoke_sessions_action"}}</button>
     </form>
   </section>
   <section class="admin-section" aria-labelledby="user-detail-activity-heading">
-    <div class="section-header"><h2 id="user-detail-activity-heading">{{t $lang "admin.user_detail.activity_heading"}}</h2></div>
-    {{if .activities}}<div class="table-responsive"><div class="table-wrapper"><table class="admin-table data-table"><thead><tr><th>{{t $lang "admin.user_detail.activity_type"}}</th><th>{{t $lang "admin.user_detail.activity_time"}}</th><th>{{t $lang "admin.user_detail.ip_address"}}</th></tr></thead><tbody>
-      {{range .activities}}<tr><td>{{.ActivityType}}</td><td>{{.CreatedAt}}</td><td>{{.IPAddress}}</td></tr>{{end}}
+    <div class="section-header"><h2 id="user-detail-activity-heading" class="section-header-title">{{t $lang "admin.user_detail.activity_heading"}}</h2></div>
+    {{if .activities}}<div class="table-wrapper"><div class="table-wrapper"><table class="admin-table data-table"><thead><tr><th>{{t $lang "admin.user_detail.activity_type"}}</th><th>{{t $lang "admin.user_detail.activity_time"}}</th></tr></thead><tbody>
+      {{range .activities}}<tr><td>{{.event_type}}</td><td>{{.occurred_at}}</td></tr>{{end}}
     </tbody></table></div></div>{{else}}<p>{{t $lang "admin.user_detail.empty_message"}}</p>{{end}}
   </section>
   <section class="admin-section" aria-labelledby="user-detail-actions-heading">
-    <div class="section-header"><h2 id="user-detail-actions-heading">{{t $lang "admin.user_detail.actions_heading"}}</h2></div>
+    <div class="section-header"><h2 id="user-detail-actions-heading" class="section-header-title">{{t $lang "admin.user_detail.actions_heading"}}</h2></div>
     <form method="post" action="{{$ap}}/moderation/users/{{.user.ID}}/impersonate">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       <button class="btn btn-secondary" type="submit">{{t $lang "admin.user_detail.impersonate_action"}}</button>
@@ -52,9 +47,12 @@
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}"><input type="hidden" name="action" value="{{if .user.IsActive}}disable{{else}}enable{{end}}">
       <button class="btn btn-secondary" type="submit">{{if .user.IsActive}}{{t $lang "admin.user_detail.disable_action"}}{{else}}{{t $lang "admin.user_detail.enable_action"}}{{end}}</button>
     </form>
-    <form method="post" action="{{$ap}}/moderation/users/{{.user.ID}}">
+    <form method="post" action="{{$ap}}/moderation/users/{{.user.ID}}/delete">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}"><input type="hidden" name="action" value="delete">
-      <label><input type="checkbox" required> {{t $lang "admin.user_detail.delete_confirm"}}</label>
+      <label for="moderation-delete-username">{{t $lang "admin.user_detail.delete_username_confirm"}}</label>
+      <input id="moderation-delete-username" name="confirm" type="text" autocomplete="off" required>
+      <label for="moderation-delete-reason">{{t $lang "admin.user_detail.delete_reason"}}</label>
+      <textarea id="moderation-delete-reason" name="reason" minlength="10" maxlength="500" required></textarea>
       <button class="btn btn-danger" type="submit">{{t $lang "admin.user_detail.delete_action"}}</button>
     </form>
   </section>

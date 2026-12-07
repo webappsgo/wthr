@@ -20,6 +20,7 @@ func TestCanonicalConfigOwner(t *testing.T) {
 		"server.pages.contact.captcha_secret_key":    "secrets.yml",
 		"server.contact.admin.webhooks.url":          "secrets.yml",
 		"server.logs.level":                          "yaml.d/logs.yml",
+		"server.compliance.gdpr":                     "yaml.d/privacy.yml",
 		"server.auth.oidc.providers.0.client_secret": "secrets.yml",
 		"server.metrics.auth.tokens.prometheus":      "secrets.yml",
 		"project.custom.setting":                     "yaml.d/app.yml",
@@ -28,6 +29,35 @@ func TestCanonicalConfigOwner(t *testing.T) {
 		if got := CanonicalConfigOwner(key); got != want {
 			t.Errorf("CanonicalConfigOwner(%q) = %q, want %q", key, got, want)
 		}
+	}
+}
+
+func TestSaveComplianceConfigUsesPrivacyDropin(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	serverPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(serverPath, []byte("server:\n  address: '[::]'\n"), 0o600); err != nil {
+		t.Fatalf("create server config: %v", err)
+	}
+	cfg := DefaultAppConfig()
+	cfg.Server.Compliance.GDPR = true
+	if err := SaveComplianceConfig(cfg); err != nil {
+		t.Fatalf("save compliance config: %v", err)
+	}
+	privacyPath := filepath.Join(configDir, DropinDirName, "privacy.yml")
+	privacyData, err := os.ReadFile(privacyPath)
+	if err != nil {
+		t.Fatalf("read canonical privacy config: %v", err)
+	}
+	if !strings.Contains(string(privacyData), "compliance:") || !strings.Contains(string(privacyData), "gdpr: true") {
+		t.Fatalf("privacy drop-in missing compliance setting: %s", privacyData)
+	}
+	serverData, err := os.ReadFile(serverPath)
+	if err != nil {
+		t.Fatalf("read server config: %v", err)
+	}
+	if strings.Contains(string(serverData), "compliance:") {
+		t.Fatalf("server.yml contains drop-in-owned compliance setting: %s", serverData)
 	}
 }
 

@@ -1,58 +1,104 @@
 package display
 
 import (
+	"log/slog"
 	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
 
+	appconfig "github.com/webappsgo/wthr/src/config"
 	"golang.org/x/term"
 )
 
-// ColorModeEnvVar carries the resolved value of the shared `--color` flag
-// between the flag parser and this gate. It holds "auto", "yes" or "no";
-// any other value (including empty) is treated as "auto".
+// ColorModeEnvVar carries the explicit shared `--color` flag between the
+// parser and this gate. It holds "auto", "yes" or "no".
 const ColorModeEnvVar = "CLI_COLOR_MODE"
 
-// ColorModeAuto leaves the decision to the NO_COLOR / TTY / TERM chain.
+// ColorModeAuto leaves the decision to NO_COLOR, TTY and TERM.
 const ColorModeAuto = "auto"
 
-// ColorModeYes forces color on, overriding NO_COLOR and auto-detection.
+// ColorModeYes forces color on after the stdout and NO_COLOR gates.
 const ColorModeYes = "yes"
 
 // ColorModeNo forces color off.
 const ColorModeNo = "no"
 
-// ColorEnabled reports whether ANSI color output should be used.
-// Per AI.md PART 8 this is the single color gate shared by every binary
-// (server, CLI, agent), with precedence: CLI flag -> config -> NO_COLOR ->
-// auto-detect (TTY + TERM). The CLI flag reaches this gate through
-// ColorModeEnvVar; there is no separate config surface for output.color in
-// this project, so the config layer is a no-op here.
-// NO_COLOR disables colors and emojis only — bold/underline styling and
-// Unicode box drawing are never gated by it.
+var invalidColorEnvironment sync.Once
+var clientColorPreference atomic.Pointer[bool]
+
+// SetClientColorPreference installs the CLI's config-file or environment setting.
+func SetClientColorPreference(preference *bool) {
+	if preference == nil {
+		clientColorPreference.Store(nil)
+		return
+	}
+	value := *preference
+	clientColorPreference.Store(&value)
+}
+
+// ColorEnabled reports whether ANSI color output should be used. A non-TTY
+// always disables color. On a TTY, precedence is NO_COLOR, CLI flag, TERM=dumb,
+// project environment, client config, server config, then automatic enablement.
 func ColorEnabled() bool {
-	// 1. CLI flag overrides everything (--color=auto|yes|no)
-	switch os.Getenv(ColorModeEnvVar) {
-	case ColorModeYes:
+	configured := ""
+	if cfg := appconfig.GetGlobalConfig(); cfg != nil {
+		configured = cfg.Server.Output.Color
+	}
+	environment := os.Getenv("WTHR_OUTPUT_COLOR")
+	if environment != "" && !validColorMode(environment) {
+		invalidColorEnvironment.Do(func() {
+			slog.Warn("invalid color mode, using configured output policy", "setting", "WTHR_OUTPUT_COLOR")
+		})
+	}
+	return colorEnabled(
+		term.IsTerminal(int(os.Stdout.Fd())),
+		os.Getenv("TERM"),
+		os.Getenv("NO_COLOR"),
+		os.Getenv(ColorModeEnvVar),
+		environment,
+		configured,
+		clientColorPreference.Load(),
+	)
+}
+
+func validColorMode(mode string) bool {
+	_, valid := parseColorPreference(mode)
+	return valid || strings.EqualFold(strings.TrimSpace(mode), ColorModeAuto)
+}
+
+func parseColorPreference(value string) (bool, bool) {
+	if strings.TrimSpace(value) == "" || strings.EqualFold(strings.TrimSpace(value), ColorModeAuto) {
+		return false, false
+	}
+	parsed, err := appconfig.ParseBool(value, false)
+	return parsed, err == nil
+}
+
+func colorEnabled(terminal bool, terminalType, noColor, cliMode, environment, configured string, clientPreference *bool) bool {
+	if !terminal {
+		return false
+	}
+	if noColor != "" {
+		return false
+	}
+	if enabled, explicit := parseColorPreference(cliMode); explicit {
+		return enabled
+	}
+	if terminalType == "dumb" {
+		return false
+	}
+	if strings.TrimSpace(environment) != "" && validColorMode(environment) {
+		if enabled, explicit := parseColorPreference(environment); explicit {
+			return enabled
+		}
 		return true
-	case ColorModeNo:
-		return false
-	case ColorModeAuto:
-		// Explicit auto: fall through to the NO_COLOR / TTY / TERM chain
 	}
-
-	// 2. NO_COLOR env var (non-empty = disable, value ignored)
-	if os.Getenv("NO_COLOR") != "" {
-		return false
+	if clientPreference != nil {
+		return *clientPreference
 	}
-
-	// 3. Auto-detect: stdout must be a TTY
-	if !term.IsTerminal(int(os.Stdout.Fd())) {
-		return false
+	if enabled, explicit := parseColorPreference(configured); explicit {
+		return enabled
 	}
-
-	// 4. Auto-detect: a dumb terminal supports no escape sequences
-	if os.Getenv("TERM") == "dumb" {
-		return false
-	}
-
 	return true
 }

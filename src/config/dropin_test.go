@@ -108,13 +108,26 @@ func TestLoadLayersIgnoresNonDropinEntries(t *testing.T) {
 	}
 }
 
-func TestLoadLayersRejectsExplicitNull(t *testing.T) {
-	path := layeredFixture(t, "server:\n  port: 8080\n", map[string]string{
-		"10-null.yml": "server:\n  fqdn: ~\n",
+func TestLoadLayersNullKeepsLowerLayerValue(t *testing.T) {
+	path := layeredFixture(t, "server:\n  fqdn: base.example\n  port: 8080\n", map[string]string{
+		"10-null.yml": "server:\n  fqdn: ~\n  port: 9090\n",
 	})
-	_, _, err := loadLayers(path, true)
-	if err == nil || !strings.Contains(err.Error(), "yaml.d/10-null.yml") || !strings.Contains(err.Error(), "server.fqdn") {
-		t.Fatalf("error = %v, want one naming the file and key", err)
+	merged, report, err := loadLayers(path, true)
+	if err != nil {
+		t.Fatalf("loadLayers: %v", err)
+	}
+	var cfg AppConfig
+	if err := applyLayers(&cfg, merged); err != nil {
+		t.Fatalf("applyLayers: %v", err)
+	}
+	if cfg.Server.FQDN != "base.example" {
+		t.Errorf("fqdn = %q, want null to keep the lower-layer value", cfg.Server.FQDN)
+	}
+	if cfg.Server.Port != 9090 {
+		t.Errorf("port = %d, want the non-null drop-in value", cfg.Server.Port)
+	}
+	if report.Sources["server.fqdn"] != "" {
+		t.Errorf("source of null fqdn = %q, want no source", report.Sources["server.fqdn"])
 	}
 }
 

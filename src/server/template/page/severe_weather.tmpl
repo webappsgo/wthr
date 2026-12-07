@@ -1,36 +1,24 @@
-<!DOCTYPE html>
-<html lang="{{if .server.Lang}}{{.server.Lang}}{{else}}en{{end}}" dir="{{if eq (printf "%v" .server.Lang) "ar"}}rtl{{else}}ltr{{end}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{.Title}}</title>
-    <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/public.css"}}">
-    <script src="{{asset "/static/js/app.js"}}" defer></script>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚠️</text></svg>">
-</head>
-<body>
-<a href="#main-content" class="skip-link">{{t .server.Lang "aria.skip_to_main"}}</a>
-<a href="#navigation" class="skip-link">{{t .server.Lang "aria.skip_to_nav"}}</a>
+{{template "head" .}}
+
+
     {{template "header" .}}
     {{template "navbar" .}}
 
-    <main id="main-content">
+    <main id="main-content" class="site-main">
   <div class="container container-md">
         <header class="page-header"><h1 class="page-title">{{t .server.Lang "severe.weather_heading"}}</h1></header>
 
         <!-- Location Search Form - Mobile First (matching moon.html) -->
         <form id="severe-weather-form" class="moon-form" action="/severe-weather" method="get" role="search" aria-label="{{t .server.Lang "severe.weather_form_aria_label"}}">
-            <div class="moon-form__wrapper">
+            <div class="moon-form-wrapper">
                 <!-- First row: Location input with type and distance filters to the right -->
-                <div class="moon-form__row">
-                    <div class="moon-form__input-wrapper">
+                <div class="moon-form-row">
+                    <div class="moon-form-input-wrapper">
                         <input
                             type="text"
                             id="location-input"
                             name="location"
-                            class="location-input moon-form__input"
+                            class="location-input moon-form-input"
                             placeholder="{{t .server.Lang "severe.weather_location_placeholder"}}"
                             value="{{.LocationName}}"
                             autocomplete="off"
@@ -39,11 +27,11 @@
                             aria-controls="severe-autocomplete-dropdown"
                             title="{{t .server.Lang "severe.weather_location_input_title"}}"
                         >
-                        <div id="severe-autocomplete-dropdown" class="autocomplete-dropdown" role="listbox" aria-label="{{t .server.Lang "severe.weather_location_suggestions_aria"}}"></div>
+                        <div id="severe-autocomplete-dropdown" class="autocomplete-dropdown" role="listbox" aria-label="{{t .server.Lang "severe.weather_location_suggestions_aria"}}" hidden></div>
                     </div>
                     <select name="type"
                             id="type-select"
-                            class="location-input moon-form__units"
+                            class="location-input moon-form-units"
                             aria-label="{{t .server.Lang "severe.weather_type_filter_aria"}}"
                             title="{{t .server.Lang "severe.weather_type_filter_title"}}">
                         <option value="all"{{if eq .TypeFilter "all"}} selected{{end}}>{{t .server.Lang "severe.weather_type_all"}}</option>
@@ -55,7 +43,7 @@
                     </select>
                     <select name="distance"
                             id="distance-select"
-                            class="location-input moon-form__units"
+                            class="location-input moon-form-units"
                             aria-label="{{t .server.Lang "severe.weather_distance_filter_aria"}}"
                             title="{{t .server.Lang "severe.weather_distance_filter_title"}}">
                         <option value="25"{{if eq .DistanceFilter "25"}} selected{{end}}>25 {{t .server.Lang "severe.weather_distance_unit"}}</option>
@@ -68,16 +56,16 @@
                 </div>
 
                 <!-- Second row: Buttons -->
-                <div class="moon-form__row">
+                <div class="moon-form-row">
                     <button type="submit"
-                            class="search-button moon-form__button"
+                            class="search-button moon-form-button"
                             aria-label="{{t .server.Lang "severe.weather_get_alerts_aria"}}"
                             title="{{t .server.Lang "severe.weather_get_alerts_title"}}">
                         ⚠️ {{t .server.Lang "severe.weather_get_alerts_button"}}
                     </button>
                     <button type="button"
                             id="location-btn"
-                            class="search-button moon-form__button--location"
+                            class="search-button moon-form-button--location"
                             aria-label="{{t .server.Lang "severe.weather_my_location_aria"}}"
                             title="{{t .server.Lang "severe.weather_my_location_title"}}">
                         📍 {{t .server.Lang "severe.weather_my_location_button"}}
@@ -107,7 +95,7 @@
                     <div class="temperature">
                         {{$visibleCount}} {{tp .server.Lang "severe.weather_active_alert" $visibleCount}}
                     </div>
-                    <div class="description">
+                    <div class="weather-description">
                         {{$hurricaneCount := len .Data.Hurricanes}}{{$hurricaneCount}} {{tp .server.Lang "severe.weather_hurricane_tracked" $hurricaneCount}}
                     </div>
                     <div class="weather-stats">
@@ -142,21 +130,21 @@
                         {{ end }}
                         <section class="section-card" aria-labelledby="severe-storm-{{.ID}}">
                             <h2 class="storm-name" id="severe-storm-{{.ID}}">{{.Name}}</h2>
-                            <div class="storm-category">{{.Intensity}}</div>
+                            <div class="badge">{{.Intensity}}</div>
                             <div class="storm-details">
-                                <div class="storm-detail">
+                                <div class="stack">
                                     <span class="detail-label">{{t .server.Lang "severe.weather_wind_speed_label"}}</span>
                                     <span class="detail-value">{{.WindSpeed}} {{t .server.Lang "units.mph"}}</span>
                                 </div>
-                                <div class="storm-detail">
+                                <div class="stack">
                                     <span class="detail-label">{{t .server.Lang "severe.weather_pressure_label"}}</span>
                                     <span class="detail-value">{{.Pressure}} {{t .server.Lang "units.mb"}}</span>
                                 </div>
-                                <div class="storm-detail">
+                                <div class="stack">
                                     <span class="detail-label">{{t .server.Lang "severe.weather_movement_label"}}</span>
                                     <span class="detail-value">{{.Movement}}</span>
                                 </div>
-                                <div class="storm-detail">
+                                <div class="stack">
                                     <span class="detail-label">{{t .server.Lang "severe.weather_position_label"}}</span>
                                     <span class="detail-value">{{.Position}}</span>
                                 </div>
@@ -183,40 +171,40 @@
                 {{/* No alerts message */}}
                 {{if not .Data.Hurricanes}}{{if not .Data.TornadoWarnings}}{{if not .Data.SevereStorms}}{{if not .Data.WinterStorms}}{{if not .Data.FloodWarnings}}{{if not .Data.OtherAlerts}}
                 <div class="welcome-section">
-                    <h2 class="welcome-section__title">✅ {{t .server.Lang "severe.weather_no_alerts_title"}}</h2>
+                    <h2 class="welcome-section-title">✅ {{t .server.Lang "severe.weather_no_alerts_title"}}</h2>
                     <p>{{t .server.Lang "severe.weather_no_alerts_message"}}</p>
                 </div>
                 {{end}}{{end}}{{end}}{{end}}{{end}}{{end}}
             {{else}}
                 <div class="welcome-section">
-                    <h2 class="welcome-section__title">✅ {{t .server.Lang "severe.weather_no_alerts_title"}}</h2>
+                    <h2 class="welcome-section-title">✅ {{t .server.Lang "severe.weather_no_alerts_title"}}</h2>
                     <p>{{t .server.Lang "severe.weather_no_alerts_message"}}</p>
                 </div>
             {{end}}
 
             <!-- Console Command Examples -->
             <div class="console-section">
-                <h3 class="console-section__title">{{t .server.Lang "severe.weather_console_access_title"}}</h3>
+                <h3 class="console-section-title">{{t .server.Lang "severe.weather_console_access_title"}}</h3>
                 <div class="console-commands">
                     <div class="command-item">
-                        <strong class="console-section__label">{{t .server.Lang "severe.weather_console_label_severe"}}</strong>
+                        <strong class="console-section-label">{{t .server.Lang "severe.weather_console_label_severe"}}</strong>
                         <div class="code-wrapper">
                             <code class="mobile-code">curl -q -LSs {{.HostInfo.FullHost}}/severe-weather/{{.LocationData.Location.NameEncoded}}</code>
-                            <button class="copy-btn" data-action="copy-command" data-text="curl -q -LSs {{.HostInfo.FullHost}}/severe-weather/{{.LocationData.Location.NameEncoded}}">{{t .server.Lang "btn.copy"}}</button>
+                            <button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSs {{.HostInfo.FullHost}}/severe-weather/{{.LocationData.Location.NameEncoded}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "btn.copy"}}</button>
                         </div>
                     </div>
                     <div class="command-item">
-                        <strong class="console-section__label">{{t .server.Lang "severe.weather_console_label_json"}}</strong>
+                        <strong class="console-section-label">{{t .server.Lang "severe.weather_console_label_json"}}</strong>
                         <div class="code-wrapper">
                             <code class="mobile-code">curl -q -LSs {{.HostInfo.FullHost}}/api/v1/severe-weather?location={{.LocationData.Location.NameEncoded}}</code>
-                            <button class="copy-btn" data-action="copy-command" data-text="curl -q -LSs {{.HostInfo.FullHost}}/api/v1/severe-weather?location={{.LocationData.Location.NameEncoded}}">{{t .server.Lang "btn.copy"}}</button>
+                            <button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSs {{.HostInfo.FullHost}}/api/v1/severe-weather?location={{.LocationData.Location.NameEncoded}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "btn.copy"}}</button>
                         </div>
                     </div>
                 </div>
             </div>
         {{else}}
             <div class="welcome-section">
-                <h2 class="welcome-section__title">⚠️ {{t .server.Lang "severe.weather_welcome_title"}}</h2>
+                <h2 class="welcome-section-title">⚠️ {{t .server.Lang "severe.weather_welcome_title"}}</h2>
                 <p>{{t .server.Lang "severe.weather_welcome_subtitle"}}</p>
                 <div class="city-links-grid">
                     <a href="?location=Miami" class="city-link">🌴 {{t .server.Lang "severe.weather_city_miami"}}</a>
@@ -230,11 +218,8 @@
       </div>
 </main>
 
+{{template "nav-panel" .}}
+
     <textarea hidden id="severe-weather-page-data">{"apiPath": {{.api_path}}, "gettingLocation": {{t .server.Lang "severe.weather_getting_location_button"}}, "foundLocation": {{t .server.Lang "severe.weather_location_found_button"}}, "locationError": {{t .server.Lang "severe.weather_location_error_message"}}}</textarea>
 
-{{if not .HideFooter}}
 {{template "footer" .}}
-{{else}}
-</body>
-</html>
-{{end}}

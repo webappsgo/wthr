@@ -6,7 +6,6 @@ package scheduler
 import (
 	"errors"
 	"fmt"
-	"log"
 
 	"github.com/webappsgo/wthr/src/backup"
 	"github.com/webappsgo/wthr/src/config"
@@ -57,7 +56,7 @@ func scheduledBackupPassword() (string, error) {
 // Creates: {projectname}-hourly.tar.gz[.enc] (single file, replaced each hour)
 func BackupHourlyTask(configDir, dataDir string) func() error {
 	return func() error {
-		log.Println("INFO: Starting hourly backup...")
+		schedulerLogf("DEBUG: Starting hourly backup...")
 		password, err := scheduledBackupPassword()
 		if err != nil {
 			if errors.Is(err, backup.ErrComplianceEncryptionRequired) {
@@ -87,13 +86,13 @@ func BackupHourlyTask(configDir, dataDir string) func() error {
 
 		backupPath, deleted, err := svc.CreateBackupArchive(opts)
 		if err != nil {
-			log.Printf("ERROR: Hourly backup failed: %v", err)
+			schedulerLogf("ERROR: Hourly backup failed: %v", err)
 			return fmt.Errorf("hourly backup failed: %w", err)
 		}
 
 		logBackupRetentionAudit(database.GetServerStore(), "scheduler", "hourly", backupPath, deleted)
 
-		log.Printf("OK: Hourly backup completed: %s", backupPath)
+		schedulerLogf("DEBUG: Hourly backup completed: %s", backupPath)
 		return nil
 	}
 }

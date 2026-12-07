@@ -58,8 +58,13 @@ func (h *AdminTOTPHandler) ShowSecurityPage(w http.ResponseWriter, r *http.Reque
 		http.Error(w, Translate(r, "errors.admin.totp.status_failed"), http.StatusInternalServerError)
 		return
 	}
+	passkeys, err := ListAdminPasskeys(h.DB, admin.ID)
+	if err != nil {
+		http.Error(w, Translate(r, "errors.admin.totp.status_failed"), http.StatusInternalServerError)
+		return
+	}
 	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_totp.tmpl", AdminTemplateData(r, map[string]interface{}{
-		"title": Translate(r, "admin.totp.title"), "page": "profile-security", "breadcrumb": Translate(r, "admin.totp.title"), "totp": status,
+		"title": Translate(r, "admin.totp.title"), "page": "profile-security", "breadcrumb": Translate(r, "admin.totp.title"), "totp": status, "passkeys": passkeys,
 	}))
 }
 
@@ -126,45 +131,62 @@ func (h *AdminTOTPHandler) SetupTOTP(w http.ResponseWriter, r *http.Request) {
 	totpJSON(w, http.StatusOK, true, "", setup)
 }
 
-// EnableTOTP confirms possession of the staged secret and returns recovery codes once.
-func (h *AdminTOTPHandler) EnableTOTP(w http.ResponseWriter, r *http.Request) {
+// VerifyTOTP verifies the staged code and returns recovery keys once while the
+// TOTP credential remains pending acknowledgement.
+func (h *AdminTOTPHandler) VerifyTOTP(w http.ResponseWriter, r *http.Request) {
 	admin, ok := h.currentAdmin(r)
 	if !ok {
 		totpJSON(w, http.StatusUnauthorized, false, Translate(r, "errors.passkey.not_authenticated"), nil)
 		return
 	}
 	var req struct {
-		Code          string `json:"code"`
-		RecoverySaved bool   `json:"recovery_saved"`
+		Code string `json:"code"`
 	}
 	if !decodeAdminTOTPRequest(w, r, &req) {
 		return
 	}
-	if !req.RecoverySaved {
-		totpJSON(w, http.StatusBadRequest, false, Translate(r, "errors.admin.totp.recovery_ack_required"), nil)
-		return
-	}
-	secret, err := model.PendingAdminTOTPSecret(h.DB, admin.ID)
+	keys, acknowledgementID, err := model.VerifyPendingAdminTOTP(h.DB, admin.ID, req.Code)
 	if err != nil {
-		totpJSON(w, http.StatusConflict, false, Translate(r, "errors.admin.totp.setup_missing"), nil)
-		return
-	}
-	valid, err := util.VerifyTOTP(secret, strings.TrimSpace(req.Code))
-	if err != nil || !valid {
 		totpJSON(w, http.StatusUnauthorized, false, Translate(r, "errors.admin.totp.code_invalid"), nil)
 		return
 	}
-	keys, err := model.EnableAdminTOTP(h.DB, admin.ID, secret)
-	if err != nil {
-		totpJSON(w, http.StatusInternalServerError, false, Translate(r, "errors.admin.totp.enable_failed"), nil)
+	logAdminTOTPEvent(r, admin.ID, "admin.totp_verified_pending_ack")
+	if !strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+		h.renderSecurity(w, r, admin, false, nil, keys, "", acknowledgementID)
+		return
+	}
+	totpJSON(w, http.StatusOK, true, "", map[string]interface{}{"recovery_keys": keys, "acknowledgement_id": acknowledgementID})
+}
+
+// AcknowledgeRecoveryKeys activates pending TOTP after recovery-key storage is
+// acknowledged with its one-time ID.
+func (h *AdminTOTPHandler) AcknowledgeRecoveryKeys(w http.ResponseWriter, r *http.Request) {
+	admin, ok := h.currentAdmin(r)
+	if !ok {
+		totpJSON(w, http.StatusUnauthorized, false, Translate(r, "errors.passkey.not_authenticated"), nil)
+		return
+	}
+	var req struct {
+		AcknowledgementID string `json:"acknowledgement_id"`
+		Acknowledged      bool   `json:"acknowledged"`
+	}
+	if !decodeAdminTOTPRequest(w, r, &req) {
+		return
+	}
+	if !req.Acknowledged {
+		totpJSON(w, http.StatusBadRequest, false, Translate(r, "errors.admin.totp.recovery_ack_required"), nil)
+		return
+	}
+	if err := model.AcknowledgeAdminTOTP(h.DB, admin.ID, req.AcknowledgementID); err != nil {
+		totpJSON(w, http.StatusConflict, false, Translate(r, "errors.admin.totp.setup_missing"), nil)
 		return
 	}
 	logAdminTOTPEvent(r, admin.ID, "admin.totp_enabled")
 	if !strings.Contains(r.Header.Get("Content-Type"), "application/json") {
-		h.renderSecurity(w, r, admin, false, nil, keys, Translate(r, "success.admin.totp.enabled"))
+		http.Redirect(w, r, adminPagePath(r, "/"+admin.Username+"/profile/security"), http.StatusSeeOther)
 		return
 	}
-	totpJSON(w, http.StatusOK, true, "", map[string]interface{}{"recovery_keys": keys})
+	totpJSON(w, http.StatusOK, true, "", map[string]interface{}{"enabled": true})
 }
 
 // RegenerateRecoveryKeys replaces all codes after a valid current TOTP code.
@@ -241,13 +263,22 @@ func logAdminTOTPEvent(r *http.Request, adminID int64, action string) {
 	}
 }
 
-func (h *AdminTOTPHandler) renderSecurity(w http.ResponseWriter, r *http.Request, admin *model.Admin, showSetup bool, setup map[string]interface{}, keys []string, message string) {
+func (h *AdminTOTPHandler) renderSecurity(w http.ResponseWriter, r *http.Request, admin *model.Admin, showSetup bool, setup map[string]interface{}, keys []string, message string, acknowledgementIDs ...string) {
 	status, err := model.AdminTOTPStatusFor(h.DB, admin.ID)
 	if err != nil {
 		http.Error(w, Translate(r, "errors.admin.totp.status_failed"), http.StatusInternalServerError)
 		return
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_totp.tmpl", AdminTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.totp.title"), "page": "profile-security", "breadcrumb": Translate(r, "admin.totp.title"), "totp": status, "show_setup": showSetup, "setup": setup, "recovery_keys": keys, "success": message}))
+	passkeys, err := ListAdminPasskeys(h.DB, admin.ID)
+	if err != nil {
+		http.Error(w, Translate(r, "errors.admin.totp.status_failed"), http.StatusInternalServerError)
+		return
+	}
+	acknowledgementID := ""
+	if len(acknowledgementIDs) > 0 {
+		acknowledgementID = acknowledgementIDs[0]
+	}
+	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_totp.tmpl", AdminTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.totp.title"), "page": "profile-security", "breadcrumb": Translate(r, "admin.totp.title"), "totp": status, "passkeys": passkeys, "show_setup": showSetup, "setup": setup, "recovery_keys": keys, "acknowledgement_id": acknowledgementID, "success": message}))
 }
 
 // VerifyAdminTOTP is the login-flow verification entry point.
@@ -282,6 +313,12 @@ func decodeAdminTOTPRequest(w http.ResponseWriter, r *http.Request, dst interfac
 		Code string `json:"code"`
 	}:
 		req.Code = r.Form.Get("code")
+	case *struct {
+		AcknowledgementID string `json:"acknowledgement_id"`
+		Acknowledged      bool   `json:"acknowledged"`
+	}:
+		req.AcknowledgementID = r.Form.Get("acknowledgement_id")
+		req.Acknowledged = r.Form.Get("acknowledged") == "true" || r.Form.Get("acknowledged") == "on"
 	case *struct {
 		Code           string `json:"code"`
 		UseRecoveryKey bool   `json:"use_recovery_key"`

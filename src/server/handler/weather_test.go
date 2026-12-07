@@ -2,12 +2,15 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/service"
 )
 
 // newWeatherTestContext builds a bare GET request/recorder pair, mirroring
@@ -62,6 +65,31 @@ func TestWeatherHandler_HandleRoot_NotInitialized(t *testing.T) {
 			t.Fatalf("status = %d, want %d; body=%s", w.Code, http.StatusServiceUnavailable, w.Body.String())
 		}
 	})
+}
+
+func TestWeatherHandler_HandleRootUsesBrowserFallbackWithoutLocation(t *testing.T) {
+	SetInitStatus(true, true, true)
+	t.Cleanup(func() { SetInitStatus(false, false, false) })
+	previousRenderer := middleware.RenderHTML
+	var renderedTemplate string
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, _ map[string]interface{}) {
+		renderedTemplate = name
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	r, w := newWeatherTestContext("/")
+	r.Header.Set("User-Agent", "Mozilla/5.0")
+	r.Header.Set("Accept", "text/html")
+	ctx, cancel := context.WithCancel(r.Context())
+	cancel()
+	r = r.WithContext(ctx)
+	enhancer := service.NewLocationEnhancer(nil)
+	h := NewWeatherHandler(service.NewWeatherService(enhancer, nil), enhancer)
+	h.HandleRoot(w, r)
+	if w.Code != http.StatusOK || renderedTemplate != "page/index.tmpl" {
+		t.Fatalf("root browser fallback = status %d, template %q; want 200 page/index.tmpl", w.Code, renderedTemplate)
+	}
 }
 
 // isGPSCoordinates is a pure parser with no service dependency, so it's
@@ -220,6 +248,28 @@ func TestWeatherHandler_handleError(t *testing.T) {
 				t.Errorf("body = %q, want it to contain %q", w.Body.String(), tt.wantSubstr)
 			}
 		})
+	}
+}
+
+func TestWeatherHandler_handleErrorBrowserHidesProviderDetails(t *testing.T) {
+	h := NewWeatherHandler(nil, nil)
+	r, w := newWeatherTestContext("/")
+	originalRenderHTML := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, data map[string]interface{}) {
+		w.WriteHeader(status)
+		_, _ = fmt.Fprint(w, data["error"])
+	}
+	t.Cleanup(func() { middleware.RenderHTML = originalRenderHTML })
+	h.handleError(w, r, errString(`failed to fetch weather data: Get "https://provider.example.test/forecast?token=secret": offline`), "", true)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", w.Code)
+	}
+	if strings.Contains(w.Body.String(), "provider.example.test") || strings.Contains(w.Body.String(), "token=secret") {
+		t.Fatal("browser weather error exposed provider request details")
+	}
+	if !strings.Contains(w.Body.String(), Translate(r, "error.unexpected")) {
+		t.Fatalf("browser response did not show the translated generic error: %s", w.Body.String())
 	}
 }
 

@@ -1,20 +1,8 @@
-<!DOCTYPE html>
-<html lang="{{if .server.Lang}}{{.server.Lang}}{{else}}en{{end}}" dir="{{if eq (printf "%v" .server.Lang) "ar"}}rtl{{else}}ltr{{end}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{.Title}} - {{t .server.Lang "history.page_title_suffix"}}</title>
-    <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/public.css"}}">
-    <script src="{{asset "/static/js/app.js"}}" defer></script>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📊</text></svg>">
-</head>
-<body>
-<a href="#main-content" class="skip-link">{{t .server.Lang "aria.skip_to_main"}}</a>
-<a href="#navigation" class="skip-link">{{t .server.Lang "aria.skip_to_nav"}}</a>
+{{template "head" .}}
+
+
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
     <div>
         <header class="page-header"><h1 class="page-title">📊 {{t .server.Lang "history.page_heading"}}</h1></header>
@@ -37,7 +25,7 @@
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <div class="form-row">
                 <div class="form-group">
-                    <label for="location">
+                    <label for="location" class="form-group-label">
                         📍 {{t .server.Lang "label.location"}}
                         <span aria-hidden="true">*</span>
                     </label>
@@ -51,14 +39,14 @@
                         aria-required="true"
                         aria-describedby="location-help"
                         autocomplete="off"
-                    >
-                    <small id="location-help">
+                     class="input">
+                    <small id="location-help" class="form-group-help">
                         {{t .server.Lang "history.location_help"}}
                     </small>
                 </div>
 
                 <div class="form-group">
-                    <label for="date">
+                    <label for="date" class="form-group-label">
                         📅 {{t .server.Lang "history.date_label"}}
                         <span aria-hidden="true">*</span>
                     </label>
@@ -72,14 +60,14 @@
                         aria-required="true"
                         aria-describedby="date-help"
                         pattern="^(0?[1-9]|1[0-2])/(0?[1-9]|[12][0-9]|3[01])(/\d{4})?$"
-                        title="{{t .server.Lang "history.date_title"}}">
-                    <small id="date-help">
+                        title="{{t .server.Lang "history.date_title"}}" class="input">
+                    <small id="date-help" class="form-group-help">
                         {{t .server.Lang "history.date_help"}} {{.StartYear}}.
                     </small>
                 </div>
 
                 <div class="form-group">
-                    <label for="years">
+                    <label for="years" class="form-group-label">
                         🔢 {{t .server.Lang "history.years_label"}}
                     </label>
                     <input
@@ -93,14 +81,14 @@
                         aria-valuemin="{{.MinYears}}"
                         aria-valuemax="{{.MaxYears}}"
                         aria-valuenow="{{.DefaultYears}}"
-                    >
-                    <small id="years-help">
+                     class="input">
+                    <small id="years-help" class="form-group-help">
                         {{t .server.Lang "history.years_help"}} ({{.MinYears}}-{{.MaxYears}}). {{t .server.Lang "history.default_label"}}: {{.DefaultYears}}
                     </small>
                 </div>
             </div>
 
-            <button type="submit" class="submit-button" aria-label="{{t .server.Lang "history.search_button_aria"}}">
+            <button type="submit" class="btn btn-primary" aria-label="{{t .server.Lang "history.search_button_aria"}}">
                 🔍 {{t .server.Lang "history.search_button"}}
             </button>
         </form>
@@ -113,51 +101,51 @@
 
                 <div class="stats-grid">
                     <div class="stat-card" role="article" aria-labelledby="warmest-year-label">
-                        <h3 id="warmest-year-label">{{t .server.Lang "history.warmest_year_label"}}</h3>
-                        <div class="value">{{.Historical.Stats.WarmestYear}}</div>
-                        <div class="label">{{printf "%.1f" .Historical.Stats.MaxTempEver}}°</div>
+                        <h3 id="warmest-year-label" class="stat-card-title">{{t .server.Lang "history.warmest_year_label"}}</h3>
+                        <div class="stat-card-value">{{.Historical.Stats.WarmestYear}}</div>
+                        <div class="stat-card-label">{{printf "%.1f" .Historical.Stats.MaxTempEver}}°</div>
                     </div>
 
                     <div class="stat-card" role="article" aria-labelledby="coldest-year-label">
-                        <h3 id="coldest-year-label">{{t .server.Lang "history.coldest_year_label"}}</h3>
-                        <div class="value">{{.Historical.Stats.ColdestYear}}</div>
-                        <div class="label">{{printf "%.1f" .Historical.Stats.MinTempEver}}°</div>
+                        <h3 id="coldest-year-label" class="stat-card-title">{{t .server.Lang "history.coldest_year_label"}}</h3>
+                        <div class="stat-card-value">{{.Historical.Stats.ColdestYear}}</div>
+                        <div class="stat-card-label">{{printf "%.1f" .Historical.Stats.MinTempEver}}°</div>
                     </div>
 
                     <div class="stat-card" role="article" aria-labelledby="wettest-year-label">
-                        <h3 id="wettest-year-label">{{t .server.Lang "history.wettest_year_label"}}</h3>
-                        <div class="value">{{.Historical.Stats.WettestYear}}</div>
-                        <div class="label">{{printf "%.1f" .Historical.Stats.MaxPrecipitation}} mm</div>
+                        <h3 id="wettest-year-label" class="stat-card-title">{{t .server.Lang "history.wettest_year_label"}}</h3>
+                        <div class="stat-card-value">{{.Historical.Stats.WettestYear}}</div>
+                        <div class="stat-card-label">{{printf "%.1f" .Historical.Stats.MaxPrecipitation}} mm</div>
                     </div>
 
                     <div class="stat-card" role="article" aria-labelledby="driest-year-label">
-                        <h3 id="driest-year-label">{{t .server.Lang "history.driest_year_label"}}</h3>
-                        <div class="value">{{.Historical.Stats.DriestYear}}</div>
-                        <div class="label">{{t .server.Lang "history.no_rain_label"}}</div>
+                        <h3 id="driest-year-label" class="stat-card-title">{{t .server.Lang "history.driest_year_label"}}</h3>
+                        <div class="stat-card-value">{{.Historical.Stats.DriestYear}}</div>
+                        <div class="stat-card-label">{{t .server.Lang "history.no_rain_label"}}</div>
                     </div>
 
                     <div class="stat-card" role="article" aria-labelledby="avg-high-label">
-                        <h3 id="avg-high-label">{{t .server.Lang "history.avg_high_label"}}</h3>
-                        <div class="value">{{printf "%.1f" .Historical.Stats.AvgTempMax}}°</div>
-                        <div class="label">{{t .server.Lang "history.across_all_years_label"}}</div>
+                        <h3 id="avg-high-label" class="stat-card-title">{{t .server.Lang "history.avg_high_label"}}</h3>
+                        <div class="stat-card-value">{{printf "%.1f" .Historical.Stats.AvgTempMax}}°</div>
+                        <div class="stat-card-label">{{t .server.Lang "history.across_all_years_label"}}</div>
                     </div>
 
                     <div class="stat-card" role="article" aria-labelledby="avg-low-label">
-                        <h3 id="avg-low-label">{{t .server.Lang "history.avg_low_label"}}</h3>
-                        <div class="value">{{printf "%.1f" .Historical.Stats.AvgTempMin}}°</div>
-                        <div class="label">{{t .server.Lang "history.across_all_years_label"}}</div>
+                        <h3 id="avg-low-label" class="stat-card-title">{{t .server.Lang "history.avg_low_label"}}</h3>
+                        <div class="stat-card-value">{{printf "%.1f" .Historical.Stats.AvgTempMin}}°</div>
+                        <div class="stat-card-label">{{t .server.Lang "history.across_all_years_label"}}</div>
                     </div>
 
                     <div class="stat-card" role="article" aria-labelledby="avg-precip-label">
-                        <h3 id="avg-precip-label">{{t .server.Lang "history.avg_precip_label"}}</h3>
-                        <div class="value">{{printf "%.1f" .Historical.Stats.AvgPrecipitation}}</div>
-                        <div class="label">{{t .server.Lang "history.mm_per_year_label"}}</div>
+                        <h3 id="avg-precip-label" class="stat-card-title">{{t .server.Lang "history.avg_precip_label"}}</h3>
+                        <div class="stat-card-value">{{printf "%.1f" .Historical.Stats.AvgPrecipitation}}</div>
+                        <div class="stat-card-label">{{t .server.Lang "history.mm_per_year_label"}}</div>
                     </div>
 
                     <div class="stat-card" role="article" aria-labelledby="total-years-label">
-                        <h3 id="total-years-label">{{t .server.Lang "history.total_years_label"}}</h3>
-                        <div class="value">{{.Historical.Stats.TotalYears}}</div>
-                        <div class="label">{{t .server.Lang "history.data_points_label"}}</div>
+                        <h3 id="total-years-label" class="stat-card-title">{{t .server.Lang "history.total_years_label"}}</h3>
+                        <div class="stat-card-value">{{.Historical.Stats.TotalYears}}</div>
+                        <div class="stat-card-label">{{t .server.Lang "history.data_points_label"}}</div>
                     </div>
                 </div>
             </div>
@@ -167,8 +155,8 @@
                 <h2 id="yearly-data-heading">📋 {{t .server.Lang "history.yearly_data_heading"}}</h2>
                 <div class="table-wrapper table-scroll">
                 <table class="year-data-table data-table" role="table" aria-label="{{t .server.Lang "history.yearly_data_table_aria"}}">
-                    <thead>
-                        <tr role="row">
+                    <thead class="year-data-table-head">
+                        <tr class="year-data-table-row" role="row">
                             <th role="columnheader" scope="col">{{t .server.Lang "history.th_year"}}</th>
                             <th role="columnheader" scope="col">{{t .server.Lang "index.th_date"}}</th>
                             <th role="columnheader" scope="col">{{t .server.Lang "history.th_high"}}</th>
@@ -181,7 +169,7 @@
                     </thead>
                     <tbody>
                     {{range $index, $year := .Historical.Years}}
-                        <tr role="row"
+                        <tr class="year-data-table-row" role="row"
                             {{if eq $year.Year $.Historical.Stats.WarmestYear}}class="warmest-year" aria-label="{{t $.server.Lang "history.warmest_year_aria"}}"{{end}}
                             {{if eq $year.Year $.Historical.Stats.ColdestYear}}class="coldest-year" aria-label="{{t $.server.Lang "history.coldest_year_aria"}}"{{end}}
                             {{if eq $year.Year $.Historical.Stats.WettestYear}}class="wettest-year" aria-label="{{t $.server.Lang "history.wettest_year_aria"}}"{{end}}
@@ -215,4 +203,6 @@
 
       </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}

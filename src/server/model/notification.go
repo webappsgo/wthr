@@ -390,6 +390,17 @@ func (m *UserNotificationModel) DeleteUserNotification(id string, userID int) er
 	return nil
 }
 
+// DeleteAllForUser clears one owner's notification center without touching
+// audit records or notifications belonging to other users.
+func (m *UserNotificationModel) DeleteAllForUser(userID int) error {
+	if userID <= 0 {
+		return fmt.Errorf("invalid user ID")
+	}
+	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite,
+		"DELETE FROM user_notifications WHERE user_id = ?", userID)
+	return err
+}
+
 // CleanupExpired deletes expired notifications
 // The expiry test runs in Go against a UTC cutoff rather than as an SQL
 // comparison against a local time.Now(): stored timestamps can still be in the
@@ -720,6 +731,12 @@ func (m *AdminNotificationModel) DeleteAdminNotification(id string, adminID int)
 	}
 
 	return nil
+}
+
+func (m *AdminNotificationModel) DeleteAllForAdmin(adminID int) error {
+	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite,
+		`DELETE FROM admin_notifications WHERE admin_id = ?`, adminID)
+	return err
 }
 
 // CleanupExpired deletes expired notifications

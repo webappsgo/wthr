@@ -64,3 +64,11 @@ func LogError(format string, v ...interface{}) {
 
 	log.Printf("[ERROR] "+format, v...)
 }
+
+// LogScheduler writes scheduler events through the process logger without
+// sending them to stdout or stderr. Scheduler runs are recorded in log files.
+func LogScheduler(level, format string, v ...interface{}) {
+	if l := currentProcessLogger(); l != nil {
+		l.SchedulerLog(level, format, v...)
+	}
+}

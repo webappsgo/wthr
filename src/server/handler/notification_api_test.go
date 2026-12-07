@@ -29,6 +29,39 @@ func newNotificationAPIHandlers(t *testing.T) *NotificationAPIHandlers {
 	return NewNotificationAPIHandlers(svc, nil)
 }
 
+func TestNotificationAPIHandlers_ClearUserNotifications(t *testing.T) {
+	usersDB := newTestUsersDB(t)
+	if _, err := usersDB.Exec(`INSERT INTO users (id, username, email, password_hash) VALUES
+		(1, 'alice', 'alice@example.test', 'hash'),
+		(2, 'bob', 'bob@example.test', 'hash')`); err != nil {
+		t.Fatalf("seed users: %v", err)
+	}
+	serverDB := newTestServerDB(t)
+	notificationSvc := service.NewNotificationService(storeForDB(usersDB), storeForDB(serverDB), service.NewWebSocketHub())
+	for _, userID := range []int{1, 1, 2} {
+		if _, err := notificationSvc.UserNotif.CreateUserNotification(userID, model.NotificationTypeInfo, model.NotificationDisplayCenter, "Title", "Message", nil); err != nil {
+			t.Fatalf("create notification for user %d: %v", userID, err)
+		}
+	}
+	h := NewNotificationAPIHandlers(notificationSvc, nil)
+	r, w := newAPIRequest(t, http.MethodDelete, "/api/v1/users/notifications", nil)
+	r = setUserIDContext(r, 1)
+	h.ClearUserNotifications(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var userOne, userTwo int
+	if err := usersDB.QueryRow(`SELECT COUNT(*) FROM user_notifications WHERE user_id = 1`).Scan(&userOne); err != nil {
+		t.Fatal(err)
+	}
+	if err := usersDB.QueryRow(`SELECT COUNT(*) FROM user_notifications WHERE user_id = 2`).Scan(&userTwo); err != nil {
+		t.Fatal(err)
+	}
+	if userOne != 0 || userTwo != 1 {
+		t.Fatalf("remaining notifications: user 1=%d user 2=%d, want 0 and 1", userOne, userTwo)
+	}
+}
+
 // newAPIRequest builds a request/recorder pair for direct handler
 // invocation, encoding non-string bodies as JSON and passing string bodies
 // through verbatim (used to exercise malformed-JSON test cases).
@@ -239,9 +272,8 @@ func TestNotificationAPIHandlers_DeleteUserNotification(t *testing.T) {
 	}
 }
 
-// GetUserNotificationPreferences returns library defaults when no row
-// exists yet; UpdateUserNotificationPreferences round-trips them, including
-// the toast-duration validation boundaries.
+// GetUserNotificationPreferences returns event defaults and keeps required
+// Security events enabled when the user has no stored preference row.
 func TestNotificationAPIHandlers_UserPreferences(t *testing.T) {
 	h := newNotificationAPIHandlers(t)
 
@@ -254,21 +286,16 @@ func TestNotificationAPIHandlers_UserPreferences(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(w.Body.String(), `"enable_toast": true`) {
-			t.Errorf("body = %s, want default enable_toast:true", w.Body.String())
+		if !strings.Contains(w.Body.String(), `"webui"`) || !strings.Contains(w.Body.String(), `"password_changed": true`) {
+			t.Errorf("body = %s, want per-event WebUI preferences and required security events", w.Body.String())
 		}
 	})
 
 	t.Run("update success", func(t *testing.T) {
-		body := model.NotificationPreferences{
-			EnableToast:          true,
-			EnableBanner:         false,
-			EnableCenter:         true,
-			EnableSound:          true,
-			ToastDurationSuccess: 5,
-			ToastDurationInfo:    5,
-			ToastDurationWarning: 10,
-		}
+		body := map[string]interface{}{"notifications": map[string]interface{}{
+			"webui": map[string]bool{"profile_updated": false},
+			"email": map[string]bool{},
+		}}
 		r, w := newAPIRequest(t, http.MethodPatch, "/api/v1/user/notifications/preferences", body)
 		r = setUserIDContext(r, 1)
 
@@ -279,13 +306,8 @@ func TestNotificationAPIHandlers_UserPreferences(t *testing.T) {
 		}
 	})
 
-	t.Run("update rejects toast duration outside 1-60", func(t *testing.T) {
-		body := model.NotificationPreferences{
-			ToastDurationSuccess: 999,
-			ToastDurationInfo:    5,
-			ToastDurationWarning: 10,
-		}
-		r, w := newAPIRequest(t, http.MethodPatch, "/api/v1/user/notifications/preferences", body)
+	t.Run("update rejects missing notification maps", func(t *testing.T) {
+		r, w := newAPIRequest(t, http.MethodPatch, "/api/v1/user/notifications/preferences", map[string]interface{}{"other": true})
 		r = setUserIDContext(r, 1)
 
 		h.UpdateUserNotificationPreferences(w, r)
@@ -425,14 +447,10 @@ func TestNotificationAPIHandlers_AdminPreferences(t *testing.T) {
 	})
 
 	t.Run("update success", func(t *testing.T) {
-		body := model.NotificationPreferences{
-			EnableToast:          true,
-			EnableBanner:         true,
-			EnableCenter:         true,
-			ToastDurationSuccess: 5,
-			ToastDurationInfo:    5,
-			ToastDurationWarning: 10,
-		}
+		body := map[string]interface{}{"notifications": map[string]interface{}{
+			"webui": map[string]bool{"ssl_renewed": false},
+			"email": map[string]bool{},
+		}}
 		r, w := newAPIRequest(t, http.MethodPatch, "/api/v1/server/administration/admin/notifications/preferences", body)
 		r = setAdminIDContext(r, 1)
 
@@ -443,12 +461,8 @@ func TestNotificationAPIHandlers_AdminPreferences(t *testing.T) {
 		}
 	})
 
-	t.Run("update rejects out-of-range toast duration", func(t *testing.T) {
-		body := model.NotificationPreferences{
-			ToastDurationSuccess: 0,
-			ToastDurationInfo:    5,
-			ToastDurationWarning: 10,
-		}
+	t.Run("update rejects missing notification maps", func(t *testing.T) {
+		body := map[string]bool{"legacy": true}
 		r, w := newAPIRequest(t, http.MethodPatch, "/api/v1/server/administration/admin/notifications/preferences", body)
 		r = setAdminIDContext(r, 1)
 

@@ -2,12 +2,14 @@ package handler
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/pquerna/otp/totp"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
 )
@@ -16,6 +18,11 @@ import (
 // in-memory users.db and returns the raw DB handle for seeding/assertions.
 func newTwoFactorTestHandler(t *testing.T) (*TwoFactorHandler, *sql.DB) {
 	t.Helper()
+	previousConfig := config.GetGlobalConfig()
+	testConfig := config.DefaultAppConfig()
+	testConfig.Server.Security.EncryptionKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	config.SetGlobalConfig(testConfig)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
 	serverDB := newTestServerDB(t)
 	usersDB := newTestUsersDB(t)
 	setGlobalTestDualDB(t, serverDB, usersDB)
@@ -29,15 +36,31 @@ func seedTwoFactorUser(t *testing.T, db *sql.DB, username, email, password strin
 	t.Helper()
 	id := seedAuthUser(t, db, username, email, password)
 	if enabled {
-		if _, err := db.Exec(`UPDATE users SET two_factor_enabled = 1, two_factor_secret = ? WHERE id = ?`, secret, id); err != nil {
-			t.Fatalf("enable 2fa: %v", err)
-		}
+		seedActiveUserTOTP(t, db, id, secret)
 	}
 	user, err := (&models.UserModel{Store: storeForDB(db)}).GetByID(id)
 	if err != nil {
 		t.Fatalf("load seeded user: %v", err)
 	}
 	return user
+}
+
+func seedActiveUserTOTP(t *testing.T, db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, userID int64, secret string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO totp_secrets (user_type, user_id, secret, state) VALUES ('user', ?, ?, 'active')`, userID, secret); err != nil {
+		t.Fatalf("enable 2fa: %v", err)
+	}
+}
+
+func testUserTOTPEnabled(t *testing.T, db *sql.DB, userID int64) bool {
+	t.Helper()
+	var enabled bool
+	if err := db.QueryRow(`SELECT CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type='user' AND user_id=? AND state='active') THEN 1 ELSE 0 END`, userID).Scan(&enabled); err != nil {
+		t.Fatalf("query user TOTP state: %v", err)
+	}
+	return enabled
 }
 
 // TestGetTwoFactorStatus covers the authenticated status payload (with and
@@ -69,63 +92,96 @@ func TestGetTwoFactorStatus(t *testing.T) {
 	})
 }
 
-// TestSetupTwoFactor covers generating a fresh TOTP secret and the
-// already-enabled 400 guard.
-func TestSetupTwoFactor(t *testing.T) {
+// TestStartTwoFactorSetup covers password-gated server-side pending setup.
+func TestStartTwoFactorSetup(t *testing.T) {
 	t.Run("unauthenticated returns 401", func(t *testing.T) {
 		h, _ := newTwoFactorTestHandler(t)
-		c, w := newTestContextJSON(t, http.MethodGet, "/api/v1/users/security/2fa/setup", nil)
-		h.SetupTwoFactor(w, c)
+		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/start", map[string]string{"current_password": "correcthorse123"})
+		h.StartTwoFactorSetup(w, c)
 		if w.Code != http.StatusUnauthorized {
 			t.Fatalf("status = %d, want 401", w.Code)
 		}
 	})
 
-	t.Run("not-yet-enabled user gets a new secret", func(t *testing.T) {
+	t.Run("valid password creates pending setup without enabling 2FA", func(t *testing.T) {
 		h, db := newTwoFactorTestHandler(t)
 		user := seedTwoFactorUser(t, db, "setupuser", "setupuser@example.com", "correcthorse123", false, "")
 
-		c, w := newTestContextJSON(t, http.MethodGet, "/api/v1/users/security/2fa/setup", nil)
+		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/start", map[string]string{"current_password": "correcthorse123"})
 		c = withReqCtxValue(c, middleware.UserContextKey, user)
-		h.SetupTwoFactor(w, c)
+		h.StartTwoFactorSetup(w, c)
 
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
+		var payload map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode setup response: %v", err)
+		}
+		if payload["status"] != "pending_setup" || payload["secret"] == "" || payload["qr_code"] == "" {
+			t.Fatalf("response = %v, want pending setup with secret and QR code", payload)
+		}
+		var enabled bool
+		if err := db.QueryRow(`SELECT CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type='user' AND user_id=? AND state='active') THEN 1 ELSE 0 END`, user.ID).Scan(&enabled); err != nil {
+			t.Fatalf("query 2FA flag: %v", err)
+		}
+		if enabled {
+			t.Fatal("starting setup must not enable 2FA")
+		}
+		var state string
+		if err := db.QueryRow(`SELECT state FROM totp_secrets WHERE user_type='user' AND user_id = ?`, user.ID).Scan(&state); err != nil {
+			t.Fatalf("query pending setup: %v", err)
+		}
+		if state != "pending_setup" {
+			t.Fatalf("pending state = %q, want pending_setup", state)
+		}
 	})
 
-	t.Run("already-enabled user is rejected with 400", func(t *testing.T) {
+	t.Run("wrong password is rejected", func(t *testing.T) {
 		h, db := newTwoFactorTestHandler(t)
-		user := seedTwoFactorUser(t, db, "setupuser2", "setupuser2@example.com", "correcthorse123", true, "JBSWY3DPEHPK3PXP")
+		user := seedTwoFactorUser(t, db, "setupuser2", "setupuser2@example.com", "correcthorse123", false, "")
 
-		c, w := newTestContextJSON(t, http.MethodGet, "/api/v1/users/security/2fa/setup", nil)
+		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/start", map[string]string{"current_password": "wrong"})
 		c = withReqCtxValue(c, middleware.UserContextKey, user)
-		h.SetupTwoFactor(w, c)
+		h.StartTwoFactorSetup(w, c)
 
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401; body=%s", w.Code, w.Body.String())
+		}
+		var count int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM recovery_acknowledgements WHERE user_type='user' AND user_id = ?`, user.ID).Scan(&count); err != nil {
+			t.Fatalf("query pending setup count: %v", err)
+		}
+		if count != 0 {
+			t.Fatalf("pending setup count = %d after rejected password, want 0", count)
+		}
+	})
+
+	t.Run("legacy password field is rejected", func(t *testing.T) {
+		h, db := newTwoFactorTestHandler(t)
+		user := seedTwoFactorUser(t, db, "setupuser3", "setupuser3@example.com", "correcthorse123", false, "")
+		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/start", map[string]string{"password": "correcthorse123"})
+		c = withReqCtxValue(c, middleware.UserContextKey, user)
+		h.StartTwoFactorSetup(w, c)
 		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+			t.Fatalf("status = %d, want 400 for missing current_password; body=%s", w.Code, w.Body.String())
 		}
 	})
 }
 
-// TestEnableTwoFactor covers the real-TOTP-code success path, an invalid
-// code, and a malformed request body.
+// TestEnableTwoFactor covers recovery-key delivery, acknowledgement gating,
+// invalid and expired setup, and replay rejection.
 func TestEnableTwoFactor(t *testing.T) {
-	secret := "JBSWY3DPEHPK3PXP"
-
-	t.Run("valid code enables 2FA and returns recovery keys", func(t *testing.T) {
+	t.Run("valid code returns keys and acknowledgement activates TOTP", func(t *testing.T) {
 		h, db := newTwoFactorTestHandler(t)
 		user := seedTwoFactorUser(t, db, "enableuser", "enableuser@example.com", "correcthorse123", false, "")
+		secret := startTwoFactorSetupForTest(t, h, user)
 		code, err := totp.GenerateCode(secret, time.Now())
 		if err != nil {
 			t.Fatalf("generate totp code: %v", err)
 		}
 
-		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/enable", map[string]string{
-			"secret":   secret,
-			"code":     code,
-			"password": "correcthorse123",
-		})
+		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/verify", map[string]string{"code": code})
 		c = withReqCtxValue(c, middleware.UserContextKey, user)
 		h.EnableTwoFactor(w, c)
 
@@ -133,23 +189,48 @@ func TestEnableTwoFactor(t *testing.T) {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
 		var enabled bool
-		if err := db.QueryRow(`SELECT two_factor_enabled FROM users WHERE id = ?`, user.ID).Scan(&enabled); err != nil {
+		if err := db.QueryRow(`SELECT CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type='user' AND user_id=? AND state='active') THEN 1 ELSE 0 END`, user.ID).Scan(&enabled); err != nil {
 			t.Fatalf("query 2fa flag: %v", err)
 		}
+		if enabled {
+			t.Fatalf("expected TOTP to remain pending until recovery-key acknowledgement")
+		}
+		var payload map[string]interface{}
+		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode pending response: %v", err)
+		}
+		if payload["status"] != "pending_ack" || payload["acknowledgement_id"] == "" {
+			t.Fatalf("response = %v, want pending acknowledgement", payload)
+		}
+		keys, ok := payload["recovery_keys"].([]interface{})
+		if !ok || len(keys) != 10 {
+			t.Fatalf("recovery_keys = %v, want 10 one-time keys", payload["recovery_keys"])
+		}
+		ackID := payload["acknowledgement_id"].(string)
+		ackReq, ackResp := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/recovery-keys/ack", map[string]interface{}{"acknowledgement_id": ackID, "acknowledged": true})
+		ackReq = withReqCtxValue(ackReq, middleware.UserContextKey, user)
+		(&PasskeyHandler{DB: h.DB}).AcknowledgeRecoveryKeys(ackResp, ackReq)
+		if ackResp.Code != http.StatusOK {
+			t.Fatalf("ack status = %d, want 200; body=%s", ackResp.Code, ackResp.Body.String())
+		}
+		enabled = testUserTOTPEnabled(t, db, user.ID)
 		if !enabled {
-			t.Fatalf("expected two_factor_enabled = true after successful enable")
+			t.Fatal("acknowledgement must activate TOTP")
+		}
+		ackReq, ackResp = newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/recovery-keys/ack", map[string]interface{}{"acknowledgement_id": ackID, "acknowledged": true})
+		ackReq = withReqCtxValue(ackReq, middleware.UserContextKey, user)
+		(&PasskeyHandler{DB: h.DB}).AcknowledgeRecoveryKeys(ackResp, ackReq)
+		if ackResp.Code != http.StatusConflict {
+			t.Fatalf("replayed acknowledgement status = %d, want 409", ackResp.Code)
 		}
 	})
 
 	t.Run("invalid code is rejected with 400", func(t *testing.T) {
 		h, db := newTwoFactorTestHandler(t)
 		user := seedTwoFactorUser(t, db, "enableuser2", "enableuser2@example.com", "correcthorse123", false, "")
+		startTwoFactorSetupForTest(t, h, user)
 
-		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/enable", map[string]string{
-			"secret":   secret,
-			"code":     "000000",
-			"password": "correcthorse123",
-		})
+		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/verify", map[string]string{"code": "000000"})
 		c = withReqCtxValue(c, middleware.UserContextKey, user)
 		h.EnableTwoFactor(w, c)
 
@@ -158,46 +239,72 @@ func TestEnableTwoFactor(t *testing.T) {
 		}
 	})
 
-	t.Run("wrong password is rejected with 401", func(t *testing.T) {
+	t.Run("verification cannot be replayed", func(t *testing.T) {
 		h, db := newTwoFactorTestHandler(t)
-		user := seedTwoFactorUser(t, db, "enableuser4", "enableuser4@example.com", "correcthorse123", false, "")
+		user := seedTwoFactorUser(t, db, "enableuser3", "enableuser3@example.com", "correcthorse123", false, "")
+		secret := startTwoFactorSetupForTest(t, h, user)
 		code, err := totp.GenerateCode(secret, time.Now())
 		if err != nil {
 			t.Fatalf("generate totp code: %v", err)
 		}
+		for i := 0; i < 2; i++ {
+			c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/verify", map[string]string{"code": code})
+			c = withReqCtxValue(c, middleware.UserContextKey, user)
+			h.EnableTwoFactor(w, c)
+			want := http.StatusOK
+			if i == 1 {
+				want = http.StatusConflict
+			}
+			if w.Code != want {
+				t.Fatalf("verification %d status = %d, want %d; body=%s", i+1, w.Code, want, w.Body.String())
+			}
+		}
+		enabled := testUserTOTPEnabled(t, db, user.ID)
+		if enabled {
+			t.Fatal("replayed verification must not activate TOTP")
+		}
+	})
 
-		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/enable", map[string]string{
-			"secret":   secret,
-			"code":     code,
-			"password": "totallywrong",
-		})
+	t.Run("expired pending setup fails closed", func(t *testing.T) {
+		h, db := newTwoFactorTestHandler(t)
+		user := seedTwoFactorUser(t, db, "enableuser4", "enableuser4@example.com", "correcthorse123", false, "")
+		secret := startTwoFactorSetupForTest(t, h, user)
+		if _, err := db.Exec(`UPDATE totp_secrets SET pending_expires_at = ? WHERE user_type = 'user' AND user_id = ?`, time.Now().Add(-time.Minute).Unix(), user.ID); err != nil {
+			t.Fatalf("expire pending setup: %v", err)
+		}
+		code, err := totp.GenerateCode(secret, time.Now())
+		if err != nil {
+			t.Fatalf("generate totp code: %v", err)
+		}
+		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/verify", map[string]string{"code": code})
 		c = withReqCtxValue(c, middleware.UserContextKey, user)
 		h.EnableTwoFactor(w, c)
-
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409; body=%s", w.Code, w.Body.String())
 		}
 		var enabled bool
-		if err := db.QueryRow(`SELECT two_factor_enabled FROM users WHERE id = ?`, user.ID).Scan(&enabled); err != nil {
-			t.Fatalf("query 2fa flag: %v", err)
+		if err := db.QueryRow(`SELECT CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type='user' AND user_id=? AND state='active') THEN 1 ELSE 0 END`, user.ID).Scan(&enabled); err != nil {
+			t.Fatalf("query 2FA flag: %v", err)
 		}
 		if enabled {
-			t.Fatalf("expected two_factor_enabled to stay false after a rejected password")
+			t.Fatal("expired setup must not activate TOTP")
 		}
 	})
+}
 
-	t.Run("missing fields fail JSON binding with 400", func(t *testing.T) {
-		h, db := newTwoFactorTestHandler(t)
-		user := seedTwoFactorUser(t, db, "enableuser3", "enableuser3@example.com", "correcthorse123", false, "")
-
-		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/enable", map[string]string{})
-		c = withReqCtxValue(c, middleware.UserContextKey, user)
-		h.EnableTwoFactor(w, c)
-
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-		}
-	})
+func startTwoFactorSetupForTest(t *testing.T, h *TwoFactorHandler, user *models.User) string {
+	t.Helper()
+	c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/start", map[string]string{"current_password": "correcthorse123"})
+	c = withReqCtxValue(c, middleware.UserContextKey, user)
+	h.StartTwoFactorSetup(w, c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("start setup status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode setup response: %v", err)
+	}
+	return payload["secret"]
 }
 
 // TestDisableTwoFactor covers the password-verified success path and the
@@ -206,9 +313,14 @@ func TestDisableTwoFactor(t *testing.T) {
 	t.Run("correct password disables 2FA", func(t *testing.T) {
 		h, db := newTwoFactorTestHandler(t)
 		user := seedTwoFactorUser(t, db, "disableuser", "disableuser@example.com", "correcthorse123", true, "JBSWY3DPEHPK3PXP")
+		code, err := totp.GenerateCode("JBSWY3DPEHPK3PXP", time.Now())
+		if err != nil {
+			t.Fatalf("generate TOTP code: %v", err)
+		}
 
 		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/disable", map[string]string{
-			"password": "correcthorse123",
+			"current_password": "correcthorse123",
+			"totp_code":        code,
 		})
 		c = withReqCtxValue(c, middleware.UserContextKey, user)
 		h.DisableTwoFactor(w, c)
@@ -216,21 +328,23 @@ func TestDisableTwoFactor(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
-		var enabled bool
-		if err := db.QueryRow(`SELECT two_factor_enabled FROM users WHERE id = ?`, user.ID).Scan(&enabled); err != nil {
-			t.Fatalf("query 2fa flag: %v", err)
-		}
+		enabled := testUserTOTPEnabled(t, db, user.ID)
 		if enabled {
-			t.Fatalf("expected two_factor_enabled = false after successful disable")
+			t.Fatalf("active TOTP remains after successful disable")
 		}
 	})
 
 	t.Run("wrong password is rejected with 401", func(t *testing.T) {
 		h, db := newTwoFactorTestHandler(t)
 		user := seedTwoFactorUser(t, db, "disableuser2", "disableuser2@example.com", "correcthorse123", true, "JBSWY3DPEHPK3PXP")
+		code, err := totp.GenerateCode("JBSWY3DPEHPK3PXP", time.Now())
+		if err != nil {
+			t.Fatalf("generate TOTP code: %v", err)
+		}
 
 		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/disable", map[string]string{
-			"password": "totallywrong",
+			"current_password": "totallywrong",
+			"totp_code":        code,
 		})
 		c = withReqCtxValue(c, middleware.UserContextKey, user)
 		h.DisableTwoFactor(w, c)
@@ -245,7 +359,8 @@ func TestDisableTwoFactor(t *testing.T) {
 		user := seedTwoFactorUser(t, db, "disableuser3", "disableuser3@example.com", "correcthorse123", false, "")
 
 		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/disable", map[string]string{
-			"password": "correcthorse123",
+			"current_password": "correcthorse123",
+			"totp_code":        "000000",
 		})
 		c = withReqCtxValue(c, middleware.UserContextKey, user)
 		h.DisableTwoFactor(w, c)
@@ -254,40 +369,41 @@ func TestDisableTwoFactor(t *testing.T) {
 			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
 		}
 	})
-}
 
-// TestVerifyTwoFactorCode covers a valid elevated-trust TOTP check and a
-// rejected wrong code.
-func TestVerifyTwoFactorCode(t *testing.T) {
-	secret := "JBSWY3DPEHPK3PXP"
-
-	t.Run("valid code returns 200", func(t *testing.T) {
+	t.Run("exactly one second factor is required", func(t *testing.T) {
 		h, db := newTwoFactorTestHandler(t)
-		user := seedTwoFactorUser(t, db, "verify2fauser", "verify2fauser@example.com", "correcthorse123", true, secret)
-		code, err := totp.GenerateCode(secret, time.Now())
-		if err != nil {
-			t.Fatalf("generate totp code: %v", err)
-		}
-
-		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/verify", map[string]string{"code": code})
-		c = withReqCtxValue(c, middleware.UserContextKey, user)
-		h.VerifyTwoFactorCode(w, c)
-
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		user := seedTwoFactorUser(t, db, "disableuser4", "disableuser4@example.com", "correcthorse123", true, "JBSWY3DPEHPK3PXP")
+		for _, body := range []map[string]string{
+			{"current_password": "correcthorse123"},
+			{"current_password": "correcthorse123", "totp_code": "123456", "recovery_key": "a1b2c3d4-e5f6"},
+		} {
+			c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/disable", body)
+			c = withReqCtxValue(c, middleware.UserContextKey, user)
+			h.DisableTwoFactor(w, c)
+			if w.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("status = %d, want 422 for second-factor count; body=%s", w.Code, w.Body.String())
+			}
 		}
 	})
 
-	t.Run("wrong code returns 400", func(t *testing.T) {
+	t.Run("recovery key disables TOTP once", func(t *testing.T) {
 		h, db := newTwoFactorTestHandler(t)
-		user := seedTwoFactorUser(t, db, "verify2fauser2", "verify2fauser2@example.com", "correcthorse123", true, secret)
-
-		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/verify", map[string]string{"code": "000000"})
+		user := seedTwoFactorUser(t, db, "disableuser5", "disableuser5@example.com", "correcthorse123", true, "JBSWY3DPEHPK3PXP")
+		keys, err := (&models.RecoveryKeyModel{Store: storeForDB(db)}).GenerateRecoveryKeys(int(user.ID))
+		if err != nil {
+			t.Fatalf("generate recovery keys: %v", err)
+		}
+		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/disable", map[string]string{
+			"current_password": "correcthorse123",
+			"recovery_key":     keys[0],
+		})
 		c = withReqCtxValue(c, middleware.UserContextKey, user)
-		h.VerifyTwoFactorCode(w, c)
-
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+		h.DisableTwoFactor(w, c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		if ok, err := (&models.RecoveryKeyModel{Store: storeForDB(db)}).VerifyAndUseRecoveryKey(int(user.ID), keys[0]); err != nil || ok {
+			t.Fatalf("recovery key still usable after disable: ok=%v err=%v", ok, err)
 		}
 	})
 }
@@ -305,7 +421,7 @@ func TestRegenerateRecoveryKeys(t *testing.T) {
 			t.Fatalf("generate totp code: %v", err)
 		}
 
-		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/recovery/regenerate", map[string]string{"code": code})
+		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/recovery/regenerate", map[string]string{"current_password": "correcthorse123", "totp_code": code})
 		c = withReqCtxValue(c, middleware.UserContextKey, user)
 		h.RegenerateRecoveryKeys(w, c)
 
@@ -318,7 +434,7 @@ func TestRegenerateRecoveryKeys(t *testing.T) {
 		h, db := newTwoFactorTestHandler(t)
 		user := seedTwoFactorUser(t, db, "regenuser2", "regenuser2@example.com", "correcthorse123", false, "")
 
-		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/recovery/regenerate", map[string]string{"code": "123456"})
+		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/recovery/regenerate", map[string]string{"current_password": "correcthorse123"})
 		c = withReqCtxValue(c, middleware.UserContextKey, user)
 		h.RegenerateRecoveryKeys(w, c)
 
@@ -421,7 +537,7 @@ func TestDisableCurrentUserTwoFactor(t *testing.T) {
 	t.Run("not enabled returns error", func(t *testing.T) {
 		user := seedTwoFactorUser(t, db, "disable1", "disable1@example.com", "correcthorse123", false, "")
 
-		if err := DisableCurrentUserTwoFactor(storeForDB(db), user, "correcthorse123"); err == nil {
+		if err := DisableCurrentUserTwoFactor(storeForDB(db), user, "correcthorse123", "123456", ""); err == nil {
 			t.Fatal("expected error when 2FA not enabled")
 		}
 	})
@@ -429,7 +545,7 @@ func TestDisableCurrentUserTwoFactor(t *testing.T) {
 	t.Run("wrong password returns error", func(t *testing.T) {
 		user := seedTwoFactorUser(t, db, "disable2", "disable2@example.com", "correcthorse123", true, "JBSWY3DPEHPK3PXP")
 
-		if err := DisableCurrentUserTwoFactor(storeForDB(db), user, "wrongpassword"); err == nil {
+		if err := DisableCurrentUserTwoFactor(storeForDB(db), user, "wrongpassword", "123456", ""); err == nil {
 			t.Fatal("expected error for wrong password")
 		}
 	})
@@ -478,7 +594,7 @@ func TestRegenerateCurrentUserRecoveryKeys(t *testing.T) {
 	t.Run("not enabled returns error", func(t *testing.T) {
 		user := seedTwoFactorUser(t, db, "regen1", "regen1@example.com", "correcthorse123", false, "")
 
-		if _, err := RegenerateCurrentUserRecoveryKeys(storeForDB(db), user, "000000"); err == nil {
+		if _, err := RegenerateCurrentUserRecoveryKeys(storeForDB(db), user, "correcthorse123", "000000"); err == nil {
 			t.Fatal("expected error when 2FA not enabled")
 		}
 	})
@@ -486,7 +602,7 @@ func TestRegenerateCurrentUserRecoveryKeys(t *testing.T) {
 	t.Run("invalid code returns error", func(t *testing.T) {
 		user := seedTwoFactorUser(t, db, "regen2", "regen2@example.com", "correcthorse123", true, "JBSWY3DPEHPK3PXP")
 
-		if _, err := RegenerateCurrentUserRecoveryKeys(storeForDB(db), user, "000000"); err == nil {
+		if _, err := RegenerateCurrentUserRecoveryKeys(storeForDB(db), user, "correcthorse123", "000000"); err == nil {
 			t.Fatal("expected error for invalid verification code")
 		}
 	})
@@ -499,7 +615,7 @@ func TestRegenerateCurrentUserRecoveryKeys(t *testing.T) {
 			t.Fatalf("generate totp code: %v", err)
 		}
 
-		resp, err := RegenerateCurrentUserRecoveryKeys(storeForDB(db), user, code)
+		resp, err := RegenerateCurrentUserRecoveryKeys(storeForDB(db), user, "correcthorse123", code)
 		if err != nil {
 			t.Fatalf("RegenerateCurrentUserRecoveryKeys() error = %v", err)
 		}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/secret"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -37,7 +38,7 @@ var ErrEncryptionRotationPending = errors.New("rows are still encrypted under th
 var ErrEncryptionKeyUnavailable = errors.New("no encryption key is configured")
 
 // EncryptionKeyRotator rotates server.security.encryption_key and re-encrypts the rows that
-// depend on it: users.two_factor_secret (users.db), the AES-sealed security report bodies and
+// depend on it: TOTP secrets (users.db), the AES-sealed security report bodies and
 // contacts, and the unattended backup password (server.db).
 type EncryptionKeyRotator struct {
 	ServerDB *database.Store
@@ -73,8 +74,8 @@ func (r *EncryptionKeyRotator) readRow(name string) (string, error) {
 // writeRow stores one app_secrets value.
 func (r *EncryptionKeyRotator) writeRow(name, value string) error {
 	_, err := database.ExecContext(context.Background(), r.ServerDB, database.TimeoutWrite,
-		`INSERT INTO app_secrets (name, value, created_at, rotated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-		 ON CONFLICT(name) DO UPDATE SET value = excluded.value, rotated_at = CURRENT_TIMESTAMP`, name, value)
+		`INSERT INTO app_secrets (name, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+		 ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, name, value)
 	return err
 }
 
@@ -127,7 +128,7 @@ func openUnder(key, sealed string) bool {
 	return err == nil
 }
 
-// twoFactorRow is one users.two_factor_secret value.
+// twoFactorRow is one user-owned TOTP secret.
 type twoFactorRow struct {
 	id     int64
 	secret string
@@ -145,7 +146,7 @@ func (r *EncryptionKeyRotator) loadTwoFactorRows() ([]twoFactorRow, error) {
 		return nil, nil
 	}
 	rows, err := database.QueryContext(context.Background(), r.UsersDB, database.TimeoutBulk,
-		`SELECT id, two_factor_secret FROM users WHERE two_factor_secret IS NOT NULL AND two_factor_secret != ''`)
+		`SELECT id, secret FROM totp_secrets WHERE user_type = 'user' AND secret IS NOT NULL AND secret != ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +173,7 @@ func (r *EncryptionKeyRotator) loadAdminTOTPSecretRows() ([]adminTOTPRow, error)
 		return nil, nil
 	}
 	rows, err := database.QueryContext(context.Background(), r.UsersDB, database.TimeoutBulk,
-		`SELECT id, totp_secret FROM admins WHERE totp_secret IS NOT NULL AND totp_secret != ''`)
+		`SELECT id, secret FROM totp_secrets WHERE user_type = 'admin' AND secret IS NOT NULL AND secret != ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -291,6 +292,16 @@ func (r *EncryptionKeyRotator) PendingRows() (int, error) {
 			}
 		}
 	}
+	clusterSecrets, err := r.loadClusterSecretRows()
+	if err != nil {
+		return 0, err
+	}
+	for _, row := range clusterSecrets {
+		body, ok := strings.CutPrefix(row.value, "enc:v1:")
+		if ok && !openUnder(current, body) && openUnder(previous, body) {
+			pending++
+		}
+	}
 	return pending, nil
 }
 
@@ -311,6 +322,10 @@ func reencrypt(oldKey, newKey, sealed string) (result string, changed bool, err 
 // Rebase re-encrypts, eagerly and in batches, every dependent row from oldKey to newKey. A row
 // already readable under newKey is skipped, so a re-run finishes unfinished work.
 func (r *EncryptionKeyRotator) Rebase(oldKey, newKey string) error {
+	return r.rebase(oldKey, newKey, nil)
+}
+
+func (r *EncryptionKeyRotator) rebase(oldKey, newKey string, serverTx *sql.Tx) error {
 	twoFactor, err := r.loadTwoFactorRows()
 	if err != nil {
 		return err
@@ -338,14 +353,63 @@ func (r *EncryptionKeyRotator) Rebase(oldKey, newKey string) error {
 	}
 	for start := 0; start < len(reports); start += rebaseBatchSize {
 		end := min(start+rebaseBatchSize, len(reports))
-		if err := r.rebaseReportBatch(reports[start:end], oldKey, newKey); err != nil {
+		if err := r.rebaseReportBatch(reports[start:end], oldKey, newKey, serverTx); err != nil {
 			return err
 		}
 	}
 	if err := rebaseDNSCredentials(oldKey, newKey); err != nil {
 		return err
 	}
-	return r.rebaseBackupPassword(oldKey, newKey)
+	if err := r.rebaseBackupPassword(oldKey, newKey); err != nil {
+		return err
+	}
+	return r.rebaseClusterSecrets(oldKey, newKey)
+}
+
+type clusterSecretCipherRow struct{ key, value string }
+
+func (r *EncryptionKeyRotator) loadClusterSecretRows() ([]clusterSecretCipherRow, error) {
+	rows, err := database.QueryContext(context.Background(), r.ServerDB, database.TimeoutSimpleSelect, `SELECT key, value_enc FROM secrets`)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "no such table") || strings.Contains(strings.ToLower(err.Error()), "does not exist") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var result []clusterSecretCipherRow
+	for rows.Next() {
+		var row clusterSecretCipherRow
+		if err := rows.Scan(&row.key, &row.value); err != nil {
+			return nil, err
+		}
+		result = append(result, row)
+	}
+	return result, rows.Err()
+}
+
+func (r *EncryptionKeyRotator) rebaseClusterSecrets(oldKey, newKey string) error {
+	rows, err := r.loadClusterSecretRows()
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		body, ok := strings.CutPrefix(row.value, "enc:v1:")
+		if !ok {
+			return fmt.Errorf("cluster secret %q has unsupported ciphertext format", row.key)
+		}
+		sealed, changed, err := reencrypt(oldKey, newKey, body)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			continue
+		}
+		if _, err := database.ExecContext(context.Background(), r.ServerDB, database.TimeoutWrite, `UPDATE secrets SET value_enc = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE key = ? AND value_enc = ?`, "enc:v1:"+sealed, row.key, row.value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // rebaseAdminTOTPBatch re-encrypts one batch of admin TOTP secrets atomically.
@@ -369,7 +433,7 @@ func (r *EncryptionKeyRotator) rebaseAdminTOTPBatch(batch []adminTOTPRow, oldKey
 			if err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE admins SET totp_secret = ? WHERE id = ?`, sealed, row.id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE totp_secrets SET secret = ? WHERE id = ? AND user_type = 'admin'`, sealed, row.id); err != nil {
 				return err
 			}
 		}
@@ -420,7 +484,7 @@ func (r *EncryptionKeyRotator) rebaseTwoFactorBatch(batch []twoFactorRow, oldKey
 			if !changed {
 				continue
 			}
-			if _, err := tx.Exec(`UPDATE users SET two_factor_secret = ? WHERE id = ?`, sealed, row.id); err != nil {
+			if _, err := tx.Exec(`UPDATE totp_secrets SET secret = ? WHERE id = ? AND user_type = 'user'`, sealed, row.id); err != nil {
 				return err
 			}
 		}
@@ -429,7 +493,34 @@ func (r *EncryptionKeyRotator) rebaseTwoFactorBatch(batch []twoFactorRow, oldKey
 }
 
 // rebaseReportBatch re-encrypts one batch of report bodies and contacts in one transaction.
-func (r *EncryptionKeyRotator) rebaseReportBatch(batch []reportRow, oldKey, newKey string) error {
+func (r *EncryptionKeyRotator) rebaseReportBatch(batch []reportRow, oldKey, newKey string, serverTx *sql.Tx) error {
+	if serverTx != nil {
+		for _, row := range batch {
+			if row.bodyAlg == "aes-256-gcm" {
+				sealed, changed, err := reencrypt(oldKey, newKey, string(row.body))
+				if err != nil {
+					return err
+				}
+				if changed {
+					if _, err := serverTx.Exec(`UPDATE security_reports SET body_enc = ? WHERE tracking_id = ?`, []byte(sealed), row.trackingID); err != nil {
+						return err
+					}
+				}
+			}
+			if aesSealedContact(row.contact) {
+				sealed, changed, err := reencrypt(oldKey, newKey, string(row.contact))
+				if err != nil {
+					return err
+				}
+				if changed {
+					if _, err := serverTx.Exec(`UPDATE security_reports SET contact_enc = ? WHERE tracking_id = ?`, []byte(sealed), row.trackingID); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	}
 	return r.ServerDB.Write(context.Background(), func(tx *sql.Tx) error {
 		for _, row := range batch {
 			if row.bodyAlg == "aes-256-gcm" {
@@ -465,46 +556,65 @@ func (r *EncryptionKeyRotator) rebaseReportBatch(batch []reportRow, oldKey, newK
 // The previous key is stored before the new one is used, so a crash or a failed step loses nothing.
 // A second rotation is refused while any row is still readable only with the previous key.
 func (r *EncryptionKeyRotator) Rotate() error {
-	oldKey, cfg, err := currentEncryptionKey()
-	if err != nil {
-		return err
+	if r.ServerDB == nil {
+		return errors.New("server database is unavailable")
 	}
-
-	if _, readErr := r.readRow(encryptionKeyPreviousRow); readErr == nil {
-		pending, err := r.PendingRows()
+	store := secret.NewStore(r.ServerDB)
+	return store.WithRotationLock("server.security.encryption_key", func(tx *sql.Tx) error {
+		oldKey, cfg, err := currentEncryptionKey()
 		if err != nil {
 			return err
 		}
-		if pending > 0 {
-			return ErrEncryptionRotationPending
+		var previousValue string
+		readErr := tx.QueryRow(`SELECT value FROM app_secrets WHERE name = ?`, encryptionKeyPreviousRow).Scan(&previousValue)
+		if readErr == nil {
+			pending, err := r.PendingRows()
+			if err != nil {
+				return err
+			}
+			if pending > 0 {
+				return ErrEncryptionRotationPending
+			}
+		} else if !errors.Is(readErr, sql.ErrNoRows) {
+			return readErr
 		}
-	}
 
-	newKey, err := newEncryptionKey()
-	if err != nil {
-		return err
-	}
-	wrapped, err := util.EncryptAtRest(newKey, oldKey)
-	if err != nil {
-		return err
-	}
-	if err := r.writeRow(encryptionKeyPreviousRow, wrapped); err != nil {
-		return err
-	}
-	if err := r.writeRow(encryptionKeyUntilRow, time.Now().UTC().Add(EncryptionKeyGrace).Format(time.RFC3339)); err != nil {
-		return err
-	}
+		newKey, err := newEncryptionKey()
+		if err != nil {
+			return err
+		}
+		wrapped, err := util.EncryptAtRest(newKey, oldKey)
+		if err != nil {
+			return err
+		}
+		if err := writeEncryptionRotationRow(tx, encryptionKeyPreviousRow, wrapped); err != nil {
+			return err
+		}
+		if err := writeEncryptionRotationRow(tx, encryptionKeyUntilRow, time.Now().UTC().Add(EncryptionKeyGrace).Format(time.RFC3339)); err != nil {
+			return err
+		}
 
-	previousVersion := cfg.Server.Security.EncryptionKeyVersion
-	cfg.Server.Security.EncryptionKey = newKey
-	cfg.Server.Security.EncryptionKeyVersion = previousVersion + 1
-	if err := config.SaveConfig(cfg); err != nil {
-		cfg.Server.Security.EncryptionKey = oldKey
-		cfg.Server.Security.EncryptionKeyVersion = previousVersion
-		return fmt.Errorf("saving the new encryption key: %w", err)
-	}
+		previousVersion := cfg.Server.Security.EncryptionKeyVersion
+		cfg.Server.Security.EncryptionKey = newKey
+		cfg.Server.Security.EncryptionKeyVersion = previousVersion + 1
+		if err := config.SaveConfig(cfg); err != nil {
+			cfg.Server.Security.EncryptionKey = oldKey
+			cfg.Server.Security.EncryptionKeyVersion = previousVersion
+			return fmt.Errorf("saving the new encryption key: %w", err)
+		}
+		if err := r.rebase(oldKey, newKey, tx); err != nil {
+			cfg.Server.Security.EncryptionKey = oldKey
+			cfg.Server.Security.EncryptionKeyVersion = previousVersion
+			return err
+		}
+		return nil
+	})
+}
 
-	return r.Rebase(oldKey, newKey)
+func writeEncryptionRotationRow(tx *sql.Tx, name, value string) error {
+	_, err := tx.Exec(`INSERT INTO app_secrets (name, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, name, value)
+	return err
 }
 
 // FinishUnfinishedRebase completes a re-encryption that a crash interrupted: at start, while a

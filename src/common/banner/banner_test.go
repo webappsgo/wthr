@@ -5,175 +5,81 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/lipgloss"
 )
 
-// captureStdout redirects os.Stdout to a pipe for the duration of fn and
-// returns everything written to it. PrintStartupBanner has no seam for
-// mocking terminal.GetTerminalSize(), so in this Docker/CI environment
-// (stdout is never a TTY) term.GetSize always errors and GetTerminalSize
-// falls back to 80x24 -> SizeModeStandard -> printFull is always the path
-// exercised through the public API. printCompact/printMinimal/printMicro
-// are covered directly in banner_internal_test.go instead, since no
-// size-mocking seam exists to reach them through PrintStartupBanner.
-func captureStdout(t *testing.T, fn func()) string {
-	t.Helper()
-
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe() error: %v", err)
+func TestRenderBannerLayouts(t *testing.T) {
+	banner := Banner{
+		Groups: [][]Line{
+			{{Plain: "wthr · 1.2.3", Fancy: "🚀 wthr · 📦 1.2.3"}},
+			{{Icon: "🔒", Plain: "Running in mode: production"}},
+			{{Icon: "📡", Plain: "Listening on https://weather.example"}, {Icon: "✅", Plain: "Server started on December 05, 2026 at 12:00:00 UTC"}},
+		},
+		Micro: "wthr https://weather.example",
+		After: []string{"Admin token (shown once): adm_example", "Setup URL: https://weather.example/setup"},
 	}
-	orig := os.Stdout
-	os.Stdout = w
-	defer func() { os.Stdout = orig }()
-
-	fn()
-
-	if err := w.Close(); err != nil {
-		t.Fatalf("pipe close error: %v", err)
-	}
-	out, err := io.ReadAll(r)
-	if err != nil {
-		t.Fatalf("pipe read error: %v", err)
-	}
-	return string(out)
-}
-
-func TestPrintStartupBanner(t *testing.T) {
 	tests := []struct {
-		name        string
-		cfg         BannerConfig
-		wantContain []string
-		wantAbsent  []string
+		name       string
+		width      int
+		plain      bool
+		contains   []string
+		notContain []string
 	}{
-		{
-			name: "basic config no URLs no setup",
-			cfg: BannerConfig{
-				AppName: "wthr",
-				Version: "1.2.3",
-				AppMode: "production",
-			},
-			wantContain: []string{"wthr 1.2.3 (production)"},
-			wantAbsent:  []string{"Setup token:"},
-		},
-		{
-			name: "config with multiple URLs",
-			cfg: BannerConfig{
-				AppName: "wthr",
-				Version: "1.0.0",
-				AppMode: "development",
-				URLs: []string{
-					"http://localhost:8080",
-					"https://weather.example.com",
-				},
-			},
-			wantContain: []string{
-				"wthr 1.0.0 (development)",
-				"http://localhost:8080",
-				"https://weather.example.com",
-			},
-		},
-		{
-			name: "ShowSetup true with SetupToken shows setup section",
-			cfg: BannerConfig{
-				AppName:    "wthr",
-				Version:    "1.0.0",
-				AppMode:    "development",
-				ShowSetup:  true,
-				SetupToken: "abc123token",
-			},
-			wantContain: []string{"Setup token: abc123token"},
-		},
-		{
-			name: "ShowSetup true but SetupToken empty omits setup section",
-			cfg: BannerConfig{
-				AppName:   "wthr",
-				Version:   "1.0.0",
-				AppMode:   "development",
-				ShowSetup: true,
-			},
-			wantAbsent: []string{"Setup token:"},
-		},
-		{
-			name: "empty AppName Version AppMode does not panic",
-			cfg:  BannerConfig{},
-			wantContain: []string{
-				"┌", "└",
-			},
-		},
-		{
-			name: "many URLs boundary case",
-			cfg: BannerConfig{
-				AppName: "wthr",
-				Version: "1.0.0",
-				AppMode: "production",
-				URLs: []string{
-					"http://a.example.com",
-					"http://b.example.com",
-					"http://c.example.com",
-					"http://d.example.com",
-					"http://e.example.com",
-					"http://f.example.com",
-					"http://g.example.com",
-					"http://h.example.com",
-				},
-			},
-			wantContain: []string{
-				"http://a.example.com",
-				"http://h.example.com",
-			},
-		},
+		{name: "plain", width: 100, plain: true, contains: []string{"wthr · 1.2.3", "Running in mode: production", "Admin token (shown once)", "Setup URL:"}, notContain: []string{"🚀", "╭"}},
+		{name: "micro", width: 39, contains: []string{"wthr https://weather.example", "Setup URL:"}, notContain: []string{"Running in mode", "🚀"}},
+		{name: "medium", width: 59, contains: []string{"wthr · 1.2.3", "Running in mode: production", "Listening on"}, notContain: []string{"🚀", "╭"}},
+		{name: "large", width: 79, contains: []string{"🚀 wthr · 📦 1.2.3", "🔒 Running in mode", "📡 Listening on"}, notContain: []string{"╭"}},
+		{name: "xlarge", width: 100, contains: []string{"╭", "├", "╰", "🚀 wthr · 📦 1.2.3"}},
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			out := captureStdout(t, func() {
-				PrintStartupBanner(tt.cfg)
-			})
-
-			if out == "" {
-				t.Fatalf("PrintStartupBanner() produced no output")
-			}
-
-			for _, want := range tt.wantContain {
-				if !strings.Contains(out, want) {
-					t.Errorf("output missing %q\nfull output:\n%s", want, out)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := renderAtWidth(banner, test.width, test.plain)
+			for _, expected := range test.contains {
+				if !strings.Contains(got, expected) {
+					t.Errorf("rendered banner missing %q:\n%s", expected, got)
 				}
 			}
-			for _, absent := range tt.wantAbsent {
-				if strings.Contains(out, absent) {
-					t.Errorf("output unexpectedly contains %q\nfull output:\n%s", absent, out)
+			for _, unexpected := range test.notContain {
+				if strings.Contains(got, unexpected) {
+					t.Errorf("rendered banner contains %q:\n%s", unexpected, got)
 				}
 			}
 		})
 	}
 }
 
-// TestPrintStartupBannerLongURL documents behavior when a single URL word
-// is longer than the frame width. printFull uses fmt.Printf("%-*s", ...)
-// which does not truncate: a %-*s verb with a string longer than the width
-// simply widens the field instead of panicking or wrapping, so the frame
-// border misaligns with that line but the program does not crash.
-func TestPrintStartupBannerLongURL(t *testing.T) {
-	longURL := "http://" + strings.Repeat("a", 300) + ".example.com"
-
-	cfg := BannerConfig{
-		AppName: "wthr",
-		Version: "1.0.0",
-		AppMode: "production",
-		URLs:    []string{longURL},
+func TestRenderBoxFallsBackWhenLongLineDoesNotFit(t *testing.T) {
+	longURL := "https://" + strings.Repeat("a", 120) + ".example"
+	banner := Banner{Groups: [][]Line{{{Icon: "📡", Plain: "Listening on " + longURL}}}}
+	got := renderAtWidth(banner, 80, false)
+	if strings.Contains(got, "╭") || !strings.Contains(got, longURL) {
+		t.Fatalf("long URL did not fall back to unboxed line layout:\n%s", got)
 	}
-
-	defer func() {
-		if r := recover(); r != nil {
-			t.Fatalf("PrintStartupBanner panicked on long URL: %v", r)
+	for _, line := range strings.Split(strings.TrimSpace(got), "\n") {
+		if strings.HasPrefix(line, "╭") && lipgloss.Width(line) > 80 {
+			t.Fatalf("box border width = %d, terminal width = 80", lipgloss.Width(line))
 		}
-	}()
+	}
+}
 
-	out := captureStdout(t, func() {
-		PrintStartupBanner(cfg)
-	})
-
-	if !strings.Contains(out, longURL) {
-		t.Errorf("output missing long URL")
+func TestPrintWritesPlainBannerWhenStdoutIsNotTerminal(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := os.Stdout
+	os.Stdout = writer
+	Print(Banner{Groups: [][]Line{{{Icon: "🚀", Plain: "wthr · 1.2.3"}}}})
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = original
+	got, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "🚀") || !strings.Contains(string(got), "wthr · 1.2.3") {
+		t.Fatalf("non-terminal banner = %q", got)
 	}
 }

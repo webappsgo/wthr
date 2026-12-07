@@ -104,11 +104,33 @@ func ( {`)
 	}
 }
 
+func TestExtractRegisteredAPIRoutesResolvesMainFunctionVariables(t *testing.T) {
+	root := t.TempDir()
+	writeGeneratorSource(t, root, `package main
+func main() {
+	r := Router{}
+	apiV1 := Router{}
+	r.Mount(cfg.GetAPIPath(), apiV1)
+	setupAPIPrefix := "/server/" + cfg.GetAdminPath() + "/setup"
+	apiV1.Post(setupAPIPrefix + "/totp/setup", handler)
+}
+`)
+	routes, err := ExtractRegisteredAPIRoutes(root)
+	if err != nil {
+		t.Fatalf("ExtractRegisteredAPIRoutes: %v", err)
+	}
+	want := []Route{{Method: "POST", Path: "/api/{api_version}/server/{admin_path}/setup/totp/setup"}}
+	if !reflect.DeepEqual(routes, want) {
+		t.Fatalf("routes = %#v, want %#v", routes, want)
+	}
+}
+
 func TestGenerateOpenAPIWritesDeterministicArtifact(t *testing.T) {
 	root := t.TempDir()
 	writeGeneratorSource(t, root, `package main
 func setup(r Router) { r.Post("/api/v1/items/{item_id}", handler) }
 `)
+	writeGraphQLGeneratorFixture(t, root, "| POST | `/api/v1/items/{item_id}` | Bearer token required | Create item | JSON | Item | - (write operation) |", "type Query { placeholder: String }")
 	if err := GenerateOpenAPI(root); err != nil {
 		t.Fatalf("GenerateOpenAPI: %v", err)
 	}
@@ -151,12 +173,131 @@ func setup(r Router) { r.Post("/api/v1/items/{item_id}", handler) }
 	}
 }
 
+func TestGenerateOpenAPIUsesGraphQLReadMappingAndResponseSchema(t *testing.T) {
+	root := t.TempDir()
+	writeGeneratorSource(t, root, `package main
+func setup(r Router) { r.Get("/api/v1/items/{id}", handler) }
+`)
+	writeGraphQLGeneratorFixture(t, root, "| GET | `/api/v1/items/{id}` | Public; optional Bearer identity | Read one item | Path ID and optional limit query | Item | itemsId |", "type Query { itemsId(id: ID!, limit: Int): Item! }\ntype Item { id: ID! name: String! }")
+	if err := GenerateOpenAPI(root); err != nil {
+		t.Fatalf("GenerateOpenAPI: %v", err)
+	}
+	contents, err := os.ReadFile(filepath.Join(root, "src", "swagger", "openapi.json"))
+	if err != nil {
+		t.Fatalf("read generated OpenAPI: %v", err)
+	}
+	var document map[string]interface{}
+	if err := json.Unmarshal(contents, &document); err != nil {
+		t.Fatalf("decode generated OpenAPI: %v", err)
+	}
+	paths := document["paths"].(map[string]interface{})
+	path := paths["/api/v1/items/{id}"].(map[string]interface{})
+	operation := path["get"].(map[string]interface{})
+	if operation["operationId"] != "getItemsId" {
+		t.Errorf("operationId = %v, want getItemsId", operation["operationId"])
+	}
+	parameters := operation["parameters"].([]interface{})
+	if len(parameters) != 2 {
+		t.Fatalf("parameter count = %d, want id and limit", len(parameters))
+	}
+	parameterLocations := make(map[string]string, len(parameters))
+	for _, item := range parameters {
+		parameter := item.(map[string]interface{})
+		parameterLocations[parameter["name"].(string)] = parameter["in"].(string)
+	}
+	if parameterLocations["id"] != "path" || parameterLocations["limit"] != "query" {
+		t.Fatalf("parameter locations = %#v, want id:path and limit:query", parameterLocations)
+	}
+	responses := operation["responses"].(map[string]interface{})
+	response := responses["200"].(map[string]interface{})
+	content := response["content"].(map[string]interface{})["application/json"].(map[string]interface{})
+	schema := content["schema"].(map[string]interface{})
+	properties := schema["properties"].(map[string]interface{})
+	data := properties["data"].(map[string]interface{})
+	if data["$ref"] != "#/components/schemas/Item" {
+		t.Errorf("response data schema = %#v, want Item reference", data)
+	}
+	components := document["components"].(map[string]interface{})["schemas"].(map[string]interface{})
+	if _, exists := components["Item"]; !exists {
+		t.Error("GraphQL Item object schema was not generated")
+	}
+}
+
+func TestGraphQLExclusionReasonsFollowAIContract(t *testing.T) {
+	tests := []struct {
+		value string
+		want  bool
+	}{
+		{value: "- (Binary)", want: true},
+		{value: "- (service auth)", want: true},
+		{value: "- (Internal)", want: true},
+		{value: "- (Authenticated)", want: true},
+		{value: "- (Transport)", want: true},
+		{value: "- (Cookie write)", want: true},
+		{value: "- (Personalized)", want: true},
+		{value: "- (Redirect)", want: true},
+		{value: "- (legacy)", want: false},
+		{value: "-", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.value, func(t *testing.T) {
+			if got := isGraphQLExclusionReason(test.value); got != test.want {
+				t.Fatalf("isGraphQLExclusionReason(%q) = %t, want %t", test.value, got, test.want)
+			}
+		})
+	}
+}
+
+func TestGenerateAPICandidatesWritesBothSnapshotsWithoutCheckoutMutation(t *testing.T) {
+	root := t.TempDir()
+	writeGeneratorSource(t, root, `package main
+func setup(r Router) { r.Post("/api/v1/items", handler) }
+`)
+	writeGraphQLGeneratorFixture(t, root, "| POST | `/api/v1/items` | Bearer token required | Create item | JSON | Item | — |", "type Query { placeholder: String }")
+	candidateDir := filepath.Join(t.TempDir(), "generated-api")
+	if err := GenerateAPICandidates(root, candidateDir); err != nil {
+		t.Fatalf("GenerateAPICandidates: %v", err)
+	}
+	openAPI, err := os.ReadFile(filepath.Join(candidateDir, "openapi.json"))
+	if err != nil {
+		t.Fatalf("read OpenAPI candidate: %v", err)
+	}
+	graphQL, err := os.ReadFile(filepath.Join(candidateDir, "schema.graphql"))
+	if err != nil {
+		t.Fatalf("read GraphQL candidate: %v", err)
+	}
+	source, err := os.ReadFile(filepath.Join(root, "src", "graphql", "schema.graphqls"))
+	if err != nil {
+		t.Fatalf("read GraphQL source: %v", err)
+	}
+	if string(graphQL) != string(source) {
+		t.Fatal("GraphQL candidate differs from schema-first source")
+	}
+	if _, err := os.Stat(filepath.Join(root, "src", "swagger", "openapi.json")); !os.IsNotExist(err) {
+		t.Fatalf("candidate generation modified the source snapshot, stat error = %v", err)
+	}
+	if err := GenerateAPICandidates(root, candidateDir); err != nil {
+		t.Fatalf("second GenerateAPICandidates: %v", err)
+	}
+	secondOpenAPI, err := os.ReadFile(filepath.Join(candidateDir, "openapi.json"))
+	if err != nil {
+		t.Fatalf("read second OpenAPI candidate: %v", err)
+	}
+	secondGraphQL, err := os.ReadFile(filepath.Join(candidateDir, "schema.graphql"))
+	if err != nil {
+		t.Fatalf("read second GraphQL candidate: %v", err)
+	}
+	if string(openAPI) != string(secondOpenAPI) || string(graphQL) != string(secondGraphQL) {
+		t.Fatal("API candidate generation was not deterministic")
+	}
+}
+
 func TestGeneratorHelpers(t *testing.T) {
 	if got, ok := routeReceiverName(astIdent("router")); !ok || got != "router" {
 		t.Fatalf("identifier receiver = %q, %t", got, ok)
 	}
-	if got, ok := routeReceiverName(&ast.SelectorExpr{X: astIdent("router"), Sel: astIdent("Child")}); !ok || got != "router" {
-		t.Fatalf("selector receiver = %q, %t", got, ok)
+	if got, ok := routeReceiverName(&ast.SelectorExpr{X: astIdent("request"), Sel: astIdent("Header")}); ok || got != "" {
+		t.Fatalf("field receiver = %q, %t; want no router receiver", got, ok)
 	}
 	if got, ok := routeReceiverName(&ast.CallExpr{Fun: &ast.SelectorExpr{X: astIdent("router"), Sel: astIdent("Subrouter")}}); !ok || got != "router" {
 		t.Fatalf("call receiver = %q, %t", got, ok)
@@ -197,8 +338,26 @@ func TestGeneratorHelpers(t *testing.T) {
 	if got := routePathParams("/api/{unfinished"); len(got) != 0 {
 		t.Fatalf("routePathParams accepted an unfinished parameter: %#v", got)
 	}
-	if got := operationID("GET", "/api/v1/weather-alerts/{alert_id}"); !strings.HasPrefix(got, "getWeatherAlertsAlertId_") {
-		t.Fatalf("operation ID = %q", got)
+	if got := operationID("GET", "/api/{api_version}/weather-alerts/{alert_id}"); got != "getWeatherAlertsAlertId" {
+		t.Fatalf("operation ID = %q, want getWeatherAlertsAlertId", got)
+	}
+}
+
+func TestOperationIDExcludesAPIPathVersionAndKeepsMethodVerb(t *testing.T) {
+	if got := operationID("POST", "/mcp"); got != "postMcpRootAlias" {
+		t.Errorf("root MCP alias operation ID = %q, want postMcpRootAlias", got)
+	}
+	if got := operationID("GET", "/api/healthz"); got != "getHealth" {
+		t.Fatalf("health operation ID = %q, want getHealth", got)
+	}
+	if got := operationID("GET", "/api/{api_version}/weather"); got != "getWeather" {
+		t.Fatalf("GET operation ID = %q, want getWeather", got)
+	}
+	if got := operationID("POST", "/api/{api_version}/weather"); got != "postWeather" {
+		t.Fatalf("POST operation ID = %q, want postWeather", got)
+	}
+	if got := operationID("GET", "/api/{api_version}"); got != "getApi" {
+		t.Fatalf("API root operation ID = %q, want getApi", got)
 	}
 }
 
@@ -239,6 +398,54 @@ func TestMarshalOpenAPIDescribesQueuedVacuumOperation(t *testing.T) {
 	}
 }
 
+func TestMarshalOpenAPIDescribesEarthquakeFeedUnavailable(t *testing.T) {
+	data, err := marshalOpenAPI([]Route{{Method: "GET", Path: "/api/{api_version}/earthquakes"}})
+	if err != nil {
+		t.Fatalf("marshalOpenAPI: %v", err)
+	}
+	var document struct {
+		Paths map[string]map[string]map[string]interface{} `json:"paths"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatalf("decode OpenAPI document: %v", err)
+	}
+	operation := document.Paths["/api/{api_version}/earthquakes"]["get"]
+	responses, ok := operation["responses"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("responses = %#v", operation["responses"])
+	}
+	response, ok := responses["503"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("503 response = %#v, want documented upstream failure", responses["503"])
+	}
+	if response["description"] != "Earthquake feed is temporarily unavailable" {
+		t.Fatalf("503 description = %#v", response["description"])
+	}
+}
+
+func TestMarshalOpenAPIRequiresSetupBearerToken(t *testing.T) {
+	data, err := marshalOpenAPI([]Route{{Method: "POST", Path: "/api/{api_version}/server/{admin_path}/setup/totp/setup"}})
+	if err != nil {
+		t.Fatalf("marshalOpenAPI: %v", err)
+	}
+	var document struct {
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatalf("decode OpenAPI document: %v", err)
+	}
+	var operation struct {
+		Security []map[string][]string `json:"security"`
+	}
+	if err := json.Unmarshal(document.Paths["/api/{api_version}/server/{admin_path}/setup/totp/setup"]["post"], &operation); err != nil {
+		t.Fatalf("decode setup operation: %v", err)
+	}
+	want := []map[string][]string{{"BearerAuth": {}}}
+	if !reflect.DeepEqual(operation.Security, want) {
+		t.Fatalf("setup security = %#v, want %#v", operation.Security, want)
+	}
+}
+
 func writeGeneratorSource(t *testing.T, root, source string) {
 	t.Helper()
 	mainDir := filepath.Join(root, "src")
@@ -250,6 +457,20 @@ func writeGeneratorSource(t *testing.T, root, source string) {
 	}
 	if err := os.MkdirAll(filepath.Join(mainDir, "swagger"), 0o700); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func writeGraphQLGeneratorFixture(t *testing.T, root, routeRow, schema string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, "src", "graphql"), 0o755); err != nil {
+		t.Fatalf("create GraphQL fixture directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "graphql", "schema.graphqls"), []byte(schema+"\n"), 0o644); err != nil {
+		t.Fatalf("write GraphQL fixture schema: %v", err)
+	}
+	contents := "# Fixture\n\n### API routes\n\n| Method | Route | Authentication | Purpose | Request summary | Response summary | GraphQL field |\n|--------|-------|----------------|---------|-----------------|------------------|---------------|\n" + routeRow + "\n"
+	if err := os.WriteFile(filepath.Join(root, "IDEA.md"), []byte(contents), 0o644); err != nil {
+		t.Fatalf("write API route inventory fixture: %v", err)
 	}
 }
 

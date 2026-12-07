@@ -39,13 +39,13 @@ func (h *HurricaneHandler) ListActiveStorms() ([]service.Storm, error) {
 // PART 14 frontend content negotiation: HTML for browsers, formatted text for
 // text clients and HTTP tools, JSON for explicit API clients.
 func (h *HurricaneHandler) HandleHurricaneRequest(w http.ResponseWriter, r *http.Request) {
-	data, err := h.hurricaneService.GetActiveStorms()
+	data, err := h.hurricaneService.GetActiveStormsContext(r.Context())
 	if err != nil {
 		log.Printf("ERROR: active hurricanes fetch failed: %v", err)
-		NegotiateErrorResponse(w, r, http.StatusInternalServerError, "page/hurricane.tmpl", ErrInternal, Translate(r, "errors.hurricane_fetch_failed"), util.TemplateData(r, map[string]interface{}{
+		NegotiateErrorResponse(w, r, http.StatusInternalServerError, "page/hurricane.tmpl", ErrInternal, Translate(r, "errors.hurricane_fetch_failed"), map[string]interface{}{
 			"Title":    Translate(r, "hurricane.title"),
 			"HostInfo": util.GetHostInfo(r),
-		}))
+		})
 		return
 	}
 
@@ -54,12 +54,12 @@ func (h *HurricaneHandler) HandleHurricaneRequest(w http.ResponseWriter, r *http
 		return
 	}
 
-	NegotiateResponse(w, r, "page/hurricane.tmpl", util.TemplateData(r, map[string]interface{}{
+	NegotiateResponse(w, r, "page/hurricane.tmpl", map[string]interface{}{
 		"Title":    Translate(r, "hurricane.title"),
 		"Storms":   data.ActiveStorms,
 		"Count":    len(data.ActiveStorms),
 		"HostInfo": util.GetHostInfo(r),
-	}))
+	})
 }
 
 // Helper functions

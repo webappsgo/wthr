@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,11 @@ import (
 // rotationFixture installs a secret store over a scratch database and returns the report store.
 func rotationFixture(t *testing.T) *SecurityReportStore {
 	t.Helper()
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	store := newSecurityTestStore(t)
 	secrets := secret.NewStore(store.Store)
 	if err := secrets.EnsureAll(); err != nil {
@@ -53,6 +60,17 @@ func TestRotateInstallationSecretRebasesThePrivateKey(t *testing.T) {
 	}
 	if _, err := decryptUnder(oldSecret, string(data)); err == nil {
 		t.Error("the file must no longer open under the old secret")
+	}
+	var sharedEncoded string
+	if err := store.Store.DB().QueryRow(`SELECT value FROM app_secrets WHERE name = 'pgp_priv_enc'`).Scan(&sharedEncoded); err != nil {
+		t.Fatalf("read shared encrypted private key after rotation: %v", err)
+	}
+	sharedKey, err := base64.StdEncoding.DecodeString(sharedEncoded)
+	if err != nil {
+		t.Fatalf("decode shared encrypted private key: %v", err)
+	}
+	if _, err := decryptUnder(newSecret, string(sharedKey)); err != nil {
+		t.Errorf("the shared key must open under the new installation secret: %v", err)
 	}
 }
 

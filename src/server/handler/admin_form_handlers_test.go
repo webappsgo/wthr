@@ -71,7 +71,7 @@ func TestSaveDatabaseAndMetricsForms(t *testing.T) {
 
 	previous := config.GetGlobalConfig()
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
-	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerConfig{Metrics: config.DefaultMetricsConfig()}})
+	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{Metrics: config.DefaultMetricsConfig()}})
 	invalidMetrics := adminFormRequest("/server/administration/metrics", url.Values{"loki_max_entries": {"0"}})
 	w = httptest.NewRecorder()
 	SaveMetricsForm(w, invalidMetrics)

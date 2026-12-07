@@ -84,8 +84,8 @@ func (r *ASCIIRenderer) capitalizeLocation(location string) string {
 	for i, part := range parts {
 		part = strings.TrimSpace(part)
 
-		// If it's a 2-letter country/state code, capitalize entirely
-		if len(part) == 2 && strings.ToUpper(part) == part {
+		// Normalize two-letter country and state codes regardless of input case.
+		if len(part) == 2 {
 			parts[i] = strings.ToUpper(part)
 		} else {
 			// Capitalize first letter of each word

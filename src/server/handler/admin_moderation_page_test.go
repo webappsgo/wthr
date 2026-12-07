@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
@@ -66,6 +67,11 @@ func TestShowAdminModerationPageFiltersUsersServerSide(t *testing.T) {
 func TestAdminModerationUserActionUpdatesAndRejectsUnknownActions(t *testing.T) {
 	_, _, usersDB := newAdminTestHandler(t)
 	seedModerationUsers(t, usersDB)
+	previousConfig := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	cfg.Web.CSRF.Enabled = false
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
 	for _, test := range []struct {
 		action string
 		active bool

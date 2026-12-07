@@ -24,6 +24,7 @@ type adminTokenRow struct {
 	Email      string
 	Name       string
 	Prefix     string
+	Masked     string
 	CreatedAt  string
 	LastUsedAt string
 	ExpiresAt  string
@@ -36,7 +37,7 @@ func ShowAdminTokensPage(w http.ResponseWriter, r *http.Request) {
 
 func renderAdminTokensPage(w http.ResponseWriter, r *http.Request, newToken string) {
 	rows, err := database.QueryContext(context.Background(), database.GetUsersStore(), database.TimeoutComplexSelect, `
-		SELECT t.id, t.owner_id, u.email, t.name, t.token_prefix, t.created_at, t.last_used_at, t.expires_at
+		SELECT t.id, t.owner_id, u.email, t.name, t.token_prefix, t.token_last4, t.created_at, t.last_used_at, t.expires_at
 		FROM tokens t LEFT JOIN users u ON t.owner_id = u.id
 		WHERE t.owner_type = 'user' ORDER BY t.created_at DESC
 	`)
@@ -51,14 +52,16 @@ func renderAdminTokensPage(w http.ResponseWriter, r *http.Request, newToken stri
 	for rows.Next() {
 		var token adminTokenRow
 		var email sql.NullString
+		var tokenLast4 string
 		var created, used, expires interface{}
-		if err := rows.Scan(&token.ID, &token.UserID, &email, &token.Name, &token.Prefix, &created, &used, &expires); err != nil {
+		if err := rows.Scan(&token.ID, &token.UserID, &email, &token.Name, &token.Prefix, &tokenLast4, &created, &used, &expires); err != nil {
 			middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", AdminTemplateData(r, map[string]interface{}{
 				"title": Translate(r, "admin.tokens.title"), "message": Translate(r, "errors.admin.core.failed_to_fetch_tokens"),
 			}))
 			return
 		}
 		token.Email = email.String
+		token.Masked = model.MaskToken(token.Prefix, tokenLast4)
 		if parsed, ok := dbtime.ParseStoredTimestamp(created); ok {
 			token.CreatedAt = parsed.Format("2006-01-02 15:04 UTC")
 		}

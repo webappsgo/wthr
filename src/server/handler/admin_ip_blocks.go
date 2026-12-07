@@ -3,6 +3,8 @@ package handler
 import (
 	"context"
 	"database/sql"
+	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -50,7 +52,7 @@ func ListIPBlocks(w http.ResponseWriter, r *http.Request) {
 
 // GetIPBlock returns one block record matching an IP address or CIDR.
 func GetIPBlock(w http.ResponseWriter, r *http.Request) {
-	value := chi.URLParam(r, "ip")
+	value := strings.ReplaceAll(chi.URLParam(r, "ip"), "_", "/")
 	records, err := readIPBlocks(r.Context(), database.GetServerStore(), true)
 	if err != nil {
 		InternalError(w, r, err.Error())
@@ -125,7 +127,7 @@ func CreateIPBlock(w http.ResponseWriter, r *http.Request) {
 // DeleteIPBlock removes a block by its IP/CIDR value or numeric database ID.
 func DeleteIPBlock(w http.ResponseWriter, r *http.Request) {
 	db := database.GetServerStore()
-	value := chi.URLParam(r, "ip")
+	value := strings.ReplaceAll(chi.URLParam(r, "ip"), "_", "/")
 	var result sql.Result
 	var err error
 	if db == nil {
@@ -153,6 +155,181 @@ func DeleteIPBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	RespondSuccess(w, r, "IP block removed")
+}
+
+// UpdateIPBlock extends a temporary block or makes it permanent.
+func UpdateIPBlock(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Extend    string `json:"extend"`
+		Permanent *bool  `json:"permanent"`
+	}
+	if !DecodeAndValidate(w, r, &input) {
+		return
+	}
+	if (input.Extend == "") == (input.Permanent == nil || !*input.Permanent) {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "provide exactly one of extend or permanent=true")
+		return
+	}
+	value := strings.ReplaceAll(chi.URLParam(r, "ip"), "_", "/")
+	kind, err := classifyIPBlockValue(value)
+	if err != nil {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
+		return
+	}
+	db := database.GetServerStore()
+	if db == nil {
+		InternalError(w, r, "server database is not available")
+		return
+	}
+	var expiry interface{}
+	blockType := "permanent"
+	if input.Extend != "" {
+		duration, parseErr := parseBlockDuration(input.Extend)
+		if parseErr != nil {
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", parseErr.Error())
+			return
+		}
+		var current sql.NullString
+		if err = database.QueryRowContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT expires_at FROM server_blocklists WHERE type = ? AND value = ? AND source != 'released' ORDER BY id DESC LIMIT 1`, kind, value).Scan(&current); err != nil {
+			RespondError(w, r, http.StatusNotFound, "IP_BLOCK_NOT_FOUND", "Blocked IP address was not found")
+			return
+		}
+		base := time.Now()
+		if current.Valid {
+			if parsed, ok := dbtime.ParseStoredTimestamp(current.String); ok && parsed.After(base) {
+				base = parsed
+			}
+		}
+		expiry = dbtime.FormatSQLTimestamp(base.Add(duration))
+		blockType = "extended"
+	}
+	result, err := database.ExecContext(r.Context(), db, database.TimeoutWrite, `UPDATE server_blocklists SET expires_at = ?, block_type = ? WHERE id = (SELECT id FROM server_blocklists WHERE type = ? AND value = ? AND source != 'released' ORDER BY id DESC LIMIT 1)`, expiry, blockType, kind, value)
+	if err != nil {
+		InternalError(w, r, err.Error())
+		return
+	}
+	count, _ := result.RowsAffected()
+	if count == 0 {
+		RespondError(w, r, http.StatusNotFound, "IP_BLOCK_NOT_FOUND", "Blocked IP address was not found")
+		return
+	}
+	logSecurityAudit(r, "security.ip_block_extended", value, "")
+	for _, record := range mustReadIPBlocks(r, db) {
+		if record.IP == value || record.CIDR == value {
+			RespondData(w, r, record)
+			return
+		}
+	}
+	InternalError(w, r, "updated block could not be read")
+}
+
+func parseBlockDuration(raw string) (time.Duration, error) {
+	if len(raw) < 2 {
+		return 0, fmt.Errorf("duration must use m, h, or d")
+	}
+	unit := raw[len(raw)-1:]
+	amount, err := strconv.Atoi(raw[:len(raw)-1])
+	if err != nil || amount <= 0 {
+		return 0, fmt.Errorf("duration must be positive")
+	}
+	var d time.Duration
+	switch unit {
+	case "m":
+		d = time.Duration(amount) * time.Minute
+	case "h":
+		d = time.Duration(amount) * time.Hour
+	case "d":
+		d = time.Duration(amount) * 24 * time.Hour
+	default:
+		return 0, fmt.Errorf("duration must use m, h, or d")
+	}
+	if d < time.Minute || d > 365*24*time.Hour {
+		return 0, fmt.Errorf("duration must be between 1 minute and 365 days")
+	}
+	return d, nil
+}
+
+func mustReadIPBlocks(r *http.Request, db *database.Store) []ipBlockRecord {
+	rows, _ := readIPBlocks(r.Context(), db, false)
+	return rows
+}
+
+// BulkUnblockIPBlocks removes each requested normalized address independently.
+func BulkUnblockIPBlocks(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Action string   `json:"action"`
+		IPs    []string `json:"ips"`
+	}
+	if !DecodeAndValidate(w, r, &input) {
+		return
+	}
+	if input.Action != "unblock" || len(input.IPs) < 1 || len(input.IPs) > 500 {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "action must be unblock and ips must contain 1 to 500 values")
+		return
+	}
+	db := database.GetServerStore()
+	if db == nil {
+		InternalError(w, r, "server database is not available")
+		return
+	}
+	notFound := make([]string, 0)
+	removed := 0
+	for _, raw := range input.IPs {
+		value := strings.ReplaceAll(strings.TrimSpace(raw), "_", "/")
+		kind, err := classifyIPBlockValue(value)
+		if err != nil {
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "each entry must be a valid IP or CIDR")
+			return
+		}
+		res, err := database.ExecContext(r.Context(), db, database.TimeoutWrite, `DELETE FROM server_blocklists WHERE type = ? AND value = ? AND source != 'released'`, kind, value)
+		if err != nil {
+			InternalError(w, r, err.Error())
+			return
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			notFound = append(notFound, value)
+		} else {
+			removed += int(n)
+			logSecurityAudit(r, "security.ip_unblocked", value, "")
+		}
+	}
+	RespondData(w, r, map[string]interface{}{"unblocked": removed, "not_found": notFound})
+}
+
+// ExportIPBlocks downloads block records as CSV or JSON.
+func ExportIPBlocks(w http.ResponseWriter, r *http.Request) {
+	rows, err := readIPBlocks(r.Context(), database.GetServerStore(), false)
+	if err != nil {
+		InternalError(w, r, err.Error())
+		return
+	}
+	format := r.URL.Query().Get("format")
+	if format == "" {
+		format = "csv"
+	}
+	if format != "csv" && format != "json" {
+		RespondError(w, r, http.StatusBadRequest, "INVALID_FORMAT", "format must be csv or json")
+		return
+	}
+	if format == "json" {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Disposition", `attachment; filename="blocked-ips.json"`)
+		_ = json.NewEncoder(w).Encode(rows)
+		return
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="blocked-ips.csv"`)
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{"ip", "cidr", "type", "reason", "blocked_at", "expires_at", "offense_count", "auto_blocked", "blocked_by"})
+	for _, row := range rows {
+		expiry := ""
+		if row.ExpiresAt != nil {
+			expiry = *row.ExpiresAt
+		}
+		_ = cw.Write([]string{row.IP, row.CIDR, row.Type, row.Reason, row.BlockedAt, expiry, strconv.Itoa(row.OffenseCount), strconv.FormatBool(row.AutoBlocked), row.BlockedBy})
+	}
+	cw.Flush()
 }
 
 // PurgeExpiredIPBlocks removes expired block records from the audit table.

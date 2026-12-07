@@ -99,19 +99,21 @@ func RotateInstallationSecret(db *database.Store, pgp *PGPKeyManager) error {
 	if store == nil {
 		store = secret.NewStore(db)
 	}
-	return store.Rotate(secret.InstallationSecret, secret.RotateOptions{
-		Pending: func() (int, error) {
-			if pgp == nil {
-				return 0, nil
-			}
-			return pgp.pendingRebase()
-		},
-		Rebase: func(oldSecret, newSecret []byte) error {
-			if pgp == nil {
-				return nil
-			}
-			return pgp.Rebase(oldSecret, newSecret)
-		},
+	return WithPGPKeyOperation(pgp, func() error {
+		return store.Rotate(secret.InstallationSecret, secret.RotateOptions{
+			Pending: func() (int, error) {
+				if pgp == nil {
+					return 0, nil
+				}
+				return pgp.pendingRebase()
+			},
+			Rebase: func(oldSecret, newSecret []byte) error {
+				if pgp == nil {
+					return nil
+				}
+				return pgp.Rebase(oldSecret, newSecret)
+			},
+		})
 	})
 }
 
@@ -158,6 +160,7 @@ type SecurityReportRow struct {
 	ResearcherComment string
 	DisclosureDate    string
 	CVERequested      bool
+	CVEID             string
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 	ClosedAt          *time.Time
@@ -175,7 +178,7 @@ type SecurityReportStore struct {
 // seal encrypts plaintext with the project PGP key when one exists, else AES-256-GCM.
 func (s *SecurityReportStore) seal(plaintext []byte) (data []byte, alg string, err error) {
 	if s.PGP != nil && s.PGP.Exists() {
-		data, err = s.PGP.Encrypt(plaintext)
+		data, err = s.PGP.encryptLocked(plaintext)
 		return data, "pgp", err
 	}
 	sealed, err := util.EncryptAtRest(s.EncryptionKey, string(plaintext))
@@ -184,7 +187,7 @@ func (s *SecurityReportStore) seal(plaintext []byte) (data []byte, alg string, e
 
 func (s *SecurityReportStore) open(data []byte, alg string) ([]byte, error) {
 	if alg == "pgp" {
-		return s.PGP.Decrypt(data)
+		return s.PGP.decryptLocked(data)
 	}
 	plain, _, err := util.DecryptAtRestGrace(s.EncryptionKey, string(data))
 	return []byte(plain), err
@@ -192,6 +195,15 @@ func (s *SecurityReportStore) open(data []byte, alg string) ([]byte, error) {
 
 // Create stores a new report and returns its tracking id and the one-shot status token.
 func (s *SecurityReportStore) Create(securityID string, report SecurityReport, contact ReportContact) (trackingID, token string, err error) {
+	err = WithPGPKeyOperation(s.PGP, func() error {
+		var createErr error
+		trackingID, token, createErr = s.createLocked(securityID, report, contact)
+		return createErr
+	})
+	return trackingID, token, err
+}
+
+func (s *SecurityReportStore) createLocked(securityID string, report SecurityReport, contact ReportContact) (trackingID, token string, err error) {
 	rawBody, err := json.Marshal(report)
 	if err != nil {
 		return "", "", err
@@ -228,12 +240,12 @@ func (s *SecurityReportStore) Create(securityID string, report SecurityReport, c
 	return trackingID, token, err
 }
 
-const reportColumns = `tracking_id, severity, component, status, researcher_comment, COALESCE(disclosure_date, ''), cve_requested, created_at, updated_at, closed_at, body_alg`
+const reportColumns = `tracking_id, severity, component, status, researcher_comment, COALESCE(disclosure_date, ''), cve_requested, COALESCE(cve_id, ''), created_at, updated_at, closed_at, body_alg`
 
 func scanReport(scan func(...any) error) (*SecurityReportRow, error) {
 	var r SecurityReportRow
 	var closed sql.NullTime
-	if err := scan(&r.TrackingID, &r.Severity, &r.Component, &r.Status, &r.ResearcherComment, &r.DisclosureDate, &r.CVERequested, &r.CreatedAt, &r.UpdatedAt, &closed, &r.BodyAlg); err != nil {
+	if err := scan(&r.TrackingID, &r.Severity, &r.Component, &r.Status, &r.ResearcherComment, &r.DisclosureDate, &r.CVERequested, &r.CVEID, &r.CreatedAt, &r.UpdatedAt, &closed, &r.BodyAlg); err != nil {
 		return nil, err
 	}
 	if closed.Valid {
@@ -272,6 +284,43 @@ func (s *SecurityReportStore) List(status string) ([]*SecurityReportRow, error) 
 	return out, rows.Err()
 }
 
+// ListPage returns one page of report metadata and the total matching count.
+func (s *SecurityReportStore) ListPage(status string, limit, offset int) ([]*SecurityReportRow, int, error) {
+	if limit < 1 || offset < 0 {
+		return nil, 0, fmt.Errorf("invalid security report page bounds")
+	}
+	where := ""
+	args := make([]any, 0, 3)
+	if status != "" {
+		where = " WHERE status = ?"
+		args = append(args, status)
+	}
+	var total int
+	if err := database.QueryRowContext(context.Background(), s.Store, database.TimeoutSimpleSelect,
+		`SELECT COUNT(*) FROM security_reports`+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	pageArgs := append(append([]any(nil), args...), limit, offset)
+	rows, err := database.QueryContext(context.Background(), s.Store, database.TimeoutComplexSelect,
+		`SELECT `+reportColumns+` FROM security_reports`+where+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, pageArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	items := make([]*SecurityReportRow, 0, limit)
+	for rows.Next() {
+		row, scanErr := scanReport(rows.Scan)
+		if scanErr != nil {
+			return nil, 0, scanErr
+		}
+		items = append(items, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return items, total, nil
+}
+
 // Get returns one report's metadata.
 func (s *SecurityReportStore) Get(trackingID string) (*SecurityReportRow, error) {
 	r, err := scanReport(database.QueryRowContext(context.Background(), s.Store, database.TimeoutSimpleSelect, `SELECT `+reportColumns+` FROM security_reports WHERE tracking_id = ?`, trackingID).Scan)
@@ -283,6 +332,17 @@ func (s *SecurityReportStore) Get(trackingID string) (*SecurityReportRow, error)
 
 // Body decrypts a report body and the researcher contact for an authenticated admin view.
 func (s *SecurityReportStore) Body(trackingID string) (*SecurityReport, *ReportContact, error) {
+	var report *SecurityReport
+	var contact *ReportContact
+	err := WithPGPKeyOperation(s.PGP, func() error {
+		var bodyErr error
+		report, contact, bodyErr = s.bodyLocked(trackingID)
+		return bodyErr
+	})
+	return report, contact, err
+}
+
+func (s *SecurityReportStore) bodyLocked(trackingID string) (*SecurityReport, *ReportContact, error) {
 	var body, contact []byte
 	var alg string
 	err := database.QueryRowContext(context.Background(), s.Store, database.TimeoutSimpleSelect, `SELECT body_enc, body_alg, contact_enc FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(&body, &alg, &contact)
@@ -331,6 +391,11 @@ func ValidStatus(status string) bool { return statusIndex(status) >= 0 }
 // Update changes status, researcher comment and disclosure date. Status only moves
 // forward, or to wont_fix; disclosed and wont_fix close the report.
 func (s *SecurityReportStore) Update(trackingID, status, comment, disclosureDate string) (oldStatus string, err error) {
+	return s.UpdateDetails(trackingID, status, comment, disclosureDate, "", "")
+}
+
+// UpdateDetails atomically changes a report's administrator-controlled metadata.
+func (s *SecurityReportStore) UpdateDetails(trackingID, status, comment, disclosureDate, severity, cveID string) (oldStatus string, err error) {
 	err = s.Store.Write(context.Background(), func(tx *sql.Tx) error {
 		cur, err := scanReport(tx.QueryRowContext(context.Background(), `SELECT `+reportColumns+` FROM security_reports WHERE tracking_id = ?`, trackingID).Scan)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -340,6 +405,15 @@ func (s *SecurityReportStore) Update(trackingID, status, comment, disclosureDate
 			return err
 		}
 		oldStatus = cur.Status
+		if severity == "" {
+			severity = cur.Severity
+		}
+		if severity != "critical" && severity != "high" && severity != "medium" && severity != "low" && severity != "informational" {
+			return errors.New("invalid severity")
+		}
+		if cveID == "" {
+			cveID = cur.CVEID
+		}
 		if !ValidStatus(status) {
 			return errors.New("invalid status")
 		}
@@ -366,8 +440,8 @@ func (s *SecurityReportStore) Update(trackingID, status, comment, disclosureDate
 		} else if status == "disclosed" || status == "wont_fix" {
 			closed = now
 		}
-		_, err = tx.ExecContext(context.Background(), `UPDATE security_reports SET status = ?, researcher_comment = ?, disclosure_date = ?, updated_at = ?, closed_at = ? WHERE tracking_id = ?`,
-			status, comment, date, now, closed, trackingID)
+		_, err = tx.ExecContext(context.Background(), `UPDATE security_reports SET status = ?, severity = ?, cve_id = ?, researcher_comment = ?, disclosure_date = ?, updated_at = ?, closed_at = ? WHERE tracking_id = ?`,
+			status, severity, cveID, comment, date, now, closed, trackingID)
 		return err
 	})
 	return oldStatus, err
@@ -385,7 +459,7 @@ func (s *SecurityReportStore) ResearcherView(trackingID, token string) (*Securit
 		var closed sql.NullTime
 		err := tx.QueryRowContext(context.Background(), `SELECT `+reportColumns+`, token_hash, token_last_used FROM security_reports WHERE tracking_id = ?`, trackingID).Scan(
 			&row.TrackingID, &row.Severity, &row.Component, &row.Status, &row.ResearcherComment, &row.DisclosureDate,
-			&row.CVERequested, &row.CreatedAt, &row.UpdatedAt, &closed, &row.BodyAlg, &hash, &lastUsed,
+			&row.CVERequested, &row.CVEID, &row.CreatedAt, &row.UpdatedAt, &closed, &row.BodyAlg, &hash, &lastUsed,
 		)
 		if err != nil {
 			return ErrReportNotFound

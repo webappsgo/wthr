@@ -200,7 +200,32 @@ func parseLayer(label string, data []byte) (*yaml.Node, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", label, err)
 	}
+	pruneNullValues(root)
 	return root, nil
+}
+
+// pruneNullValues removes null mapping entries so they leave lower layers
+// unchanged instead of decoding as zero values.
+func pruneNullValues(node *yaml.Node) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 0; i+1 < len(node.Content); {
+		value := node.Content[i+1]
+		if value.Kind == yaml.ScalarNode && value.Tag == "!!null" {
+			node.Content = append(node.Content[:i], node.Content[i+2:]...)
+			continue
+		}
+		if value.Kind == yaml.MappingNode {
+			originalCount := len(value.Content)
+			pruneNullValues(value)
+			if originalCount > 0 && len(value.Content) == 0 {
+				node.Content = append(node.Content[:i], node.Content[i+2:]...)
+				continue
+			}
+		}
+		i += 2
+	}
 }
 
 // leafPaths calls visit for every leaf under node. A scalar and a sequence are
@@ -225,8 +250,7 @@ func leafPaths(node *yaml.Node, prefix string, visit func(path string, value *ya
 }
 
 // mergeLayer merges src into dst: maps merge key by key and recursively, while
-// a scalar or a list in src replaces the earlier value whole. An explicit null
-// is an error, never a reset.
+// a scalar or a list in src replaces the earlier value whole.
 func mergeLayer(dst, src *yaml.Node, prefix, label string) error {
 	for i := 0; i+1 < len(src.Content); i += 2 {
 		keyNode := src.Content[i]
@@ -235,10 +259,6 @@ func mergeLayer(dst, src *yaml.Node, prefix, label string) error {
 		if prefix != "" {
 			path = prefix + "." + keyNode.Value
 		}
-		if value.Kind == yaml.ScalarNode && value.Tag == "!!null" {
-			return fmt.Errorf("%s: line %d: key %s: an explicit null is not allowed", label, value.Line, path)
-		}
-
 		index := -1
 		for j := 0; j+1 < len(dst.Content); j += 2 {
 			if dst.Content[j].Value == keyNode.Value {
@@ -253,11 +273,6 @@ func mergeLayer(dst, src *yaml.Node, prefix, label string) error {
 			}
 			continue
 		}
-		if value.Kind == yaml.MappingNode {
-			if err := rejectNulls(value, path, label); err != nil {
-				return err
-			}
-		}
 		if index >= 0 {
 			dst.Content[index+1] = value
 			continue
@@ -265,18 +280,6 @@ func mergeLayer(dst, src *yaml.Node, prefix, label string) error {
 		dst.Content = append(dst.Content, keyNode, value)
 	}
 	return nil
-}
-
-// rejectNulls fails on any explicit null nested under a mapping that is being
-// copied in whole.
-func rejectNulls(node *yaml.Node, prefix, label string) error {
-	var failure error
-	leafPaths(node, prefix, func(path string, value *yaml.Node) {
-		if failure == nil && value.Kind == yaml.ScalarNode && value.Tag == "!!null" {
-			failure = fmt.Errorf("%s: line %d: key %s: an explicit null is not allowed", label, value.Line, path)
-		}
-	})
-	return failure
 }
 
 // loadLayers reads server.yml (when configPath names one) and every drop-in and
@@ -323,9 +326,6 @@ func loadLayers(configPath string, strict bool) (*yaml.Node, LayerReport, error)
 			continue
 		}
 		root, err := parseLayer(label, data)
-		if err == nil && root != nil {
-			err = rejectNulls(root, "", label)
-		}
 		if err != nil {
 			if strict {
 				return nil, report, err

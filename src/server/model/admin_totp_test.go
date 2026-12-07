@@ -33,22 +33,35 @@ func TestAdminTOTPEnrollmentRecoveryAndDisable(t *testing.T) {
 		t.Fatalf("store secret: %v", err)
 	}
 	var stored string
-	if err := db.QueryRow(`SELECT totp_secret FROM admins WHERE id = ?`, adminID).Scan(&stored); err != nil {
+	if err := db.QueryRow(`SELECT secret FROM totp_secrets WHERE user_type = 'admin' AND user_id = ?`, adminID).Scan(&stored); err != nil {
 		t.Fatalf("read encrypted secret: %v", err)
 	}
 	if stored == secret.Secret() {
 		t.Fatal("TOTP secret was stored in plaintext")
 	}
-	keys, err := EnableAdminTOTP(store, adminID, secret.Secret())
-	if err != nil {
-		t.Fatalf("enable TOTP: %v", err)
-	}
-	if len(keys) != 10 {
-		t.Fatalf("expected 10 recovery keys, got %d", len(keys))
-	}
 	code, err := totp.GenerateCode(secret.Secret(), time.Now())
 	if err != nil {
 		t.Fatalf("generate TOTP code: %v", err)
+	}
+	keys, acknowledgementID, err := VerifyPendingAdminTOTP(store, adminID, code)
+	if err != nil {
+		t.Fatalf("verify pending TOTP: %v", err)
+	}
+	if len(keys) != 10 || acknowledgementID == "" {
+		t.Fatalf("pending TOTP returned %d recovery keys and ack ID %q", len(keys), acknowledgementID)
+	}
+	status, err := AdminTOTPStatusFor(store, adminID)
+	if err != nil || status.Enabled {
+		t.Fatalf("TOTP became active before recovery acknowledgement: %+v err=%v", status, err)
+	}
+	if err := AcknowledgeAdminTOTP(store, adminID, "wrong-acknowledgement"); err == nil {
+		t.Fatal("invalid recovery acknowledgement was accepted")
+	}
+	if err := AcknowledgeAdminTOTP(store, adminID, acknowledgementID); err != nil {
+		t.Fatalf("acknowledge recovery keys: %v", err)
+	}
+	if err := AcknowledgeAdminTOTP(store, adminID, acknowledgementID); err == nil {
+		t.Fatal("replayed recovery acknowledgement was accepted")
 	}
 	valid, err := VerifyAdminTOTP(store, adminID, code, false)
 	if err != nil || !valid {
@@ -73,7 +86,7 @@ func TestAdminTOTPEnrollmentRecoveryAndDisable(t *testing.T) {
 	if err := DisableAdminTOTP(store, adminID); err != nil {
 		t.Fatalf("disable TOTP: %v", err)
 	}
-	status, err := AdminTOTPStatusFor(store, adminID)
+	status, err = AdminTOTPStatusFor(store, adminID)
 	if err != nil || status.Enabled {
 		t.Fatalf("expected disabled status: %+v err=%v", status, err)
 	}
@@ -113,7 +126,7 @@ func TestAdminTOTPReadsPreviousEncryptionKeyDuringGrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`UPDATE admins SET totp_enabled = 1, totp_secret = ? WHERE id = 2`, sealedActive); err != nil {
+	if _, err := db.Exec(`INSERT INTO totp_secrets (user_type, user_id, secret, state) VALUES ('admin', 2, ?, 'active')`, sealedActive); err != nil {
 		t.Fatal(err)
 	}
 
@@ -135,7 +148,14 @@ func TestAdminTOTPReadsPreviousEncryptionKeyDuringGrace(t *testing.T) {
 func TestAdminTOTPDecryptFailureIsLogged(t *testing.T) {
 	db := newModelUsersDB(t)
 	store := database.NewStore(db)
-	if _, err := db.Exec(`INSERT INTO admins (username,email,password_hash,totp_secret) VALUES ('broken-totp','broken@example.test','hash','invalid-ciphertext')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO admins (username,email,password_hash) VALUES ('broken-totp','broken@example.test','hash')`); err != nil {
+		t.Fatal(err)
+	}
+	var adminID int64
+	if err := db.QueryRow(`SELECT id FROM admins WHERE username = 'broken-totp'`).Scan(&adminID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO totp_secrets (user_type, user_id, secret, state, pending_expires_at) VALUES ('admin', ?, 'invalid-ciphertext', 'pending_setup', ?)`, adminID, time.Now().Add(time.Hour).Unix()); err != nil {
 		t.Fatal(err)
 	}
 	oldConfig := config.GetGlobalConfig()
@@ -148,7 +168,7 @@ func TestAdminTOTPDecryptFailureIsLogged(t *testing.T) {
 	previousWriter := log.Writer()
 	log.SetOutput(&output)
 	t.Cleanup(func() { log.SetOutput(previousWriter) })
-	if _, err := PendingAdminTOTPSecret(store, 1); err == nil {
+	if _, err := PendingAdminTOTPSecret(store, adminID); err == nil {
 		t.Fatal("invalid TOTP ciphertext unexpectedly decrypted")
 	}
 	if !bytes.Contains(output.Bytes(), []byte("security.decrypt_failed")) {

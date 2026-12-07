@@ -14,7 +14,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
-	paths "github.com/webappsgo/wthr/src/path"
+	paths "github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -213,55 +213,31 @@ func storeSecurityReport(r *http.Request, cfg *config.AppConfig, securityID stri
 		logSecurityEvent(r, "security.report_failed", "store error")
 		return securityFailed, "", ""
 	}
-	logSecurityEvent(r, "security.report_received", fmt.Sprintf("tracking_id=%s severity=%s component=%s", tracking, report.Severity, sanitizeLogToken(report.Component)))
-	dispatchSecurityReportWebhooks(r, cfg, tracking, report, armoredKey)
-	notifySecurityReport(r, cfg, tracking, token, report, values["email"], armoredKey)
+	notified := dispatchSecurityReportWebhooks(r, cfg, tracking, report)
+	if notifySecurityReport(r, cfg, tracking, token, report, values["email"], armoredKey) {
+		notified = true
+	}
+	if securityLogger != nil {
+		securityLogger.Security("", "security.report_received", fmt.Sprintf("tracking_id=%s notified=%t severity=%s component=%s", tracking, notified, report.Severity, sanitizeLogToken(report.Component)))
+	}
 	return securityReceived, tracking, ""
 }
 
-func dispatchSecurityReportWebhooks(r *http.Request, cfg *config.AppConfig, tracking string, report service.SecurityReport, researcherKey string) {
+func dispatchSecurityReportWebhooks(r *http.Request, cfg *config.AppConfig, tracking string, report service.SecurityReport) bool {
 	if cfg == nil {
 		cfg = config.GetGlobalConfig()
 	}
 	if cfg == nil {
-		return
+		return false
 	}
 	base := service.ContactWebhookMessage{
 		Event: "security.report_received", Subject: Translate(r, "email.security_report.maintainer_subject") + " " + tracking,
 		Severity: report.Severity, ProjectName: "wthr", ProjectVersion: Version,
-		AppURL: util.BuildURL(r, "/"), TrackingID: tracking, FailureRateKey: util.TrustedGetClientIP(r),
+		TrackingID: tracking, FailureRateKey: util.TrustedGetClientIP(r),
 	}
-	adminMessage := base
-	adminMessage.Body = Translate(r, "email.security_report.maintainer_warning") + " " + tracking + " (" + sanitizeLogToken(report.Severity) + ", " + sanitizeLogToken(report.Component) + ")"
-	_, _ = service.DispatchContactWebhooksWithRetry(r.Context(), cfg.Server.Contact, "admin", adminMessage)
-
-	publicKey := strings.TrimSpace(researcherKey)
-	if publicKey == "" && database.GetUsersStore() != nil {
-		rows, err := database.GetUsersStore().QueryContext(r.Context(), `SELECT personal_pgp_public_key FROM admins WHERE is_active = 1 AND personal_pgp_public_key IS NOT NULL AND trim(personal_pgp_public_key) <> '' ORDER BY id`)
-		if err == nil {
-			defer func() { _ = rows.Close() }()
-			if rows.Next() {
-				_ = rows.Scan(&publicKey)
-			}
-		}
-	}
-	if publicKey == "" {
-		return
-	}
-	content, err := json.Marshal(struct {
-		Tracking string                 `json:"tracking_id"`
-		Report   service.SecurityReport `json:"report"`
-	}{tracking, report})
-	if err != nil {
-		return
-	}
-	sealed, err := service.EncryptToArmoredKey(publicKey, content)
-	if err != nil {
-		return
-	}
-	securityMessage := base
-	securityMessage.Body = string(sealed)
-	_, _ = service.DispatchContactWebhooksWithRetry(r.Context(), cfg.Server.Contact, "security", securityMessage)
+	base.Body = fmt.Sprintf("%s (%s, %s). Read this report in the security reports tracker or with the security maintenance command.", tracking, sanitizeLogToken(report.Severity), sanitizeLogToken(report.Component))
+	sent, _ := service.DispatchContactWebhooksWithRetry(r.Context(), cfg.Server.Contact, "security", base)
+	return sent > 0
 }
 
 // sanitizeLogToken keeps a free-text component safe for one log line.
@@ -278,53 +254,46 @@ func sanitizeLogToken(s string) string {
 	return b.String()
 }
 
-// notifySecurityReport emails the maintainers and the researcher when SMTP works. The
-// maintainer mail never carries report content (it is read in the admin panel); the
-// researcher mail carries only the tracking id and the one-shot status link.
-func notifySecurityReport(r *http.Request, cfg *config.AppConfig, tracking, token string, report service.SecurityReport, researcherEmail, researcherKey string) {
-	smtp := GetSMTPService(r)
-	if smtp == nil {
-		return
+func securityReportEmailRecipient(contact config.ContactConfig) (string, bool) {
+	if recipient := strings.TrimSpace(contact.Security.Email); recipient != "" {
+		return recipient, false
 	}
-	if cfg != nil && database.GetUsersStore() != nil {
-		rows, err := database.GetUsersStore().QueryContext(r.Context(), `SELECT email, COALESCE(personal_pgp_public_key, '') FROM admins WHERE is_active = 1`)
-		if err == nil {
-			defer func() { _ = rows.Close() }()
-			content, _ := json.Marshal(struct {
-				Tracking string                 `json:"tracking_id"`
-				Report   service.SecurityReport `json:"report"`
-			}{tracking, report})
-			var recipients []struct{ email, key string }
-			for rows.Next() {
-				var rec struct{ email, key string }
-				if rows.Scan(&rec.email, &rec.key) == nil {
-					recipients = append(recipients, rec)
-				}
-			}
-			for _, rec := range recipients {
-				if rec.email == "" || strings.TrimSpace(rec.key) == "" {
-					continue
-				}
-				sealed, sealErr := service.EncryptToArmoredKey(rec.key, content)
-				if sealErr == nil {
-					_ = smtp.SendEmail(rec.email, Translate(r, "email.security_report.maintainer_subject")+" "+tracking, string(sealed))
-				}
-			}
-			noAdminKeys := true
-			for _, rec := range recipients {
-				if strings.TrimSpace(rec.key) != "" {
-					noAdminKeys = false
-					break
-				}
-			}
-			if noAdminKeys {
-				sealed, sealErr := util.EncryptAtRest(cfg.Server.Security.EncryptionKey, string(content))
-				if sealErr == nil {
-					fallback := Translate(r, "email.security_report.maintainer_warning")
-					for _, rec := range recipients {
-						if rec.email != "" {
-							_ = smtp.SendEmailAttachment(rec.email, Translate(r, "email.security_report.maintainer_subject")+" "+tracking, fallback, tracking+".enc", "application/octet-stream", []byte(sealed))
+	return strings.TrimSpace(contact.Admin.Email), true
+}
+
+// notifySecurityReport sends one configured maintainer notification and the researcher
+// acknowledgment when SMTP works. Maintainer report content is encrypted before sending.
+func notifySecurityReport(r *http.Request, cfg *config.AppConfig, tracking, token string, report service.SecurityReport, researcherEmail, researcherKey string) bool {
+	smtp := GetSMTPService(r)
+	notified := false
+	if cfg == nil {
+		cfg = config.GetGlobalConfig()
+	}
+	if smtp != nil && cfg != nil {
+		recipient, adminFallback := securityReportEmailRecipient(cfg.Server.Contact)
+		if recipient != "" {
+			subject := Translate(r, "email.security_report.maintainer_subject") + " " + tracking
+			if adminFallback {
+				body := fmt.Sprintf("Security report %s received (%s, %s). Read it in the authenticated security reports tracker or with the security maintenance command.", tracking, sanitizeLogToken(report.Severity), sanitizeLogToken(report.Component))
+				notified = smtp.SendEmail(recipient, subject, body) == nil
+			} else {
+				content, marshalErr := json.Marshal(struct {
+					Tracking string                 `json:"tracking_id"`
+					Report   service.SecurityReport `json:"report"`
+				}{tracking, report})
+				if marshalErr == nil {
+					store := newSecurityStore()
+					var publicKey string
+					if store != nil && store.PGP != nil && store.PGP.Exists() {
+						publicKey, _ = store.PGP.PublicKey()
+					}
+					if strings.TrimSpace(publicKey) != "" {
+						if sealed, sealErr := service.EncryptToArmoredKey(publicKey, content); sealErr == nil {
+							notified = smtp.SendEmail(recipient, subject, string(sealed)) == nil
 						}
+					} else if sealed, sealErr := util.EncryptAtRest(cfg.Server.Security.EncryptionKey, string(content)); sealErr == nil {
+						warning := Translate(r, "email.security_report.maintainer_warning")
+						notified = smtp.SendEmailAttachment(recipient, subject, warning, tracking+".enc", "application/octet-stream", []byte(sealed)) == nil
 					}
 				}
 			}
@@ -339,7 +308,11 @@ func notifySecurityReport(r *http.Request, cfg *config.AppConfig, tracking, toke
 			body = string(sealed)
 		}
 	}
+	if smtp == nil {
+		return notified
+	}
 	_ = smtp.SendEmail(researcherEmail, Translate(r, "email.security_report.ack_subject"), body)
+	return notified
 }
 
 // securityFormValues reads the security fields from a parsed form.

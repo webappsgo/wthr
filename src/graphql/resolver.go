@@ -1,6 +1,8 @@
 package graphql
 
 import (
+	"net/http"
+
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/handler"
 	"github.com/webappsgo/wthr/src/server/service"
@@ -8,8 +10,9 @@ import (
 
 // This file will NOT be regenerated automatically by gqlgen.
 // Resolver is the root GraphQL resolver.
-// It holds references to all services and handlers needed for resolving queries and mutations.
+// It holds the public router used to resolve read-only API queries.
 type Resolver struct {
+	PublicAPIRouter http.Handler
 	// Database connections
 	ServerDB *database.Store
 	UsersDB  *database.Store
@@ -35,12 +38,6 @@ type Resolver struct {
 // adminAccountsDB returns the database holding Server Admin accounts, which is
 // users.db (AI.md PART 12). A resolver wired with a single handle falls back to
 // ServerDB so single-database tests keep working.
-func (r *Resolver) adminAccountsDB() *database.Store {
-	if r.UsersDB != nil {
-		return r.UsersDB
-	}
-	return r.ServerDB
-}
 
 // NewResolver creates a new root resolver with all dependencies
 func NewResolver(
@@ -58,8 +55,9 @@ func NewResolver(
 	hurricaneHandler *handler.HurricaneHandler,
 	severeWeatherHandler *handler.SevereWeatherHandler,
 	moonHandler *handler.MoonHandler,
+	publicAPIRouter ...http.Handler,
 ) *Resolver {
-	return &Resolver{
+	resolver := &Resolver{
 		ServerDB:             serverDB,
 		UsersDB:              usersDB,
 		WeatherService:       weatherService,
@@ -76,4 +74,8 @@ func NewResolver(
 		SevereWeatherHandler: severeWeatherHandler,
 		MoonHandler:          moonHandler,
 	}
+	if len(publicAPIRouter) > 0 {
+		resolver.PublicAPIRouter = publicAPIRouter[0]
+	}
+	return resolver
 }

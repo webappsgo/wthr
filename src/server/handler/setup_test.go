@@ -3,17 +3,17 @@ package handler
 import (
 	"bytes"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
-	paths "github.com/webappsgo/wthr/src/path"
+	paths "github.com/webappsgo/wthr/src/paths"
 	utils "github.com/webappsgo/wthr/src/util"
 )
 
@@ -49,40 +49,23 @@ func writeRealSetupToken(t *testing.T, token string) {
 	})
 }
 
-// TestVerifySetupToken covers the API setup-token-verification endpoint:
-// a valid token sets the setup_token_verified cookie, a missing token is a
-// 400, and an unrecognized token is a 401.
+// TestVerifySetupToken covers one-time setup-token validation without creating
+// a browser session or persisting the credential in a cookie.
 func TestVerifySetupToken(t *testing.T) {
-	t.Run("valid token sets the verified cookie", func(t *testing.T) {
+	t.Run("valid bearer token is accepted without a cookie", func(t *testing.T) {
 		h, _ := newSetupTestHandler(t)
 		writeRealSetupToken(t, "correct-setup-token")
 
-		raw, _ := json.Marshal(map[string]string{"setup_token": "correct-setup-token"})
-		r := httptest.NewRequest(http.MethodPost, "/api/v1/setup/verify-token", bytes.NewReader(raw))
-		r.Header.Set("Content-Type", "application/json")
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/setup/verify-token", nil)
+		r.Header.Set("Authorization", "Bearer correct-setup-token")
 		w := httptest.NewRecorder()
 		h.VerifySetupToken(w, r)
 
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
-		found := false
-		for _, ck := range w.Result().Cookies() {
-			if ck.Name != "setup_token_verified" {
-				continue
-			}
-			// The cookie is an HMAC-signed proof, not a literal "true", so it
-			// cannot be forged client-side.
-			cfg, _ := config.LoadConfig()
-			if cfg == nil {
-				t.Fatal("config not available for proof verification")
-			}
-			if utils.VerifySetupProof(cfg.Server.Security.EncryptionKey, ck.Value, time.Now()) {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("expected a valid setup_token_verified proof cookie, got %v", w.Result().Cookies())
+		if cookies := w.Result().Cookies(); len(cookies) != 0 {
+			t.Fatalf("setup verification must not set cookies, got %v", cookies)
 		}
 	})
 
@@ -102,8 +85,8 @@ func TestVerifySetupToken(t *testing.T) {
 		h, _ := newSetupTestHandler(t)
 		writeRealSetupToken(t, "correct-setup-token")
 
-		raw, _ := json.Marshal(map[string]string{"setup_token": "totally-wrong"})
-		r := httptest.NewRequest(http.MethodPost, "/api/v1/setup/verify-token", bytes.NewReader(raw))
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/setup/verify-token", nil)
+		r.Header.Set("Authorization", "Bearer totally-wrong")
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		h.VerifySetupToken(w, r)
@@ -113,9 +96,39 @@ func TestVerifySetupToken(t *testing.T) {
 	})
 }
 
-// newVerifiedSetupRequest builds a JSON request for CreateAdmin that already
-// carries a valid setup_token_verified cookie, mirroring what a real browser
-// would send after VerifySetupToken succeeded.
+func TestSetupTOTPUsesSetupTokenWithoutCurrentPassword(t *testing.T) {
+	h, _ := newSetupTestHandler(t)
+	if _, err := database.GetUsersDB().Exec(`
+		INSERT INTO admins (username, email, password_hash, is_super_admin, is_active)
+		VALUES ('setup-admin', 'setup-admin@example.test', 'not-used', 1, 1)
+	`); err != nil {
+		t.Fatalf("seed setup admin: %v", err)
+	}
+	oldConfig := config.GetGlobalConfig()
+	cfg := &config.AppConfig{}
+	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(oldConfig) })
+	writeRealSetupToken(t, "correct-setup-token")
+	r := httptest.NewRequest(http.MethodPost, "/server/administration/setup/totp/setup", nil)
+	r.Header.Set("Authorization", "Bearer correct-setup-token")
+	r.Header.Set("Accept", "application/json")
+	w := httptest.NewRecorder()
+	h.SetupTOTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	var response map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode TOTP setup response: %v", err)
+	}
+	if response["ok"] != true || response["totp_setup"] == nil {
+		t.Fatalf("setup response did not include a pending TOTP setup")
+	}
+}
+
+// newVerifiedSetupRequest builds a JSON request carrying the one-time setup
+// token in the dedicated authentication header.
 func newVerifiedSetupRequest(t *testing.T, body map[string]interface{}) (*http.Request, *httptest.ResponseRecorder) {
 	t.Helper()
 	w := httptest.NewRecorder()
@@ -128,14 +141,8 @@ func newVerifiedSetupRequest(t *testing.T, body map[string]interface{}) (*http.R
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json")
 
-	cfg, _ := config.LoadConfig()
-	if cfg == nil {
-		t.Fatal("config not available for signing the setup proof")
-	}
-	r.AddCookie(&http.Cookie{
-		Name:  "setup_token_verified",
-		Value: utils.SignSetupProof(cfg.Server.Security.EncryptionKey, time.Now()),
-	})
+	writeRealSetupToken(t, "correct-setup-token")
+	r.Header.Set("Authorization", "Bearer correct-setup-token")
 	return r, w
 }
 
@@ -145,6 +152,9 @@ func newVerifiedSetupRequest(t *testing.T, body map[string]interface{}) (*http.R
 // error.
 func TestCreateAdmin(t *testing.T) {
 	t.Run("success creates the primary admin and issues cookies", func(t *testing.T) {
+		oldConfig := config.GetGlobalConfig()
+		config.SetGlobalConfig(nil)
+		t.Cleanup(func() { config.SetGlobalConfig(oldConfig) })
 		h, _ := newSetupTestHandler(t)
 
 		r, w := newVerifiedSetupRequest(t, map[string]interface{}{
@@ -164,6 +174,13 @@ func TestCreateAdmin(t *testing.T) {
 		}
 		if count != 1 {
 			t.Fatalf("expected 1 admin row, got %d", count)
+		}
+		var emailVerified bool
+		if err := database.GetUsersDB().QueryRow(`SELECT email_verified FROM admins WHERE username = ?`, "administrator").Scan(&emailVerified); err != nil {
+			t.Fatalf("query primary admin email state: %v", err)
+		}
+		if !emailVerified {
+			t.Fatal("primary admin email should be auto-verified when email verification is disabled")
 		}
 
 		hasAPIToken := false
@@ -336,6 +353,9 @@ func TestSetupStatusHandler_Wizard(t *testing.T) {
 // validation-error 400 (weak password), and the already-completed 403.
 func TestSetupWizardHandler(t *testing.T) {
 	t.Run("valid request creates the first admin", func(t *testing.T) {
+		oldConfig := config.GetGlobalConfig()
+		config.SetGlobalConfig(nil)
+		t.Cleanup(func() { config.SetGlobalConfig(oldConfig) })
 		newSetupWizardTestDBs(t)
 		writeRealSetupToken(t, "wizard-setup-token")
 
@@ -359,6 +379,13 @@ func TestSetupWizardHandler(t *testing.T) {
 		}
 		if count != 1 {
 			t.Fatalf("expected 1 admin row, got %d", count)
+		}
+		var emailVerified bool
+		if err := database.GetUsersDB().QueryRow(`SELECT email_verified FROM admins WHERE username = ?`, "administrator").Scan(&emailVerified); err != nil {
+			t.Fatalf("query initial admin email state: %v", err)
+		}
+		if !emailVerified {
+			t.Fatal("initial admin email should be auto-verified when email verification is disabled")
 		}
 	})
 

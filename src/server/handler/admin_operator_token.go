@@ -52,7 +52,6 @@ func securitySettingsValues() map[string]string {
 	keys := []string{
 		"security.csp", "security.hsts", "security.x_frame_options", "security.x_content_type", "security.referrer_policy", "security.permissions_policy",
 		"security.cors_enabled", "security.cors_origins", "security.cors_methods", "security.cors_headers", "security.cors_credentials", "security.cors_max_age",
-		"rate_limit.enabled", "rate_limit.global", "rate_limit.per_ip", "rate_limit.api", "rate_limit.admin",
 		"security.session_timeout", "security.max_login_attempts", "security.lockout_duration", "security.password_min_length",
 	}
 	values := map[string]string{
@@ -60,7 +59,6 @@ func securitySettingsValues() map[string]string {
 		"security.hsts": "max-age=31536000; includeSubDomains", "security.x_frame_options": "DENY", "security.x_content_type": "nosniff",
 		"security.referrer_policy": "strict-origin-when-cross-origin", "security.permissions_policy": "geolocation=(), microphone=(), camera=()",
 		"security.cors_enabled": "false", "security.cors_origins": "*", "security.cors_methods": "GET, POST, PUT, DELETE, OPTIONS", "security.cors_headers": "Content-Type, Authorization, X-Requested-With", "security.cors_credentials": "false", "security.cors_max_age": "3600",
-		"rate_limit.enabled": "true", "rate_limit.global": "100", "rate_limit.per_ip": "60", "rate_limit.api": "120", "rate_limit.admin": "300",
 		"security.session_timeout": "2592000", "security.max_login_attempts": "5", "security.lockout_duration": "30", "security.password_min_length": "8",
 	}
 	for _, key := range keys {
@@ -125,8 +123,8 @@ func confirmAdminPassword(w http.ResponseWriter, r *http.Request, password strin
 	return adminID, true
 }
 
-// regenerateOperatorToken replaces server.token: it generates the new value, saves it to
-// server.yml (mode 0600), makes it the only value the gate accepts and writes the audit event.
+// regenerateOperatorToken replaces server.token: it saves the new secret with mode 0600,
+// makes it the only value the gate accepts and writes the audit event.
 func regenerateOperatorToken(r *http.Request, adminID int64) (string, error) {
 	cfg := config.GetGlobalConfig()
 	if cfg == nil {

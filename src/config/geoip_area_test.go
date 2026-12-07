@@ -19,7 +19,9 @@ func TestSaveGeoIPAreaPreservesOtherSecuritySettings(t *testing.T) {
 	if err := os.WriteFile(path, []byte("server:\n  security:\n    allowlist:\n      - cidr: 10.0.0.0/8\n        description: office\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	want := GeoIPConfig{Enabled: true, DenyCountries: []string{"CN"}, Presets: map[string][]string{"custom": {"CN"}}}
+	want := DefaultGeoIPConfig()
+	want.DenyCountries = []string{"CN"}
+	want.Presets = map[string][]string{"custom": {"CN"}}
 	if err := SaveGeoIPArea(want); err != nil {
 		t.Fatalf("SaveGeoIPArea: %v", err)
 	}

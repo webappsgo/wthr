@@ -2,16 +2,39 @@ package middleware
 
 import (
 	"encoding/json"
+	"log"
+	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-chi/httprate"
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
+
+type slidingWindowCounter struct {
+	current    int64
+	previous   int64
+	windowFrom time.Time
+}
+
+var slidingCounters = struct {
+	sync.Mutex
+	counters map[string]slidingWindowCounter
+}{counters: make(map[string]slidingWindowCounter)}
+
+var rateLimitStateStore struct {
+	sync.RWMutex
+	store        *database.Store
+	legacySchema bool
+	overflow     bool
+}
 
 // Rate limit constants per AI.md PART 1: Security-First Design
 const (
@@ -51,23 +74,26 @@ const (
 // panel"). Classes the schema does not cover (file upload) keep their
 // PART 1 defaults.
 type rateLimitBuckets struct {
-	Enabled        bool
-	GlobalLimit    int
-	GlobalWindow   time.Duration
-	ReadLimit      int
-	ReadWindow     time.Duration
-	HealthLimit    int
-	HealthWindow   time.Duration
-	WriteLimit     int
-	WriteWindow    time.Duration
-	LoginLimit     int
-	LoginWindow    time.Duration
-	PasswordReset  int
-	PasswordResetT time.Duration
-	Registration   int
-	RegistrationT  time.Duration
-	FileUpload     int
-	FileUploadT    time.Duration
+	GlobalLimit        int
+	GlobalWindow       time.Duration
+	StrictLimit        int
+	StrictWindow       time.Duration
+	AuthFailuresLimit  int
+	AuthFailuresWindow time.Duration
+	ReadLimit          int
+	ReadWindow         time.Duration
+	HealthLimit        int
+	HealthWindow       time.Duration
+	WriteLimit         int
+	WriteWindow        time.Duration
+	LoginLimit         int
+	LoginWindow        time.Duration
+	PasswordReset      int
+	PasswordResetT     time.Duration
+	Registration       int
+	RegistrationT      time.Duration
+	FileUpload         int
+	FileUploadT        time.Duration
 }
 
 // resolveRateLimitBuckets reads server.rate_limit.* from the loaded config,
@@ -99,108 +125,31 @@ func resolveRateLimitBuckets() rateLimitBuckets {
 	if globalLimit <= 0 {
 		globalLimit = GlobalBurst
 	}
+	strictLimit, strictWindow := bucket(limits.Strict.Requests, limits.Strict.Window, 10, 900)
+	authFailuresLimit, authFailuresWindow := bucket(limits.AuthFailures.Requests, limits.AuthFailures.Window, 5, 900)
 
 	return rateLimitBuckets{
-		Enabled:        limits.Enabled,
-		GlobalLimit:    globalLimit,
-		GlobalWindow:   time.Minute,
-		ReadLimit:      readLimit,
-		ReadWindow:     readWindow,
-		HealthLimit:    healthLimit,
-		HealthWindow:   healthWindow,
-		WriteLimit:     writeLimit,
-		WriteWindow:    writeWindow,
-		LoginLimit:     loginLimit,
-		LoginWindow:    loginWindow,
-		PasswordReset:  resetLimit,
-		PasswordResetT: resetWindow,
-		Registration:   regLimit,
-		RegistrationT:  regWindow,
-		FileUpload:     FileUploadRequestsPerWindow,
-		FileUploadT:    FileUploadWindowDuration,
+		GlobalLimit:        globalLimit,
+		GlobalWindow:       time.Minute,
+		StrictLimit:        strictLimit,
+		StrictWindow:       strictWindow,
+		AuthFailuresLimit:  authFailuresLimit,
+		AuthFailuresWindow: authFailuresWindow,
+		ReadLimit:          readLimit,
+		ReadWindow:         readWindow,
+		HealthLimit:        healthLimit,
+		HealthWindow:       healthWindow,
+		WriteLimit:         writeLimit,
+		WriteWindow:        writeWindow,
+		LoginLimit:         loginLimit,
+		LoginWindow:        loginWindow,
+		PasswordReset:      resetLimit,
+		PasswordResetT:     resetWindow,
+		Registration:       regLimit,
+		RegistrationT:      regWindow,
+		FileUpload:         FileUploadRequestsPerWindow,
+		FileUploadT:        FileUploadWindowDuration,
 	}
-}
-
-type rateLimiterSet struct {
-	global        *httprate.RateLimiter
-	read          *httprate.RateLimiter
-	health        *httprate.RateLimiter
-	write         *httprate.RateLimiter
-	login         *httprate.RateLimiter
-	passwordReset *httprate.RateLimiter
-	registration  *httprate.RateLimiter
-	fileUpload    *httprate.RateLimiter
-}
-
-var (
-	// limitersMu guards the cached limiter set. The limiters themselves are
-	// goroutine-safe once built; only the pointer handoff needs the lock.
-	limitersMu sync.Mutex
-	// cachedBuckets records the resolved configuration the cached set was
-	// built from, so a change can be detected without rebuilding per request.
-	cachedBuckets rateLimitBuckets
-	limiters      rateLimiterSet
-)
-
-// getRateLimiters returns the limiter set for the given buckets, rebuilding it
-// whenever the resolved configuration differs from the one the cached set was
-// built from. AI.md PART 5 makes live reload mandatory for every
-// server.rate_limit.* setting, so a set built once at startup from the
-// pre-reload config would silently ignore the admin panel's changes. The
-// comparison is a plain struct equality (every field is a bool, int, or
-// time.Duration), which costs far less than rebuilding a limiter per request.
-func getRateLimiters(b rateLimitBuckets) rateLimiterSet {
-	limitersMu.Lock()
-	defer limitersMu.Unlock()
-
-	if limiters.read != nil && cachedBuckets == b {
-		return limiters
-	}
-
-	newLimiter := func(name rateLimiterName) *httprate.RateLimiter {
-		limit, window := b.bucket(name)
-		return httprate.NewRateLimiter(limit, window, httprate.WithKeyFuncs(rateLimitKeyFor(name)))
-	}
-	limiters = rateLimiterSet{
-		global:        newLimiter(rateLimitGlobal),
-		read:          newLimiter(rateLimitRead),
-		health:        newLimiter(rateLimitHealth),
-		write:         newLimiter(rateLimitWrite),
-		login:         newLimiter(rateLimitLogin),
-		passwordReset: newLimiter(rateLimitPasswordReset),
-		registration:  newLimiter(rateLimitRegistration),
-		fileUpload:    newLimiter(rateLimitFileUpload),
-	}
-	cachedBuckets = b
-	return limiters
-}
-
-// pick returns the named limiter from a set the caller already holds. Every
-// middleware calls this inside its request handler rather than capturing a
-// limiter at construction time: chi's r.Use() evaluates a middleware
-// constructor exactly once at registration, so a limiter captured then would
-// stay frozen at its startup configuration for the life of the process no
-// matter how the cache underneath it was managed.
-func (s rateLimiterSet) pick(name rateLimiterName) *httprate.RateLimiter {
-	switch name {
-	case rateLimitGlobal:
-		return s.global
-	case rateLimitRead:
-		return s.read
-	case rateLimitHealth:
-		return s.health
-	case rateLimitWrite:
-		return s.write
-	case rateLimitLogin:
-		return s.login
-	case rateLimitPasswordReset:
-		return s.passwordReset
-	case rateLimitRegistration:
-		return s.registration
-	case rateLimitFileUpload:
-		return s.fileUpload
-	}
-	return nil
 }
 
 // rateLimiterName identifies one limiter within the cached set.
@@ -215,6 +164,9 @@ const (
 	rateLimitPasswordReset
 	rateLimitRegistration
 	rateLimitFileUpload
+	rateLimitStrict
+	rateLimitAuthFailures
+	rateLimitLoginIdentifier
 )
 
 // bucket returns the effective limit and window for one limiter class.
@@ -222,6 +174,10 @@ func (b rateLimitBuckets) bucket(name rateLimiterName) (int, time.Duration) {
 	switch name {
 	case rateLimitGlobal:
 		return b.GlobalLimit, b.GlobalWindow
+	case rateLimitStrict:
+		return b.StrictLimit, b.StrictWindow
+	case rateLimitAuthFailures:
+		return b.AuthFailuresLimit, b.AuthFailuresWindow
 	case rateLimitRead:
 		return b.ReadLimit, b.ReadWindow
 	case rateLimitHealth:
@@ -229,6 +185,8 @@ func (b rateLimitBuckets) bucket(name rateLimiterName) (int, time.Duration) {
 	case rateLimitWrite:
 		return b.WriteLimit, b.WriteWindow
 	case rateLimitLogin:
+		return b.LoginLimit, b.LoginWindow
+	case rateLimitLoginIdentifier:
 		return b.LoginLimit, b.LoginWindow
 	case rateLimitPasswordReset:
 		return b.PasswordReset, b.PasswordResetT
@@ -243,8 +201,8 @@ func (b rateLimitBuckets) bucket(name rateLimiterName) (int, time.Duration) {
 // newRateLimitMiddleware builds the shared per-class middleware. The
 // configuration is resolved inside the request handler on every request, not
 // when the constructor runs: chi evaluates r.Use() exactly once at
-// registration, so anything captured then — the limiter, the limit, the
-// window, even the enabled flag — is frozen for the process lifetime and no
+// registration, so anything captured then — the limiter, the limit, or the
+// window — is frozen for the process lifetime and no
 // amount of cache management underneath it can make live reload work.
 func newRateLimitMiddleware(name rateLimiterName) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -254,61 +212,137 @@ func newRateLimitMiddleware(name rateLimiterName) func(http.Handler) http.Handle
 				return
 			}
 			b := resolveRateLimitBuckets()
-			if !b.Enabled {
-				next.ServeHTTP(w, r)
-				return
-			}
-			_, window := b.bucket(name)
+			limit, window := b.bucket(name)
 			if serveDistributedRateLimit(w, r, next, name, b, window) {
 				return
 			}
-			limiter := getRateLimiters(b).pick(name)
-			if limiter == nil {
+			key, err := rateLimitKeyFor(name)(r)
+			if err != nil || key == "" {
 				next.ServeHTTP(w, r)
 				return
 			}
-			serveRateLimited(w, r, next, limiter, window)
+			serveSlidingRateLimit(w, r, next, name, key, limit, window, time.Now())
 		})
 	}
 }
 
-type distributedRateCache interface {
-	IsEnabled() bool
-	Increment(string) (int64, error)
-	Expire(string, time.Duration) error
-	TTL(string) (time.Duration, error)
+func serveSlidingRateLimit(w http.ResponseWriter, r *http.Request, next http.Handler, name rateLimiterName, key string, limit int, window time.Duration, now time.Time) {
+	state, weight, ok := recordSlidingRateLimit(name, key, window, now)
+	if !ok {
+		writeRateLimitExceeded(w, r, window)
+		return
+	}
+	remaining := max(limit-int(math.Ceil(weight)), 0)
+	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(limit))
+	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
+	reset := state.windowFrom.Add(window)
+	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+	if weight > float64(limit) {
+		if (name == rateLimitRead || name == rateLimitWrite) && weight >= float64(limit*apiAbuseMultiplier()) {
+			if ip, err := rateLimitClientIP(r); err == nil {
+				if err := service.RecordAPIAbuse(r.Context(), database.GetUsersStore(), database.GetServerStore(), ip, r.URL.Path, limit, apiAbuseMultiplier()); err != nil {
+					log.Printf("WARNING: API abuse detection failed")
+				}
+			}
+		}
+		writeRateLimitExceeded(w, r, reset.Sub(now))
+		return
+	}
+	next.ServeHTTP(w, r)
 }
+
+func apiAbuseMultiplier() int {
+	if cfg := config.GetGlobalConfig(); cfg != nil && cfg.Server.Security.BreachDetection.APIAbuse.Multiplier > 0 {
+		return cfg.Server.Security.BreachDetection.APIAbuse.Multiplier
+	}
+	return config.DefaultBreachDetectionConfig().APIAbuse.Multiplier
+}
+
+func recordSlidingRateLimit(name rateLimiterName, key string, window time.Duration, now time.Time) (slidingWindowCounter, float64, bool) {
+	keyHash := rateLimitIdentifierHash(key)
+	mapKey := strconv.Itoa(int(name)) + ":" + keyHash
+	slidingCounters.Lock()
+	state := slidingCounters.counters[mapKey]
+	newCounter := state.windowFrom.IsZero()
+	age := now.Sub(state.windowFrom)
+	if state.windowFrom.IsZero() || age >= window {
+		if !state.windowFrom.IsZero() && age >= window && age-window < window {
+			state.previous = state.current
+		} else {
+			state.previous = 0
+		}
+		state.current = 0
+		state.windowFrom = now.Truncate(window)
+	}
+	if newCounter && len(slidingCounters.counters) >= 100000 {
+		for staleKey, stale := range slidingCounters.counters {
+			age := now.Sub(stale.windowFrom)
+			if age >= window && age-window >= window {
+				delete(slidingCounters.counters, staleKey)
+			}
+		}
+		if len(slidingCounters.counters) >= 100000 {
+			slidingCounters.Unlock()
+			return slidingWindowCounter{}, 0, false
+		}
+	}
+	state.current++
+	elapsed := now.Sub(state.windowFrom)
+	weight := float64(state.previous)*(1-float64(elapsed)/float64(window)) + float64(state.current)
+	slidingCounters.counters[mapKey] = state
+	slidingCounters.Unlock()
+	queueRateLimitCounterSnapshot(name, keyHash, state, window)
+	return state, weight, true
+}
+
+func rateLimitMapKey(name rateLimiterName, key string) string {
+	return strconv.Itoa(int(name)) + ":" + rateLimitIdentifierHash(key)
+}
+
+func externalRateLimitKey(name rateLimiterName, key string) string {
+	return "rate-limit:v1:" + strconv.Itoa(int(name)) + ":" + rateLimitIdentifierHash(key)
+}
+
+type distributedRateCache interface {
+	IsDistributed() bool
+	SlidingWindow(string, time.Duration) (int64, time.Duration, error)
+	SlidingWindowCount(string, time.Duration) (int64, time.Duration, error)
+	MarkCacheDegraded()
+	MarkCacheHealthy()
+}
+
+var distributedRateLimitWarning sync.Once
 
 func serveDistributedRateLimit(w http.ResponseWriter, r *http.Request, next http.Handler, name rateLimiterName, buckets rateLimitBuckets, window time.Duration) bool {
 	value, _ := reqctx.GetValue(r.Context(), "cache")
 	cache, ok := value.(distributedRateCache)
-	if !ok || !cache.IsEnabled() {
+	if !ok || !cache.IsDistributed() {
 		return false
 	}
 	clientIP, err := rateLimitKeyFor(name)(r)
 	if err != nil || clientIP == "" {
 		return false
 	}
-	key := "rate-limit:v1:" + strconv.Itoa(int(name)) + ":" + clientIP
-	count, err := cache.Increment(key)
+	key := externalRateLimitKey(name, clientIP)
+	count, retryAfter, err := cache.SlidingWindow(key, window)
 	if err != nil {
+		markDistributedRateLimitDegraded(cache)
 		return false
 	}
-	if count == 1 {
-		if err := cache.Expire(key, window); err != nil {
-			return false
-		}
-	}
+	cache.MarkCacheHealthy()
 	limit, _ := buckets.bucket(name)
-	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(limit))
-	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(max(limit-int(count), 0)))
-	reset := time.Now().Add(window)
-	if remaining, err := cache.TTL(key); err == nil && remaining > 0 {
-		reset = time.Now().Add(remaining)
-	}
-	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
-	if count > int64(limit) {
+	_, weight, ok := recordSlidingRateLimit(name, clientIP, window, time.Now())
+	if !ok {
 		writeRateLimitExceeded(w, r, window)
+		return true
+	}
+	w.Header().Set("X-RateLimit-Limit", strconv.Itoa(limit))
+	effectiveCount := max(count, int64(math.Ceil(weight)))
+	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(max(limit-int(effectiveCount), 0)))
+	reset := time.Now().Add(retryAfter)
+	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+	if effectiveCount > int64(limit) {
+		writeRateLimitExceeded(w, r, time.Until(reset))
 		return true
 	}
 	next.ServeHTTP(w, r)
@@ -320,11 +354,138 @@ func serveDistributedRateLimit(w http.ResponseWriter, r *http.Request, next http
 // auth classes (login, password reset, registration, upload) always key by IP.
 func rateLimitKeyFor(name rateLimiterName) func(*http.Request) (string, error) {
 	switch name {
+	case rateLimitStrict:
+		return rateLimitStrictKey
+	case rateLimitAuthFailures:
+		return rateLimitClientIP
+	case rateLimitLoginIdentifier:
+		return rateLimitLoginIdentifierKey
 	case rateLimitGlobal, rateLimitRead, rateLimitHealth, rateLimitWrite:
 		return rateLimitKey
 	}
 
 	return rateLimitClientIP
+}
+
+func rateLimitLoginIdentifierKey(r *http.Request) (string, error) {
+	clientIP, err := rateLimitClientIP(r)
+	if err != nil {
+		return "", err
+	}
+	value, _ := reqctx.GetValue(r.Context(), "login_identifier")
+	identifier, _ := value.(string)
+	return clientIP + "\x00" + strings.ToLower(strings.TrimSpace(identifier)), nil
+}
+
+func rateLimitStrictKey(r *http.Request) (string, error) {
+	if adminID := reqctx.GetInt(r.Context(), "admin_id"); adminID > 0 {
+		return "owner:admin:" + strconv.Itoa(adminID), nil
+	}
+	if userID := reqctx.GetInt(r.Context(), "user_id"); userID > 0 {
+		return "owner:user:" + strconv.Itoa(userID), nil
+	}
+	return rateLimitClientIP(r)
+}
+
+// authenticationFailureLocked reports whether this IP has reached the
+// configured invalid-token threshold without counting the current request.
+func authenticationFailureLocked(r *http.Request) (bool, time.Duration) {
+	buckets := resolveRateLimitBuckets()
+	key, err := rateLimitClientIP(r)
+	if err != nil || key == "" {
+		return false, buckets.AuthFailuresWindow
+	}
+	localCount, localRetryAfter, _ := currentSlidingRateLimit(rateLimitAuthFailures, key, buckets.AuthFailuresWindow, time.Now())
+	retryAfter := localRetryAfter
+	if sharedCount, sharedRetryAfter, sharedOK := sharedRateLimitCount(r, rateLimitAuthFailures, key, buckets.AuthFailuresWindow); sharedOK && sharedCount > int64(localCount) {
+		localCount = float64(sharedCount)
+		retryAfter = sharedRetryAfter
+	}
+	return localCount >= float64(buckets.AuthFailuresLimit), retryAfter
+}
+
+// recordAuthenticationFailure adds one invalid-token attempt and reports
+// whether it reaches the lockout threshold.
+func recordAuthenticationFailure(r *http.Request) (bool, time.Duration) {
+	buckets := resolveRateLimitBuckets()
+	key, err := rateLimitClientIP(r)
+	if err != nil || key == "" {
+		return false, buckets.AuthFailuresWindow
+	}
+	now := time.Now()
+	state, weight, ok := recordSlidingRateLimit(rateLimitAuthFailures, key, buckets.AuthFailuresWindow, now)
+	retryAfter := max(state.windowFrom.Add(buckets.AuthFailuresWindow).Sub(now), 0)
+	if sharedCount, sharedRetryAfter, sharedOK := sharedRateLimitIncrement(r, rateLimitAuthFailures, key, buckets.AuthFailuresWindow); sharedOK && sharedCount > int64(weight) {
+		weight = float64(sharedCount)
+		retryAfter = sharedRetryAfter
+	}
+	return !ok || weight >= float64(buckets.AuthFailuresLimit), retryAfter
+}
+
+func sharedRateLimitCount(r *http.Request, name rateLimiterName, key string, window time.Duration) (int64, time.Duration, bool) {
+	value, _ := reqctx.GetValue(r.Context(), "cache")
+	cache, ok := value.(distributedRateCache)
+	if !ok || !cache.IsDistributed() {
+		return 0, 0, false
+	}
+	count, retryAfter, err := cache.SlidingWindowCount(externalRateLimitKey(name, key), window)
+	if err != nil {
+		markDistributedRateLimitDegraded(cache)
+		return 0, 0, false
+	}
+	cache.MarkCacheHealthy()
+	return count, retryAfter, true
+}
+
+func sharedRateLimitIncrement(r *http.Request, name rateLimiterName, key string, window time.Duration) (int64, time.Duration, bool) {
+	value, _ := reqctx.GetValue(r.Context(), "cache")
+	cache, ok := value.(distributedRateCache)
+	if !ok || !cache.IsDistributed() {
+		return 0, 0, false
+	}
+	count, retryAfter, err := cache.SlidingWindow(externalRateLimitKey(name, key), window)
+	if err != nil {
+		markDistributedRateLimitDegraded(cache)
+		return 0, 0, false
+	}
+	cache.MarkCacheHealthy()
+	return count, retryAfter, true
+}
+
+func markDistributedRateLimitDegraded(cache distributedRateCache) {
+	cache.MarkCacheDegraded()
+	distributedRateLimitWarning.Do(func() {
+		log.Printf("WARN: shared rate limit cache unavailable; using database-backed local counters")
+	})
+}
+
+func currentSlidingRateLimit(name rateLimiterName, key string, window time.Duration, now time.Time) (float64, time.Duration, bool) {
+	mapKey := rateLimitMapKey(name, key)
+	slidingCounters.Lock()
+	defer slidingCounters.Unlock()
+	state, exists := slidingCounters.counters[mapKey]
+	if !exists || now.Sub(state.windowFrom) >= 2*window {
+		return 0, 0, false
+	}
+	elapsed := now.Sub(state.windowFrom)
+	weight := float64(state.previous)*(1-float64(elapsed)/float64(window)) + float64(state.current)
+	return weight, max(state.windowFrom.Add(window).Sub(now), 0), true
+}
+
+func rejectInvalidToken(w http.ResponseWriter, r *http.Request, message string) {
+	if locked, retryAfter := recordAuthenticationFailure(r); locked {
+		writeRateLimitExceeded(w, r, retryAfter)
+		return
+	}
+	writeAPIError(w, http.StatusUnauthorized, "TOKEN_INVALID", message)
+}
+
+func rejectLockedAuthentication(w http.ResponseWriter, r *http.Request) bool {
+	locked, retryAfter := authenticationFailureLocked(r)
+	if locked {
+		writeRateLimitExceeded(w, r, retryAfter)
+	}
+	return locked
 }
 
 func rateLimitClientIP(r *http.Request) (string, error) {
@@ -363,6 +524,29 @@ func LoginRateLimitMiddleware() func(http.Handler) http.Handler {
 	return newRateLimitMiddleware(rateLimitLogin)
 }
 
+// LoginIdentifierRateLimit applies the login ceiling to an IP and normalized
+// account identifier pair, complementing the independent per-IP ceiling.
+func LoginIdentifierRateLimit(w http.ResponseWriter, r *http.Request, identifier string) bool {
+	clientIP, err := rateLimitClientIP(r)
+	if err != nil || clientIP == "" {
+		writeRateLimitExceeded(w, r, LoginWindowDuration)
+		return true
+	}
+	buckets := resolveRateLimitBuckets()
+	key := clientIP + "\x00" + strings.ToLower(strings.TrimSpace(identifier))
+	r = r.WithContext(reqctx.SetValue(r.Context(), "login_identifier", identifier))
+	allowed := false
+	if serveDistributedRateLimit(w, r, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { allowed = true }), rateLimitLoginIdentifier, buckets, buckets.LoginWindow) {
+		return !allowed
+	}
+	_, weight, ok := recordSlidingRateLimit(rateLimitLoginIdentifier, key, buckets.LoginWindow, time.Now())
+	if !ok || weight > float64(buckets.LoginLimit) {
+		writeRateLimitExceeded(w, r, buckets.LoginWindow)
+		return true
+	}
+	return false
+}
+
 // PasswordResetRateLimitMiddleware applies the configured password reset rate limit.
 func PasswordResetRateLimitMiddleware() func(http.Handler) http.Handler {
 	return newRateLimitMiddleware(rateLimitPasswordReset)
@@ -385,6 +569,23 @@ func FileUploadRateLimitMiddleware() func(http.Handler) http.Handler {
 	return newRateLimitMiddleware(rateLimitFileUpload)
 }
 
+// StrictRateLimitMiddleware limits token reveal, rotation, and restore actions.
+func StrictRateLimitMiddleware() func(http.Handler) http.Handler {
+	limited := newRateLimitMiddleware(rateLimitStrict)
+	return func(next http.Handler) http.Handler {
+		limitedNext := limited(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			path := strings.TrimRight(r.URL.Path, "/")
+			strictAction := (path == "/security/operator-token" || strings.HasSuffix(path, "/security/operator-token") || path == "/backup/restore" || strings.HasSuffix(path, "/backup/restore"))
+			if !strictAction || (r.Method != http.MethodGet && r.Method != http.MethodPost) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			limitedNext.ServeHTTP(w, r)
+		})
+	}
+}
+
 // HealthRateLimitMiddleware applies the configured health/status rate limit.
 func HealthRateLimitMiddleware() func(http.Handler) http.Handler {
 	return newRateLimitMiddleware(rateLimitHealth)
@@ -403,82 +604,14 @@ func WriteRateLimitMiddleware() func(http.Handler) http.Handler {
 	return newMethodRateLimitMiddleware(rateLimitWrite, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete)
 }
 
-// serveRateLimited applies one httprate.RateLimiter to a request and, when the
-// request is within the limit, continues the chain; when it is not, it writes
-// the AI.md PART 12 429 response in place of calling next.
-//
-// httprate.RateLimiter.Handler only invokes the wrapped inner handler when
-// the request is WITHIN the limit - when the limit is exceeded it calls
-// RespondOnLimit (default: http.Error with 429) and returns without ever
-// calling the inner handler. So the inner handler must only be used to
-// detect the "allowed" case; the "exceeded" case is everything else. This
-// bridge behavior (and the response-writer swallow-the-429 trick below) is a
-// pre-existing pattern carried over verbatim from the gin version - it is not
-// a behavior change, just a framework-API translation of the same bridge.
-func serveRateLimited(w http.ResponseWriter, r *http.Request, next http.Handler, limiter *httprate.RateLimiter, window time.Duration) {
-	nextCalled := false
-
-	// Response writer wrapper: swallow the 429 that httprate's default
-	// limit handler writes directly, so this middleware can produce its
-	// own JSON body below instead.
-	writer := &rateLimitResponseWriter{ResponseWriter: w}
-
-	handler := limiter.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		nextCalled = true
-	}))
-
-	// Call httprate handler against the wrapper, not w directly, so a
-	// rate-limited response never reaches the real writer.
-	handler.ServeHTTP(writer, r)
-
-	// If httprate never called the inner handler, the request was
-	// rejected as over the limit.
-	if !nextCalled {
-		writeRateLimitExceeded(w, r, window)
-		return
-	}
-
-	// Set rate limit headers for allowed requests, then continue the
-	// real chain.
-	w.Header().Set("X-RateLimit-Limit", writer.Header().Get("X-RateLimit-Limit"))
-	w.Header().Set("X-RateLimit-Remaining", writer.Header().Get("X-RateLimit-Remaining"))
-	w.Header().Set("X-RateLimit-Reset", writer.Header().Get("X-RateLimit-Reset"))
-	next.ServeHTTP(w, r)
-}
-
 func writeRateLimitExceeded(w http.ResponseWriter, r *http.Request, window time.Duration) {
-	retryAfter := int(window.Seconds())
+	retryAfter := max(1, int(math.Ceil(window.Seconds())))
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusTooManyRequests)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"ok":          false,
-		"error":       "RATE_LIMITED",
-		"message":     setupTranslate(r, "errors.rate_limit.too_many_requests"),
-		"retry_after": retryAfter,
+		"ok":      false,
+		"error":   "RATE_LIMITED",
+		"message": setupTranslate(r, "errors.rate_limit.too_many_requests"),
 	})
-}
-
-// rateLimitResponseWriter wraps http.ResponseWriter to work with httprate
-type rateLimitResponseWriter struct {
-	http.ResponseWriter
-	statusCode int
-}
-
-func (w *rateLimitResponseWriter) WriteHeader(statusCode int) {
-	w.statusCode = statusCode
-	if statusCode == http.StatusTooManyRequests {
-		// Don't write header yet, let the calling middleware handle it
-		return
-	}
-	w.ResponseWriter.WriteHeader(statusCode)
-}
-
-func (w *rateLimitResponseWriter) Write(b []byte) (int, error) {
-	if w.statusCode == http.StatusTooManyRequests {
-		// Don't write body for rate limited requests
-		// The calling middleware will handle the JSON response
-		return len(b), nil
-	}
-	return w.ResponseWriter.Write(b)
 }

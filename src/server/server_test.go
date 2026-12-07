@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"html/template"
 	"io/fs"
 	"strings"
 	"testing"
@@ -35,6 +36,54 @@ func TestGetTemplatesFS(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("expected at least one .tmpl file embedded under template/, found none")
+	}
+}
+
+func TestParsedTemplateCloneUsesRequestSpecificPathFunction(t *testing.T) {
+	base, err := template.New("page").Funcs(template.FuncMap{
+		"path": func(path string) string { return path },
+	}).Parse(`{{path "/server/about"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestTemplate, err := base.Clone()
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestTemplate.Funcs(template.FuncMap{
+		"path": func(path string) string { return "/proxy" + path },
+	})
+	var output bytes.Buffer
+	if err := requestTemplate.Execute(&output, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := output.String(), "/proxy/server/about"; got != want {
+		t.Fatalf("request-specific path output = %q, want %q", got, want)
+	}
+}
+
+func TestRequiredEmailTemplatesAreEmbedded(t *testing.T) {
+	required := []string{
+		"user_welcome", "admin_welcome", "password_reset", "password_reset_admin",
+		"email_verify", "login_alert", "security_alert", "mfa_reminder",
+		"2fa_enabled", "2fa_disabled", "recovery_key_used", "recovery_keys_low",
+		"password_changed", "token_regenerated", "backup_complete", "backup_failed",
+		"ssl_expiring", "ssl_renewed", "ssl_renewal_failed", "scheduler_error",
+		"disk_low", "database_error", "startup", "shutdown", "update_available",
+		"update_installed", "update_failed", "update_staged", "breach_notification",
+		"breach_admin_alert", "maintenance_recovered", "test",
+	}
+	fsys := GetTemplatesFS()
+	for _, name := range required {
+		t.Run(name, func(t *testing.T) {
+			content, err := fs.ReadFile(fsys, "template/email/"+name+".tmpl")
+			if err != nil {
+				t.Fatalf("required embedded email template missing: %v", err)
+			}
+			if !strings.Contains(string(content), "Subject:") || !strings.Contains(string(content), "---") {
+				t.Fatalf("embedded email template %q lacks subject or body separator", name)
+			}
+		})
 	}
 }
 

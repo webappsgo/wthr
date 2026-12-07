@@ -2,7 +2,6 @@ package handler
 
 import (
 	"testing"
-
 )
 
 // TestNewHurricaneHandler verifies the constructor wires the service field

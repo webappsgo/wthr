@@ -7,9 +7,10 @@ import (
 
 func TestSchedulerTaskDefsCoverRequiredTasks(t *testing.T) {
 	required := []string{
-		"ssl_renewal", "geoip_update", "blocklist_update", "cve_update", "update_check",
-		"session_cleanup", "token_cleanup", "log_rotation", "backup_daily", "backup_hourly",
+		"ssl_renewal", "saml_cert_rotation", "geoip_update", "blocklist_update", "cve_update", "update_check",
+		"session_cleanup", "privacy_request_worker", "privacy_request_cleanup", "moderation_user_purge", "token_cleanup", "log_rotation", "backup_daily", "backup_hourly",
 		"healthcheck_self", "database_check", "disk_check", "database_vacuum", "tor_health", "i2p_health", "cluster_heartbeat",
+		"public_ip_refresh",
 	}
 	for _, name := range required {
 		if _, ok := SchedulerTaskDefFor(name); !ok {
@@ -18,6 +19,12 @@ func TestSchedulerTaskDefsCoverRequiredTasks(t *testing.T) {
 	}
 	if vacuum, ok := SchedulerTaskDefFor("database_vacuum"); !ok || vacuum.Defaults.Enabled {
 		t.Error("database_vacuum must be registered but disabled for automatic scheduling")
+	}
+	if worker, ok := SchedulerTaskDefFor("privacy_request_worker"); !ok || !worker.Critical || !worker.Global || worker.Defaults.Schedule != "@every 1m" {
+		t.Error("privacy_request_worker must run globally every minute and be non-skippable")
+	}
+	if cleanup, ok := SchedulerTaskDefFor("privacy_request_cleanup"); !ok || !cleanup.Critical || cleanup.Defaults.Schedule != "45 3 * * *" {
+		t.Error("privacy_request_cleanup must run daily at 03:45 and be non-skippable")
 	}
 	if _, ok := SchedulerTaskDefFor("no_such_task"); ok {
 		t.Error("unknown task must not resolve")
@@ -44,6 +51,9 @@ func TestIsGlobalSchedulerTask(t *testing.T) {
 	if !IsGlobalSchedulerTask("ssl_renewal") {
 		t.Error("ssl_renewal is a global task")
 	}
+	if !IsGlobalSchedulerTask("saml_cert_rotation") {
+		t.Error("saml_cert_rotation is a global task")
+	}
 	if IsGlobalSchedulerTask("session_cleanup") {
 		t.Error("session_cleanup is a local task")
 	}
@@ -62,6 +72,9 @@ func TestDefaultSchedulerConfig(t *testing.T) {
 	}
 	if cfg.Tasks["backup_hourly"].Enabled {
 		t.Error("backup_hourly must default to disabled")
+	}
+	if task := cfg.Tasks["public_ip_refresh"]; !task.Enabled || task.Schedule != "@every 12h" {
+		t.Errorf("public_ip_refresh defaults = %+v, want enabled every 12h", task)
 	}
 }
 

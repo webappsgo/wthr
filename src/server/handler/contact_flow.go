@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -199,7 +200,7 @@ func processContactFlow(r *http.Request, db *database.Store, cfg *config.AppConf
 			retry := recordContactAntispamBlock(r, manager, "captcha")
 			return contactFlowResult{Kind: captcha, Reason: "captcha", RetryAfter: retry, Form: form, Values: values}
 		}
-		if reason := manager.CheckContactContent(values, contactAcceptedHosts(r, cfg), false); reason != "" {
+		if reason := manager.CheckContactContent(values, contactAcceptedHosts(r), false); reason != "" {
 			retry := recordContactAntispamBlock(r, manager, reason)
 			return contactFlowResult{Kind: reason, Reason: reason, RetryAfter: retry, Form: form, Values: values}
 		}
@@ -363,10 +364,15 @@ func processSecurityContactFlow(r *http.Request, db *database.Store, cfg *config
 	return contactFlowResult{Kind: "delivered", DeliverResult: result, TrackingID: tracking, Form: form, Values: values}
 }
 
-func contactAcceptedHosts(r *http.Request, cfg *config.AppConfig) []string {
-	hosts := []string{r.Host}
-	if cfg != nil {
-		hosts = append(hosts, cfg.Server.FQDN)
+func contactAcceptedHosts(r *http.Request) []string {
+	hosts := util.NormalizeDomainEntries(os.Getenv("DOMAIN"))
+	if r != nil {
+		if _, host, _ := util.GetURLVars(r); host != "" {
+			hosts = append(hosts, host)
+		}
+		if overlay := util.OverlayHostFromRequest(r); overlay != "" {
+			hosts = append(hosts, overlay)
+		}
 	}
 	return hosts
 }
@@ -381,7 +387,7 @@ func contactHoneypotEnabled(cfg *config.AppConfig) bool {
 
 func contactReportedURLExists(raw string, r *http.Request, cfg *config.AppConfig) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") || !contactHostAllowed(strings.ToLower(u.Hostname()), contactAcceptedHosts(r, cfg)) {
+	if err != nil || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") || !contactHostAllowed(strings.ToLower(u.Hostname()), contactAcceptedHosts(r)) {
 		return false
 	}
 	if u.Path == "" || u.Path == "/" || u.Path == "/server/contact" || strings.HasPrefix(u.Path, "/api/") {
@@ -465,11 +471,12 @@ func contactPageData(w http.ResponseWriter, r *http.Request, cfg *config.AppConf
 	}
 	anti := cfg.Server.Pages.Contact.EffectiveAntispam()
 	honeypot := anti.Honeypot == nil || *anti.Honeypot
+	_, resolvedFQDN, _ := util.GetURLVars(r)
 	return map[string]interface{}{
 		"page": "contact", "server": pageServerData(r, map[string]interface{}{"Title": cfg.Server.Branding.Title}),
 		"HostInfo": util.GetHostInfo(r), "flash": TakeFlash(w, r), "Mode": mode, "Type": reportType,
 		"Values": map[string]string(values), "SnapshotFields": contactSnapshot(values), "FormToken": formToken, "ReviewToken": reviewToken,
-		"Captcha": captcha, "FQDN": cfg.Server.FQDN, "AbuseEmail": cfg.Server.Contact.Abuse.Email,
+		"Captcha": captcha, "FQDN": resolvedFQDN, "AbuseEmail": cfg.Server.Contact.Abuse.Email,
 		"ReasonOptions": contactReasonOptions(), "RequestKindOptions": contactRequestKindOptions(), "HoneypotEnabled": honeypot,
 	}
 }

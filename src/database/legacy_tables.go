@@ -2,7 +2,9 @@ package database
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"strings"
 )
@@ -44,6 +46,43 @@ func sqliteTableExists(db *sql.DB, name string) (bool, error) {
 		return false, fmt.Errorf("check table %s: %w", name, err)
 	}
 	return count > 0, nil
+}
+
+// migrateLegacyClusterState copies rows from the pre-PART-12 table while
+// retaining the source table for rollback and external readers.
+func migrateLegacyClusterState(db *sql.DB) error {
+	exists, err := sqliteTableExists(db, "server_cluster_state")
+	if err != nil || !exists {
+		return err
+	}
+	columns, err := sqliteColumns(db, "server_cluster_state")
+	if err != nil {
+		return err
+	}
+	hasColumn := func(name string) bool {
+		for _, column := range columns {
+			if strings.EqualFold(column, name) {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasColumn("key") || !hasColumn("value") {
+		return fmt.Errorf("legacy server_cluster_state is missing key or value columns")
+	}
+	nodeID, updatedAt := "''", "CURRENT_TIMESTAMP"
+	if hasColumn("node_id") {
+		nodeID = "COALESCE(node_id, '')"
+	}
+	if hasColumn("updated_at") {
+		updatedAt = "COALESCE(updated_at, CURRENT_TIMESTAMP)"
+	}
+	_, err = ExecContext(context.Background(), db, TimeoutMigration,
+		"INSERT OR IGNORE INTO cluster_state (key, node_id, value, updated_at) SELECT key, "+nodeID+", COALESCE(value, 'null'), "+updatedAt+" FROM server_cluster_state")
+	if err != nil {
+		return fmt.Errorf("copy legacy server_cluster_state rows: %w", err)
+	}
+	return nil
 }
 
 // renameLegacyTables renames every legacy table that still exists while its
@@ -212,6 +251,10 @@ func copyLegacyRows(src, dst *sql.DB, srcTable, dstTable string, columnMap map[s
 // password and API token hashes are blanked so no stale secret remains. The copy
 // only seeds empty destination tables, so it is idempotent.
 func migrateLegacyAdminTables(serverDB, usersDB *sql.DB) error {
+	if err := migrateLegacyJoinTokens(serverDB); err != nil {
+		return fmt.Errorf("migrate legacy cluster join tokens: %w", err)
+	}
+
 	const legacyCredentials = "server_admin_credentials"
 
 	credentialsExist, err := sqliteTableExists(serverDB, legacyCredentials)
@@ -222,6 +265,12 @@ func migrateLegacyAdminTables(serverDB, usersDB *sql.DB) error {
 	if credentialsExist {
 		copied, err := copyLegacyRows(serverDB, usersDB, legacyCredentials, "admins", nil, nil, nil, "password_hash != ''", true)
 		if err != nil {
+			return err
+		}
+		skipID := map[string]bool{"id": true}
+		if _, err := copyLegacyRows(serverDB, usersDB, "server_admin_passkeys", "passkeys",
+			map[string]string{"admin_id": "user_id"}, map[string]interface{}{"user_type": "admin"}, skipID,
+			"admin_id IN (SELECT id FROM server_admin_credentials WHERE password_hash != '')", false); err != nil {
 			return err
 		}
 		if copied > 0 {
@@ -248,22 +297,81 @@ func migrateLegacyAdminTables(serverDB, usersDB *sql.DB) error {
 		return err
 	}
 
-	passkeysCount, err := tableRowCount(usersDB, "passkeys")
-	if err != nil {
+	skipID := map[string]bool{"id": true}
+	if _, err := copyLegacyRows(usersDB, usersDB, "user_passkeys", "passkeys",
+		nil, map[string]interface{}{"user_type": "user"}, skipID, "", false); err != nil {
 		return err
 	}
-	if passkeysCount == 0 {
-		skipID := map[string]bool{"id": true}
-		if _, err := copyLegacyRows(serverDB, usersDB, "server_admin_passkeys", "passkeys",
-			map[string]string{"admin_id": "user_id"}, map[string]interface{}{"user_type": "admin"}, skipID, "", false); err != nil {
-			return err
-		}
-		if _, err := copyLegacyRows(usersDB, usersDB, "user_passkeys", "passkeys",
-			nil, map[string]interface{}{"user_type": "user"}, skipID, "", false); err != nil {
+
+	return nil
+}
+
+// migrateLegacyJoinTokens replaces any retained plaintext join-token values in
+// both the legacy and canonical tables with their SHA-256 identity. The token
+// hash remains usable for joins, while neither database table retains the
+// enrollment secret.
+func migrateLegacyJoinTokens(db *sql.DB) error {
+	if db == nil {
+		return nil
+	}
+	if isSQLiteDB(db) {
+		exists, err := sqliteTableExists(db, "server_join_tokens")
+		if err != nil || !exists {
 			return err
 		}
 	}
 
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		return fmt.Errorf("begin token-hash transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	type joinToken struct {
+		value string
+		hash  sql.NullString
+	}
+	rows, err := QueryContext(context.Background(), tx, TimeoutBulk,
+		`SELECT token, token_hash FROM server_join_tokens WHERE token IS NOT NULL AND token <> ''`)
+	if err != nil {
+		return fmt.Errorf("read legacy join tokens: %w", err)
+	}
+	tokens := make([]joinToken, 0)
+	for rows.Next() {
+		var token joinToken
+		if err := rows.Scan(&token.value, &token.hash); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan legacy join token: %w", err)
+		}
+		tokens = append(tokens, token)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate legacy join tokens: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close legacy join token rows: %w", err)
+	}
+
+	for _, token := range tokens {
+		hash := token.hash.String
+		if !token.hash.Valid || hash == "" {
+			digest := sha256.Sum256([]byte(token.value))
+			hash = hex.EncodeToString(digest[:])
+		}
+		if _, err := ExecContext(context.Background(), tx, TimeoutWrite,
+			`UPDATE server_join_tokens SET token_hash = ?, token = ? WHERE token = ?`, hash, hash, token.value); err != nil {
+			return fmt.Errorf("hash legacy join token: %w", err)
+		}
+		if _, err := ExecContext(context.Background(), tx, TimeoutWrite,
+			`UPDATE cluster_join_tokens SET token_hash = ?, token = ? WHERE token = ?`, hash, hash, token.value); err != nil {
+			return fmt.Errorf("hash canonical join token: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit token-hash transaction: %w", err)
+	}
 	return nil
 }
 
@@ -298,8 +406,8 @@ func copyLegacyAdminTokens(serverDB, usersDB *sql.DB, legacyCredentials string) 
 			return fmt.Errorf("scan legacy admin token: %w", err)
 		}
 		if _, err := ExecContext(context.Background(), usersDB, TimeoutWrite, `
-			INSERT OR IGNORE INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, scope, created_at)
-			VALUES ('admin', ?, 'default', ?, ?, 'global', COALESCE(?, CURRENT_TIMESTAMP))
+			INSERT OR IGNORE INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, created_at)
+			VALUES ('admin', ?, 'default', ?, ?, '', 'global', COALESCE(?, CURRENT_TIMESTAMP))
 		`, adminID, tokenHash, tokenPrefix, createdAt); err != nil {
 			return fmt.Errorf("copy legacy admin token: %w", err)
 		}
@@ -318,8 +426,8 @@ func migrateLegacyUserTokens(usersDB *sql.DB) error {
 	}
 
 	if _, err := ExecContext(context.Background(), usersDB, TimeoutBulk, `
-		INSERT OR IGNORE INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, scope, expires_at, last_used_at, last_used_ip, created_at)
-		SELECT 'user', user_id, COALESCE(NULLIF(name, ''), 'token-' || id), token_hash, token_prefix,
+		INSERT OR IGNORE INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, expires_at, last_used_at, last_used_ip, created_at)
+		SELECT 'user', user_id, COALESCE(NULLIF(name, ''), 'token-' || id), token_hash, token_prefix, '',
 			COALESCE(NULLIF(scopes, ''), 'global'), expires_at, last_used_at, last_used_ip, created_at
 		FROM user_tokens
 		WHERE token_hash NOT LIKE 'migrated:%'

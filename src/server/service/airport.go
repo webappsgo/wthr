@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -87,7 +88,7 @@ func (as *AirportService) loadAirportsWithRefresh(forceRefresh bool) error {
 		return nil
 	}
 
-	resp, err := downloadClient.Get(as.dataURL)
+	resp, err := outboundHTTPClient(context.Background(), 0, downloadClient).Get(as.dataURL)
 	if err != nil {
 		return as.useAirportCacheAfterFailure(cached, cacheErr, fmt.Errorf("download airport data: %w", err))
 	}

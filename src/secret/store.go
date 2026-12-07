@@ -8,13 +8,18 @@ package secret
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
+	"github.com/webappsgo/wthr/src/common/dbtime"
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 )
 
@@ -48,6 +53,10 @@ var ErrRotationPending = errors.New("a previous value is still in use by unfinis
 
 // ErrUnknownSecret is returned for a name that is not a project-level secret.
 var ErrUnknownSecret = errors.New("unknown secret")
+
+// ErrRotationNoQuorum is returned when a cluster cannot reach a majority of
+// the recently healthy nodes before rotating a shared secret.
+var ErrRotationNoQuorum = errors.New("cluster secret rotation requires a healthy-node quorum")
 
 // Store reads and rotates the secrets in app_secrets.
 type Store struct {
@@ -120,27 +129,9 @@ func (s *Store) read(name string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(encoded)
 }
 
-// write stores one row, replacing any value and stamping rotated_at.
-func (s *Store) write(name string, value []byte) error {
-	_, err := database.ExecContext(context.Background(), s.db, database.TimeoutWrite,
-		`INSERT INTO app_secrets (name, value, created_at, rotated_at) VALUES (?, ?, ?, ?)
-		 ON CONFLICT(name) DO UPDATE SET value = excluded.value, rotated_at = excluded.rotated_at`,
-		name, base64.StdEncoding.EncodeToString(value), s.timestamp(), s.timestamp())
-	return err
-}
-
 // timestamp returns the current UTC time in the stored text layout.
 func (s *Store) timestamp() string {
 	return s.now().UTC().Format(timestampLayout)
-}
-
-// writeText stores a plain text row such as an expiry timestamp.
-func (s *Store) writeText(name, value string) error {
-	_, err := database.ExecContext(context.Background(), s.db, database.TimeoutWrite,
-		`INSERT INTO app_secrets (name, value, created_at) VALUES (?, ?, ?)
-		 ON CONFLICT(name) DO UPDATE SET value = excluded.value`,
-		name, value, s.timestamp())
-	return err
 }
 
 // remove deletes one row.
@@ -164,7 +155,7 @@ func (s *Store) EnsureAll() error {
 			return err
 		}
 		if _, err := database.ExecContext(context.Background(), s.db, database.TimeoutWrite,
-			`INSERT OR IGNORE INTO app_secrets (name, value, created_at) VALUES (?, ?, ?)`,
+			`INSERT OR IGNORE INTO app_secrets (name, value, version, updated_at) VALUES (?, ?, 1, ?)`,
 			name, base64.StdEncoding.EncodeToString(value), s.timestamp()); err != nil {
 			return err
 		}
@@ -178,6 +169,17 @@ func (s *Store) Current(name string) ([]byte, error) {
 		return nil, ErrUnknownSecret
 	}
 	return s.read(name)
+}
+
+// Version returns the monotonically increasing version for a generated secret.
+func (s *Store) Version(name string) (int64, error) {
+	if !isKnown(name) {
+		return 0, ErrUnknownSecret
+	}
+	var version int64
+	err := database.QueryRowContext(context.Background(), s.db, database.TimeoutSimpleSelect,
+		`SELECT version FROM app_secrets WHERE name = ?`, name).Scan(&version)
+	return version, err
 }
 
 // Candidates returns the current value first, then the previous value while its grace
@@ -234,44 +236,227 @@ func (s *Store) Rotate(name string, options RotateOptions) error {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
-	oldValue, err := s.read(name)
-	if err != nil {
-		return err
-	}
-
-	if _, err := s.read(name + previousSuffix); err == nil && options.Pending != nil {
-		pending, err := options.Pending()
-		if err != nil {
-			return err
-		}
-		if pending > 0 {
-			return ErrRotationPending
-		}
-	}
-
-	if grace := graceFor(name); grace > 0 {
-		if err := s.write(name+previousSuffix, oldValue); err != nil {
-			return err
-		}
-		if err := s.writeText(name+untilSuffix, s.now().UTC().Add(grace).Format(time.RFC3339)); err != nil {
-			return err
-		}
-	}
-
 	newValue, err := generate()
 	if err != nil {
 		return err
 	}
-	if err := s.write(name, newValue); err != nil {
+	var oldValue []byte
+	err = s.db.Write(context.Background(), func(tx *sql.Tx) error {
+		releaseLock, err := acquireRotationLock(context.Background(), tx, s.db, name)
+		if err != nil {
+			return err
+		}
+		return rotationLockScope(releaseLock, func() error {
+			if err := verifyRotationQuorum(context.Background(), tx, name); err != nil {
+				return err
+			}
+			var encoded string
+			var version int64
+			if err := tx.QueryRowContext(context.Background(), `SELECT value, version FROM app_secrets WHERE name = ?`, name).Scan(&encoded, &version); err != nil {
+				return err
+			}
+			oldValue, err = base64.StdEncoding.DecodeString(encoded)
+			if err != nil {
+				return fmt.Errorf("decode current %s: %w", name, err)
+			}
+			var previousValue string
+			previousErr := tx.QueryRowContext(context.Background(), `SELECT value FROM app_secrets WHERE name = ?`, name+previousSuffix).Scan(&previousValue)
+			if previousErr == nil && options.Pending != nil {
+				pending, pendingErr := options.Pending()
+				if pendingErr != nil {
+					return pendingErr
+				}
+				if pending > 0 {
+					return ErrRotationPending
+				}
+			} else if previousErr != nil && !errors.Is(previousErr, sql.ErrNoRows) {
+				return previousErr
+			}
+			if grace := graceFor(name); grace > 0 {
+				if err := writeSecretTx(context.Background(), tx, name+previousSuffix, oldValue, version, s.timestamp()); err != nil {
+					return err
+				}
+				if err := writeSecretTextTx(context.Background(), tx, name+untilSuffix, s.now().UTC().Add(grace).Format(time.RFC3339), s.timestamp()); err != nil {
+					return err
+				}
+			}
+			_, err = tx.ExecContext(context.Background(), `UPDATE app_secrets SET value = ?, version = ?, updated_at = ? WHERE name = ?`,
+				base64.StdEncoding.EncodeToString(newValue), version+1, s.timestamp(), name)
+			return err
+		})
+	})
+	if err != nil {
 		return err
 	}
-
 	if options.Rebase != nil {
 		if err := options.Rebase(oldValue, newValue); err != nil {
 			return fmt.Errorf("rebasing rows after rotating %s: %w", name, err)
 		}
 	}
 	return nil
+}
+
+// WithRotationLock runs operation while holding the cluster-wide rotation lock and
+// after the healthy-node quorum check. The transaction stays open for the entire
+// callback, so callers must perform writes to this database through tx.
+func (s *Store) WithRotationLock(name string, operation func(*sql.Tx) error) error {
+	if s == nil || s.db == nil {
+		return errors.New("secret store database is unavailable")
+	}
+	if operation == nil {
+		return errors.New("secret rotation operation is required")
+	}
+	return s.db.Write(context.Background(), func(tx *sql.Tx) error {
+		releaseLock, err := acquireRotationLock(context.Background(), tx, s.db, name)
+		if err != nil {
+			if errors.Is(err, ErrRotationNoQuorum) {
+				return failRotationQuorum(name, 0, 0)
+			}
+			return err
+		}
+		return rotationLockScope(releaseLock, func() error {
+			if err := verifyRotationQuorum(context.Background(), tx, name); err != nil {
+				return err
+			}
+			return operation(tx)
+		})
+	})
+}
+
+func rotationLockScope(release func() error, operation func() error) (err error) {
+	defer func() {
+		if release != nil {
+			err = errors.Join(err, release())
+		}
+	}()
+	return operation()
+}
+
+func writeSecretTx(ctx context.Context, tx *sql.Tx, name string, value []byte, version int64, now string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO app_secrets (name, value, version, updated_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(name) DO UPDATE SET value = excluded.value, version = excluded.version, updated_at = excluded.updated_at`,
+		name, base64.StdEncoding.EncodeToString(value), version, now)
+	return err
+}
+
+func writeSecretTextTx(ctx context.Context, tx *sql.Tx, name, value, now string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO app_secrets (name, value, version, updated_at) VALUES (?, ?, 1, ?)
+		ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, name, value, now)
+	return err
+}
+
+func acquireRotationLock(ctx context.Context, tx *sql.Tx, db *database.Store, name string) (func() error, error) {
+	cfg, err := config.CurrentConfig()
+	if err != nil {
+		return nil, fmt.Errorf("load cluster settings before rotating a secret: %w", err)
+	}
+	if cfg == nil || !cfg.Server.Cluster.Enabled {
+		return nil, nil
+	}
+	lockName := "rotate:" + name
+	switch db.Dialect() {
+	case "sqlite":
+		if _, err := tx.ExecContext(ctx, `INSERT INTO cluster_locks (lock_name, locked_at) VALUES (?, ?) ON CONFLICT(lock_name) DO NOTHING`, lockName, dbtime.FormatSQLTimestamp(time.Now())); err != nil {
+			return nil, err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE cluster_locks SET locked_at = ? WHERE lock_name = ?`, dbtime.FormatSQLTimestamp(time.Now()), lockName)
+		return nil, err
+	case "postgres", "postgresql", "pgsql", "pgx":
+		key := advisoryLockKey(lockName)
+		var locked bool
+		if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(?)`, key).Scan(&locked); err != nil {
+			return nil, err
+		}
+		if !locked {
+			return nil, ErrRotationNoQuorum
+		}
+		return nil, nil
+	case "mysql", "mariadb":
+		var acquired sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT GET_LOCK(?, 0)`, lockName).Scan(&acquired); err != nil {
+			return nil, err
+		}
+		if !acquired.Valid || acquired.Int64 != 1 {
+			return nil, ErrRotationNoQuorum
+		}
+		return func() error {
+			var released sql.NullInt64
+			if err := tx.QueryRowContext(ctx, `SELECT RELEASE_LOCK(?)`, lockName).Scan(&released); err != nil {
+				return err
+			}
+			if !released.Valid || released.Int64 != 1 {
+				return errors.New("release cluster secret rotation lock")
+			}
+			return nil
+		}, nil
+	case "mssql", "sqlserver":
+		key := advisoryLockKey(lockName)
+		var result int
+		if err := tx.QueryRowContext(ctx, `DECLARE @result INT; EXEC @result = sp_getapplock @Resource = ?, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 0; SELECT @result`, fmt.Sprintf("wthr:%d", key)).Scan(&result); err != nil {
+			return nil, err
+		}
+		if result < 0 {
+			return nil, ErrRotationNoQuorum
+		}
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("cluster secret rotation locks are unsupported for database dialect %q", db.Dialect())
+	}
+}
+
+func advisoryLockKey(name string) int64 {
+	digest := sha256.Sum256([]byte(name))
+	return int64(binary.BigEndian.Uint64(digest[:8]))
+}
+
+func verifyRotationQuorum(ctx context.Context, tx *sql.Tx, name string) error {
+	cfg, err := config.CurrentConfig()
+	if err != nil {
+		return fmt.Errorf("load cluster settings before rotating a secret: %w", err)
+	}
+	if cfg == nil || !cfg.Server.Cluster.Enabled {
+		return nil
+	}
+	var clusterRows int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM cluster_nodes`).Scan(&clusterRows); err != nil {
+		return fmt.Errorf("check cluster membership before secret rotation: %w", err)
+	}
+	if clusterRows == 0 {
+		return failRotationQuorum(name, 0, 0)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT s.status, s.last_heartbeat FROM server_nodes s INNER JOIN cluster_nodes c ON c.node_id = s.node_id`)
+	if err != nil {
+		return fmt.Errorf("read cluster health before secret rotation: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var healthy int
+	cutoff := time.Now().UTC().Add(-90 * time.Second)
+	for rows.Next() {
+		var status string
+		var heartbeat interface{}
+		if err := rows.Scan(&status, &heartbeat); err != nil {
+			return err
+		}
+		last, ok := dbtime.ParseStoredTimestamp(heartbeat)
+		if ok && !last.Before(cutoff) && (status == "healthy" || status == "online") {
+			healthy++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if clusterRows == 0 || healthy < clusterRows/2+1 {
+		return failRotationQuorum(name, healthy, clusterRows)
+	}
+	return nil
+}
+
+func failRotationQuorum(name string, healthy, total int) error {
+	log.Printf("SECURITY: cluster.rotation_aborted_no_quorum secret=%s healthy_nodes=%d total_nodes=%d", name, healthy, total)
+	return ErrRotationNoQuorum
 }
 
 // RetireExpired deletes every previous value whose grace period has passed (PART 11
@@ -319,21 +504,15 @@ func (s *Store) Age(name string) (time.Duration, error) {
 	if !isKnown(name) {
 		return 0, ErrUnknownSecret
 	}
-	var created string
-	var rotated sql.NullString
+	var updated string
 	err := database.QueryRowContext(context.Background(), s.db, database.TimeoutSimpleSelect,
-		`SELECT created_at, rotated_at FROM app_secrets WHERE name = ?`, name).Scan(&created, &rotated)
+		`SELECT updated_at FROM app_secrets WHERE name = ?`, name).Scan(&updated)
 	if err != nil {
 		return 0, err
 	}
-	since, err := parseTimestamp(created)
+	since, err := parseTimestamp(updated)
 	if err != nil {
-		return 0, fmt.Errorf("reading created_at of %s: %w", name, err)
-	}
-	if rotated.Valid {
-		if rotatedAt, parseErr := parseTimestamp(rotated.String); parseErr == nil && rotatedAt.After(since) {
-			since = rotatedAt
-		}
+		return 0, fmt.Errorf("reading updated_at of %s: %w", name, err)
 	}
 	return s.now().Sub(since), nil
 }

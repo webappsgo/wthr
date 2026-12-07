@@ -10,11 +10,19 @@ import (
 	"strings"
 )
 
-const maxBrandingAssetSize = 2 << 20
+const maxBrandingAssetSize = 256 << 10
 
 // SaveBrandingAsset writes one supported image into the private assets folder.
 func SaveBrandingAsset(name string, data []byte) error {
-	if filepath.Base(name) != name || name == "." || strings.HasPrefix(name, ".") || len(data) == 0 || len(data) > maxBrandingAssetSize {
+	return saveBrandingFile(name, data, maxBrandingAssetSize)
+}
+
+func SaveBrandingImageVariant(name string, data []byte) error {
+	return saveBrandingFile(name, data, 2<<20)
+}
+
+func saveBrandingFile(name string, data []byte, maxSize int) error {
+	if filepath.Base(name) != name || name == "." || strings.HasPrefix(name, ".") || len(data) == 0 || len(data) > maxSize {
 		return fmt.Errorf("invalid branding asset name or size")
 	}
 	ext := strings.ToLower(filepath.Ext(name))

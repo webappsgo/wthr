@@ -44,37 +44,13 @@ func TestParseBool(t *testing.T) {
 	}
 }
 
-func TestMustParseBool(t *testing.T) {
-	t.Run("valid value does not panic", func(t *testing.T) {
-		defer func() {
-			if r := recover(); r != nil {
-				t.Errorf("MustParseBool() unexpected panic: %v", r)
-			}
-		}()
-		if got := MustParseBool("true", false); got != true {
-			t.Errorf("MustParseBool() = %v, want true", got)
-		}
-	})
-
-	t.Run("empty value returns default without panic", func(t *testing.T) {
-		defer func() {
-			if r := recover(); r != nil {
-				t.Errorf("MustParseBool() unexpected panic: %v", r)
-			}
-		}()
-		if got := MustParseBool("", true); got != true {
-			t.Errorf("MustParseBool() = %v, want true", got)
-		}
-	})
-
-	t.Run("invalid value panics", func(t *testing.T) {
-		defer func() {
-			if r := recover(); r == nil {
-				t.Errorf("MustParseBool() expected panic, got none")
-			}
-		}()
-		MustParseBool("not-a-bool", false)
-	})
+func TestParseBoolOrDefault(t *testing.T) {
+	if got := ParseBoolOrDefault("config.boolean.invalid", "maybe", true); !got {
+		t.Fatal("ParseBoolOrDefault() did not preserve the configured default")
+	}
+	if got := ParseBoolOrDefault("config.boolean.valid", "off", true); got {
+		t.Fatal("ParseBoolOrDefault() did not parse a valid falsy value")
+	}
 }
 
 func TestIsTruthy(t *testing.T) {

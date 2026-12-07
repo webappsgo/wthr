@@ -1,0 +1,12 @@
+{{define "page/user/data_request_status_result.tmpl"}}
+<main id="main-content" class="site-main page-user-data">
+  <div class="container container-md">
+  <h1>Data request status</h1>
+  <p>Request <code>{{.request.ID}}</code> is <strong>{{.request.Status}}</strong>.</p>
+  {{if and (eq .request.Kind "export") (eq .request.Status "ready")}}
+  <p><a class="btn btn-primary" href="/users/data/export/{{.request.ID}}">Download your export</a></p>
+  {{end}}
+  <p><a href="/users/data/export">Return to your data requests</a></p>
+  </div>
+</main>
+{{end}}

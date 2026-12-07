@@ -34,7 +34,7 @@ func Recovery(logger panicLogger) func(http.Handler) http.Handler {
 				if rec := recover(); rec != nil {
 					stack := debug.Stack()
 					if logger != nil {
-						logger.Error("panic recovered: %v\nrequest: %s %s\n%s", rec, r.Method, r.URL.Path, stack)
+						logger.Error("panic recovered: %v\nrequest: %s %s\n%s", rec, r.Method, RedactOneShotTokenPath(r.URL.Path), stack)
 					}
 					respondPanic(w, r, rec)
 				}

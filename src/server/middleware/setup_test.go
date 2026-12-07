@@ -14,7 +14,7 @@ import (
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
-	"github.com/webappsgo/wthr/src/path"
+	"github.com/webappsgo/wthr/src/paths"
 	utils "github.com/webappsgo/wthr/src/util"
 	_ "modernc.org/sqlite"
 )
@@ -42,7 +42,7 @@ func TestMain(m *testing.M) {
 	}
 	// Force initialization now, under our controlled CONFIG_DIR, before any
 	// test can race path.GetInstance() with a different expectation.
-	_ = path.GetConfigDir()
+	_ = paths.GetConfigDir()
 
 	code := m.Run()
 	_ = os.RemoveAll(dir)
@@ -422,11 +422,11 @@ func TestBlockSetupAfterAdminExists(t *testing.T) {
 // tests write to/remove from, guarding against a future path.GetConfigDir()
 // refactor silently breaking this file's assumptions.
 func TestSetupTestHarness_TokenFileToggleObservedByConfigDir(t *testing.T) {
-	if path.GetConfigDir() != setupTestConfigDir {
-		t.Fatalf("path.GetConfigDir() = %q, want the TestMain-pinned %q - "+
+	if paths.GetConfigDir() != setupTestConfigDir {
+		t.Fatalf("paths.GetConfigDir() = %q, want the TestMain-pinned %q - "+
 			"CONFIG_DIR override was not honored, likely because something "+
-			"else in this test binary called path.GetInstance() before "+
-			"TestMain set CONFIG_DIR", path.GetConfigDir(), setupTestConfigDir)
+			"else in this test binary called paths.GetInstance() before "+
+			"TestMain set CONFIG_DIR", paths.GetConfigDir(), setupTestConfigDir)
 	}
 
 	removeSetupToken(t)

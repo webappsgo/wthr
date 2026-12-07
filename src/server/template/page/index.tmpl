@@ -2,265 +2,129 @@
 {{template "header" .}}
 {{template "navbar" .}}
 
-<main id="main-content">
-  <div class="container container-md">
-    <div class="admin_header">
-        <div>
-            <header class="page-header"><h1 class="page-title">🌤️ {{t .server.Lang "index.page_heading"}}</h1></header>
-            <p class="subtitle">{{t .server.Lang "index.page_subtitle"}}</p>
+<main id="main-content" class="site-main page-home">
+  <div class="container container-md stack">
+    <header class="page-header text-center">
+      <h1 class="page-title">{{t .server.Lang "index.page_heading"}}</h1>
+      <p class="page-lead">{{t .server.Lang "index.page_subtitle"}}</p>
+    </header>
+
+    <section class="section-card stack" id="homepage-section-weather_lookup" aria-labelledby="homepage-section-title-weather_lookup">
+      <h2 id="homepage-section-title-weather_lookup">{{t .server.Lang "index.location_search_heading"}}</h2>
+      <form id="weather-form" class="weather-form" action="/" method="get" role="search" aria-label="{{t .server.Lang "aria.search_form"}}">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <div class="weather-form-wrapper">
+          <div class="weather-form-row">
+            <div class="weather-form-input-wrapper">
+              <label for="location-input" class="visually-hidden">{{t .server.Lang "label.location"}}</label>
+              <input type="text" id="location-input" name="location" class="input weather-form-input" placeholder="{{t .server.Lang "weather.location_placeholder"}}" value="{{.Location}}" autocomplete="off" aria-label="{{t .server.Lang "index.location_search_aria"}}" aria-autocomplete="list" aria-controls="autocomplete-dropdown">
+              <div id="autocomplete-dropdown" class="autocomplete-dropdown" role="listbox" aria-label="{{t .server.Lang "index.location_suggestions_aria"}}" hidden></div>
+            </div>
+            <label for="units-select" class="visually-hidden">{{t .server.Lang "index.temperature_unit_label"}}</label>
+            <select name="units" id="units-select" class="input weather-form-units" aria-label="{{t .server.Lang "index.temperature_unit_label"}}">
+              <option value="imperial"{{if eq .Units "imperial"}} selected{{end}}>°F</option>
+              <option value="metric"{{if eq .Units "metric"}} selected{{end}}>°C</option>
+            </select>
+          </div>
+          <div class="cluster weather-form-button-row">
+            <button type="submit" class="btn btn-primary weather-form-button">{{t .server.Lang "index.get_weather_button"}}</button>
+            <button type="button" id="location-btn" class="btn btn-secondary weather-form-button weather-form-button--location">{{t .server.Lang "index.my_location_button"}}</button>
+          </div>
         </div>
-    </div>
+      </form>
+      {{if .Error}}<p class="error-message-box" role="status">{{t .server.Lang "weather.error_label"}}: {{.Error}}</p>{{end}}
+    </section>
 
-        <!-- Location Search Form - Mobile First -->
-        <form action="/" method="get" id="weather-form" class="weather-form" role="search" aria-label="{{t .server.Lang "aria.search_form"}}">
-    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-            <div class="weather-form__wrapper">
-                <!-- First row: Location input and units -->
-                <div class="weather-form__row">
-                    <div class="weather-form__input-wrapper">
-                        <label for="location-input" class="sr-only">{{t .server.Lang "label.location"}}</label>
-                        <input
-                            type="text"
-                            id="location-input"
-                            name="location"
-                            class="location-input weather-form__input"
-                            placeholder="Enter city or coordinates"
-                            value="{{.Location}}"
-                            autocomplete="off"
-                            aria-label="{{t .server.Lang "index.location_search_aria"}}"
-                            aria-autocomplete="list"
-                            aria-controls="autocomplete-dropdown"
-                        >
-                        <div id="autocomplete-dropdown" class="autocomplete-dropdown" role="listbox" aria-label="{{t .server.Lang "index.location_suggestions_aria"}}"></div>
-                    </div>
-                    <label for="units-select" class="sr-only">{{t .server.Lang "index.temperature_unit_label"}}</label>
-                    <select name="units" id="units-select" class="location-input weather-form__units" aria-label="{{t .server.Lang "index.temperature_unit_label"}}">
-                        <option value="imperial"{{if eq .Units "imperial"}} selected{{end}}>°F</option>
-                        <option value="metric"{{if eq .Units "metric"}} selected{{end}}>°C</option>
-                    </select>
-                </div>
-
-                <!-- Second row: Buttons -->
-                <div class="weather-form__button-row">
-                    <button type="submit" class="search-button weather-form__button" aria-label="{{t .server.Lang "btn.search"}} weather">
-                        🌤️ {{t .server.Lang "index.get_weather_button"}}
-                    </button>
-                    <button type="button" id="location-btn" class="search-button weather-form__button--location" aria-label="{{t .server.Lang "index.use_location_aria"}}">
-                        📍 {{t .server.Lang "index.my_location_button"}}
-                    </button>
-                </div>
-            </div>
-        </form>
-
-        {{if .WeatherData}}
-            <!-- Location Details Section -->
-            <div class="location-details-section">
-                <div class="location-info">
-                    <!-- Always show location name -->
-                    <div class="location-detail">
-                        📍 <strong class="text-cyan">{{t .server.Lang "index.location_label"}}:</strong>
-                        <span class="location-detail-value--yellow">{{if .WeatherData.Location.ShortName}}{{.WeatherData.Location.ShortName}}{{else}}{{.WeatherData.Location.Name}}, {{.WeatherData.Location.Country}}{{end}}</span>
-                    </div>
-                    <div class="location-detail">
-                        🌍 <strong class="text-cyan">{{t .server.Lang "index.country_label"}}:</strong>
-                        <span class="location-detail-value--green">{{.WeatherData.Location.Country}}</span>
-                    </div>
-                    <div class="location-detail">
-                        🗺️ <strong class="text-cyan">{{t .server.Lang "index.coordinates_label"}}:</strong>
-                        <span class="text-pink">{{.WeatherData.Location.Latitude}}, {{.WeatherData.Location.Longitude}}</span>
-                    </div>
-                    {{if .WeatherData.Location.Population}}
-                    <div class="location-detail">
-                        👥 <strong class="text-cyan">{{t .server.Lang "index.population_label"}}:</strong>
-                        <span class="location-detail-value--orange">{{.WeatherData.Location.PopulationFormatted}}</span>
-                    </div>
-                    {{end}}
-                </div>
-            </div>
-        {{end}}
-
-        {{if .Error}}
-            <div class="error-message-box">
-                <strong>{{t .server.Lang "index.error_label"}}:</strong> {{.Error}}
-            </div>
-        {{end}}
-
-        {{if .WeatherData}}
-            <!-- Current Weather -->
-            <div class="current-weather">
-                <div class="weather-icon">
-                    {{.WeatherData.Current.Icon}}
-                </div>
-                <div class="weather-details">
-                    <div class="temperature">
-                        {{printf "%.0f" .WeatherData.Current.Temperature}}{{if eq .Units "imperial"}}°F{{else}}°C{{end}}
-                    </div>
-                    <div class="description">
-                        {{.WeatherData.Current.Description}}
-                    </div>
-                    <div class="weather-stats">
-                        <div class="stat">{{t .server.Lang "index.feels_like_stat"}}: <span class="stat-value">{{printf "%.0f" .WeatherData.Current.FeelsLike}}{{if eq .Units "imperial"}}°F{{else}}°C{{end}}</span></div>
-                        <div class="stat">{{t .server.Lang "index.th_wind"}}: <span class="stat-value">{{printf "%.0f" .WeatherData.Current.WindSpeed}} {{if eq .Units "imperial"}}mph{{else}}km/h{{end}}</span></div>
-                        <div class="stat">{{t .server.Lang "index.humidity_label"}}: <span class="stat-value">{{.WeatherData.Current.Humidity}}%</span></div>
-                        <div class="stat">{{t .server.Lang "index.pressure_label"}}: <span class="stat-value">{{if eq .Units "imperial"}}{{printf "%.2f" .WeatherData.Current.Pressure}} inHg{{else}}{{printf "%.0f" .WeatherData.Current.Pressure}} hPa{{end}}</span></div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Mobile-Optimized Forecast -->
-            <div class="forecast-section">
-                <!-- Desktop Table (hidden on mobile) -->
-                <div class="table-wrapper table-scroll">
-                <table class="forecast-table desktop-table data-table">
-                    <thead>
-                        <tr>
-                            <th>{{t .server.Lang "index.th_date"}}</th>
-                            <th>{{t .server.Lang "index.th_conditions"}}</th>
-                            <th>{{t .server.Lang "index.th_temperature"}}</th>
-                            <th>{{t .server.Lang "index.th_feels_like"}}</th>
-                            <th>{{t .server.Lang "index.th_wind"}}</th>
-                            <th>{{t .server.Lang "index.th_precipitation"}}</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                    {{range $index, $day := .WeatherData.Forecast.Days}}
-                        {{if lt $index 7}}
-                        <tr>
-                            <td class="day-header">{{$day.DateFormatted}}</td>
-                            <td class="forecast-condition">
-                                {{$day.Icon}} {{$day.Description}}
-                            </td>
-                            <td class="forecast-temp">
-                                <span class="forecast-temp-high">↑{{printf "%.0f" $day.TempMax}}°</span>
-                                <span class="forecast-temp-low">↓{{printf "%.0f" $day.TempMin}}°</span>
-                                {{if eq $.Units "imperial"}}F{{else}}C{{end}}
-                            </td>
-                            <td class="forecast-feels-like">
-                                <span class="forecast-temp-high">↑{{printf "%.0f" $day.FeelsLikeMax}}°</span>
-                                <span class="forecast-temp-low">↓{{printf "%.0f" $day.FeelsLikeMin}}°</span>
-                            </td>
-                            <td class="wind-info">{{printf "%.0f" $day.WindSpeedMax}} {{if eq $.Units "imperial"}}mph{{else}}km/h{{end}}</td>
-                            <td class="precipitation">{{printf "%.1f" $day.Precipitation}} {{if eq $.Units "imperial"}}in{{else}}mm{{end}} ({{$day.PrecipitationProbability}}%)</td>
-                        </tr>
-                        {{end}}
-                    {{end}}
-                    </tbody>
-                </table>
-                </div>
-
-                <!-- Mobile Cards (shown on mobile, hidden on desktop) -->
-                <div class="mobile-forecast">
-                    {{range $index, $day := .WeatherData.Forecast.Days}}
-                        {{if lt $index 5}}
-                        <div class="forecast-card">
-                            <div class="forecast-card-header">
-                                {{$day.DateFormatted}}
-                            </div>
-                            <div class="forecast-card-content">
-                                <div class="forecast-main">
-                                    <span class="forecast-icon">{{$day.Icon}}</span>
-                                    <span class="forecast-temp">
-                                        <span class="forecast-temp-high">↑{{printf "%.0f" $day.TempMax}}°</span>
-                                        <span class="forecast-temp-low">↓{{printf "%.0f" $day.TempMin}}°</span>
-                                        {{if eq $.Units "imperial"}}F{{else}}C{{end}}
-                                    </span>
-                                </div>
-                                <div class="forecast-details-mobile">
-                                    <div>{{$day.Description}}</div>
-                                    <div class="wind-info">💨 {{printf "%.0f" $day.WindSpeedMax}} {{if eq $.Units "imperial"}}mph{{else}}km/h{{end}}</div>
-                                    <div class="precipitation">☔ {{printf "%.1f" $day.Precipitation}} {{if eq $.Units "imperial"}}in{{else}}mm{{end}} ({{$day.PrecipitationProbability}}%)</div>
-                                    {{if $day.FeelsLikeMax}}
-                                    <div class="text-comment">{{t $.server.Lang "index.feels_like_stat"}} ↑{{printf "%.0f" $day.FeelsLikeMax}}° ↓{{printf "%.0f" $day.FeelsLikeMin}}°</div>
-                                    {{end}}
-                                </div>
-                            </div>
-                        </div>
-                        {{end}}
-                    {{end}}
-                </div>
-            </div>
-
-            <!-- Console Command Examples -->
-            <div class="console-container">
-                <h3 class="console-title">{{t .server.Lang "index.console_access_heading"}}</h3>
-                <div class="console-commands">
-                    <div class="command-item">
-                        <strong class="console-label">{{t .server.Lang "index.console_weather_label"}}:</strong>
-                        <code class="mobile-code">curl -q -LSs {{.HostInfo.FullHost}}/{{.LocationFormatted}}</code>
-                    </div>
-                    <div class="command-item">
-                        <strong class="console-label">{{t .server.Lang "index.console_oneline_label"}}:</strong>
-                        <code class="mobile-code">curl -q -LSs {{.HostInfo.FullHost}}/{{.LocationFormatted}}?format=3</code>
-                    </div>
-                    <div class="command-item">
-                        <strong class="console-label">{{t .server.Lang "index.console_moon_label"}}:</strong>
-                        <code class="mobile-code">curl -q -LSs {{.HostInfo.FullHost}}/moon</code>
-                    </div>
-                    <div class="command-item">
-                        <strong class="console-label">{{t .server.Lang "index.console_moon_location_label"}}:</strong>
-                        <code class="mobile-code">curl -q -LSs {{.HostInfo.FullHost}}/moon/{{.LocationFormatted}}</code>
-                    </div>
-                    <div class="command-item">
-                        <strong class="console-label">{{t .server.Lang "index.console_json_api_label"}}:</strong>
-                        <code class="mobile-code">curl -q -LSs {{.HostInfo.FullHost}}/api/v1/weather?location={{.LocationFormatted}}</code>
-                    </div>
-                </div>
-            </div>
-        {{else}}
-            <div class="welcome-container">
-                <h2 class="welcome-title">{{t .server.Lang "index.welcome_heading"}}</h2>
-                <p class="welcome-text">{{t .server.Lang "index.welcome_text"}}</p>
-                <div class="city-grid">
-                    <a href="?location=London" class="city-link">🇬🇧 London</a>
-                    <a href="?location=Tokyo" class="city-link">🇯🇵 Tokyo</a>
-                    <a href="?location=Paris" class="city-link">🇫🇷 Paris</a>
-                    <a href="?location=Sydney" class="city-link">🇦🇺 Sydney</a>
-                </div>
-
-                <div class="city-grid-container">
-                    <h4 class="city-grid-title">{{t .server.Lang "index.console_access_heading"}}:</h4>
-                    <div class="console-commands">
-                        <code class="mobile-code">curl -q -LSs {{.HostInfo.FullHost}}/London</code>
-                        <code class="mobile-code">curl -q -LSs {{.HostInfo.FullHost}}/api/v1/weather?location=Paris</code>
-                    </div>
-                </div>
-            </div>
-        {{end}}
-
-        {{if not .HideFooter}}
-        <div class="page-footer-main">
-            <p class="page-footer-text">
-                <a href="https://github.com/webappsgo/wthr" target="_blank" class="page-footer-link">Weather</a>
-                <span class="page-footer-divider">•</span>
-                <span>{{t .server.Lang "index.footer_made_with"}} <span class="page-footer-heart">❤️</span></span>
-                <span class="page-footer-divider">•</span>
-                <a href="/docs" class="page-footer-link--green">v2.0.0</a>
-            </p>
+    {{if .WeatherData}}
+    <section class="section-card stack" id="homepage-section-current_weather" aria-labelledby="homepage-section-title-current_weather">
+      <h2 id="homepage-section-title-current_weather">{{t .server.Lang "weather.current"}}</h2>
+      {{template "location_details" (dict "Data" .WeatherData "Lang" .server.Lang)}}
+      <div class="current-weather">
+        <div class="weather-icon">{{.WeatherData.Current.Icon}}</div>
+        <div class="weather-details">
+          <div class="temperature">{{printf "%.0f" .WeatherData.Current.Temperature}}{{if eq .Units "imperial"}}°F{{else}}°C{{end}}</div>
+          <div class="weather-description">{{.WeatherData.Current.Description}}</div>
+          <div class="weather-stats">
+            <div class="stat">{{t .server.Lang "weather.label_feels_like"}} <span class="stat-value">{{printf "%.0f" .WeatherData.Current.FeelsLike}}{{if eq .Units "imperial"}}°F{{else}}°C{{end}}</span></div>
+            <div class="stat">{{t .server.Lang "weather.label_wind"}} <span class="stat-value">{{printf "%.0f" .WeatherData.Current.WindSpeed}} {{if eq .Units "imperial"}}mph{{else}}km/h{{end}}</span></div>
+            <div class="stat">{{t .server.Lang "weather.label_humidity"}} <span class="stat-value">{{.WeatherData.Current.Humidity}}%</span></div>
+            <div class="stat">{{t .server.Lang "weather.label_pressure"}} <span class="stat-value">{{if eq .Units "imperial"}}{{printf "%.2f" .WeatherData.Current.Pressure}} inHg{{else}}{{printf "%.0f" .WeatherData.Current.Pressure}} hPa{{end}}</span></div>
+          </div>
         </div>
-        {{end}}
-    </div>
+      </div>
+    </section>
 
-    <textarea hidden id="index-data">
-        {
-            "getting": "{{t .server.Lang "index.js_getting"}}",
-            "gps": "{{t .server.Lang "index.js_gps"}}",
-            "lowAccuracy": "{{t .server.Lang "index.js_low_accuracy"}}",
-            "myLocation": "{{t .server.Lang "index.my_location_button"}}",
-            "locating": "{{t .server.Lang "index.js_locating"}}",
-            "found": "{{t .server.Lang "index.js_found"}}",
-            "forceRefresh": "{{t .server.Lang "index.js_force_refresh"}}",
-            "ipLocation": "{{t .server.Lang "index.js_ip_location"}}",
-            "locationUnavailable": "{{t .server.Lang "index.js_location_unavailable"}}",
-            "locationDenied": "{{t .server.Lang "index.js_location_denied"}}",
-            "locationServicesUnavailable": "{{t .server.Lang "index.js_location_services_unavailable"}}",
-            "enterManually": "{{t .server.Lang "index.js_enter_manually"}}",
-            "locationBtnTooltip": "{{t .server.Lang "index.js_location_btn_tooltip"}}",
-            "locationNotAvailable": "{{t .server.Lang "index.js_location_not_available"}}",
-            "locationPrefilled": "{{t .server.Lang "index.js_location_prefilled"}}",
-            "approximateLocation": "{{t .server.Lang "index.js_approximate_location"}}"
-        }
-    </textarea>
+    <section class="section-card stack" id="homepage-section-forecast" aria-labelledby="homepage-section-title-forecast">
+      <h2 id="homepage-section-title-forecast">{{t .server.Lang "weather.forecast"}}</h2>
+      <div class="forecast-section">
+        <div class="table-wrapper table-scroll">
+          <table class="forecast-table desktop-table data-table">
+            <thead>
+              <tr class="forecast-table-row">
+                <th>{{t .server.Lang "weather.th_date"}}</th>
+                <th>{{t .server.Lang "weather.th_conditions"}}</th>
+                <th>{{t .server.Lang "weather.th_temperature"}}</th>
+                <th>{{t .server.Lang "weather.th_feels_like"}}</th>
+                <th>{{t .server.Lang "weather.th_wind"}}</th>
+                <th>{{t .server.Lang "weather.th_precipitation"}}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {{range $day := .WeatherData.Forecast.Days}}
+              <tr class="forecast-table-row">
+                <td class="day-header">{{$day.DateFormatted}}</td>
+                <td>{{$day.Icon}} {{$day.Description}}</td>
+                <td class="forecast-temp"><span class="forecast-temp-high">↑{{printf "%.0f" $day.TempMax}}°</span> <span class="forecast-temp-low">↓{{printf "%.0f" $day.TempMin}}°</span> {{if eq $.Units "imperial"}}F{{else}}C{{end}}</td>
+                <td class="forecast-feels-like">↑{{printf "%.0f" $day.FeelsLikeMax}}° ↓{{printf "%.0f" $day.FeelsLikeMin}}°</td>
+                <td class="wind-info">{{printf "%.0f" $day.WindSpeedMax}} {{if eq $.Units "imperial"}}mph{{else}}km/h{{end}}</td>
+                <td class="precipitation">{{printf "%.1f" $day.Precipitation}} {{if eq $.Units "imperial"}}in{{else}}mm{{end}} ({{$day.PrecipitationProbability}}%)</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        <div class="mobile-forecast">
+          {{range $day := .WeatherData.Forecast.Days}}
+          <article class="forecast-card">
+            <h3 class="forecast-card-header">{{$day.DateFormatted}}</h3>
+            <div class="forecast-card-content">
+              <div class="forecast-main"><span class="forecast-icon">{{$day.Icon}}</span><span>{{$day.Description}}</span><span class="forecast-temp">{{printf "%.0f" $day.TempMax}}° / {{printf "%.0f" $day.TempMin}}°</span></div>
+              <div class="forecast-details">
+                <div class="text-muted">{{t $.server.Lang "weather.card_feels_like"}}: ↑{{printf "%.0f" $day.FeelsLikeMax}}° ↓{{printf "%.0f" $day.FeelsLikeMin}}°</div>
+                <div class="wind-info">{{t $.server.Lang "weather.card_wind"}}: {{printf "%.0f" $day.WindSpeedMax}} {{if eq $.Units "imperial"}}mph{{else}}km/h{{end}}</div>
+                <div class="precipitation">{{t $.server.Lang "weather.card_precip"}}: {{printf "%.1f" $day.Precipitation}} {{if eq $.Units "imperial"}}in{{else}}mm{{end}} ({{$day.PrecipitationProbability}}%)</div>
+              </div>
+            </div>
+          </article>
+          {{end}}
+        </div>
+      </div>
+    </section>
+    {{end}}
   </div>
 </main>
+
+{{template "nav-panel" .}}
+
+<textarea hidden id="index-data">
+{
+  "getting": "{{t .server.Lang "index.js_getting"}}",
+  "gps": "{{t .server.Lang "index.js_gps"}}",
+  "lowAccuracy": "{{t .server.Lang "index.js_low_accuracy"}}",
+  "myLocation": "{{t .server.Lang "index.my_location_button"}}",
+  "locating": "{{t .server.Lang "index.js_locating"}}",
+  "found": "{{t .server.Lang "index.js_found"}}",
+  "forceRefresh": "{{t .server.Lang "index.js_force_refresh"}}",
+  "ipLocation": "{{t .server.Lang "index.js_ip_location"}}",
+  "locationUnavailable": "{{t .server.Lang "index.js_location_unavailable"}}",
+  "locationDenied": "{{t .server.Lang "index.js_location_denied"}}",
+  "locationServicesUnavailable": "{{t .server.Lang "index.js_location_services_unavailable"}}",
+  "enterManually": "{{t .server.Lang "index.js_enter_manually"}}",
+  "locationBtnTooltip": "{{t .server.Lang "index.js_location_btn_tooltip"}}",
+  "locationNotAvailable": "{{t .server.Lang "index.js_location_not_available"}}",
+  "locationPrefilled": "{{t .server.Lang "index.js_location_prefilled"}}",
+  "approximateLocation": "{{t .server.Lang "index.js_approximate_location"}}"
+}
+</textarea>
 
 {{template "footer" .}}

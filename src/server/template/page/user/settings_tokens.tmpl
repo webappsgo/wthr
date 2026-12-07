@@ -1,167 +1,96 @@
 {{template "head" .}}
-
 {{template "navbar" .}}
-<main id="main-content">
-  <div class="container container-md">
-
-
-<div class="profile-container">
-    <header class="page-header"><h1 class="page-title">{{t .server.Lang "settings.tokens_title"}}</h1>
-        <p class="text-comment">{{t .server.Lang "settings.tokens_subtitle"}}</p>
-    </header>
-
-    {{template "flash" .}}
-
-    <!-- Settings Navigation -->
-    <div class="settings-nav">
+<main id="main-content" class="site-main">
+  <div class="container container-md stack">
+    <div class="profile-container">
+      <header class="page-header">
+        <h1 class="page-title">{{t .server.Lang "settings.tokens_title"}}</h1>
+        <p class="text-muted">{{t .server.Lang "settings.tokens_subtitle"}}</p>
+      </header>
+      {{template "flash" .}}
+      {{if .token}}{{template "user-token-created" .}}{{end}}
+      <nav class="settings-nav" aria-label="{{t .server.Lang "settings.tokens_title"}}">
         <a href="/users/settings" class="settings-nav-item">{{t .server.Lang "settings.nav_account"}}</a>
         <a href="/users/settings/privacy" class="settings-nav-item">{{t .server.Lang "settings.nav_privacy"}}</a>
         <a href="/users/settings/notifications" class="settings-nav-item">{{t .server.Lang "settings.nav_notifications"}}</a>
         <a href="/users/settings/appearance" class="settings-nav-item">{{t .server.Lang "settings.nav_appearance"}}</a>
         <a href="/users/security" class="settings-nav-item">{{t .server.Lang "settings.nav_security"}}</a>
-        <a href="/users/tokens" class="settings-nav-item active">{{t .server.Lang "settings.nav_api_tokens"}}</a>
-    </div>
+        <a href="/users/tokens" class="settings-nav-item" aria-current="page">{{t .server.Lang "settings.nav_api_tokens"}}</a>
+      </nav>
 
-    <!-- API Tokens Card -->
-    <div class="card profile-card">
-        <div class="card-header d-flex justify-between align-center">
-            <h2 class="profile-card-header-title">{{t .server.Lang "settings.tokens_title"}}</h2>
-            <button type="button" class="btn btn-primary" data-action="tokens-show-new-modal">+ {{t .server.Lang "settings.tokens_new_token"}}</button>
-        </div>
+      <section class="card profile-card" aria-labelledby="tokens-list-heading">
+        <div class="card-header"><h2 id="tokens-list-heading" class="profile-card-header-title">{{t .server.Lang "settings.tokens_subtitle"}}</h2></div>
         <div class="card-body">
+          {{if .tokens}}
             <div id="tokenList">
-                {{if .tokens}}
-                {{range .tokens}}
-                <div class="token-item" data-token-id="{{.ID}}">
-                    <div class="token-info">
-                        <div class="token-name">{{if .Name}}{{.Name}}{{else}}{{t $.server.Lang "settings.tokens_unnamed_token"}}{{end}}</div>
-                        <div class="token-meta">
-                            <span class="token-prefix">{{.TokenPrefix}}</span>
-                            {{if .Scopes}}
-                            <span class="token-scopes">{{t $.server.Lang "settings.tokens_scopes_label"}} {{.Scopes}}</span>
-                            {{end}}
-                        </div>
-                        <div class="token-dates">
-                            <span>{{t $.server.Lang "settings.tokens_created_label"}} {{.CreatedAt.Format "Jan 2, 2006"}}</span>
-                            {{if .ExpiresAt}}
-                            <span>{{t $.server.Lang "settings.tokens_expires_label"}} {{.ExpiresAt.Format "Jan 2, 2006"}}</span>
-                            {{else}}
-                            <span>{{t $.server.Lang "settings.tokens_expires_label"}} {{t $.server.Lang "settings.tokens_never"}}</span>
-                            {{end}}
-                            {{if .LastUsedAt}}
-                            <span>{{t $.server.Lang "settings.tokens_last_used_label"}} {{.LastUsedAt.Format "Jan 2, 2006 15:04"}}</span>
-                            {{else}}
-                            <span>{{t $.server.Lang "settings.tokens_last_used_label"}} {{t $.server.Lang "settings.tokens_never"}}</span>
-                            {{end}}
-                        </div>
-                    </div>
-                    <button type="button" class="btn btn-danger btn-sm" data-action="tokens-revoke" data-token-id="{{.ID}}">{{t $.server.Lang "settings.tokens_revoke"}}</button>
-                </div>
-                {{end}}
-                {{else}}
-                <div class="empty-state">
-                    <p>{{t .server.Lang "settings.tokens_empty_title"}}</p>
-                    <p class="text-comment">{{t .server.Lang "settings.tokens_empty_message"}}</p>
-                </div>
-                {{end}}
+              {{range .tokens}}
+                <article class="token-item" data-token-id="{{.ID}}">
+                  <div class="token-info">
+                    <h3 class="token-name">{{if .Name}}{{.Name}}{{else}}{{t $.server.Lang "settings.tokens_unnamed_token"}}{{end}}</h3>
+                    <p class="token-meta"><span class="token-prefix copy-value">{{.TokenMasked}}</span>{{if .Scopes}} <span class="token-scopes">{{t $.server.Lang "settings.tokens_scopes_label"}} {{.Scopes}}</span>{{end}}</p>
+                    <p class="token-dates">
+                      <span class="token-date">{{t $.server.Lang "settings.tokens_created_label"}} {{call $.formatTimestamp .CreatedAt "date"}}</span>
+                      {{if .ExpiresAt}}<span class="token-date">{{t $.server.Lang "settings.tokens_expires_label"}} {{call $.formatTimestamp .ExpiresAt "date"}}</span>{{else}}<span class="token-date">{{t $.server.Lang "settings.tokens_expires_label"}} {{t $.server.Lang "settings.tokens_never"}}</span>{{end}}
+                      {{if .LastUsedAt}}<span class="token-date">{{t $.server.Lang "settings.tokens_last_used_label"}} {{call $.formatTimestamp .LastUsedAt "datetime-zone"}}</span>{{else}}<span class="token-date">{{t $.server.Lang "settings.tokens_last_used_label"}} {{t $.server.Lang "settings.tokens_never"}}</span>{{end}}
+                    </p>
+                  </div>
+                  <div class="cluster">
+                    <details>
+                      <summary class="btn btn-secondary btn-sm">{{t $.server.Lang "settings.tokens_rotate"}}</summary>
+                      <form method="post" action="/users/tokens/{{.ID}}/rotate" class="stack">
+                        <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+                        <p>{{t $.server.Lang "settings.tokens_rotate_confirm"}}</p>
+                        <button type="submit" class="btn btn-primary btn-sm">{{t $.server.Lang "settings.tokens_rotate"}}</button>
+                      </form>
+                    </details>
+                    <form method="post" action="/users/tokens/{{.ID}}/delete">
+                      <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+                      <button type="submit" class="btn btn-danger btn-sm">{{t $.server.Lang "settings.tokens_revoke"}}</button>
+                    </form>
+                  </div>
+                </article>
+              {{end}}
             </div>
+          {{else}}
+            <div class="empty-state">
+              <p>{{t .server.Lang "settings.tokens_empty_title"}}</p>
+              <p class="text-muted">{{t .server.Lang "settings.tokens_empty_message"}}</p>
+            </div>
+          {{end}}
         </div>
-    </div>
+      </section>
 
-    <!-- Token Info Card -->
-    <div class="card profile-card">
-        <div class="card-header">
-            <h2 class="profile-card-header-title">{{t .server.Lang "settings.tokens_about_heading"}}</h2>
-        </div>
+      <section class="card profile-card" aria-labelledby="new-token-heading">
+        <div class="card-header"><h2 id="new-token-heading" class="profile-card-header-title">{{t .server.Lang "settings.tokens_create_new_title"}}</h2></div>
         <div class="card-body">
-            <div class="info-content">
-                <p>{{t .server.Lang "settings.tokens_about_intro"}}</p>
-                <ul>
-                    <li>{{t .server.Lang "settings.tokens_use_cli"}}</li>
-                    <li>{{t .server.Lang "settings.tokens_use_scripts"}}</li>
-                    <li>{{t .server.Lang "settings.tokens_use_integrations"}}</li>
-                </ul>
-                <p class="text-comment">
-                    <strong>{{t .server.Lang "settings.tokens_security_note_label"}}</strong> {{t .server.Lang "settings.tokens_security_note_message"}}
-                </p>
-            </div>
-        </div>
-    </div>
-</div>
-
-<!-- New Token Modal -->
-<div id="newTokenModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="newTokenTitle">
-    <div class="modal">
-        <div class="modal-header">
-            <h3 id="newTokenTitle" class="modal-title">{{t .server.Lang "settings.tokens_create_new_title"}}</h3>
-            <button class="modal-close" data-action="tokens-close-new-modal">&times;</button>
-        </div>
-        <div class="modal-body">
-            <form id="newTokenForm">
-                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-
-                <div class="form-group">
-                    <label for="tokenName" class="form-label">{{t .server.Lang "settings.tokens_name_label"}}</label>
-                    <input type="text" id="tokenName" class="form-input" required placeholder="My CLI Token">
-                    <small class="text-comment">{{t .server.Lang "settings.tokens_name_hint"}}</small>
-                </div>
-
-                <div class="form-group">
-                    <label for="tokenScopes" class="form-label">{{t .server.Lang "settings.tokens_scopes_label_optional"}}</label>
-                    <input type="text" id="tokenScopes" class="form-input" placeholder="read, write">
-                    <small class="text-comment">{{t .server.Lang "settings.tokens_scopes_hint"}}</small>
-                </div>
-
-                <div class="form-group">
-                    <label for="tokenExpires" class="form-label">{{t .server.Lang "settings.tokens_expiration_label"}}</label>
-                    <select id="tokenExpires" class="form-input">
-                        <option value="0">{{t .server.Lang "settings.tokens_never"}}</option>
-                        <option value="7">{{t .server.Lang "settings.tokens_7_days"}}</option>
-                        <option value="30">{{t .server.Lang "settings.tokens_30_days"}}</option>
-                        <option value="90">{{t .server.Lang "settings.tokens_90_days"}}</option>
-                        <option value="365">{{t .server.Lang "settings.tokens_1_year"}}</option>
-                    </select>
-                </div>
-
-                <div class="profile-form-actions">
-                    <button type="submit" class="btn btn-primary">{{t .server.Lang "settings.tokens_create_button"}}</button>
-                    <button type="button" class="btn btn-secondary" data-action="tokens-close-new-modal">{{t .server.Lang "security.cancel"}}</button>
-                </div>
-            </form>
-        </div>
-    </div>
-</div>
-
-<!-- Token Created Modal -->
-<div id="tokenCreatedModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="tokenCreatedTitle">
-    <div class="modal">
-        <div class="modal-header">
-            <h3 id="tokenCreatedTitle" class="modal-title">{{t .server.Lang "settings.tokens_created_title"}}</h3>
-        </div>
-        <div class="modal-body">
-            <div class="alert alert-warning">
-                <strong>{{t .server.Lang "settings.tokens_important_label"}}</strong> {{t .server.Lang "settings.tokens_created_warning"}}
+          <form method="post" action="/users/tokens" class="stack">
+            <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+            <div class="form-group">
+              <label for="tokenName" class="form-label form-group-label">{{t .server.Lang "settings.tokens_name_label"}}</label>
+              <input type="text" id="tokenName" name="name" class="form-input input" required>
+              <small class="text-muted form-group-help">{{t .server.Lang "settings.tokens_name_hint"}}</small>
             </div>
             <div class="form-group">
-                <label class="form-label" for="createdToken">{{t .server.Lang "settings.tokens_your_new_token_label"}}</label>
-                <div class="token-display">
-                    <input type="text" id="createdToken" class="form-input" readonly>
-                    <button type="button" class="btn btn-secondary" data-action="tokens-copy-created">{{t .server.Lang "weather.copy"}}</button>
-                </div>
+              <label for="tokenScopes" class="form-label form-group-label">{{t .server.Lang "settings.tokens_scopes_label_optional"}}</label>
+              <input type="text" id="tokenScopes" name="scopes" class="form-input input">
+              <small class="text-muted form-group-help">{{t .server.Lang "settings.tokens_scopes_hint"}}</small>
             </div>
-            <div class="profile-form-actions">
-                <button type="button" class="btn btn-primary" data-action="tokens-close-created-modal">{{t .server.Lang "settings.tokens_done_button"}}</button>
+            <div class="form-group">
+              <label for="tokenExpires" class="form-label form-group-label">{{t .server.Lang "settings.tokens_expiration_label"}}</label>
+              <select id="tokenExpires" name="expires_in" class="form-input input">
+                <option value="0">{{t .server.Lang "settings.tokens_never"}}</option>
+                <option value="7">{{t .server.Lang "settings.tokens_7_days"}}</option>
+                <option value="30">{{t .server.Lang "settings.tokens_30_days"}}</option>
+                <option value="90">{{t .server.Lang "settings.tokens_90_days"}}</option>
+                <option value="365">{{t .server.Lang "settings.tokens_1_year"}}</option>
+              </select>
             </div>
+            <button type="submit" class="btn btn-primary">{{t .server.Lang "settings.tokens_create_button"}}</button>
+          </form>
         </div>
+      </section>
     </div>
-</div>
-
-<textarea hidden id="settings-tokens-data">
-{"apiPath": "{{.api_path}}"}
-</textarea>
-
   </div>
 </main>
+{{template "nav-panel" .}}
 {{template "footer" .}}
-</body>
-</html>

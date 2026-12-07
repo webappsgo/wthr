@@ -1,14 +1,18 @@
 package handler
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/reqctx"
 )
 
@@ -42,6 +46,94 @@ func TestValidateAllowlistEntryRejectsMalformedValues(t *testing.T) {
 		if err := validateAllowlistEntry(input.cidr, input.description); err == nil {
 			t.Errorf("validateAllowlistEntry(%q, %q) accepted invalid input", input.cidr, input.description)
 		}
+	}
+}
+
+func TestListAndRemoveAllowlist(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CONFIG_DIR", dir)
+	cfg := &config.AppConfig{}
+	cfg.Server.Security.Allowlist = []config.IPAllowlistEntry{{CIDR: "203.0.113.0/24", Description: "office"}}
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	listResponse := httptest.NewRecorder()
+	ListAllowlist(listResponse, httptest.NewRequest(http.MethodGet, "/allowlist", nil))
+	if listResponse.Code != http.StatusOK || !strings.Contains(listResponse.Body.String(), "203.0.113.0/24") {
+		t.Fatalf("list status=%d body=%s", listResponse.Code, listResponse.Body.String())
+	}
+
+	request := httptest.NewRequest(http.MethodDelete, "/allowlist/entry", nil)
+	routeContext := chi.NewRouteContext()
+	routeContext.URLParams.Add("id", allowlistID("203.0.113.0/24"))
+	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext))
+	removeResponse := httptest.NewRecorder()
+	RemoveAllowlist(removeResponse, request)
+	if removeResponse.Code != http.StatusOK {
+		t.Fatalf("remove status=%d body=%s", removeResponse.Code, removeResponse.Body.String())
+	}
+	if len(config.GetGlobalConfig().Server.Security.Allowlist) != 0 {
+		t.Fatal("allowlist entry remained after removal")
+	}
+}
+
+func TestCheckAllowlistValidatesAndMatchesAddress(t *testing.T) {
+	cfg := &config.AppConfig{}
+	cfg.Server.Security.Allowlist = []config.IPAllowlistEntry{{CIDR: "203.0.113.0/24", Description: "office"}}
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	request := httptest.NewRequest(http.MethodGet, "/allowlist/check/203.0.113.42", nil)
+	routeContext := chi.NewRouteContext()
+	routeContext.URLParams.Add("ip", "203.0.113.42")
+	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext))
+	response := httptest.NewRecorder()
+	CheckAllowlist(response, request)
+	var result struct {
+		Allowlisted bool `json:"allowlisted"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode check response: %v", err)
+	}
+	if response.Code != http.StatusOK || !result.Allowlisted {
+		t.Fatalf("check status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	invalidContext := chi.NewRouteContext()
+	invalidContext.URLParams.Add("ip", "bad-ip")
+	invalidRequest := httptest.NewRequest(http.MethodGet, "/allowlist/check/bad-ip", nil)
+	invalidRequest = invalidRequest.WithContext(context.WithValue(invalidRequest.Context(), chi.RouteCtxKey, invalidContext))
+	invalidResponse := httptest.NewRecorder()
+	CheckAllowlist(invalidResponse, invalidRequest)
+	if invalidResponse.Code != http.StatusBadRequest {
+		t.Fatalf("invalid IP status=%d body=%s", invalidResponse.Code, invalidResponse.Body.String())
+	}
+}
+
+func TestShowFirewallRendersAllowlistAndBlocks(t *testing.T) {
+	db := newTestServerDB(t)
+	setGlobalTestDualDB(t, db, db)
+	previousConfig := config.GetGlobalConfig()
+	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{Security: config.SecurityConfig{
+		Allowlist: []config.IPAllowlistEntry{{CIDR: "203.0.113.0/24", Description: "office"}},
+	}}})
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, template string, data map[string]interface{}) {
+		w.WriteHeader(status)
+		entries, _ := data["Entries"].([]allowlistView)
+		if template != "admin/admin_firewall.tmpl" || len(entries) != 1 || entries[0].CIDR != "203.0.113.0/24" {
+			t.Errorf("firewall render template=%q data=%#v", template, data)
+		}
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	response := httptest.NewRecorder()
+	ShowFirewall(response, httptest.NewRequest(http.MethodGet, "/server/administration/security/firewall", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 }
 

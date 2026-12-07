@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -10,8 +11,8 @@ func TestDefaultConfig(t *testing.T) {
 	config := DefaultConfig()
 
 	// Per AI.md PART 33 line 45267-45326: Nested YAML structure
-	if config.Server.Primary != OfficialSite {
-		t.Errorf("Expected default server to be %s, got %s", OfficialSite, config.Server.Primary)
+	if config.Server.Primary != "" {
+		t.Errorf("Expected no persisted server default, got %q", config.Server.Primary)
 	}
 
 	if config.Auth.Token != "" {
@@ -50,15 +51,141 @@ func TestLoadConfigNonExistent(t *testing.T) {
 	// Set a custom config path that doesn't exist
 	tempDir := t.TempDir()
 	t.Setenv("HOME", tempDir)
+	t.Setenv("WTHR_SERVER_PRIMARY", "")
+	t.Setenv("TOKEN", "")
 
 	config, err := LoadConfig()
 	if err != nil {
 		t.Fatalf("LoadConfig() failed: %v", err)
 	}
 
-	// Should return default config with OfficialSite
-	if config.Server.Primary != OfficialSite {
-		t.Errorf("Expected default server %s, got %s", OfficialSite, config.Server.Primary)
+	if config.Server.Primary != "" {
+		t.Errorf("Expected no persisted server default, got %q", config.Server.Primary)
+	}
+}
+
+func TestLoadConfigUsesOnlyListedEnvironmentOverrides(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SERVER_PRIMARY", "https://ignored.example.test")
+	t.Setenv("WTHR_SERVER_PRIMARY", "https://weather.example.test")
+	t.Setenv("WTHR_SERVER_TIMEOUT", "45s")
+	t.Setenv("WTHR_TOKEN", "environment-token")
+	t.Setenv("TOKEN", "ignored-generic-token")
+	t.Setenv("WTHR_OUTPUT_FORMAT", "json")
+	t.Setenv("WTHR_OUTPUT_COLOR", "no")
+	t.Setenv("WTHR_OUTPUT_EMOJI", "false")
+	t.Setenv("WTHR_DEBUG", "yes")
+
+	config, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() failed: %v", err)
+	}
+	if config.Server.Primary != "https://weather.example.test" || config.Server.Timeout != "45s" {
+		t.Errorf("server environment overrides = %q, %q", config.Server.Primary, config.Server.Timeout)
+	}
+	if config.Auth.Token != "environment-token" {
+		t.Error("WTHR_TOKEN was not applied to the in-memory auth configuration")
+	}
+	if config.Output.Format != "json" || config.Output.Color != "no" {
+		t.Errorf("output environment overrides = %q, %q", config.Output.Format, config.Output.Color)
+	}
+	if config.Output.Emoji == nil || *config.Output.Emoji {
+		t.Errorf("output emoji environment override = %v, want false", config.Output.Emoji)
+	}
+	if !config.Debug {
+		t.Error("truthy WTHR_DEBUG did not enable debug mode")
+	}
+}
+
+func TestLoadConfigUsesGenericTokenOnlyWhenProjectTokenIsUnset(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WTHR_TOKEN", "")
+	t.Setenv("TOKEN", "generic-environment-token")
+	config, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() failed: %v", err)
+	}
+	if config.Auth.Token != "generic-environment-token" {
+		t.Fatalf("generic TOKEN = %q, want generic environment token", config.Auth.Token)
+	}
+	if got := GetToken("", "", config); got != "generic-environment-token" {
+		t.Fatalf("GetToken() = %q, want generic environment token", got)
+	}
+	if err := SaveConfig(config); err != nil {
+		t.Fatalf("SaveConfig() failed: %v", err)
+	}
+	path, err := ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "generic-environment-token") {
+		t.Fatal("generic TOKEN was saved to cli.yml")
+	}
+}
+
+func TestLoadConfigIgnoresUnlistedGenericServerAlias(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WTHR_SERVER_PRIMARY", "")
+	t.Setenv("SERVER_PRIMARY", "https://ignored.example.test")
+	config, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() failed: %v", err)
+	}
+	if config.Server.Primary != "" {
+		t.Fatalf("unlisted SERVER_PRIMARY changed the configured server to %q", config.Server.Primary)
+	}
+}
+
+func TestLoadConfigParsesDebugEnvironmentBoolean(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  bool
+	}{{"true", true}, {"false", false}} {
+		t.Run(test.value, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("WTHR_DEBUG", test.value)
+			config, err := LoadConfig()
+			if err != nil {
+				t.Fatalf("LoadConfig() failed: %v", err)
+			}
+			if config.Debug != test.want {
+				t.Errorf("Debug = %t, want %t", config.Debug, test.want)
+			}
+		})
+	}
+}
+
+func TestSaveConfigDoesNotPersistEnvironmentToken(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WTHR_SERVER_PRIMARY", "")
+	t.Setenv("WTHR_SERVER_TIMEOUT", "")
+	t.Setenv("WTHR_OUTPUT_FORMAT", "")
+	t.Setenv("WTHR_OUTPUT_COLOR", "")
+	t.Setenv("WTHR_DEBUG", "")
+	t.Setenv("WTHR_TOKEN", "environment-only-token")
+	t.Setenv("TOKEN", "")
+
+	config, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() failed: %v", err)
+	}
+	if err := SaveConfig(config); err != nil {
+		t.Fatalf("SaveConfig() failed: %v", err)
+	}
+	path, err := ConfigPath()
+	if err != nil {
+		t.Fatalf("ConfigPath() failed: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read saved configuration: %v", err)
+	}
+	if strings.Contains(string(data), "environment-only-token") {
+		t.Fatal("WTHR_TOKEN value was persisted to cli.yml")
 	}
 }
 
@@ -170,6 +297,7 @@ func TestGetConfigValue(t *testing.T) {
 		{"auth.token", "test-token"},
 		{"output.format", "json"},
 		{"output.color", "no"},
+		{"output.emoji", "auto"},
 		{"debug", "true"},
 	}
 
@@ -189,6 +317,38 @@ func TestGetConfigValue(t *testing.T) {
 	_, err := GetConfigValue("invalid_key")
 	if err == nil {
 		t.Error("Expected error for invalid key")
+	}
+}
+
+func TestOutputEmojiEnvironmentOverrideIsNotPersisted(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := InitConfig(); err != nil {
+		t.Fatalf("InitConfig() failed: %v", err)
+	}
+	if err := SetConfigValue("output.emoji", "true"); err != nil {
+		t.Fatalf("SetConfigValue(output.emoji) failed: %v", err)
+	}
+	t.Setenv("WTHR_OUTPUT_EMOJI", "false")
+	loaded, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() failed: %v", err)
+	}
+	if loaded.Output.Emoji == nil || *loaded.Output.Emoji || !loaded.emojiFromEnvironment {
+		t.Fatalf("environment override state = %v/%t, want false/environment", loaded.Output.Emoji, loaded.emojiFromEnvironment)
+	}
+	if err := SaveConfig(loaded); err != nil {
+		t.Fatalf("SaveConfig() failed: %v", err)
+	}
+	path, err := ConfigPath()
+	if err != nil {
+		t.Fatalf("ConfigPath() failed: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read saved config: %v", err)
+	}
+	if !strings.Contains(string(data), "emoji: true") {
+		t.Fatalf("environment override replaced the saved output preference: %s", data)
 	}
 }
 

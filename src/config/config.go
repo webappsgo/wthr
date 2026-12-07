@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -15,12 +17,14 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/privilege"
 )
 
 // WeatherConfig represents weather-specific configuration per AI.md PART 37
 // DefaultAdminPath is the documented default {admin_path} segment (AI.md PART 17).
 const DefaultAdminPath = "administration"
+const DefaultEmailVerifyTTL = "48h"
 
 type WeatherConfig struct {
 	// Number of days for forecast
@@ -52,20 +56,58 @@ type RegistrationConfig struct {
 	InviteExpirationDays int `yaml:"invite_expiration_days"`
 }
 
-// AppConfig represents the application configuration from server.yml per AI.md PART 4
-type AppConfig struct {
-	Server ServerConfig `yaml:"server"`
-	Web    WebConfig    `yaml:"web"`
+// AuthConfig contains token lifetimes shared by the account-authentication flows.
+type AuthConfig struct {
+	EmailVerifyTTL string `yaml:"email_verify_ttl"`
+}
+
+// ServerConfig is the aggregate runtime configuration consumed by the app.
+type ServerConfig struct {
+	Auth   AuthConfig     `yaml:"auth"`
+	Server ServerSettings `yaml:"server"`
+	Web    WebConfig      `yaml:"web"`
 	// User/Multi-user settings per AI.md PART 33
 	Users UsersConfig `yaml:"users"`
 	// Weather-specific settings per AI.md PART 37
 	Weather WeatherConfig `yaml:"weather"`
-	CLI     CLIConfig     `yaml:"cli"`
+	Runtime RuntimeConfig `yaml:"-"`
 }
 
-// ServerConfig represents server-specific configuration per AI.md PART 4
-type ServerConfig struct {
-	Update UpdateConfig `yaml:"update"`
+// RuntimeConfig carries parsed process inputs that are not stored in server.yml.
+type RuntimeConfig struct {
+	CLI   CLIOptions            `yaml:"-"`
+	Paths *paths.AppDirectories `yaml:"-"`
+	Build BuildMetadata         `yaml:"-"`
+}
+
+// CLIOptions contains flags parsed before server startup.
+type CLIOptions struct {
+	Help, Version, Status, Debug, I2P, Daemon       bool
+	ColorMode, Lang, Mode                           string
+	ConfigDir, DataDir, CacheDir, LogDir, BackupDir string
+	PIDFile, Address, Port, BaseURL                 string
+	Service, Maintenance, Update, Shell             string
+	CommandHelp                                     string
+	Args                                            []string
+	Flags                                           *flag.FlagSet
+}
+
+// BuildMetadata is copied from build-time variables into the runtime config.
+type BuildMetadata struct {
+	Version      string
+	CommitID     string
+	BuildEpoch   string
+	BuildDate    string
+	OfficialSite string
+}
+
+// AppConfig remains an alias-compatible name for existing callers.
+type AppConfig = ServerConfig
+
+// ServerSettings represents the server-specific section of server.yml.
+type ServerSettings struct {
+	Output TerminalOutputConfig `yaml:"output"`
+	Update UpdateConfig         `yaml:"update"`
 	// Port: random 64xxx on first run, then persisted
 	// int or string (for dual port "8090,8443")
 	Port interface{} `yaml:"port"`
@@ -74,7 +116,7 @@ type ServerConfig struct {
 	Address string `yaml:"address"`
 	// production or development
 	Mode string `yaml:"mode"`
-	// AI.md PART 6: operator token required as a Bearer credential on every /debug endpoint; empty generates a random one at each debug startup
+	// AI.md PART 11: operator token is stored in secrets.yml and always uses the adm_ format.
 	Token string `yaml:"token"`
 	// AI.md PART 17: Admin panel URL path (configurable, default: "administration")
 	AdminPath string `yaml:"admin_path"`
@@ -83,6 +125,9 @@ type ServerConfig struct {
 	// AI.md PART 12: URL path prefix for all routes when served under a
 	// subpath; reverse-proxy headers take precedence over this value
 	BaseURL string `yaml:"baseurl"`
+	// PublicOrigin is the trusted origin used to construct activation links.
+	PublicOrigin string             `yaml:"public_origin"`
+	URLDetection URLDetectionConfig `yaml:"url_detection"`
 	// AI.md PART 13: optional root /healthz compatibility alias
 	Healthz HealthzConfig `yaml:"healthz"`
 	// AI.md PART 31: server output language ("auto" = detect from LANG/LC_ALL)
@@ -101,6 +146,7 @@ type ServerConfig struct {
 	Database      DatabaseConfig     `yaml:"database"`
 	Cluster       ClusterConfig      `yaml:"cluster"`
 	Maintenance   MaintenanceConfig  `yaml:"maintenance"`
+	CLI           CLIConfig          `yaml:"cli"`
 	Notifications NotificationConfig `yaml:"notifications"`
 	Tor           TorConfig          `yaml:"tor"`
 	// I2P holds the opt-in I2P eepsite settings per AI.md PART 32.2
@@ -138,6 +184,182 @@ type ServerConfig struct {
 	Logs LogsConfig `yaml:"logs"`
 }
 
+type URLDetectionConfig struct {
+	Learning     bool   `yaml:"learning" json:"learning"`
+	MinSamples   int    `yaml:"min_samples" json:"min_samples"`
+	SampleWindow string `yaml:"sample_window" json:"sample_window"`
+	LogChanges   bool   `yaml:"log_changes" json:"log_changes"`
+	LiveReload   bool   `yaml:"live_reload" json:"live_reload"`
+}
+
+func DefaultURLDetectionConfig() URLDetectionConfig {
+	return URLDetectionConfig{Learning: true, MinSamples: 3, SampleWindow: "5m", LogChanges: true, LiveReload: true}
+}
+
+// Load parses CLI and environment inputs and resolves the host paths without
+// reading server.yml. The app loads file-backed settings after root startup.
+func Load(args []string) (*ServerConfig, error) {
+	_ = os.Unsetenv("CLI_COMMAND_HANDLED")
+	options := CLIOptions{}
+	arguments := normalizeUpdateFlagArgs(args)
+	options.CommandHelp, _ = commandHelp(arguments, "shell", "service", "maintenance", "update")
+	flags := flag.NewFlagSet(filepath.Base(os.Args[0]), flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.BoolVar(&options.Help, "help", false, "Show this help message")
+	flags.BoolVar(&options.Version, "version", false, "Show version information")
+	flags.BoolVar(&options.Status, "status", false, "Show server status and health")
+	flags.BoolVar(&options.Debug, "debug", false, "Enable debug mode (verbose logging, debug endpoints)")
+	flags.BoolVar(&options.I2P, "i2p", false, "Enable the I2P eepsite (opt-in)")
+	flags.StringVar(&options.ColorMode, "color", "auto", "Color output: auto, yes, no (default: auto, respects NO_COLOR)")
+	flags.StringVar(&options.Lang, "lang", "", "Language for output: auto or a supported code such as en, es, fr, de, it, ar, ja, zh (default: auto)")
+	flags.StringVar(&options.Mode, "mode", "", "Application mode: production or development (aliases: prod, dev, devel, debug)")
+	flags.StringVar(&options.ConfigDir, "config", "", "Configuration directory")
+	flags.StringVar(&options.DataDir, "data", "", "Data directory")
+	flags.StringVar(&options.CacheDir, "cache", "", "Cache directory")
+	flags.StringVar(&options.LogDir, "log", "", "Log directory")
+	flags.StringVar(&options.BackupDir, "backup", "", "Backup directory")
+	flags.StringVar(&options.PIDFile, "pid", "", "PID file path")
+	flags.StringVar(&options.Address, "address", "", "Listen address")
+	flags.StringVar(&options.Port, "port", "", "Listen port (env: PORT)")
+	flags.StringVar(&options.BaseURL, "baseurl", "", "URL path prefix (default: /)")
+	flags.BoolVar(&options.Daemon, "daemon", false, "Daemonize (detach from terminal, Unix only)")
+	flags.StringVar(&options.Service, "service", "", "Service management: start, stop, restart, --install, --uninstall")
+	flags.StringVar(&options.Maintenance, "maintenance", "", "Maintenance: backup, restore, update, mode, setup")
+	flags.StringVar(&options.Update, "update", "", "Update: check, yes, branch {stable|beta|devel}")
+	flags.StringVar(&options.Shell, "shell", "", "Shell integration: completions, init, --help")
+	if options.CommandHelp == "" {
+		if err := flags.Parse(normalizeShortCLIFlags(arguments)); err != nil {
+			return nil, err
+		}
+	}
+	options.Flags = flags
+	options.Args = append([]string(nil), flags.Args()...)
+
+	for _, dir := range []struct {
+		name  string
+		value *string
+	}{{"config", &options.ConfigDir}, {"data", &options.DataDir}, {"cache", &options.CacheDir}, {"log", &options.LogDir}, {"backup", &options.BackupDir}} {
+		if *dir.value == "" || options.Help || options.Version {
+			continue
+		}
+		safe, err := paths.SafeDirPath(*dir.value)
+		if err != nil {
+			return nil, fmt.Errorf("invalid --%s value: %w", dir.name, err)
+		}
+		*dir.value = safe
+	}
+
+	setEnv := func(key, value string) error {
+		if err := os.Setenv(key, value); err != nil {
+			return fmt.Errorf("failed to set %s: %w", key, err)
+		}
+		return nil
+	}
+	if options.ConfigDir != "" {
+		if err := setEnv("CONFIG_DIR", options.ConfigDir); err != nil {
+			return nil, err
+		}
+	}
+	if options.Status {
+		if err := setEnv("CLI_STATUS_FLAG", "1"); err != nil {
+			return nil, err
+		}
+	}
+	if options.Mode != "" {
+		if err := setEnv("MODE", options.Mode); err != nil {
+			return nil, err
+		}
+	}
+	if options.Debug {
+		if err := setEnv("DEBUG", "true"); err != nil {
+			return nil, err
+		}
+	}
+	for _, override := range []struct{ key, value string }{
+		{"PORT", options.Port}, {"LISTEN", options.Address}, {"DATA_DIR", options.DataDir},
+		{"CACHE_DIR", options.CacheDir}, {"LOG_DIR", options.LogDir}, {"BACKUP_DIR", options.BackupDir},
+		{"PID_FILE", options.PIDFile}, {"BASE_URL", options.BaseURL},
+	} {
+		if override.value != "" {
+			if err := setEnv(override.key, override.value); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if options.Daemon {
+		if err := setEnv("DAEMON", "true"); err != nil {
+			return nil, err
+		}
+	}
+	if options.ColorMode != "" {
+		if err := setEnv("CLI_COLOR_MODE", options.ColorMode); err != nil {
+			return nil, err
+		}
+	}
+	if options.Lang != "" {
+		if err := setEnv("CLI_LANG", options.Lang); err != nil {
+			return nil, err
+		}
+	}
+	SetI2PCommandLineFlag(options.I2P)
+
+	cfg := &ServerConfig{Runtime: RuntimeConfig{CLI: options}}
+	if !options.Help && !options.Version && options.CommandHelp == "" && options.Shell == "" && options.Service == "" && options.Maintenance == "" && options.Update == "" {
+		resolved, err := paths.GetAppDirectories()
+		if err != nil {
+			return nil, fmt.Errorf("resolve application directories: %w", err)
+		}
+		cfg.Runtime.Paths = resolved
+	}
+	return cfg, nil
+}
+
+func normalizeUpdateFlagArgs(args []string) []string {
+	normalized := make([]string, 0, len(args))
+	for index, argument := range args {
+		if argument == "--update" && (index+1 == len(args) || strings.HasPrefix(args[index+1], "-") && args[index+1] != "--help") {
+			normalized = append(normalized, "--update=yes")
+			continue
+		}
+		normalized = append(normalized, argument)
+	}
+	return normalized
+}
+
+func normalizeShortCLIFlags(args []string) []string {
+	parsed := append([]string(nil), args...)
+	for index, argument := range parsed {
+		switch argument {
+		case "-h":
+			parsed[index] = "--help"
+		case "-v":
+			parsed[index] = "--version"
+		}
+	}
+	return parsed
+}
+
+func commandHelp(args []string, commands ...string) (string, bool) {
+	for index := 0; index+1 < len(args); index++ {
+		next := args[index+1]
+		if next != "--help" && next != "-h" && next != "help" {
+			continue
+		}
+		for _, command := range commands {
+			if args[index] == "--"+command {
+				return command, true
+			}
+		}
+	}
+	return "", false
+}
+
+// TerminalOutputConfig controls ANSI color and emoji output for this process.
+type TerminalOutputConfig struct {
+	Color string `yaml:"color,omitempty"`
+	Emoji *bool  `yaml:"emoji,omitempty"`
+}
+
 type UpdateConfig struct {
 	Branch          string                   `yaml:"branch"`
 	AutoInstall     bool                     `yaml:"auto_install"`
@@ -158,7 +380,8 @@ type CLIConfig struct {
 }
 
 type CLIBinaryDownloadConfig struct {
-	RequireAuth bool `yaml:"require_auth"`
+	Dir         string `yaml:"dir"`
+	RequireAuth bool   `yaml:"require_auth"`
 }
 
 // MetricsConfig represents the Prometheus exposition settings per AI.md PART 21.
@@ -246,8 +469,78 @@ type SecurityConfig struct {
 	// once on first run and persisted; never regenerated once present.
 	EncryptionKey string `yaml:"encryption_key"`
 	// EncryptionKeyVersion increments on manual admin-initiated rotation.
-	EncryptionKeyVersion int                `yaml:"encryption_key_version"`
-	Allowlist            []IPAllowlistEntry `yaml:"allowlist"`
+	EncryptionKeyVersion int                   `yaml:"encryption_key_version"`
+	Allowlist            []IPAllowlistEntry    `yaml:"allowlist"`
+	Blocklists           BlocklistConfig       `yaml:"blocklists"`
+	BreachDetection      BreachDetectionConfig `yaml:"breach_detection"`
+}
+
+type BreachDetectionConfig struct {
+	BruteForce             BruteForceDetectionConfig         `yaml:"brute_force"`
+	CredentialStuffing     CredentialStuffingDetectionConfig `yaml:"credential_stuffing"`
+	UnusualAccess          UnusualAccessDetectionConfig      `yaml:"unusual_access"`
+	MassExport             MassExportDetectionConfig         `yaml:"mass_export"`
+	APIAbuse               APIAbuseDetectionConfig           `yaml:"api_abuse"`
+	AutoBlockIP            bool                              `yaml:"auto_block_ip"`
+	AutoInvalidateSessions bool                              `yaml:"auto_invalidate_sessions"`
+	AutoAlertAdmin         bool                              `yaml:"auto_alert_admin"`
+	AutoAlertUser          bool                              `yaml:"auto_alert_user"`
+}
+
+type BruteForceDetectionConfig struct {
+	Attempts      int    `yaml:"attempts"`
+	Window        string `yaml:"window"`
+	BlockDuration string `yaml:"block_duration"`
+}
+type CredentialStuffingDetectionConfig struct {
+	Attempts int    `yaml:"attempts"`
+	Window   string `yaml:"window"`
+}
+type UnusualAccessDetectionConfig struct {
+	NewCountryAlert bool `yaml:"new_country_alert"`
+	NewDeviceAlert  bool `yaml:"new_device_alert"`
+}
+type MassExportDetectionConfig struct {
+	Threshold int    `yaml:"threshold"`
+	Window    string `yaml:"window"`
+}
+type APIAbuseDetectionConfig struct {
+	Multiplier int `yaml:"multiplier"`
+}
+
+func DefaultBreachDetectionConfig() BreachDetectionConfig {
+	return BreachDetectionConfig{
+		BruteForce:         BruteForceDetectionConfig{Attempts: 10, Window: "5m", BlockDuration: "1h"},
+		CredentialStuffing: CredentialStuffingDetectionConfig{Attempts: 50, Window: "10m"},
+		UnusualAccess:      UnusualAccessDetectionConfig{NewCountryAlert: true, NewDeviceAlert: true},
+		MassExport:         MassExportDetectionConfig{Threshold: 10, Window: "1h"},
+		APIAbuse:           APIAbuseDetectionConfig{Multiplier: 10},
+		AutoBlockIP:        true, AutoInvalidateSessions: true, AutoAlertAdmin: true, AutoAlertUser: true,
+	}
+}
+
+// BlocklistConfig controls external IP and domain lists per AI.md PART 19.
+type BlocklistConfig struct {
+	Enabled       bool                    `yaml:"enabled" json:"enabled"`
+	AutoUpdate    bool                    `yaml:"auto_update" json:"auto_update"`
+	Action        string                  `yaml:"action" json:"action"`
+	RejectMessage string                  `yaml:"reject_message,omitempty" json:"reject_message,omitempty"`
+	LogBlocked    bool                    `yaml:"log_blocked" json:"log_blocked"`
+	ExtraSources  []BlocklistSourceConfig `yaml:"extra_sources" json:"extra_sources"`
+}
+
+// BlocklistSourceConfig is one operator-managed list source.
+type BlocklistSourceConfig struct {
+	ID      string `yaml:"id" json:"id"`
+	Type    string `yaml:"type" json:"type"`
+	URL     string `yaml:"url" json:"url"`
+	Format  string `yaml:"format" json:"format"`
+	Enabled bool   `yaml:"enabled" json:"enabled"`
+}
+
+// DefaultBlocklistConfig returns the required enforcement defaults.
+func DefaultBlocklistConfig() BlocklistConfig {
+	return BlocklistConfig{Enabled: true, AutoUpdate: true, Action: "reject", LogBlocked: true, ExtraSources: []BlocklistSourceConfig{}}
 }
 
 type IPAllowlistEntry struct {
@@ -256,10 +549,23 @@ type IPAllowlistEntry struct {
 }
 
 type GeoIPConfig struct {
-	Enabled        bool                `yaml:"enabled"`
-	DenyCountries  []string            `yaml:"deny_countries"`
-	AllowCountries []string            `yaml:"allow_countries"`
-	Presets        map[string][]string `yaml:"presets"`
+	DenyCountries       []string            `yaml:"deny_countries"`
+	AllowCountries      []string            `yaml:"allow_countries"`
+	UnknownBehavior     string              `yaml:"unknown_behavior"`
+	TorBehavior         string              `yaml:"tor_behavior"`
+	ContentRestrictions map[string][]string `yaml:"content_restrictions"`
+	Presets             map[string][]string `yaml:"presets"`
+}
+
+func DefaultGeoIPConfig() GeoIPConfig {
+	return GeoIPConfig{
+		DenyCountries:       []string{},
+		AllowCountries:      []string{},
+		UnknownBehavior:     "allow",
+		TorBehavior:         "allow",
+		ContentRestrictions: map[string][]string{},
+		Presets:             map[string][]string{},
+	}
 }
 
 func (c GeoIPConfig) BlocksCountry(country string) bool {
@@ -271,6 +577,14 @@ func (c GeoIPConfig) BlocksCountry(country string) bool {
 		return !containsCountry(c.AllowCountries, country)
 	}
 	return containsCountry(c.DenyCountries, country)
+}
+
+func (c GeoIPConfig) BlocksUnknown() bool {
+	return strings.EqualFold(strings.TrimSpace(c.UnknownBehavior), "block")
+}
+
+func (c GeoIPConfig) BlocksTor() bool {
+	return strings.EqualFold(strings.TrimSpace(c.TorBehavior), "block")
 }
 
 func containsCountry(countries []string, country string) bool {
@@ -302,8 +616,9 @@ type SSLConfig struct {
 
 // LetsEncryptConfig represents Let's Encrypt configuration per AI.md PART 4
 type LetsEncryptConfig struct {
-	Enabled bool   `yaml:"enabled"`
-	Email   string `yaml:"email"`
+	Enabled bool     `yaml:"enabled"`
+	Email   string   `yaml:"email"`
+	Domains []string `yaml:"domains"`
 	// http-01, tls-alpn-01, dns-01
 	Challenge string `yaml:"challenge"`
 	// Use staging server for testing
@@ -317,7 +632,7 @@ type LetsEncryptConfig struct {
 
 // DatabaseConfig represents database configuration per AI.md PART 4
 type DatabaseConfig struct {
-	// file, sqlite, postgres, mysql, mariadb, mssql, mongodb
+	// file, sqlite, libsql/turso, postgres, mysql, mariadb, mssql
 	Driver string `yaml:"driver"`
 	// URL takes precedence over the discrete connection fields.
 	URL string `yaml:"url"`
@@ -333,12 +648,56 @@ type DatabaseConfig struct {
 	Password string `yaml:"password"`
 	// For PostgreSQL
 	SSLMode string `yaml:"sslmode"`
+	// Connection certificates are node-local files under the config ssl directory.
+	SSLCA   string `yaml:"ssl_ca"`
+	SSLCert string `yaml:"ssl_cert"`
+	SSLKey  string `yaml:"ssl_key"`
+	// Replicas are node-local copies populated from the shared primary (AI.md PART 5/10).
+	Replicas []DatabaseReplicaConfig `yaml:"replicas"`
+	// Sync configures primary-to-replica change delivery for Mixed Mode.
+	Sync DatabaseSyncConfig `yaml:"sync"`
+	// Cache configures the always-on local SQLite mirror for remote databases.
+	Cache DatabaseMirrorConfig `yaml:"cache"`
+}
+
+// DatabaseMirrorConfig controls the local SQLite mirror of a remote primary.
+type DatabaseMirrorConfig struct {
+	Path         string `yaml:"path"`
+	SyncInterval string `yaml:"sync_interval"`
+	MaxAge       string `yaml:"max_age"`
+}
+
+// DefaultDatabaseMirrorConfig returns the AI.md PART 8 mirror defaults.
+func DefaultDatabaseMirrorConfig() DatabaseMirrorConfig {
+	return DatabaseMirrorConfig{
+		Path:         "{data_dir}/db/cache.db",
+		SyncInterval: "30s",
+		MaxAge:       "1h",
+	}
+}
+
+// DatabaseReplicaConfig describes one node-local Mixed Mode destination.
+type DatabaseReplicaConfig struct {
+	Name     string `yaml:"name"`
+	Driver   string `yaml:"driver"`
+	URL      string `yaml:"url"`
+	ReadOnly bool   `yaml:"read_only"`
+	Sync     *bool  `yaml:"sync,omitempty"`
+}
+
+// DatabaseSyncConfig controls change-event delivery from the primary.
+type DatabaseSyncConfig struct {
+	Enabled  bool   `yaml:"enabled"`
+	Interval string `yaml:"interval"`
 }
 
 // ClusterConfig stores this node's cluster membership state in server.yml.
 type ClusterConfig struct {
-	Enabled bool   `yaml:"enabled"`
-	ID      string `yaml:"id,omitempty"`
+	Enabled     bool   `yaml:"enabled"`
+	ID          string `yaml:"id,omitempty"`
+	NodeID      string `yaml:"node_id,omitempty"`
+	DisplayName string `yaml:"display_name,omitempty"`
+	PublicURL   string `yaml:"public_url,omitempty"`
 }
 
 // MaintenanceConfig represents maintenance mode configuration per AI.md PART 4
@@ -424,8 +783,8 @@ type BrandingContentConfig struct {
 // OperatorPageContentConfig stores one sanitized operator-authored page entry.
 // Body accepts either one string or a map of language codes to strings.
 type OperatorPageContentConfig struct {
-	Format string      `yaml:"format"`
-	Body   interface{} `yaml:"body"`
+	Format string      `yaml:"format" json:"format"`
+	Body   interface{} `yaml:"body" json:"body"`
 }
 
 // SEOConfig represents SEO configuration per AI.md PART 16
@@ -504,11 +863,30 @@ type VerificationMetaTag struct {
 
 // NotificationConfig represents notification settings per AI.md PART 4
 type NotificationConfig struct {
-	Enabled        bool                            `yaml:"enabled"`
-	EmailEnabled   bool                            `yaml:"email_enabled"`
-	WebhookEnabled bool                            `yaml:"webhook_enabled"`
-	DatabaseError  DatabaseErrorNotificationConfig `yaml:"database_error"`
-	DiskLow        DiskLowNotificationConfig       `yaml:"disk_low"`
+	Enabled          bool                            `yaml:"enabled"`
+	EmailEnabled     bool                            `yaml:"email_enabled"`
+	WebhookEnabled   bool                            `yaml:"webhook_enabled"`
+	BackupSuccess    bool                            `yaml:"backup_success"`
+	BackupFailure    bool                            `yaml:"backup_failure"`
+	SSLExpiring      bool                            `yaml:"ssl_expiring"`
+	SSLExpiringDays  int                             `yaml:"ssl_expiring_days"`
+	SSLRenewalFailed bool                            `yaml:"ssl_renewal_failed"`
+	SecurityAlerts   bool                            `yaml:"security_alerts"`
+	UpdateAvailable  bool                            `yaml:"update_available"`
+	WebUI            NotificationWebUIConfig         `yaml:"webui"`
+	DatabaseError    DatabaseErrorNotificationConfig `yaml:"database_error"`
+	DiskLow          DiskLowNotificationConfig       `yaml:"disk_low"`
+}
+
+// NotificationWebUIConfig controls site-wide Web UI notification presentation.
+type NotificationWebUIConfig struct {
+	Duration        int `yaml:"duration"`
+	WarningDuration int `yaml:"warning_duration"`
+}
+
+// DefaultNotificationWebUIConfig returns the documented toast timing defaults.
+func DefaultNotificationWebUIConfig() NotificationWebUIConfig {
+	return NotificationWebUIConfig{Duration: 3, WarningDuration: 5}
 }
 
 // DatabaseErrorNotificationConfig controls the scheduled database health alert.
@@ -530,8 +908,12 @@ type DiskLowNotificationConfig struct {
 // WebConfig represents web-specific configuration per AI.md PART 4
 // WebConfig represents web interface configuration
 type WebConfig struct {
-	UI   UIConfig   `yaml:"ui"`
-	LLMS LLMSConfig `yaml:"llms"`
+	UI            UIConfig            `yaml:"ui"`
+	LLMS          LLMSConfig          `yaml:"llms"`
+	Reports       WebReportsConfig    `yaml:"reports"`
+	Announcements AnnouncementsConfig `yaml:"announcements"`
+	Security      WebSecurityConfig   `yaml:"security"`
+	CSP           WebCSPConfig        `yaml:"csp"`
 	// CORS setting: "*" (unset, resolution continues), "" (off), or comma-separated origins
 	CORS string `yaml:"cors"`
 	// CSRF protection for the frontend (AI.md PART 16)
@@ -542,6 +924,41 @@ type WebConfig struct {
 	SecurityTxt string `yaml:"security_txt"`
 	// Custom favicon URL (empty = use embedded default)
 	FaviconURL string `yaml:"favicon_url"`
+}
+
+// WebSecurityConfig stores generated security discovery inputs.
+type WebSecurityConfig struct {
+	ReportURL string `yaml:"report_url"`
+	Expires   string `yaml:"expires"`
+}
+
+// AnnouncementsConfig contains operator-authored banners shown across the UI.
+type AnnouncementsConfig struct {
+	Enabled  bool                 `yaml:"enabled" json:"enabled"`
+	Messages []AnnouncementConfig `yaml:"messages" json:"messages"`
+}
+
+// AnnouncementConfig is one time-bounded operator announcement.
+type AnnouncementConfig struct {
+	ID          string `yaml:"id" json:"id"`
+	Type        string `yaml:"type" json:"type"`
+	Title       string `yaml:"title" json:"title"`
+	Message     string `yaml:"message" json:"message"`
+	Start       string `yaml:"start" json:"start"`
+	End         string `yaml:"end" json:"end"`
+	Dismissible bool   `yaml:"dismissible" json:"dismissible"`
+}
+
+// WebReportsConfig controls the shared per-IP public browser report bucket.
+type WebReportsConfig struct {
+	RateLimitPerMinute  int `yaml:"rate_limit_per_minute"`
+	RateLimitPerIPBurst int `yaml:"rate_limit_per_ip_burst"`
+}
+
+// WebCSPConfig controls CSP report submission and sampling.
+type WebCSPConfig struct {
+	ReportsEnabled    bool    `yaml:"reports_enabled"`
+	ReportsSampleRate float64 `yaml:"reports_sample_rate"`
 }
 
 type LLMSConfig struct {
@@ -560,8 +977,36 @@ type UIConfig struct {
 
 // TorConfig represents Tor hidden service configuration per AI.md PART 4
 type TorConfig struct {
-	Enabled   bool   `yaml:"enabled"`
-	OnionAddr string `yaml:"onion_addr"`
+	Enabled                   bool   `yaml:"enabled" json:"enabled"`
+	OnionAddr                 string `yaml:"onion_addr" json:"onion_addr"`
+	Binary                    string `yaml:"binary" json:"binary"`
+	Expose                    bool   `yaml:"expose" json:"expose"`
+	ContactEmail              string `yaml:"contact_email" json:"contact_email"`
+	UseNetwork                bool   `yaml:"use_network" json:"use_network"`
+	AllowUserPreference       bool   `yaml:"allow_user_preference" json:"allow_user_preference"`
+	MaxCircuits               int    `yaml:"max_circuits" json:"max_circuits"`
+	StartupTimeout            int    `yaml:"startup_timeout" json:"startup_timeout"`
+	CircuitTimeout            int    `yaml:"circuit_timeout" json:"circuit_timeout"`
+	BootstrapTimeout          int    `yaml:"bootstrap_timeout" json:"bootstrap_timeout"`
+	SafeLogging               bool   `yaml:"safe_logging" json:"safe_logging"`
+	MaxStreamsPerCircuit      int    `yaml:"max_streams_per_circuit" json:"max_streams_per_circuit"`
+	CloseCircuitOnStreamLimit bool   `yaml:"close_circuit_on_stream_limit" json:"close_circuit_on_stream_limit"`
+	BandwidthRate             string `yaml:"bandwidth_rate" json:"bandwidth_rate"`
+	BandwidthBurst            string `yaml:"bandwidth_burst" json:"bandwidth_burst"`
+	MaxMonthlyBandwidth       string `yaml:"max_monthly_bandwidth" json:"max_monthly_bandwidth"`
+	NumIntroPoints            int    `yaml:"num_intro_points" json:"num_intro_points"`
+	VirtualPort               int    `yaml:"virtual_port" json:"virtual_port"`
+}
+
+// DefaultTorConfig returns the documented Tor daemon settings.
+func DefaultTorConfig() TorConfig {
+	return TorConfig{
+		Enabled: false, AllowUserPreference: true, MaxCircuits: 32, StartupTimeout: 60,
+		CircuitTimeout: 60, BootstrapTimeout: 180, SafeLogging: true,
+		MaxStreamsPerCircuit: 100, CloseCircuitOnStreamLimit: true,
+		BandwidthRate: "1 MB", BandwidthBurst: "2 MB", MaxMonthlyBandwidth: "100 GB",
+		NumIntroPoints: 3, VirtualPort: 80,
+	}
 }
 
 // FeatureConfig represents feature toggles per AI.md PART 4
@@ -743,7 +1188,7 @@ func generateEncryptionKey() string {
 func getDefaultFQDN() string {
 	hostname, err := os.Hostname()
 	if err != nil {
-		return "localhost"
+		return ""
 	}
 	return hostname
 }
@@ -866,6 +1311,7 @@ func DefaultAppConfig() *AppConfig {
 
 	// Default config with sane defaults per AI.md PART 4
 	cfg := &AppConfig{
+		Auth: AuthConfig{EmailVerifyTTL: DefaultEmailVerifyTTL},
 		// User/Multi-user defaults per AI.md PART 33
 		Users: UsersConfig{
 			Enabled: true,
@@ -885,8 +1331,10 @@ func DefaultAppConfig() *AppConfig {
 			// Location search enabled by default
 			LocationSearchEnabled: true,
 		},
-		Server: ServerConfig{
-			Update: UpdateConfig{Branch: "stable", CLIVersions: map[string]UpdateVersion{}, AgentVersions: map[string]UpdateVersion{}},
+		Server: ServerSettings{
+			URLDetection: DefaultURLDetectionConfig(),
+			Update:       UpdateConfig{Branch: "stable", CLIVersions: map[string]UpdateVersion{}, AgentVersions: map[string]UpdateVersion{}},
+			CLI:          CLIConfig{BinaryDownload: CLIBinaryDownloadConfig{Dir: "{data_dir}/cli"}},
 			// Random 64xxx on first run
 			Port: randomPort(),
 			FQDN: hostname,
@@ -932,6 +1380,7 @@ func DefaultAppConfig() *AppConfig {
 				LetsEncrypt: LetsEncryptConfig{
 					Enabled:   false,
 					Email:     adminEmail,
+					Domains:   []string{},
 					Challenge: "http-01",
 					Staging:   false,
 				},
@@ -947,9 +1396,15 @@ func DefaultAppConfig() *AppConfig {
 			Contact:     DefaultContactConfig(hostname),
 			Pages:       DefaultPagesConfig(),
 			Privacy:     DefaultPrivacyConfig(),
+			Security:    SecurityConfig{Blocklists: DefaultBlocklistConfig(), BreachDetection: DefaultBreachDetectionConfig()},
 			Cache:       DefaultCacheConfig(),
 			Database: DatabaseConfig{
-				Driver: "file",
+				Driver:  "file",
+				SSLCA:   "",
+				SSLCert: "",
+				SSLKey:  "",
+				Sync:    DatabaseSyncConfig{Enabled: false, Interval: "5s"},
+				Cache:   DefaultDatabaseMirrorConfig(),
 			},
 			Maintenance: MaintenanceConfig{
 				SelfHealing: SelfHealingConfig{
@@ -978,14 +1433,20 @@ func DefaultAppConfig() *AppConfig {
 				},
 			},
 			Notifications: NotificationConfig{
-				Enabled:       true,
-				EmailEnabled:  true,
-				DatabaseError: DatabaseErrorNotificationConfig{Enabled: true, Failures: 3, CheckInterval: "1m", Repeat: "24h"},
-				DiskLow:       DiskLowNotificationConfig{Enabled: true, ThresholdPercent: 85, CheckInterval: "5m", Repeat: "24h"},
+				Enabled:          true,
+				EmailEnabled:     true,
+				BackupSuccess:    false,
+				BackupFailure:    true,
+				SSLExpiring:      true,
+				SSLExpiringDays:  7,
+				SSLRenewalFailed: true,
+				SecurityAlerts:   true,
+				UpdateAvailable:  false,
+				WebUI:            DefaultNotificationWebUIConfig(),
+				DatabaseError:    DatabaseErrorNotificationConfig{Enabled: true, Failures: 3, CheckInterval: "1m", Repeat: "24h"},
+				DiskLow:          DiskLowNotificationConfig{Enabled: true, ThresholdPercent: 85, CheckInterval: "5m", Repeat: "24h"},
 			},
-			Tor: TorConfig{
-				Enabled: false,
-			},
+			Tor: DefaultTorConfig(),
 			I2P: DefaultI2PConfig(),
 			Features: FeatureConfig{
 				Earthquakes:   true,
@@ -995,13 +1456,16 @@ func DefaultAppConfig() *AppConfig {
 				AuditLog:      true,
 				I2P:           false,
 			},
-			GeoIP: GeoIPConfig{Enabled: true},
+			GeoIP: DefaultGeoIPConfig(),
 			// AI.md PART 11: left empty here so the load path below can tell
 			// "missing from server.yml" apart from "explicitly present" and
 			// generate-once-and-persist accordingly (see LoadConfig).
 		},
 		Web: WebConfig{
-			LLMS: LLMSConfig{Enabled: true, IncludeEndpoints: true},
+			LLMS:     LLMSConfig{Enabled: true, IncludeEndpoints: true},
+			Security: WebSecurityConfig{ReportURL: "https://github.com/webappsgo/wthr/security/advisories/new"},
+			Reports:  WebReportsConfig{RateLimitPerMinute: 60, RateLimitPerIPBurst: 10},
+			CSP:      WebCSPConfig{ReportsEnabled: true, ReportsSampleRate: 1.0},
 			UI: UIConfig{
 				Theme: "dark",
 			},
@@ -1016,6 +1480,7 @@ func DefaultAppConfig() *AppConfig {
 
 func loadConfig(strict bool) (*AppConfig, error) {
 	cfg := DefaultAppConfig()
+	_, _ = readSecretsFile()
 
 	// Try to load from server.yml
 	configPath := findConfigFile()
@@ -1036,8 +1501,12 @@ func loadConfig(strict bool) (*AppConfig, error) {
 		// AI.md PART 11: first run, generate the at-rest encryption key
 		// before persisting the default config to disk.
 		cfg.Server.Security = SecurityConfig{
-			EncryptionKey:        generateEncryptionKey(),
-			EncryptionKeyVersion: 1,
+			Blocklists:      DefaultBlocklistConfig(),
+			BreachDetection: DefaultBreachDetectionConfig(),
+		}
+		if !SecretsFileUnreadable() {
+			cfg.Server.Security.EncryptionKey = generateEncryptionKey()
+			cfg.Server.Security.EncryptionKeyVersion = 1
 		}
 
 		configPath = getConfigPath()
@@ -1062,6 +1531,9 @@ func loadConfig(strict bool) (*AppConfig, error) {
 		// defaults rather than failing startup.
 		fmt.Fprintf(os.Stderr, "Warning: could not parse %s: %v (using defaults)\n", configPath, err)
 	} else {
+		if SecretsFileUnreadable() {
+			removeSecretConfigValues(merged)
+		}
 		if err := mergeSecretsIntoConfig(merged); err != nil {
 			return cfg, fmt.Errorf("load secrets config: %w", err)
 		}
@@ -1090,7 +1562,7 @@ func loadConfig(strict bool) (*AppConfig, error) {
 	// AI.md PART 12: every remaining value is validated the same way — an
 	// invalid setting is warned about and replaced with its default so the
 	// server always starts.
-	if validateConfig(cfg) {
+	if validateConfig(cfg) && !SecretsFileUnreadable() {
 		// AI.md PART 4: the random 64xxx port is chosen once and persisted; a
 		// substituted port must be written back or the server would listen on a
 		// different port after every restart.
@@ -1104,7 +1576,7 @@ func loadConfig(strict bool) (*AppConfig, error) {
 	// persisted immediately — unlike Port, silently regenerating this value
 	// every restart would make previously-encrypted at-rest data (2FA
 	// secrets, security reports) permanently undecryptable.
-	if cfg.Server.Security.EncryptionKey == "" {
+	if cfg.Server.Security.EncryptionKey == "" && !SecretsFileUnreadable() {
 		cfg.Server.Security.EncryptionKey = generateEncryptionKey()
 		if cfg.Server.Security.EncryptionKeyVersion == 0 {
 			cfg.Server.Security.EncryptionKeyVersion = 1
@@ -1118,23 +1590,49 @@ func loadConfig(strict bool) (*AppConfig, error) {
 		}
 	}
 
-	applyEnvOverrides(cfg)
+	ApplyCommandLineOverrides(cfg)
 	removeWebhookSecretValues(&cfg.Server.Contact)
-	if err := EnsureContactWebhookSecrets(cfg); err != nil {
-		return cfg, fmt.Errorf("initialize contact webhook secrets: %w", err)
+	if !SecretsFileUnreadable() {
+		if err := EnsureContactWebhookSecrets(cfg); err != nil {
+			return cfg, fmt.Errorf("initialize contact webhook secrets: %w", err)
+		}
 	}
 	return cfg, nil
 }
 
-// applyEnvOverrides applies the runtime environment variables that beat server.yml
-// (AI.md PART 8: --i2p flag, then I2P_ENABLED, then server.i2p.enabled).
-func applyEnvOverrides(cfg *AppConfig) {
-	if v := strings.TrimSpace(os.Getenv("I2P_ENABLED")); v != "" {
-		if enabled, err := ParseBool(v, cfg.Server.I2P.Enabled); err == nil {
-			cfg.Server.I2P.Enabled = enabled
-			cfg.Server.Features.I2P = enabled
-		}
+var i2pCommandLineEnabled atomic.Bool
+
+// SetI2PCommandLineFlag records the per-start --i2p flag without persisting it.
+func SetI2PCommandLineFlag(enabled bool) {
+	i2pCommandLineEnabled.Store(enabled)
+}
+
+// ApplyCommandLineOverrides applies transient command-line settings to a config snapshot.
+func ApplyCommandLineOverrides(cfg *AppConfig) {
+	if cfg == nil || !i2pCommandLineEnabled.Load() {
+		return
 	}
+	cfg.Server.I2P.Enabled = true
+	cfg.Server.Features.I2P = true
+}
+
+// SeedInitOnlyEnvironment applies first-run environment values that become saved
+// configuration. I2P_ENABLED is intentionally ignored on every later start.
+func SeedInitOnlyEnvironment(cfg *AppConfig, firstRun bool) (bool, error) {
+	if cfg == nil || !firstRun {
+		return false, nil
+	}
+	raw := strings.TrimSpace(os.Getenv("I2P_ENABLED"))
+	if raw == "" {
+		return false, nil
+	}
+	enabled, err := ParseBool(raw, cfg.Server.I2P.Enabled)
+	if err != nil {
+		return false, fmt.Errorf("invalid I2P_ENABLED boolean")
+	}
+	cfg.Server.I2P.Enabled = enabled
+	cfg.Server.Features.I2P = enabled
+	return true, nil
 }
 
 // getConfigPath returns the config file path based on user privileges per AI.md PART 4
@@ -1220,6 +1718,19 @@ func GetGlobalConfig() *AppConfig {
 	return globalConfig.Load()
 }
 
+// EmailVerificationTTL returns the validated email-verification lifetime.
+func EmailVerificationTTL() time.Duration {
+	value := DefaultEmailVerifyTTL
+	if cfg := GetGlobalConfig(); cfg != nil && strings.TrimSpace(cfg.Auth.EmailVerifyTTL) != "" {
+		value = strings.TrimSpace(cfg.Auth.EmailVerifyTTL)
+	}
+	ttl, err := time.ParseDuration(value)
+	if err != nil || ttl <= 0 {
+		return 48 * time.Hour
+	}
+	return ttl
+}
+
 // AssetsDir returns the private branding asset directory beside server.yml.
 func AssetsDir() string {
 	path := findConfigFile()
@@ -1259,6 +1770,18 @@ func SaveConfig(cfg *AppConfig) error {
 		return fmt.Errorf("remove drop-in-owned settings from server config: %w", err)
 	}
 	return saveConfigFiles(configPath, data)
+}
+
+// SaveComplianceConfig persists compliance toggles through their canonical
+// server.compliance owner in yaml.d/privacy.yml.
+func SaveComplianceConfig(cfg *AppConfig) error {
+	if cfg == nil {
+		return fmt.Errorf("save compliance config: nil config")
+	}
+	if CanonicalConfigOwner("server.compliance.gdpr") != filepath.Join(DropinDirName, "privacy.yml") {
+		return fmt.Errorf("server.compliance is not owned by yaml.d/privacy.yml")
+	}
+	return SaveConfig(cfg)
 }
 
 // UpdateI2PConfig validates and persists the I2P eepsite settings per AI.md PART 32.2.

@@ -117,7 +117,7 @@ func FromEnv() {
 		SetAppMode(m)
 	}
 	if d, ok := os.LookupEnv("DEBUG"); ok && d != "" {
-		SetDebugEnabled(config.IsTruthy(d))
+		SetDebugEnabled(config.ParseBoolOrDefault("DEBUG", d, currentMode == Debug))
 	}
 }
 
@@ -130,6 +130,6 @@ func FromConfig(serverMode string) {
 	}
 	SetAppMode(serverMode)
 	if d, ok := os.LookupEnv("DEBUG"); ok && d != "" {
-		SetDebugEnabled(config.IsTruthy(d))
+		SetDebugEnabled(config.ParseBoolOrDefault("DEBUG", d, currentMode == Debug))
 	}
 }

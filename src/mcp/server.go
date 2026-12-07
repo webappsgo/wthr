@@ -532,10 +532,6 @@ func (s *Server) OpenAPI(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) LLMS(w http.ResponseWriter, r *http.Request) {
-	if s.Config != nil && !s.Config.Web.LLMS.Enabled {
-		http.NotFound(w, r)
-		return
-	}
 	settings := &model.SettingsModel{Store: s.DB}
 	name := "wthr"
 	description := "Weather API and web application."

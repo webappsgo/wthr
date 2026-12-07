@@ -318,18 +318,19 @@ func TestUserNotificationAPI_GetPreferences(t *testing.T) {
 		t.Errorf("Status code = %v, want %v", w.Code, http.StatusOK)
 	}
 
-	var prefs models.NotificationPreferences
-	err := json.Unmarshal(w.Body.Bytes(), &prefs)
+	var response struct {
+		Notifications models.NotificationEventPreferences `json:"notifications"`
+	}
+	err := json.Unmarshal(w.Body.Bytes(), &response)
 	if err != nil {
 		t.Fatalf("Failed to unmarshal response: %v", err)
 	}
 
-	// Check defaults
-	if !prefs.EnableToast {
-		t.Error("Default EnableToast should be true")
+	if !response.Notifications.WebUI["api_token_created"] {
+		t.Error("optional account notifications should default to WebUI enabled")
 	}
-	if prefs.ToastDurationSuccess != 5 {
-		t.Errorf("Default ToastDurationSuccess = %v, want 5", prefs.ToastDurationSuccess)
+	if !response.Notifications.WebUI["login_alert"] || !response.Notifications.Email["login_alert"] {
+		t.Error("required security notifications must be synthesized as enabled")
 	}
 }
 
@@ -337,15 +338,12 @@ func TestUserNotificationAPI_UpdatePreferences(t *testing.T) {
 	r, _, _, service, cleanup := setupNotificationAPITest(t)
 	defer cleanup()
 
-	// Prepare request body
-	updateData := models.NotificationPreferences{
-		EnableToast:          false,
-		EnableBanner:         true,
-		EnableCenter:         true,
-		EnableSound:          true,
-		ToastDurationSuccess: 3,
-		ToastDurationInfo:    7,
-		ToastDurationWarning: 15,
+	updateData := map[string]interface{}{
+		"notifications": map[string]interface{}{
+			"webui":   map[string]bool{"api_token_created": false},
+			"email":   map[string]bool{},
+			"webpush": map[string]bool{"api_token_created": true},
+		},
 	}
 
 	body, _ := json.Marshal(updateData)
@@ -362,19 +360,19 @@ func TestUserNotificationAPI_UpdatePreferences(t *testing.T) {
 	}
 
 	// Verify preferences were updated
-	prefs, err := service.GetUserPreferences(1)
+	prefs, err := service.GetUserEventPreferences(1)
 	if err != nil {
 		t.Fatalf("Failed to get preferences: %v", err)
 	}
 
-	if prefs.EnableToast {
-		t.Error("EnableToast should be false after update")
+	if prefs.WebUI["api_token_created"] {
+		t.Error("api_token_created WebUI preference should be false after update")
 	}
-	if !prefs.EnableSound {
-		t.Error("EnableSound should be true after update")
+	if !prefs.WebPush["api_token_created"] {
+		t.Error("api_token_created Web Push preference should be true after update")
 	}
-	if prefs.ToastDurationSuccess != 3 {
-		t.Errorf("ToastDurationSuccess = %v, want 3", prefs.ToastDurationSuccess)
+	if !prefs.WebUI["login_alert"] || !prefs.Email["login_alert"] {
+		t.Error("required security preferences must remain enabled after update")
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/database"
 )
 
 func TestCreateBackupArchiveRequiresEncryptionForCompliance(t *testing.T) {
@@ -140,7 +143,7 @@ func TestCreateArchiveRoundTrip(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: config"), 0600); err != nil {
 		t.Fatalf("failed to seed server.yml: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte("server:\n  backup:\n    encryption_password: enc:v1:test"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte("server:\n  token: adm_destination_host_secret\n  backup:\n    encryption_password: enc:v1:test\n"), 0600); err != nil {
 		t.Fatalf("failed to seed secrets.yml: %v", err)
 	}
 	if err := os.MkdirAll(filepath.Join(dataDir, "db"), 0700); err != nil {
@@ -168,6 +171,22 @@ func TestCreateArchiveRoundTrip(t *testing.T) {
 	}
 	if checksum == "" {
 		t.Fatal("createArchive() returned empty checksum")
+	}
+	archiveConfig := t.TempDir()
+	archiveDataDir := t.TempDir()
+	if err := svc.extractArchive(archiveData, archiveConfig, archiveDataDir); err != nil {
+		t.Fatalf("extract archive copy: %v", err)
+	}
+	archivedSecrets, err := os.ReadFile(filepath.Join(archiveConfig, "secrets.yml"))
+	if err != nil {
+		t.Fatalf("read archived secrets: %v", err)
+	}
+	if token := serverToken(archivedSecrets); token != "" {
+		t.Errorf("archived server.token = %q, want empty", token)
+	}
+	sourceSecrets, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	if err != nil || serverToken(sourceSecrets) != "adm_destination_host_secret" {
+		t.Errorf("source server.token changed: token=%q err=%v", serverToken(sourceSecrets), err)
 	}
 
 	// Read back the manifest via the package's own extractManifest.
@@ -197,8 +216,8 @@ func TestCreateArchiveRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to read restored secrets.yml: %v", err)
 	}
-	if string(got) != "server:\n  backup:\n    encryption_password: enc:v1:test" {
-		t.Errorf("restored secrets.yml = %q, want the stored secret", got)
+	if token := serverToken(got); token != "" || !bytes.Contains(got, []byte("encryption_password: enc:v1:test")) {
+		t.Errorf("restored secrets.yml = %q, want stored backup credential and blank operator token", got)
 	}
 
 	got, err = os.ReadFile(filepath.Join(restoredData, "db", "server.db"))
@@ -318,7 +337,7 @@ func TestCollectFiles(t *testing.T) {
 			opts: func(configDir, dataDir string) BackupOptions {
 				return BackupOptions{ConfigDir: configDir, DataDir: dataDir}
 			},
-			want: []string{"server.yml", "db/server.db"},
+			want: []string{"server.yml", "app_secrets.json", "db/server.db"},
 		},
 		{
 			name: "secrets_and_assets_present",
@@ -331,7 +350,7 @@ func TestCollectFiles(t *testing.T) {
 			opts: func(configDir, dataDir string) BackupOptions {
 				return BackupOptions{ConfigDir: configDir, DataDir: dataDir}
 			},
-			want: []string{"secrets.yml", "assets/"},
+			want: []string{"server.yml", "secrets.yml", "app_secrets.json", "assets/"},
 		},
 		{
 			name: "ssl_excluded_without_flag",
@@ -341,7 +360,7 @@ func TestCollectFiles(t *testing.T) {
 			opts: func(configDir, dataDir string) BackupOptions {
 				return BackupOptions{ConfigDir: configDir, DataDir: dataDir, IncludeSSL: false}
 			},
-			want: nil,
+			want: []string{"server.yml", "app_secrets.json"},
 		},
 		{
 			name: "ssl_included_with_flag",
@@ -351,7 +370,7 @@ func TestCollectFiles(t *testing.T) {
 			opts: func(configDir, dataDir string) BackupOptions {
 				return BackupOptions{ConfigDir: configDir, DataDir: dataDir, IncludeSSL: true}
 			},
-			want: []string{"ssl/"},
+			want: []string{"server.yml", "app_secrets.json", "ssl/"},
 		},
 		{
 			name: "security_keypair_always_included",
@@ -361,7 +380,7 @@ func TestCollectFiles(t *testing.T) {
 			opts: func(configDir, dataDir string) BackupOptions {
 				return BackupOptions{ConfigDir: configDir, DataDir: dataDir}
 			},
-			want: []string{"security/"},
+			want: []string{"server.yml", "app_secrets.json", "security/"},
 		},
 		{
 			name:  "data_included_with_flag_even_if_absent",
@@ -369,7 +388,7 @@ func TestCollectFiles(t *testing.T) {
 			opts: func(configDir, dataDir string) BackupOptions {
 				return BackupOptions{ConfigDir: configDir, DataDir: dataDir, IncludeData: true}
 			},
-			want: []string{"data/"},
+			want: []string{"server.yml", "app_secrets.json", "data/"},
 		},
 	}
 
@@ -377,11 +396,23 @@ func TestCollectFiles(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			configDir := t.TempDir()
 			dataDir := t.TempDir()
+			t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backups"))
 			if err := tt.setup(configDir, dataDir); err != nil {
 				t.Fatalf("setup: %v", err)
 			}
 
 			svc := New(configDir, dataDir)
+			if tt.name == "nothing_present" {
+				if _, err := svc.collectFiles(tt.opts(configDir, dataDir)); err == nil {
+					t.Fatal("collectFiles() without required server.yml returned no error")
+				}
+				return
+			}
+			if _, err := os.Stat(filepath.Join(configDir, "server.yml")); os.IsNotExist(err) {
+				if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			got, err := svc.collectFiles(tt.opts(configDir, dataDir))
 			if err != nil {
 				t.Fatalf("collectFiles() error = %v", err)
@@ -489,9 +520,7 @@ func TestApplyRetentionIncrementalsExempt(t *testing.T) {
 	}
 
 	daily := filepath.Join(dir, "wthr-daily.tar.gz")
-	if err := os.WriteFile(daily, []byte("daily-data"), 0600); err != nil {
-		t.Fatalf("failed to write daily incremental fixture: %v", err)
-	}
+	writeIncrementalRetentionFixture(t, daily, filepath.Base(full))
 	// One hour before the full backup's midnight, so it sorts as the oldest
 	// entry and is the size-cap sweep's first eviction candidate.
 	old := time.Date(2024, time.January, 1, 23, 0, 0, 0, time.UTC)
@@ -575,6 +604,7 @@ func TestBackupServiceCreateAndVerify(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			configDir := t.TempDir()
 			dataDir := t.TempDir()
+			t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backups"))
 
 			if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("mode: production"), 0600); err != nil {
 				t.Fatalf("failed to seed server.yml: %v", err)
@@ -603,6 +633,35 @@ func TestBackupServiceCreateAndVerify(t *testing.T) {
 	}
 }
 
+func writeIncrementalRetentionFixture(t *testing.T, filename, base string) {
+	t.Helper()
+	file, err := os.Create(filename)
+	if err != nil {
+		t.Fatalf("create incremental fixture: %v", err)
+	}
+	gz := gzip.NewWriter(file)
+	tarWriter := tar.NewWriter(gz)
+	manifest, err := json.Marshal(Manifest{Type: "incremental", BaseBackup: base})
+	if err != nil {
+		t.Fatalf("marshal incremental fixture manifest: %v", err)
+	}
+	if err := tarWriter.WriteHeader(&tar.Header{Name: manifestEntryName, Mode: 0600, Size: int64(len(manifest))}); err != nil {
+		t.Fatalf("write incremental fixture header: %v", err)
+	}
+	if _, err := tarWriter.Write(manifest); err != nil {
+		t.Fatalf("write incremental fixture manifest: %v", err)
+	}
+	if err := tarWriter.Close(); err != nil {
+		t.Fatalf("close incremental fixture tar: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("close incremental fixture gzip: %v", err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("close incremental fixture file: %v", err)
+	}
+}
+
 // TestCreateKindFilenames verifies BackupOptions.Kind selects the correct
 // auto-generated filename format per AI.md PART 22's "Backup Files Created"
 // table: date-only for the scheduled full backup, fixed replaced-in-place
@@ -625,12 +684,18 @@ func TestCreateKindFilenames(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			configDir := t.TempDir()
 			dataDir := t.TempDir()
+			t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backups"))
 
 			if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("mode: production"), 0600); err != nil {
 				t.Fatalf("failed to seed server.yml: %v", err)
 			}
 
 			svc := New(configDir, dataDir)
+			if tt.kind == KindDailyIncremental || tt.kind == KindHourlyIncremental {
+				if _, _, err := svc.CreateBackupArchive(BackupOptions{ConfigDir: configDir, DataDir: dataDir, Kind: KindDailyFull}); err != nil {
+					t.Fatalf("create incremental base: %v", err)
+				}
+			}
 			outPath, _, err := svc.CreateBackupArchive(BackupOptions{
 				ConfigDir:  configDir,
 				DataDir:    dataDir,
@@ -659,12 +724,16 @@ func TestCreateKindFilenames(t *testing.T) {
 func TestCreateIncrementalReplacesInPlace(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()
+	t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backups"))
 
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("mode: production"), 0600); err != nil {
 		t.Fatalf("failed to seed server.yml: %v", err)
 	}
 
 	svc := New(configDir, dataDir)
+	if _, _, err := svc.CreateBackupArchive(BackupOptions{ConfigDir: configDir, DataDir: dataDir, Kind: KindDailyFull}); err != nil {
+		t.Fatalf("base Create() error = %v", err)
+	}
 	opts := BackupOptions{
 		ConfigDir:  configDir,
 		DataDir:    dataDir,
@@ -693,6 +762,222 @@ func TestCreateIncrementalReplacesInPlace(t *testing.T) {
 	}
 	if len(matches) != 1 {
 		t.Fatalf("expected exactly 1 daily incremental file, found %d: %v", len(matches), matches)
+	}
+}
+
+func TestEncryptedHeaderBoundsAndAuthentication(t *testing.T) {
+	service := New(t.TempDir(), t.TempDir())
+	data, err := service.encrypt([]byte("payload"), "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, err := ParseEncryptedHeader(data)
+	if err != nil {
+		t.Fatalf("ParseEncryptedHeader(): %v", err)
+	}
+	if header.MemoryKiB != 65536 || header.Iterations != 3 || header.Parallelism != 4 || header.KeyID == "" {
+		t.Fatalf("unexpected encrypted header: %+v", header)
+	}
+	if _, err := service.decrypt(data, "wrong"); err == nil {
+		t.Fatal("wrong password decrypted backup")
+	}
+	data[24]++
+	if _, err := service.decrypt(data, "secret"); err == nil {
+		t.Fatal("tampered KDF header was accepted")
+	}
+	unsafe := append([]byte(nil), data...)
+	unsafe[21], unsafe[22], unsafe[23], unsafe[24] = 0, 0, 0, 1
+	if _, err := ParseEncryptedHeader(unsafe); err == nil {
+		t.Fatal("out-of-range KDF parameters were accepted")
+	}
+	unsafe = append([]byte(nil), data...)
+	unsafe[45] = 'G'
+	if _, err := ParseEncryptedHeader(unsafe); err == nil {
+		t.Fatal("non-hexadecimal key identifier was accepted")
+	}
+	for _, invalid := range []string{".", "..", "bad/name", string([]byte{0xff})} {
+		candidate, err := service.encryptWithBase([]byte("payload"), "secret", invalid)
+		if err == nil {
+			t.Fatalf("invalid base name %q was accepted: %x", invalid, candidate[:5])
+		}
+	}
+}
+
+func TestEncryptedHeaderIsBoundToCiphertext(t *testing.T) {
+	service := New(t.TempDir(), t.TempDir())
+	data, err := service.encryptWithBase([]byte("archive contents"), "secret", "base.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[55] ^= 1
+	if _, err := service.decrypt(data, "secret"); err == nil {
+		t.Fatal("modified base name authenticated against the ciphertext")
+	}
+}
+
+func TestManifestRequiresCanonicalFileChecksum(t *testing.T) {
+	root := t.TempDir()
+	manifest := &Manifest{}
+	if err := verifyManifestFiles(root, manifest); err == nil {
+		t.Fatal("manifest without files or checksum was accepted")
+	}
+}
+
+func TestCombinedRestoreLimitsCountFullAndIncrementalTogether(t *testing.T) {
+	limits := defaultRestoreLimits()
+	limits.MaxExpandedSize = 10
+	archive := func(name, content string) []byte {
+		var output bytes.Buffer
+		gzipWriter := gzip.NewWriter(&output)
+		tarWriter := tar.NewWriter(gzipWriter)
+		if err := tarWriter.WriteHeader(&tar.Header{Name: name, Size: int64(len(content)), Mode: 0o600, Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tarWriter.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+		if err := tarWriter.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gzipWriter.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return output.Bytes()
+	}
+	base := archive("base", "123456")
+	incremental := archive("incremental", "abcdef")
+	if err := checkCombinedArchiveLimits(limits, base, incremental); err == nil || !strings.Contains(err.Error(), "ERR_RESTORE_LIMIT") {
+		t.Fatalf("combined archive limits error = %v, want ERR_RESTORE_LIMIT", err)
+	}
+}
+
+func TestDailyIncrementalRecordsItsBaseAndChangedFiles(t *testing.T) {
+	configDir, dataDir := t.TempDir(), t.TempDir()
+	t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backups"))
+	serverConfig := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(serverConfig, []byte("server:\n  mode: one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := New(configDir, dataDir)
+	snapshot := time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)
+	fullPath, _, err := service.CreateBackupArchive(BackupOptions{ConfigDir: configDir, DataDir: dataDir, Kind: KindDailyFull, SnapshotAt: snapshot})
+	if err != nil {
+		t.Fatalf("create full: %v", err)
+	}
+	if err := os.WriteFile(serverConfig, []byte("server:\n  mode: two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	incrementalPath, _, err := service.CreateBackupArchive(BackupOptions{ConfigDir: configDir, DataDir: dataDir, Kind: KindDailyIncremental, SnapshotAt: snapshot.Add(24 * time.Hour)})
+	if err != nil {
+		t.Fatalf("create incremental: %v", err)
+	}
+	if incrementalPath == "" {
+		t.Fatal("incremental was unexpectedly skipped")
+	}
+	archive, err := os.ReadFile(incrementalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := service.extractManifest(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Type != "incremental" || manifest.BaseBackup != filepath.Base(fullPath) || manifest.BaseSHA256 == "" {
+		t.Fatalf("unexpected incremental manifest: %+v", manifest)
+	}
+	if len(manifest.Files) != 1 || manifest.Files[0].Path != "server.yml" {
+		t.Fatalf("incremental contains unexpected changed files: %+v", manifest.Files)
+	}
+}
+
+func TestCreateBackupUsesSQLiteWriteHandleSnapshot(t *testing.T) {
+	configDir, dataDir := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	databaseDir := filepath.Join(dataDir, "db")
+	if err := os.MkdirAll(databaseDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := database.OpenSQLite(filepath.Join(databaseDir, "server.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("close backup source store: %v", err)
+		}
+	})
+	if err := store.Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(context.Background(), "CREATE TABLE app_secrets (name TEXT, value TEXT, version INTEGER, updated_at TEXT)"); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(context.Background(), "CREATE TABLE snapshot_data (value TEXT NOT NULL)"); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(context.Background(), "INSERT INTO snapshot_data (value) VALUES (?)", "from-write-handle")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service := New(configDir, dataDir)
+	archivePath := filepath.Join(t.TempDir(), "snapshot.tar.gz")
+	if _, _, err := service.CreateBackupArchive(BackupOptions{
+		ConfigDir: configDir, DataDir: dataDir, ServerDB: store, OutputPath: archivePath,
+	}); err != nil {
+		t.Fatalf("CreateBackupArchive: %v", err)
+	}
+	decrypted, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoredData := t.TempDir()
+	if err := service.extractArchive(decrypted, t.TempDir(), restoredData); err != nil {
+		t.Fatal(err)
+	}
+	restoredStore, err := database.OpenSQLite(filepath.Join(restoredData, "db", "server.db"), 1)
+	if err != nil {
+		t.Fatalf("open archived database: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := restoredStore.Close(); err != nil {
+			t.Errorf("close restored store: %v", err)
+		}
+	})
+	var value string
+	if err := restoredStore.QueryRow("SELECT value FROM snapshot_data").Scan(&value); err != nil {
+		t.Fatalf("query archived database: %v", err)
+	}
+	if value != "from-write-handle" {
+		t.Fatalf("archived database value = %q, want from-write-handle", value)
+	}
+}
+
+func TestSweepUnverifiedArtifactsPreservesValidPartialArchive(t *testing.T) {
+	configDir, dataDir, backupDir := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	validPath := filepath.Join(backupDir, ".wthr-partial-valid.tar.gz")
+	service := New(configDir, dataDir)
+	if _, _, err := service.CreateBackupArchive(BackupOptions{
+		ConfigDir: configDir, DataDir: dataDir, OutputPath: validPath,
+	}); err != nil {
+		t.Fatalf("create verified partial archive: %v", err)
+	}
+	corruptPath := filepath.Join(backupDir, ".wthr-partial-corrupt.tar.gz")
+	if err := os.WriteFile(corruptPath, []byte("incomplete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := SweepUnverifiedBackups(backupDir, "")
+	if err != nil {
+		t.Fatalf("SweepUnverifiedBackups: %v", err)
+	}
+	if len(removed) != 1 || removed[0] != filepath.Base(corruptPath) {
+		t.Fatalf("removed artifacts = %v, want only %s", removed, filepath.Base(corruptPath))
+	}
+	if _, err := os.Stat(validPath); err != nil {
+		t.Fatalf("valid partial archive was removed: %v", err)
 	}
 }
 
@@ -753,7 +1038,7 @@ func TestManifestJSONRoundTrip(t *testing.T) {
 		Contents:         []string{"server.yml", "db/server.db"},
 		Encrypted:        true,
 		EncryptionMethod: "AES-256-GCM",
-		Checksum:         "sha256:abc123",
+		SHA256:           "abc123",
 	}
 
 	data, err := json.Marshal(m)
@@ -766,7 +1051,7 @@ func TestManifestJSONRoundTrip(t *testing.T) {
 		t.Fatalf("json.Unmarshal() error = %v", err)
 	}
 
-	if !got.CreatedAt.Equal(m.CreatedAt) || got.Version != m.Version || got.Checksum != m.Checksum {
+	if !got.CreatedAt.Equal(m.CreatedAt) || got.Version != m.Version || got.SHA256 != m.SHA256 {
 		t.Errorf("Manifest round trip = %+v, want %+v", got, m)
 	}
 }

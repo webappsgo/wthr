@@ -105,14 +105,11 @@ $RECYCLE.BIN/
 # PROJECT-SPECIFIC (webappsgo/wthr)
 # ============================================
 
-# Build output
-binaries/
-releases/
-
 # Runtime volume data
 volumes/
 
 # Test output
+.tmp-test/
 coverage.out
 *.coverprofile
 .coverage*.out

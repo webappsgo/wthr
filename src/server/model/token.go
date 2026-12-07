@@ -17,6 +17,8 @@ type APIToken struct {
 	ID          int            `json:"id"`
 	UserID      int            `json:"user_id"`
 	TokenPrefix string         `json:"token_prefix"`
+	TokenLast4  string         `json:"-"`
+	TokenMasked string         `json:"token_masked"`
 	Name        string         `json:"name"`
 	CreatedAt   time.Time      `json:"created_at"`
 	LastUsedAt  *time.Time     `json:"last_used_at,omitempty"`
@@ -84,11 +86,12 @@ func (m *TokenModel) CreateAPIToken(userID int, name string) (*APIToken, error) 
 	// Hash token for storage (NEVER store plaintext)
 	tokenHash := HashUserToken(token)
 	tokenPrefix := GetUserTokenPrefix(token)
+	tokenLast4 := GetTokenLast4(token)
 
 	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		INSERT INTO tokens (owner_type, owner_id, token_hash, token_prefix, name, created_at)
-		VALUES ('user', ?, ?, ?, ?, ?)
-	`, userID, tokenHash, tokenPrefix, name, time.Now())
+		INSERT INTO tokens (owner_type, owner_id, token_hash, token_prefix, token_last4, name, created_at)
+		VALUES ('user', ?, ?, ?, ?, ?, ?)
+	`, userID, tokenHash, tokenPrefix, tokenLast4, name, time.Now())
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create token: %w", err)
@@ -103,6 +106,8 @@ func (m *TokenModel) CreateAPIToken(userID int, name string) (*APIToken, error) 
 		ID:          int(id),
 		UserID:      userID,
 		TokenPrefix: tokenPrefix,
+		TokenLast4:  tokenLast4,
+		TokenMasked: MaskToken(tokenPrefix, tokenLast4),
 		Name:        name,
 		CreatedAt:   time.Now(),
 		Token:       token,
@@ -120,9 +125,9 @@ func (m *TokenModel) GetByToken(token string) (*APIToken, error) {
 	var expiresAt sql.NullTime
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, owner_id, token_prefix, name, created_at, last_used_at, expires_at
+		SELECT id, owner_id, token_prefix, token_last4, name, created_at, last_used_at, expires_at
 		FROM tokens WHERE owner_type = 'user' AND token_hash = ?
-	`, tokenHash).Scan(&apiToken.ID, &apiToken.UserID, &apiToken.TokenPrefix, &apiToken.Name,
+	`, tokenHash).Scan(&apiToken.ID, &apiToken.UserID, &apiToken.TokenPrefix, &apiToken.TokenLast4, &apiToken.Name,
 		&apiToken.CreatedAt, &lastUsed, &expiresAt)
 
 	if err == sql.ErrNoRows {
@@ -144,6 +149,7 @@ func (m *TokenModel) GetByToken(token string) (*APIToken, error) {
 	if lastUsed.Valid {
 		apiToken.LastUsedAt = &lastUsed.Time
 	}
+	apiToken.TokenMasked = MaskToken(apiToken.TokenPrefix, apiToken.TokenLast4)
 
 	return apiToken, nil
 }
@@ -151,7 +157,7 @@ func (m *TokenModel) GetByToken(token string) (*APIToken, error) {
 // GetByUserID retrieves all tokens for a user
 func (m *TokenModel) GetByUserID(userID int) ([]*APIToken, error) {
 	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, owner_id, token_prefix, name, created_at, last_used_at
+		SELECT id, owner_id, token_prefix, token_last4, name, created_at, last_used_at
 		FROM tokens WHERE owner_type = 'user' AND owner_id = ?
 		ORDER BY created_at DESC
 	`, userID)
@@ -164,13 +170,14 @@ func (m *TokenModel) GetByUserID(userID int) ([]*APIToken, error) {
 	for rows.Next() {
 		token := &APIToken{}
 		var lastUsed sql.NullTime
-		err := rows.Scan(&token.ID, &token.UserID, &token.TokenPrefix, &token.Name, &token.CreatedAt, &lastUsed)
+		err := rows.Scan(&token.ID, &token.UserID, &token.TokenPrefix, &token.TokenLast4, &token.Name, &token.CreatedAt, &lastUsed)
 		if err != nil {
 			return nil, err
 		}
 		if lastUsed.Valid {
 			token.LastUsedAt = &lastUsed.Time
 		}
+		token.TokenMasked = MaskToken(token.TokenPrefix, token.TokenLast4)
 		tokens = append(tokens, token)
 	}
 

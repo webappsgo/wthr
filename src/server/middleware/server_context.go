@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/webappsgo/wthr/src/common/i18n"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server"
@@ -17,6 +18,18 @@ import (
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
+
+func consentText(lang, configured, key, fallback string) string {
+	if configured = strings.TrimSpace(configured); configured != "" {
+		return configured
+	}
+	if translations := i18n.GetGlobalI18n(); translations != nil {
+		if translated := translations.T(lang, key); translated != key {
+			return translated
+		}
+	}
+	return fallback
+}
 
 // ServerContext holds server-wide configuration per AI.md PART 16
 type ServerContext struct {
@@ -30,6 +43,10 @@ type ServerContext struct {
 	Lang string
 	// Resolved theme class for <html> (AI.md PART 16): theme-dark/theme-light/theme-auto
 	ThemeClass string
+	// AccentCSS reports whether runtime CSS contains the configured accent.
+	AccentCSS            bool
+	ToastDuration        int
+	ToastWarningDuration int
 	// Raw resolved theme mode (AI.md PART 16): dark/light/auto - the value the
 	// toggle feeds to nextTheme so its POST target is always server-computed
 	Theme string
@@ -71,6 +88,7 @@ type ServerContext struct {
 	TrackingHTML           template.HTML
 	TrackingNoscript       template.HTML
 	HasConsentCookie       bool
+	ConsentRequired        bool
 	ConsentMessage         string
 	ConsentPolicyURL       string
 	ConsentPolicyText      string
@@ -102,6 +120,26 @@ func analyticsConsentGiven(r *http.Request) bool {
 		return false
 	}
 	return state.Analytics
+}
+
+// PreferencesConsentGiven reports whether the visitor opted in to preference
+// cookies. GPC overrides stored consent, as required by AI.md PART 31.
+func PreferencesConsentGiven(r *http.Request) bool {
+	if GPCOptOut(r) {
+		return false
+	}
+	cookie, err := r.Cookie("cookie_consent")
+	if err != nil {
+		return false
+	}
+	value, err := url.QueryUnescape(cookie.Value)
+	if err != nil {
+		return false
+	}
+	var state struct {
+		Preferences bool `json:"preferences"`
+	}
+	return json.Unmarshal([]byte(value), &state) == nil && state.Preferences
 }
 
 // TrackingAllowed reports whether analytics may run for this request: consent is given and the
@@ -192,8 +230,26 @@ func InjectServerContext(store *database.Store, version string, buildDate ...str
 				privacy = cfg.Server.Privacy
 			}
 			consentMessage := privacy.Consent.Message
+			consentMessageKey := "privacy.consent.message"
 			if privacy.Data.Sold && privacy.Consent.MessageIfSold != "" {
 				consentMessage = privacy.Consent.MessageIfSold
+				consentMessageKey = "privacy.consent.message_sold"
+			} else if privacy.Data.Sold {
+				consentMessageKey = "privacy.consent.message_sold"
+			}
+			langCode, _ := lang.(string)
+			defaultConsent := config.DefaultPrivacyConfig().Consent
+			consentMessage = consentText(langCode, consentMessage, consentMessageKey, defaultConsent.Message)
+			if privacy.Data.Sold {
+				consentMessage = consentText(langCode, consentMessage, consentMessageKey, defaultConsent.MessageIfSold)
+			}
+			consentPolicyText := consentText(langCode, privacy.Consent.Policy.Text, "privacy.consent.policy", defaultConsent.Policy.Text)
+			consentDeclineText := consentText(langCode, privacy.Consent.Buttons.Decline, "privacy.consent.decline", defaultConsent.Buttons.Decline)
+			consentAcceptText := consentText(langCode, privacy.Consent.Buttons.Accept, "privacy.consent.accept", defaultConsent.Buttons.Accept)
+			consentPreferencesText := consentText(langCode, privacy.Consent.PreferencesText, "privacy.consent.preferences", defaultConsent.PreferencesText)
+			consentPolicyURL := strings.TrimSpace(privacy.Consent.Policy.URL)
+			if consentPolicyURL == "" {
+				consentPolicyURL = "/server/privacy"
 			}
 			_, consentCookieErr := r.Cookie("cookie_consent")
 			hasConsentCookie := consentCookieErr == nil
@@ -208,6 +264,9 @@ func InjectServerContext(store *database.Store, version string, buildDate ...str
 				GitRepo:                "wthr",
 				Lang:                   lang.(string),
 				ThemeClass:             server.ThemeClass(themeMode),
+				AccentCSS:              cfg != nil && config.IsValidAccentColor(strings.TrimSpace(cfg.Web.UI.Accent)),
+				ToastDuration:          3,
+				ToastWarningDuration:   5,
 				Theme:                  themeMode,
 				Keywords:               keywords,
 				Author:                 author,
@@ -241,14 +300,19 @@ func InjectServerContext(store *database.Store, version string, buildDate ...str
 				VerifyPinterest:        verifyPinterest,
 				VerifyFacebook:         verifyFacebook,
 				HasConsentCookie:       hasConsentCookie,
+				ConsentRequired:        r.URL.Query().Get("consent_required") == "1",
 				ConsentMessage:         consentMessage,
-				ConsentPolicyURL:       privacy.Consent.Policy.URL,
-				ConsentPolicyText:      privacy.Consent.Policy.Text,
-				ConsentDeclineText:     privacy.Consent.Buttons.Decline,
-				ConsentAcceptText:      privacy.Consent.Buttons.Accept,
+				ConsentPolicyURL:       consentPolicyURL,
+				ConsentPolicyText:      consentPolicyText,
+				ConsentDeclineText:     consentDeclineText,
+				ConsentAcceptText:      consentAcceptText,
 				ConsentShowPreferences: privacy.Consent.ShowPreferences,
-				ConsentPreferencesText: privacy.Consent.PreferencesText,
+				ConsentPreferencesText: consentPreferencesText,
 				ConsentDataSold:        privacy.Data.Sold,
+			}
+			if cfg != nil {
+				serverCtx.ToastDuration = cfg.Server.Notifications.WebUI.Duration
+				serverCtx.ToastWarningDuration = cfg.Server.Notifications.WebUI.WarningDuration
 			}
 
 			if cfg != nil && cfg.Server.SEO.Noindex {
@@ -303,16 +367,18 @@ func GetServerContext(ctx context.Context) (ServerContext, bool) {
 	serverCtx, exists := reqctx.GetValue(ctx, "server")
 	if !exists {
 		return ServerContext{
-			Title:       "wthr",
-			Tagline:     "",
-			Description: "",
-			Version:     "unknown",
-			GitOrg:      "webappsgo",
-			GitRepo:     "wthr",
-			Lang:        "en",
-			ThemeClass:  server.ThemeClass(server.DefaultTheme),
-			Theme:       server.DefaultTheme,
-			Keywords:    "",
+			Title:                "wthr",
+			Tagline:              "",
+			Description:          "",
+			Version:              "unknown",
+			GitOrg:               "webappsgo",
+			GitRepo:              "wthr",
+			Lang:                 "en",
+			ThemeClass:           server.ThemeClass(server.DefaultTheme),
+			Theme:                server.DefaultTheme,
+			Keywords:             "",
+			ToastDuration:        3,
+			ToastWarningDuration: 5,
 		}, false
 	}
 

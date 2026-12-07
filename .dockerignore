@@ -25,6 +25,7 @@ docs/
 *.md
 # Builds and embedded tests read the root README, so keep it
 !README.md
+!IDEA.md
 
 # Build files (not needed - build happens inside Docker)
 Makefile

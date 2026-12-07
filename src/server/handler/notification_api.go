@@ -13,9 +13,11 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/mode"
+	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
 	"github.com/webappsgo/wthr/src/server/service"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 // Note: Uses standard response helpers from response.go
@@ -89,7 +91,7 @@ func (h *NotificationAPIHandlers) GetUserNotifications(w http.ResponseWriter, r 
 		return
 	}
 	userID, ok := userIDVal.(int)
-	if !ok {
+	if !ok || userID <= 0 {
 		Unauthorized(w, r, "unauthorized")
 		return
 	}
@@ -132,7 +134,7 @@ func (h *NotificationAPIHandlers) GetUserUnreadNotifications(w http.ResponseWrit
 		return
 	}
 	userID, ok := userIDVal.(int)
-	if !ok {
+	if !ok || userID <= 0 {
 		Unauthorized(w, r, "unauthorized")
 		return
 	}
@@ -211,7 +213,7 @@ func (h *NotificationAPIHandlers) MarkUserNotificationRead(w http.ResponseWriter
 		return
 	}
 
-	notificationID := chi.URLParam(r, "id")
+	notificationID := notificationIDFromRequest(r)
 	if notificationID == "" {
 		BadRequest(w, r, "notification ID required")
 		return
@@ -265,7 +267,7 @@ func (h *NotificationAPIHandlers) DismissUserNotification(w http.ResponseWriter,
 		return
 	}
 
-	notificationID := chi.URLParam(r, "id")
+	notificationID := notificationIDFromRequest(r)
 	if notificationID == "" {
 		BadRequest(w, r, "notification ID required")
 		return
@@ -296,7 +298,7 @@ func (h *NotificationAPIHandlers) DeleteUserNotification(w http.ResponseWriter, 
 		return
 	}
 
-	notificationID := chi.URLParam(r, "id")
+	notificationID := notificationIDFromRequest(r)
 	if notificationID == "" {
 		BadRequest(w, r, "notification ID required")
 		return
@@ -313,6 +315,29 @@ func (h *NotificationAPIHandlers) DeleteUserNotification(w http.ResponseWriter, 
 	})
 }
 
+// ClearUserNotifications removes all center entries belonging to the caller.
+func (h *NotificationAPIHandlers) ClearUserNotifications(w http.ResponseWriter, r *http.Request) {
+	userIDValue, exists := reqctx.GetValue(r.Context(), "user_id")
+	if !exists {
+		Unauthorized(w, r, "unauthorized")
+		return
+	}
+	userID, ok := userIDValue.(int)
+	if !ok || userID <= 0 {
+		Unauthorized(w, r, "unauthorized")
+		return
+	}
+	if h.NotificationService == nil {
+		InternalError(w, r, "notification service is unavailable")
+		return
+	}
+	if err := h.NotificationService.DeleteAllUserNotifications(userID); err != nil {
+		InternalError(w, r, "failed to clear notifications")
+		return
+	}
+	RespondSuccess(w, r, "notifications cleared")
+}
+
 // GetUserNotificationPreferences returns notification preferences
 // GET /{api_version}/users/notifications/preferences
 func (h *NotificationAPIHandlers) GetUserNotificationPreferences(w http.ResponseWriter, r *http.Request) {
@@ -322,18 +347,22 @@ func (h *NotificationAPIHandlers) GetUserNotificationPreferences(w http.Response
 		return
 	}
 	userID, ok := userIDVal.(int)
-	if !ok {
+	if !ok || userID <= 0 {
 		Unauthorized(w, r, "unauthorized")
 		return
 	}
 
-	prefs, err := h.NotificationService.GetUserPreferences(userID)
+	if h.NotificationService == nil {
+		InternalError(w, r, "notification service is unavailable")
+		return
+	}
+	prefs, err := h.NotificationService.GetUserEventPreferences(userID)
 	if err != nil {
 		InternalError(w, r, "failed to get preferences")
 		return
 	}
 
-	RespondData(w, r, prefs)
+	RespondData(w, r, map[string]interface{}{"notifications": prefs})
 }
 
 // UpdateUserNotificationPreferences updates notification preferences
@@ -345,32 +374,54 @@ func (h *NotificationAPIHandlers) UpdateUserNotificationPreferences(w http.Respo
 		return
 	}
 	userID, ok := userIDVal.(int)
-	if !ok {
+	if !ok || userID <= 0 {
 		Unauthorized(w, r, "unauthorized")
 		return
 	}
 
-	var prefs model.NotificationPreferences
-	if err := json.NewDecoder(r.Body).Decode(&prefs); err != nil {
+	var request struct {
+		Notifications *model.NotificationEventPreferences `json:"notifications"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Notifications == nil {
 		BadRequest(w, r, "invalid request body")
 		return
 	}
-
-	// Validate toast durations (1-60 seconds)
-	if prefs.ToastDurationSuccess < 1 || prefs.ToastDurationSuccess > 60 ||
-		prefs.ToastDurationInfo < 1 || prefs.ToastDurationInfo > 60 ||
-		prefs.ToastDurationWarning < 1 || prefs.ToastDurationWarning > 60 {
-		BadRequest(w, r, "toast durations must be between 1 and 60 seconds")
+	if h.NotificationService == nil {
+		InternalError(w, r, "notification service is unavailable")
 		return
 	}
-
-	err := h.NotificationService.UpdateUserPreferences(userID, &prefs)
+	err := h.NotificationService.UpdateUserEventPreferences(userID, request.Notifications)
 	if err != nil {
 		InternalError(w, r, "failed to update preferences")
 		return
 	}
 
 	RespondSuccess(w, r, "preferences updated successfully")
+}
+
+// UpdateUserNotificationPreferencesForm saves the no-JavaScript preferences form.
+func (h *NotificationAPIHandlers) UpdateUserNotificationPreferencesForm(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.GetCurrentUser(r)
+	if !ok {
+		http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+		return
+	}
+	if err := r.ParseForm(); err != nil || !middleware.ValidateCSRFRequest(r) {
+		SetFlash(w, r, "error", "flash.settings_save_failed")
+		http.Redirect(w, r, "/users/settings/notifications", http.StatusSeeOther)
+		return
+	}
+	if h.NotificationService == nil {
+		SetFlash(w, r, "error", "flash.settings_save_failed")
+		http.Redirect(w, r, "/users/settings/notifications", http.StatusSeeOther)
+		return
+	}
+	if err := h.NotificationService.UpdateUserEventPreferences(int(user.ID), notificationPreferenceForm(r, false)); err != nil {
+		SetFlash(w, r, "error", "flash.settings_save_failed")
+	} else {
+		SetFlash(w, r, "success", "flash.settings_saved")
+	}
+	http.Redirect(w, r, "/users/settings/notifications", http.StatusSeeOther)
 }
 
 // ========== ADMIN NOTIFICATION ENDPOINTS ==========
@@ -481,7 +532,7 @@ func (h *NotificationAPIHandlers) MarkAdminNotificationRead(w http.ResponseWrite
 		return
 	}
 
-	notificationID := chi.URLParam(r, "id")
+	notificationID := notificationIDFromRequest(r)
 	if notificationID == "" {
 		BadRequest(w, r, "notification ID required")
 		return
@@ -516,6 +567,19 @@ func (h *NotificationAPIHandlers) MarkAllAdminNotificationsRead(w http.ResponseW
 	RespondSuccess(w, r, "all notifications marked as read")
 }
 
+func (h *NotificationAPIHandlers) ClearAdminNotificationsAPI(w http.ResponseWriter, r *http.Request) {
+	adminID, exists := reqctx.GetValue(r.Context(), "admin_id")
+	if !exists {
+		Unauthorized(w, r, "unauthorized")
+		return
+	}
+	if err := h.NotificationService.DeleteAllAdminNotifications(adminID.(int)); err != nil {
+		InternalError(w, r, "failed to clear notifications")
+		return
+	}
+	RespondSuccess(w, r, "notifications cleared")
+}
+
 // DismissAdminNotification dismisses a notification
 // PATCH /{api_version}/admin/notifications/{id}/dismiss
 func (h *NotificationAPIHandlers) DismissAdminNotification(w http.ResponseWriter, r *http.Request) {
@@ -525,7 +589,7 @@ func (h *NotificationAPIHandlers) DismissAdminNotification(w http.ResponseWriter
 		return
 	}
 
-	notificationID := chi.URLParam(r, "id")
+	notificationID := notificationIDFromRequest(r)
 	if notificationID == "" {
 		BadRequest(w, r, "notification ID required")
 		return
@@ -551,7 +615,7 @@ func (h *NotificationAPIHandlers) DeleteAdminNotification(w http.ResponseWriter,
 		return
 	}
 
-	notificationID := chi.URLParam(r, "id")
+	notificationID := notificationIDFromRequest(r)
 	if notificationID == "" {
 		BadRequest(w, r, "notification ID required")
 		return
@@ -568,6 +632,29 @@ func (h *NotificationAPIHandlers) DeleteAdminNotification(w http.ResponseWriter,
 	})
 }
 
+func (h *NotificationAPIHandlers) ClearAdminNotificationsForm(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil || !middleware.ValidateCSRFRequest(r) {
+		http.Error(w, "Invalid request", http.StatusForbidden)
+		return
+	}
+	adminID := AdminID(r)
+	if adminID <= 0 {
+		Unauthorized(w, r, "authentication required")
+		return
+	}
+	if err := h.NotificationService.DeleteAllAdminNotifications(int(adminID)); err != nil {
+		InternalError(w, r, "failed to clear notifications")
+		return
+	}
+	cfg := config.GetGlobalConfig()
+	if cfg == nil {
+		InternalError(w, r, "server configuration unavailable")
+		return
+	}
+	target := "/server/" + cfg.GetAdminPath() + "/" + chi.URLParam(r, "admin_username") + "/notifications"
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
 // GetAdminNotificationPreferences returns notification preferences
 // GET /{api_version}/admin/notifications/preferences
 func (h *NotificationAPIHandlers) GetAdminNotificationPreferences(w http.ResponseWriter, r *http.Request) {
@@ -577,13 +664,22 @@ func (h *NotificationAPIHandlers) GetAdminNotificationPreferences(w http.Respons
 		return
 	}
 
-	prefs, err := h.NotificationService.GetAdminPreferences(adminID.(int))
+	adminIDInt, ok := adminID.(int)
+	if !ok || adminIDInt <= 0 {
+		Unauthorized(w, r, "unauthorized")
+		return
+	}
+	if h.NotificationService == nil {
+		InternalError(w, r, "notification service is unavailable")
+		return
+	}
+	prefs, err := h.NotificationService.GetAdminEventPreferences(adminIDInt)
 	if err != nil {
 		InternalError(w, r, "failed to get preferences")
 		return
 	}
 
-	RespondData(w, r, prefs)
+	RespondData(w, r, map[string]interface{}{"notifications": prefs})
 }
 
 // UpdateAdminNotificationPreferences updates notification preferences
@@ -595,21 +691,23 @@ func (h *NotificationAPIHandlers) UpdateAdminNotificationPreferences(w http.Resp
 		return
 	}
 
-	var prefs model.NotificationPreferences
-	if err := json.NewDecoder(r.Body).Decode(&prefs); err != nil {
+	adminIDInt, ok := adminID.(int)
+	if !ok || adminIDInt <= 0 {
+		Unauthorized(w, r, "unauthorized")
+		return
+	}
+	var request struct {
+		Notifications *model.NotificationEventPreferences `json:"notifications"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Notifications == nil {
 		BadRequest(w, r, "invalid request body")
 		return
 	}
-
-	// Validate toast durations (1-60 seconds)
-	if prefs.ToastDurationSuccess < 1 || prefs.ToastDurationSuccess > 60 ||
-		prefs.ToastDurationInfo < 1 || prefs.ToastDurationInfo > 60 ||
-		prefs.ToastDurationWarning < 1 || prefs.ToastDurationWarning > 60 {
-		BadRequest(w, r, "toast durations must be between 1 and 60 seconds")
+	if h.NotificationService == nil {
+		InternalError(w, r, "notification service is unavailable")
 		return
 	}
-
-	err := h.NotificationService.UpdateAdminPreferences(adminID.(int), &prefs)
+	err := h.NotificationService.UpdateAdminEventPreferences(adminIDInt, request.Notifications)
 	if err != nil {
 		InternalError(w, r, "failed to update preferences")
 		return
@@ -747,6 +845,16 @@ func (h *NotificationAPIHandlers) HandleWebSocketConnection(w http.ResponseWrite
 	// Start read and write pumps
 	go client.WritePump()
 	go client.ReadPump()
+}
+
+// HandleSameOriginWebSocketConnection requires a browser Origin header that
+// matches this server before upgrading an authenticated page connection.
+func (h *NotificationAPIHandlers) HandleSameOriginWebSocketConnection(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(r.Header.Get("Origin")) == "" || !CheckContactOrigin(r, util.BuildURL(r, "")) {
+		Forbidden(w, r, "cross-origin WebSocket connection rejected")
+		return
+	}
+	h.HandleWebSocketConnection(w, r)
 }
 
 // ========== METHOD ALIASES FOR BACKWARDS COMPATIBILITY ==========

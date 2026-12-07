@@ -32,10 +32,11 @@ var (
 // limited per IP.
 func SetRateLimitTokenDBs(serverStore, usersStore *database.Store) {
 	tokenKeyMu.Lock()
-	defer tokenKeyMu.Unlock()
 	tokenKeyServer = serverStore
 	tokenKeyUsers = usersStore
 	tokenKeyExpires = map[string]time.Time{}
+	tokenKeyMu.Unlock()
+	setRateLimitCounterStore(serverStore)
 }
 
 // bearerToken returns the Bearer credential of a request, or "".

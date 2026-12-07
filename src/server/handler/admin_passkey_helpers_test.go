@@ -30,12 +30,12 @@ func TestSummarizeAdminPasskey(t *testing.T) {
 	})
 
 	t.Run("without last used", func(t *testing.T) {
-		pk := &models.AdminPasskey{ID: 5, Name: "office key"}
+		pk := &models.AdminPasskey{ID: "00000000-0000-4000-8000-000000000005", Name: "office key"}
 		got := summarizeAdminPasskey(pk)
 		if got == nil {
 			t.Fatalf("expected non-nil summary")
 		}
-		if got.ID != 5 || got.Name != "office key" {
+		if got.ID != pk.ID || got.Name != "office key" {
 			t.Errorf("unexpected summary: %+v", got)
 		}
 		if got.LastUsedAt != nil {
@@ -77,7 +77,7 @@ func TestDeleteAdminPasskey(t *testing.T) {
 	admin := newAdminPasskeyTestAdmin(t, serverDB, "deladmin", "password123")
 
 	t.Run("deleting non-existent passkey errors", func(t *testing.T) {
-		if err := DeleteAdminPasskey(storeForDB(serverDB), admin.ID, 999); err == nil {
+		if err := DeleteAdminPasskey(storeForDB(serverDB), admin.ID, "00000000-0000-4000-8000-000000000999"); err == nil {
 			t.Fatalf("expected error deleting non-existent passkey")
 		}
 	})

@@ -1,0 +1,9 @@
+{{template "head" .}}
+{{template "admin_header" .}}
+{{- $path := .admin_path -}}
+<div class="page-admin">
+  <header class="page-header"><h1 class="page-title">Investigate breach</h1><p class="admin-page-intro">{{.breach.Summary}}</p></header>
+  {{template "flash" .}}
+  <section class="admin-section"><h2>Investigation record</h2><p>Status: {{.breach.Status}}</p><p>Reported by: {{.breach.DetectedBy}}</p><p>Detection method: {{.breach.DetectionMethod}}</p><p>Keep investigation notes free of user identities and credentials.</p><form method="post" action="{{$path}}/compliance/breaches/{{.breach.ID}}/investigate"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><label for="investigation-notes">Investigation notes</label><textarea id="investigation-notes" name="notes" maxlength="4000"></textarea><button class="btn btn-primary" type="submit">Start or update investigation</button></form><p><a href="{{$path}}/compliance/breaches/{{.breach.ID}}">Return to breach</a></p></section>
+</div>
+{{template "admin_footer" .}}

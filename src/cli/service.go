@@ -11,9 +11,6 @@ import (
 	"github.com/webappsgo/wthr/src/util"
 )
 
-// plistName is the launchd label and file stem, {plist_name} in AI.md PART 3.
-const plistName = "io.github." + serviceOrg + "." + serviceName
-
 // ServiceCommand handles the --service operations of AI.md PART 24 and PART 25.
 func ServiceCommand(args []string) error {
 	if len(args) == 0 {

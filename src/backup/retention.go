@@ -3,7 +3,12 @@
 package backup
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -154,12 +159,13 @@ func ParseMaxTotalSizeBytes(spec string, volumeTotalBytes int64) (int64, error) 
 // a restore or a copy that changes mtimes.
 var backupNamePattern = regexp.MustCompile(`^wthr_backup_(\d{4})-(\d{2})-(\d{2})(?:_\d{6})?\.tar\.gz(\.enc)?$`)
 
-// incrementalNamePattern matches the daily/hourly incremental backup files
-// (wthr-daily.tar.gz[.enc], wthr-hourly.tar.gz[.enc]) per AI.md PART 22.
-// These are always exactly one file per kind, replaced in place by the next
-// scheduled run, and are never subject to the count-based tiered retention
-// sweep - only the max_total_size cap can remove them.
-var incrementalNamePattern = regexp.MustCompile(`^wthr-(daily|hourly)\.tar\.gz(\.enc)?$`)
+// incrementalNamePattern matches the daily/hourly incremental slots and a
+// verified daily candidate left by a failed full-backup run. Candidates stay
+// visible to base protection and the size cap until a later run replaces the
+// slot or the configured cap prunes them.
+var incrementalNamePattern = regexp.MustCompile(`^wthr-(?:daily(?:\.pending(?:-[A-Z0-9]{26})?)?|hourly)\.tar\.gz(\.enc)?$`)
+
+var pendingDailyNamePattern = regexp.MustCompile(`^wthr-daily\.pending(?:-[A-Z0-9]{26})?\.tar\.gz(?:\.enc)?$`)
 
 // retainedBackup is one backup archive under consideration by the retention
 // sweep.
@@ -202,10 +208,9 @@ func listRetainedBackups(backupDir string) ([]retainedBackup, error) {
 	return backups, nil
 }
 
-// listIncrementalBackups collects the daily/hourly incremental files present
-// in backupDir (0-2 entries - each kind is always exactly one file, replaced
-// in place). Their "date" is the file's mtime, since these files are
-// overwritten rather than renamed, so the filename carries no date.
+// listIncrementalBackups collects daily/hourly incrementals and verified
+// pending daily candidates. Their date is the file's mtime because filenames
+// carry no snapshot date.
 func listIncrementalBackups(backupDir string) ([]retainedBackup, error) {
 	matches, err := filepath.Glob(filepath.Join(backupDir, "wthr-*.tar.gz*"))
 	if err != nil {
@@ -298,16 +303,23 @@ func applyRetention(backupDir string, retention RetentionConfig, volumeTotalByte
 	for _, b := range backups {
 		if b.date.Month() == time.January && b.date.Day() == 1 {
 			yearly = append(yearly, b)
-		}
-		if b.date.Day() == 1 {
+		} else if b.date.Day() == 1 {
 			monthly = append(monthly, b)
-		}
-		if b.date.Weekday() == time.Sunday {
+		} else if b.date.Weekday() == time.Sunday {
 			weekly = append(weekly, b)
 		}
 	}
 
 	kept := make(map[string]bool, len(backups))
+	protected, err := incrementalBaseNames(backupDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range backups {
+		if protected[b.name] {
+			kept[b.path] = true
+		}
+	}
 	keepNewest(yearly, normalized.KeepYearly, kept)
 	keepNewest(monthly, normalized.KeepMonthly, kept)
 	keepNewest(weekly, normalized.KeepWeekly, kept)
@@ -344,6 +356,9 @@ func applyRetention(backupDir string, retention RetentionConfig, volumeTotalByte
 			total += b.size
 		}
 		for i := 0; i < len(remaining) && total > capBytes; i++ {
+			if protected[remaining[i].name] {
+				continue
+			}
 			if err := os.Remove(remaining[i].path); err != nil {
 				return deleted, fmt.Errorf("failed to delete old backup %s: %w", remaining[i].name, err)
 			}
@@ -353,4 +368,61 @@ func applyRetention(backupDir string, retention RetentionConfig, volumeTotalByte
 	}
 
 	return deleted, nil
+}
+
+func incrementalBaseNames(backupDir string) (map[string]bool, error) {
+	incrementals, err := listIncrementalBackups(backupDir)
+	if err != nil {
+		return nil, err
+	}
+	protected := map[string]bool{}
+	for _, incremental := range incrementals {
+		data, err := os.ReadFile(incremental.path)
+		if err != nil {
+			return nil, err
+		}
+		base := ""
+		if strings.HasSuffix(incremental.name, ".enc") {
+			header, headerErr := ParseEncryptedHeader(data)
+			if headerErr != nil {
+				return nil, fmt.Errorf("read incremental header %s: %w", incremental.name, headerErr)
+			}
+			base = header.BaseBackup
+		} else {
+			reader, gzipErr := gzip.NewReader(bytes.NewReader(data))
+			if gzipErr != nil {
+				return nil, fmt.Errorf("read incremental archive %s: %w", incremental.name, gzipErr)
+			}
+			tarReader := tar.NewReader(reader)
+			for {
+				header, nextErr := tarReader.Next()
+				if nextErr != nil {
+					if nextErr != io.EOF {
+						_ = reader.Close()
+						return nil, fmt.Errorf("read incremental manifest %s: %w", incremental.name, nextErr)
+					}
+					break
+				}
+				if header.Name == manifestEntryName {
+					var manifest Manifest
+					if err := json.NewDecoder(io.LimitReader(tarReader, 1<<20)).Decode(&manifest); err != nil {
+						_ = reader.Close()
+						return nil, fmt.Errorf("read incremental manifest %s: %w", incremental.name, err)
+					}
+					base = manifest.BaseBackup
+					break
+				}
+			}
+			if err := reader.Close(); err != nil {
+				return nil, err
+			}
+		}
+		if base != "" {
+			if filepath.Base(base) != base || strings.ContainsAny(base, `/\\`) {
+				return nil, fmt.Errorf("invalid incremental base name in %s", incremental.name)
+			}
+			protected[base] = true
+		}
+	}
+	return protected, nil
 }

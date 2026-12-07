@@ -105,6 +105,52 @@ func TestSQLiteStoreTreatsIntegrityCheckAsReadOnly(t *testing.T) {
 	}
 }
 
+func TestSQLiteSnapshotUsesWriteHandleAndRejectsUnsafeTargets(t *testing.T) {
+	sourcePath := filepath.Join(t.TempDir(), "source.db")
+	store, err := OpenSQLite(sourcePath, 1)
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), "CREATE TABLE snapshot_data (value TEXT NOT NULL)")
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(context.Background(), "INSERT INTO snapshot_data (value) VALUES (?)", "captured")
+		return err
+	}); err != nil {
+		t.Fatalf("seed database: %v", err)
+	}
+
+	destination := filepath.Join(t.TempDir(), "snapshot.db")
+	if err := store.SnapshotSQLite(context.Background(), destination); err != nil {
+		t.Fatalf("SnapshotSQLite: %v", err)
+	}
+	snapshot, err := OpenSQLite(destination, 1)
+	if err != nil {
+		t.Fatalf("open snapshot: %v", err)
+	}
+	var value string
+	if err := snapshot.QueryRowContext(context.Background(), "SELECT value FROM snapshot_data").Scan(&value); err != nil {
+		_ = snapshot.Close()
+		t.Fatalf("read snapshot: %v", err)
+	}
+	if value != "captured" {
+		_ = snapshot.Close()
+		t.Fatalf("snapshot value = %q, want captured", value)
+	}
+	if err := snapshot.Close(); err != nil {
+		t.Fatalf("close snapshot: %v", err)
+	}
+	if err := store.SnapshotSQLite(context.Background(), sourcePath); err == nil {
+		t.Fatal("SnapshotSQLite accepted its source file as the destination")
+	}
+	if err := store.SnapshotSQLite(context.Background(), destination); err == nil {
+		t.Fatal("SnapshotSQLite overwrote an existing destination")
+	}
+}
+
 func TestSQLiteStoreConcurrentReadersAndWriters(t *testing.T) {
 	store, err := OpenSQLite(filepath.Join(t.TempDir(), "concurrent.db"), 25)
 	if err != nil {
@@ -122,7 +168,7 @@ func TestSQLiteStoreConcurrentReadersAndWriters(t *testing.T) {
 		t.Fatalf("create table: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	errCh := make(chan error, 40)
 	var workers sync.WaitGroup
@@ -130,7 +176,7 @@ func TestSQLiteStoreConcurrentReadersAndWriters(t *testing.T) {
 		workers.Add(1)
 		go func(worker int) {
 			defer workers.Done()
-			for ctx.Err() == nil {
+			for write := 0; write < 50 && ctx.Err() == nil; write++ {
 				err := store.Write(ctx, func(tx *sql.Tx) error {
 					_, err := tx.ExecContext(ctx, "INSERT INTO writes (value) VALUES (?)", fmt.Sprintf("writer-%d", worker))
 					return err
@@ -148,7 +194,7 @@ func TestSQLiteStoreConcurrentReadersAndWriters(t *testing.T) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			for ctx.Err() == nil {
+			for read := 0; read < 100 && ctx.Err() == nil; read++ {
 				reader, err := store.Read(ctx)
 				if err != nil {
 					if ctx.Err() == nil {

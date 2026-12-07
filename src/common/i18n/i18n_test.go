@@ -118,6 +118,26 @@ func TestNewI18n_ErrorPath(t *testing.T) {
 	}
 }
 
+func TestEmbeddedI18nProvidesConfiguredLocaleAndLocaleJSON(t *testing.T) {
+	instance, err := NewEmbeddedI18n("fr")
+	if err != nil {
+		t.Fatalf("NewEmbeddedI18n() error = %v", err)
+	}
+	if !instance.IsSupported("fr") || instance.GetDefaultLanguage() != "fr" {
+		t.Fatalf("embedded i18n does not use French as its configured default")
+	}
+	data, err := EmbeddedLocaleJSON("fr")
+	if err != nil {
+		t.Fatalf("EmbeddedLocaleJSON(fr) error = %v", err)
+	}
+	if len(data) == 0 || !json.Valid(data) {
+		t.Fatal("EmbeddedLocaleJSON(fr) did not return valid locale JSON")
+	}
+	if _, err := EmbeddedLocaleJSON("../en"); err == nil {
+		t.Fatal("EmbeddedLocaleJSON accepted a path instead of a registered locale")
+	}
+}
+
 func TestT(t *testing.T) {
 	i := newRealI18n(t, "en")
 

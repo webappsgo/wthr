@@ -1,12 +1,16 @@
 package server
 
 import (
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"html/template"
 	"io/fs"
 	"strings"
+	"time"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/buildstamp"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
@@ -36,6 +40,20 @@ func GetStaticSubFS() (fs.FS, error) {
 	return fs.Sub(staticFS, "static")
 }
 
+// RuntimeCSSAsset returns a URL keyed by the build and runtime CSS inputs.
+func RuntimeCSSAsset() string {
+	duration, warningDuration := 3, 5
+	accent := ""
+	if cfg := config.GetGlobalConfig(); cfg != nil {
+		duration = cfg.Server.Notifications.WebUI.Duration
+		warningDuration = cfg.Server.Notifications.WebUI.WarningDuration
+		accent = cfg.Web.UI.Accent
+	}
+	stamp := fmt.Sprintf("%s:%d:%d:%s", buildstamp.Stamp(), duration, warningDuration, accent)
+	digest := sha256.Sum256([]byte(stamp))
+	return "/static/css/runtime.css?v=" + hex.EncodeToString(digest[:12])
+}
+
 // LoadTemplates loads all templates from the embedded filesystem
 //
 // The templates reference a shared set of helper functions (upper, lower,
@@ -50,9 +68,12 @@ func LoadTemplates() (*template.Template, error) {
 		"nextTheme": NextTheme,
 		"dict":      TemplateDict,
 		// Placeholder: main registers the real {baseurl}-aware path helper
-		"path":  func(p string) string { return p },
-		"asset": buildstamp.Asset,
-		"title": func(s string) string { return cases.Title(language.English).String(s) },
+		"path":             func(p string) string { return p },
+		"asset":            buildstamp.Asset,
+		"runtimeCSSAsset":  RuntimeCSSAsset,
+		"timestampRFC3339": func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
+		"formatTimestamp":  func(value time.Time, _ string) string { return value.UTC().Format(time.RFC3339) },
+		"title":            func(s string) string { return cases.Title(language.English).String(s) },
 		"add": func(a, b int) int {
 			return a + b
 		},

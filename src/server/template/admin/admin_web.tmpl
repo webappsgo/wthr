@@ -6,7 +6,7 @@
 
             <div class="content-header">
                 <header class="page-header"><h1 class="page-title">🌐 {{t $lang "admin.web.title"}}</h1></header>
-                <p class="subtitle">{{t $lang "admin.web.subtitle"}}</p>
+                <p class="page-header-subtitle">{{t $lang "admin.web.subtitle"}}</p>
             </div>
 
             {{template "flash" .}}
@@ -64,18 +64,18 @@
                     <form id="robots-form" class="settings-form" method="post" action="{{if .admin_path}}{{.admin_path}}{{else}}/server/administration{{end}}/web/robots">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <div class="form-group">
-                            <label for="robots_allow">{{t $lang "admin.web.robots_allow_label"}}</label>
-                            <textarea id="robots_allow" name="allow" class="form-control code-editor" rows="4" aria-describedby="robots_allow_help" spellcheck="false">{{.RobotsAllow}}</textarea>
-                            <small id="robots_allow_help" class="form-text">{{t $lang "admin.web.robots_allow_help"}}</small>
+                            <label for="robots_allow" class="form-group-label">{{t $lang "admin.web.robots_allow_label"}}</label>
+                            <textarea id="robots_allow" name="allow" class="code-editor input" rows="4" aria-describedby="robots_allow_help" spellcheck="false">{{.RobotsAllow}}</textarea>
+                            <small id="robots_allow_help" class="form-text form-group-help">{{t $lang "admin.web.robots_allow_help"}}</small>
                         </div>
                         <div class="form-group">
-                            <label for="robots_deny">{{t $lang "admin.web.robots_deny_label"}}</label>
-                            <textarea id="robots_deny" name="deny" class="form-control code-editor" rows="4" aria-describedby="robots_deny_help" spellcheck="false">{{.RobotsDeny}}</textarea>
-                            <small id="robots_deny_help" class="form-text">{{t $lang "admin.web.robots_deny_help"}}</small>
+                            <label for="robots_deny" class="form-group-label">{{t $lang "admin.web.robots_deny_label"}}</label>
+                            <textarea id="robots_deny" name="deny" class="code-editor input" rows="4" aria-describedby="robots_deny_help" spellcheck="false">{{.RobotsDeny}}</textarea>
+                            <small id="robots_deny_help" class="form-text form-group-help">{{t $lang "admin.web.robots_deny_help"}}</small>
                         </div>
                         <div class="form-group">
-                            <label for="robots_preview">{{t $lang "admin.web.robots_preview_label"}}</label>
-                            <textarea id="robots_preview" class="form-control code-editor" rows="7" readonly spellcheck="false">{{.RobotsPreview}}</textarea>
+                            <label for="robots_preview" class="form-group-label">{{t $lang "admin.web.robots_preview_label"}}</label>
+                            <textarea id="robots_preview" class="code-editor input" rows="7" readonly spellcheck="false">{{.RobotsPreview}}</textarea>
                         </div>
 
                         <div class="button-group">
@@ -99,14 +99,14 @@
                     <form id="feeds-form" class="settings-form" method="post" action="{{if .admin_path}}{{.admin_path}}{{else}}/server/administration{{end}}/web/feeds">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <div class="form-group">
-                            <label for="feed_max_items">{{t $lang "admin.web.feed_max_items_label"}}</label>
-                            <input type="number" id="feed_max_items" name="max_items" class="form-control" min="1" max="{{.FeedMaxLimit}}" value="{{.FeedMaxItems}}" required aria-describedby="feed_max_items_help">
-                            <small id="feed_max_items_help" class="form-text">{{t $lang "admin.web.feed_max_items_help"}}</small>
+                            <label for="feed_max_items" class="form-group-label">{{t $lang "admin.web.feed_max_items_label"}}</label>
+                            <input type="number" id="feed_max_items" name="max_items" class="input" min="1" max="{{.FeedMaxLimit}}" value="{{.FeedMaxItems}}" required aria-describedby="feed_max_items_help">
+                            <small id="feed_max_items_help" class="form-text form-group-help">{{t $lang "admin.web.feed_max_items_help"}}</small>
                         </div>
                         <div class="form-group">
-                            <label for="feed_title">{{t $lang "admin.web.feed_title_label"}}</label>
-                            <input type="text" id="feed_title" name="title" class="form-control" maxlength="140" value="{{.FeedTitle}}" aria-describedby="feed_title_help">
-                            <small id="feed_title_help" class="form-text">{{t $lang "admin.web.feed_title_help"}}</small>
+                            <label for="feed_title" class="form-group-label">{{t $lang "admin.web.feed_title_label"}}</label>
+                            <input type="text" id="feed_title" name="title" class="input" maxlength="140" value="{{.FeedTitle}}" aria-describedby="feed_title_help">
+                            <small id="feed_title_help" class="form-text form-group-help">{{t $lang "admin.web.feed_title_help"}}</small>
                         </div>
                         <div class="button-group">
                             <button type="submit" class="btn btn-primary">💾 {{t $lang "admin.web.feeds_save_action"}}</button>
@@ -124,20 +124,20 @@
                     <form id="cors-form" class="settings-form" method="post" action="{{if .admin_path}}{{.admin_path}}{{else}}/server/administration{{end}}/web/cors">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <div class="form-group">
-                            <label for="cors_allow_all">
-                                <input type="checkbox" id="cors_allow_all" name="allow_all" value="on"{{if .CORS.AllowAll}} checked{{end}} aria-describedby="cors_allow_all_help">
+                            <label for="cors_allow_all" class="form-group-label">
+                                <input type="checkbox" id="cors_allow_all" name="allow_all" value="on"{{if .CORS.AllowAll}} checked{{end}} aria-describedby="cors_allow_all_help" class="input">
                                 {{t $lang "admin.web.cors_allow_all_label"}}
                             </label>
-                            <small id="cors_allow_all_help" class="form-text">{{t $lang "admin.web.cors_allow_all_help"}}</small>
+                            <small id="cors_allow_all_help" class="form-text form-group-help">{{t $lang "admin.web.cors_allow_all_help"}}</small>
                         </div>
                         <div class="form-group">
-                            <label for="cors_origins">{{t $lang "admin.web.cors_origins_label"}}</label>
-                            <textarea id="cors_origins" name="origins" class="form-control" rows="3" aria-describedby="cors_origins_help">{{.CORS.Origins}}</textarea>
-                            <small id="cors_origins_help" class="form-text">{{t $lang "admin.web.cors_origins_help"}}</small>
+                            <label for="cors_origins" class="form-group-label">{{t $lang "admin.web.cors_origins_label"}}</label>
+                            <textarea id="cors_origins" name="origins" class="input" rows="3" aria-describedby="cors_origins_help">{{.CORS.Origins}}</textarea>
+                            <small id="cors_origins_help" class="form-text form-group-help">{{t $lang "admin.web.cors_origins_help"}}</small>
                         </div>
                         <div class="form-group">
                             <p id="cors_preview_label">{{t $lang "admin.web.cors_preview_label"}}</p>
-                            <pre class="code-preview" aria-labelledby="cors_preview_label">{{range $name, $value := .CORS.Preview}}{{$name}}: {{$value}}
+                            <pre class="code-block" aria-labelledby="cors_preview_label">{{range $name, $value := .CORS.Preview}}{{$name}}: {{$value}}
 {{else}}{{t $lang "admin.web.cors_preview_empty"}}
 {{end}}</pre>
                         </div>
@@ -163,69 +163,69 @@
                     <form id="security-txt-form" class="settings-form" method="post" action="{{if .admin_path}}{{.admin_path}}{{else}}/server/administration{{end}}/web/security">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <div class="form-group">
-                            <label for="security_contact">
+                            <label for="security_contact" class="form-group-label">
                                 {{t $lang "admin.web.contact_label"}} <span class="required" aria-label="{{t $lang "admin.web.required_field_aria"}}">*</span>
                             </label>
                             <input
                                 type="text"
                                 id="security_contact"
                                 name="security.contact"
-                                class="form-control"
+                                class="input"
                                 value="{{.SecurityContact}}"
                                 placeholder="security@wthr.top, https://wthr.top/security"
                                 required
                                 aria-required="true"
                                 aria-describedby="security_contact_help"
                             >
-                            <small id="security_contact_help" class="form-text">
+                            <small id="security_contact_help" class="form-text form-group-help">
                                 {{t $lang "admin.web.contact_help"}}
                             </small>
                         </div>
 
                         <div class="form-group">
-                            <label for="security_languages">{{t $lang "admin.web.languages_label"}}</label>
+                            <label for="security_languages" class="form-group-label">{{t $lang "admin.web.languages_label"}}</label>
                             <input
                                 type="text"
                                 id="security_languages"
                                 name="security.languages"
-                                class="form-control"
+                                class="input"
                                 value="{{.SecurityLanguages}}"
                                 placeholder="en, es, fr"
                                 aria-describedby="security_languages_help"
                             >
-                            <small id="security_languages_help" class="form-text">
+                            <small id="security_languages_help" class="form-text form-group-help">
                                 {{t $lang "admin.web.languages_help"}}
                             </small>
                         </div>
 
                         <div class="form-group">
-                            <label for="security_report_url">{{t $lang "admin.web.report_url_label"}}</label>
+                            <label for="security_report_url" class="form-group-label">{{t $lang "admin.web.report_url_label"}}</label>
                             <input
                                 type="url"
                                 id="security_report_url"
                                 name="web.security.report_url"
-                                class="form-control"
+                                class="input"
                                 value="{{.SecurityPolicy}}"
                                 placeholder="https://github.com/{{.server.GitOrg}}/{{.server.GitRepo}}/security/advisories/new"
                                 aria-describedby="security_report_url_help"
                             >
-                            <small id="security_report_url_help" class="form-text">
+                            <small id="security_report_url_help" class="form-text form-group-help">
                                 {{t $lang "admin.web.report_url_help"}}
                             </small>
                         </div>
 
                         <div class="form-group">
-                            <label for="security_keyservers">{{t $lang "admin.web.keyservers_label"}}</label>
+                            <label for="security_keyservers" class="form-group-label">{{t $lang "admin.web.keyservers_label"}}</label>
                             <input
                                 type="text"
                                 id="security_keyservers"
                                 name="web.security.keyservers"
-                                class="form-control"
+                                class="input"
                                 value="{{.SecurityEncryption}}"
                                 placeholder="https://keys.openpgp.org"
                                 aria-describedby="security_keyservers_help"
                             >
-                            <small id="security_keyservers_help" class="form-text">
+                            <small id="security_keyservers_help" class="form-text form-group-help">
                                 {{t $lang "admin.web.keyservers_help"}}
                             </small>
                         </div>

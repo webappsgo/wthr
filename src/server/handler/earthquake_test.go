@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"bytes"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -8,7 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/server"
+	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/service"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 func newEarthquakeTestContext(target string) (*http.Request, *httptest.ResponseRecorder) {
@@ -67,6 +74,139 @@ func TestEarthquakeHandler_HandleEarthquakeDetail_MissingID(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "Earthquake ID required") {
 		t.Errorf("body = %q, want it to mention the missing ID", w.Body.String())
+	}
+}
+
+func TestEarthquakeHandler_HandleEarthquakeDetail_RendersBrowserPage(t *testing.T) {
+	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/all_week.geojson":
+			_, _ = w.Write([]byte(`{"type":"FeatureCollection","metadata":{"status":200,"count":0},"features":[]}`))
+		case "/all_day.geojson":
+			_, _ = w.Write([]byte(`{"type":"FeatureCollection","metadata":{"status":200,"count":1},"features":[{"id":"event-1","properties":{"mag":4.5,"place":"Test earthquake","time":1700000001000,"updated":1700000002000,"url":"https://example.test/event-1","status":"reviewed","tsunami":0,"magType":"mb","type":"earthquake"},"geometry":{"coordinates":[-122,37,10.5]}}]}`))
+		default:
+			t.Errorf("unexpected earthquake feed path %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(feed.Close)
+
+	templates, err := server.LoadTemplates()
+	if err != nil {
+		t.Fatalf("load templates: %v", err)
+	}
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, r *http.Request, status int, name string, data map[string]interface{}) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(status)
+		var page bytes.Buffer
+		if err := templates.ExecuteTemplate(&page, name, util.TemplateData(r, data)); err != nil {
+			t.Errorf("render %s: %v", name, err)
+			return
+		}
+		_, _ = w.Write(page.Bytes())
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	h := NewEarthquakeHandler(service.NewEarthquakeServiceWithClient(feed.Client(), feed.URL), nil, nil)
+	router := chi.NewRouter()
+	router.Get("/earthquakes/detail/{id}", h.HandleEarthquakeDetail)
+	request := httptest.NewRequest(http.MethodGet, "/earthquakes/detail/event-1?feed=invalid-feed", nil)
+	request.Header.Set("Accept", "text/html")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", response.Code, http.StatusOK, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), "Test earthquake") || strings.Contains(response.Body.String(), "Internal Server Error") {
+		t.Fatalf("detail page did not render the earthquake successfully: %s", response.Body.String())
+	}
+}
+
+func TestEarthquakeHandlersHideUpstreamErrors(t *testing.T) {
+	handler := NewEarthquakeHandler(service.NewEarthquakeServiceWithClient(http.DefaultClient, "http://127.0.0.1"), nil, nil)
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, data map[string]interface{}) {
+		w.WriteHeader(status)
+		_, _ = fmt.Fprint(w, data["error"])
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	router := chi.NewRouter()
+	router.Get("/earthquakes/detail/{id}", handler.HandleEarthquakeDetail)
+	request := httptest.NewRequest(http.MethodGet, "/earthquakes/detail/event-1?feed=invalid-upstream-detail", nil)
+	request.Header.Set("Accept", "text/html")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("detail status = %d, want 503", response.Code)
+	}
+	if !strings.Contains(response.Body.String(), "earthquake feed") {
+		t.Fatalf("detail response did not explain the upstream failure: %q", response.Body.String())
+	}
+	if response.Header().Get("Retry-After") != "60" {
+		t.Fatalf("detail Retry-After = %q, want 60", response.Header().Get("Retry-After"))
+	}
+	if strings.Contains(response.Body.String(), "invalid-upstream-detail") {
+		t.Fatalf("detail response leaked upstream error: %q", response.Body.String())
+	}
+
+	apiRequest := httptest.NewRequest(http.MethodGet, "/api/v1/earthquakes?feed=invalid-upstream-detail", nil)
+	apiResponse := httptest.NewRecorder()
+	handler.HandleEarthquakeAPI(apiResponse, apiRequest)
+	if apiResponse.Code != http.StatusServiceUnavailable {
+		t.Fatalf("API status = %d, want 503", apiResponse.Code)
+	}
+	if !strings.Contains(apiResponse.Body.String(), "earthquake feed") {
+		t.Fatalf("API response did not explain the upstream failure: %q", apiResponse.Body.String())
+	}
+	if strings.Contains(apiResponse.Body.String(), "invalid-upstream-detail") {
+		t.Fatalf("API response leaked upstream error: %q", apiResponse.Body.String())
+	}
+}
+
+func TestEarthquakeHandlersEnforceGeoIPContentRestrictions(t *testing.T) {
+	previousConfig := config.GetGlobalConfig()
+	cfg := &config.AppConfig{}
+	cfg.Server.GeoIP.ContentRestrictions = map[string][]string{"US": {"earthquake:event-1"}}
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+
+	handler := NewEarthquakeHandler(nil, nil, nil)
+	router := chi.NewRouter()
+	router.With(middleware.GeoIPCountryBlocker(func(string) (string, error) { return "US", nil })).Get("/earthquakes/{id}", handler.HandleEarthquakeByIDAPI)
+	router.With(middleware.GeoIPCountryBlocker(func(string) (string, error) { return "US", nil })).Get("/earthquakes/detail/{id}", handler.HandleEarthquakeDetail)
+	previousRenderer := middleware.RenderHTML
+	renderedTemplate := ""
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, _ map[string]interface{}) {
+		renderedTemplate = name
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	for _, target := range []string{"/earthquakes/event-1", "/earthquakes/detail/event-1"} {
+		t.Run(target, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodGet, target, nil)
+			request.RemoteAddr = "8.8.8.8:4567"
+			request.Header.Set("Accept", "application/json")
+			if strings.Contains(target, "/detail/") {
+				request.Header.Set("Accept", "text/html")
+			}
+			router.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want %d; body=%s", recorder.Code, http.StatusForbidden, recorder.Body.String())
+			}
+			if strings.Contains(target, "/detail/") {
+				if renderedTemplate != "page/error.tmpl" {
+					t.Fatalf("rendered template = %q, want page/error.tmpl", renderedTemplate)
+				}
+			} else if !strings.Contains(recorder.Body.String(), ErrForbidden) {
+				t.Fatalf("body = %q, want a location policy error", recorder.Body.String())
+			}
+		})
 	}
 }
 

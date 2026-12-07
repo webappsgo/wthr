@@ -40,20 +40,22 @@ type pendingSAMLLogin struct {
 }
 
 type pendingSAMLIdentity struct {
-	Provider        string
-	ExternalID      string
-	NameID          string
-	Email           string
-	Name            string
-	Username        string
-	Groups          []string
-	Role            string
-	IsAdmin         bool
-	RequireAdminMFA bool
-	AdminID         int64
-	SessionIndex    string
-	APIRelayState   string
-	Expires         time.Time
+	Provider         string
+	ProviderType     string
+	ExternalID       string
+	NameID           string
+	Email            string
+	Name             string
+	Username         string
+	Groups           []string
+	Role             string
+	IsAdmin          bool
+	RequireAdminMFA  bool
+	AdminID          int64
+	SessionIndex     string
+	APIRelayState    string
+	OIDCAPIRequestID string
+	Expires          time.Time
 }
 
 // SAMLAuthHandler implements browser SSO and shares the existing external
@@ -349,7 +351,7 @@ func (h *SAMLAuthHandler) Metadata(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "SAML metadata is unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	data, err := service.MarshalSAMLMetadata(sp)
+	data, err := service.MarshalSAMLMetadataWithPreviousCertificate(sp, cfg.ActivePreviousSPCertificate(time.Now()))
 	if err != nil {
 		http.Error(w, "SAML metadata is unavailable", http.StatusInternalServerError)
 		return
@@ -591,6 +593,22 @@ func (h *SAMLAuthHandler) beginSAMLAdminMFA(w http.ResponseWriter, r *http.Reque
 
 func (h *SAMLAuthHandler) ShowExternalUsername(w http.ResponseWriter, r *http.Request) {
 	pending, ok := h.pendingIdentity(r)
+	if requestID := r.URL.Query().Get("request_id"); requestID != "" && (!ok || pending.OIDCAPIRequestID != requestID) {
+		ok = false
+		h.mu.Lock()
+		for token, candidate := range h.identities {
+			if candidate.OIDCAPIRequestID == requestID && time.Now().Before(candidate.Expires) {
+				pending, ok = candidate, true
+				http.SetCookie(w, &http.Cookie{Name: "saml_pending_identity", Value: token, Path: "/server/auth/external/username", MaxAge: 600, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
+				break
+			}
+		}
+		h.mu.Unlock()
+		if ok {
+			http.Redirect(w, r, "/server/auth/external/username", http.StatusSeeOther)
+			return
+		}
+	}
 	if !ok {
 		h.OIDC.ShowExternalUsername(w, r)
 		return
@@ -647,13 +665,28 @@ func (h *SAMLAuthHandler) CompleteExternalUsername(w http.ResponseWriter, r *htt
 		name = username
 	}
 	role := pending.Role
+	var roleErr error
 	if role == "" {
-		role = "user"
+		role, roleErr = models.ConfiguredDefaultRole()
+		if roleErr != nil {
+			h.failed(w, r, pending.Provider)
+			return
+		}
+	}
+	role, roleErr = models.NormalizeRoleName(role)
+	if roleErr != nil {
+		h.failed(w, r, pending.Provider)
+		return
+	}
+	roleID, roleErr := (&models.RoleModel{Store: usersDB}).IDByName(role)
+	if roleErr != nil {
+		h.failed(w, r, pending.Provider)
+		return
 	}
 	var userID int64
 	writeStage := "user"
 	err = usersDB.Write(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `INSERT INTO users (username,email,display_name,password_hash,role,is_active,created_at,updated_at) VALUES (?,?,?,?,?,1,?,?)`, username, email, name, hash, role, now, now)
+		result, err := tx.ExecContext(ctx, `INSERT INTO users (username,email,display_name,password_hash,role,role_id,is_active,created_at,updated_at) VALUES (?,?,?,?,?,?,1,?,?)`, username, email, name, hash, role, roleID, now, now)
 		if err != nil {
 			return err
 		}
@@ -740,6 +773,14 @@ func (h *SAMLAuthHandler) completeSAMLAdminUsername(w http.ResponseWriter, r *ht
 	if err != nil {
 		middleware.RenderHTML(w, r, http.StatusConflict, "page/external_username.tmpl", util.TemplateData(r, map[string]interface{}{"title": "Choose your username", "username": suggestSAMLAdminUsername(r.Context(), db, username), "IsAdmin": true, "error": Translate(r, "errors.auth.external_admin_create_failed")}))
 		return
+	}
+	if !requiresEmailVerification() {
+		if err := setAdminEmailVerified(db, admin.ID); err != nil {
+			_ = (&models.AdminModel{Store: db}).DeleteAdminAccount(admin.ID)
+			h.failed(w, r, pending.Provider)
+			return
+		}
+		admin.EmailVerified = true
 	}
 	groups, _ := json.Marshal(pending.Groups)
 	now := dbtime.FormatSQLTimestamp(time.Now())
@@ -840,12 +881,16 @@ func (h *SAMLAuthHandler) syncMapping(ctx context.Context, db *database.Store, u
 	if _, err := database.ExecContext(ctx, db, database.TimeoutWrite, `UPDATE user_saml_mappings SET email=?,name=?,groups_json=?,last_sync_at=? WHERE provider_name=? AND external_id=? AND user_id=?`, email, name, string(b), now, provider, externalID, userID); err != nil {
 		return err
 	}
-	_, err := database.ExecContext(ctx, db, database.TimeoutWrite, `UPDATE users SET role=?,updated_at=? WHERE id=?`, role, now, userID)
+	roleID, err := (&models.RoleModel{Store: db}).IDByName(role)
+	if err != nil {
+		return err
+	}
+	_, err = database.ExecContext(ctx, db, database.TimeoutWrite, `UPDATE users SET role=?,role_id=?,updated_at=? WHERE id=?`, role, roleID, now, userID)
 	return err
 }
 func (h *SAMLAuthHandler) createSAMLUserSession(w http.ResponseWriter, r *http.Request, db *database.Store, userID int64, identity pendingSAMLIdentity) {
 	duration := middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge
-	session, err := (&models.UserSessionModel{Store: db}).CreateSession(userID, util.TrustedGetClientIP(r), r.UserAgent(), duration)
+	session, err := (&models.UserSessionModel{Store: db}).CreateSessionWithSource(userID, util.TrustedGetClientIP(r), r.UserAgent(), duration, "saml:"+identity.Provider)
 	if err != nil {
 		http.Error(w, "Could not create session", http.StatusInternalServerError)
 		return
@@ -884,20 +929,32 @@ func (h *SAMLAuthHandler) createSAMLUserSession(w http.ResponseWriter, r *http.R
 
 func (h *SAMLAuthHandler) createAdminSession(w http.ResponseWriter, r *http.Request, db *database.Store, admin *models.Admin, identity pendingSAMLIdentity) {
 	duration := middleware.SessionSettingsFor(middleware.SessionAccountAdmin).MaxAge
-	session, err := (&models.AdminSessionModel{Store: database.GetServerStore()}).CreateSession(admin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration)
+	providerType := identity.ProviderType
+	if providerType == "" {
+		providerType = "saml"
+	}
+	groupsJSON, _ := json.Marshal(identity.Groups)
+	now := dbtime.FormatSQLTimestamp(time.Now())
+	if _, err := database.ExecContext(r.Context(), db, database.TimeoutWrite, `UPDATE admins SET source=?,external_id=?,groups_json=?,last_sync_at=?,updated_at=? WHERE id=?`, providerType+":"+identity.Provider, identity.ExternalID, string(groupsJSON), now, now, admin.ID); err != nil {
+		http.Error(w, "Could not synchronize admin identity", http.StatusInternalServerError)
+		return
+	}
+	session, err := (&models.AdminSessionModel{Store: database.GetServerStore()}).CreateSessionWithSource(admin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration, providerType+":"+identity.Provider)
 	if err != nil {
 		http.Error(w, "Could not create admin session", http.StatusInternalServerError)
 		return
 	}
-	nameID := identity.NameID
-	if nameID == "" {
-		nameID = identity.ExternalID
-	}
-	_, err = database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `INSERT INTO admin_saml_sessions(session_id,provider_name,external_id,name_id,session_index) VALUES(?,?,?,?,?)`, session.ID, identity.Provider, identity.ExternalID, nameID, identity.SessionIndex)
-	if err != nil {
-		_ = (&models.AdminSessionModel{Store: database.GetServerStore()}).DeleteSession(session.SessionID)
-		http.Error(w, "Could not create admin session", http.StatusInternalServerError)
-		return
+	if providerType == "saml" {
+		nameID := identity.NameID
+		if nameID == "" {
+			nameID = identity.ExternalID
+		}
+		_, err = database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `INSERT INTO admin_saml_sessions(session_id,provider_name,external_id,name_id,session_index) VALUES(?,?,?,?,?)`, session.ID, identity.Provider, identity.ExternalID, nameID, identity.SessionIndex)
+		if err != nil {
+			_ = (&models.AdminSessionModel{Store: database.GetServerStore()}).DeleteSession(session.SessionID)
+			http.Error(w, "Could not create admin session", http.StatusInternalServerError)
+			return
+		}
 	}
 	code, err := markSAMLAPIRequest(r.Context(), identity.APIRelayState, session.SessionID)
 	if err != nil {
@@ -907,6 +964,24 @@ func (h *SAMLAuthHandler) createAdminSession(w http.ResponseWriter, r *http.Requ
 	}
 	_ = (&models.AdminModel{Store: db}).UpdateLastLogin(admin.ID)
 	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountAdmin, session.SessionID, duration))
+	if identity.OIDCAPIRequestID != "" && h.OIDC != nil {
+		h.OIDC.pendingMu.Lock()
+		request := h.OIDC.apiRequests[identity.OIDCAPIRequestID]
+		h.OIDC.pendingMu.Unlock()
+		code, ok := h.OIDC.completeOIDCAPIRequest(identity.OIDCAPIRequestID, session.SessionID, false)
+		if !ok {
+			_ = (&models.AdminSessionModel{Store: database.GetServerStore()}).DeleteSession(session.SessionID)
+			http.Error(w, "The sign-in request expired", http.StatusGone)
+			return
+		}
+		h.OIDC.consumePendingIdentity(r)
+		if request != nil {
+			renderOIDCAPIReturn(w, r, identity.Provider, identity.OIDCAPIRequestID, code)
+			return
+		}
+		http.Error(w, "The sign-in request expired", http.StatusGone)
+		return
+	}
 	if identity.APIRelayState != "" {
 		h.renderSAMLAPIComplete(w, r, identity.APIRelayState, code)
 		return

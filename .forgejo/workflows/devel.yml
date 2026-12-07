@@ -12,7 +12,7 @@ on:
 
 concurrency:
   group: devel-${{ forgejo.ref }}-${{ forgejo.event_name }}
-  cancel-in-progress: ${{ forgejo.ref == 'refs/heads/main' || forgejo.ref == 'refs/heads/master' || forgejo.ref == 'refs/heads/devel' || forgejo.ref == 'refs/heads/dev' || forgejo.ref == 'refs/heads/beta' }}
+  cancel-in-progress: ${{ forgejo.ref == 'refs/heads/main' || forgejo.ref == 'refs/heads/master' }}
 
 permissions:
   contents: read
@@ -81,6 +81,8 @@ jobs:
             echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> $FORGEJO_ENV
           fi
 
+      - name: Check generated API snapshots
+        run: PROJECT_TMP_DIR=/tmp/webappsgo/wthr go run ./src/swagger/generate --check
       - name: Build server
         env:
           GOOS: ${{ matrix.goos }}

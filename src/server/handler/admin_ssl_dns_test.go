@@ -10,13 +10,11 @@ import (
 	"testing"
 
 	"github.com/webappsgo/wthr/src/config"
-	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
 
 const dnsHandlerKey = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 
-// withDNSConfig installs a global config backed by a server.yml in a temporary directory.
 func withDNSConfig(t *testing.T) *config.AppConfig {
 	t.Helper()
 	dir := t.TempDir()
@@ -38,133 +36,113 @@ func dnsRequest(method, path, body string) *http.Request {
 	return req
 }
 
-func TestSaveDNSSettingsSealsCredentialsAndMasksTheView(t *testing.T) {
+func TestGetDNSCredentialsReturnsNamesAndSetStateOnly(t *testing.T) {
 	cfg := withDNSConfig(t)
-	db := newTestServerDB(t)
-	h := NewSSLHandler(t.TempDir(), storeForDB(db), "")
-
-	if err := service.MarkDNSValidated(storeForDB(db)); err != nil {
+	sealed, err := util.SealDNSCredential(dnsHandlerKey, "private-token")
+	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Server.SSL.LetsEncrypt.DNSProvider = "cloudflare"
+	cfg.Server.SSL.LetsEncrypt.DNSCredentials = map[string]string{"CF_DNS_API_TOKEN": sealed}
+	h := NewSSLHandler(t.TempDir(), storeForDB(newTestServerDB(t)), "")
 	rec := httptest.NewRecorder()
-	h.SaveDNSSettings(rec, dnsRequest(http.MethodPut, "/dns", `{"provider":"cloudflare","credentials":{"CF_DNS_API_TOKEN":"plain-token"}}`))
+	h.GetDNSCredentials(rec, httptest.NewRequest(http.MethodGet, "/dns-credentials", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), "plain-token") {
-		t.Error("the response must never carry a credential value")
+	if strings.Contains(rec.Body.String(), "private-token") || strings.Contains(rec.Body.String(), sealed) {
+		t.Fatalf("credential value appeared in response: %s", rec.Body.String())
 	}
-	stored := cfg.Server.SSL.LetsEncrypt.DNSCredentials["CF_DNS_API_TOKEN"]
-	if !strings.HasPrefix(stored, util.DNSCredentialPrefix) {
-		t.Errorf("stored value is not sealed: %q", stored)
+	var response struct {
+		Provider  string                  `json:"provider"`
+		Variables []dnsCredentialVariable `json:"variables"`
 	}
-	if _, ok := service.DNSValidatedAt(storeForDB(db)); ok {
-		t.Error("changing the credentials must clear dns_validated_at")
-	}
-
-	serverFile, err := os.ReadFile(filepath.Join(os.Getenv("CONFIG_DIR"), "server.yml"))
-	if err != nil || strings.Contains(string(serverFile), "plain-token") || strings.Contains(string(serverFile), "enc:v1:") {
-		t.Errorf("server.yml must not carry DNS credentials: %v\n%s", err, serverFile)
-	}
-	secretsFile, err := os.ReadFile(filepath.Join(os.Getenv("CONFIG_DIR"), "secrets.yml"))
-	if err != nil || strings.Contains(string(secretsFile), "plain-token") || !strings.Contains(string(secretsFile), "enc:v1:") {
-		t.Errorf("secrets.yml must hold only the sealed DNS credential: %v\n%s", err, secretsFile)
-	}
-
-	rec = httptest.NewRecorder()
-	h.GetDNSSettings(rec, httptest.NewRequest(http.MethodGet, "/dns", nil))
-	var view dnsSettingsView
-	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if view.Credentials["CF_DNS_API_TOKEN"] != util.DNSCredentialMask || view.Provider != "cloudflare" || len(view.Providers) < 100 {
-		t.Errorf("view = %+v", view)
+	if response.Provider != "cloudflare" || len(response.Variables) != 3 {
+		t.Fatalf("unexpected response: %+v", response)
+	}
+	states := make(map[string]bool)
+	for _, variable := range response.Variables {
+		states[variable.Name] = variable.Set
+	}
+	if !states["CF_DNS_API_TOKEN"] || states["CF_API_EMAIL"] || states["CF_API_KEY"] {
+		t.Fatalf("unexpected variable state: %+v", states)
 	}
 }
 
-func TestSaveDNSSettingsKeepsAStoredValueWhenTheMaskIsSent(t *testing.T) {
+func TestSaveDNSCredentialsRequiresCurrentPassword(t *testing.T) {
 	cfg := withDNSConfig(t)
-	db := newTestServerDB(t)
-	h := NewSSLHandler(t.TempDir(), storeForDB(db), "")
-
+	cfg.Server.SSL.LetsEncrypt.DNSProvider = "digitalocean"
+	h := NewSSLHandler(t.TempDir(), storeForDB(newTestServerDB(t)), "")
 	rec := httptest.NewRecorder()
-	h.SaveDNSSettings(rec, dnsRequest(http.MethodPut, "/dns", `{"provider":"cloudflare","credentials":{"CF_DNS_API_TOKEN":"first"}}`))
-	if rec.Code != http.StatusOK {
-		t.Fatal(rec.Body.String())
+	h.SaveDNSCredentials(rec, dnsRequest(http.MethodPatch, "/dns-credentials", `{"credentials":{"DO_AUTH_TOKEN":"private-token"}}`))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
-	before := cfg.Server.SSL.LetsEncrypt.DNSCredentials["CF_DNS_API_TOKEN"]
+	if len(cfg.Server.SSL.LetsEncrypt.DNSCredentials) != 0 || strings.Contains(rec.Body.String(), "private-token") {
+		t.Fatalf("unauthorized write changed state or echoed value: %s", rec.Body.String())
+	}
+}
 
-	if err := service.MarkDNSValidated(storeForDB(db)); err != nil {
+func TestDNSCredentialNamePattern(t *testing.T) {
+	for _, name := range []string{"CF_DNS_API_TOKEN", "A", "DNSUPDATE_TSIG_SECRET"} {
+		if !dnsCredentialNamePattern.MatchString(name) {
+			t.Errorf("expected valid variable name %q", name)
+		}
+	}
+	for _, name := range []string{"", "a", "A-B", "A.B", "1NAME", strings.Repeat("A", 65)} {
+		if dnsCredentialNamePattern.MatchString(name) {
+			t.Errorf("expected invalid variable name %q", name)
+		}
+	}
+}
+
+func TestDNSCredentialVariablesIncludeOnlyNamesAndCommonPrefill(t *testing.T) {
+	variables := dnsCredentialVariables("digitalocean", map[string]string{"CUSTOM_DNS_TOKEN": "secret"})
+	if len(variables) != 2 {
+		t.Fatalf("variables = %+v", variables)
+	}
+	if variables[0].Name != "CUSTOM_DNS_TOKEN" || !variables[0].Set || variables[1].Name != "DO_AUTH_TOKEN" || variables[1].Set {
+		t.Fatalf("unexpected variables: %+v", variables)
+	}
+}
+
+func TestSSLSettingsPatchPersistsMergedSettingsAndRestartStatus(t *testing.T) {
+	cfg := withDNSConfig(t)
+	h := NewSSLHandler(t.TempDir(), storeForDB(newTestServerDB(t)), "")
+	rec := httptest.NewRecorder()
+	h.UpdateSSLSettings(rec, dnsRequest(http.MethodPatch, "/ssl", `{"enabled":true,"letsencrypt":{"enabled":true,"email":"admin@example.com","challenge":"dns-01","dns_provider":"cloudflare"},"domains":["weather.example.com"]}`))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !cfg.Server.SSL.Enabled || !cfg.Server.SSL.LetsEncrypt.Enabled || cfg.Server.SSL.LetsEncrypt.DNSProvider != "cloudflare" || len(cfg.Server.SSL.LetsEncrypt.Domains) != 1 {
+		t.Fatalf("settings were not persisted: %+v", cfg.Server.SSL)
+	}
+	var response map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	rec = httptest.NewRecorder()
-	h.SaveDNSSettings(rec, dnsRequest(http.MethodPut, "/dns", `{"provider":"cloudflare","credentials":{"CF_DNS_API_TOKEN":"********"}}`))
-	if rec.Code != http.StatusOK {
-		t.Fatal(rec.Body.String())
-	}
-	if cfg.Server.SSL.LetsEncrypt.DNSCredentials["CF_DNS_API_TOKEN"] != before {
-		t.Error("an unchanged value must keep its ciphertext")
-	}
-	if _, ok := service.DNSValidatedAt(storeForDB(db)); !ok {
-		t.Error("nothing changed, so dns_validated_at stays")
+	if response["saved"] != true || response["restart_required"] != true {
+		t.Fatalf("unexpected response: %+v", response)
 	}
 }
 
-func TestSaveDNSSettingsReportsVariableNamesOnly(t *testing.T) {
-	cfg := withDNSConfig(t)
+func TestSSLSettingsPatchRejectsReadOnlyAndUnknownFields(t *testing.T) {
+	withDNSConfig(t)
 	h := NewSSLHandler(t.TempDir(), storeForDB(newTestServerDB(t)), "")
-
-	rec := httptest.NewRecorder()
-	h.SaveDNSSettings(rec, dnsRequest(http.MethodPut, "/dns", `{"provider":"cloudflare","credentials":{"CF_API_EMAIL":"admin@example.com"}}`))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "CLOUDFLARE_DNS_API_TOKEN") || strings.Contains(rec.Body.String(), "admin@example.com") {
-		t.Errorf("body must name the variable and never a value: %s", rec.Body.String())
-	}
-	if cfg.Server.SSL.LetsEncrypt.DNSProvider != "" {
-		t.Error("a rejected submission must store nothing")
-	}
-}
-
-func TestSaveDNSSettingsRejectsUnknownProviderAndClears(t *testing.T) {
-	cfg := withDNSConfig(t)
-	h := NewSSLHandler(t.TempDir(), storeForDB(newTestServerDB(t)), "")
-
-	rec := httptest.NewRecorder()
-	h.SaveDNSSettings(rec, dnsRequest(http.MethodPut, "/dns", `{"provider":"exec","credentials":{}}`))
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("an unsupported provider must be refused, got %d", rec.Code)
-	}
-
-	rec = httptest.NewRecorder()
-	h.SaveDNSSettings(rec, dnsRequest(http.MethodPut, "/dns", `{"provider":"digitalocean","credentials":{"DO_AUTH_TOKEN":"t"}}`))
-	if rec.Code != http.StatusOK {
-		t.Fatal(rec.Body.String())
-	}
-	rec = httptest.NewRecorder()
-	h.SaveDNSSettings(rec, dnsRequest(http.MethodPut, "/dns", `{"provider":"","credentials":{}}`))
-	if rec.Code != http.StatusOK || cfg.Server.SSL.LetsEncrypt.DNSProvider != "" || len(cfg.Server.SSL.LetsEncrypt.DNSCredentials) != 0 {
-		t.Errorf("an empty provider returns to manual mode: %d %+v", rec.Code, cfg.Server.SSL.LetsEncrypt)
-	}
-}
-
-func TestCheckDNSSettingsStoresNothing(t *testing.T) {
-	cfg := withDNSConfig(t)
-	h := NewSSLHandler(t.TempDir(), storeForDB(newTestServerDB(t)), "")
-
-	rec := httptest.NewRecorder()
-	h.CheckDNSSettings(rec, dnsRequest(http.MethodPost, "/dns/check", `{"provider":"digitalocean","credentials":{"DO_AUTH_TOKEN":"t"}}`))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
-	}
-	if cfg.Server.SSL.LetsEncrypt.DNSProvider != "" {
-		t.Error("a check must not store settings")
-	}
-
-	rec = httptest.NewRecorder()
-	h.CheckDNSSettings(rec, dnsRequest(http.MethodPost, "/dns/check", `{"provider":"digitalocean","credentials":{}}`))
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "DO_AUTH_TOKEN") {
-		t.Errorf("a check names the missing variable: %d %s", rec.Code, rec.Body.String())
+	for _, body := range []string{
+		`{"certificate_source":"app"}`,
+		`{"letsencrypt":{"dns_credentials":{"CF_DNS_API_TOKEN":"secret"}}}`,
+	} {
+		rec := httptest.NewRecorder()
+		h.UpdateSSLSettings(rec, dnsRequest(http.MethodPatch, "/ssl", body))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("body %s: status %d, response %s", body, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "secret") {
+			t.Errorf("response echoed input: %s", rec.Body.String())
+		}
 	}
 }

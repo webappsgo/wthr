@@ -3,23 +3,169 @@ package service
 import (
 	"bytes"
 	"compress/flate"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/pem"
 	"encoding/xml"
+	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/beevik/etree"
 	secureSAML "github.com/supatype/saml"
+	"github.com/webappsgo/wthr/src/config"
 )
 
 func TestSAMLParseResponseRejectsNilInputs(t *testing.T) {
 	service := &SAMLService{}
 	if _, err := service.ParseResponse(nil, nil, nil, nil); err == nil {
 		t.Fatal("ParseResponse accepted nil parser inputs")
+	}
+}
+
+func TestResolveSAMLSPPathUsesSSLDirectoryForRelativePaths(t *testing.T) {
+	if got, want := resolveSAMLSPPathUnder("provider/key.pem", "/config/ssl"), filepath.Join("/config/ssl", "provider/key.pem"); got != want {
+		t.Fatalf("relative SAML path = %q, want %q", got, want)
+	}
+	if got, want := resolveSAMLSPPathUnder("/etc/saml/key.pem", "/config/ssl"), filepath.Clean("/etc/saml/key.pem"); got != want {
+		t.Fatalf("absolute SAML path = %q, want %q", got, want)
+	}
+}
+
+func TestReadSAMLSPPrivateKeyRepairsPermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sp-key.pem")
+	if err := os.WriteFile(path, []byte("key material"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSAMLSPFile(path, true); err != nil {
+		t.Fatalf("readSAMLSPFile() error = %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Fatalf("private-key mode = %o, want 600", got)
+	}
+}
+
+func TestReadSAMLSPPrivateKeySecretMigratesLegacyName(t *testing.T) {
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	legacyPath := "server.auth.saml.providers.example.sp_private_key"
+	canonicalPath := "server.auth.saml.providers.example.sp_private_key_pem"
+	if err := config.WriteSecret(legacyPath, "enc:v1:stored-key"); err != nil {
+		t.Fatal(err)
+	}
+	key, err := ReadSAMLSPPrivateKeySecret("example")
+	if err != nil || key != "enc:v1:stored-key" {
+		t.Fatalf("migrated key=%q err=%v", key, err)
+	}
+	canonical, err := config.ReadSecret(canonicalPath)
+	if err != nil || canonical != key {
+		t.Fatalf("canonical key=%q err=%v", canonical, err)
+	}
+	legacy, err := config.ReadSecret(legacyPath)
+	if err != nil || legacy != "" {
+		t.Fatalf("legacy key remained=%q err=%v", legacy, err)
+	}
+}
+
+func TestEnsureSAMLSPKeyPairReusesStoredPair(t *testing.T) {
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	previous := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	if err := EnsureSAMLSPKeyPair("example", 365); err != nil {
+		t.Fatalf("first EnsureSAMLSPKeyPair() error = %v", err)
+	}
+	firstKey, err := ReadSAMLSPPrivateKeySecret("example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstCert, err := config.ReadSecret("server.auth.saml.providers.example.sp_certificate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureSAMLSPKeyPair("example", 365); err != nil {
+		t.Fatalf("second EnsureSAMLSPKeyPair() error = %v", err)
+	}
+	secondKey, err := ReadSAMLSPPrivateKeySecret("example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondCert, err := config.ReadSecret("server.auth.saml.providers.example.sp_certificate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstKey == "" || firstCert == "" || secondKey != firstKey || secondCert != firstCert {
+		t.Fatal("repeated SAML keypair initialization did not preserve the stored pair")
+	}
+}
+
+func TestAppendPreviousSAMLSPCertificatePublishesOverlapCertificate(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "previous"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificatePEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	metadata := []byte(`<EntityDescriptor xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><SPSSODescriptor><KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data/></ds:KeyInfo></KeyDescriptor></SPSSODescriptor></EntityDescriptor>`)
+	updated, err := appendPreviousSAMLSPCertificate(metadata, string(certificatePEM))
+	if err != nil {
+		t.Fatalf("appendPreviousSAMLSPCertificate() error = %v", err)
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(updated))
+	var found []byte
+	for {
+		token, decodeErr := decoder.Token()
+		if decodeErr == io.EOF {
+			break
+		}
+		if decodeErr != nil {
+			t.Fatal(decodeErr)
+		}
+		if start, ok := token.(xml.StartElement); ok && start.Name.Local == "X509Certificate" {
+			var encoded string
+			if err := decoder.DecodeElement(&encoded, &start); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			found, err = base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !bytes.Equal(found, der) {
+		t.Fatal("metadata does not include the previous certificate")
+	}
+}
+
+func TestActivePreviousSPCertificateHonorsOverlapDeadline(t *testing.T) {
+	now := time.Now().UTC()
+	provider := SAMLProviderConfig{PreviousSPCertificate: "certificate", PreviousSPCertificateUntil: now.Add(time.Minute).Format(time.RFC3339)}
+	if got := provider.ActivePreviousSPCertificate(now); got != "certificate" {
+		t.Fatalf("active previous certificate = %q, want certificate", got)
+	}
+	if got := provider.ActivePreviousSPCertificate(now.Add(2 * time.Minute)); got != "" {
+		t.Fatalf("expired previous certificate = %q, want empty", got)
 	}
 }
 

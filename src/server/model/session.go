@@ -120,6 +120,10 @@ func hashToken(rawToken string) string {
 // the raw bearer token (for placing in the HttpOnly cookie). Only the SHA-256
 // hash of the token is written to the database.
 func (m *SessionModel) CreateSession(userID interface{}, sessionTimeout int) (*Session, error) {
+	return m.CreateSessionWithSource(userID, sessionTimeout, "local")
+}
+
+func (m *SessionModel) CreateSessionWithSource(userID interface{}, sessionTimeout int, source string) (*Session, error) {
 	var uid int64
 	switch v := userID.(type) {
 	case int:
@@ -142,10 +146,13 @@ func (m *SessionModel) CreateSession(userID interface{}, sessionTimeout int) (*S
 	// UserSessionModel.CreateSession and CURRENT_TIMESTAMP write into this table.
 	// Binding a raw time.Time would store the local-zone time.Time.String() form,
 	// which compares wrongly against every other writer's rows.
+	if source == "" {
+		source = "local"
+	}
 	_, err = database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		INSERT INTO user_sessions (token_hash, user_id, expires_at, created_at)
-		VALUES (?, ?, ?, ?)
-	`, hashToken(rawToken), uid, sqlTimestamp(expiresAt), sqlTimestamp(now))
+		INSERT INTO user_sessions (token_hash, user_id, expires_at, created_at, source)
+		VALUES (?, ?, ?, ?, ?)
+	`, hashToken(rawToken), uid, sqlTimestamp(expiresAt), sqlTimestamp(now), source)
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
@@ -264,14 +271,12 @@ func (m *SessionModel) Extend(rawToken string, sessionTimeout int) error {
 
 // DeleteSession removes a single session by its raw bearer token.
 func (m *SessionModel) DeleteSession(rawToken string) error {
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, "DELETE FROM user_sessions WHERE token_hash = ?", hashToken(rawToken))
-	return err
+	return database.DeleteUserSessionByTokenHash(context.Background(), m.getDB(), hashToken(rawToken))
 }
 
 // DeleteByUserID removes all sessions belonging to a user.
 func (m *SessionModel) DeleteByUserID(userID int) error {
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, "DELETE FROM user_sessions WHERE user_id = ?", userID)
-	return err
+	return database.DeleteUserSessionsByUserID(context.Background(), m.getDB(), int64(userID))
 }
 
 // CleanupExpired removes sessions that have passed their expiry time.
@@ -280,6 +285,8 @@ func (m *SessionModel) DeleteByUserID(userID int) error {
 // mixed layouts lexicographically deleted sessions that had not expired. Rows
 // whose expires_at is NULL or unparseable are left alone.
 func (m *SessionModel) CleanupExpired() error {
-	_, err := deleteRowsWithTimestampBefore(m.getDB(), "user_sessions", "id", "expires_at", time.Now().UTC(), false)
+	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutBulk)
+	defer cancel()
+	_, err := database.DeleteExpiredUserSessions(ctx, m.getDB(), time.Now().UTC())
 	return err
 }

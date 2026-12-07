@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // withGlobalConfig sets the global config for the duration of the test and
@@ -25,6 +27,41 @@ func TestRandomPort(t *testing.T) {
 		if p < 64000 || p > 64999 {
 			t.Fatalf("randomPort() = %d, want value in [64000, 64999]", p)
 		}
+	}
+}
+
+func TestCommandHelpRecognizesSubcommandHelpForms(t *testing.T) {
+	commands := []string{"shell", "service", "maintenance", "update"}
+	cases := []struct {
+		args []string
+		want string
+		ok   bool
+	}{
+		{[]string{"--shell", "--help"}, "shell", true},
+		{[]string{"--service", "-h"}, "service", true},
+		{[]string{"--maintenance", "help"}, "maintenance", true},
+		{[]string{"--port", "80", "--update", "help"}, "update", true},
+		{[]string{"--help"}, "", false},
+		{[]string{"--shell", "completions"}, "", false},
+	}
+	for _, tc := range cases {
+		got, ok := commandHelp(tc.args, commands...)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("commandHelp(%v) = %q,%v want %q,%v", tc.args, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestServerTerminalOutputConfig(t *testing.T) {
+	var cfg AppConfig
+	if err := yaml.Unmarshal([]byte("server:\n  output:\n    color: no\n    emoji: false\n"), &cfg); err != nil {
+		t.Fatalf("unmarshal output preferences: %v", err)
+	}
+	if cfg.Server.Output.Color != "no" {
+		t.Errorf("output.color = %q, want no", cfg.Server.Output.Color)
+	}
+	if cfg.Server.Output.Emoji == nil || *cfg.Server.Output.Emoji {
+		t.Errorf("output.emoji = %v, want false", cfg.Server.Output.Emoji)
 	}
 }
 
@@ -87,7 +124,7 @@ func TestDefaultEmailAddress(t *testing.T) {
 	})
 
 	t.Run("uses config FQDN", func(t *testing.T) {
-		cfg := &AppConfig{Server: ServerConfig{FQDN: "weather.example.com"}}
+		cfg := &AppConfig{Server: ServerSettings{FQDN: "weather.example.com"}}
 		got := DefaultEmailAddress("admin", cfg)
 		if got != "admin@weather.example.com" {
 			t.Errorf("DefaultEmailAddress() = %q, want admin@weather.example.com", got)
@@ -95,7 +132,7 @@ func TestDefaultEmailAddress(t *testing.T) {
 	})
 
 	t.Run("config with localhost FQDN falls back", func(t *testing.T) {
-		cfg := &AppConfig{Server: ServerConfig{FQDN: "localhost"}}
+		cfg := &AppConfig{Server: ServerSettings{FQDN: "localhost"}}
 		got := DefaultEmailAddress("admin", cfg)
 		if got != "admin@wthr.top" {
 			t.Errorf("DefaultEmailAddress() = %q, want admin@wthr.top", got)
@@ -111,7 +148,7 @@ func TestAppConfig_GetAdminPath(t *testing.T) {
 	}{
 		{"nil receiver defaults", nil, "administration"},
 		{"empty admin path defaults", &AppConfig{}, "administration"},
-		{"custom admin path kept", &AppConfig{Server: ServerConfig{AdminPath: "backoffice"}}, "backoffice"},
+		{"custom admin path kept", &AppConfig{Server: ServerSettings{AdminPath: "backoffice"}}, "backoffice"},
 	}
 
 	for _, tt := range tests {
@@ -131,7 +168,7 @@ func TestAppConfig_GetAPIVersion(t *testing.T) {
 	}{
 		{"nil receiver defaults", nil, "v1"},
 		{"empty api version defaults", &AppConfig{}, "v1"},
-		{"custom api version kept", &AppConfig{Server: ServerConfig{APIVersion: "v2"}}, "v2"},
+		{"custom api version kept", &AppConfig{Server: ServerSettings{APIVersion: "v2"}}, "v2"},
 	}
 
 	for _, tt := range tests {
@@ -144,7 +181,7 @@ func TestAppConfig_GetAPIVersion(t *testing.T) {
 }
 
 func TestAppConfig_GetAPIPath(t *testing.T) {
-	cfg := &AppConfig{Server: ServerConfig{APIVersion: "v3"}}
+	cfg := &AppConfig{Server: ServerSettings{APIVersion: "v3"}}
 	if got := cfg.GetAPIPath(); got != "/api/v3" {
 		t.Errorf("GetAPIPath() = %q, want /api/v3", got)
 	}
@@ -156,7 +193,7 @@ func TestAppConfig_GetAPIPath(t *testing.T) {
 }
 
 func TestAppConfig_GetAdminAPIPath(t *testing.T) {
-	cfg := &AppConfig{Server: ServerConfig{APIVersion: "v1", AdminPath: "backoffice"}}
+	cfg := &AppConfig{Server: ServerSettings{APIVersion: "v1", AdminPath: "backoffice"}}
 	if got := cfg.GetAdminAPIPath(); got != "/api/v1/server/backoffice" {
 		t.Errorf("GetAdminAPIPath() = %q, want /api/v1/server/backoffice", got)
 	}
@@ -169,14 +206,14 @@ func TestAppConfig_GetAdminAPIPath(t *testing.T) {
 
 func TestValidateServerUpdate(t *testing.T) {
 	t.Run("normalizes legacy channels", func(t *testing.T) {
-		cfg := &AppConfig{Server: ServerConfig{Update: UpdateConfig{Branch: "daily"}}}
+		cfg := &AppConfig{Server: ServerSettings{Update: UpdateConfig{Branch: "daily"}}}
 		validateServerUpdate(cfg)
 		if cfg.Server.Update.Branch != "devel" {
 			t.Fatalf("branch = %q, want devel", cfg.Server.Update.Branch)
 		}
 	})
 	t.Run("resets invalid values", func(t *testing.T) {
-		cfg := &AppConfig{Server: ServerConfig{Update: UpdateConfig{Branch: "unknown", DeferDays: 366}}}
+		cfg := &AppConfig{Server: ServerSettings{Update: UpdateConfig{Branch: "unknown", DeferDays: 366}}}
 		validateServerUpdate(cfg)
 		if cfg.Server.Update.Branch != "stable" || cfg.Server.Update.DeferDays != 0 {
 			t.Fatalf("update config = %#v, want stable with zero defer days", cfg.Server.Update)
@@ -272,7 +309,7 @@ func TestCreateDefaultConfig(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "nested", "server.yml")
 
-		cfg := &AppConfig{Server: ServerConfig{FQDN: "example.com", Mode: "production"}}
+		cfg := &AppConfig{Server: ServerSettings{FQDN: "example.com", Mode: "production"}}
 		if err := createDefaultConfig(cfg, path); err != nil {
 			t.Fatalf("createDefaultConfig() unexpected error: %v", err)
 		}
@@ -310,6 +347,9 @@ func TestCreateDefaultConfig(t *testing.T) {
 
 func TestInfrastructureNotificationDefaults(t *testing.T) {
 	cfg := DefaultAppConfig()
+	if got := cfg.Server.Notifications.WebUI; got.Duration != 3 || got.WarningDuration != 5 {
+		t.Errorf("web UI notification defaults = %+v, want duration 3 and warning duration 5", got)
+	}
 	if got := cfg.Server.Notifications.DatabaseError; !got.Enabled || got.Failures != 3 || got.CheckInterval != "1m" || got.Repeat != "24h" {
 		t.Errorf("database error defaults = %+v", got)
 	}
@@ -453,7 +493,7 @@ func TestSaveConfig(t *testing.T) {
 
 	t.Setenv("CONFIG_DIR", dir)
 
-	cfg := &AppConfig{Server: ServerConfig{FQDN: "saved.example.com"}}
+	cfg := &AppConfig{Server: ServerSettings{FQDN: "saved.example.com"}}
 	if err := SaveConfig(cfg); err != nil {
 		t.Fatalf("SaveConfig() unexpected error: %v", err)
 	}
@@ -468,7 +508,7 @@ func TestSaveConfig(t *testing.T) {
 }
 
 func TestSetGlobalConfig_GetGlobalConfig(t *testing.T) {
-	cfg := &AppConfig{Server: ServerConfig{FQDN: "global.example.com"}}
+	cfg := &AppConfig{Server: ServerSettings{FQDN: "global.example.com"}}
 	withGlobalConfig(t, cfg)
 
 	got := GetGlobalConfig()
@@ -779,22 +819,34 @@ func TestUpdateI2PConfigRejectsInvalid(t *testing.T) {
 	}
 }
 
-func TestApplyEnvOverridesI2P(t *testing.T) {
-	cfg := &AppConfig{}
+func TestI2PInitEnvironmentSeedsOnlyFirstRun(t *testing.T) {
 	t.Setenv("I2P_ENABLED", "yes")
-	applyEnvOverrides(cfg)
-	if !cfg.Server.I2P.Enabled || !cfg.Server.Features.I2P {
-		t.Error("I2P_ENABLED=yes must enable the eepsite")
+	cfg := &AppConfig{}
+	if seeded, err := SeedInitOnlyEnvironment(cfg, false); err != nil || seeded {
+		t.Fatalf("later-start I2P_ENABLED seed = (%v, %v), want (false, nil)", seeded, err)
 	}
-	t.Setenv("I2P_ENABLED", "off")
-	applyEnvOverrides(cfg)
 	if cfg.Server.I2P.Enabled {
-		t.Error("I2P_ENABLED=off must disable the eepsite")
+		t.Fatal("later-start I2P_ENABLED changed the saved setting")
 	}
-	t.Setenv("I2P_ENABLED", "")
-	cfg.Server.I2P.Enabled = true
-	applyEnvOverrides(cfg)
-	if !cfg.Server.I2P.Enabled {
-		t.Error("an unset I2P_ENABLED must leave server.i2p.enabled alone")
+	if seeded, err := SeedInitOnlyEnvironment(cfg, true); err != nil || !seeded {
+		t.Fatalf("first-run I2P_ENABLED seed = (%v, %v), want (true, nil)", seeded, err)
+	}
+	if !cfg.Server.I2P.Enabled || !cfg.Server.Features.I2P {
+		t.Fatal("first-run I2P_ENABLED=yes did not enable both I2P settings")
+	}
+}
+
+func TestI2PInitEnvironmentRejectsInvalidValueAndHonorsFalse(t *testing.T) {
+	t.Setenv("I2P_ENABLED", "off")
+	cfg := &AppConfig{}
+	if seeded, err := SeedInitOnlyEnvironment(cfg, true); err != nil || !seeded {
+		t.Fatalf("false I2P_ENABLED seed = (%v, %v), want (true, nil)", seeded, err)
+	}
+	if cfg.Server.I2P.Enabled || cfg.Server.Features.I2P {
+		t.Fatal("I2P_ENABLED=off did not disable both I2P settings")
+	}
+	t.Setenv("I2P_ENABLED", "sometimes")
+	if seeded, err := SeedInitOnlyEnvironment(cfg, true); err == nil || seeded {
+		t.Fatalf("invalid I2P_ENABLED seed = (%v, %v), want (false, error)", seeded, err)
 	}
 }

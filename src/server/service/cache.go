@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -12,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -25,13 +29,14 @@ type memoryCacheEntry struct {
 
 // CacheManager manages the configured memory or Redis/Valkey cache backend.
 type CacheManager struct {
-	client  redis.UniversalClient
-	backend string
-	ctx     context.Context
-	prefix  string
-	ttl     time.Duration
-	mu      sync.Mutex
-	entries map[string]memoryCacheEntry
+	client   redis.UniversalClient
+	backend  string
+	ctx      context.Context
+	prefix   string
+	ttl      time.Duration
+	mu       sync.Mutex
+	entries  map[string]memoryCacheEntry
+	degraded atomic.Bool
 }
 
 // NewCacheManager builds a manager from server.cache configuration. Omitting
@@ -191,6 +196,120 @@ func (cm *CacheManager) IsEnabled() bool {
 	return cm != nil && (cm.backend == "memory" || ((cm.backend == "redis" || cm.backend == "valkey") && cm.client != nil))
 }
 
+// IsDistributed reports whether Redis or Valkey is active as a shared cache.
+func (cm *CacheManager) IsDistributed() bool {
+	return cm != nil && (cm.backend == "redis" || cm.backend == "valkey") && cm.client != nil
+}
+
+// MarkCacheDegraded records a failed operation against the shared backend.
+func (cm *CacheManager) MarkCacheDegraded() {
+	if cm != nil {
+		cm.degraded.Store(true)
+	}
+}
+
+// MarkCacheHealthy clears a prior operation failure after a successful request.
+func (cm *CacheManager) MarkCacheHealthy() {
+	if cm != nil {
+		cm.degraded.Store(false)
+	}
+}
+
+// SlidingWindow records one event in a shared sorted-set window and returns
+// the number of events and time until the oldest event leaves the window.
+func (cm *CacheManager) SlidingWindow(key string, window time.Duration) (int64, time.Duration, error) {
+	if !cm.IsDistributed() {
+		return 0, 0, errors.New("distributed cache not enabled")
+	}
+	if window <= 0 {
+		return 0, 0, errors.New("sliding window must be positive")
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return 0, 0, fmt.Errorf("generate cache event id: %w", err)
+	}
+	now := time.Now()
+	nowMillis := now.UnixMilli()
+	script := redis.NewScript(`
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+redis.call('ZADD', KEYS[1], ARGV[2], ARGV[3])
+redis.call('PEXPIRE', KEYS[1], ARGV[4])
+local count = redis.call('ZCARD', KEYS[1])
+local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+return {count, oldest[2]}
+`)
+	ctx, cancel := context.WithTimeout(cm.ctx, configuredTimeout(config.CacheConfig{Timeout: "1s"}))
+	defer cancel()
+	result, err := script.Run(ctx, cm.client, []string{cm.cacheKey(key)}, nowMillis-window.Milliseconds(), nowMillis, strconv.FormatInt(nowMillis, 10)+":"+hex.EncodeToString(nonce[:]), window.Milliseconds()).Slice()
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(result) != 2 {
+		return 0, 0, errors.New("invalid sliding window cache response")
+	}
+	count, err := redisInt64(result[0])
+	if err != nil {
+		return 0, 0, err
+	}
+	oldestMillis, err := redisInt64(result[1])
+	if err != nil {
+		return 0, 0, err
+	}
+	retryAfter := time.Duration(oldestMillis+window.Milliseconds()-nowMillis) * time.Millisecond
+	return count, max(retryAfter, 0), nil
+}
+
+// SlidingWindowCount returns the current count without recording a request.
+func (cm *CacheManager) SlidingWindowCount(key string, window time.Duration) (int64, time.Duration, error) {
+	if !cm.IsDistributed() {
+		return 0, 0, errors.New("distributed cache not enabled")
+	}
+	if window <= 0 {
+		return 0, 0, errors.New("sliding window must be positive")
+	}
+	now := time.Now()
+	nowMillis := now.UnixMilli()
+	script := redis.NewScript(`
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+local count = redis.call('ZCARD', KEYS[1])
+local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+if count == 0 then return {0, 0} end
+return {count, oldest[2]}
+`)
+	ctx, cancel := context.WithTimeout(cm.ctx, time.Second)
+	defer cancel()
+	result, err := script.Run(ctx, cm.client, []string{cm.cacheKey(key)}, nowMillis-window.Milliseconds()).Slice()
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(result) != 2 {
+		return 0, 0, errors.New("invalid sliding window cache response")
+	}
+	count, err := redisInt64(result[0])
+	if err != nil {
+		return 0, 0, err
+	}
+	oldestMillis, err := redisInt64(result[1])
+	if err != nil {
+		return 0, 0, err
+	}
+	retryAfter := time.Duration(oldestMillis+window.Milliseconds()-nowMillis) * time.Millisecond
+	return count, max(retryAfter, 0), nil
+}
+
+func redisInt64(value interface{}) (int64, error) {
+	switch number := value.(type) {
+	case int64:
+		return number, nil
+	case string:
+		return strconv.ParseInt(number, 10, 64)
+	case []byte:
+		return strconv.ParseInt(string(number), 10, 64)
+	default:
+		return 0, fmt.Errorf("unexpected sliding window cache value %T", value)
+	}
+}
+
 // BackendType reports the active backend, including "none" or "unavailable".
 func (cm *CacheManager) BackendType() string {
 	if cm == nil {
@@ -200,6 +319,430 @@ func (cm *CacheManager) BackendType() string {
 }
 
 func (cm *CacheManager) cacheKey(key string) string { return cm.prefix + key }
+
+const (
+	databaseChangeStreamTimeout = 5 * time.Second
+	databaseChangeMaxBlock      = 4 * time.Second
+	databaseChangeMaxPayload    = 8 << 20
+	databaseChangeMaxCount      = 1000
+)
+
+// DatabaseChangeEvent is the durable replication envelope carried in a Valkey
+// or Redis Stream. EventID must be stable across publication retries so each
+// consumer can deduplicate events before applying them.
+type DatabaseChangeEvent struct {
+	EventID        string          `json:"event_id"`
+	CommitSequence int64           `json:"primary_commit_seq"`
+	OriginNode     string          `json:"origin_node_id"`
+	Database       string          `json:"database"`
+	Table          string          `json:"table"`
+	Operation      string          `json:"operation"`
+	PrimaryKey     string          `json:"primary_key"`
+	OccurredAt     time.Time       `json:"occurred_at"`
+	Payload        json.RawMessage `json:"payload"`
+	MessageID      string          `json:"-"`
+}
+
+// EnsureDatabaseChangeConsumerGroup creates a durable consumer group at the
+// beginning of the stream. A node should use one stable group and consumer
+// name so its pending deliveries can be recovered after a restart.
+func (cm *CacheManager) EnsureDatabaseChangeConsumerGroup(ctx context.Context, stream, group string) error {
+	return cm.ensureDatabaseChangeConsumerGroup(ctx, stream, group, "0")
+}
+
+// EnsureDatabaseChangeConsumerGroupFromLatest creates a new durable group at
+// the current stream tail. Existing groups keep their stored cursor.
+func (cm *CacheManager) EnsureDatabaseChangeConsumerGroupFromLatest(ctx context.Context, stream, group string) error {
+	return cm.ensureDatabaseChangeConsumerGroup(ctx, stream, group, "$")
+}
+
+func (cm *CacheManager) ensureDatabaseChangeConsumerGroup(ctx context.Context, stream, group, start string) error {
+	if err := cm.requireDatabaseChangeStream(); err != nil {
+		return err
+	}
+	if err := validateDatabaseStreamName(stream); err != nil {
+		return fmt.Errorf("invalid database change stream: %w", err)
+	}
+	if err := validateDatabaseStreamName(group); err != nil {
+		return fmt.Errorf("invalid database change group: %w", err)
+	}
+	ctx, cancel := cm.databaseChangeContext(ctx)
+	defer cancel()
+	err := cm.client.XGroupCreateMkStream(ctx, cm.cacheKey(stream), group, strings.TrimSpace(start)).Err()
+	if err != nil && !strings.Contains(strings.ToUpper(err.Error()), "BUSYGROUP") {
+		cm.MarkCacheDegraded()
+		return fmt.Errorf("create database change consumer group: %w", err)
+	}
+	cm.MarkCacheHealthy()
+	return nil
+}
+
+// PublishDatabaseChange appends one event and returns its Redis Stream message
+// ID. Duplicate publication is safe only when consumers deduplicate by EventID.
+func (cm *CacheManager) PublishDatabaseChange(ctx context.Context, stream string, event DatabaseChangeEvent) (string, error) {
+	if err := cm.requireDatabaseChangeStream(); err != nil {
+		return "", err
+	}
+	if err := validateDatabaseStreamName(stream); err != nil {
+		return "", fmt.Errorf("invalid database change stream: %w", err)
+	}
+	if err := validateDatabaseChangeEvent(event); err != nil {
+		return "", err
+	}
+	ctx, cancel := cm.databaseChangeContext(ctx)
+	defer cancel()
+	messageID, err := cm.client.XAdd(ctx, &redis.XAddArgs{
+		Stream: cm.cacheKey(stream),
+		Values: map[string]interface{}{
+			"event_id":           event.EventID,
+			"primary_commit_seq": event.CommitSequence,
+			"origin_node_id":     event.OriginNode,
+			"database":           event.Database,
+			"table":              event.Table,
+			"operation":          strings.ToLower(event.Operation),
+			"primary_key":        event.PrimaryKey,
+			"occurred_at":        event.OccurredAt.UTC().Format(time.RFC3339Nano),
+			"payload":            string(event.Payload),
+		},
+	}).Result()
+	if err != nil {
+		cm.MarkCacheDegraded()
+		return "", fmt.Errorf("publish database change: %w", err)
+	}
+	cm.MarkCacheHealthy()
+	return messageID, nil
+}
+
+// ReadDatabaseChanges reads new entries for one consumer. The caller must
+// commit each database change before acknowledging its MessageID.
+func (cm *CacheManager) ReadDatabaseChanges(ctx context.Context, stream, group, consumer string, count int64, block time.Duration) ([]DatabaseChangeEvent, error) {
+	return cm.readDatabaseChanges(ctx, stream, group, consumer, count, block, ">")
+}
+
+// ReadPendingDatabaseChanges claims unacknowledged entries from prior consumers.
+func (cm *CacheManager) ReadPendingDatabaseChanges(ctx context.Context, stream, group, consumer string, count int64) ([]DatabaseChangeEvent, error) {
+	return cm.readDatabaseChanges(ctx, stream, group, consumer, count, 0, "0")
+}
+
+func (cm *CacheManager) readDatabaseChanges(ctx context.Context, stream, group, consumer string, count int64, block time.Duration, cursor string) ([]DatabaseChangeEvent, error) {
+	if err := cm.requireDatabaseChangeStream(); err != nil {
+		return nil, err
+	}
+	for label, value := range map[string]string{"stream": stream, "group": group, "consumer": consumer} {
+		if err := validateDatabaseStreamName(value); err != nil {
+			return nil, fmt.Errorf("invalid database change %s: %w", label, err)
+		}
+	}
+	if count <= 0 {
+		count = 100
+	}
+	if count > databaseChangeMaxCount {
+		count = databaseChangeMaxCount
+	}
+	if block > databaseChangeMaxBlock {
+		block = databaseChangeMaxBlock
+	}
+	if block <= 0 {
+		block = -1
+	}
+	ctx, cancel := cm.databaseChangeContext(ctx)
+	defer cancel()
+	var messages []redis.XMessage
+	var err error
+	if cursor == "0" {
+		messages, err = cm.claimPendingDatabaseChanges(ctx, cm.cacheKey(stream), group, consumer, count)
+		if err != nil {
+			cm.MarkCacheDegraded()
+			return nil, fmt.Errorf("claim pending database changes: %w", err)
+		}
+		if len(messages) == 0 {
+			return []DatabaseChangeEvent{}, nil
+		}
+	} else {
+		streams, readErr := cm.client.XReadGroup(ctx, &redis.XReadGroupArgs{
+			Group: group, Consumer: consumer, Streams: []string{cm.cacheKey(stream), cursor},
+			Count: count, Block: block,
+		}).Result()
+		if readErr != nil {
+			if errors.Is(readErr, redis.Nil) {
+				return []DatabaseChangeEvent{}, nil
+			}
+			cm.MarkCacheDegraded()
+			return nil, fmt.Errorf("read database change stream: %w", readErr)
+		}
+		for _, item := range streams {
+			messages = append(messages, item.Messages...)
+		}
+	}
+	var events []DatabaseChangeEvent
+	for _, message := range messages {
+		event, err := decodeDatabaseChangeEvent(message)
+		if err != nil {
+			cm.MarkCacheDegraded()
+			return nil, err
+		}
+		event.MessageID = message.ID
+		events = append(events, event)
+	}
+	cm.MarkCacheHealthy()
+	return events, nil
+}
+
+func (cm *CacheManager) claimPendingDatabaseChanges(ctx context.Context, stream, group, consumer string, count int64) ([]redis.XMessage, error) {
+	messages, _, err := cm.client.XAutoClaim(ctx, &redis.XAutoClaimArgs{
+		Stream: stream, Group: group, Consumer: consumer, MinIdle: 0,
+		Start: "0-0", Count: count,
+	}).Result()
+	if err == nil {
+		return messages, nil
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "unknown command") && !strings.Contains(strings.ToLower(err.Error()), "unsupported") {
+		return nil, err
+	}
+	pending, pendingErr := cm.client.XPendingExt(ctx, &redis.XPendingExtArgs{
+		Stream: stream, Group: group, Start: "-", End: "+", Count: count,
+	}).Result()
+	if pendingErr != nil {
+		return nil, pendingErr
+	}
+	if len(pending) == 0 {
+		return []redis.XMessage{}, nil
+	}
+	ids := make([]string, 0, len(pending))
+	for _, item := range pending {
+		ids = append(ids, item.ID)
+	}
+	return cm.client.XClaim(ctx, &redis.XClaimArgs{
+		Stream: stream, Group: group, Consumer: consumer, MinIdle: 0, Messages: ids,
+	}).Result()
+}
+
+// AcknowledgeDatabaseChanges removes committed messages from this consumer's
+// pending-entry list. Call only after the local database transaction commits.
+func (cm *CacheManager) AcknowledgeDatabaseChanges(ctx context.Context, stream, group string, messageIDs ...string) error {
+	if err := cm.requireDatabaseChangeStream(); err != nil {
+		return err
+	}
+	if err := validateDatabaseStreamName(stream); err != nil {
+		return fmt.Errorf("invalid database change stream: %w", err)
+	}
+	if err := validateDatabaseStreamName(group); err != nil {
+		return fmt.Errorf("invalid database change group: %w", err)
+	}
+	if len(messageIDs) == 0 || len(messageIDs) > databaseChangeMaxCount {
+		return errors.New("database change acknowledgement requires 1 to 1000 message IDs")
+	}
+	for _, messageID := range messageIDs {
+		if !validRedisStreamID(messageID) {
+			return fmt.Errorf("invalid database change message ID %q", messageID)
+		}
+	}
+	ctx, cancel := cm.databaseChangeContext(ctx)
+	defer cancel()
+	if err := cm.client.XAck(ctx, cm.cacheKey(stream), group, messageIDs...).Err(); err != nil {
+		cm.MarkCacheDegraded()
+		return fmt.Errorf("acknowledge database changes: %w", err)
+	}
+	cm.MarkCacheHealthy()
+	return nil
+}
+
+// AcquireDatabasePublisherLease acquires the one publisher lease for a shared primary.
+func (cm *CacheManager) AcquireDatabasePublisherLease(ctx context.Context, key, owner string, ttl time.Duration) (bool, error) {
+	if err := cm.requireDatabaseChangeStream(); err != nil {
+		return false, err
+	}
+	if err := validateDatabaseStreamName(key); err != nil {
+		return false, fmt.Errorf("invalid database publisher lease key: %w", err)
+	}
+	if err := validateDatabaseStreamName(owner); err != nil {
+		return false, fmt.Errorf("invalid database publisher lease owner: %w", err)
+	}
+	if ttl <= 0 {
+		return false, errors.New("database publisher lease duration must be positive")
+	}
+	ctx, cancel := cm.databaseChangeContext(ctx)
+	defer cancel()
+	acquired, err := cm.client.SetNX(ctx, cm.cacheKey(key), owner, ttl).Result()
+	if err != nil {
+		cm.MarkCacheDegraded()
+		return false, fmt.Errorf("acquire database publisher lease: %w", err)
+	}
+	cm.MarkCacheHealthy()
+	return acquired, nil
+}
+
+// RenewDatabasePublisherLease extends a lease only while this process owns it.
+func (cm *CacheManager) RenewDatabasePublisherLease(ctx context.Context, key, owner string, ttl time.Duration) (bool, error) {
+	return cm.databasePublisherLeaseAction(ctx, key, owner, ttl, `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end`, false)
+}
+
+// ReleaseDatabasePublisherLease releases a lease only while this process owns it.
+func (cm *CacheManager) ReleaseDatabasePublisherLease(ctx context.Context, key, owner string) error {
+	_, err := cm.databasePublisherLeaseAction(ctx, key, owner, 0, `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`, true)
+	return err
+}
+
+func (cm *CacheManager) databasePublisherLeaseAction(ctx context.Context, key, owner string, ttl time.Duration, script string, release bool) (bool, error) {
+	if err := cm.requireDatabaseChangeStream(); err != nil {
+		return false, err
+	}
+	if err := validateDatabaseStreamName(key); err != nil {
+		return false, fmt.Errorf("invalid database publisher lease key: %w", err)
+	}
+	if err := validateDatabaseStreamName(owner); err != nil {
+		return false, fmt.Errorf("invalid database publisher lease owner: %w", err)
+	}
+	if !release && ttl <= 0 {
+		return false, errors.New("database publisher lease duration must be positive")
+	}
+	ctx, cancel := cm.databaseChangeContext(ctx)
+	defer cancel()
+	args := []interface{}{owner}
+	if !release {
+		args = append(args, ttl.Milliseconds())
+	}
+	result, err := cm.client.Eval(ctx, script, []string{cm.cacheKey(key)}, args...).Int()
+	if err != nil {
+		cm.MarkCacheDegraded()
+		return false, fmt.Errorf("update database publisher lease: %w", err)
+	}
+	cm.MarkCacheHealthy()
+	return result == 1, nil
+}
+
+func (cm *CacheManager) requireDatabaseChangeStream() error {
+	if !cm.IsDistributed() {
+		return errors.New("database change streams require a distributed Valkey or Redis cache")
+	}
+	return nil
+}
+
+func (cm *CacheManager) databaseChangeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = cm.ctx
+	}
+	return context.WithTimeout(ctx, databaseChangeStreamTimeout)
+}
+
+func validateDatabaseStreamName(value string) error {
+	if len(value) == 0 || len(value) > 128 {
+		return errors.New("name must contain 1 to 128 characters")
+	}
+	for _, char := range value {
+		if (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') && (char < '0' || char > '9') && !strings.ContainsRune("._:-", char) {
+			return errors.New("name contains an unsupported character")
+		}
+	}
+	return nil
+}
+
+func validateDatabaseChangeEvent(event DatabaseChangeEvent) error {
+	for label, value := range map[string]string{
+		"event ID": event.EventID, "origin node ID": event.OriginNode,
+		"database": event.Database, "table": event.Table,
+	} {
+		if err := validateDatabaseStreamName(value); err != nil {
+			return fmt.Errorf("invalid database change %s: %w", label, err)
+		}
+	}
+	var primaryKey map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(event.PrimaryKey), &primaryKey); err != nil || len(primaryKey) == 0 {
+		return errors.New("invalid database change primary key: expected a non-empty JSON object")
+	}
+	operation := strings.ToLower(event.Operation)
+	if operation != "insert" && operation != "update" && operation != "delete" {
+		return fmt.Errorf("invalid database change operation %q", event.Operation)
+	}
+	if event.OccurredAt.IsZero() {
+		return errors.New("database change timestamp is required")
+	}
+	if event.CommitSequence <= 0 {
+		return errors.New("database change commit sequence must be positive")
+	}
+	if event.Database != "server" && event.Database != "users" {
+		return fmt.Errorf("invalid database change database %q", event.Database)
+	}
+	if len(event.Payload) == 0 || len(event.Payload) > databaseChangeMaxPayload || !json.Valid(event.Payload) {
+		return errors.New("database change payload must be valid JSON no larger than 8 MiB")
+	}
+	return nil
+}
+
+func decodeDatabaseChangeEvent(message redis.XMessage) (DatabaseChangeEvent, error) {
+	field := func(name string) (string, error) {
+		value, ok := message.Values[name]
+		if !ok {
+			return "", fmt.Errorf("database change message %s is missing %s", message.ID, name)
+		}
+		switch typed := value.(type) {
+		case string:
+			return typed, nil
+		case []byte:
+			return string(typed), nil
+		default:
+			return "", fmt.Errorf("database change message %s has an invalid %s field", message.ID, name)
+		}
+	}
+	var event DatabaseChangeEvent
+	var err error
+	commitSequence, err := field("primary_commit_seq")
+	if err != nil {
+		return event, err
+	}
+	if event.CommitSequence, err = strconv.ParseInt(commitSequence, 10, 64); err != nil {
+		return event, fmt.Errorf("database change message %s has an invalid commit sequence", message.ID)
+	}
+	if event.EventID, err = field("event_id"); err != nil {
+		return event, err
+	}
+	if event.OriginNode, err = field("origin_node_id"); err != nil {
+		return event, err
+	}
+	if event.Database, err = field("database"); err != nil {
+		return event, err
+	}
+	if event.Table, err = field("table"); err != nil {
+		return event, err
+	}
+	if event.Operation, err = field("operation"); err != nil {
+		return event, err
+	}
+	if event.PrimaryKey, err = field("primary_key"); err != nil {
+		return event, err
+	}
+	occurredAt, err := field("occurred_at")
+	if err != nil {
+		return event, err
+	}
+	if event.OccurredAt, err = time.Parse(time.RFC3339Nano, occurredAt); err != nil {
+		return event, fmt.Errorf("database change message %s has an invalid timestamp", message.ID)
+	}
+	payload, err := field("payload")
+	if err != nil {
+		return event, err
+	}
+	event.Payload = json.RawMessage(payload)
+	if err := validateDatabaseChangeEvent(event); err != nil {
+		return event, fmt.Errorf("invalid database change message %s: %w", message.ID, err)
+	}
+	return event, nil
+}
+
+func validRedisStreamID(value string) bool {
+	parts := strings.Split(value, "-")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return false
+	}
+	for _, part := range parts {
+		for _, char := range part {
+			if char < '0' || char > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 func (cm *CacheManager) GetCachedValue(key string) (string, error) {
 	if !cm.IsEnabled() {
@@ -457,7 +1000,10 @@ func (cm *CacheManager) IsCacheHealthy() bool {
 	if cm.backend == "memory" || cm.backend == "none" {
 		return true
 	}
-	return cm.Ping() == nil
+	if cm.degraded.Load() || cm.Ping() != nil {
+		return false
+	}
+	return true
 }
 
 func (cm *CacheManager) Ping() error {

@@ -2,15 +2,15 @@
 
 {{template "navbar" .}}
 
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
     <header class="page-header">
       <nav class="breadcrumb" aria-label="Breadcrumb"><a href="{{path "/server/security"}}">{{t .server.Lang "security.back"}}</a></nav>
       <h1 class="page-title">{{t .server.Lang "security.policy.title"}}</h1>
     </header>
 
-    {{if .Policy}}
-    <section class="section-card" aria-labelledby="security-policy-content"><h2 id="security-policy-content" class="sr-only">{{t .server.Lang "security.policy.title"}}</h2><div class="pre-wrap">{{.Policy}}</div></section>
+    {{if .PolicyHTML}}
+    <section class="section-card" aria-label="{{t .server.Lang "security.policy.title"}}"><div class="preserved-text">{{.PolicyHTML}}</div></section>
     {{else}}
     <section class="section-card" aria-labelledby="policy-window">
         <h2 id="policy-window">{{t .server.Lang "security.policy.window.heading"}}</h2>
@@ -31,5 +31,7 @@
     {{end}}
   </div>
 </main>
+
+{{template "nav-panel" .}}
 
 {{template "footer" .}}

@@ -50,6 +50,43 @@ func TestDB_HealthCheck(t *testing.T) {
 	})
 }
 
+func TestServerSchemaCreatesEncryptedClusterSecrets(t *testing.T) {
+	db := newSchemaDB(t, "cluster_secrets_schema")
+	var name string
+	if err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='secrets'`).Scan(&name); err != nil {
+		t.Fatalf("secrets table missing: %v", err)
+	}
+	columns, err := db.Query(`PRAGMA table_info(secrets)`)
+	if err != nil {
+		t.Fatalf("inspect secrets schema: %v", err)
+	}
+	defer func() {
+		if err := columns.Close(); err != nil {
+			t.Errorf("close secrets schema rows: %v", err)
+		}
+	}()
+	want := map[string]bool{"key": false, "value_enc": false, "version": false, "updated_at": false, "updated_by": false}
+	for columns.Next() {
+		var cid, notnull, pk int
+		var column, dataType string
+		var defaultValue sql.NullString
+		if err := columns.Scan(&cid, &column, &dataType, &notnull, &defaultValue, &pk); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := want[column]; ok {
+			want[column] = true
+		}
+	}
+	if err := columns.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for column, found := range want {
+		if !found {
+			t.Errorf("secrets column %q missing", column)
+		}
+	}
+}
+
 // newUsersSchemaDB returns an in-memory SQLite handle with the real production
 // UsersSchema applied. newSchemaDB above applies only ServerSchema, and a
 // session count that spans both databases needs a users-side handle too.
@@ -280,4 +317,35 @@ func TestDB_IsFirstRun(t *testing.T) {
 			t.Error("IsFirstRun() = true with an admin present, want false")
 		}
 	})
+}
+
+func TestContactSubmissionsCreatedAtDefaultIsTimestampText(t *testing.T) {
+	db := newSchemaDB(t, "contact_submission_timestamp")
+	if _, err := db.Exec(`
+		INSERT INTO contact_submissions (name, email, subject, message, ip_address, user_agent)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, "Ada", "ada@example.com", "Hello", "Body", "127.0.0.1", "test-agent"); err != nil {
+		t.Fatalf("insert contact submission: %v", err)
+	}
+	var createdAt string
+	if err := db.QueryRow("SELECT CAST(created_at AS TEXT) FROM contact_submissions").Scan(&createdAt); err != nil {
+		t.Fatalf("read created_at: %v", err)
+	}
+	if _, err := time.Parse("2006-01-02 15:04:05", createdAt); err != nil {
+		t.Fatalf("created_at = %q, want canonical timestamp text: %v", createdAt, err)
+	}
+}
+
+func TestServerSchemaDeclaresPortableContactSubmissions(t *testing.T) {
+	start := strings.Index(ServerSchema, "CREATE TABLE IF NOT EXISTS contact_submissions")
+	if start < 0 {
+		t.Fatal("ServerSchema does not declare contact_submissions")
+	}
+	end := strings.Index(ServerSchema[start:], ");")
+	if end < 0 {
+		t.Fatal("contact_submissions DDL has no closing table delimiter")
+	}
+	if strings.Contains(ServerSchema[start:start+end], "strftime") {
+		t.Error("contact_submissions DDL uses strftime, which is SQLite-only")
+	}
 }

@@ -19,17 +19,66 @@ import (
 
 // Logger handles application logging to both stdout and files
 type Logger struct {
-	auditMu      sync.RWMutex
-	accessLog    *log.Logger
-	serverLog    *log.Logger
-	errorLog     *log.Logger
-	auditLog     *auditlog.Logger
-	auditPath    string
-	auditEnabled bool
-	securityLog  *log.Logger
-	debugLog     *log.Logger
-	logDir       string
-	isDebug      bool
+	auditMu       sync.RWMutex
+	accessLog     *log.Logger
+	serverLog     *log.Logger
+	serverFileLog *log.Logger
+	errorLog      *log.Logger
+	errorFileLog  *log.Logger
+	auditLog      *auditlog.Logger
+	auditPath     string
+	auditEnabled  bool
+	securityLog   *log.Logger
+	debugLog      *log.Logger
+	debugFileLog  *log.Logger
+	logDir        string
+	isDebug       bool
+}
+
+var consoleOutputMu sync.Mutex
+
+type lockedConsoleWriter struct {
+	stream *os.File
+}
+
+type standardLogWriter struct {
+	logger *Logger
+}
+
+func (w standardLogWriter) Write(p []byte) (int, error) {
+	if w.logger == nil {
+		return len(p), nil
+	}
+	message := strings.TrimSpace(string(p))
+	if message == "" {
+		return len(p), nil
+	}
+	upper := strings.ToUpper(message)
+	if strings.HasPrefix(upper, "ERROR:") || strings.HasPrefix(upper, "ERROR ") || strings.HasPrefix(upper, "FAILED") {
+		w.logger.Error("%s", message)
+	} else if strings.HasPrefix(upper, "WARNING:") || strings.HasPrefix(upper, "WARN:") {
+		w.logger.Warn("%s", message)
+	} else {
+		w.logger.Server("%s", message)
+	}
+	return len(p), nil
+}
+
+func (w lockedConsoleWriter) Write(p []byte) (int, error) {
+	consoleOutputMu.Lock()
+	defer consoleOutputMu.Unlock()
+	return w.stream.Write(p)
+}
+
+func writeConsole(p []byte) {
+	consoleOutputMu.Lock()
+	defer consoleOutputMu.Unlock()
+	_, _ = os.Stdout.Write(p)
+}
+
+// WriteConsole writes one console event under the same lock used by log lines.
+func WriteConsole(p []byte) {
+	writeConsole(p)
 }
 
 // NewLogger creates a new logger instance
@@ -45,7 +94,8 @@ func NewLogger(logDir string) (*Logger, error) {
 	}
 
 	// Check if debug mode per AI.md PART 5: Boolean Handling
-	isDebug := os.Getenv("MODE") == "development" || config.IsTruthy(os.Getenv("DEBUG"))
+	debugEnabled := config.ParseBoolOrDefault("DEBUG", os.Getenv("DEBUG"), false)
+	isDebug := os.Getenv("MODE") == "development" || debugEnabled
 
 	l := &Logger{logDir: logDir, isDebug: isDebug}
 
@@ -122,22 +172,24 @@ func NewLogger(logDir string) (*Logger, error) {
 
 	// Create loggers that write to both file and stdout
 	l.accessLog = log.New(
-		io.MultiWriter(accessFile, os.Stdout),
+		io.MultiWriter(accessFile, lockedConsoleWriter{stream: os.Stdout}),
 		"",
 		0,
 	)
 
 	l.serverLog = log.New(
-		io.MultiWriter(serverFile, os.Stdout),
+		io.MultiWriter(serverFile, lockedConsoleWriter{stream: os.Stdout}),
 		"",
 		0,
 	)
+	l.serverFileLog = log.New(serverFile, "", 0)
 
 	l.errorLog = log.New(
-		io.MultiWriter(errorFile, os.Stderr),
+		io.MultiWriter(errorFile, lockedConsoleWriter{stream: os.Stderr}),
 		"",
 		0,
 	)
+	l.errorFileLog = log.New(errorFile, "", 0)
 
 	l.auditLog = auditFile
 	l.auditPath = auditPath
@@ -159,20 +211,27 @@ func NewLogger(logDir string) (*Logger, error) {
 		)
 		if err == nil {
 			l.debugLog = log.New(
-				io.MultiWriter(debugFile, os.Stdout),
+				io.MultiWriter(debugFile, lockedConsoleWriter{stream: os.Stdout}),
 				"",
 				0,
 			)
+			l.debugFileLog = log.New(debugFile, "", 0)
 		}
 	}
 
 	return l, nil
 }
 
+// StandardLogWriter routes stdlib log output through the application logger
+// after startup logging is available.
+func (l *Logger) StandardLogWriter() io.Writer {
+	return standardLogWriter{logger: l}
+}
+
 // Info logs an informational message
 func (l *Logger) Info(format string, v ...interface{}) {
 	msg := fmt.Sprintf(format, v...)
-	l.accessLog.Printf("[%s] [INFO] %s", time.Now().Format("2006-01-02 15:04:05"), msg)
+	l.serverLog.Printf("[%s] [INFO] %s", time.Now().Format("2006-01-02 15:04:05"), msg)
 }
 
 // Error logs an error message
@@ -231,6 +290,47 @@ func (l *Logger) Debug(format string, v ...interface{}) {
 	}
 }
 
+// ConfigureDebug enables or disables debug logging after the effective mode is resolved.
+func (l *Logger) ConfigureDebug(enabled bool) error {
+	if l == nil {
+		return nil
+	}
+	l.isDebug = enabled
+	if !enabled || l.debugLog != nil {
+		return nil
+	}
+	debugFile, err := os.OpenFile(filepath.Join(l.logDir, "debug.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return fmt.Errorf("failed to open debug.log: %w", err)
+	}
+	l.debugLog = log.New(io.MultiWriter(debugFile, os.Stdout), "", 0)
+	l.debugFileLog = log.New(debugFile, "", 0)
+	return nil
+}
+
+// SchedulerLog writes scheduler events to log files without writing to the console.
+func (l *Logger) SchedulerLog(level, format string, v ...interface{}) {
+	if l == nil {
+		return
+	}
+	msg := fmt.Sprintf(format, v...)
+	line := fmt.Sprintf("[%s] [%s] %s", time.Now().Format("2006-01-02 15:04:05"), strings.ToUpper(level), msg)
+	switch strings.ToUpper(level) {
+	case "DEBUG":
+		if l.isDebug && l.debugFileLog != nil {
+			l.debugFileLog.Print(line)
+		}
+	case "ERROR", "CRITICAL":
+		if l.errorFileLog != nil {
+			l.errorFileLog.Print(line)
+		}
+	default:
+		if l.serverFileLog != nil {
+			l.serverFileLog.Print(line)
+		}
+	}
+}
+
 // Audit logs an audit entry (JSON format)
 func (l *Logger) Audit(userID, action, resource, oldValue, newValue, ip, userAgent string, success bool, errorMsg string) {
 	if l == nil {
@@ -270,15 +370,13 @@ func (l *Logger) Audit(userID, action, resource, oldValue, newValue, ip, userAge
 // Print is a helper for general output (goes to access log)
 func (l *Logger) Print(v ...interface{}) {
 	msg := fmt.Sprint(v...)
-	// Also to stdout for compatibility
-	fmt.Println(msg)
+	writeConsole([]byte(msg + "\n"))
 }
 
 // Printf is a helper for formatted general output
 func (l *Logger) Printf(format string, v ...interface{}) {
 	msg := fmt.Sprintf(format, v...)
-	// Also to stdout for compatibility
-	fmt.Println(msg)
+	writeConsole([]byte(msg + "\n"))
 }
 
 // Write writes a pre-formatted log line to the access log (for LogFormatter)

@@ -38,6 +38,13 @@ func newPreferencesBrowserRequest(method, target, body string) *http.Request {
 	return req
 }
 
+func acceptPreferenceCookies(req *http.Request) {
+	req.AddCookie(&http.Cookie{
+		Name:  "cookie_consent",
+		Value: url.QueryEscape(`{"essential":true,"preferences":true,"analytics":false}`),
+	})
+}
+
 func TestShowPreferencesRendersPage(t *testing.T) {
 	setPreferencesTestRenderer(t)
 
@@ -74,7 +81,7 @@ func TestShowPreferencesMarksGPCSignal(t *testing.T) {
 
 func TestSaveCCPAHonorsGPCAndExplicitChoices(t *testing.T) {
 	oldConfig := config.GetGlobalConfig()
-	cfg := &config.AppConfig{Server: config.ServerConfig{Privacy: config.PrivacyConfig{Data: config.PrivacyDataConfig{Sold: true}}}}
+	cfg := &config.AppConfig{Server: config.ServerSettings{Privacy: config.PrivacyConfig{Data: config.PrivacyDataConfig{Sold: true}}}}
 	config.SetGlobalConfig(cfg)
 	t.Cleanup(func() { config.SetGlobalConfig(oldConfig) })
 	handler := NewPreferencesHandler(nil)
@@ -122,6 +129,7 @@ func responseCookieValue(rec *httptest.ResponseRecorder, name string) string {
 func TestSavePreferencesSetsCookieAndRedirects(t *testing.T) {
 	h := NewPreferencesHandler(nil)
 	req := newPreferencesBrowserRequest(http.MethodPost, "/server/preferences", "theme=light")
+	acceptPreferenceCookies(req)
 	req.Header.Set("Referer", "http://example.test/moon")
 	req.Host = "example.test"
 	rec := httptest.NewRecorder()
@@ -149,6 +157,40 @@ func TestSavePreferencesSetsCookieAndRedirects(t *testing.T) {
 	}
 }
 
+func TestSavePreferencesDecliningPreferencesDoesNotWritePreferenceCookies(t *testing.T) {
+	h := NewPreferencesHandler(nil)
+	req := newPreferencesBrowserRequest(http.MethodPost, "/server/preferences", "theme=light&consent_form=1")
+	acceptPreferenceCookies(req)
+	req.AddCookie(&http.Cookie{Name: "theme", Value: "dark"})
+	rec := httptest.NewRecorder()
+
+	h.SavePreferences(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("SavePreferences() status = %d, want %d", rec.Code, http.StatusSeeOther)
+	}
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == "theme" {
+			t.Fatalf("consent withdrawal changed the existing theme cookie: %#v", cookie)
+		}
+	}
+	consentValue := responseCookieValue(rec, "cookie_consent")
+	consentJSON, err := url.QueryUnescape(consentValue)
+	if err != nil {
+		t.Fatalf("decode consent cookie: %v", err)
+	}
+	var consent GuestConsent
+	if err := json.Unmarshal([]byte(consentJSON), &consent); err != nil {
+		t.Fatalf("parse consent cookie: %v", err)
+	}
+	if consent.Preferences {
+		t.Fatal("consent cookie retained Preferences after the visitor unchecked it")
+	}
+	if got := rec.Header().Get("Location"); !strings.Contains(got, "consent_required=1") {
+		t.Fatalf("Location = %q, want the consent notice query", got)
+	}
+}
+
 func TestSavePreferencesDropsInvalidThemeAndRedirects(t *testing.T) {
 	h := NewPreferencesHandler(nil)
 	req := newPreferencesBrowserRequest(http.MethodPost, "/server/preferences", "theme=sepia")
@@ -172,7 +214,7 @@ func TestSavePreferencesDropsInvalidThemeAndRedirects(t *testing.T) {
 
 func TestPreferenceExportImportRoundTrip(t *testing.T) {
 	h := NewPreferencesHandler(nil)
-	exportReq := httptest.NewRequest(http.MethodGet, "/server/preferences/export", nil)
+	exportReq := httptest.NewRequest(http.MethodGet, "/server/preferences/sync", nil)
 	exportReq.Header.Set("Accept", "application/json")
 	exportReq.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
 	exportReq.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
@@ -205,7 +247,8 @@ func TestPreferenceExportImportRoundTrip(t *testing.T) {
 	}
 
 	query := url.Values{"code": {payload.Data.Code}, "theme": {"dark"}}
-	importReq := httptest.NewRequest(http.MethodGet, "/server/preferences/import?"+query.Encode(), nil)
+	importReq := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?"+query.Encode(), nil)
+	acceptPreferenceCookies(importReq)
 	importRec := httptest.NewRecorder()
 	h.ImportPreferences(importRec, importReq)
 	if importRec.Code != http.StatusSeeOther {
@@ -261,7 +304,7 @@ func TestPreferenceImportAcceptsSupportedCodeForms(t *testing.T) {
 	h := NewPreferencesHandler(nil)
 	query := "theme=light&lang=fr"
 	encoded := base64.RawURLEncoding.EncodeToString([]byte(query))
-	fullURL := "https://example.test/server/preferences/import?" + query
+	fullURL := "https://example.test/server/preferences/sync/import?" + query
 	tests := []struct {
 		name string
 		code string
@@ -274,7 +317,8 @@ func TestPreferenceImportAcceptsSupportedCodeForms(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			values := url.Values{"code": {tt.code}}
-			req := httptest.NewRequest(http.MethodGet, "/server/preferences/import?"+values.Encode(), nil)
+			req := httptest.NewRequest(http.MethodGet, "/server/preferences/sync/import?"+values.Encode(), nil)
+			acceptPreferenceCookies(req)
 			rec := httptest.NewRecorder()
 			h.ImportPreferences(rec, req)
 			if rec.Code != http.StatusSeeOther {
@@ -294,10 +338,10 @@ func TestPreferenceImportAcceptsSupportedCodeForms(t *testing.T) {
 func TestPreferenceImportFiltersAndKeepsExistingCookies(t *testing.T) {
 	h := NewPreferencesHandler(nil)
 	query := url.Values{
-		"theme": {"sepia"}, "lang": {"xx"}, "wthr_pref_units": {"kelvin"},
+		"theme": {"light"}, "lang": {"fr"}, "wthr_pref_units": {"imperial"},
 		"cookie_consent": {"accepted"}, "ccpa_opt_out": {"true"}, "wthr_build": {"build"}, "session": {"secret"},
 	}
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/import?"+query.Encode(), nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/preferences/sync/import?"+query.Encode(), nil)
 	req.AddCookie(&http.Cookie{Name: "wthr_pref_units", Value: "metric"})
 	rec := httptest.NewRecorder()
 	h.ImportPreferences(rec, req)
@@ -307,19 +351,20 @@ func TestPreferenceImportFiltersAndKeepsExistingCookies(t *testing.T) {
 	var body struct {
 		OK   bool `json:"ok"`
 		Data struct {
-			Theme   string            `json:"theme"`
-			Prefs   map[string]string `json:"prefs"`
-			Applied []string          `json:"applied"`
-			Ignored []string          `json:"ignored"`
+			Theme           string            `json:"theme"`
+			Prefs           map[string]string `json:"prefs"`
+			Applied         []string          `json:"applied"`
+			Ignored         []string          `json:"ignored"`
+			ConsentRequired bool              `json:"consent_required"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if !body.OK || body.Data.Theme != "dark" || body.Data.Prefs["units"] != "metric" || len(body.Data.Applied) != 0 {
+	if !body.OK || body.Data.Theme != "dark" || body.Data.Prefs["units"] != "metric" || len(body.Data.Applied) != 0 || !body.Data.ConsentRequired {
 		t.Fatalf("import response = %#v", body)
 	}
-	for _, name := range []string{"theme", "lang", "wthr_pref_units", "cookie_consent", "ccpa_opt_out", "wthr_build", "session"} {
+	for _, name := range []string{"theme", "lang", "wthr_pref_units", "cookie_consent", "wthr_build", "session"} {
 		found := false
 		for _, ignored := range body.Data.Ignored {
 			if ignored == name {
@@ -329,6 +374,11 @@ func TestPreferenceImportFiltersAndKeepsExistingCookies(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("ignored does not contain %q: %#v", name, body.Data.Ignored)
+		}
+	}
+	for _, ignored := range body.Data.Ignored {
+		if ignored == "ccpa_opt_out" {
+			t.Fatal("CCPA control field must never appear in ignored")
 		}
 	}
 	for _, cookie := range rec.Result().Cookies() {
@@ -365,5 +415,30 @@ func TestPreferencesRedirectTarget(t *testing.T) {
 				t.Fatalf("preferencesRedirectTarget() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestDismissAnnouncementAppendsAndDeduplicatesCookie(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	cfg.Web.CSRF.Enabled = false
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	req := newPreferencesBrowserRequest(http.MethodPost, "/server/announcements/dismiss", "id=notice-1&redirect=%2Fearthquakes")
+	req.AddCookie(&http.Cookie{Name: "dismissed_announcements", Value: "notice-1%2Cnotice-2"})
+	rec := httptest.NewRecorder()
+	NewPreferencesHandler(nil).DismissAnnouncement(rec, req)
+
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/earthquakes" {
+		t.Fatalf("response = %d, Location %q; want 303 to /earthquakes", rec.Code, rec.Header().Get("Location"))
+	}
+	value := responseCookieValue(rec, "dismissed_announcements")
+	decoded, err := url.QueryUnescape(value)
+	if err != nil {
+		t.Fatalf("decode dismissal cookie: %v", err)
+	}
+	if decoded != "notice-1,notice-2" {
+		t.Fatalf("dismissal cookie = %q, want existing IDs without duplicates", decoded)
 	}
 }

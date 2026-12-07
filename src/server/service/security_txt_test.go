@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -96,6 +97,124 @@ func TestPGPKeyserverPermanentFailureIsFinal(t *testing.T) {
 	}
 }
 
+func TestSyncClusterKeyFilesCopiesVersionedRowsAndRejectsIncompletePair(t *testing.T) {
+	db := setupSecurityTxtServerDB(t)
+	store := serviceStoreForDB(db)
+	dir := t.TempDir()
+	manager := NewPGPKeyManager(store, dir)
+	if err := manager.SyncClusterKeyFiles(); err != nil {
+		t.Fatalf("SyncClusterKeyFiles() with no keypair: %v", err)
+	}
+	publicKey := []byte("armored public key")
+	privateKey := []byte("encrypted private key")
+	for _, row := range []struct {
+		name  string
+		value []byte
+	}{{"pgp_pub", publicKey}, {"pgp_priv_enc", privateKey}} {
+		if _, err := db.Exec(`INSERT INTO app_secrets (name, value, version, updated_at) VALUES (?, ?, 7, CURRENT_TIMESTAMP)`, row.name, base64.StdEncoding.EncodeToString(row.value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := manager.SyncClusterKeyFiles(); err != nil {
+		t.Fatalf("SyncClusterKeyFiles(): %v", err)
+	}
+	for _, file := range []struct {
+		path string
+		want []byte
+		mode os.FileMode
+	}{{manager.pubPath(), publicKey, 0o644}, {manager.privPath(), privateKey, 0o600}} {
+		data, err := os.ReadFile(file.path)
+		if err != nil {
+			t.Fatalf("read synced key %s: %v", filepath.Base(file.path), err)
+		}
+		if string(data) != string(file.want) {
+			t.Errorf("synced key %s = %q, want %q", filepath.Base(file.path), data, file.want)
+		}
+		info, err := os.Stat(file.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != file.mode {
+			t.Errorf("synced key %s mode = %04o, want %04o", filepath.Base(file.path), info.Mode().Perm(), file.mode)
+		}
+	}
+	if _, err := db.Exec(`UPDATE app_secrets SET value = ?, version = 8 WHERE name = 'pgp_pub'`, base64.StdEncoding.EncodeToString([]byte("updated public key"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE app_secrets SET value = ?, version = 8 WHERE name = 'pgp_priv_enc'`, base64.StdEncoding.EncodeToString([]byte("updated private key"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.SyncClusterKeyFiles(); err != nil {
+		t.Fatalf("SyncClusterKeyFiles() after version change: %v", err)
+	}
+	if data, err := os.ReadFile(manager.pubPath()); err != nil || string(data) != "updated public key" {
+		t.Fatalf("versioned public key = %q, %v", data, err)
+	}
+
+	if _, err := db.Exec(`DELETE FROM app_secrets WHERE name = 'pgp_priv_enc'`); err != nil {
+		t.Fatal(err)
+	}
+	manager.syncedVersion = 0
+	if err := manager.SyncClusterKeyFiles(); err == nil {
+		t.Fatal("SyncClusterKeyFiles() accepted an incomplete cluster keypair")
+	}
+}
+
+func TestSyncClusterKeyFilesRejectsCorruptionAndAppliesTombstones(t *testing.T) {
+	tests := []struct {
+		name           string
+		publicValue    string
+		publicVersion  int
+		privateValue   string
+		privateVersion int
+		wantError      bool
+		wantTombstone  bool
+	}{
+		{name: "mismatched versions", publicValue: base64.StdEncoding.EncodeToString([]byte("public")), publicVersion: 3, privateValue: base64.StdEncoding.EncodeToString([]byte("private")), privateVersion: 4, wantError: true},
+		{name: "half-empty pair", publicValue: "", publicVersion: 3, privateValue: base64.StdEncoding.EncodeToString([]byte("private")), privateVersion: 3, wantError: true},
+		{name: "invalid public data", publicValue: "%%%", publicVersion: 3, privateValue: base64.StdEncoding.EncodeToString([]byte("private")), privateVersion: 3, wantError: true},
+		{name: "invalid private data", publicValue: base64.StdEncoding.EncodeToString([]byte("public")), publicVersion: 3, privateValue: "%%%", privateVersion: 3, wantError: true},
+		{name: "tombstone removes local key files", publicValue: "", publicVersion: 3, privateValue: "", privateVersion: 3, wantTombstone: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			db := setupSecurityTxtServerDB(t)
+			dir := t.TempDir()
+			manager := NewPGPKeyManager(serviceStoreForDB(db), dir)
+			for _, row := range []struct {
+				name    string
+				value   string
+				version int
+			}{{"pgp_pub", test.publicValue, test.publicVersion}, {"pgp_priv_enc", test.privateValue, test.privateVersion}} {
+				if _, err := db.Exec(`INSERT INTO app_secrets (name, value, version, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`, row.name, row.value, row.version); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.wantTombstone {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for _, path := range []string{manager.pubPath(), manager.privPath()} {
+					if err := os.WriteFile(path, []byte("stale"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			err := manager.SyncClusterKeyFiles()
+			if (err != nil) != test.wantError {
+				t.Fatalf("SyncClusterKeyFiles() error = %v, wantError %t", err, test.wantError)
+			}
+			if test.wantTombstone {
+				for _, path := range []string{manager.pubPath(), manager.privPath()} {
+					if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("tombstoned key file %s still exists or could not be checked: %v", filepath.Base(path), err)
+					}
+				}
+			}
+		})
+	}
+}
+
 // setupSecurityTxtServerDB opens a fresh in-memory SQLite database with the
 // real production ServerSchema applied (server_config lives there),
 // uniquely named per test via t.Name().
@@ -136,7 +255,13 @@ func newSecurityTxtService(t *testing.T) (*SecurityTxtService, *sql.DB) {
 		t.Fatalf("write isolated config: %v", err)
 	}
 	previousConfig := config.GetGlobalConfig()
-	config.SetGlobalConfig(nil)
+	cfg := config.DefaultAppConfig()
+	cfg.Web.Security.ReportURL = ""
+	cfg.Server.Contact.Security.Email = "security@example.com"
+	cfg.Server.Pages.Contact.Enabled = true
+	cfg.Server.I18n.DefaultLanguage = "en"
+	cfg.Server.I18n.AvailableLanguages = []string{"en"}
+	config.SetGlobalConfig(cfg)
 	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
 	db := setupSecurityTxtServerDB(t)
 	wireSecurityTxtGlobalDB(t, db)
@@ -144,49 +269,41 @@ func newSecurityTxtService(t *testing.T) (*SecurityTxtService, *sql.DB) {
 	return NewSecurityTxtService(sm), db
 }
 
-// TestSecurityTxt_Generate_DefaultContact covers the happy path when no
-// security.contact setting exists: it must fall back to the config-derived
-// default address (security@wthr.top, since no global AppConfig or FQDN is
-// set in tests).
+// TestSecurityTxt_Generate_DefaultContact covers canonical contacts and
+// required fields when the repository contact URL is unset.
 func TestSecurityTxt_Generate_DefaultContact(t *testing.T) {
 	svc, _ := newSecurityTxtService(t)
 	out := svc.Generate("https://example.com")
 
-	if !strings.Contains(out, "Contact: mailto:security@wthr.top") {
-		t.Errorf("expected default contact line, got:\n%s", out)
+	if !strings.Contains(out, "Contact: mailto:security@example.com") {
+		t.Errorf("expected canonical security contact line, got:\n%s", out)
 	}
 	if !strings.Contains(out, "# This file follows RFC 9116") {
 		t.Errorf("expected RFC 9116 comment header, got:\n%s", out)
 	}
-	if !strings.Contains(out, "Preferred-Languages: en") {
-		t.Errorf("expected default language line, got:\n%s", out)
+	if strings.Contains(out, "Preferred-Languages:") {
+		t.Errorf("single-language configuration must omit Preferred-Languages, got:\n%s", out)
 	}
-	if !strings.Contains(out, "Canonical: https://example.com/.well-known/security.txt") {
-		t.Errorf("expected default canonical line, got:\n%s", out)
+	if strings.Contains(out, "Canonical:") {
+		t.Errorf("AI.md does not configure a Canonical field, got:\n%s", out)
 	}
 }
 
-// TestSecurityTxt_Generate_MultiContactAndMailtoPrefix covers comma-split
-// multi-contact support and auto-mailto-prefixing only for values that
-// contain "@" and are not already a mailto:/http(s) URI.
-func TestSecurityTxt_Generate_MultiContactAndMailtoPrefix(t *testing.T) {
+func TestSecurityTxt_Generate_ContactOrder(t *testing.T) {
 	svc, db := newSecurityTxtService(t)
-	sm := &models.SettingsModel{Store: serviceStoreForDB(db)}
-	if err := sm.SetString("security.contact", "security@example.com, https://example.com/report, mailto:already@example.com"); err != nil {
-		t.Fatalf("seed contact: %v", err)
-	}
-
+	cfg := config.GetGlobalConfig()
+	cfg.Web.Security.ReportURL = "https://github.com/o/r/security/advisories/new"
+	cfg.Server.Contact.Security.Email = "security@example.com"
 	out := svc.Generate("https://example.com")
-
-	wantLines := []string{
-		"Contact: mailto:security@example.com",
-		"Contact: https://example.com/report",
-		"Contact: mailto:already@example.com",
+	id, err := CurrentSecurityID(serviceStoreForDB(db))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, want := range wantLines {
-		if !strings.Contains(out, want) {
-			t.Errorf("expected line %q in output:\n%s", want, out)
-		}
+	first := strings.Index(out, "Contact: https://github.com/o/r/security/advisories/new")
+	second := strings.Index(out, "Contact: https://example.com/server/contact?security_id="+id)
+	third := strings.Index(out, "Contact: mailto:security@example.com")
+	if first < 0 || second < first || third < second {
+		t.Fatalf("Contact lines must use repository, instance form, then canonical email:\n%s", out)
 	}
 }
 
@@ -254,12 +371,9 @@ func TestSecurityTxt_Generate_ExpiresAutoRenew_Past(t *testing.T) {
 // TestSecurityTxt_Generate_ExpiresPreservedWhenValid covers the case where
 // a valid future Expires is already stored: Generate must NOT overwrite it.
 func TestSecurityTxt_Generate_ExpiresPreservedWhenValid(t *testing.T) {
-	svc, db := newSecurityTxtService(t)
-	sm := &models.SettingsModel{Store: serviceStoreForDB(db)}
+	svc, _ := newSecurityTxtService(t)
 	future := time.Now().AddDate(0, 6, 0).Format(time.RFC3339)
-	if err := sm.SetString("security.expires", future); err != nil {
-		t.Fatalf("seed expires: %v", err)
-	}
+	config.GetGlobalConfig().Web.Security.Expires = future
 
 	out := svc.Generate("https://example.com")
 	expires := extractSecurityTxtField(t, out, "Expires")
@@ -269,22 +383,18 @@ func TestSecurityTxt_Generate_ExpiresPreservedWhenValid(t *testing.T) {
 }
 
 // TestSecurityTxt_Generate_OptionalFields covers the PART 11 lines: Policy and
-// Acknowledgments always point at the project pages, Encryption appears only
-// once a keypair exists, Hiring only when set, and Contact lists the report URL,
-// the security-report form with the current security_id and the mailto address
-// in that order.
+// Only the configured RFC 9116 fields and a present PGP key are emitted.
 func TestSecurityTxt_Generate_OptionalFields(t *testing.T) {
 	svc, db := newSecurityTxtService(t)
-	sm := &models.SettingsModel{Store: serviceStoreForDB(db)}
 	svc.keyDir = t.TempDir()
 
 	out := svc.Generate("https://example.com")
-	for _, want := range []string{"Policy: https://example.com/server/security\n", "Acknowledgments: https://example.com/server/security/thanks\n"} {
+	for _, want := range []string{"Policy: https://example.com/server/security/policy\n", "Expires:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected %q in output:\n%s", want, out)
 		}
 	}
-	for _, prefix := range []string{"Encryption:", "Hiring:"} {
+	for _, prefix := range []string{"Encryption:", "Hiring:", "Acknowledgments:", "Canonical:"} {
 		if strings.Contains(out, prefix) {
 			t.Errorf("did not expect %q line when unset, got:\n%s", prefix, out)
 		}
@@ -293,20 +403,13 @@ func TestSecurityTxt_Generate_OptionalFields(t *testing.T) {
 	if _, err := NewPGPKeyManager(serviceStoreForDB(db), svc.keyDir).Generate("Weather", "security@example.com", false); err != nil {
 		t.Fatalf("generate keypair: %v", err)
 	}
-	if err := sm.SetString("security.hiring", "https://example.com/jobs"); err != nil {
-		t.Fatalf("seed hiring: %v", err)
-	}
-	if err := sm.SetString("web.security.report_url", "https://github.com/o/r/security/advisories/new"); err != nil {
-		t.Fatalf("seed report url: %v", err)
-	}
-	if err := sm.SetString("security.contact", "sec@example.com"); err != nil {
-		t.Fatalf("seed contact: %v", err)
-	}
+	cfg := config.GetGlobalConfig()
+	cfg.Web.Security.ReportURL = "https://github.com/o/r/security/advisories/new"
+	cfg.Server.Contact.Security.Email = "sec@example.com"
 	out = svc.Generate("https://example.com")
 	id, _ := CurrentSecurityID(serviceStoreForDB(db))
 	for _, want := range []string{
 		"Encryption: https://example.com/.well-known/pgp-key.asc",
-		"Hiring: https://example.com/jobs",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected line %q in output:\n%s", want, out)

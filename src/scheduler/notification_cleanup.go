@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -41,20 +40,20 @@ const (
 // CleanupExpiredNotifications removes expired notifications (>30 days old)
 // AI.md PART 18: notifications are retained for 30 days
 func (nc *NotificationCleaner) CleanupExpiredNotifications() error {
-	log.Println("INFO: Starting expired notification cleanup...")
+	schedulerLogf("DEBUG: Starting expired notification cleanup...")
 	startTime := time.Now()
 
 	// Cleanup expired user notifications
 	userDeleted, err := nc.notificationService.UserNotif.CleanupExpired()
 	if err != nil {
-		log.Printf("WARNING: Failed to cleanup user notifications: %v", err)
+		schedulerLogf("WARNING: Failed to cleanup user notifications: %v", err)
 		return err
 	}
 
 	// Cleanup expired admin notifications
 	adminDeleted, err := nc.notificationService.AdminNotif.CleanupExpired()
 	if err != nil {
-		log.Printf("WARNING: Failed to cleanup admin notifications: %v", err)
+		schedulerLogf("WARNING: Failed to cleanup admin notifications: %v", err)
 		return err
 	}
 
@@ -62,10 +61,10 @@ func (nc *NotificationCleaner) CleanupExpiredNotifications() error {
 	totalDeleted := userDeleted + adminDeleted
 
 	if totalDeleted > 0 {
-		log.Printf("OK: Deleted %d expired notifications (%d user, %d admin) in %.2f seconds",
+		schedulerLogf("DEBUG: Deleted %d expired notifications (%d user, %d admin) in %.2f seconds",
 			totalDeleted, userDeleted, adminDeleted, elapsed.Seconds())
 	} else {
-		log.Printf("OK: No expired notifications to cleanup (%.2f seconds)", elapsed.Seconds())
+		schedulerLogf("DEBUG: No expired notifications to cleanup (%.2f seconds)", elapsed.Seconds())
 	}
 
 	return nil
@@ -76,23 +75,23 @@ func (nc *NotificationCleaner) CleanupExpiredNotifications() error {
 // recipient; per-recipient enforcement on write can be missed by direct
 // inserts, so this task re-applies the cap across the whole table.
 func (nc *NotificationCleaner) EnforceLimits() error {
-	log.Println("INFO: Starting notification limit enforcement...")
+	schedulerLogf("DEBUG: Starting notification limit enforcement...")
 	startTime := time.Now()
 
 	userTrimmed, err := enforceRecipientLimits(nc.notificationService.UserNotif.Store, "user_notifications", "user_id")
 	if err != nil {
-		log.Printf("WARNING: Failed to enforce user notification limits: %v", err)
+		schedulerLogf("WARNING: Failed to enforce user notification limits: %v", err)
 		return err
 	}
 
 	adminTrimmed, err := enforceRecipientLimits(nc.notificationService.AdminNotif.Store, "admin_notifications", "admin_id")
 	if err != nil {
-		log.Printf("WARNING: Failed to enforce admin notification limits: %v", err)
+		schedulerLogf("WARNING: Failed to enforce admin notification limits: %v", err)
 		return err
 	}
 
 	elapsed := time.Since(startTime)
-	log.Printf("OK: Notification limit enforcement removed %d notification(s) (%d user, %d admin) in %.2f seconds",
+	schedulerLogf("DEBUG: Notification limit enforcement removed %d notification(s) (%d user, %d admin) in %.2f seconds",
 		userTrimmed+adminTrimmed, userTrimmed, adminTrimmed, elapsed.Seconds())
 
 	return nil
@@ -199,16 +198,16 @@ func (s *Scheduler) ScheduleNotificationLimitEnforcement(cleaner *NotificationCl
 func (s *Scheduler) addDailyTask(name, targetTime string, fn func() error) {
 	schedule, err := dailyCronFromClockTime(targetTime)
 	if err != nil {
-		log.Printf("WARNING: Task '%s' not scheduled: %v", name, err)
+		schedulerLogf("WARNING: Task '%s' not scheduled: %v", name, err)
 		return
 	}
 
 	if err := s.AddTask(name, schedule, fn); err != nil {
-		log.Printf("WARNING: Failed to schedule task '%s': %v", name, err)
+		schedulerLogf("WARNING: Failed to schedule task '%s': %v", name, err)
 		return
 	}
 
-	log.Printf("INFO: Task '%s' scheduled daily at %s", name, targetTime)
+	schedulerLogf("DEBUG: Task '%s' scheduled daily at %s", name, targetTime)
 }
 
 // dailyCronFromClockTime converts an "HH:MM" clock time into the daily cron

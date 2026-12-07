@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -99,6 +101,66 @@ func TestAdminSAMLProviderAPILifecycle(t *testing.T) {
 	h.GetSAMLProviderAPI(w, adminSAMLProviderRequest("/api/v1/server/administration/auth/saml/providers/example", "example", nil))
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("get deleted provider status = %d", w.Code)
+	}
+}
+
+func TestAdminSAMLProviderAPIInitializesAndReusesEnabledKeypair(t *testing.T) {
+	newAdminTestHandler(t)
+	h := &AdminAuthSettingsHandler{ConfigPath: newAuthSettingsTestConfigFile(t)}
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{Security: config.SecurityConfig{
+		EncryptionKey: base64.StdEncoding.EncodeToString([]byte("01234567890123456789012345678901")),
+	}}})
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+	if err := config.WriteSetting("server.auth.saml.enabled", true); err != nil {
+		t.Fatal(err)
+	}
+	metadataServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, "not SAML metadata")
+	}))
+	t.Cleanup(metadataServer.Close)
+
+	provider := service.SAMLProviderConfig{Name: "example", IDPMetadataURL: metadataServer.URL + "/metadata"}
+	body, err := json.Marshal(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	h.CreateSAMLProviderAPI(response, adminSAMLProviderRequest("/providers", "", body))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", response.Code, response.Body.String())
+	}
+	key, err := service.ReadSAMLSPPrivateKeySecret("example")
+	if err != nil || key == "" {
+		t.Fatalf("generated key missing, err=%v", err)
+	}
+
+	provider.SPEntityID = "https://service.example.test/entity"
+	body, err = json.Marshal(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = httptest.NewRecorder()
+	h.UpdateSAMLProviderAPI(response, adminSAMLProviderRequest("/providers/example", "example", body))
+	if response.Code != http.StatusOK {
+		t.Fatalf("update status=%d body=%s", response.Code, response.Body.String())
+	}
+	updatedKey, err := service.ReadSAMLSPPrivateKeySecret("example")
+	if err != nil || updatedKey != key {
+		t.Fatalf("update replaced generated key, err=%v", err)
+	}
+
+	if err := config.WriteSetting("server.auth.saml.enabled", false); err != nil {
+		t.Fatal(err)
+	}
+	response = httptest.NewRecorder()
+	h.UpdateSAMLProviderAPI(response, adminSAMLProviderRequest("/providers/example", "example", body))
+	if response.Code != http.StatusOK {
+		t.Fatalf("disabled provider update status=%d body=%s", response.Code, response.Body.String())
+	}
+	disabledKey, err := service.ReadSAMLSPPrivateKeySecret("example")
+	if err != nil || disabledKey != key {
+		t.Fatalf("disabling SAML removed or changed generated key, err=%v", err)
 	}
 }
 

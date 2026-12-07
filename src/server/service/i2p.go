@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
-	paths "github.com/webappsgo/wthr/src/path"
+	paths "github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/util"
 )
 

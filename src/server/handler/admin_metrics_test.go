@@ -230,12 +230,104 @@ func TestAdminMetricsHandler_UpdateMetricsSettings_InvalidJSON(t *testing.T) {
 	h := NewAdminMetricsHandler(newTestMetricsRegistry(t))
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPut, "/config", bytes.NewReader([]byte("{invalid")))
+	r := httptest.NewRequest(http.MethodPatch, "/metrics", bytes.NewReader([]byte("{invalid")))
 	r.Header.Set("Content-Type", "application/json")
 
 	h.UpdateMetricsSettings(w, r)
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", w.Code, http.StatusBadRequest)
+	}
+}
+
+func TestAdminMetricsHandler_GetMetricsSettingsMasksTokens(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	cfg := &config.AppConfig{}
+	cfg.Server.Metrics = config.DefaultMetricsConfig()
+	cfg.Server.Metrics.Auth.Tokens[MetricServicePrometheus] = "stored-secret"
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	w := httptest.NewRecorder()
+	NewAdminMetricsHandler(newTestMetricsRegistry(t)).GetMetricsSettings(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var got AdminMetricsSettings
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if got.Tokens[MetricServicePrometheus] != tokenMask || strings.Contains(w.Body.String(), "stored-secret") {
+		t.Fatalf("configured token was not masked: %+v", got.Tokens)
+	}
+	if got.Enabled != cfg.Server.Metrics.Enabled || got.LokiMaxEntries != cfg.Server.Metrics.Loki.MaxEntries {
+		t.Fatalf("settings response = %+v, does not reflect the configuration", got)
+	}
+}
+
+func TestAdminMetricsHandler_UpdateMetricsSettingsPersistsAndRedacts(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	cfg := &config.AppConfig{}
+	cfg.Server.Metrics = config.DefaultMetricsConfig()
+	cfg.Server.Metrics.Auth.Tokens[MetricServicePrometheus] = "stored-secret"
+	config.SetGlobalConfig(cfg)
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	submitted := AdminMetricsSettings{
+		Enabled:              false,
+		RootAliasEnabled:     false,
+		AllowUnauthenticated: false,
+		Tokens:               map[string]string{MetricServicePrometheus: tokenMask, MetricServiceGrafana: "new-grafana-token", MetricServiceLoki: ""},
+		IncludeSystem:        true,
+		IncludeRuntime:       true,
+		LokiMaxEntries:       321,
+		LokiMaxAge:           " 2h ",
+		DurationBuckets:      []float64{0.5, 1, 2},
+		SizeBuckets:          []float64{512, 1024},
+	}
+	body, err := json.Marshal(submitted)
+	if err != nil {
+		t.Fatalf("encode settings: %v", err)
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPatch, "/metrics", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	NewAdminMetricsHandler(newTestMetricsRegistry(t)).UpdateMetricsSettings(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if got := cfg.Server.Metrics; got.Enabled || got.Root.Enabled || !got.IncludeSystem || !got.IncludeRuntime || got.Loki.MaxEntries != 321 || got.Loki.MaxAge != "2h" {
+		t.Fatalf("saved metrics settings = %+v", got)
+	}
+	if got := cfg.Server.Metrics.Auth.Tokens; got[MetricServicePrometheus] != "stored-secret" || got[MetricServiceGrafana] != "new-grafana-token" || got[MetricServiceLoki] != "" {
+		t.Fatalf("saved metric tokens = %+v", got)
+	}
+	if got := cfg.Server.Metrics.DurationBuckets; len(got) != 3 || got[0] != 0.5 || got[2] != 2 {
+		t.Fatalf("duration buckets = %v", got)
+	}
+	if got := cfg.Server.Metrics.SizeBuckets; len(got) != 2 || got[0] != 512 || got[1] != 1024 {
+		t.Fatalf("size buckets = %v", got)
+	}
+	if strings.Contains(w.Body.String(), "stored-secret") || strings.Contains(w.Body.String(), "new-grafana-token") {
+		t.Fatalf("response exposed a metrics token: %s", w.Body.String())
+	}
+}
+
+func TestAdminMetricsHandler_UpdateMetricsSettingsRejectsInvalidAge(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	cfg := &config.AppConfig{}
+	cfg.Server.Metrics = config.DefaultMetricsConfig()
+	config.SetGlobalConfig(cfg)
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	body := `{"enabled":true,"lokiMaxEntries":100,"lokiMaxAge":"not-a-duration"}`
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPatch, "/metrics", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	NewAdminMetricsHandler(newTestMetricsRegistry(t)).UpdateMetricsSettings(w, r)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 }

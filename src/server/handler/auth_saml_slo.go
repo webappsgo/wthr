@@ -278,7 +278,7 @@ func (h *SAMLAuthHandler) samlSessionForRequest(r *http.Request, provider string
 		err := database.QueryRowContext(r.Context(), database.GetServerStore(), database.TimeoutSimpleSelect, `SELECT ss.name_id,ss.session_index,ss.external_id FROM admin_saml_sessions ss JOIN admin_sessions a ON a.id=ss.session_id WHERE ss.provider_name=? AND a.admin_id=? ORDER BY a.created_at DESC`, provider, adminID).Scan(&nameID, &index, &externalID)
 		if err == nil {
 			return nameID, index, func() {
-				_, _ = database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `DELETE FROM admin_sessions WHERE id IN (SELECT session_id FROM admin_saml_sessions WHERE provider_name=? AND external_id=?)`, provider, externalID)
+				_ = database.DeleteAdminSessionsBySAMLExternalID(r.Context(), database.GetServerStore(), provider, externalID)
 			}, nil
 		}
 	}
@@ -287,7 +287,7 @@ func (h *SAMLAuthHandler) samlSessionForRequest(r *http.Request, provider string
 		err := database.QueryRowContext(r.Context(), database.GetUsersStore(), database.TimeoutSimpleSelect, `SELECT ss.name_id,ss.session_index,ss.external_id FROM user_saml_sessions ss JOIN user_sessions us ON us.id=ss.session_id WHERE ss.provider_name=? AND us.user_id=? ORDER BY us.created_at DESC`, provider, userID).Scan(&nameID, &index, &externalID)
 		if err == nil {
 			return nameID, index, func() {
-				_, _ = database.ExecContext(r.Context(), database.GetUsersStore(), database.TimeoutWrite, `DELETE FROM user_sessions WHERE id IN (SELECT session_id FROM user_saml_sessions WHERE provider_name=? AND external_id=?)`, provider, externalID)
+				_ = database.DeleteUserSessionsBySAMLExternalID(r.Context(), database.GetUsersStore(), provider, externalID)
 			}, nil
 		}
 	}
@@ -298,7 +298,7 @@ func (h *SAMLAuthHandler) samlSessionForRequest(r *http.Request, provider string
 		err := database.QueryRowContext(r.Context(), database.GetUsersStore(), database.TimeoutSimpleSelect, `SELECT us.id, ss.name_id, ss.session_index FROM user_sessions us JOIN user_saml_sessions ss ON ss.session_id=us.id WHERE us.token_hash=? AND ss.provider_name=?`, hex.EncodeToString(hash[:]), provider).Scan(&rowID, &nameID, &index)
 		if err == nil {
 			return nameID, index, func() {
-				_, _ = database.ExecContext(r.Context(), database.GetUsersStore(), database.TimeoutWrite, `DELETE FROM user_sessions WHERE id=?`, rowID)
+				_ = database.DeleteUserSessionByID(r.Context(), database.GetUsersStore(), rowID)
 			}, nil
 		}
 	}
@@ -309,7 +309,7 @@ func (h *SAMLAuthHandler) samlSessionForRequest(r *http.Request, provider string
 		err := database.QueryRowContext(r.Context(), database.GetUsersStore(), database.TimeoutSimpleSelect, `SELECT us.id, ss.name_id, ss.session_index FROM user_sessions us JOIN user_saml_sessions ss ON ss.session_id=us.id WHERE us.token_hash=? AND ss.provider_name=?`, hex.EncodeToString(hash[:]), provider).Scan(&rowID, &nameID, &index)
 		if err == nil {
 			return nameID, index, func() {
-				_, _ = database.ExecContext(r.Context(), database.GetUsersStore(), database.TimeoutWrite, `DELETE FROM user_sessions WHERE id=?`, rowID)
+				_ = database.DeleteUserSessionByID(r.Context(), database.GetUsersStore(), rowID)
 			}, nil
 		}
 	}
@@ -319,7 +319,7 @@ func (h *SAMLAuthHandler) samlSessionForRequest(r *http.Request, provider string
 		err := database.QueryRowContext(r.Context(), database.GetServerStore(), database.TimeoutSimpleSelect, `SELECT ss.session_id, ss.name_id, ss.session_index FROM admin_sessions a JOIN admin_saml_sessions ss ON ss.session_id=a.id WHERE a.token_hash=? AND ss.provider_name=?`, hash, provider).Scan(&rowID, &nameID, &index)
 		if err == nil {
 			return nameID, index, func() {
-				_, _ = database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `DELETE FROM admin_sessions WHERE id=?`, rowID)
+				_ = database.DeleteAdminSessionByID(r.Context(), database.GetServerStore(), rowID)
 			}, nil
 		}
 	}
@@ -351,22 +351,15 @@ func (h *SAMLAuthHandler) endSAMLNameIDSessions(r *http.Request, provider, nameI
 	}
 	usersDB, serverDB := database.GetUsersStore(), database.GetServerStore()
 	if len(indexes) == 0 {
-		_, err := database.ExecContext(r.Context(), usersDB, database.TimeoutWrite, `DELETE FROM user_sessions WHERE id IN (SELECT session_id FROM user_saml_sessions WHERE provider_name=? AND name_id=?)`, provider, nameID)
-		if err != nil {
+		if err := database.DeleteUserSessionsForSAML(r.Context(), usersDB, provider, nameID, nil); err != nil {
 			return err
 		}
-		_, err = database.ExecContext(r.Context(), serverDB, database.TimeoutWrite, `DELETE FROM admin_sessions WHERE id IN (SELECT session_id FROM admin_saml_sessions WHERE provider_name=? AND name_id=?)`, provider, nameID)
+		return database.DeleteAdminSessionsForSAML(r.Context(), serverDB, provider, nameID, nil)
+	}
+	if err := database.DeleteUserSessionsForSAML(r.Context(), usersDB, provider, nameID, indexes); err != nil {
 		return err
 	}
-	for _, index := range indexes {
-		if _, err := database.ExecContext(r.Context(), usersDB, database.TimeoutWrite, `DELETE FROM user_sessions WHERE id IN (SELECT session_id FROM user_saml_sessions WHERE provider_name=? AND name_id=? AND session_index=?)`, provider, nameID, index); err != nil {
-			return err
-		}
-		if _, err := database.ExecContext(r.Context(), serverDB, database.TimeoutWrite, `DELETE FROM admin_sessions WHERE id IN (SELECT session_id FROM admin_saml_sessions WHERE provider_name=? AND name_id=? AND session_index=?)`, provider, nameID, index); err != nil {
-			return err
-		}
-	}
-	return nil
+	return database.DeleteAdminSessionsForSAML(r.Context(), serverDB, provider, nameID, indexes)
 }
 
 func writeSAMLPostLogoutResponse(w http.ResponseWriter, r *http.Request, sp *saml.ServiceProvider, destination, requestID, relayState string) error {

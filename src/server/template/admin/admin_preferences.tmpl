@@ -13,7 +13,7 @@
 
   <section class="admin-section" aria-labelledby="preferences-language-heading">
     <div class="section-header">
-      <h2 id="preferences-language-heading">{{t $lang "admin.preferences.language_heading"}}</h2>
+      <h2 id="preferences-language-heading" class="section-header-title">{{t $lang "admin.preferences.language_heading"}}</h2>
     </div>
     <p class="form-hint">{{t $lang "admin.preferences.language_hint"}}</p>
     <a class="btn btn-secondary" href="/server/preferences#language">{{t $lang "admin.preferences.language_action"}}</a>
@@ -21,12 +21,12 @@
 
   <section class="admin-section" aria-labelledby="preferences-other-heading">
     <div class="section-header">
-      <h2 id="preferences-other-heading">{{t $lang "admin.preferences.other_heading"}}</h2>
+      <h2 id="preferences-other-heading" class="section-header-title">{{t $lang "admin.preferences.other_heading"}}</h2>
     </div>
     <div class="empty-state">
-      <p class="empty-state__icon" aria-hidden="true">&#9881;</p>
-      <h3 class="empty-state__title">{{t $lang "admin.preferences.other_empty_title"}}</h3>
-      <p class="empty-state__message">{{t $lang "admin.preferences.other_empty_message"}}</p>
+      <p class="empty-state-icon" aria-hidden="true">&#9881;</p>
+      <h3 class="empty-state-title">{{t $lang "admin.preferences.other_empty_title"}}</h3>
+      <p class="empty-state-message">{{t $lang "admin.preferences.other_empty_message"}}</p>
       <a class="btn btn-secondary" href="{{$self}}/profile">{{t $lang "admin.preferences.other_empty_action"}}</a>
     </div>
   </section>

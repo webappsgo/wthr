@@ -12,7 +12,7 @@
   <section class="admin-section">
     {{if .Entries}}
     {{range .Entries}}
-    <form method="post" action="{{$ap}}/security/thanks" class="form-inline">
+    <form method="post" action="{{$ap}}/security/thanks" class="cluster">
       <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
       <input type="hidden" name="id" value="{{.ID}}">
       <label for="credit-{{.ID}}">{{t $lang "admin.security_reports.credit"}}</label>
@@ -25,9 +25,9 @@
     {{end}}
     {{else}}
     <div class="empty-state">
-      <p class="empty-state__icon" aria-hidden="true">&#127942;</p>
-      <h3 class="empty-state__title">{{t $lang "admin.security_reports.thanks_empty_title"}}</h3>
-      <p class="empty-state__message">{{t $lang "admin.security_reports.thanks_empty_message"}}</p>
+      <p class="empty-state-icon" aria-hidden="true">&#127942;</p>
+      <h3 class="empty-state-title">{{t $lang "admin.security_reports.thanks_empty_title"}}</h3>
+      <p class="empty-state-message">{{t $lang "admin.security_reports.thanks_empty_message"}}</p>
     </div>
     {{end}}
   </section>

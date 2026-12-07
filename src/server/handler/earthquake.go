@@ -134,7 +134,7 @@ func (h *EarthquakeHandler) HandleEarthquakes(w http.ResponseWriter, r *http.Req
 
 	// If no cookies, use IP geolocation as fallback
 	if !hasUserLocation {
-		coords, err := h.weatherService.GetCoordinatesFromIP(clientIP)
+		coords, err := h.weatherService.GetCoordinatesFromIP(clientIP, r.Context())
 		if err == nil {
 			centerLat = coords.Latitude
 			centerLon = coords.Longitude
@@ -143,10 +143,11 @@ func (h *EarthquakeHandler) HandleEarthquakes(w http.ResponseWriter, r *http.Req
 	}
 
 	// Fetch earthquake data
-	earthquakes, err := h.earthquakeService.GetEarthquakes(feedType)
+	earthquakes, err := h.earthquakeService.GetEarthquakesContext(r.Context(), feedType)
 	if err != nil {
+		logEarthquakeServiceError("load feed", err)
 		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
-			"error": "Failed to load earthquake data: " + err.Error(),
+			"error": Translate(r, "errors.internal_error"),
 		}))
 		return
 	}
@@ -195,7 +196,7 @@ func (h *EarthquakeHandler) HandleEarthquakesByLocation(w http.ResponseWriter, r
 
 	// Get query parameters
 	feedType := r.URL.Query().Get("feed")
-	if feedType == "" {
+	if !validEarthquakeFeed(feedType) {
 		feedType = "all_week"
 	}
 	radiusStr := r.URL.Query().Get("radius")
@@ -220,7 +221,7 @@ func (h *EarthquakeHandler) HandleEarthquakesByLocation(w http.ResponseWriter, r
 
 	// Parse location
 	clientIP := util.TrustedGetClientIP(r)
-	coords, err := h.weatherService.ParseAndResolveLocation(locationInput, clientIP)
+	coords, err := h.weatherService.ParseAndResolveLocation(locationInput, clientIP, r.Context())
 	if err != nil {
 		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
 			"error": "Location not found: " + locationInput,
@@ -235,15 +236,17 @@ func (h *EarthquakeHandler) HandleEarthquakesByLocation(w http.ResponseWriter, r
 	middleware.SaveLocationCookies(w, r, enhanced.Latitude, enhanced.Longitude, enhanced.ShortName)
 
 	// Get earthquakes near location
-	earthquakes, err := h.earthquakeService.GetEarthquakesByLocation(
+	earthquakes, err := h.earthquakeService.GetEarthquakesByLocationContext(
+		r.Context(),
 		enhanced.Latitude,
 		enhanced.Longitude,
 		radius,
 		feedType,
 	)
 	if err != nil {
+		logEarthquakeServiceError("load location feed", err)
 		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
-			"error": "Failed to load earthquake data: " + err.Error(),
+			"error": Translate(r, "errors.internal_error"),
 		}))
 		return
 	}
@@ -290,6 +293,19 @@ func (h *EarthquakeHandler) HandleEarthquakesByLocation(w http.ResponseWriter, r
 	}))
 }
 
+func validEarthquakeFeed(feedType string) bool {
+	switch feedType {
+	case "all_hour", "all_day", "all_week", "all_month",
+		"1.0_hour", "1.0_day", "1.0_week", "1.0_month",
+		"2.5_hour", "2.5_day", "2.5_week", "2.5_month",
+		"4.5_hour", "4.5_day", "4.5_week", "4.5_month",
+		"significant_hour", "significant_day", "significant_week", "significant_month":
+		return true
+	default:
+		return false
+	}
+}
+
 // HandleEarthquakeAPI serves JSON earthquake data
 // @Summary Get earthquake data
 // @Description Get recent earthquake data from USGS
@@ -298,7 +314,7 @@ func (h *EarthquakeHandler) HandleEarthquakesByLocation(w http.ResponseWriter, r
 // @Produce json
 // @Param feed query string false "Feed type (all_hour, all_day, all_week, all_month, 1.0_day, 2.5_day, 4.5_day, significant_day)" default(all_day)
 // @Success 200 {object} map[string]interface{} "Earthquake collection with metadata"
-// @Failure 500 {object} map[string]interface{} "Internal server error"
+// @Failure 503 {object} map[string]interface{} "Earthquake feed is temporarily unavailable"
 // @Router /api/v1/earthquakes [get]
 func (h *EarthquakeHandler) HandleEarthquakeAPI(w http.ResponseWriter, r *http.Request) {
 	feedType := r.URL.Query().Get("feed")
@@ -306,9 +322,11 @@ func (h *EarthquakeHandler) HandleEarthquakeAPI(w http.ResponseWriter, r *http.R
 		feedType = "all_day"
 	}
 
-	earthquakes, err := h.earthquakeService.GetEarthquakes(feedType)
+	earthquakes, err := h.earthquakeService.GetEarthquakesContext(r.Context(), feedType)
 	if err != nil {
-		RespondError(w, r, http.StatusInternalServerError, ErrInternal, err.Error())
+		logEarthquakeServiceError("load API feed", err)
+		w.Header().Set("Retry-After", "60")
+		RespondError(w, r, http.StatusServiceUnavailable, ErrExternalService, Translate(r, "errors.earthquake_feed_unavailable"))
 		return
 	}
 
@@ -332,13 +350,16 @@ func (h *EarthquakeHandler) HandleEarthquakeByIDAPI(w http.ResponseWriter, r *ht
 		RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, "Earthquake ID required")
 		return
 	}
+	if denyGeoIPRestrictedEarthquake(w, r, earthquakeID) {
+		return
+	}
 
 	// Search through available feeds to find the earthquake
 	feeds := []string{"all_day", "all_week", "all_month"}
 	var earthquake *service.Earthquake
 
 	for _, feedType := range feeds {
-		earthquakes, err := h.earthquakeService.GetEarthquakes(feedType)
+		earthquakes, err := h.earthquakeService.GetEarthquakesContext(r.Context(), feedType)
 		if err != nil {
 			continue
 		}
@@ -375,31 +396,48 @@ func (h *EarthquakeHandler) HandleEarthquakeDetail(w http.ResponseWriter, r *htt
 		_, _ = fmt.Fprint(w, "Earthquake ID required\n")
 		return
 	}
-
-	// Fetch all earthquakes and find the one with matching ID
-	feedType := r.URL.Query().Get("feed")
-	if feedType == "" {
-		feedType = "all_week"
-	}
-	earthquakes, err := h.earthquakeService.GetEarthquakes(feedType)
-	if err != nil {
-		if util.IsBrowser(r) {
-			middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
-				"error": "Failed to load earthquake data: " + err.Error(),
-			}))
-		} else {
-			writeText(w, http.StatusInternalServerError, "Error fetching earthquake data: %v\n", err)
-		}
+	if denyGeoIPRestrictedEarthquake(w, r, earthquakeID) {
 		return
 	}
 
-	// Find earthquake by ID
+	// Search the selected feed first, then the general daily, weekly, and monthly
+	// feeds so detail links remain valid when a feed window changes.
+	feedType := r.URL.Query().Get("feed")
+	if !validEarthquakeFeed(feedType) {
+		feedType = "all_week"
+	}
 	var earthquake *service.Earthquake
-	for i := range earthquakes.Earthquakes {
-		if earthquakes.Earthquakes[i].ID == earthquakeID {
-			earthquake = &earthquakes.Earthquakes[i]
+	feedTypes := []string{feedType}
+	for _, fallback := range []string{"all_day", "all_week", "all_month"} {
+		if fallback != feedType {
+			feedTypes = append(feedTypes, fallback)
+		}
+	}
+	var lastErr error
+	loadedAnyFeed := false
+	for _, candidate := range feedTypes {
+		collection, err := h.earthquakeService.GetEarthquakesContext(r.Context(), candidate)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		loadedAnyFeed = true
+		for i := range collection.Earthquakes {
+			if collection.Earthquakes[i].ID == earthquakeID {
+				earthquake = &collection.Earthquakes[i]
+				break
+			}
+		}
+		if earthquake != nil {
 			break
 		}
+	}
+	if earthquake == nil && !loadedAnyFeed && lastErr != nil {
+		logEarthquakeServiceError("load detail feeds", lastErr)
+		w.Header().Set("Retry-After", "60")
+		message := Translate(r, "errors.earthquake_feed_unavailable")
+		NegotiateErrorResponse(w, r, http.StatusServiceUnavailable, "page/error.tmpl", ErrExternalService, message, map[string]interface{}{"error": message})
+		return
 	}
 
 	if earthquake == nil {
@@ -436,6 +474,15 @@ func (h *EarthquakeHandler) HandleEarthquakeDetail(w http.ResponseWriter, r *htt
 			"page":       "earthquake",
 		}))
 	}
+}
+
+func denyGeoIPRestrictedEarthquake(w http.ResponseWriter, r *http.Request, earthquakeID string) bool {
+	if !middleware.GeoIPContentRestricted(r, "earthquake", earthquakeID) {
+		return false
+	}
+	message := Translate(r, "errors.geoip.policy_blocked")
+	NegotiateErrorResponse(w, r, http.StatusForbidden, "page/error.tmpl", ErrForbidden, message, map[string]interface{}{"error": message})
+	return true
 }
 
 // HandleEarthquakeRequest routes earthquake requests (console vs browser)
@@ -501,7 +548,7 @@ func (h *EarthquakeHandler) serveASCIIEarthquakes(w http.ResponseWriter, r *http
 		}
 
 		clientIP := util.TrustedGetClientIP(r)
-		coords, err := h.weatherService.ParseAndResolveLocation(locationPath, clientIP)
+		coords, err := h.weatherService.ParseAndResolveLocation(locationPath, clientIP, r.Context())
 		if err != nil {
 			writeText(w, http.StatusBadRequest, "Location not found: %s\n", locationPath)
 			return
@@ -510,22 +557,25 @@ func (h *EarthquakeHandler) serveASCIIEarthquakes(w http.ResponseWriter, r *http
 		enhanced := h.locationEnhancer.EnhanceLocation(coords)
 		locationName = enhanced.ShortName
 
-		earthquakes, err = h.earthquakeService.GetEarthquakesByLocation(
+		earthquakes, err = h.earthquakeService.GetEarthquakesByLocationContext(
+			r.Context(),
 			enhanced.Latitude,
 			enhanced.Longitude,
 			radius,
 			feedType,
 		)
 		if err != nil {
-			writeText(w, http.StatusInternalServerError, "Error fetching earthquake data: %v\n", err)
+			logEarthquakeServiceError("load location feed", err)
+			writeText(w, http.StatusInternalServerError, "%s\n", Translate(r, "errors.internal_error"))
 			return
 		}
 	} else {
-		earthquakes, err = h.earthquakeService.GetEarthquakes(feedType)
+		earthquakes, err = h.earthquakeService.GetEarthquakesContext(r.Context(), feedType)
 	}
 
 	if err != nil {
-		writeText(w, http.StatusInternalServerError, "Error fetching earthquake data: %v\n", err)
+		logEarthquakeServiceError("load feed", err)
+		writeText(w, http.StatusInternalServerError, "%s\n", Translate(r, "errors.internal_error"))
 		return
 	}
 
@@ -537,6 +587,10 @@ func (h *EarthquakeHandler) serveASCIIEarthquakes(w http.ResponseWriter, r *http
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprint(w, output)
+}
+
+func logEarthquakeServiceError(operation string, err error) {
+	util.LogError("earthquake: %s failed: %v", operation, err)
 }
 
 // renderASCIIEarthquakes formats earthquake data as ASCII text

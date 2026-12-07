@@ -7,95 +7,33 @@
 <!-- Admin Personal Notification Preferences -->
 <section class="section-card mb-4" aria-labelledby="admin_notifications-section-1">
     <h2 class="section-title" id="admin_notifications-section-1">👤 {{t $lang "admin.notifications.your_prefs_heading"}}</h2>
-    <p class="text-comment mb-3">
+    <p class="text-muted mb-3">
         {{t $lang "admin.notifications.your_prefs_intro"}}
     </p>
 
     {{template "flash" .}}
     <form id="adminNotificationPreferencesForm" method="post" action="{{.admin_self_path}}/notifications/preferences">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-        <!-- Display Mode Toggles -->
-        <div class="mb-4">
-            <h3 class="subsection-title">{{t $lang "admin.notifications.display_modes_heading"}}</h3>
-
-            <div class="mb-2">
-                <label class="checkbox-row">
-                    <input type="checkbox" id="adminEnableToast" name="enable_toast" value="true" {{if .admin_prefs.EnableToast}}checked{{end}}>
-                    <span>{{t $lang "admin.notifications.enable_toast_label"}}</span>
-                </label>
-                <small class="text-comment checkbox-hint">{{t $lang "admin.notifications.enable_toast_hint"}}</small>
-            </div>
-
-            <div class="mb-2">
-                <label class="checkbox-row">
-                    <input type="checkbox" id="adminEnableBanner" name="enable_banner" value="true" {{if .admin_prefs.EnableBanner}}checked{{end}}>
-                    <span>{{t $lang "admin.notifications.enable_banner_label"}}</span>
-                </label>
-                <small class="text-comment checkbox-hint">{{t $lang "admin.notifications.enable_banner_hint"}}</small>
-            </div>
-
-            <div class="mb-2">
-                <label class="checkbox-row">
-                    <input type="checkbox" id="adminEnableCenter" name="enable_center" value="true" {{if .admin_prefs.EnableCenter}}checked{{end}}>
-                    <span>{{t $lang "admin.notifications.enable_center_label"}}</span>
-                </label>
-                <small class="text-comment checkbox-hint">{{t $lang "admin.notifications.enable_center_hint"}}</small>
-            </div>
-
-            <div class="mb-2">
-                <label class="checkbox-row">
-                    <input type="checkbox" id="adminEnableSound" name="enable_sound" value="true" {{if .admin_prefs.EnableSound}}checked{{end}}>
-                    <span>{{t $lang "admin.notifications.enable_sound_label"}}</span>
-                </label>
-                <small class="text-comment checkbox-hint">{{t $lang "admin.notifications.enable_sound_hint"}}</small>
-            </div>
+        <div class="table-scroll">
+            <table class="data-table">
+                <thead><tr><th scope="col">{{t $lang "notifications.preferences.event_heading"}}</th><th scope="col">{{t $lang "notifications.preferences.webui"}}</th>{{if .show_email_preferences}}<th scope="col">{{t $lang "notifications.preferences.email"}}</th>{{end}}</tr></thead>
+                <tbody>
+                {{range .notification_preferences}}
+                    {{if .FirstInGroup}}<tr><th colspan="{{if $.show_email_preferences}}3{{else}}2{{end}}" scope="rowgroup">{{.CategoryName}}</th></tr>{{end}}
+                    <tr>
+                        <th scope="row">{{.Label}}{{if .Required}} <span class="badge badge-locked">{{t $lang "notifications.preferences.required"}}</span>{{end}}</th>
+                        <td><input type="checkbox" name="webui_{{.Key}}" value="true" aria-label="{{.Label}} — {{t $lang "notifications.preferences.webui"}}" {{if .WebUI}}checked{{end}} {{if .Required}}disabled{{end}}></td>
+                        {{if $.show_email_preferences}}<td>{{if .HasEmail}}<input type="checkbox" name="email_{{.Key}}" value="true" aria-label="{{.Label}} — {{t $lang "notifications.preferences.email"}}" {{if .Email}}checked{{end}} {{if .Required}}disabled{{end}}>{{else}}—{{end}}</td>{{end}}
+                    </tr>
+                {{end}}
+                </tbody>
+            </table>
         </div>
 
-        <!-- Toast Duration Settings -->
-        <div class="mb-3">
-            <h3 class="subsection-title">{{t $lang "admin.notifications.duration_heading"}}</h3>
-
-            <div class="settings-grid">
-                <div>
-                    <label for="adminToastDurationSuccess" class="settings-label">{{t $lang "admin.notifications.duration_success_label"}}</label>
-                    <div class="slider-row">
-                        <input type="number" id="adminToastDurationSuccess" name="toast_duration_success" min="1" max="60" value="{{.admin_prefs.ToastDurationSuccess}}"
-                               class="flex-grow" data-duration-type="success">
-                        <span id="adminDurationLabelSuccess" class="slider-label slider-label-success">5s</span>
-                    </div>
-                    <small class="text-comment d-block mt-1">{{t $lang "admin.notifications.duration_success_hint"}}</small>
-                </div>
-
-                <div>
-                    <label for="adminToastDurationInfo" class="settings-label">{{t $lang "admin.notifications.duration_info_label"}}</label>
-                    <div class="slider-row">
-                        <input type="number" id="adminToastDurationInfo" name="toast_duration_info" min="1" max="60" value="{{.admin_prefs.ToastDurationInfo}}"
-                               class="flex-grow" data-duration-type="info">
-                        <span id="adminDurationLabelInfo" class="slider-label slider-label-info">5s</span>
-                    </div>
-                    <small class="text-comment d-block mt-1">{{t $lang "admin.notifications.duration_info_hint"}}</small>
-                </div>
-
-                <div>
-                    <label for="adminToastDurationWarning" class="settings-label">{{t $lang "admin.notifications.duration_warning_label"}}</label>
-                    <div class="slider-row">
-                        <input type="number" id="adminToastDurationWarning" name="toast_duration_warning" min="1" max="60" value="{{.admin_prefs.ToastDurationWarning}}"
-                               class="flex-grow" data-duration-type="warning">
-                        <span id="adminDurationLabelWarning" class="slider-label slider-label-warning">10s</span>
-                    </div>
-                    <small class="text-comment d-block mt-1">{{t $lang "admin.notifications.duration_warning_hint"}}</small>
-                </div>
-            </div>
-
-            <div class="note-box">
-                <p>
-                    <strong>{{t $lang "admin.notifications.note_label"}}</strong> {{t $lang "admin.notifications.note_body"}}
-                </p>
-            </div>
+        <div class="cluster">
+            <button type="submit" class="btn btn-primary">💾 {{t $lang "admin.notifications.save_prefs_action"}}</button>
+            <button type="submit" name="reset" value="true" class="btn btn-secondary">↻ {{t $lang "admin.notifications.reset_action"}}</button>
         </div>
-
-        <button type="submit" class="btn btn-primary mr-md">💾 {{t $lang "admin.notifications.save_prefs_action"}}</button>
-        <button type="submit" name="reset" value="true" class="btn btn-secondary">↻ {{t $lang "admin.notifications.reset_action"}}</button>
     </form>
 </section>
 
@@ -103,7 +41,7 @@
 <form id="notificationSettingsForm" method="post" action="{{.admin_path}}/notifications">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
 <section class="section-card mb-4" aria-labelledby="admin_notifications-section-2"><h2 id="admin_notifications-section-2">📧 {{t $lang "admin.notifications.email_events_heading"}}</h2>
-<p class="text-comment mb-2">{{t $lang "admin.notifications.email_events_intro"}}</p>
+<p class="text-muted mb-2">{{t $lang "admin.notifications.email_events_intro"}}</p>
 <label><input type="checkbox" name="email_startup" value="true" {{if .settings.email_startup}}checked{{end}}> {{t $lang "admin.notifications.event_startup"}}</label>
 <label><input type="checkbox" name="email_shutdown" value="true" {{if .settings.email_shutdown}}checked{{end}}> {{t $lang "admin.notifications.event_shutdown"}}</label>
 <label><input type="checkbox" name="email_backup_complete" value="true" {{if .settings.email_backup_complete}}checked{{end}}> {{t $lang "admin.email_editor.tpl_backup_complete_name"}}</label>
@@ -111,24 +49,23 @@
 <label><input type="checkbox" name="email_cert_renewal" value="true" {{if .settings.email_cert_renewal}}checked{{end}}> {{t $lang "admin.notifications.event_cert_renewal"}}</label>
 </section>
 <section class="section-card mb-4" aria-labelledby="admin_notifications-section-3"><h2 id="admin_notifications-section-3">🪝 {{t $lang "admin.notifications.webhook_heading"}}</h2>
-<p class="text-comment mb-2">{{t $lang "admin.notifications.webhook_intro"}}</p>
+<p class="text-muted mb-2">{{t $lang "admin.notifications.webhook_intro"}}</p>
 <label><input type="checkbox" name="webhook_enabled" value="true" {{if .settings.webhook_enabled}}checked{{end}}> {{t $lang "admin.notifications.webhook_enable_label"}}</label>
 <label>{{t $lang "admin.notifications.webhook_url_label"}} <input type="url" name="webhook_url" value="{{.settings.webhook_url}}"></label>
 <label>{{t $lang "admin.notifications.webhook_events_label"}} <input type="text" name="webhook_events" value="{{.settings.webhook_events}}" placeholder="startup,shutdown,backup"></label>
 </section>
 <section class="section-card mb-4" aria-labelledby="admin_notifications-section-4"><h2 id="admin_notifications-section-4">⚙️ {{t $lang "admin.notifications.system_settings_heading"}}</h2>
-<p class="text-comment mb-2">{{t $lang "admin.notifications.system_settings_intro"}}</p>
+<p class="text-muted mb-2">{{t $lang "admin.notifications.system_settings_intro"}}</p>
 <label>{{t $lang "admin.notifications.position_label"}} <select name="webui_position"><option value="top-right" {{if eq .settings.webui_position "top-right"}}selected{{end}}>Top right</option><option value="top-left" {{if eq .settings.webui_position "top-left"}}selected{{end}}>Top left</option><option value="bottom-right" {{if eq .settings.webui_position "bottom-right"}}selected{{end}}>Bottom right</option><option value="bottom-left" {{if eq .settings.webui_position "bottom-left"}}selected{{end}}>Bottom left</option></select></label>
 <label>{{t $lang "admin.notifications.duration_label"}} <input type="number" name="webui_duration" value="{{.settings.webui_duration}}" min="1" max="60"></label>
 <label>{{t $lang "admin.notifications.max_stored_label"}} <input type="number" name="webui_max_stored" value="{{.settings.webui_max_stored}}" min="10" max="1000"></label>
-<small class="text-comment">{{t $lang "admin.notifications.max_stored_hint"}}</small>
+<small class="text-muted">{{t $lang "admin.notifications.max_stored_hint"}}</small>
 <label>{{t $lang "admin.notifications.retention_label"}} <input type="number" name="webui_retention_days" value="{{.settings.webui_retention_days}}" min="1" max="365"></label>
-<small class="text-comment">{{t $lang "admin.notifications.retention_hint"}}</small>
+<small class="text-muted">{{t $lang "admin.notifications.retention_hint"}}</small>
 </section>
 <button type="submit" class="btn btn-primary">💾 {{t $lang "admin.notifications.save_system_action"}}</button>
 </form>
 
 <textarea hidden id="admin-notifications-data">{"apiPath": {{.api_path}}, "adminApiPath": {{.admin_api_path}}}</textarea>
-<script src="{{asset "/static/js/app.js"}}" defer></script>
 
 {{template "admin_footer" .}}

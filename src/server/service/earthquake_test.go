@@ -67,7 +67,7 @@ const usgsFixtureJSON = `{
         "felt": 12,
         "cdi": 3.2,
         "mmi": 4.1,
-        "alert": null,
+        "alert": "orange",
         "status": "reviewed",
         "tsunami": 0,
         "sig": 300,
@@ -166,6 +166,9 @@ func TestEarthquake_GetEarthquakes_HappyPath(t *testing.T) {
 	}
 	if eq.Felt == nil || *eq.Felt != 12 {
 		t.Errorf("Felt = %v, want 12", eq.Felt)
+	}
+	if eq.Alert != "orange" {
+		t.Errorf("Alert = %q, want orange", eq.Alert)
 	}
 	if got.Metadata.Title != "USGS Test Feed" || got.Metadata.Count != 2 {
 		t.Errorf("Metadata = %+v, unexpected", got.Metadata)

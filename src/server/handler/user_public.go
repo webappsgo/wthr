@@ -3,20 +3,37 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
+	"io"
+	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/util"
+	"golang.org/x/image/bmp"
+	xdraw "golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
+	_ "image/gif"
+	_ "image/jpeg"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -26,14 +43,8 @@ import (
 // silently degrade to a 500 the moment the wording changes, and would put an
 // untranslated English string in the response body.
 var (
-	// ErrAvatarInvalidType is returned when avatar type is not gravatar or url.
-	ErrAvatarInvalidType = errors.New("avatar type must be one of: gravatar, url")
-	// ErrAvatarURLRequired is returned when the url avatar type has no URL.
-	ErrAvatarURLRequired = errors.New("url is required for url avatar type")
-	// ErrAvatarURLNotHTTPS is returned when an external avatar URL is not HTTPS.
-	ErrAvatarURLNotHTTPS = errors.New("avatar url must use HTTPS")
-	// ErrAvatarURLSVG is returned when an external avatar URL points at an SVG.
-	ErrAvatarURLSVG = errors.New("avatar url must point to a raster image, not an SVG")
+	// ErrAvatarInvalidType is returned when the avatar type is not gravatar or upload.
+	ErrAvatarInvalidType = errors.New("avatar type must be gravatar or upload")
 	// ErrAvatarNoFile is returned when an upload carries no file.
 	ErrAvatarNoFile = errors.New("no file uploaded")
 	// ErrAvatarTooLarge is returned when an uploaded avatar exceeds 2 MB.
@@ -45,9 +56,6 @@ var (
 // avatarErrorKeys maps each avatar validation sentinel to its translation key.
 var avatarErrorKeys = map[error]string{
 	ErrAvatarInvalidType:  "errors.user.public.avatar_invalid_type",
-	ErrAvatarURLRequired:  "errors.user.public.avatar_url_required",
-	ErrAvatarURLNotHTTPS:  "errors.user.public.avatar_url_must_be_https",
-	ErrAvatarURLSVG:       "errors.user.public.avatar_url_must_not_be_svg",
 	ErrAvatarNoFile:       "errors.user.public.no_file_uploaded",
 	ErrAvatarTooLarge:     "errors.user.public.avatar_file_too_large",
 	ErrAvatarInvalidImage: "errors.user.public.avatar_invalid_image_type",
@@ -66,7 +74,8 @@ func avatarValidationKey(err error) (string, bool) {
 
 // UserPublicHandler handles public user profiles and avatars
 type UserPublicHandler struct {
-	DB *database.Store
+	DB        *database.Store
+	avatarDir string
 }
 
 // NewUserPublicHandler creates a new UserPublicHandler
@@ -78,6 +87,7 @@ func NewUserPublicHandler(db *database.Store) *UserPublicHandler {
 // Per AI.md PART 34: Only public fields returned
 type PublicUserProfile struct {
 	Username    string     `json:"username"`
+	Email       string     `json:"email,omitempty"`
 	DisplayName string     `json:"display_name,omitempty"`
 	Avatar      AvatarInfo `json:"avatar"`
 	Bio         string     `json:"bio,omitempty"`
@@ -111,6 +121,7 @@ func (h *UserPublicHandler) loadPublicProfile(username string, viewerUserID int6
 		Location      sql.NullString
 		Website       sql.NullString
 		Visibility    string
+		ShowEmail     bool
 		AvatarType    sql.NullString
 		AvatarURL     sql.NullString
 		EmailVerified bool
@@ -125,12 +136,14 @@ func (h *UserPublicHandler) loadPublicProfile(username string, viewerUserID int6
 
 	err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect, `
 		SELECT id, username, display_name, email, bio, location, website, visibility,
+		       COALESCE((SELECT show_email FROM user_preferences WHERE user_id = users.id), 0),
 		       avatar_type, avatar_url, email_verified, created_at
 		FROM users
 		WHERE LOWER(username) = ? AND is_active = 1 AND is_banned = 0
 	`, username).Scan(
 		&user.ID, &user.Username, &user.DisplayName, &user.Email,
 		&user.Bio, &user.Location, &user.Website, &user.Visibility,
+		&user.ShowEmail,
 		&user.AvatarType, &user.AvatarURL, &user.EmailVerified, &createdAtRaw,
 	)
 	if err != nil {
@@ -147,6 +160,7 @@ func (h *UserPublicHandler) loadPublicProfile(username string, viewerUserID int6
 
 	return &PublicUserProfile{
 		Username:    user.Username,
+		Email:       publicProfileEmail(user.Email, user.ShowEmail, user.Visibility),
 		DisplayName: user.DisplayName.String,
 		Avatar:      buildAvatarInfo(user.Email, user.AvatarType, user.AvatarURL),
 		Bio:         user.Bio.String,
@@ -155,6 +169,13 @@ func (h *UserPublicHandler) loadPublicProfile(username string, viewerUserID int6
 		Verified:    user.EmailVerified,
 		CreatedAt:   user.CreatedAt,
 	}, nil
+}
+
+func publicProfileEmail(email string, showEmail bool, visibility string) string {
+	if !showEmail || visibility != "public" {
+		return ""
+	}
+	return email
 }
 
 // GetPublicProfile returns a public user profile
@@ -201,6 +222,9 @@ func buildAvatarInfo(email string, avatarType sql.NullString, avatarURL sql.Null
 	if avatarType.Valid && avatarType.String != "" {
 		aType = avatarType.String
 	}
+	if aType == "url" {
+		aType = "gravatar"
+	}
 
 	urls := make(map[string]string)
 	switch aType {
@@ -209,18 +233,17 @@ func buildAvatarInfo(email string, avatarType sql.NullString, avatarURL sql.Null
 		urls["128"] = GetGravatarURL(email, 128)
 		urls["64"] = GetGravatarURL(email, 64)
 		urls["32"] = GetGravatarURL(email, 32)
-	case "url":
-		if avatarURL.Valid {
-			urls["original"] = avatarURL.String
-		}
 	case "upload":
 		if avatarURL.Valid {
 			base := avatarURL.String
 			urls["original"] = base
-			urls["256"] = base
-			urls["128"] = base
-			urls["64"] = base
-			urls["32"] = base
+			if strings.HasSuffix(base, "_original.png") {
+				for _, size := range []string{"256", "128", "64", "32"} {
+					urls[size] = strings.TrimSuffix(base, "_original.png") + "_" + size + ".png"
+				}
+			} else {
+				urls["256"], urls["128"], urls["64"], urls["32"] = base, base, base, base
+			}
 		}
 	}
 
@@ -241,6 +264,7 @@ type AvatarUploadRequest struct {
 	Filename    string
 	Size        int64
 	ContentType string
+	File        io.Reader
 }
 
 // LoadCurrentUserAvatar returns the same avatar payload used by GET /api/v1/users/avatar.
@@ -297,32 +321,21 @@ func (h *UserPublicHandler) updateCurrentUserAvatar(userID int64, req *UpdateAva
 		return fmt.Errorf("invalid request")
 	}
 
-	if req.Type != "gravatar" && req.Type != "url" {
+	if userID <= 0 || req.Type != "gravatar" && req.Type != "upload" {
 		return ErrAvatarInvalidType
 	}
-
-	if req.Type == "url" {
-		if strings.TrimSpace(req.URL) == "" {
-			return ErrAvatarURLRequired
-		}
-		if !strings.HasPrefix(req.URL, "https://") {
-			return ErrAvatarURLNotHTTPS
-		}
-		// PART 34 bars externally-linked SVG avatars for the same
-		// active-content reason uploads are barred. The URL is never fetched
-		// here, so the path/extension is the only signal available - a
-		// best-effort check that stops the ordinary case without pretending to
-		// be a content-type guarantee. The query string is dropped first so a
-		// "?v=1" suffix cannot hide the extension.
-		urlPath, _, _ := strings.Cut(req.URL, "?")
-		if strings.HasSuffix(strings.ToLower(urlPath), ".svg") {
-			return ErrAvatarURLSVG
-		}
-	}
-
 	var avatarURL sql.NullString
-	if req.Type == "url" {
-		avatarURL = sql.NullString{String: strings.TrimSpace(req.URL), Valid: true}
+	if req.Type == "upload" {
+		expectedURL := fmt.Sprintf("/uploads/avatars/user_%d_original.png", userID)
+		var stored sql.NullString
+		if err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect,
+			`SELECT avatar_url FROM users WHERE id=? AND avatar_type='upload'`, userID).Scan(&stored); err != nil || !stored.Valid || stored.String != expectedURL {
+			return ErrAvatarNoFile
+		}
+		if _, err := readUserAvatarOriginal(h.avatarStorageDirectory(), userID); err != nil {
+			return ErrAvatarNoFile
+		}
+		avatarURL = stored
 	}
 
 	// updated_at is bound as canonical UTC text. Binding a raw time.Time makes
@@ -334,7 +347,13 @@ func (h *UserPublicHandler) updateCurrentUserAvatar(userID int64, req *UpdateAva
 		SET avatar_type = ?, avatar_url = ?, updated_at = ?
 		WHERE id = ?
 	`, req.Type, avatarURL, dbtime.FormatSQLTimestamp(time.Now()), userID)
-	return err
+	if err != nil {
+		return err
+	}
+	if req.Type == "gravatar" {
+		return removeUserAvatarAssets(h.avatarStorageDirectory(), userID)
+	}
+	return nil
 }
 
 func (h *UserPublicHandler) resetCurrentUserAvatar(userID int64) error {
@@ -345,48 +364,409 @@ func (h *UserPublicHandler) resetCurrentUserAvatar(userID int64) error {
 		SET avatar_type = 'gravatar', avatar_url = NULL, updated_at = ?
 		WHERE id = ?
 	`, dbtime.FormatSQLTimestamp(time.Now()), userID)
-	return err
+	if err != nil {
+		return err
+	}
+	return removeUserAvatarAssets(h.avatarStorageDirectory(), userID)
 }
 
 func (h *UserPublicHandler) uploadCurrentUserAvatar(userID int64, upload *AvatarUploadRequest) error {
-	if upload == nil {
+	if upload == nil || upload.File == nil || userID <= 0 {
 		return ErrAvatarNoFile
 	}
-
-	if upload.Size > 2*1024*1024 {
+	if upload.Size > maxUserAvatarBytes {
 		return ErrAvatarTooLarge
 	}
-
-	contentType := strings.TrimSpace(upload.ContentType)
-	// Raster formats only. PART 34 forbids serving a user-supplied avatar as
-	// SVG: an SVG is an XML document that can carry <script>, event handlers
-	// and external references, so an uploaded one served from our own origin is
-	// stored XSS against every viewer of that profile. There is no safe way to
-	// accept it here short of rasterizing at ingest, which this handler does
-	// not do.
-	allowedTypes := map[string]bool{
-		"image/png":                true,
-		"image/jpeg":               true,
-		"image/gif":                true,
-		"image/webp":               true,
-		"image/bmp":                true,
-		"image/x-icon":             true,
-		"image/vnd.microsoft.icon": true,
+	variants, err := makeUserAvatarVariants(upload.File)
+	if err != nil {
+		return err
 	}
-	if !allowedTypes[contentType] {
-		return ErrAvatarInvalidImage
+	if err := writeUserAvatarAssets(h.avatarStorageDirectory(), userID, variants); err != nil {
+		return err
 	}
-
-	avatarURL := fmt.Sprintf("/uploads/avatars/user_%d.%s", userID, getExtension(contentType))
-
-	// updated_at is bound as canonical UTC text rather than as a raw time.Time,
-	// which the SQLite driver would serialize in the host's LOCAL zone.
-	_, err := database.ExecContext(context.Background(), h.DB, database.TimeoutWrite, `
+	avatarURL := fmt.Sprintf("/uploads/avatars/user_%d_original.png", userID)
+	result, err := database.ExecContext(context.Background(), h.DB, database.TimeoutWrite, `
 		UPDATE users
 		SET avatar_type = 'upload', avatar_url = ?, updated_at = ?
 		WHERE id = ?
 	`, avatarURL, dbtime.FormatSQLTimestamp(time.Now()), userID)
-	return err
+	if err != nil {
+		return err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if updated != 1 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+const (
+	maxUserAvatarBytes  = 2 * 1024 * 1024
+	maxUserAvatarPixels = 20_000_000
+)
+
+func (h *UserPublicHandler) avatarStorageDirectory() string {
+	if h.avatarDir != "" {
+		return h.avatarDir
+	}
+	return filepath.Join(paths.GetDataDir(), "uploads", "avatars")
+}
+
+func makeUserAvatarVariants(reader io.Reader) (map[string][]byte, error) {
+	if reader == nil {
+		return nil, ErrAvatarNoFile
+	}
+	data, err := io.ReadAll(io.LimitReader(reader, maxUserAvatarBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read avatar upload: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, ErrAvatarNoFile
+	}
+	if len(data) > maxUserAvatarBytes {
+		return nil, ErrAvatarTooLarge
+	}
+	decoded, format, err := decodeUserAvatar(data)
+	if err != nil || !allowedUserAvatarFormat(format) {
+		return nil, ErrAvatarInvalidImage
+	}
+	configImage := decoded.Bounds()
+	if configImage.Dx() < 64 || configImage.Dy() < 64 || int64(configImage.Dx())*int64(configImage.Dy()) > maxUserAvatarPixels {
+		return nil, ErrAvatarInvalidImage
+	}
+	width, height := decoded.Bounds().Dx(), decoded.Bounds().Dy()
+	side := min(width, height)
+	left := decoded.Bounds().Min.X + (width-side)/2
+	top := decoded.Bounds().Min.Y + (height-side)/2
+	crop := image.Rect(left, top, left+side, top+side)
+	square := image.NewNRGBA(image.Rect(0, 0, side, side))
+	draw.Draw(square, square.Bounds(), decoded, crop.Min, draw.Src)
+	if side > 1024 {
+		square = resizeUserAvatar(square, 1024)
+	}
+	variants := make(map[string][]byte, 5)
+	for _, variant := range []struct {
+		name string
+		size int
+	}{{"original", square.Bounds().Dx()}, {"256", 256}, {"128", 128}, {"64", 64}, {"32", 32}} {
+		resized := resizeUserAvatar(square, variant.size)
+		var encoded bytes.Buffer
+		if err := png.Encode(&encoded, resized); err != nil {
+			return nil, fmt.Errorf("encode avatar image: %w", err)
+		}
+		variants[variant.name] = encoded.Bytes()
+	}
+	return variants, nil
+}
+
+func allowedUserAvatarFormat(format string) bool {
+	switch format {
+	case "png", "jpeg", "gif", "bmp", "webp", "ico":
+		return true
+	default:
+		return false
+	}
+}
+
+func decodeUserAvatar(data []byte) (image.Image, string, error) {
+	if len(data) >= 6 && binary.LittleEndian.Uint16(data[0:2]) == 0 && binary.LittleEndian.Uint16(data[2:4]) == 1 {
+		decoded, err := decodeICOAvatar(data)
+		return decoded, "ico", err
+	}
+	decoded, format, err := image.Decode(bytes.NewReader(data))
+	return decoded, format, err
+}
+
+func decodeICOAvatar(data []byte) (image.Image, error) {
+	if len(data) < 22 {
+		return nil, ErrAvatarInvalidImage
+	}
+	count := int(binary.LittleEndian.Uint16(data[4:6]))
+	if count < 1 || count > 256 || len(data) < 6+count*16 {
+		return nil, ErrAvatarInvalidImage
+	}
+	selectedOffset, selectedSize, selectedArea := 0, 0, -1
+	for index := 0; index < count; index++ {
+		entry := data[6+index*16 : 6+(index+1)*16]
+		width, height := int(entry[0]), int(entry[1])
+		if width == 0 {
+			width = 256
+		}
+		if height == 0 {
+			height = 256
+		}
+		size := int(binary.LittleEndian.Uint32(entry[8:12]))
+		offset := int(binary.LittleEndian.Uint32(entry[12:16]))
+		if offset < 6+count*16 || size <= 0 || offset > len(data) || size > len(data)-offset {
+			continue
+		}
+		area := width * height
+		if area > selectedArea {
+			selectedOffset, selectedSize, selectedArea = offset, size, area
+		}
+	}
+	if selectedArea < 0 {
+		return nil, ErrAvatarInvalidImage
+	}
+	resource := data[selectedOffset : selectedOffset+selectedSize]
+	if bytes.HasPrefix(resource, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+		return png.Decode(bytes.NewReader(resource))
+	}
+	if len(resource) < 40 {
+		return nil, ErrAvatarInvalidImage
+	}
+	headerSize := int(binary.LittleEndian.Uint32(resource[:4]))
+	width := int(int32(binary.LittleEndian.Uint32(resource[4:8])))
+	dibHeight := int(int32(binary.LittleEndian.Uint32(resource[8:12])))
+	bitsPerPixel := int(binary.LittleEndian.Uint16(resource[14:16]))
+	compression := binary.LittleEndian.Uint32(resource[16:20])
+	if headerSize < 40 || headerSize > len(resource) || width < 1 || width > 256 || dibHeight < 2 || dibHeight%2 != 0 || dibHeight > 512 || (bitsPerPixel != 1 && bitsPerPixel != 4 && bitsPerPixel != 8 && bitsPerPixel != 16 && bitsPerPixel != 24 && bitsPerPixel != 32) || (compression != 0 && compression != 3) {
+		return nil, ErrAvatarInvalidImage
+	}
+	height := dibHeight / 2
+	colorsUsed := int(binary.LittleEndian.Uint32(resource[32:36]))
+	if colorsUsed == 0 && bitsPerPixel <= 8 {
+		colorsUsed = 1 << bitsPerPixel
+	}
+	extraMasks := 0
+	if headerSize == 40 && compression == 3 {
+		extraMasks = 12
+	}
+	pixelOffset := headerSize + extraMasks + colorsUsed*4
+	stride := ((width*bitsPerPixel + 31) / 32) * 4
+	xorBytes := stride * height
+	if pixelOffset < 40 || pixelOffset > len(resource) || xorBytes <= 0 || xorBytes > len(resource)-pixelOffset {
+		return nil, ErrAvatarInvalidImage
+	}
+	bitmap := make([]byte, 14+pixelOffset+xorBytes)
+	copy(bitmap[14:], resource[:pixelOffset+xorBytes])
+	bitmap[0], bitmap[1] = 'B', 'M'
+	binary.LittleEndian.PutUint32(bitmap[2:6], uint32(len(bitmap)))
+	binary.LittleEndian.PutUint32(bitmap[10:14], uint32(14+pixelOffset))
+	binary.LittleEndian.PutUint32(bitmap[14+8:14+12], uint32(height))
+	binary.LittleEndian.PutUint32(bitmap[14+20:14+24], uint32(xorBytes))
+	decoded, err := bmp.Decode(bytes.NewReader(bitmap))
+	return decoded, err
+}
+
+func resizeUserAvatar(source image.Image, size int) *image.NRGBA {
+	destination := image.NewNRGBA(image.Rect(0, 0, size, size))
+	xdraw.CatmullRom.Scale(destination, destination.Bounds(), source, source.Bounds(), xdraw.Over, nil)
+	return destination
+}
+
+func writeUserAvatarAssets(directory string, userID int64, variants map[string][]byte) error {
+	if userID <= 0 || len(variants) != 5 {
+		return errors.New("invalid avatar asset set")
+	}
+	if err := ensureAvatarDirectory(directory); err != nil {
+		return err
+	}
+	staged := make(map[string]string, len(variants))
+	for _, name := range []string{"original", "256", "128", "64", "32"} {
+		data, ok := variants[name]
+		if !ok || len(data) == 0 {
+			for _, temporary := range staged {
+				_ = os.Remove(temporary)
+			}
+			return errors.New("avatar asset set is incomplete")
+		}
+		file, err := os.CreateTemp(directory, ".avatar-*.tmp")
+		if err != nil {
+			for _, temporary := range staged {
+				_ = os.Remove(temporary)
+			}
+			return fmt.Errorf("create temporary avatar asset: %w", err)
+		}
+		if err = file.Chmod(0600); err == nil {
+			_, err = file.Write(data)
+		}
+		if err == nil {
+			err = file.Sync()
+		}
+		closeErr := file.Close()
+		if err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			_ = os.Remove(file.Name())
+			for _, temporary := range staged {
+				_ = os.Remove(temporary)
+			}
+			return fmt.Errorf("write temporary avatar asset: %w", err)
+		}
+		staged[name] = file.Name()
+	}
+	backups := make(map[string]string, len(staged))
+	installed := make([]string, 0, len(staged))
+	cleanupStaged := func() {
+		for _, temporary := range staged {
+			_ = os.Remove(temporary)
+		}
+	}
+	rollback := func() {
+		for _, target := range installed {
+			_ = os.Remove(target)
+		}
+		for target, backup := range backups {
+			_ = os.Rename(backup, target)
+		}
+		cleanupStaged()
+	}
+	for _, name := range []string{"original", "256", "128", "64", "32"} {
+		target := filepath.Join(directory, fmt.Sprintf("user_%d_%s.png", userID, name))
+		if info, err := os.Lstat(target); err == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				rollback()
+				return errors.New("existing avatar asset is not a regular file")
+			}
+			backup, err := os.CreateTemp(directory, ".avatar-backup-*.tmp")
+			if err != nil {
+				rollback()
+				return fmt.Errorf("stage existing avatar asset: %w", err)
+			}
+			backupPath := backup.Name()
+			if err := backup.Close(); err != nil {
+				_ = os.Remove(backupPath)
+				rollback()
+				return fmt.Errorf("close avatar backup placeholder: %w", err)
+			}
+			if err := os.Remove(backupPath); err != nil {
+				rollback()
+				return fmt.Errorf("prepare avatar backup path: %w", err)
+			}
+			if err := os.Rename(target, backupPath); err != nil {
+				rollback()
+				return fmt.Errorf("stage existing avatar asset: %w", err)
+			}
+			backups[target] = backupPath
+		} else if !errors.Is(err, os.ErrNotExist) {
+			rollback()
+			return fmt.Errorf("inspect existing avatar asset: %w", err)
+		}
+		if err := os.Rename(staged[name], target); err != nil {
+			rollback()
+			return fmt.Errorf("install avatar asset: %w", err)
+		}
+		installed = append(installed, target)
+		delete(staged, name)
+	}
+	cleanupStaged()
+	for _, backup := range backups {
+		if err := os.Remove(backup); err != nil {
+			return fmt.Errorf("remove replaced avatar backup: %w", err)
+		}
+	}
+	return nil
+}
+
+func ensureAvatarDirectory(directory string) error {
+	parent := filepath.Dir(directory)
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return fmt.Errorf("create avatar storage parent: %w", err)
+	}
+	parentInfo, err := os.Lstat(parent)
+	if err != nil || parentInfo.Mode()&os.ModeSymlink != 0 || !parentInfo.IsDir() {
+		return errors.New("avatar storage parent must be a real directory")
+	}
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return fmt.Errorf("create avatar directory: %w", err)
+	}
+	info, err := os.Lstat(directory)
+	if err != nil {
+		return fmt.Errorf("inspect avatar directory: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return errors.New("avatar directory must be a real directory")
+	}
+	if err := os.Chmod(directory, 0700); err != nil {
+		return fmt.Errorf("protect avatar directory: %w", err)
+	}
+	return nil
+}
+
+func readUserAvatarOriginal(directory string, userID int64) ([]byte, error) {
+	return readUserAvatarVariant(directory, userID, "original")
+}
+
+func readUserAvatarVariant(directory string, userID int64, variant string) ([]byte, error) {
+	if userID <= 0 {
+		return nil, errors.New("invalid user ID")
+	}
+	if variant != "original" && variant != "256" && variant != "128" && variant != "64" && variant != "32" {
+		return nil, errors.New("invalid avatar variant")
+	}
+	if err := ensureAvatarDirectory(directory); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(directory, fmt.Sprintf("user_%d_%s.png", userID, variant))
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 8*1024*1024 {
+		return nil, errors.New("avatar asset is not a bounded regular file")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("avatar asset changed during open")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 8*1024*1024+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 8*1024*1024 {
+		return nil, errors.New("avatar asset exceeds the size limit")
+	}
+	return data, nil
+}
+
+func removeUserAvatarAssets(directory string, userID int64) error {
+	if userID <= 0 {
+		return errors.New("invalid user ID")
+	}
+	if _, err := os.Lstat(directory); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := ensureAvatarDirectory(directory); err != nil {
+		return err
+	}
+	var failures []error
+	for _, name := range []string{"original", "256", "128", "64", "32", ""} {
+		for _, extension := range []string{"png", "jpg", "jpeg", "gif", "bmp", "webp", "ico"} {
+			filename := fmt.Sprintf("user_%d.%s", userID, extension)
+			if name != "" {
+				filename = fmt.Sprintf("user_%d_%s.%s", userID, name, extension)
+			}
+			path := filepath.Join(directory, filename)
+			info, err := os.Lstat(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				failures = append(failures, errors.New("avatar asset is not a regular file"))
+				continue
+			}
+			if err := os.Remove(path); err != nil {
+				failures = append(failures, err)
+			}
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // GetCurrentUserAvatar returns the current user's avatar info
@@ -417,14 +797,13 @@ func (h *UserPublicHandler) GetCurrentUserAvatar(w http.ResponseWriter, r *http.
 
 // UpdateAvatarRequest represents a request to update avatar settings
 type UpdateAvatarRequest struct {
-	Type string `json:"type" binding:"required,oneof=gravatar url"`
-	URL  string `json:"url,omitempty"`
+	Type string `json:"type" binding:"required,oneof=gravatar upload"`
 }
 
-// UpdateAvatarSettings updates the user's avatar settings (type and URL)
+// UpdateAvatarSettings selects Gravatar or an existing uploaded avatar.
 // Route: PATCH /api/v1/users/avatar
 // @Summary Update avatar settings
-// @Description Update avatar type (gravatar/url/upload) and URL.
+// @Description Select Gravatar or an existing uploaded avatar.
 // @Tags User
 // @Security BearerAuth
 // @Accept json
@@ -506,19 +885,20 @@ func (h *UserPublicHandler) UploadAvatar(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxUserAvatarBytes+64*1024)
 	uploadedFile, header, err := r.FormFile("file")
 	if err != nil {
 		BadRequest(w, r, Translate(r, "errors.user.public.no_file_uploaded"))
 		return
 	}
-	_ = uploadedFile.Close()
+	defer func() { _ = uploadedFile.Close() }()
 
-	response, err := UploadCurrentUserAvatar(h.DB, user.ID, &AvatarUploadRequest{
+	if err := h.uploadCurrentUserAvatar(user.ID, &AvatarUploadRequest{
 		Filename:    header.Filename,
 		Size:        header.Size,
 		ContentType: header.Header.Get("Content-Type"),
-	})
-	if err != nil {
+		File:        uploadedFile,
+	}); err != nil {
 		if key, ok := avatarValidationKey(err); ok {
 			BadRequest(w, r, Translate(r, key))
 			return
@@ -526,8 +906,74 @@ func (h *UserPublicHandler) UploadAvatar(w http.ResponseWriter, r *http.Request)
 		InternalError(w, r, Translate(r, "errors.user.public.failed_to_save_avatar"))
 		return
 	}
+	response, err := h.loadCurrentUserAvatar(user.ID)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.user.public.failed_to_save_avatar"))
+		return
+	}
 
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (h *UserPublicHandler) ServeUserAvatar(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	filename := filepath.Base(r.URL.Path)
+	if r.URL.Path != "/uploads/avatars/"+filename || !strings.HasPrefix(filename, "user_") || !strings.HasSuffix(filename, ".png") {
+		http.NotFound(w, r)
+		return
+	}
+	parts := strings.Split(strings.TrimSuffix(strings.TrimPrefix(filename, "user_"), ".png"), "_")
+	if len(parts) != 2 {
+		http.NotFound(w, r)
+		return
+	}
+	ownerID, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || ownerID <= 0 || strconv.FormatInt(ownerID, 10) != parts[0] {
+		http.NotFound(w, r)
+		return
+	}
+	variant := parts[1]
+	if variant != "original" && variant != "256" && variant != "128" && variant != "64" && variant != "32" {
+		http.NotFound(w, r)
+		return
+	}
+	var visibility, avatarType string
+	var avatarURL sql.NullString
+	if err := database.QueryRowContext(r.Context(), h.DB, database.TimeoutSimpleSelect,
+		`SELECT visibility,avatar_type,avatar_url FROM users WHERE id=? AND is_active=1 AND is_banned=0`, ownerID).
+		Scan(&visibility, &avatarType, &avatarURL); err != nil || avatarType != "upload" || !avatarURL.Valid || avatarURL.String != fmt.Sprintf("/uploads/avatars/user_%d_original.png", ownerID) {
+		http.NotFound(w, r)
+		return
+	}
+	public := visibility == "public"
+	if !public {
+		viewer, ok := middleware.GetCurrentUser(r)
+		if !ok || viewer.ID != ownerID {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	data, err := readUserAvatarVariant(h.avatarStorageDirectory(), ownerID, variant)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	digest := sha256.Sum256(data)
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("ETag", fmt.Sprintf("\"%x\"", digest))
+	if public {
+		w.Header().Set("Cache-Control", "public, max-age=300")
+	} else {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	if r.Header.Get("If-None-Match") == w.Header().Get("ETag") {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 // getExtension returns file extension for content type
@@ -648,6 +1094,40 @@ func (h *UserPublicHandler) ChangePassword(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+// ChangePasswordForm handles the no-JavaScript password form with PRG feedback.
+func (h *UserPublicHandler) ChangePasswordForm(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.GetCurrentUser(r)
+	if !ok {
+		http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		SetFlash(w, r, "error", "flash.settings_save_failed")
+		http.Redirect(w, r, "/users/profile", http.StatusSeeOther)
+		return
+	}
+	if r.PostForm.Get("new_password") != r.PostForm.Get("confirm_password") {
+		SetFlash(w, r, "error", "flash.settings_save_failed")
+		http.Redirect(w, r, "/users/profile", http.StatusSeeOther)
+		return
+	}
+	if len(r.PostForm.Get("new_password")) < 8 {
+		SetFlash(w, r, "error", "flash.settings_save_failed")
+		http.Redirect(w, r, "/users/profile", http.StatusSeeOther)
+		return
+	}
+	req := &ChangePasswordRequest{
+		CurrentPassword: r.PostForm.Get("current_password"),
+		NewPassword:     r.PostForm.Get("new_password"),
+	}
+	if err := h.changeCurrentUserPassword(user.ID, req); err != nil {
+		SetFlash(w, r, "error", "flash.settings_save_failed")
+	} else {
+		SetFlash(w, r, "success", "flash.settings_saved")
+	}
+	http.Redirect(w, r, "/users/profile", http.StatusSeeOther)
+}
+
 // ChangeEmail allows an authenticated user to change their email address.
 // The new email is marked unverified until the user completes email verification.
 func (h *UserPublicHandler) ChangeEmail(w http.ResponseWriter, r *http.Request) {
@@ -685,7 +1165,10 @@ func (h *UserPublicHandler) ChangeEmail(w http.ResponseWriter, r *http.Request) 
 	var twoFactorEnabled bool
 	var twoFactorSecret sql.NullString
 	if err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect,
-		`SELECT password_hash, two_factor_enabled, two_factor_secret FROM users WHERE id = ?`,
+		`SELECT password_hash,
+			CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active') THEN 1 ELSE 0 END,
+			(SELECT secret FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active')
+		 FROM users WHERE id = ?`,
 		user.ID,
 	).Scan(&passwordHash, &twoFactorEnabled, &twoFactorSecret); err != nil {
 		InternalError(w, r, Translate(r, "errors.user.public.failed_to_verify_credentials"))
@@ -723,18 +1206,39 @@ func (h *UserPublicHandler) ChangeEmail(w http.ResponseWriter, r *http.Request) 
 
 	// Check the new email is not already in use
 	var existing int64
-	_ = database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect, `SELECT id FROM users WHERE email = ? AND id != ?`, newEmail, user.ID).Scan(&existing)
-	if existing != 0 {
+	err = database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect, `SELECT id FROM users WHERE email = ? AND id != ?`, newEmail, user.ID).Scan(&existing)
+	if err == nil {
 		Conflict(w, r, Translate(r, "errors.user.public.email_address_is_already_in_use"))
 		return
 	}
+	if err != sql.ErrNoRows {
+		InternalError(w, r, Translate(r, "errors.user.public.failed_to_verify_credentials"))
+		return
+	}
 
-	// Update email and mark as unverified until re-verified.
+	if requiresEmailVerification() {
+		verification, err := (&models.UserEmailVerificationModel{Store: h.DB}).CreateVerificationForPurpose(user.ID, newEmail, "account")
+		if err != nil {
+			InternalError(w, r, Translate(r, "errors.user.public.failed_to_update_email"))
+			return
+		}
+		if err := sendUserEmailVerification(r, newEmail, verification); err != nil {
+			log.Printf("email change verification delivery failed: %v", err)
+			InternalError(w, r, Translate(r, "errors.user.public.failed_to_update_email"))
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]interface{}{
+			"status": "pending_verification",
+		})
+		return
+	}
+
+	// Apply the email immediately only when verification is disabled.
 	// updated_at is bound as canonical UTC text rather than produced by SQL's
 	// CURRENT_TIMESTAMP, which yields a different type and zone on PostgreSQL,
 	// MySQL and SQL Server than it does on SQLite.
 	if _, err := database.ExecContext(context.Background(), h.DB, database.TimeoutWrite,
-		`UPDATE users SET email = ?, email_verified = 0, updated_at = ? WHERE id = ?`,
+		`UPDATE users SET email = ?, email_verified = 1, updated_at = ? WHERE id = ?`,
 		newEmail, dbtime.FormatSQLTimestamp(time.Now()), user.ID,
 	); err != nil {
 		InternalError(w, r, Translate(r, "errors.user.public.failed_to_update_email"))

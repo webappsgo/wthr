@@ -85,20 +85,20 @@ func (h *AuthHandler) ShowLoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	NegotiateResponse(w, r, "page/login.tmpl", util.TemplateData(r, map[string]interface{}{
+	NegotiateResponse(w, r, "page/login.tmpl", map[string]interface{}{
 		"title":               "Login",
 		"verified":            r.URL.Query().Get("verified") == "1",
 		"pendingVerification": r.URL.Query().Get("pending_verification") == "1",
 		"registrationPublic":  isPublicRegistrationEnabled(),
-	}))
+	})
 }
 
 // ShowRegisterPage renders the registration page
 func (h *AuthHandler) ShowRegisterPage(w http.ResponseWriter, r *http.Request) {
 	if !isPublicRegistrationEnabled() {
-		NegotiateErrorResponse(w, r, http.StatusNotFound, "page/error.tmpl", ErrNotFound, "Registration is not available", util.TemplateData(r, map[string]interface{}{
+		NegotiateErrorResponse(w, r, http.StatusNotFound, "page/error.tmpl", ErrNotFound, "Registration is not available", map[string]interface{}{
 			"title": "Not Found",
-		}))
+		})
 		return
 	}
 
@@ -108,14 +108,19 @@ func (h *AuthHandler) ShowRegisterPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	NegotiateResponse(w, r, "page/register.tmpl", util.TemplateData(r, map[string]interface{}{
+	NegotiateResponse(w, r, "page/register.tmpl", map[string]interface{}{
 		"title": "Register",
-	}))
+	})
 }
 
 // HandleLogin processes login requests
 // Per spec: checks admins FIRST, then users
 func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	recorder := newAuthResponseRecorder(w)
+	w = recorder
+	defer recorder.finish(started)
+
 	var req LoginRequest
 
 	// Support both JSON and form data
@@ -149,6 +154,9 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	// Identifier and password are required before any credential lookup
 	if req.Identifier == "" || req.Password == "" {
 		respondWithError(w, r, http.StatusBadRequest, "Identifier and password are required")
+		return
+	}
+	if middleware.LoginIdentifierRateLimit(w, r, req.Identifier) {
 		return
 	}
 
@@ -229,6 +237,7 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			valid, verifyErr := VerifyAdminTOTP(database.GetUsersStore(), admin.ID, req.TwoFactorCode, req.UseRecoveryKey)
 			if verifyErr != nil || !valid {
+				recordLoginFailure(r, req.Identifier)
 				respondWithError(w, r, http.StatusUnauthorized, Translate(r, "errors.user.public.invalid_two_factor_code"))
 				return
 			}
@@ -273,11 +282,13 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	userModel := &model.UserModel{Store: h.DB}
 	user, err := userModel.GetByIdentifier(req.Identifier)
 	if err != nil {
+		recordLoginFailure(r, req.Identifier)
 		respondWithError(w, r, http.StatusUnauthorized, "Invalid credentials")
 		return
 	}
 
 	if !userModel.CheckPassword(user, req.Password) {
+		recordLoginFailure(r, req.Identifier)
 		respondWithError(w, r, http.StatusUnauthorized, "Invalid credentials")
 		return
 	}
@@ -334,6 +345,7 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if !verified {
+			recordLoginFailure(r, req.Identifier)
 			respondWithError(w, r, http.StatusUnauthorized, "Invalid two-factor authentication code")
 			return
 		}
@@ -382,6 +394,11 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 // HandleRegister processes registration requests
 func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	recorder := newAuthResponseRecorder(w)
+	w = recorder
+	defer recorder.finish(started)
+
 	if !isPublicRegistrationEnabled() {
 		respondWithError(w, r, http.StatusNotFound, "Registration is not available")
 		return
@@ -434,12 +451,8 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// All users created via /register are regular users.
-	// Admin accounts are created through the /{admin_path}/setup wizard on first run.
-	role := "user"
-
 	// Create user
-	user, err := userModel.CreateUserAccount(username, req.Email, req.Password, role)
+	user, err := userModel.CreateUserAccount(username, req.Email, req.Password)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			respondWithError(w, r, http.StatusBadRequest, "Unable to complete registration. [Forgot credentials?](/server/auth/password/forgot)")
@@ -449,15 +462,27 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if requiresEmailVerification() {
-		if _, err := createUserEmailVerification(user.ID, user.Email); err != nil {
+	verificationRequired := requiresEmailVerification()
+	if err := setUserRegistrationEmailState(h.DB, user.ID, !verificationRequired); err != nil {
+		respondWithError(w, r, http.StatusInternalServerError, "Failed to complete registration")
+		return
+	}
+	if verificationRequired {
+		verification, err := createUserEmailVerification(user.ID, user.Email)
+		if err != nil {
 			respondWithError(w, r, http.StatusInternalServerError, "Failed to start email verification")
+			return
+		}
+		if err := sendUserEmailVerification(r, user.Email, verification); err != nil {
+			log.Printf("email verification delivery failed: %v", err)
+			respondWithError(w, r, http.StatusInternalServerError, "Failed to send email verification")
 			return
 		}
 
 		if strings.Contains(contentType, "application/json") {
 			writeAuthJSON(w, http.StatusCreated, map[string]interface{}{
 				"message":               Translate(r, "success.auth.registration_verify_email"),
+				"status":                "pending_verification",
 				"verification_required": true,
 				"user": map[string]interface{}{
 					"id":       user.ID,
@@ -472,6 +497,8 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/server/auth/login?pending_verification=1", http.StatusFound)
 		return
 	}
+	user.EmailVerified = true
+	user.AccountStatus = "active"
 
 	// Get session timeout from settings
 	sessionTimeout, err := h.getSessionTimeout()
@@ -597,6 +624,30 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeAuthJSON(w, http.StatusOK, map[string]interface{}{"message": Translate(r, "success.auth.profile_updated")})
+}
+
+// UpdateProfileForm saves the profile's server-rendered form and follows PRG.
+func (h *AuthHandler) UpdateProfileForm(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.GetCurrentUser(r)
+	if !ok {
+		http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		SetFlash(w, r, "error", "flash.settings_save_failed")
+		http.Redirect(w, r, "/users/profile", http.StatusSeeOther)
+		return
+	}
+	req := &UpdateCurrentUserProfileRequest{
+		DisplayName: r.PostForm.Get("display_name"),
+		Phone:       r.PostForm.Get("phone"),
+	}
+	if err := UpdateCurrentUserProfile(h.DB, user.ID, req); err != nil {
+		SetFlash(w, r, "error", "flash.settings_save_failed")
+	} else {
+		SetFlash(w, r, "success", "flash.settings_saved")
+	}
+	http.Redirect(w, r, "/users/profile", http.StatusSeeOther)
 }
 
 // LoadCurrentUserProfile returns the same current-user payload used by GET /api/v1/users.

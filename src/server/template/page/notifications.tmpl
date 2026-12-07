@@ -1,25 +1,85 @@
 {{template "head" .}}
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
 
 
 <div>
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "notifications.title"}}</h1></header>
-    <section class="section-card" aria-labelledby="notifications-list-title">
-        <h2 id="notifications-list-title" class="sr-only">{{t .server.Lang "notifications.title"}}</h2>
+    <section class="section-card">
         <div class="top-actions">
             <div class="filter-tabs">
-                <button class="filter-tab active" data-filter="all">{{t .server.Lang "notifications.filter_all"}}</button>
-                <button class="filter-tab" data-filter="unread">{{t .server.Lang "notifications.filter_unread"}}</button>
+                <a class="filter-tab" data-filter="all" href="/users/notifications" {{if not .unread_only}}aria-current="page"{{end}}>{{t .server.Lang "notifications.filter_all"}}</a>
+                <a class="filter-tab" data-filter="unread" href="/users/notifications?unread=true" {{if .unread_only}}aria-current="page"{{end}}>{{t .server.Lang "notifications.filter_unread"}}</a>
             </div>
-            <button id="mark-all-read" class="btn btn-secondary btn-sm">✅ {{t .server.Lang "notifications.mark_all_read"}}</button>
+            <form method="post" action="/users/notifications/read-all">
+                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                {{if .unread_only}}<input type="hidden" name="unread" value="true">{{end}}
+                <button id="mark-all-read" class="btn btn-secondary btn-sm" type="submit" aria-label="{{t .server.Lang "notifications.mark_all_read"}}">{{t .server.Lang "notifications.mark_all_read"}}</button>
+            </form>
+            <details >
+                <summary class="btn btn-danger btn-sm">{{t .server.Lang "notifications.clear_all"}}</summary>
+                <dialog open aria-labelledby="clear-notifications-title">
+                    <h2 id="clear-notifications-title">{{t .server.Lang "notifications.clear_confirm"}}</h2>
+                    <form method="post" action="/users/notifications/clear">
+                        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                        <button class="btn btn-danger" type="submit" aria-label="{{t .server.Lang "notifications.clear_all"}}">{{t .server.Lang "notifications.clear_all"}}</button>
+                    </form>
+                    <form method="get" action="/users/notifications">
+                        <button class="btn btn-secondary" type="submit" aria-label="{{t .server.Lang "notifications.cancel"}}">{{t .server.Lang "notifications.cancel"}}</button>
+                    </form>
+                </dialog>
+            </details>
         </div>
 
-        <div id="notifications-list" data-api-path="{{.api_path}}"></div>
+        <div id="notifications-list" data-api-path="{{.api_path}}"
+             data-empty-title="{{t .server.Lang "nav.no_notifications"}}"
+             data-empty-message="{{t .server.Lang "notifications.empty_message"}}"
+             data-mark-read="{{t .server.Lang "notifications.mark_read"}}"
+             data-view="{{t .server.Lang "notifications.view"}}"
+             data-delete="{{t .server.Lang "notifications.delete"}}"
+             data-delete-confirm="{{t .server.Lang "notifications.delete_confirm"}}">
+            {{if .notifications}}
+                {{range .notifications}}
+                <article class="notification-record {{if not .Read}}notification-record--unread{{end}}" data-id="{{.ID}}">
+                    <header class="notification-header">
+                        <div>
+                            <h2 class="notification-title">{{.Title}}</h2>
+                            <span class="notification-type notification-type--{{.Type}}">{{.Type}}</span>
+                        </div>
+                        <time class="notification-time" datetime="{{timestampRFC3339 .CreatedAt}}">{{formatTimestamp .CreatedAt "datetime"}}</time>
+                    </header>
+                    <p class="notification-message">{{.Message}}</p>
+                    <div class="notification-actions">
+                        {{if not .Read}}
+                        <form method="post" action="/users/notifications/{{.ID}}/read">
+                            <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+                            <button class="btn btn-outline btn-sm" type="submit">{{t $.server.Lang "notifications.mark_read"}}</button>
+                        </form>
+                        {{end}}
+                        {{if .Link}}<a class="btn btn-outline btn-sm" href="{{.Link}}">{{t $.server.Lang "notifications.view"}}</a>{{end}}
+                    </div>
+                </article>
+                {{end}}
+            {{else}}
+                <div class="empty-state">
+                    <div class="empty-state-icon" aria-hidden="true">📭</div>
+                    <h2 class="empty-state-title">{{t .server.Lang "nav.no_notifications"}}</h2>
+                    <p class="empty-state-message">{{t .server.Lang "notifications.empty_message"}}</p>
+                </div>
+            {{end}}
+        </div>
+        {{if or .has_previous .has_next}}
+        <nav class="cluster" aria-label="{{t .server.Lang "notifications.pagination"}}">
+            {{if .has_previous}}<a class="btn btn-secondary" href="/users/notifications?page={{sub .page_number 1}}{{if .unread_only}}&amp;unread=true{{end}}">{{t .server.Lang "notifications.previous"}}</a>{{end}}
+            {{if .has_next}}<a class="btn btn-secondary" href="/users/notifications?page={{add .page_number 1}}{{if .unread_only}}&amp;unread=true{{end}}">{{t .server.Lang "notifications.next"}}</a>{{end}}
+        </nav>
+        {{end}}
     </section>
 </div>
 
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}

@@ -1,0 +1,35 @@
+{{template "head" .}}
+{{template "admin_header" .}}
+{{- $lang := "en" -}}
+{{- if .lang}}{{$lang = .lang}}{{end -}}
+{{- $ap := "/server/administration" -}}
+{{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
+<div class="admin-header"><header class="page-header"><h1 class="page-title">{{t $lang "admin.url.title"}}</h1></header></div>
+{{template "flash" .}}
+<section class="section-card" aria-labelledby="url-detection-heading">
+  <h2 id="url-detection-heading">{{t $lang "admin.url.settings_heading"}}</h2>
+  <form method="post" action="{{$ap}}/url">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <label><input type="checkbox" name="learning" value="true" {{if .settings.Learning}}checked{{end}}> {{t $lang "admin.url.learning"}}</label>
+    <label for="url-min-samples">{{t $lang "admin.url.min_samples"}}</label>
+    <input id="url-min-samples" name="min_samples" type="number" min="1" value="{{.settings.MinSamples}}" required>
+    <label for="url-sample-window">{{t $lang "admin.url.sample_window"}}</label>
+    <input id="url-sample-window" name="sample_window" type="text" value="{{.settings.SampleWindow}}" required>
+    <label><input type="checkbox" name="log_changes" value="true" {{if .settings.LogChanges}}checked{{end}}> {{t $lang "admin.url.log_changes"}}</label>
+    <label><input type="checkbox" name="live_reload" value="true" {{if .settings.LiveReload}}checked{{end}}> {{t $lang "admin.url.live_reload"}}</label>
+    <label for="url-public-origin">{{t $lang "admin.url.public_origin"}}</label>
+    <input id="url-public-origin" name="public_origin" type="url" value="{{.public_origin}}" autocomplete="url">
+    <small>{{t $lang "admin.url.public_origin_help"}}</small>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">{{t $lang "admin.url.save"}}</button></div>
+  </form>
+</section>
+<section class="section-card" aria-labelledby="url-detected-heading">
+  <h2 id="url-detected-heading">{{t $lang "admin.url.detected_heading"}}</h2>
+  {{if .detected_domains}}
+  <ul>{{range .detected_domains}}<li><code>{{.}}</code></li>{{end}}</ul>
+  {{else}}
+  <p>{{t $lang "admin.url.no_detected_domains"}}</p>
+  {{end}}
+  <p><strong>{{t $lang "admin.url.inferred_wildcard"}}</strong> {{if .inferred_wildcard}}<code>{{.inferred_wildcard}}</code>{{else}}{{t $lang "admin.url.none"}}{{end}}</p>
+</section>
+{{template "admin_footer" .}}

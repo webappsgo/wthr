@@ -22,7 +22,7 @@ import (
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/go-acme/lego/v4/registration"
 
-	"github.com/webappsgo/wthr/src/util"
+	"github.com/webappsgo/wthr/src/ssl"
 )
 
 // ChallengeCertSink receives the certificate a TLS-ALPN-01 validation handshake must be
@@ -70,6 +70,8 @@ type LetsEncryptService struct {
 	dnsSolver         challenge.Provider
 	tlsALPN01Provider *TLSALPN01Provider
 }
+
+const defaultRenewalDays = 30
 
 // LEUser represents a Let's Encrypt user account
 type LEUser struct {
@@ -243,8 +245,8 @@ func NewLetsEncryptService(email, certsDir string, staging bool) (*LetsEncryptSe
 		user:      user,
 		certsDir:  certsDir,
 		autoRenew: true,
-		// AI.md PART 15: renew app-managed certificates 7 days before expiry
-		renewalDays: 7,
+		// AI.md PART 15: renew app-managed certificates when 30 days or fewer remain.
+		renewalDays: defaultRenewalDays,
 	}
 
 	// Initialize challenge providers (reuse the global HTTP-01 provider so the gin
@@ -423,7 +425,7 @@ func NextRenewalCheck(now time.Time) time.Time {
 }
 
 // StartAutoRenewal starts the auto-renewal background service
-// AI.md PART 15: check daily at 03:00, renew 7 days before expiry
+// AI.md PART 15: check daily at 03:00, renew when 30 days or fewer remain.
 func (s *LetsEncryptService) StartAutoRenewal(domains []string, challengeType string) {
 	go func() {
 		for {
@@ -570,5 +572,5 @@ func saveUser(user *LEUser, certsDir string) error {
 // valid in a hostname, so a malformed/hostile domain can never introduce
 // path separators or traversal sequences into the certificate file path.
 func sanitizeDomain(domain string) string {
-	return util.CertDirName(domain)
+	return ssl.CertDirName(domain)
 }

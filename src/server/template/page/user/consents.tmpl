@@ -1,0 +1,30 @@
+{{define "page/user/consents.tmpl"}}
+<main id="main-content" class="site-main page-user-settings">
+  <div class="container container-md">
+  <h1>Privacy consent history</h1>
+  {{if .flash}}
+  <div class="alert alert-{{.flash.Type}}" role="status">{{.flash.Message}}</div>
+  {{end}}
+  <form method="post" action="/users/consents">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <fieldset>
+      <legend>Optional preferences</legend>
+      <label><input type="checkbox" name="preferences" {{if index .latest "preferences"}}checked{{end}}> Preferences</label>
+      <label><input type="checkbox" name="analytics" {{if index .latest "analytics"}}checked{{end}}> Analytics</label>
+      <p>Essential storage is always enabled.</p>
+    </fieldset>
+    <button type="submit">Save choices</button>
+  </form>
+  <h2>History</h2>
+  {{if .history}}
+  <ol>
+    {{range .history}}
+    <li>{{.Category}}: {{if .Granted}}enabled{{else}}disabled{{end}} — {{.OccurredAt}}</li>
+    {{end}}
+  </ol>
+  {{else}}
+  <p>No account consent history is recorded.</p>
+  {{end}}
+  </div>
+</main>
+{{end}}

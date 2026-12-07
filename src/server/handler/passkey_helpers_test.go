@@ -140,12 +140,12 @@ func TestSummarizePasskey(t *testing.T) {
 	})
 
 	t.Run("without last used", func(t *testing.T) {
-		pk := &models.UserPasskey{ID: 7, Name: "yubikey"}
+		pk := &models.UserPasskey{ID: "2e6b0ae8-79e7-49e8-a379-d5c0d2856c52", Name: "yubikey"}
 		got := summarizePasskey(pk)
 		if got == nil {
 			t.Fatalf("expected non-nil summary")
 		}
-		if got.ID != 7 || got.Name != "yubikey" {
+		if got.ID != "2e6b0ae8-79e7-49e8-a379-d5c0d2856c52" || got.Name != "yubikey" {
 			t.Errorf("unexpected summary: %+v", got)
 		}
 		if got.LastUsedAt != nil {
@@ -158,7 +158,7 @@ func TestSummarizePasskey(t *testing.T) {
 
 	t.Run("with last used", func(t *testing.T) {
 		now := time.Now()
-		pk := &models.UserPasskey{ID: 8, Name: "phone", LastUsedAt: &now}
+		pk := &models.UserPasskey{ID: "2e6b0ae8-79e7-49e8-a379-d5c0d2856c53", Name: "phone", LastUsedAt: &now}
 		got := summarizePasskey(pk)
 		if got.LastUsedAt == nil {
 			t.Fatalf("expected non-nil LastUsedAt")
@@ -198,7 +198,7 @@ func TestDeleteUserPasskey(t *testing.T) {
 	user := newPasskeyTestUser(t, usersDB, "deluser", "password123")
 
 	t.Run("deleting non-existent passkey errors", func(t *testing.T) {
-		if err := DeleteUserPasskey(storeForDB(usersDB), user.ID, 999); err == nil {
+		if err := DeleteUserPasskey(storeForDB(usersDB), user.ID, "00000000-0000-4000-8000-000000000001"); err == nil {
 			t.Fatalf("expected error deleting non-existent passkey")
 		}
 	})

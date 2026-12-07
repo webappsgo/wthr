@@ -3,7 +3,7 @@
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 <div class="admin-header"><header class="page-header"><h1 class="page-title">🔐 {{t $lang "admin.auth.title"}}</h1></header></div>
-{{if .flash}}<p class="flash flash-{{.flash.Kind}}" role="status" aria-live="polite">{{t $lang .flash.Key}}</p>{{end}}
+{{if .flash}}<p class="flash-alert flash-{{.flash.Kind}}" role="status" aria-live="polite">{{t $lang .flash.Key}}</p>{{end}}
 <form id="authSettingsForm" method="post" action="{{.admin_path}}/security/auth"
     data-msg-saved="{{t $lang "admin.common.settings_saved"}}"
     data-msg-error="{{t $lang "admin.common.settings_save_error"}}">
@@ -18,7 +18,7 @@
     data-label-redirect-url="{{t $lang "admin.auth.oidc_redirect_url_label"}}"
     data-label-remove="{{t $lang "admin.auth.oidc_remove_provider"}}">
     {{range .OIDCProviders}}
-    <fieldset class="oidc-provider-row">
+    <fieldset class="cluster">
         <legend>{{t $lang "admin.auth.oidc_provider_name_label"}}</legend>
         <label>{{t $lang "admin.auth.oidc_provider_name_label"}} <input type="text" name="oidc_provider_name" value="{{.Name}}"></label>
         <label>{{t $lang "admin.auth.oidc_client_id_label"}} <input type="text" name="oidc_provider_client_id" value="{{.ClientID}}"></label>
@@ -83,7 +83,7 @@
 <button type="submit" formmethod="post" formaction="{{$.admin_path}}/security/auth/saml/{{.Name}}/test">{{t $lang "admin.auth.saml_test_provider"}}</button>
 <button type="submit" formmethod="post" formaction="{{$.admin_path}}/security/auth/saml/{{.Name}}/certificate/regenerate">{{t $lang "admin.auth.saml_regenerate_certificate"}}</button>
 <button type="submit" formmethod="post" formaction="{{$.admin_path}}/security/auth/saml/{{.Name}}/delete">{{t $lang "admin.auth.saml_delete_provider"}}</button>
-<a class="button" href="/server/auth/saml/{{.Name}}/metadata">{{t $lang "admin.auth.saml_download_metadata"}}</a>
+<a class="btn" href="/server/auth/saml/{{.Name}}/metadata">{{t $lang "admin.auth.saml_download_metadata"}}</a>
 </div>
 {{end}}
 </fieldset>

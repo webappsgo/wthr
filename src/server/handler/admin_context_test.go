@@ -6,9 +6,40 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
 )
+
+func TestAdminTemplateDataIncludesDegradedMirrorBanner(t *testing.T) {
+	mirror, err := database.OpenLocalSQLiteMirror(t.TempDir())
+	if err != nil {
+		t.Fatalf("open local mirror: %v", err)
+	}
+	previous := database.GetGlobalDualDB()
+	database.SetGlobalDualDB(&database.DualDB{Mirror: mirror})
+	t.Cleanup(func() {
+		database.SetGlobalDualDB(previous)
+		if err := mirror.Close(); err != nil {
+			t.Errorf("close local mirror: %v", err)
+		}
+	})
+
+	request := httptest.NewRequest("GET", "/server/administration", nil)
+	request = request.WithContext(reqctx.SetValue(request.Context(), "lang", "en"))
+	mirror.SetState("degraded", context.DeadlineExceeded)
+	data := AdminTemplateData(request, map[string]interface{}{})
+	message, ok := data["database_degraded_message"].(string)
+	if !ok || message == "" || message != Translate(request, "admin.database.degraded_banner") {
+		t.Fatalf("degraded banner message = %v, want the localized mirror warning", data["database_degraded_message"])
+	}
+
+	mirror.SetState("connected", nil)
+	data = AdminTemplateData(request, map[string]interface{}{})
+	if _, ok := data["database_degraded_message"]; ok {
+		t.Fatal("healthy mirror continued to show the degraded database banner")
+	}
+}
 
 func TestAdminIdentityContext(t *testing.T) {
 	tests := []struct {

@@ -11,12 +11,12 @@
 
   <section class="admin-section" aria-labelledby="maintenance-state-heading">
     <div class="section-header">
-      <h2 id="maintenance-state-heading">{{t $lang "admin.maintenance.state_heading"}}</h2>
+      <h2 id="maintenance-state-heading" class="section-header-title">{{t $lang "admin.maintenance.state_heading"}}</h2>
     </div>
     <div class="empty-state">
-      <p class="empty-state__icon" aria-hidden="true">&#128295;</p>
-      <h3 class="empty-state__title">{{t $lang "admin.maintenance.empty_title"}}</h3>
-      <p class="empty-state__message">{{t $lang "admin.maintenance.empty_message"}}</p>
+      <p class="empty-state-icon" aria-hidden="true">&#128295;</p>
+      <h3 class="empty-state-title">{{t $lang "admin.maintenance.empty_title"}}</h3>
+      <p class="empty-state-message">{{t $lang "admin.maintenance.empty_message"}}</p>
       <a class="btn btn-primary" href="{{$ap}}/backup">{{t $lang "admin.maintenance.empty_action"}}</a>
     </div>
   </section>

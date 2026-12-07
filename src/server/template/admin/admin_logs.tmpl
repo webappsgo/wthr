@@ -7,10 +7,10 @@
         <header class="page-header"><h1 class="page-title">{{t $lang "admin.logs.title"}}</h1></header>
     </div>
 
-    <div class="admin-page-container wide">
-        <form method="get" action="{{.admin_path}}/logs" class="controls-panel">
-            <div class="controls-grid">
-                <div class="control-group">
+    <div class="admin-page-container admin-page-container--wide">
+        <form method="get" action="{{.admin_path}}/logs" >
+            <div class="grid">
+                <div >
                     <label for="logLevel">{{t $lang "admin.logs.level_label"}}</label>
                     <select id="logLevel" name="level">
                         <option value="all">{{t $lang "admin.logs.level_all"}}</option>
@@ -21,15 +21,15 @@
                         <option value="FATAL"{{if eq .level "FATAL"}} selected{{end}}>FATAL</option>
                     </select>
                 </div>
-                <div class="control-group">
+                <div >
                     <label for="logSource">{{t $lang "admin.logs.source_label"}}</label>
                     <input id="logSource" name="source" value="{{.source}}" placeholder="all">
                 </div>
-                <div class="control-group">
+                <div >
                     <label for="searchQuery">{{t $lang "admin.logs.search_label"}}</label>
                     <input type="search" id="searchQuery" name="q" value="{{.query}}" placeholder="{{t $lang "admin.logs.search_placeholder"}}">
                 </div>
-                <div class="control-group">
+                <div >
                     <label for="tailLines">{{t $lang "admin.logs.tail_label"}}</label>
                     <select id="tailLines" name="tail">
                         <option value="100"{{if eq .tail "100"}} selected{{end}}>100</option><option value="250"{{if or (eq .tail "" ) (eq .tail "250")}} selected{{end}}>250</option>
@@ -42,20 +42,20 @@
             <p>{{.filtered}} / {{.total}}</p>
         </form>
         {{if .cleared}}<p class="alert alert-success" role="status">{{t $lang "success.admin.logs.logs_cleared_successfully"}}</p>{{end}}
-        {{if .clear_error}}<p class="alert alert-danger" role="alert">{{t $lang "errors.admin.logs.failed_to_truncate_log_file"}}</p>{{end}}
+        {{if .clear_error}}<p class="alert alert-error" role="alert">{{t $lang "errors.admin.logs.failed_to_truncate_log_file"}}</p>{{end}}
         <form method="post" action="{{.admin_path}}/logs/clear" class="admin-card">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <label><input type="checkbox" name="confirm" value="yes" required> Clear the current application log file.</label>
             <button class="btn btn-danger" type="submit">{{t $lang "admin.logs.clear_logs_action"}}</button>
         </form>
-        <section class="logs-panel" aria-labelledby="logs-static-heading">
+        <section class="section-card" aria-labelledby="logs-static-heading">
             <h2 id="logs-static-heading">{{t $lang "admin.logs.entries_heading"}}</h2>
             {{if .logs}}
-            <ol class="logs-list">
+            <ol class="stack">
                 {{range .logs}}<li><time>{{.Timestamp}}</time> <strong>{{.Level}}</strong> <span>{{.Source}}</span> {{.Message}}</li>{{end}}
             </ol>
             {{else}}
-            <p class="no-logs">No log entries match these filters.</p>
+            <p class="empty-state">No log entries match these filters.</p>
             {{end}}
         </section>
     </div>

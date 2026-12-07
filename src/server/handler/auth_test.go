@@ -69,8 +69,8 @@ func seedAuthUser(t *testing.T, db interface {
 		t.Fatalf("hash user password: %v", err)
 	}
 	res, err := db.Exec(`
-		INSERT INTO users (username, email, password_hash, role, email_verified, is_active, is_banned, two_factor_enabled, created_at, updated_at)
-		VALUES (?, ?, ?, 'user', 1, 1, 0, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+		INSERT INTO users (username, email, password_hash, role, email_verified, is_active, is_banned, created_at, updated_at)
+		VALUES (?, ?, ?, 'user', 1, 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 	`, username, email, hash)
 	if err != nil {
 		t.Fatalf("seed user: %v", err)
@@ -136,7 +136,15 @@ func TestHandleLogin_Admin(t *testing.T) {
 		if err := models.StorePendingAdminTOTPSecret(storeForDB(usersDB), adminID, secret.Secret()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := models.EnableAdminTOTP(storeForDB(usersDB), adminID, secret.Secret()); err != nil {
+		code, err := totp.GenerateCode(secret.Secret(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, acknowledgementID, err := models.VerifyPendingAdminTOTP(storeForDB(usersDB), adminID, code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := models.AcknowledgeAdminTOTP(storeForDB(usersDB), adminID, acknowledgementID); err != nil {
 			t.Fatal(err)
 		}
 
@@ -161,7 +169,7 @@ func TestHandleLogin_Admin(t *testing.T) {
 			}
 		}
 
-		code, err := totp.GenerateCode(secret.Secret(), time.Now())
+		code, err = totp.GenerateCode(secret.Secret(), time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -286,9 +294,7 @@ func TestHandleLogin_User(t *testing.T) {
 		config.SetGlobalConfig(&config.AppConfig{})
 		t.Cleanup(func() { config.SetGlobalConfig(nil) })
 		uid := seedAuthUser(t, usersDB, "bob", "bob@example.com", "hunter2hunter2")
-		if _, err := usersDB.Exec(`UPDATE users SET two_factor_enabled = 1, two_factor_secret = 'JBSWY3DPEHPK3PXP' WHERE id = ?`, uid); err != nil {
-			t.Fatalf("enable 2fa: %v", err)
-		}
+		seedActiveUserTOTP(t, usersDB, uid, "JBSWY3DPEHPK3PXP")
 
 		r, w := newTestContextJSON(t, http.MethodPost, "/server/auth/login", map[string]string{
 			"identifier": "bob",
@@ -319,9 +325,7 @@ func TestHandleLogin_User(t *testing.T) {
 		config.SetGlobalConfig(&config.AppConfig{})
 		t.Cleanup(func() { config.SetGlobalConfig(nil) })
 		uid := seedAuthUser(t, usersDB, "carol", "carol@example.com", "hunter2hunter2")
-		if _, err := usersDB.Exec(`UPDATE users SET two_factor_enabled = 1, two_factor_secret = 'JBSWY3DPEHPK3PXP' WHERE id = ?`, uid); err != nil {
-			t.Fatalf("enable 2fa: %v", err)
-		}
+		seedActiveUserTOTP(t, usersDB, uid, "JBSWY3DPEHPK3PXP")
 
 		r, w := newTestContextJSON(t, http.MethodPost, "/server/auth/login", map[string]string{
 			"identifier":      "carol",

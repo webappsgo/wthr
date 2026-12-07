@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -8,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 func withWebCORS(t *testing.T, value string) {
@@ -64,11 +68,67 @@ func TestResolveCORSPolicyOrder(t *testing.T) {
 func TestLearnCORSHostRejectsGarbage(t *testing.T) {
 	ResetLearnedCORSHosts()
 	t.Cleanup(ResetLearnedCORSHosts)
-	for _, bad := range []string{"", "  ", "a b", "x/y", "user@host", `back\slash`} {
+	for _, bad := range []string{"", "  ", "a b", "x/y", "user@host", `back\slash`, "127.0.0.1", "bad..example.com", "example.com:65536", "a.example.com,evil.example.com"} {
 		LearnCORSHost(bad)
 	}
 	if got := LearnedCORSOrigins(); len(got) != 0 {
 		t.Errorf("invalid hosts must not be learned, got %v", got)
+	}
+}
+
+func TestNormalizeLearnedCORSHost(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+		ok    bool
+	}{
+		{input: "Proxy.Example.com", want: "proxy.example.com", ok: true},
+		{input: "proxy.example.com:8443", want: "proxy.example.com:8443", ok: true},
+		{input: "proxy.example.com:443", want: "proxy.example.com", ok: true},
+		{input: "localhost", ok: true},
+		{input: "proxy.example.com:0", ok: false},
+		{input: "proxy.example.com:abc", ok: false},
+		{input: "[::1]", ok: false},
+	}
+	for _, test := range tests {
+		got, ok := normalizeLearnedCORSHost(test.input)
+		if got != test.want || ok != test.ok {
+			t.Errorf("normalizeLearnedCORSHost(%q) = (%q, %v), want (%q, %v)", test.input, got, ok, test.want, test.ok)
+		}
+	}
+}
+
+func TestPersistAndLoadLearnedCORSHost(t *testing.T) {
+	db, err := sql.Open("sqlite", "file:"+t.Name()+"?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`CREATE TABLE learned_origins (host TEXT PRIMARY KEY, scheme TEXT NOT NULL DEFAULT 'https', first_seen INTEGER NOT NULL, observed_at INTEGER NOT NULL, source TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	ResetLearnedCORSHosts()
+	store := database.NewStore(db)
+	if err := PersistLearnedCORSHost(context.Background(), store, "Proxy.Example.com:8443", "http"); err != nil {
+		t.Fatalf("PersistLearnedCORSHost() error = %v", err)
+	}
+	var host, scheme, source string
+	var firstSeen, observedAt int64
+	if err := db.QueryRow(`SELECT host, scheme, first_seen, observed_at, source FROM learned_origins`).Scan(&host, &scheme, &firstSeen, &observedAt, &source); err != nil {
+		t.Fatal(err)
+	}
+	if host != "proxy.example.com:8443" || scheme != "http" || source != "trusted_proxy" || firstSeen <= 0 || observedAt <= 0 {
+		t.Fatalf("learned origin row = (%q, %q, %d, %d, %q)", host, scheme, firstSeen, observedAt, source)
+	}
+	ResetLearnedCORSHosts()
+	if err := LoadLearnedCORSHosts(context.Background(), store); err != nil {
+		t.Fatalf("LoadLearnedCORSHosts() error = %v", err)
+	}
+	if got := LearnedCORSOrigins(); len(got) != 1 || got[0] != "https://proxy.example.com:8443" {
+		t.Fatalf("loaded origins = %v", got)
+	}
+	if got := util.StartupScheme(nil); got != "http" {
+		t.Fatalf("restored startup scheme = %q, want http", got)
 	}
 }
 
@@ -147,6 +207,19 @@ func TestCORSPreflightReturns204WithoutReachingTheHandler(t *testing.T) {
 
 func TestCORSLearnsForwardedHostOnlyFromTrustedPeers(t *testing.T) {
 	withWebCORS(t, "*")
+	db, err := sql.Open("sqlite", "file:"+t.Name()+"?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(database.ServerSchema); err != nil {
+		t.Fatal(err)
+	}
+	previousDB := database.GetGlobalDualDB()
+	database.SetGlobalDualDB(&database.DualDB{Server: db, Users: db})
+	t.Cleanup(func() {
+		database.SetGlobalDualDB(previousDB)
+		_ = db.Close()
+	})
 	handler := CORS()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 
 	untrusted := httptest.NewRequest(http.MethodGet, "/x", nil)

@@ -183,6 +183,9 @@ func isTrustedAddr(addr netip.Addr) bool {
 // header is read, and the forwarded chain is walked from the right. An untrusted
 // peer's headers are ignored entirely and the normalized peer address is used.
 func TrustedGetClientIP(r *http.Request) string {
+	if strings.HasPrefix(r.RemoteAddr, "tor:") {
+		return r.RemoteAddr
+	}
 	peer, ok := NormalizeClientIP(r.RemoteAddr)
 	if !ok {
 		return r.RemoteAddr

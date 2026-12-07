@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"log"
 	"sort"
 	"time"
 
@@ -102,7 +101,7 @@ func (s *Scheduler) loadTaskRunsNewestFirst(taskName string, limit int) ([]TaskR
 	}
 	defer func() {
 		if err := rows.Close(); err != nil {
-			log.Printf("WARNING: failed to close scheduler history rows: %v", err)
+			schedulerLogf("WARNING: failed to close scheduler history rows: %v", err)
 		}
 	}()
 
@@ -243,7 +242,7 @@ func (s *Scheduler) CleanupOldTaskHistory(days int) error {
 	}
 
 	if rows > 0 {
-		log.Printf("INFO: Cleaned up %d old task history records (older than %d days)", rows, days)
+		schedulerLogf("INFO: Cleaned up %d old task history records (older than %d days)", rows, days)
 	}
 
 	return nil

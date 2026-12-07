@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"html/template"
 	"io/fs"
 	"path"
 	"regexp"
@@ -9,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/webappsgo/wthr/src/common/i18n"
 	"github.com/webappsgo/wthr/src/server"
+	"github.com/webappsgo/wthr/src/server/service"
 )
 
 // TestServerPageTemplatesDeclareSharedShell checks every page template,
@@ -23,6 +26,8 @@ func TestServerPageTemplatesDeclareSharedShell(t *testing.T) {
 	data := map[string]interface{}{
 		"server": map[string]interface{}{
 			"Lang": "en", "Title": "wthr", "Description": "Weather", "Theme": "dark", "ThemeClass": "theme-dark",
+			"AccentCSS":     false,
+			"ToastDuration": 3, "ToastWarningDuration": 5,
 			"Logo": "", "Logo200": "", "Logo50": "", "Tor": map[string]interface{}{"Enabled": false},
 			"I2P": map[string]interface{}{"Enabled": false, "Running": false},
 		},
@@ -33,13 +38,22 @@ func TestServerPageTemplatesDeclareSharedShell(t *testing.T) {
 			"TwoFactorEnabled": false, "Username": "guest",
 		},
 		"csrf_token": "test-csrf-token", "available_languages": []interface{}{},
-		"locationCount": 0,
-		"Earthquake":    map[string]interface{}{"Time": time.Unix(0, 0), "Place": "Test location", "Magnitude": 1.0, "Tsunami": 0, "Status": "reviewed", "Type": "earthquake", "MagnitudeType": "mb"},
-		"Earthquakes":   []interface{}{},
+		"locationCount":    0,
+		"Earthquake":       service.Earthquake{ID: "test-event", Time: time.Unix(0, 0), Place: "Test location", Magnitude: 1.0, Tsunami: 0, Status: "reviewed", Type: "earthquake", MagnitudeType: "mb", Alert: "orange"},
+		"Earthquakes":      []interface{}{},
+		"formatTimestamp":  func(time.Time, string) string { return "formatted time" },
+		"timestampRFC3339": func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
 	}
 	err = fs.WalkDir(root, "template/page", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil || entry.IsDir() || path.Ext(name) != ".tmpl" {
 			return walkErr
+		}
+		source, err := fs.ReadFile(root, name)
+		if err != nil {
+			return err
+		}
+		if bytes.Contains(source, []byte("{{define ")) {
+			return nil
 		}
 		var rendered bytes.Buffer
 		templateName := strings.TrimPrefix(name, "template/")
@@ -48,18 +62,64 @@ func TestServerPageTemplatesDeclareSharedShell(t *testing.T) {
 			return nil
 		}
 		page := rendered.String()
-		if strings.Count(page, "<main") != 1 || !strings.Contains(page, `<main id="main-content">`) {
-			t.Errorf("%s must declare exactly one main element with id main-content", name)
+		if !strings.Contains(page, `/static/css/public.css`) || strings.Contains(page, `/static/css/admin.css`) {
+			t.Errorf("%s must load the public stylesheet stack without admin.css", name)
 		}
-		if strings.Count(page, "<h1") != 1 || !strings.Contains(page, `class="page-title"`) {
+		if strings.Contains(page, "/static/css/accent.css") {
+			t.Errorf("%s links to accent.css when no accent stylesheet is configured", name)
+		}
+		mainTag := regexp.MustCompile(`(?is)<main\b[^>]*>`).FindString(page)
+		if strings.Count(page, "<main") != 1 || !regexp.MustCompile(`(?is)\bid="main-content"`).MatchString(mainTag) || !regexp.MustCompile(`(?is)\bclass="[^"]*\bsite-main\b[^"]*"`).MatchString(mainTag) {
+			t.Errorf("%s must declare exactly one site-main element with id main-content", name)
+		}
+		if strings.Count(page, `class="banner-dock"`) != 1 || strings.Index(page, `class="banner-dock"`) > strings.Index(page, `class="nav-checkbox"`) {
+			t.Errorf("%s must render one banner dock before the navigation controls", name)
+		}
+		if strings.Count(page, `class="site-footer"`) != 1 {
+			t.Errorf("%s must render exactly one shared site footer", name)
+		}
+		toastRegion := regexp.MustCompile(`(?is)<div\b[^>]*\bid="toast-container"[^>]*>`).FindString(page)
+		for _, attribute := range []string{`role="status"`, `data-toast-duration="3"`, `data-toast-warning-duration="5"`} {
+			if !strings.Contains(toastRegion, attribute) {
+				t.Errorf("%s toast region must include %s", name, attribute)
+			}
+		}
+		if !regexp.MustCompile(`\baria-label="[^"]+"`).MatchString(toastRegion) {
+			t.Errorf("%s toast region must have a non-empty accessible name", name)
+		}
+		if (name == "template/page/help.tmpl") != strings.Contains(page, "data-install-action") {
+			t.Errorf("%s install action must appear only on the Help page", name)
+		}
+		mainEnd := strings.Index(page, "</main>")
+		panelStart := strings.Index(page, `<nav class="nav-panel"`)
+		overlayStart := strings.Index(page, `<label class="nav-overlay"`)
+		if mainEnd < 0 || panelStart < mainEnd || overlayStart < panelStart {
+			t.Errorf("%s must render the mobile navigation panel and overlay after main", name)
+		}
+		if !strings.Contains(page, `class="nav-checkbox"`) || !strings.Contains(page, `class="nav-toggle"`) {
+			t.Errorf("%s must render the shared checkbox and hamburger navigation controls", name)
+		}
+		checkbox := regexp.MustCompile(`(?is)<input\b[^>]*\bclass="nav-checkbox"[^>]*>`).FindString(page)
+		allowedCheckboxAttributes := map[string]bool{"type": true, "id": true, "class": true, "aria-label": true}
+		for _, attribute := range regexp.MustCompile(`([a-zA-Z_:][a-zA-Z0-9_:.-]*)\s*=`).FindAllStringSubmatch(checkbox, -1) {
+			if !allowedCheckboxAttributes[attribute[1]] {
+				t.Errorf("%s navigation checkbox has forbidden %q attribute", name, attribute[1])
+			}
+			delete(allowedCheckboxAttributes, attribute[1])
+		}
+		if len(allowedCheckboxAttributes) != 0 {
+			t.Errorf("%s navigation checkbox is missing required attributes: %v", name, allowedCheckboxAttributes)
+		}
+		if strings.Contains(page, "nav-drawer") || strings.Contains(page, "nav-scrim") || strings.Contains(page, "nav-toggle-label") {
+			t.Errorf("%s must use the AI.md navigation class names", name)
+		}
+		if strings.Count(page, "<h1") != 1 || !regexp.MustCompile(`class="[^"]*\bpage-title\b[^"]*"`).MatchString(page) {
 			t.Errorf("%s must declare exactly one h1 with class page-title", name)
 		}
-		if !strings.Contains(page, `class="page-header"`) {
+		if !regexp.MustCompile(`class="[^"]*\bpage-header\b[^"]*"`).MatchString(page) {
 			t.Errorf("%s must place its title in the shared page header", name)
 		}
-		if !strings.Contains(page, `class="container container-sm"`) &&
-			!strings.Contains(page, `class="container container-md"`) &&
-			!strings.Contains(page, `class="container container-lg"`) {
+		if !regexp.MustCompile(`class="[^"]*\bcontainer\b[^"]*\bcontainer-(sm|md|lg)\b[^"]*"`).MatchString(page) {
 			t.Errorf("%s must use one shared container width modifier", name)
 		}
 		if !strings.Contains(page, `href="#main-content"`) || !strings.Contains(page, `href="#navigation"`) {
@@ -71,8 +131,11 @@ func TestServerPageTemplatesDeclareSharedShell(t *testing.T) {
 		if strings.Contains(page, `type="application/json"`) {
 			t.Errorf("%s must not embed executable-script data blocks; use escaped data markup", name)
 		}
-		if !strings.Contains(page, `class="site-header"`) || !strings.Contains(page, `class="nav-links"`) || !strings.Contains(page, `class="header-actions"`) {
+		if !strings.Contains(page, `class="site-header"`) || !strings.Contains(page, `class="site-brand"`) || !strings.Contains(page, `class="nav-links"`) || !strings.Contains(page, `class="site-header-link"`) || !strings.Contains(page, `class="site-header-actions"`) {
 			t.Errorf("%s must render the shared public header and navigation", name)
+		}
+		if strings.Contains(page, `class="navbar-brand"`) || strings.Contains(page, `class="navbar-link"`) || strings.Contains(page, `class="header-actions"`) {
+			t.Errorf("%s uses a legacy header vocabulary in place of the AI.md names", name)
 		}
 		for _, script := range regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script>`).FindAllStringSubmatch(page, -1) {
 			attrs, body := script[1], strings.TrimSpace(script[2])
@@ -122,14 +185,93 @@ func TestServerPageTemplatesDeclareSharedShell(t *testing.T) {
 			}
 		}
 		for _, match := range regexp.MustCompile(`<section\b[^>]*class="[^"]*\bsection-card\b[^"]*"[^>]*aria-labelledby="([^"]+)"[^>]*>([\s\S]*?)</section>`).FindAllStringSubmatch(page, -1) {
-			heading := regexp.MustCompile(`<h2\b[^>]*id="([^"]+)"`).FindStringSubmatch(match[2])
+			heading := regexp.MustCompile(`<h[1-6]\b[^>]*id="([^"]+)"`).FindStringSubmatch(match[2])
 			if heading == nil || heading[1] != match[1] {
-				t.Errorf("%s has a section card whose aria-labelledby does not match its H2", name)
+				t.Errorf("%s has a section card whose aria-labelledby does not match its heading", name)
 			}
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("walk page templates: %v", err)
+	}
+	serverData := data["server"].(map[string]interface{})
+	for _, lang := range []string{"ar", "de", "en", "es", "fr", "it", "ja", "zh"} {
+		serverData["Lang"] = lang
+		var rendered bytes.Buffer
+		if err := templates.ExecuteTemplate(&rendered, "page/about.tmpl", data); err != nil {
+			t.Fatalf("render About page for %s: %v", lang, err)
+		}
+		if !strings.Contains(rendered.String(), `<a href="https://db-ip.com/">IP Geolocation by DB-IP</a>`) {
+			t.Errorf("About page for %s is missing the verbatim DB-IP attribution", lang)
+		}
+	}
+}
+
+func TestEveryTemplateMainUsesSharedSiteMainLandmark(t *testing.T) {
+	root := server.GetTemplatesFS()
+	mainTag := regexp.MustCompile(`(?is)<main\b[^>]*>`)
+	if err := fs.WalkDir(root, "template", func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() || path.Ext(name) != ".tmpl" {
+			return walkErr
+		}
+		source, err := fs.ReadFile(root, name)
+		if err != nil {
+			return err
+		}
+		matches := mainTag.FindAll(source, -1)
+		for _, tag := range matches {
+			if !regexp.MustCompile(`(?is)\bid="main-content"`).Match(tag) || !regexp.MustCompile(`(?is)\bclass="[^"]*\bsite-main\b[^"]*"`).Match(tag) {
+				t.Errorf("%s has a main landmark without id=main-content and class=site-main: %s", name, tag)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk templates: %v", err)
+	}
+}
+
+func TestHeadUsesLocaleDirectionAndThemeColor(t *testing.T) {
+	templates, err := server.LoadTemplates()
+	if err != nil {
+		t.Fatalf("load templates: %v", err)
+	}
+	translations := i18n.GetGlobalI18n()
+	if translations == nil {
+		t.Fatal("embedded translations are unavailable")
+	}
+	templates = templates.Funcs(template.FuncMap{
+		"t": func(lang, key string) string { return translations.T(lang, key) },
+	})
+	for _, test := range []struct {
+		name      string
+		lang      string
+		theme     string
+		wantDir   string
+		wantColor string
+	}{
+		{name: "English dark", lang: "en", theme: "theme-dark", wantDir: `dir="ltr"`, wantColor: `content="#282a36"`},
+		{name: "Arabic light", lang: "ar", theme: "theme-light", wantDir: `dir="rtl"`, wantColor: `content="#ffffff"`},
+		{name: "Arabic automatic", lang: "ar", theme: "theme-auto", wantDir: `dir="rtl"`, wantColor: `media="(prefers-color-scheme: light)"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			data := map[string]interface{}{
+				"lang": test.lang,
+				"server": map[string]interface{}{
+					"Lang": test.lang, "ThemeClass": test.theme, "Title": "wthr",
+				},
+			}
+			var rendered bytes.Buffer
+			if err := templates.ExecuteTemplate(&rendered, "head", data); err != nil {
+				t.Fatalf("render head: %v", err)
+			}
+			page := rendered.String()
+			if !strings.Contains(page, test.wantDir) {
+				t.Errorf("head does not contain locale direction %s", test.wantDir)
+			}
+			if !strings.Contains(page, test.wantColor) {
+				t.Errorf("head does not contain theme color rule %s", test.wantColor)
+			}
+		})
 	}
 }

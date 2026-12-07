@@ -94,16 +94,16 @@ func accountCommands(goos, name string, id int, home, shell string, hasCommand f
 		}, nil
 	default:
 		if hasCommand("groupadd") && hasCommand("useradd") {
-		return [][]string{
-			{"groupadd", "--system", "--gid", idText, name},
-			{"useradd", "--system", "--uid", idText, "--gid", idText, "--home-dir", home, "--no-create-home", "--shell", shell, "--comment", comment, name},
-		}, nil
+			return [][]string{
+				{"groupadd", "--system", "--gid", idText, name},
+				{"useradd", "--system", "--uid", idText, "--gid", idText, "--home-dir", home, "--no-create-home", "--shell", shell, "--comment", comment, name},
+			}, nil
 		}
 		if hasCommand("addgroup") && hasCommand("adduser") {
 			// BusyBox systems use these tools in place of the shadow package.
 			return [][]string{
-			{"addgroup", "-S", "-g", idText, name},
-			{"adduser", "-S", "-D", "-H", "-u", idText, "-G", name, "-h", home, "-s", shell, "-g", comment, name},
+				{"addgroup", "-S", "-g", idText, name},
+				{"adduser", "-S", "-D", "-H", "-u", idText, "-G", name, "-h", home, "-s", shell, "-g", comment, name},
 			}, nil
 		}
 		return nil, unsupportedAccountTools(goos, "groupadd/useradd or addgroup/adduser")
@@ -178,16 +178,16 @@ func accountRemoveCommands(goos, name string, hasCommand func(string) bool) ([][
 		}, nil
 	default:
 		if hasCommand("userdel") && hasCommand("groupdel") {
-		return [][]string{
-			{"userdel", name},
-			{"groupdel", name},
-		}, nil
+			return [][]string{
+				{"userdel", name},
+				{"groupdel", name},
+			}, nil
 		}
 		if hasCommand("deluser") && hasCommand("delgroup") {
 			// BusyBox deluser removes the user; delgroup removes the now-empty group.
-		return [][]string{
-			{"deluser", name},
-			{"delgroup", name},
+			return [][]string{
+				{"deluser", name},
+				{"delgroup", name},
 			}, nil
 		}
 		return nil, unsupportedAccountTools(goos, "userdel/groupdel or deluser/delgroup")

@@ -43,6 +43,18 @@ function withTimeout(promise, ms) {
   });
 }
 
+// Retry one failed navigation fetch within the original bounded wait.
+async function fetchNavigation(request) {
+  const deadline = Date.now() + NAV_TIMEOUT_MS;
+  try {
+    return await withTimeout(fetch(request), NAV_TIMEOUT_MS);
+  } catch (error) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw error;
+    return withTimeout(fetch(request), remaining);
+  }
+}
+
 self.addEventListener('message', event => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
@@ -58,7 +70,7 @@ self.addEventListener('fetch', event => {
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      withTimeout(fetch(request), NAV_TIMEOUT_MS)
+      fetchNavigation(request)
         .then(async response => {
           const cache = await caches.open(CACHE_NAME);
           if (response.ok && !response.redirected && response.headers.get('X-Offline-Cache') === 'public') {
@@ -83,6 +95,23 @@ self.addEventListener('fetch', event => {
   }
 
   if (url.pathname.startsWith('/static/')) {
+    if (url.pathname === '/static/css/runtime.css') {
+      event.respondWith(
+        fetch(request)
+          .then(async response => {
+            if (response.ok && !response.redirected) {
+              const cache = await caches.open(CACHE_NAME);
+              await cache.put(request, response.clone());
+            }
+            return response;
+          })
+          .catch(async () =>
+            (await caches.match(request))
+              || new Response('', { status: 504, statusText: 'Gateway Timeout' })
+          )
+      );
+      return;
+    }
     event.respondWith(
       caches.match(request)
         .then(cached => cached || fetch(request).then(response => {

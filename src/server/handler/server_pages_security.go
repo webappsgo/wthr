@@ -1,9 +1,12 @@
 package handler
 
 import (
+	htmltemplate "html/template"
 	"net/http"
 	"strings"
 
+	"github.com/microcosm-cc/bluemonday"
+	"github.com/russross/blackfriday/v2"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/model"
@@ -56,9 +59,34 @@ func securityOverview(r *http.Request, cfg *config.AppConfig) map[string]interfa
 // securityPolicyText returns the operator-edited disclosure policy (Markdown), or "" for the default.
 func securityPolicyText() string {
 	if db := database.GetServerStore(); db != nil {
-		return (&model.SettingsModel{Store: db}).GetString("security.policy_text", "")
+		if policy := (&model.SettingsModel{Store: db}).GetString("web.security.policy", ""); strings.TrimSpace(policy) != "" {
+			return policy
+		}
 	}
-	return ""
+	return defaultSecurityPolicyText()
+}
+
+func securityPolicyIsDefault() bool {
+	if db := database.GetServerStore(); db != nil {
+		return strings.TrimSpace((&model.SettingsModel{Store: db}).GetString("web.security.policy", "")) == ""
+	}
+	return true
+}
+
+func renderSecurityPolicyMarkdown(policy string) htmltemplate.HTML {
+	if strings.TrimSpace(policy) == "" {
+		return ""
+	}
+	rendered := blackfriday.Run([]byte(policy))
+	sanitizer := bluemonday.NewPolicy().AllowElements("p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "em", "strong", "del", "code", "pre", "table", "thead", "tbody", "tr", "th", "td", "hr", "br")
+	return htmltemplate.HTML(sanitizer.SanitizeBytes(rendered))
+}
+
+func renderSecurityPolicyPageMarkdown(policy string) htmltemplate.HTML {
+	rendered := string(renderSecurityPolicyMarkdown(policy))
+	rendered = strings.ReplaceAll(rendered, "<h1>", "<h2>")
+	rendered = strings.ReplaceAll(rendered, "</h1>", "</h2>")
+	return htmltemplate.HTML(rendered)
 }
 
 // ShowSecurityPage renders the human-readable security overview.
@@ -91,10 +119,10 @@ func GetSecurityAPI(cfg *config.AppConfig) http.HandlerFunc {
 func ShowSecurityPolicyPage(cfg *config.AppConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		data := map[string]interface{}{
-			"page":     "security_policy",
-			"server":   pageServerData(r, map[string]interface{}{"Title": cfg.Server.Branding.Title}),
-			"HostInfo": util.GetHostInfo(r),
-			"Policy":   securityPolicyText(),
+			"page":       "security_policy",
+			"server":     pageServerData(r, map[string]interface{}{"Title": cfg.Server.Branding.Title}),
+			"HostInfo":   util.GetHostInfo(r),
+			"PolicyHTML": renderSecurityPolicyPageMarkdown(securityPolicyText()),
 		}
 		NegotiateResponse(w, r, "page/security_policy.tmpl", data)
 	}

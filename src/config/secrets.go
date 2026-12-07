@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"log"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,9 +16,27 @@ import (
 )
 
 var secretsFileMu sync.Mutex
+var secretFileStateMu sync.Mutex
+var secretFileStates = make(map[string]*secretFileState)
 var secretAuditMu sync.Mutex
 var secretAuditHook func(string)
 var pendingSecretAuditKeys []string
+
+type secretFileState struct {
+	lastGood []byte
+	line     int
+	bad      bool
+	logged   bool
+}
+
+// SecretsFileUnreadable reports whether the current secrets.yml could not be
+// parsed or read. Reads continue from the last valid snapshot when available.
+func SecretsFileUnreadable() bool {
+	path := secretsFilePath()
+	secretFileStateMu.Lock()
+	defer secretFileStateMu.Unlock()
+	return secretFileStates[path] != nil && secretFileStates[path].bad
+}
 
 // SetSecretGeneratedAuditHook installs the application audit sink and flushes
 // names generated before the logger was ready. Secret values never leave here.
@@ -99,6 +119,33 @@ func WriteSecret(key, value string) error {
 	return WriteSecretValue(key, value)
 }
 
+// WriteSecretValues atomically stores multiple dotted secret values in
+// secrets.yml. Existing YAML comments and owner-only permissions are retained.
+func WriteSecretValues(values map[string]string) error {
+	if len(values) == 0 {
+		return nil
+	}
+	secretsFileMu.Lock()
+	defer secretsFileMu.Unlock()
+	if SecretsFileUnreadable() {
+		return fmt.Errorf("secrets.yml is unreadable; refusing to replace it")
+	}
+	path := secretsFilePath()
+	root, err := readConfigRoot(path)
+	if err != nil {
+		return err
+	}
+	for key, value := range values {
+		if !validSecretPath(key) || value == "" {
+			return fmt.Errorf("invalid secret value")
+		}
+		if err := setNodePath(root, strings.Split(key, "."), &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}); err != nil {
+			return err
+		}
+	}
+	return writeSecretsNode(path, root)
+}
+
 // EnsureContactWebhookSecrets creates one 32-byte HMAC key for every
 // configured contact webhook that does not already have a saved key.
 func EnsureContactWebhookSecrets(cfg *AppConfig) error {
@@ -135,6 +182,69 @@ func EnsureContactWebhookSecrets(cfg *AppConfig) error {
 		}
 	}
 	return nil
+}
+
+// EnsureMetricsTokens stores one distinct mtr_ bearer token per metrics service.
+func EnsureMetricsTokens(cfg *AppConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	if cfg.Server.Metrics.Auth.Tokens == nil {
+		cfg.Server.Metrics.Auth.Tokens = make(map[string]string)
+	}
+	for _, service := range []string{"prometheus", "grafana", "loki"} {
+		key := "server.metrics.auth.tokens." + service
+		value, exists, err := ReadSecretValue(key)
+		if err != nil {
+			return fmt.Errorf("read metrics token: %w", err)
+		}
+		token, _ := value.(string)
+		persist := !exists || token == ""
+		if token == "" {
+			token = cfg.Server.Metrics.Auth.Tokens[service]
+		}
+		if !validMetricsToken(token) {
+			token, err = newMetricsToken()
+			if err != nil {
+				return fmt.Errorf("generate metrics token: %w", err)
+			}
+			recordSecretGenerated(key)
+			persist = true
+		}
+		if persist {
+			if err := WriteSecret(key, token); err != nil {
+				return fmt.Errorf("persist metrics token: %w", err)
+			}
+		}
+		cfg.Server.Metrics.Auth.Tokens[service] = token
+	}
+	return nil
+}
+
+func validMetricsToken(token string) bool {
+	if !strings.HasPrefix(token, "mtr_") || len(token) != 36 {
+		return false
+	}
+	for _, char := range token[4:] {
+		if !strings.ContainsRune("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", char) {
+			return false
+		}
+	}
+	return true
+}
+
+func newMetricsToken() (string, error) {
+	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	base := big.NewInt(int64(len(alphabet)))
+	token := make([]byte, 32)
+	for index := range token {
+		value, err := rand.Int(rand.Reader, base)
+		if err != nil {
+			return "", err
+		}
+		token[index] = alphabet[value.Int64()]
+	}
+	return "mtr_" + string(token), nil
 }
 
 // WriteSecretValue stores any YAML value at a dotted secret path atomically.
@@ -176,13 +286,21 @@ func ReadClusterSharedSecrets() (map[string]any, error) {
 func WriteClusterSharedSecrets(values map[string]any) error {
 	secretsFileMu.Lock()
 	defer secretsFileMu.Unlock()
-	root, err := readSecretsFile()
+	if SecretsFileUnreadable() {
+		return fmt.Errorf("secrets.yml is unreadable; refusing to replace it")
+	}
+	path := secretsFilePath()
+	root, err := readConfigRoot(path)
 	if err != nil {
 		return err
 	}
 	for key, value := range values {
-		if !isClusterSharedSecretKey(key) || value == nil {
+		if !isClusterSharedSecretKey(key) {
 			return fmt.Errorf("invalid shared secret key")
+		}
+		if value == nil {
+			deleteNodePath(root, strings.Split(key, "."))
+			continue
 		}
 		encoded, err := yaml.Marshal(value)
 		if err != nil {
@@ -196,24 +314,38 @@ func WriteClusterSharedSecrets(values map[string]any) error {
 		if err != nil {
 			return err
 		}
-		var decoded any
-		if err := valueNode.Decode(&decoded); err != nil {
-			return err
-		}
-		if err := setSecretValue(root, strings.Split(key, "."), decoded); err != nil {
+		if err := setNodePath(root, strings.Split(key, "."), valueNode); err != nil {
 			return err
 		}
 	}
-	data, err := yaml.Marshal(root)
+	return writeSecretsNode(path, root)
+}
+
+func writeSecretsNode(path string, root *yaml.Node) error {
+	var document yaml.Node
+	document.Kind = yaml.DocumentNode
+	document.Content = []*yaml.Node{root}
+	data, err := yaml.Marshal(&document)
 	if err != nil {
 		return fmt.Errorf("encode secrets.yml: %w", err)
 	}
-	path := secretsConfigPath()
 	dir := filepath.Dir(path)
 	if err := secureConfigDirectory(dir); err != nil {
 		return err
 	}
-	return writeConfigAtomic(filepath.Join(dir, "secrets.yml"), data, 0o600)
+	return writeConfigAtomic(path, data, 0o600)
+}
+
+func validSecretPath(key string) bool {
+	if strings.TrimSpace(key) != key || key == "" {
+		return false
+	}
+	for _, part := range strings.Split(key, ".") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func flattenClusterSecrets(node map[string]interface{}, prefix string, values map[string]any) {
@@ -233,9 +365,7 @@ func flattenClusterSecrets(node map[string]interface{}, prefix string, values ma
 }
 
 func isClusterSharedSecretKey(key string) bool {
-	return key == "server.token" || key == "server.security.encryption_key" || key == "server.security.encryption_key_version" ||
-		strings.HasPrefix(key, "server.metrics.auth.tokens.") ||
-		strings.Contains(key, ".contact.") && strings.Contains(key, ".webhooks.") && strings.HasSuffix(key, "_secret")
+	return validSecretPath(key) && key != "server.security.encryption_key"
 }
 
 // DeleteSecret removes a dotted secret from secrets.yml using the same atomic,
@@ -243,93 +373,105 @@ func isClusterSharedSecretKey(key string) bool {
 func DeleteSecret(key string) error {
 	secretsFileMu.Lock()
 	defer secretsFileMu.Unlock()
-	if strings.TrimSpace(key) == "" {
+	if SecretsFileUnreadable() {
+		return fmt.Errorf("secrets.yml is unreadable; refusing to replace it")
+	}
+	if !validSecretPath(key) {
 		return fmt.Errorf("secret key is required")
 	}
-	values, err := readSecretsFile()
+	path := secretsFilePath()
+	root, err := readConfigRoot(path)
 	if err != nil {
 		return err
 	}
-	parts := strings.Split(key, ".")
-	current := values
-	for _, part := range parts[:len(parts)-1] {
-		next, ok := current[part].(map[string]interface{})
-		if !ok {
-			return nil
-		}
-		current = next
-	}
-	delete(current, parts[len(parts)-1])
-	data, err := yaml.Marshal(values)
-	if err != nil {
-		return fmt.Errorf("encode secrets.yml: %w", err)
-	}
-	configPath := secretsConfigPath()
-	dir := filepath.Dir(configPath)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("create config directory: %w", err)
-	}
-	temporary, err := os.CreateTemp(dir, ".secrets-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temporary secrets file: %w", err)
-	}
-	path := temporary.Name()
-	defer func() { _ = os.Remove(path) }()
-	if err := temporary.Chmod(0600); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("secure temporary secrets file: %w", err)
-	}
-	if _, err := temporary.Write(data); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("write secrets.yml: %w", err)
-	}
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("sync secrets.yml: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close secrets.yml: %w", err)
-	}
-	if err := os.Rename(path, filepath.Join(dir, "secrets.yml")); err != nil {
-		return fmt.Errorf("replace secrets.yml: %w", err)
-	}
-	if directory, err := os.Open(dir); err == nil {
-		_ = directory.Sync()
-		_ = directory.Close()
-	}
-	return nil
+	deleteNodePath(root, strings.Split(key, "."))
+	return writeSecretsNode(path, root)
 }
 
 func readSecretsFile() (map[string]interface{}, error) {
-	configPath := secretsConfigPath()
-	path := filepath.Join(filepath.Dir(configPath), "secrets.yml")
+	path := secretsFilePath()
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
+		clearSecretFileState(path)
 		return make(map[string]interface{}), nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("inspect secrets.yml: %w", err)
+		return secretsFileFallback(path, 0), nil
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("secrets.yml is not a regular file")
+		return secretsFileFallback(path, 0), nil
 	}
 	if info.Mode().Perm() != 0600 {
 		if err := os.Chmod(path, 0600); err != nil {
-			return nil, fmt.Errorf("secure secrets.yml: %w", err)
+			return secretsFileFallback(path, 0), nil
 		}
 	}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
+		clearSecretFileState(path)
 		return make(map[string]interface{}), nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read secrets.yml: %w", err)
+		return secretsFileFallback(path, 0), nil
 	}
 	values := make(map[string]interface{})
 	if err := yaml.Unmarshal(data, &values); err != nil {
-		return nil, fmt.Errorf("parse secrets.yml: %w", err)
+		return secretsFileFallback(path, yamlErrorLine(err)), nil
 	}
+	secretFileStateMu.Lock()
+	secretFileStates[path] = &secretFileState{lastGood: append([]byte(nil), data...)}
+	secretFileStateMu.Unlock()
 	return values, nil
+}
+
+func secretsFilePath() string {
+	return filepath.Join(filepath.Dir(secretsConfigPath()), "secrets.yml")
+}
+
+func clearSecretFileState(path string) {
+	secretFileStateMu.Lock()
+	delete(secretFileStates, path)
+	secretFileStateMu.Unlock()
+}
+
+func secretsFileFallback(path string, line int) map[string]interface{} {
+	secretFileStateMu.Lock()
+	state := secretFileStates[path]
+	if state == nil {
+		state = &secretFileState{}
+		secretFileStates[path] = state
+	}
+	state.bad = true
+	state.line = line
+	shouldLog := !state.logged
+	state.logged = true
+	lastGood := append([]byte(nil), state.lastGood...)
+	secretFileStateMu.Unlock()
+	if shouldLog {
+		log.Printf("ERROR: secrets file %s line %d is unreadable; retaining the last valid secrets", path, line)
+	}
+	values := make(map[string]interface{})
+	if len(lastGood) != 0 {
+		if err := yaml.Unmarshal(lastGood, &values); err != nil {
+			return make(map[string]interface{})
+		}
+	}
+	return values
+}
+
+func yamlErrorLine(err error) int {
+	message := err.Error()
+	index := strings.Index(message, "line ")
+	if index < 0 {
+		return 0
+	}
+	index += len("line ")
+	end := index
+	for end < len(message) && message[end] >= '0' && message[end] <= '9' {
+		end++
+	}
+	line, _ := strconv.Atoi(message[index:end])
+	return line
 }
 
 func secretsConfigPath() string {

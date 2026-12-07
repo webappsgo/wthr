@@ -102,9 +102,6 @@ func TestSecurityHeaders_PermissionsPolicy(t *testing.T) {
 		"camera=()",
 		"microphone=()",
 		"usb=()",
-		"attribution-reporting=()",
-		"browsing-topics=()",
-		"interest-cohort=()",
 		// IDEA.md declares IP/browser location as a product feature, so
 		// geolocation is scoped to self rather than locked.
 		"geolocation=(self)",
@@ -113,6 +110,11 @@ func TestSecurityHeaders_PermissionsPolicy(t *testing.T) {
 	} {
 		if !strings.Contains(policy, want) {
 			t.Errorf("Permissions-Policy = %q, want it to contain %q", policy, want)
+		}
+	}
+	for _, unsupported := range []string{"ambient-light-sensor", "attribution-reporting", "battery", "browsing-topics", "interest-cohort", "web-share"} {
+		if strings.Contains(policy, unsupported+"=") {
+			t.Errorf("Permissions-Policy = %q, contains browser-unsupported feature %q", policy, unsupported)
 		}
 	}
 }
@@ -134,6 +136,7 @@ func TestSecurityHeaders_CSPDirectives(t *testing.T) {
 		"script-src 'self'",
 		"style-src 'self' 'unsafe-inline'",
 		"img-src 'self' data: blob: https:",
+		"font-src 'self' data: https:",
 		"media-src 'self' blob:",
 		"worker-src 'self' blob:",
 		"manifest-src 'self'",

@@ -1,22 +1,24 @@
 {{define "cookie_consent"}}
 {{if not .server.HasConsentCookie}}
-<aside class="cookie-banner" id="cookie-consent" role="dialog" aria-label="{{.server.ConsentMessage}}" data-sold="{{.server.ConsentDataSold}}">
-  <p class="cookie-message">
-    {{.server.ConsentMessage}}
-    <a class="cookie-policy-link" href="{{.server.ConsentPolicyURL}}">{{.server.ConsentPolicyText}}</a>
-    {{if .server.ConsentShowPreferences}}<a class="cookie-preferences-link" href="/server/preferences">{{.server.ConsentPreferencesText}}</a>{{end}}
-  </p>
-  <div class="cookie-buttons">
-    <form method="post" action="/server/consent">
-      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-      <input type="hidden" name="choice" value="decline">
-      <button class="btn-decline" type="submit">{{.server.ConsentDeclineText}}</button>
-    </form>
-    <form method="post" action="/server/consent">
-      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-      <input type="hidden" name="choice" value="accept">
-      <button class="btn-accept" type="submit">{{.server.ConsentAcceptText}}</button>
-    </form>
+<aside class="cookie-banner" id="cookie-consent" aria-label="{{if .server.ConsentMessage}}{{.server.ConsentMessage}}{{else}}{{t .server.Lang "privacy.consent.message"}}{{end}}" data-sold="{{.server.ConsentDataSold}}">
+  <div class="cookie-banner-content">
+    <p class="cookie-message">
+      {{if .server.ConsentMessage}}{{.server.ConsentMessage}}{{else}}{{t .server.Lang "privacy.consent.message"}}{{end}}
+      <a class="policy-link" href="{{.server.ConsentPolicyURL}}">{{if .server.ConsentPolicyText}}{{.server.ConsentPolicyText}}{{else}}{{t .server.Lang "privacy.consent.policy"}}{{end}}</a>
+      {{if .server.ConsentShowPreferences}}<a class="policy-link" href="/server/privacy#cookie-preferences">{{if .server.ConsentPreferencesText}}{{.server.ConsentPreferencesText}}{{else}}{{t .server.Lang "privacy.consent.preferences"}}{{end}}</a>{{end}}
+    </p>
+    <div class="cookie-buttons">
+      <form class="cookie-button-form" method="post" action="/server/consent">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <input type="hidden" name="choice" value="decline">
+        <button class="btn btn-secondary btn-sm cookie-banner-button" type="submit">{{if .server.ConsentDeclineText}}{{.server.ConsentDeclineText}}{{else}}{{t .server.Lang "privacy.consent.decline"}}{{end}}</button>
+      </form>
+      <form class="cookie-button-form" method="post" action="/server/consent">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <input type="hidden" name="choice" value="accept">
+        <button class="btn btn-primary btn-sm cookie-banner-button" type="submit">{{if .server.ConsentAcceptText}}{{.server.ConsentAcceptText}}{{else}}{{t .server.Lang "privacy.consent.accept"}}{{end}}</button>
+      </form>
+    </div>
   </div>
 </aside>
 {{end}}

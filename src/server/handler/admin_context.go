@@ -138,6 +138,9 @@ func AdminID(r *http.Request) int64 {
 // the resolved username to build those links.
 func AdminTemplateData(r *http.Request, data map[string]interface{}) map[string]interface{} {
 	enriched := util.TemplateData(r, data)
+	if dual := database.GetGlobalDualDB(); dual != nil && dual.Mirror != nil && dual.Mirror.Status(context.Background()).State == "degraded" {
+		enriched["database_degraded_message"] = Translate(r, "admin.database.degraded_banner")
+	}
 	username := AdminUsername(r)
 	enriched[adminUsernameKey] = username
 

@@ -67,6 +67,16 @@ func TestGetDPOAPIFallbackChain(t *testing.T) {
 	}
 }
 
+func TestRenderSecurityPolicyMarkdownSanitizesContent(t *testing.T) {
+	rendered := string(renderSecurityPolicyMarkdown("# Policy\n\n[research](https://example.test)\n\n<script>alert(1)</script>"))
+	if !strings.Contains(rendered, "<h1>") || !strings.Contains(rendered, "research") {
+		t.Fatalf("Markdown was not rendered: %s", rendered)
+	}
+	if strings.Contains(rendered, "<a ") || strings.Contains(rendered, "https://example.test") || strings.Contains(rendered, "<script") || strings.Contains(rendered, "alert(1)") {
+		t.Fatalf("unsafe policy content was retained: %s", rendered)
+	}
+}
+
 func TestMCPHelpDisabledIs404(t *testing.T) {
 	cfg := &config.AppConfig{}
 	for _, enabled := range []bool{false} {
@@ -156,6 +166,19 @@ func TestSecurityAPIs(t *testing.T) {
 	GetSecurityThanksAPI().ServeHTTP(w, thanksReq)
 	if _, ok := decodeBody(t, w)["entries"]; !ok {
 		t.Error("entries field missing")
+	}
+}
+
+func TestDefaultSecurityPolicyTextDoesNotUseReferenceFQDN(t *testing.T) {
+	cfg := &config.AppConfig{}
+	cfg.Server.Branding.Title = "Weather Service"
+	cfg.Server.FQDN = "weather.example.test"
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(nil) })
+
+	policy := defaultSecurityPolicyText()
+	if !strings.Contains(policy, "# Weather Service Security Policy") || !strings.Contains(policy, "this deployment") || strings.Contains(policy, "weather.example.test") {
+		t.Fatalf("default policy used the reference FQDN as identity: %s", policy)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/webappsgo/wthr/src/server/middleware"
 )
 
 func TestNewDebugHandlers(t *testing.T) {
@@ -42,6 +43,34 @@ func TestDebugHandlers_ListRoutes(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "routes") {
 		t.Error("expected response to contain 'routes'")
+	}
+}
+
+func TestDebugHandlers_ShowComponents(t *testing.T) {
+	previousRenderer := middleware.RenderHTML
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+	var gotTemplate string
+	var gotModes []map[string]string
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
+		gotTemplate = name
+		gotModes, _ = data["component_modes"].([]map[string]string)
+		w.WriteHeader(status)
+	}
+
+	db := newTestServerDB(t)
+	h := NewDebugHandlers(storeForDB(db), chi.NewRouter())
+	r := httptest.NewRequest(http.MethodGet, "/debug/components", nil)
+	w := httptest.NewRecorder()
+	h.ShowComponents(w, r)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("ShowComponents status = %d, want %d", w.Code, http.StatusOK)
+	}
+	if gotTemplate != "page/debug_components.tmpl" {
+		t.Fatalf("rendered template = %q, want page/debug_components.tmpl", gotTemplate)
+	}
+	if len(gotModes) != 4 {
+		t.Fatalf("gallery modes = %d, want all theme and direction combinations", len(gotModes))
 	}
 }
 

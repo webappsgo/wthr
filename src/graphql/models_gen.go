@@ -6,286 +6,526 @@ import (
 	"time"
 )
 
-type AccountSettings struct {
-	DisplayName string `json:"displayName"`
-	Bio         string `json:"bio"`
-	Location    string `json:"location"`
-	Website     string `json:"website"`
-	Timezone    string `json:"timezone"`
-	Language    string `json:"language"`
-	DateFormat  string `json:"dateFormat"`
-	TimeFormat  string `json:"timeFormat"`
+type APIConfigCache struct {
+	Types []string `json:"types"`
 }
 
-type AdminPasskey struct {
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	CreatedAt  string  `json:"createdAt"`
-	LastUsedAt *string `json:"lastUsedAt,omitempty"`
+type APIConfigDatabase struct {
+	Drivers  []string    `json:"drivers"`
+	Aliases  interface{} `json:"aliases"`
+	SslModes []string    `json:"sslModes"`
 }
 
-type AppearanceSettings struct {
-	Theme        string `json:"theme"`
-	FontSize     string `json:"fontSize"`
-	ReduceMotion bool   `json:"reduceMotion"`
+type APIConfigFeatures struct {
+	Clustering bool     `json:"clustering"`
+	Tor        bool     `json:"tor"`
+	Webauthn   bool     `json:"webauthn"`
+	Oauth      []string `json:"oauth"`
 }
 
-type Astronomy struct {
-	Sunrise          *string `json:"sunrise,omitempty"`
-	Sunset           *string `json:"sunset,omitempty"`
-	Moonrise         *string `json:"moonrise,omitempty"`
-	Moonset          *string `json:"moonset,omitempty"`
-	MoonPhase        *string `json:"moonPhase,omitempty"`
-	MoonIllumination *int    `json:"moonIllumination,omitempty"`
+type APIConfigFormats struct {
+	Duration []string `json:"duration"`
+	Size     []string `json:"size"`
 }
 
-type AuditLog struct {
-	ID        string    `json:"id"`
-	UserID    *int      `json:"userId,omitempty"`
-	Action    string    `json:"action"`
-	Resource  *string   `json:"resource,omitempty"`
-	Details   *string   `json:"details,omitempty"`
-	IP        *string   `json:"ip,omitempty"`
-	UserAgent *string   `json:"userAgent,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
+type APIConfigLogging struct {
+	Levels []string `json:"levels"`
 }
 
-type ChannelStats struct {
-	Sent     int        `json:"sent"`
-	Failed   int        `json:"failed"`
-	LastSent *time.Time `json:"lastSent,omitempty"`
+type APIConfigSMTP struct {
+	TLSModes []string `json:"tlsModes"`
 }
 
-type CoordinatesLookup struct {
-	Lat      float64 `json:"lat"`
-	Lon      float64 `json:"lon"`
-	City     *string `json:"city,omitempty"`
-	Region   *string `json:"region,omitempty"`
-	Country  string  `json:"country"`
-	Timezone *string `json:"timezone,omitempty"`
+type APIConfiguration struct {
+	Database *APIConfigDatabase `json:"database"`
+	Cache    *APIConfigCache    `json:"cache"`
+	Formats  *APIConfigFormats  `json:"formats"`
+	Logging  *APIConfigLogging  `json:"logging"`
+	SMTP     *APIConfigSMTP     `json:"smtp"`
+	Features *APIConfigFeatures `json:"features"`
 }
 
-type CurrentWeather struct {
-	Temperature   float64           `json:"temperature"`
-	FeelsLike     *float64          `json:"feelsLike,omitempty"`
-	Humidity      int               `json:"humidity"`
-	Pressure      *float64          `json:"pressure,omitempty"`
-	WindSpeed     float64           `json:"windSpeed"`
-	WindDirection *string           `json:"windDirection,omitempty"`
-	Precipitation *float64          `json:"precipitation,omitempty"`
-	CloudCover    *int              `json:"cloudCover,omitempty"`
-	Visibility    *float64          `json:"visibility,omitempty"`
-	UvIndex       *float64          `json:"uvIndex,omitempty"`
-	Condition     *WeatherCondition `json:"condition"`
-	LastUpdated   time.Time         `json:"lastUpdated"`
+type APIDiscoveryData struct {
+	Primary         string            `json:"primary"`
+	Cluster         []string          `json:"cluster"`
+	APIVersion      string            `json:"apiVersion"`
+	CliVersions     interface{}       `json:"cliVersions"`
+	AgentVersions   interface{}       `json:"agentVersions"`
+	CliMinVersion   string            `json:"cliMinVersion"`
+	AgentMinVersion string            `json:"agentMinVersion"`
+	Timeout         int               `json:"timeout"`
+	Retry           int               `json:"retry"`
+	RetryDelay      int               `json:"retryDelay"`
+	Config          *APIConfiguration `json:"config"`
 }
 
-type DatabaseHealth struct {
-	Status  string  `json:"status"`
-	Latency *int    `json:"latency,omitempty"`
-	Error   *string `json:"error,omitempty"`
+type APIDocsData struct {
+	Service     string      `json:"service"`
+	Version     string      `json:"version"`
+	Description string      `json:"description"`
+	BaseURL     string      `json:"baseUrl"`
+	Endpoints   interface{} `json:"endpoints"`
+	Parameters  interface{} `json:"parameters"`
+	Examples    []string    `json:"examples"`
 }
 
-type DatabaseStats struct {
-	Size        float64 `json:"size"`
-	Tables      *int    `json:"tables,omitempty"`
-	Connections *int    `json:"connections,omitempty"`
+type APIForecastDay struct {
+	Date           string                    `json:"date"`
+	WeatherCode    int                       `json:"weatherCode"`
+	Description    string                    `json:"description"`
+	Icon           string                    `json:"icon"`
+	Temperature    *APIForecastTemperature   `json:"temperature"`
+	FeelsLike      *APIForecastFeelsLike     `json:"feelsLike"`
+	Precipitation  *APIForecastPrecipitation `json:"precipitation"`
+	Wind           *APIForecastWind          `json:"wind"`
+	SolarRadiation float64                   `json:"solarRadiation"`
 }
 
-type DayForecast struct {
-	MaxTemp            float64           `json:"maxTemp"`
-	MinTemp            float64           `json:"minTemp"`
-	AvgTemp            *float64          `json:"avgTemp,omitempty"`
-	MaxWind            *float64          `json:"maxWind,omitempty"`
-	TotalPrecipitation *float64          `json:"totalPrecipitation,omitempty"`
-	AvgHumidity        *float64          `json:"avgHumidity,omitempty"`
-	Condition          *WeatherCondition `json:"condition"`
-	ChanceOfRain       *int              `json:"chanceOfRain,omitempty"`
-	ChanceOfSnow       *int              `json:"chanceOfSnow,omitempty"`
+type APIForecastFeelsLike struct {
+	Min float64 `json:"min"`
+	Max float64 `json:"max"`
 }
 
-type DiskHealth struct {
-	Used       float64 `json:"used"`
-	Total      float64 `json:"total"`
-	Percentage float64 `json:"percentage"`
+type APIForecastPrecipitation struct {
+	Sum         float64  `json:"sum"`
+	Hours       *float64 `json:"hours,omitempty"`
+	Probability int      `json:"probability"`
+}
+
+type APIForecastTemperature struct {
+	Min float64 `json:"min"`
+	Max float64 `json:"max"`
+}
+
+type APIForecastWind struct {
+	SpeedMax  float64 `json:"speedMax"`
+	GustsMax  float64 `json:"gustsMax"`
+	Direction int     `json:"direction"`
+}
+
+type APIIndexData struct {
+	Version       string   `json:"version"`
+	Endpoints     []string `json:"endpoints"`
+	Documentation string   `json:"documentation"`
+}
+
+type APIWeatherLocation struct {
+	Name        string  `json:"name"`
+	ShortName   string  `json:"shortName"`
+	FullName    string  `json:"fullName"`
+	Country     string  `json:"country"`
+	CountryCode string  `json:"countryCode"`
+	Latitude    float64 `json:"latitude"`
+	Longitude   float64 `json:"longitude"`
+	Timezone    string  `json:"timezone"`
+}
+
+type APIWeatherMeta struct {
+	Source     string    `json:"source"`
+	Timestamp  time.Time `json:"timestamp"`
+	APIVersion string    `json:"apiVersion"`
+	Units      string    `json:"units"`
+}
+
+type APIWeatherPrecipitation struct {
+	Sum         float64 `json:"sum"`
+	Probability int     `json:"probability"`
+}
+
+type APIWeatherTemperatureRange struct {
+	Min float64 `json:"min"`
+	Max float64 `json:"max"`
+}
+
+type BlocklistData struct {
+	Blocklist []string `json:"blocklist"`
+	Count     int      `json:"count"`
+	Public    bool     `json:"public"`
+	Note      string   `json:"note"`
+}
+
+type ClientIPData struct {
+	IP        string           `json:"ip"`
+	Timestamp time.Time        `json:"timestamp"`
+	Headers   *ClientIPHeaders `json:"headers"`
+}
+
+type ClientIPHeaders struct {
+	XForwardedFor  string `json:"xForwardedFor"`
+	XRealIP        string `json:"xRealIp"`
+	CfConnectingIP string `json:"cfConnectingIp"`
+}
+
+type ContactCaptcha struct {
+	Provider  string          `json:"provider"`
+	CaptchaID *string         `json:"captchaId,omitempty"`
+	Question  *string         `json:"question,omitempty"`
+	SiteKey   *string         `json:"siteKey,omitempty"`
+	Fallback  *ContactCaptcha `json:"fallback,omitempty"`
+}
+
+type ContactFieldData struct {
+	Name          string                  `json:"name"`
+	Type          string                  `json:"type"`
+	Required      bool                    `json:"required"`
+	MaxLength     *int                    `json:"maxLength,omitempty"`
+	RequiredWhen  *ContactRequiredWhen    `json:"requiredWhen,omitempty"`
+	MaxLengthWhen []*ContactMaxLengthWhen `json:"maxLengthWhen,omitempty"`
+	Options       []string                `json:"options,omitempty"`
+}
+
+type ContactMaxLengthWhen struct {
+	Prefix    string `json:"prefix"`
+	MaxLength int    `json:"maxLength"`
+}
+
+type ContactRequiredWhen struct {
+	Field  string   `json:"field"`
+	Equals *string  `json:"equals,omitempty"`
+	In     []string `json:"in,omitempty"`
+}
+
+type CoordinateLocationData struct {
+	Name      string  `json:"name"`
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+	Timezone  *string `json:"timezone,omitempty"`
+	Country   string  `json:"country"`
+	Admin1    *string `json:"admin1,omitempty"`
+}
+
+type CurrentWeatherAPIData struct {
+	Temperature   float64 `json:"temperature"`
+	FeelsLike     float64 `json:"feelsLike"`
+	Humidity      int     `json:"humidity"`
+	Pressure      float64 `json:"pressure"`
+	WindSpeed     float64 `json:"windSpeed"`
+	WindDirection int     `json:"windDirection"`
+	WindGusts     float64 `json:"windGusts"`
+	Precipitation float64 `json:"precipitation"`
+	CloudCover    int     `json:"cloudCover"`
+	WeatherCode   int     `json:"weatherCode"`
+	Description   string  `json:"description"`
+	Icon          string  `json:"icon"`
+	IsDay         int     `json:"isDay"`
 }
 
 type Earthquake struct {
-	ID        string    `json:"id"`
-	Magnitude float64   `json:"magnitude"`
-	Location  string    `json:"location"`
-	Depth     *float64  `json:"depth,omitempty"`
-	Time      time.Time `json:"time"`
-	Lat       float64   `json:"lat"`
-	Lon       float64   `json:"lon"`
-	Tsunami   *bool     `json:"tsunami,omitempty"`
-	URL       *string   `json:"url,omitempty"`
+	ID            string    `json:"id"`
+	Magnitude     float64   `json:"magnitude"`
+	Place         string    `json:"place"`
+	Time          time.Time `json:"time"`
+	Latitude      float64   `json:"latitude"`
+	Longitude     float64   `json:"longitude"`
+	Depth         float64   `json:"depth"`
+	Type          string    `json:"type"`
+	URL           string    `json:"url"`
+	Tsunami       int       `json:"tsunami"`
+	Status        string    `json:"status"`
+	Alert         *string   `json:"alert,omitempty"`
+	Felt          *int      `json:"felt,omitempty"`
+	Cdi           *float64  `json:"cdi,omitempty"`
+	Mmi           *float64  `json:"mmi,omitempty"`
+	MagnitudeType string    `json:"magnitudeType"`
+	Network       string    `json:"network"`
+	Updated       time.Time `json:"updated"`
+	Distance      *float64  `json:"distance,omitempty"`
+	DistanceFmt   *string   `json:"distanceFmt,omitempty"`
 }
 
-type ForecastDay struct {
-	Date  string          `json:"date"`
-	Day   *DayForecast    `json:"day"`
-	Hour  []*HourForecast `json:"hour,omitempty"`
-	Astro *Astronomy      `json:"astro,omitempty"`
+type EarthquakeCollectionData struct {
+	Earthquakes []*Earthquake       `json:"earthquakes"`
+	Metadata    *EarthquakeMetadata `json:"metadata"`
 }
 
-type HealthStatus struct {
-	Status            string                   `json:"status"`
-	Message           *string                  `json:"message,omitempty"`
-	Database          *DatabaseHealth          `json:"database,omitempty"`
-	Memory            *MemoryHealth            `json:"memory,omitempty"`
-	Disk              *DiskHealth              `json:"disk,omitempty"`
-	Ssl               *SSLHealth               `json:"ssl,omitempty"`
-	Scheduler         *SchedulerHealth         `json:"scheduler,omitempty"`
-	Sessions          *SessionsHealth          `json:"sessions,omitempty"`
-	Requests          *RequestsHealth          `json:"requests,omitempty"`
-	LocationDatabases *LocationDatabasesHealth `json:"locationDatabases,omitempty"`
-	Uptime            string                   `json:"uptime"`
-	Timestamp         time.Time                `json:"timestamp"`
+type EarthquakeDetailData struct {
+	Ok         bool        `json:"ok"`
+	Earthquake *Earthquake `json:"earthquake"`
 }
 
-type HistoricalWeather struct {
-	Location *Location       `json:"location"`
-	Date     string          `json:"date"`
-	Day      *DayForecast    `json:"day"`
-	Hour     []*HourForecast `json:"hour,omitempty"`
-	Astro    *Astronomy      `json:"astro,omitempty"`
+type EarthquakeMetadata struct {
+	Generated float64 `json:"generated"`
+	URL       string  `json:"url"`
+	Title     string  `json:"title"`
+	Count     int     `json:"count"`
+	Status    int     `json:"status"`
+	API       string  `json:"api"`
 }
 
-type HourForecast struct {
-	Time          string            `json:"time"`
-	Temperature   float64           `json:"temperature"`
-	FeelsLike     *float64          `json:"feelsLike,omitempty"`
-	Humidity      *int              `json:"humidity,omitempty"`
-	WindSpeed     *float64          `json:"windSpeed,omitempty"`
-	WindDirection *string           `json:"windDirection,omitempty"`
-	Precipitation *float64          `json:"precipitation,omitempty"`
-	ChanceOfRain  *int              `json:"chanceOfRain,omitempty"`
-	ChanceOfSnow  *int              `json:"chanceOfSnow,omitempty"`
-	Condition     *WeatherCondition `json:"condition"`
+type ForecastData struct {
+	Location *APIWeatherLocation `json:"location"`
+	Forecast *ForecastPayload    `json:"forecast"`
+	Meta     *APIWeatherMeta     `json:"meta"`
 }
 
-type Hurricane struct {
-	ID           string               `json:"id"`
-	Name         string               `json:"name"`
-	Category     int                  `json:"category"`
-	MaxWindSpeed float64              `json:"maxWindSpeed"`
-	MinPressure  *float64             `json:"minPressure,omitempty"`
-	Location     *Location            `json:"location"`
-	Status       string               `json:"status"`
-	Movement     *HurricaneMovement   `json:"movement,omitempty"`
-	Forecast     []*HurricaneForecast `json:"forecast,omitempty"`
-	LastUpdated  time.Time            `json:"lastUpdated"`
+type ForecastPayload struct {
+	Days []*APIForecastDay `json:"days"`
 }
 
-type HurricaneForecast struct {
-	Time         time.Time `json:"time"`
-	Lat          float64   `json:"lat"`
-	Lon          float64   `json:"lon"`
-	MaxWindSpeed *float64  `json:"maxWindSpeed,omitempty"`
-	Category     *int      `json:"category,omitempty"`
+type HealthCheckEntry struct {
+	Name    string  `json:"name"`
+	Status  string  `json:"status"`
+	Message *string `json:"message,omitempty"`
 }
 
-type HurricaneMovement struct {
-	Direction *string  `json:"direction,omitempty"`
-	Speed     *float64 `json:"speed,omitempty"`
+type HealthMaintenanceData struct {
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
 }
 
-type IPGeolocation struct {
-	IP          string  `json:"ip"`
-	City        *string `json:"city,omitempty"`
-	Region      *string `json:"region,omitempty"`
+type HealthStatEntry struct {
+	Name  string  `json:"name"`
+	Value float64 `json:"value"`
+}
+
+type HelpAPIDocumentation struct {
+	Swagger string `json:"swagger"`
+	Graphql string `json:"graphql"`
+}
+
+type HelpFaq struct {
+	Question string `json:"question"`
+	Answer   string `json:"answer"`
+}
+
+type HelpGettingStarted struct {
+	Description string   `json:"description"`
+	Examples    []string `json:"examples"`
+}
+
+type HelpRateLimits struct {
+	Anonymous     string `json:"anonymous"`
+	Authenticated string `json:"authenticated"`
+}
+
+type HelpTorAccess struct {
+	Enabled      bool   `json:"enabled"`
+	OnionAddress string `json:"onionAddress"`
+}
+
+type HistoricalCoordinates struct {
+	Latitude    float64 `json:"latitude"`
+	Longitude   float64 `json:"longitude"`
+	Name        string  `json:"name"`
 	Country     string  `json:"country"`
 	CountryCode string  `json:"countryCode"`
-	Lat         float64 `json:"lat"`
-	Lon         float64 `json:"lon"`
-	Timezone    *string `json:"timezone,omitempty"`
-	Isp         *string `json:"isp,omitempty"`
-	Org         *string `json:"org,omitempty"`
+	Timezone    string  `json:"timezone"`
+	Admin1      *string `json:"admin1,omitempty"`
+	Admin2      *string `json:"admin2,omitempty"`
+	Population  *int    `json:"population,omitempty"`
+	FullName    string  `json:"fullName"`
+	ShortName   string  `json:"shortName"`
 }
 
-type Location struct {
+type HistoricalData struct {
+	Historical *HistoricalWeatherData  `json:"historical"`
+	Location   *WeatherHistoryLocation `json:"location"`
+}
+
+type HistoricalDayData struct {
+	Date                  string  `json:"date"`
+	Year                  int     `json:"year"`
+	Month                 int     `json:"month"`
+	Day                   int     `json:"day"`
+	WeatherCode           int     `json:"weatherCode"`
+	TempMax               float64 `json:"tempMax"`
+	TempMin               float64 `json:"tempMin"`
+	TempAvg               float64 `json:"tempAvg"`
+	ApparentTempMax       float64 `json:"apparentTempMax"`
+	ApparentTempMin       float64 `json:"apparentTempMin"`
+	Precipitation         float64 `json:"precipitation"`
+	Rain                  float64 `json:"rain"`
+	Snowfall              float64 `json:"snowfall"`
+	SnowDepth             float64 `json:"snowDepth"`
+	PrecipitationHours    float64 `json:"precipitationHours"`
+	WindSpeedMax          float64 `json:"windSpeedMax"`
+	WindGustsMax          float64 `json:"windGustsMax"`
+	WindDirection         int     `json:"windDirection"`
+	SunshineDuration      float64 `json:"sunshineDuration"`
+	DaylightDuration      float64 `json:"daylightDuration"`
+	PressureMean          float64 `json:"pressureMean"`
+	HumidityMean          int     `json:"humidityMean"`
+	CloudCoverMean        int     `json:"cloudCoverMean"`
+	SolarRadiation        float64 `json:"solarRadiation"`
+	Et0Evapotranspiration float64 `json:"et0Evapotranspiration"`
+}
+
+type HistoricalStatsData struct {
+	WarmestYear      int     `json:"warmestYear"`
+	ColdestYear      int     `json:"coldestYear"`
+	WettestYear      int     `json:"wettestYear"`
+	DriestYear       int     `json:"driestYear"`
+	AvgTempMax       float64 `json:"avgTempMax"`
+	AvgTempMin       float64 `json:"avgTempMin"`
+	AvgPrecipitation float64 `json:"avgPrecipitation"`
+	MaxTempEver      float64 `json:"maxTempEver"`
+	MinTempEver      float64 `json:"minTempEver"`
+	MaxPrecipitation float64 `json:"maxPrecipitation"`
+	TotalYears       int     `json:"totalYears"`
+}
+
+type HistoricalWeatherData struct {
+	Date      string                 `json:"date"`
+	Month     int                    `json:"month"`
+	Day       int                    `json:"day"`
+	StartYear int                    `json:"startYear"`
+	Years     []*HistoricalDayData   `json:"years"`
+	Location  *HistoricalCoordinates `json:"location"`
+	Stats     *HistoricalStatsData   `json:"stats"`
+}
+
+type LocationSearchAPIData struct {
 	Name      string  `json:"name"`
-	Region    *string `json:"region,omitempty"`
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
 	Country   string  `json:"country"`
-	Lat       float64 `json:"lat"`
-	Lon       float64 `json:"lon"`
+	Admin1    *string `json:"admin1,omitempty"`
 	Timezone  *string `json:"timezone,omitempty"`
-	Localtime *string `json:"localtime,omitempty"`
+	Display   string  `json:"display"`
 }
 
-type LocationDBStatus struct {
-	Loaded      bool       `json:"loaded"`
-	Count       *int       `json:"count,omitempty"`
-	LastUpdated *time.Time `json:"lastUpdated,omitempty"`
+type MCPAuth struct {
+	Scheme string `json:"scheme"`
 }
 
-type LocationDatabasesHealth struct {
-	Countries *LocationDBStatus `json:"countries,omitempty"`
-	Cities    *LocationDBStatus `json:"cities,omitempty"`
-	Zipcodes  *LocationDBStatus `json:"zipcodes,omitempty"`
-	Geoip     *LocationDBStatus `json:"geoip,omitempty"`
+type MCPTool struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
 }
 
-type LocationSearchResult struct {
-	ID      *int    `json:"id,omitempty"`
-	Name    string  `json:"name"`
-	Region  *string `json:"region,omitempty"`
-	Country string  `json:"country"`
-	Lat     float64 `json:"lat"`
-	Lon     float64 `json:"lon"`
-	URL     *string `json:"url,omitempty"`
+type MoonAPIData struct {
+	Location *APIWeatherLocation `json:"location"`
+	Moon     *MoonPayload        `json:"moon"`
+	Sun      *SunPayload         `json:"sun"`
 }
 
-type LocationStats struct {
-	Total   int      `json:"total"`
-	PerUser *float64 `json:"perUser,omitempty"`
+type MoonCalendarData struct {
+	Ok       bool                  `json:"ok"`
+	Location *MoonCalendarLocation `json:"location"`
+	Calendar *MoonCalendarPayload  `json:"calendar"`
 }
 
-type MemoryHealth struct {
-	Used       float64 `json:"used"`
-	Total      float64 `json:"total"`
-	Percentage float64 `json:"percentage"`
+type MoonCalendarDay struct {
+	Date         string  `json:"date"`
+	Phase        string  `json:"phase"`
+	Illumination float64 `json:"illumination"`
+	Icon         string  `json:"icon"`
+	Age          float64 `json:"age"`
 }
 
-type MoonPhase struct {
-	Phase        string     `json:"phase"`
-	Illumination float64    `json:"illumination"`
-	Age          *float64   `json:"age,omitempty"`
-	Distance     *float64   `json:"distance,omitempty"`
-	Angle        *float64   `json:"angle,omitempty"`
-	Moonrise     *string    `json:"moonrise,omitempty"`
-	Moonset      *string    `json:"moonset,omitempty"`
-	NextFullMoon *time.Time `json:"nextFullMoon,omitempty"`
-	NextNewMoon  *time.Time `json:"nextNewMoon,omitempty"`
+type MoonCalendarLocation struct {
+	Name      string  `json:"name"`
+	ShortName string  `json:"shortName"`
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
 }
 
-type NotificationChannel struct {
-	Type    string        `json:"type"`
-	Enabled bool          `json:"enabled"`
-	Config  interface{}   `json:"config,omitempty"`
-	Stats   *ChannelStats `json:"stats,omitempty"`
+type MoonCalendarPayload struct {
+	Year  int                `json:"year"`
+	Month int                `json:"month"`
+	Days  []*MoonCalendarDay `json:"days"`
 }
 
-type NotificationSettings struct {
-	EmailSecurity bool   `json:"emailSecurity"`
-	EmailMentions bool   `json:"emailMentions"`
-	EmailUpdates  bool   `json:"emailUpdates"`
-	EmailDigest   string `json:"emailDigest"`
-	PushEnabled   bool   `json:"pushEnabled"`
-	PushMentions  bool   `json:"pushMentions"`
+type MoonPayload struct {
+	Phase        string  `json:"phase"`
+	Illumination float64 `json:"illumination"`
+	Icon         string  `json:"icon"`
+	Age          float64 `json:"age"`
+	Rise         string  `json:"rise"`
+	Set          string  `json:"set"`
+	NextNewMoon  string  `json:"nextNewMoon"`
+	NextFullMoon string  `json:"nextFullMoon"`
+	DistanceKm   float64 `json:"distanceKm"`
+	AngularSize  float64 `json:"angularSize"`
 }
 
-type NotificationStats struct {
-	Total  int  `json:"total"`
-	Unread *int `json:"unread,omitempty"`
+type OpenAPIDocument struct {
+	Openapi    string           `json:"openapi"`
+	Info       *OpenAPIInfo     `json:"info"`
+	Servers    []*OpenAPIServer `json:"servers,omitempty"`
+	Paths      interface{}      `json:"paths"`
+	Components interface{}      `json:"components,omitempty"`
 }
 
-type PrivacySettings struct {
-	Visibility   string `json:"visibility"`
-	ShowEmail    bool   `json:"showEmail"`
-	ShowActivity bool   `json:"showActivity"`
-	Searchable   bool   `json:"searchable"`
+type OpenAPIInfo struct {
+	Title       string  `json:"title"`
+	Version     string  `json:"version"`
+	Description *string `json:"description,omitempty"`
+}
+
+type OpenAPIServer struct {
+	URL         string  `json:"url"`
+	Description *string `json:"description,omitempty"`
+}
+
+type PrivacyAnalyticsCookie struct {
+	Enabled     bool   `json:"enabled"`
+	Description string `json:"description"`
+}
+
+type PrivacyCcpa struct {
+	Applicable   bool   `json:"applicable"`
+	OptOutURL    string `json:"optOutUrl"`
+	UserOptedOut bool   `json:"userOptedOut"`
+}
+
+type PrivacyContent struct {
+	DataCollection string `json:"dataCollection"`
+	DataUsage      string `json:"dataUsage"`
+	DataSecurity   string `json:"dataSecurity"`
+	ConsentMessage string `json:"consentMessage"`
+}
+
+type PrivacyCookieCategory struct {
+	Enabled     bool   `json:"enabled"`
+	Description string `json:"description"`
+}
+
+type PrivacyCookies struct {
+	Essential   *PrivacyCookieCategory  `json:"essential"`
+	Preferences *PrivacyCookieCategory  `json:"preferences"`
+	Analytics   *PrivacyAnalyticsCookie `json:"analytics"`
+}
+
+type PrivacyData struct {
+	Sold           bool              `json:"sold"`
+	StoredOnServer bool              `json:"storedOnServer"`
+	Sharing        []*PrivacySharing `json:"sharing"`
+}
+
+type PrivacyRetention struct {
+	Period            string `json:"period"`
+	ExportAvailable   bool   `json:"exportAvailable"`
+	DeletionAvailable bool   `json:"deletionAvailable"`
+}
+
+type PrivacySharing struct {
+	Condition string `json:"condition"`
+	When      string `json:"when"`
+	Data      string `json:"data"`
+}
+
+type PrivacySummary struct {
+	DataStoredOnServer bool `json:"dataStoredOnServer"`
+	DataSold           bool `json:"dataSold"`
+	UserControl        bool `json:"userControl"`
+}
+
+type PrivacyThirdParty struct {
+	Services []*PrivacyThirdPartyService `json:"services"`
+}
+
+type PrivacyThirdPartyService struct {
+	Name      string `json:"name"`
+	Purpose   string `json:"purpose"`
+	DataSent  string `json:"dataSent"`
+	PolicyURL string `json:"policyUrl"`
+}
+
+type PrivacyTracking struct {
+	Enabled  bool   `json:"enabled"`
+	Type     string `json:"type"`
+	TypeName string `json:"typeName"`
 }
 
 type PublicAvatar struct {
@@ -293,7 +533,60 @@ type PublicAvatar struct {
 	Urls interface{} `json:"urls"`
 }
 
-type PublicUserProfile struct {
+type PublicBuildData struct {
+	Commit string `json:"commit"`
+	Date   string `json:"date"`
+}
+
+type PublicClusterData struct {
+	Enabled   bool     `json:"enabled"`
+	Status    *string  `json:"status,omitempty"`
+	Primary   *string  `json:"primary,omitempty"`
+	Nodes     []string `json:"nodes,omitempty"`
+	NodeCount *int     `json:"nodeCount,omitempty"`
+	Role      *string  `json:"role,omitempty"`
+}
+
+type PublicFeatureStatus struct {
+	Enabled  bool    `json:"enabled"`
+	Running  bool    `json:"running"`
+	Status   string  `json:"status"`
+	Hostname *string `json:"hostname,omitempty"`
+	Provider *string `json:"provider,omitempty"`
+}
+
+type PublicFeaturesData struct {
+	Tor       *PublicFeatureStatus `json:"tor"`
+	I2p       *PublicFeatureStatus `json:"i2p"`
+	Geoip     string               `json:"geoip"`
+	MultiUser bool                 `json:"multiUser"`
+}
+
+type PublicHealthData struct {
+	Project        *PublicHealthProject   `json:"project"`
+	Status         string                 `json:"status"`
+	PendingRestart *bool                  `json:"pendingRestart,omitempty"`
+	RestartReason  []string               `json:"restartReason,omitempty"`
+	Version        string                 `json:"version"`
+	GoVersion      string                 `json:"goVersion"`
+	Build          *PublicBuildData       `json:"build"`
+	Uptime         string                 `json:"uptime"`
+	Mode           string                 `json:"mode"`
+	Timestamp      string                 `json:"timestamp"`
+	Cluster        *PublicClusterData     `json:"cluster"`
+	Features       *PublicFeaturesData    `json:"features"`
+	Checks         []*HealthCheckEntry    `json:"checks"`
+	Stats          []*HealthStatEntry     `json:"stats"`
+	Maintenance    *HealthMaintenanceData `json:"maintenance,omitempty"`
+}
+
+type PublicHealthProject struct {
+	Name        string `json:"name"`
+	Tagline     string `json:"tagline"`
+	Description string `json:"description"`
+}
+
+type PublicUserAPIProfile struct {
 	Username    string        `json:"username"`
 	DisplayName *string       `json:"displayName,omitempty"`
 	Avatar      *PublicAvatar `json:"avatar"`
@@ -307,182 +600,280 @@ type PublicUserProfile struct {
 type Query struct {
 }
 
-type QueueStats struct {
-	Pending    int `json:"pending"`
-	Processing int `json:"processing"`
-	Completed  int `json:"completed"`
-	Failed     int `json:"failed"`
+type SecurityContact struct {
+	Type    string  `json:"type"`
+	URL     *string `json:"url,omitempty"`
+	Address *string `json:"address,omitempty"`
 }
 
-type RequestStats struct {
-	Total     int      `json:"total"`
-	PerSecond *float64 `json:"perSecond,omitempty"`
-	Errors    *int     `json:"errors,omitempty"`
+type SecurityOverviewData struct {
+	Contacts  []*SecurityContact `json:"contacts"`
+	Expires   string             `json:"expires"`
+	PGP       *SecurityPGP       `json:"pgp"`
+	PolicyURL string             `json:"policyUrl"`
+	ThanksURL string             `json:"thanksUrl"`
 }
 
-type RequestsHealth struct {
-	Total     int      `json:"total"`
-	PerSecond *float64 `json:"perSecond,omitempty"`
+type SecurityPGP struct {
+	Available   bool   `json:"available"`
+	URL         string `json:"url"`
+	Fingerprint string `json:"fingerprint"`
 }
 
-type SMTPProvider struct {
-	Name   string `json:"name"`
-	Host   string `json:"host"`
-	Port   int    `json:"port"`
-	Secure bool   `json:"secure"`
+type SecurityPolicyData struct {
+	Policy string `json:"policy"`
 }
 
-type SSLHealth struct {
-	Enabled       bool       `json:"enabled"`
-	ExpiresAt     *time.Time `json:"expiresAt,omitempty"`
-	DaysRemaining *int       `json:"daysRemaining,omitempty"`
+type SecurityThanksData struct {
+	Entries []*SecurityThanksEntry `json:"entries"`
 }
 
-type ScheduledTask struct {
-	Name        string     `json:"name"`
-	Schedule    string     `json:"schedule"`
-	Enabled     bool       `json:"enabled"`
-	LastRun     *time.Time `json:"lastRun,omitempty"`
-	NextRun     *time.Time `json:"nextRun,omitempty"`
-	RunCount    int        `json:"runCount"`
-	ErrorCount  int        `json:"errorCount"`
-	AvgDuration *float64   `json:"avgDuration,omitempty"`
+type SecurityThanksEntry struct {
+	Credit   string `json:"credit"`
+	Date     string `json:"date"`
+	Severity string `json:"severity"`
 }
 
-type SchedulerHealth struct {
-	Running bool       `json:"running"`
-	Tasks   *int       `json:"tasks,omitempty"`
-	LastRun *time.Time `json:"lastRun,omitempty"`
+type ServerAboutData struct {
+	Title       string              `json:"title"`
+	Description string              `json:"description"`
+	Version     string              `json:"version"`
+	BuildDate   string              `json:"buildDate"`
+	Features    []string            `json:"features"`
+	DataSources []*ServerDataSource `json:"dataSources"`
+	Attribution *ServerAttribution  `json:"attribution"`
+	Links       *ServerLinks        `json:"links"`
+	Tor         *ServerTorInfo      `json:"tor"`
 }
 
-type ServerAdmin struct {
-	ID           string     `json:"id"`
-	Username     string     `json:"username"`
-	Email        string     `json:"email"`
-	IsSuperAdmin bool       `json:"isSuperAdmin"`
-	IsActive     bool       `json:"isActive"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	UpdatedAt    time.Time  `json:"updatedAt"`
-	LastLoginAt  *time.Time `json:"lastLoginAt,omitempty"`
+type ServerAttribution struct {
+	Heading string `json:"heading"`
+	Link    string `json:"link"`
+	Text    string `json:"text"`
 }
 
-type ServerAdminOverview struct {
-	Count         int          `json:"count"`
-	CurrentAdmin  *ServerAdmin `json:"currentAdmin"`
-	OnlineAdmins  []string     `json:"onlineAdmins"`
-	PrivacyNotice string       `json:"privacyNotice"`
+type ServerContactData struct {
+	Fields      []*ContactFieldData `json:"fields"`
+	Types       []string            `json:"types"`
+	Captcha     *ContactCaptcha     `json:"captcha"`
+	FormToken   string              `json:"formToken"`
+	SecurityURL string              `json:"securityUrl"`
+	AbuseEmail  string              `json:"abuseEmail"`
 }
 
-type SessionsHealth struct {
-	Active int `json:"active"`
-	Total  int `json:"total"`
+type ServerDPOData struct {
+	Name       string `json:"name"`
+	Email      string `json:"email"`
+	PrivacyURL string `json:"privacyUrl"`
 }
 
-type SevereWeather struct {
-	ID          string    `json:"id"`
-	Type        string    `json:"type"`
-	Severity    string    `json:"severity"`
-	Location    *Location `json:"location"`
-	Effective   time.Time `json:"effective"`
-	Expires     time.Time `json:"expires"`
-	Description string    `json:"description"`
-	Instruction *string   `json:"instruction,omitempty"`
+type ServerDataSource struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
 }
 
-type SystemStats struct {
-	Uptime        string             `json:"uptime"`
-	Requests      *RequestStats      `json:"requests"`
-	Users         *UserStats         `json:"users"`
-	Locations     *LocationStats     `json:"locations"`
-	Notifications *NotificationStats `json:"notifications"`
-	Database      *DatabaseStats     `json:"database"`
+type ServerHelpData struct {
+	Title            string                `json:"title"`
+	GettingStarted   *HelpGettingStarted   `json:"gettingStarted"`
+	Features         []string              `json:"features"`
+	APIDocumentation *HelpAPIDocumentation `json:"apiDocumentation"`
+	RateLimits       *HelpRateLimits       `json:"rateLimits"`
+	Faq              []*HelpFaq            `json:"faq"`
+	TorAccess        *HelpTorAccess        `json:"torAccess,omitempty"`
 }
 
-type TaskHistory struct {
-	TaskName    string     `json:"taskName"`
-	StartedAt   time.Time  `json:"startedAt"`
-	CompletedAt *time.Time `json:"completedAt,omitempty"`
-	Duration    *float64   `json:"duration,omitempty"`
-	Ok          bool       `json:"ok"`
-	Error       *string    `json:"error,omitempty"`
+type ServerLinks struct {
+	Github  string `json:"github"`
+	Docs    string `json:"docs"`
+	Graphql string `json:"graphql"`
 }
 
-type UnreadCount struct {
-	Count int `json:"count"`
+type ServerMCPHelpData struct {
+	Enabled bool       `json:"enabled"`
+	URL     string     `json:"url"`
+	Aliases []string   `json:"aliases"`
+	Auth    *MCPAuth   `json:"auth"`
+	Tools   []*MCPTool `json:"tools"`
+	Project string     `json:"project"`
 }
 
-type UserInvite struct {
-	ID        string     `json:"id"`
-	Token     string     `json:"token"`
-	Username  string     `json:"username"`
-	Email     string     `json:"email"`
-	Role      string     `json:"role"`
-	CreatedAt time.Time  `json:"createdAt"`
-	ExpiresAt time.Time  `json:"expiresAt"`
-	MaxUses   int        `json:"maxUses"`
-	UseCount  int        `json:"useCount"`
-	UsedAt    *time.Time `json:"usedAt,omitempty"`
-	Status    string     `json:"status"`
-	InviteURL string     `json:"inviteUrl"`
+type ServerPrivacyData struct {
+	Title       string             `json:"title"`
+	LastUpdated string             `json:"lastUpdated"`
+	Summary     *PrivacySummary    `json:"summary"`
+	Cookies     *PrivacyCookies    `json:"cookies"`
+	Data        *PrivacyData       `json:"data"`
+	Tracking    *PrivacyTracking   `json:"tracking"`
+	Retention   *PrivacyRetention  `json:"retention"`
+	ThirdParty  *PrivacyThirdParty `json:"thirdParty"`
+	Content     *PrivacyContent    `json:"content"`
+	Contact     string             `json:"contact"`
+	Ccpa        *PrivacyCcpa       `json:"ccpa,omitempty"`
 }
 
-type UserSettings struct {
-	Account       *AccountSettings      `json:"account"`
-	Privacy       *PrivacySettings      `json:"privacy"`
-	Notifications *NotificationSettings `json:"notifications"`
-	Appearance    *AppearanceSettings   `json:"appearance"`
+type ServerTermsData struct {
+	Title       string          `json:"title"`
+	LastUpdated string          `json:"lastUpdated"`
+	Sections    []*TermsSection `json:"sections"`
 }
 
-type UserStats struct {
-	Total  int  `json:"total"`
-	Active *int `json:"active,omitempty"`
-	Admins *int `json:"admins,omitempty"`
+type ServerTorInfo struct {
+	Enabled      bool   `json:"enabled"`
+	OnionAddress string `json:"onionAddress"`
 }
 
-type UserToken struct {
-	ID          string     `json:"id"`
-	Name        *string    `json:"name,omitempty"`
-	TokenPrefix string     `json:"tokenPrefix"`
-	Scopes      *string    `json:"scopes,omitempty"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
-	LastUsedAt  *time.Time `json:"lastUsedAt,omitempty"`
-	Token       *string    `json:"token,omitempty"`
+type SevereAlertData struct {
+	ID            string      `json:"id"`
+	Country       *string     `json:"country,omitempty"`
+	Event         string      `json:"event"`
+	Headline      string      `json:"headline"`
+	Description   string      `json:"description"`
+	Severity      string      `json:"severity"`
+	Urgency       string      `json:"urgency"`
+	Status        string      `json:"status"`
+	MessageType   string      `json:"messageType"`
+	Category      string      `json:"category"`
+	AreaDesc      string      `json:"areaDesc"`
+	Sent          string      `json:"sent"`
+	Effective     string      `json:"effective"`
+	Expires       string      `json:"expires"`
+	SenderName    string      `json:"senderName"`
+	Instruction   *string     `json:"instruction,omitempty"`
+	Response      *string     `json:"response,omitempty"`
+	Parameters    interface{} `json:"parameters,omitempty"`
+	Geometry      interface{} `json:"geometry,omitempty"`
+	MagnitudeType *string     `json:"magnitudeType,omitempty"`
+	Network       *string     `json:"network,omitempty"`
+	Updated       *time.Time  `json:"updated,omitempty"`
+	Distance      *float64    `json:"distance,omitempty"`
+	DistanceMiles *float64    `json:"distanceMiles,omitempty"`
+	DistanceFmt   *string     `json:"distanceFmt,omitempty"`
 }
 
-type Weather struct {
-	Location  *Location       `json:"location"`
-	Current   *CurrentWeather `json:"current"`
-	Forecast  []*ForecastDay  `json:"forecast,omitempty"`
-	Alerts    []*WeatherAlert `json:"alerts,omitempty"`
-	Astronomy *Astronomy      `json:"astronomy,omitempty"`
-	Timestamp time.Time       `json:"timestamp"`
+type SevereStormData struct {
+	ID               string   `json:"id"`
+	BinNumber        int      `json:"binNumber"`
+	Name             string   `json:"name"`
+	Classification   string   `json:"classification"`
+	Intensity        string   `json:"intensity"`
+	Pressure         int      `json:"pressure"`
+	WindSpeed        int      `json:"windSpeed"`
+	MovementSpeed    int      `json:"movementSpeed"`
+	MovementDir      string   `json:"movementDir"`
+	Latitude         float64  `json:"latitude"`
+	Longitude        float64  `json:"longitude"`
+	LastUpdate       string   `json:"lastUpdate"`
+	Basin            string   `json:"basin"`
+	DistanceMiles    *float64 `json:"distanceMiles,omitempty"`
+	PublicAdvisory   *string  `json:"publicAdvisory,omitempty"`
+	ForecastAdvisory *string  `json:"forecastAdvisory,omitempty"`
+	DiscussionLink   *string  `json:"discussionLink,omitempty"`
 }
 
-type WeatherAlert struct {
-	Headline    string     `json:"headline"`
-	Severity    string     `json:"severity"`
-	Urgency     *string    `json:"urgency,omitempty"`
-	Areas       *string    `json:"areas,omitempty"`
-	Category    *string    `json:"category,omitempty"`
-	Event       string     `json:"event"`
-	Effective   *time.Time `json:"effective,omitempty"`
-	Expires     *time.Time `json:"expires,omitempty"`
-	Description string     `json:"description"`
-	Instruction *string    `json:"instruction,omitempty"`
+type SevereWeatherAPIData struct {
+	Hurricanes      []*SevereStormData `json:"hurricanes"`
+	TornadoWarnings []*SevereAlertData `json:"tornadoWarnings"`
+	SevereStorms    []*SevereAlertData `json:"severeStorms"`
+	WinterStorms    []*SevereAlertData `json:"winterStorms"`
+	FloodWarnings   []*SevereAlertData `json:"floodWarnings"`
+	OtherAlerts     []*SevereAlertData `json:"otherAlerts"`
+	LastUpdate      string             `json:"lastUpdate"`
 }
 
-type WeatherCondition struct {
-	Text string  `json:"text"`
-	Icon *string `json:"icon,omitempty"`
-	Code *int    `json:"code,omitempty"`
+type SevereWeatherDetailData struct {
+	Ok    bool             `json:"ok"`
+	Alert *SevereAlertData `json:"alert"`
 }
 
-type ZipCodeLookup struct {
-	ZipCode string  `json:"zipCode"`
-	City    string  `json:"city"`
-	State   string  `json:"state"`
-	Country string  `json:"country"`
-	Lat     float64 `json:"lat"`
-	Lon     float64 `json:"lon"`
+type SunAPIData struct {
+	Ok       bool                `json:"ok"`
+	Location *APIWeatherLocation `json:"location"`
+	Date     string              `json:"date"`
+	Sun      *SunPayload         `json:"sun"`
+}
+
+type SunPayload struct {
+	Sunrise   *string `json:"sunrise,omitempty"`
+	Sunset    *string `json:"sunset,omitempty"`
+	SolarNoon string  `json:"solarNoon"`
+	DayLength string  `json:"dayLength"`
+	Note      *string `json:"note,omitempty"`
+}
+
+type TermsSection struct {
+	Title   string `json:"title"`
+	Content string `json:"content"`
+}
+
+type TodayWeatherData struct {
+	Date          string                      `json:"date"`
+	WeatherCode   int                         `json:"weatherCode"`
+	Description   string                      `json:"description"`
+	Icon          string                      `json:"icon"`
+	Temperature   *APIWeatherTemperatureRange `json:"temperature"`
+	Precipitation *APIWeatherPrecipitation    `json:"precipitation"`
+}
+
+type WeatherAPIData struct {
+	Location *APIWeatherLocation    `json:"location"`
+	Current  *CurrentWeatherAPIData `json:"current"`
+	Meta     *APIWeatherMeta        `json:"meta"`
+	Today    *TodayWeatherData      `json:"today,omitempty"`
+}
+
+type WeatherAlertsAPIData struct {
+	Hurricanes      []*SevereStormData `json:"hurricanes"`
+	TornadoWarnings []*SevereAlertData `json:"tornadoWarnings"`
+	SevereStorms    []*SevereAlertData `json:"severeStorms"`
+	WinterStorms    []*SevereAlertData `json:"winterStorms"`
+	FloodWarnings   []*SevereAlertData `json:"floodWarnings"`
+	OtherAlerts     []*SevereAlertData `json:"otherAlerts"`
+	LastUpdate      string             `json:"lastUpdate"`
+}
+
+type WeatherHistoryAPIData struct {
+	Historical *HistoricalWeatherData  `json:"historical"`
+	Location   *WeatherHistoryLocation `json:"location"`
+}
+
+type WeatherHistoryLocation struct {
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+}
+
+type WeatherLocationAPIData struct {
+	Location *APIWeatherLocation    `json:"location"`
+	Current  *CurrentWeatherAPIData `json:"current"`
+	Meta     *APIWeatherMeta        `json:"meta"`
+}
+
+type WeatherLocationsAPIData struct {
+	IP        string                    `json:"ip"`
+	Location  *WeatherLocationsLocation `json:"location"`
+	Timestamp time.Time                 `json:"timestamp"`
+	Source    string                    `json:"source"`
+}
+
+type WeatherLocationsCoordinates struct {
+	Latitude  float64 `json:"latitude"`
+	Longitude float64 `json:"longitude"`
+}
+
+type WeatherLocationsLocation struct {
+	City        string                       `json:"city"`
+	ShortName   string                       `json:"shortName"`
+	FullName    string                       `json:"fullName"`
+	Country     string                       `json:"country"`
+	CountryCode string                       `json:"countryCode"`
+	State       string                       `json:"state"`
+	Units       string                       `json:"units"`
+	Coordinates *WeatherLocationsCoordinates `json:"coordinates"`
+	Population  int                          `json:"population"`
+	Timezone    string                       `json:"timezone"`
+}
+
+type WeatherMoonAPIData struct {
+	Location *APIWeatherLocation `json:"location"`
+	Moon     *MoonPayload        `json:"moon"`
+	Sun      *SunPayload         `json:"sun"`
 }

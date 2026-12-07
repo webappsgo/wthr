@@ -72,9 +72,11 @@ func (cw *ConfigWatcher) StartConfigWatcher() error {
 
 				eventPath := filepath.Clean(event.Name)
 				isServerYML := eventPath == filepath.Clean(cw.configPath)
+				secretsPath := filepath.Join(filepath.Dir(cw.configPath), "secrets.yml")
+				isSecretsYML := eventPath == filepath.Clean(secretsPath)
 				isDropinDir := eventPath == filepath.Clean(dropinDir)
 				isDropinEntry := filepath.Dir(eventPath) == filepath.Clean(dropinDir)
-				if !isServerYML && !isDropinDir && !isDropinEntry {
+				if !isServerYML && !isSecretsYML && !isDropinDir && !isDropinEntry {
 					continue
 				}
 

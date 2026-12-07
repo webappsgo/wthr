@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/util"
 	_ "modernc.org/sqlite"
 )
 
@@ -47,10 +48,70 @@ func TestMaintenanceCommandHelp(t *testing.T) {
 			t.Fatalf("MaintenanceCommand(--help) error = %v", err)
 		}
 	})
-	for _, expected := range []string{"Maintenance commands:", "backup [file]", "restore <file>", "update [cmd]", "mode <mode>", "setup", "--maintenance update yes"} {
+	for _, expected := range []string{"Maintenance commands:", "backup [file]", "restore <file>", "update [cmd]", "mode <mode>", "setup", "setup-token", "--maintenance update yes"} {
 		if !strings.Contains(output, expected) {
 			t.Errorf("maintenance help output missing %q", expected)
 		}
+	}
+}
+
+func TestRotateSetupTokenRequiresRootAndTTY(t *testing.T) {
+	if err := rotateSetupToken(false, true); err == nil || !strings.Contains(err.Error(), "requires root") {
+		t.Fatalf("non-root setup-token error = %v, want root requirement", err)
+	}
+	if err := rotateSetupToken(true, false); err == nil || !strings.Contains(err.Error(), "interactive terminal") {
+		t.Fatalf("non-TTY setup-token error = %v, want terminal requirement", err)
+	}
+}
+
+func TestRotateSetupTokenRefusesWhenSetupIsComplete(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	if err := util.SaveSetupToken(configDir, "pending-token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := util.DeleteSetupToken(configDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := rotateSetupToken(true, true); err == nil || !strings.Contains(err.Error(), "no pending setup token") {
+		t.Fatalf("completed setup rotation error = %v, want no-pending-token error", err)
+	}
+}
+
+func TestRotateSetupTokenPersistsOnlyHashAndDisplaysOnce(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	if err := util.SaveSetupToken(configDir, "previous-token"); err != nil {
+		t.Fatal(err)
+	}
+	output := captureStdout(t, func() {
+		if err := rotateSetupToken(true, true); err != nil {
+			t.Fatalf("rotateSetupToken() error = %v", err)
+		}
+	})
+	lines := strings.Split(strings.TrimSuffix(output, "\n"), "\n")
+	const prefix = "Setup token (shown once): "
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], prefix) {
+		t.Fatalf("setup-token output must contain exactly one labeled token line; got %d lines", len(lines))
+	}
+	token := strings.TrimPrefix(lines[0], prefix)
+	if token == "" {
+		t.Fatal("setup-token output did not include a token")
+	}
+	valid, err := util.ValidateSetupToken(configDir, token)
+	if err != nil || !valid {
+		t.Fatalf("rotated token validation = %t, %v; want valid", valid, err)
+	}
+	oldValid, err := util.ValidateSetupToken(configDir, "previous-token")
+	if err != nil || oldValid {
+		t.Fatalf("previous setup token validation = %t, %v; want invalid", oldValid, err)
+	}
+	hash, err := os.ReadFile(filepath.Join(configDir, "setup_token.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(hash), token) {
+		t.Fatal("setup token was stored in plaintext")
 	}
 }
 
@@ -540,10 +601,10 @@ func TestClearAdminCredentials(t *testing.T) {
 	applySchema(t, serverPath, database.ServerSchema)
 
 	execFixture(t, usersPath, "INSERT INTO admins (id, username, email, password_hash) VALUES (1, 'root', 'root@example.com', 'hash')")
-	execFixture(t, usersPath, "INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix) VALUES ('admin', 1, 'default', 'adm-hash', 'adm_1234')")
+	execFixture(t, usersPath, "INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4) VALUES ('admin', 1, 'default', 'adm-hash', 'adm_1234', '1234')")
 	execFixture(t, usersPath, "INSERT INTO passkeys (user_type, user_id, credential_id, public_key, name) VALUES ('admin', 1, 'cred-a', 'pk', 'key')")
 	execFixture(t, usersPath, "INSERT INTO users (id, username, email, password_hash) VALUES (5, 'weather', 'w@example.com', 'hash')")
-	execFixture(t, usersPath, "INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix) VALUES ('user', 5, 'cli', 'usr-hash', 'usr_1234')")
+	execFixture(t, usersPath, "INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4) VALUES ('user', 5, 'cli', 'usr-hash', 'usr_1234', '1234')")
 	execFixture(t, serverPath, "INSERT INTO admin_sessions (id, token_hash, admin_id, expires_at) VALUES ('s1', 'h1', 1, '2099-01-01 00:00:00')")
 
 	usersStore, err := openDatabase(usersPath)

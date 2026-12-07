@@ -6,7 +6,7 @@
         <header class="page-header"><h1 class="page-title">{{t $lang "admin.firewall.title"}}</h1></header>
         <p class="admin-page-intro">{{t $lang "admin.firewall.intro"}}</p>
     </div>
-    {{if .flash}}<p class="flash flash-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</p>{{end}}
+    {{if .flash}}<p class="flash-alert flash-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</p>{{end}}
     <section class="admin-section" aria-labelledby="firewall-rules-heading">
         <h2 id="firewall-rules-heading">{{t $lang "admin.firewall.allowlist_heading"}}</h2>
         <p>{{t $lang "admin.firewall.allowlist_note"}}</p>
@@ -23,9 +23,9 @@
         </ul>
         {{else}}
         <div class="empty-state">
-            <p class="empty-state__icon" aria-hidden="true">&#128737;</p>
-            <h3 class="empty-state__title">{{t $lang "admin.firewall.empty_title"}}</h3>
-            <p class="empty-state__message">{{t $lang "admin.firewall.empty_message"}}</p>
+            <p class="empty-state-icon" aria-hidden="true">&#128737;</p>
+            <h3 class="empty-state-title">{{t $lang "admin.firewall.empty_title"}}</h3>
+            <p class="empty-state-message">{{t $lang "admin.firewall.empty_message"}}</p>
         </div>
         {{end}}
         <form method="post" action="/server/{{.admin_path}}/security/firewall/allowlist">

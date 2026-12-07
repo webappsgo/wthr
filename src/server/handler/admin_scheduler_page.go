@@ -5,8 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/scheduler"
 	"github.com/webappsgo/wthr/src/server/middleware"
@@ -134,7 +132,7 @@ func (h *SchedulerHandler) ShowPage(w http.ResponseWriter, r *http.Request) {
 
 // ShowTaskPage renders one task's settings and execution history (AI.md PART 19 "Task Detail").
 func (h *SchedulerHandler) ShowTaskPage(w http.ResponseWriter, r *http.Request) {
-	taskName := chi.URLParam(r, "name")
+	taskName := schedulerTaskID(r)
 	loc := schedulerLocation()
 
 	infos, err := h.Scheduler.GetAllTaskInfo()

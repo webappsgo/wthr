@@ -1,14 +1,15 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/reqctx"
 
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -38,21 +39,26 @@ func (h *AdminNotificationsHandler) ShowNotificationSettings(w http.ResponseWrit
 		}
 	}
 	settings["webhook_events"] = strings.Join(events, ",")
-	adminID := int(AdminID(r))
-	prefs := &model.NotificationPreferences{AdminID: &adminID, EnableToast: true, EnableBanner: true, EnableCenter: true, ToastDurationSuccess: 5, ToastDurationInfo: 5, ToastDurationWarning: 10}
+	var eventPrefs *model.NotificationEventPreferences
 	if id := AdminID(r); id > 0 {
-		if stored, err := (&model.NotificationPreferencesModel{UserStore: h.UsersDB}).GetAdminPreferences(int(id)); err == nil && stored != nil {
-			prefs = stored
+		var err error
+		eventPrefs, err = (&model.NotificationPreferencesModel{UserStore: h.UsersDB}).GetAdminEventPreferences(int(id))
+		if err != nil {
+			InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
+			return
 		}
 	}
 	data := map[string]interface{}{
 		"title":    Translate(r, "admin.notifications.notification_settings"),
-		"settings": settings, "admin_prefs": prefs, "page": "notifications", "flash": TakeFlash(w, r),
+		"settings": settings, "notification_preferences": notificationPreferenceRows(r, eventPrefs, true),
+		"show_email_preferences": notificationEmailAvailable(),
+		"csrf_token":             reqctx.GetString(r.Context(), "csrf_token"),
+		"page":                   "notifications", "flash": TakeFlash(w, r),
 	}
 	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_notifications.tmpl", AdminTemplateData(r, data))
 }
 
-// SaveAdminPreferencesForm stores the logged-in admin's personal display preferences.
+// SaveAdminPreferencesForm stores the logged-in admin's per-event preferences.
 func (h *AdminNotificationsHandler) SaveAdminPreferencesForm(w http.ResponseWriter, r *http.Request) {
 	target := strings.TrimSuffix(r.URL.Path, "/notifications/preferences") + "/notifications"
 	if err := r.ParseForm(); err != nil {
@@ -65,29 +71,12 @@ func (h *AdminNotificationsHandler) SaveAdminPreferencesForm(w http.ResponseWrit
 		return
 	}
 	if r.PostForm.Get("reset") == "true" {
-		adminIDInt := int(adminID)
-		prefs := &model.NotificationPreferences{
-			AdminID: &adminIDInt, EnableToast: true, EnableBanner: true, EnableCenter: true,
-			EnableSound: false, ToastDurationSuccess: 5, ToastDurationInfo: 5, ToastDurationWarning: 10,
-		}
-		err := (&model.NotificationPreferencesModel{UserStore: h.UsersDB}).UpdateAdminPreferences(int(adminID), prefs)
+		err := (&model.NotificationPreferencesModel{UserStore: h.UsersDB}).UpdateAdminEventPreferences(int(adminID), model.DefaultNotificationEventPreferences(true))
 		redirectAdminForm(w, r, target, "flash.settings_saved", "flash.settings_save_failed", err)
 		return
 	}
-	readDuration := func(name string) (int, bool) {
-		v, err := strconv.Atoi(r.FormValue(name))
-		return v, err == nil && v >= 1 && v <= 60
-	}
-	success, okSuccess := readDuration("toast_duration_success")
-	info, okInfo := readDuration("toast_duration_info")
-	warning, okWarning := readDuration("toast_duration_warning")
-	if !okSuccess || !okInfo || !okWarning {
-		redirectAdminForm(w, r, target, "flash.settings_saved", "flash.settings_save_failed", errInvalidAdminForm)
-		return
-	}
-	prefs := &model.NotificationPreferences{AdminID: new(int), EnableToast: r.FormValue("enable_toast") == "true", EnableBanner: r.FormValue("enable_banner") == "true", EnableCenter: r.FormValue("enable_center") == "true", EnableSound: r.FormValue("enable_sound") == "true", ToastDurationSuccess: success, ToastDurationInfo: info, ToastDurationWarning: warning}
-	*prefs.AdminID = int(adminID)
-	err := (&model.NotificationPreferencesModel{UserStore: h.UsersDB}).UpdateAdminPreferences(int(adminID), prefs)
+	prefs := notificationPreferenceForm(r, true)
+	err := (&model.NotificationPreferencesModel{UserStore: h.UsersDB}).UpdateAdminEventPreferences(int(adminID), prefs)
 	redirectAdminForm(w, r, target, "flash.settings_saved", "flash.settings_save_failed", err)
 }
 
@@ -115,46 +104,69 @@ func (h *AdminNotificationsHandler) UpdateNotificationSettingsForm(w http.Respon
 // UpdateNotificationSettings updates notification settings
 func (h *AdminNotificationsHandler) UpdateNotificationSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		// Email Events
-		EmailStartup        bool `json:"email_startup"`
-		EmailShutdown       bool `json:"email_shutdown"`
-		EmailBackupComplete bool `json:"email_backup_complete"`
-		EmailBackupFailed   bool `json:"email_backup_failed"`
-		EmailCertRenewal    bool `json:"email_cert_renewal"`
-		// Webhook
-		WebhookEnabled bool     `json:"webhook_enabled"`
-		WebhookURL     string   `json:"webhook_url"`
-		WebhookEvents  []string `json:"webhook_events"`
-		// WebUI
-		WebUIPosition      string `json:"webui_position"`
-		WebUIDuration      int    `json:"webui_duration"`
-		WebUIMaxStored     int    `json:"webui_max_stored"`
-		WebUIRetentionDays int    `json:"webui_retention_days"`
+		BackupSuccess    *bool `json:"backup_success"`
+		BackupFailure    *bool `json:"backup_failure"`
+		SSLExpiring      *bool `json:"ssl_expiring"`
+		SSLExpiringDays  *int  `json:"ssl_expiring_days"`
+		SSLRenewalFailed *bool `json:"ssl_renewal_failed"`
+		SecurityAlerts   *bool `json:"security_alerts"`
+		UpdateAvailable  *bool `json:"update_available"`
 	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, r, err.Error())
+	if !DecodeAndValidate(w, r, &req) {
 		return
 	}
-
-	updates := map[string]interface{}{
-		"server.notifications.email.events.startup":         req.EmailStartup,
-		"server.notifications.email.events.shutdown":        req.EmailShutdown,
-		"server.notifications.email.events.backup_complete": req.EmailBackupComplete,
-		"server.notifications.email.events.backup_failed":   req.EmailBackupFailed,
-		"server.notifications.email.events.cert_renewal":    req.EmailCertRenewal,
-		"server.notifications.webhook.enabled":              req.WebhookEnabled,
-		"server.notifications.webhook.url":                  req.WebhookURL,
-		"server.notifications.webui.position":               req.WebUIPosition,
-		"server.notifications.webui.duration":               req.WebUIDuration,
-		"server.notifications.webui.max_stored":             req.WebUIMaxStored,
-		"server.notifications.webui.retention_days":         req.WebUIRetentionDays,
-	}
-
-	if err := util.UpdateYAMLConfig(h.ConfigPath, updates); err != nil {
-		InternalError(w, r, err.Error())
+	cfg, err := config.CurrentConfig()
+	if err != nil {
+		InternalError(w, r, "configuration is unavailable")
 		return
 	}
+	updatedConfig := *cfg
+	cfg = &updatedConfig
+	updates := 0
+	for _, item := range []struct {
+		target *bool
+		value  *bool
+	}{
+		{&cfg.Server.Notifications.BackupSuccess, req.BackupSuccess},
+		{&cfg.Server.Notifications.BackupFailure, req.BackupFailure},
+		{&cfg.Server.Notifications.SSLExpiring, req.SSLExpiring},
+		{&cfg.Server.Notifications.SSLRenewalFailed, req.SSLRenewalFailed},
+		{&cfg.Server.Notifications.SecurityAlerts, req.SecurityAlerts},
+		{&cfg.Server.Notifications.UpdateAvailable, req.UpdateAvailable},
+	} {
+		if item.value != nil {
+			*item.target = *item.value
+			updates++
+		}
+	}
+	if req.SSLExpiringDays != nil {
+		if *req.SSLExpiringDays != 7 && *req.SSLExpiringDays != 3 && *req.SSLExpiringDays != 1 {
+			ValidationFailed(w, r, "invalid ssl_expiring_days", map[string]interface{}{"field": "ssl_expiring_days"})
+			return
+		}
+		cfg.Server.Notifications.SSLExpiringDays = *req.SSLExpiringDays
+		updates++
+	}
+	if updates == 0 {
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, "no notification settings supplied")
+		return
+	}
+	if err := config.SaveConfig(cfg); err != nil {
+		InternalError(w, r, "notification settings could not be saved")
+		return
+	}
+	config.SetGlobalConfig(cfg)
+	auditConfigUpdated(r, "server.notifications")
+	h.GetNotificationSettings(w, r)
+}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+// GetNotificationSettings returns the server-wide notification policy.
+func (h *AdminNotificationsHandler) GetNotificationSettings(w http.ResponseWriter, r *http.Request) {
+	cfg := config.GetGlobalConfig()
+	if cfg == nil {
+		InternalError(w, r, "configuration is unavailable")
+		return
+	}
+	settings := map[string]interface{}{"backup_success": cfg.Server.Notifications.BackupSuccess, "backup_failure": cfg.Server.Notifications.BackupFailure, "ssl_expiring": cfg.Server.Notifications.SSLExpiring, "ssl_expiring_days": cfg.Server.Notifications.SSLExpiringDays, "ssl_renewal_failed": cfg.Server.Notifications.SSLRenewalFailed, "security_alerts": cfg.Server.Notifications.SecurityAlerts, "update_available": cfg.Server.Notifications.UpdateAvailable}
+	RespondData(w, r, map[string]interface{}{"notifications": settings})
 }

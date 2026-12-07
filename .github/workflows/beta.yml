@@ -2,8 +2,8 @@ name: Beta Release
 
 on:
   push:
-    branches:
-      - beta
+    tags:
+      - '*-beta'
   workflow_dispatch:
 
 concurrency:
@@ -27,12 +27,8 @@ jobs:
       - name: Compute version
         id: v
         run: |
-          STAMP="$(date -u +%Y%m%d%H%M%S)"
-          if [ -f release.txt ]; then
-            VERSION="$(cat release.txt)"
-          else
-            VERSION="${STAMP}-beta"
-          fi
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then STAMP="${GITHUB_REF_NAME%-beta}"; else STAMP="$(date -u +%Y%m%d%H%M%S)"; fi
+          VERSION="${STAMP}-beta"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           # Release tag is always the timestamped beta form - the update channel matches the -beta suffix
           echo "tag=${STAMP}-beta" >> "$GITHUB_OUTPUT"
@@ -83,6 +79,8 @@ jobs:
             echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> $GITHUB_ENV
           fi
 
+      - name: Check generated API snapshots
+        run: PROJECT_TMP_DIR=/tmp/webappsgo/wthr go run ./src/swagger/generate --check
       - name: Build server
         env:
           GOOS: ${{ matrix.goos }}

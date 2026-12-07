@@ -21,7 +21,8 @@ func operatorTokenFixture(t *testing.T, token string) {
 func TestRegenerateOperatorTokenReplacesTheValue(t *testing.T) {
 	newAdminsTestHandler(t)
 	admin := newAdminsTestAdmin(t, "operatortokenadmin", "password123")
-	operatorTokenFixture(t, "tok_oldoldoldoldoldoldoldoldoldoldol")
+	const oldToken = "adm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	operatorTokenFixture(t, oldToken)
 	h := NewAdminOperatorTokenHandler()
 
 	r, w := newAdminsJSONRequest(t, http.MethodPost, "/api/v1/server/administration/security/operator-token", map[string]string{
@@ -34,8 +35,8 @@ func TestRegenerateOperatorTokenReplacesTheValue(t *testing.T) {
 		t.Fatalf("status = %d, body=%s", w.Code, w.Body.String())
 	}
 	fresh := config.GetGlobalConfig().Server.Token
-	if !middleware.IsOperatorTokenFormat(fresh) || fresh == "tok_oldoldoldoldoldoldoldoldoldoldol" {
-		t.Fatalf("a new token in the tok_ format must be saved, got %q", fresh)
+	if !middleware.IsOperatorTokenFormat(fresh) || fresh == oldToken {
+		t.Fatalf("a new token in the adm_ format must be saved, got %q", fresh)
 	}
 	if !strings.Contains(w.Body.String(), fresh) {
 		t.Error("the new value must be returned once in the response")
@@ -43,7 +44,7 @@ func TestRegenerateOperatorTokenReplacesTheValue(t *testing.T) {
 	if w.Header().Get("Cache-Control") != "no-store" {
 		t.Errorf("the response carrying the token must not be cached, got %q", w.Header().Get("Cache-Control"))
 	}
-	if middleware.IsOperatorToken("tok_oldoldoldoldoldoldoldoldoldoldol") || !middleware.IsOperatorToken(fresh) {
+	if middleware.IsOperatorToken(oldToken) || !middleware.IsOperatorToken(fresh) {
 		t.Error("the previous value must stop working at once and the new one must work")
 	}
 }
@@ -51,7 +52,8 @@ func TestRegenerateOperatorTokenReplacesTheValue(t *testing.T) {
 func TestRegenerateOperatorTokenNeedsTheCorrectPassword(t *testing.T) {
 	newAdminsTestHandler(t)
 	admin := newAdminsTestAdmin(t, "operatortokenadmin2", "password123")
-	operatorTokenFixture(t, "tok_keepkeepkeepkeepkeepkeepkeepkeep")
+	const keepToken = "adm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	operatorTokenFixture(t, keepToken)
 	h := NewAdminOperatorTokenHandler()
 
 	r, w := newAdminsJSONRequest(t, http.MethodPost, "/api/v1/server/administration/security/operator-token", map[string]string{
@@ -62,7 +64,7 @@ func TestRegenerateOperatorTokenNeedsTheCorrectPassword(t *testing.T) {
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401; body=%s", w.Code, w.Body.String())
 	}
-	if config.GetGlobalConfig().Server.Token != "tok_keepkeepkeepkeepkeepkeepkeepkeep" || !middleware.IsOperatorToken("tok_keepkeepkeepkeepkeepkeepkeepkeep") {
+	if config.GetGlobalConfig().Server.Token != keepToken || !middleware.IsOperatorToken(keepToken) {
 		t.Error("a wrong password must leave the token unchanged")
 	}
 
@@ -76,7 +78,7 @@ func TestRegenerateOperatorTokenNeedsTheCorrectPassword(t *testing.T) {
 
 func TestRegenerateOperatorTokenNeedsAnAdminSession(t *testing.T) {
 	newAdminsTestHandler(t)
-	operatorTokenFixture(t, "tok_nosessionnosessionnosessionnosess")
+	operatorTokenFixture(t, "adm_cccccccccccccccccccccccccccccccc")
 	h := NewAdminOperatorTokenHandler()
 
 	r, w := newAdminsJSONRequest(t, http.MethodPost, "/api/v1/server/administration/security/operator-token", map[string]string{"current_password": "x"})
@@ -87,7 +89,7 @@ func TestRegenerateOperatorTokenNeedsAnAdminSession(t *testing.T) {
 }
 
 func TestGetOperatorTokenNeverReturnsTheValue(t *testing.T) {
-	const token = "tok_abcdefghijklmnopqrstuvwxyzABCDEF"
+	const token = "adm_abcdefghijklmnopqrstuvwxyzABCDEF"
 	operatorTokenFixture(t, token)
 	h := NewAdminOperatorTokenHandler()
 

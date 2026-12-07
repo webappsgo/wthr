@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
-	"github.com/webappsgo/wthr/src/path"
+	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/middleware"
 )
 
@@ -48,8 +48,8 @@ func adminSystemInfoData() map[string]interface{} {
 			return "-"
 		}(),
 		"https_enabled": httpsEnabled, "tor_enabled": torEnabled, "server_url": fqdn,
-		"mode": mode, "debug": mode == "development", "data_dir": path.GetDataDir(), "config_dir": path.GetConfigDir(),
-		"log_dir": path.GetLogDir(), "timezone": time.Local.String(),
+		"mode": mode, "debug": mode == "development", "data_dir": paths.GetDataDir(), "config_dir": paths.GetConfigDir(),
+		"log_dir": paths.GetLogDir(), "timezone": time.Local.String(),
 	}
 	return data
 }

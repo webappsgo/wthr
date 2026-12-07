@@ -55,9 +55,11 @@ type PGPKeyInfo struct {
 // private key, encrypted under a key derived from installation_secret, in
 // pgp.priv.asc.enc. Only metadata is stored in the database.
 type PGPKeyManager struct {
-	db        *database.Store
-	dir       string
-	publisher keyserverPublisher
+	db            *database.Store
+	dir           string
+	publisher     keyserverPublisher
+	syncMu        sync.Mutex
+	syncedVersion int64
 }
 
 type keyserverPublisher func(context.Context, string, string) error
@@ -75,6 +77,7 @@ type keyserverPublishStateRecord struct {
 }
 
 var keyserverPublishMu sync.Mutex
+var pgpKeyOperationMu sync.Mutex
 
 const maxKeyserverPublishAttempts = 8
 
@@ -86,6 +89,22 @@ var keyserverRetryDelays = []time.Duration{
 // NewPGPKeyManager creates a manager that keeps its files in dir.
 func NewPGPKeyManager(db *database.Store, dir string) *PGPKeyManager {
 	return &PGPKeyManager{db: db, dir: dir}
+}
+
+// WithPGPKeyOperation serializes report submission against PGP key rotation.
+// Callers must hold this lock from body encryption through the report insert.
+func WithPGPKeyOperation(manager *PGPKeyManager, fn func() error) error {
+	if fn == nil {
+		return errors.New("PGP key operation callback is nil")
+	}
+	pgpKeyOperationMu.Lock()
+	defer pgpKeyOperationMu.Unlock()
+	if manager != nil {
+		if err := manager.recoverRotationLocked(); err != nil {
+			return err
+		}
+	}
+	return fn()
 }
 
 func (m *PGPKeyManager) publishState() (*keyserverPublishStateFile, error) {
@@ -163,12 +182,41 @@ func (m *PGPKeyManager) installationSecretCandidates() ([][]byte, error) {
 	return store.Candidates(secret.InstallationSecret)
 }
 
-// Rebase re-encrypts the private key file from the old installation_secret to the new one.
-// It is safe to run again: a file that already opens under the new secret is left alone. The
-// file is replaced atomically through a temporary file, so a crash never leaves a half
-// written key.
+// Rebase re-encrypts the active and retained private keys from the old
+// installation_secret to the new one. It is safe to run again: a file that
+// already opens under the new secret is left alone. Each file is replaced
+// atomically through a temporary file.
 func (m *PGPKeyManager) Rebase(oldSecret, newSecret []byte) error {
-	data, err := os.ReadFile(m.privPath())
+	for _, path := range []string{m.privPath(), m.oldPrivPath()} {
+		if err := rebasePGPFile(path, oldSecret, newSecret); err != nil {
+			return err
+		}
+	}
+	if m.db != nil {
+		publicExists, err := localPGPFileExists(m.pubPath())
+		if err != nil {
+			return err
+		}
+		privateExists, err := localPGPFileExists(m.privPath())
+		if err != nil {
+			return err
+		}
+		if publicExists != privateExists {
+			return errors.New("local PGP keypair is incomplete after installation-secret rotation")
+		}
+		if !publicExists {
+			return nil
+		}
+		if err := m.persistPGPFiles(nil, m.pubPath(), m.privPath()); err != nil {
+			return fmt.Errorf("update shared PGP key after installation-secret rotation: %w", err)
+		}
+		m.syncedVersion = 0
+	}
+	return nil
+}
+
+func rebasePGPFile(path string, oldSecret, newSecret []byte) error {
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -180,17 +228,17 @@ func (m *PGPKeyManager) Rebase(oldSecret, newSecret []byte) error {
 	}
 	armored, err := util.DecryptAtRest(privateKeyKeyFor(oldSecret), string(data))
 	if err != nil {
-		return fmt.Errorf("private key opens under neither installation secret: %w", err)
+		return fmt.Errorf("private key file %q opens under neither installation secret: %w", filepath.Base(path), err)
 	}
 	sealed, err := util.EncryptAtRest(privateKeyKeyFor(newSecret), armored)
 	if err != nil {
 		return err
 	}
-	temp := m.privPath() + ".tmp"
-	if err := os.WriteFile(temp, []byte(sealed), 0o600); err != nil {
+	temp := path + ".tmp"
+	if err := writeSyncedFile(temp, []byte(sealed), 0o600); err != nil {
 		return err
 	}
-	return os.Rename(temp, m.privPath())
+	return os.Rename(temp, path)
 }
 
 // pendingRebase reports 1 when the private key file opens only with the previous installation
@@ -250,35 +298,418 @@ func (m *PGPKeyManager) Info() (*PGPKeyInfo, error) {
 	return &info, nil
 }
 
-// Generate creates a new Ed25519 + Curve25519 keypair, replacing any existing one.
+// Generate creates an Ed25519 + Curve25519 keypair or runs the safe rotation flow.
 func (m *PGPKeyManager) Generate(appName, contactEmail string, rotate bool) (*PGPKeyInfo, error) {
-	cfg := &packet.Config{Algorithm: packet.PubKeyAlgoEdDSA, KeyLifetimeSecs: uint32(pgpKeyLifetime.Seconds())}
-	entity, err := openpgp.NewEntity(appName+" Security", "", contactEmail, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("generate keypair: %w", err)
+	var info *PGPKeyInfo
+	err := WithPGPKeyOperation(m, func() error {
+		var err error
+		if rotate {
+			info, err = m.rotateLocked(appName, contactEmail)
+		} else {
+			info, err = m.generateLocked(appName, contactEmail)
+		}
+		return err
+	})
+	return info, err
+}
+
+func (m *PGPKeyManager) generateLocked(appName, contactEmail string) (info *PGPKeyInfo, retErr error) {
+	if m.db == nil {
+		return nil, errors.New("server database is unavailable")
 	}
-	if err := m.save(entity); err != nil {
+	if existing, err := m.Info(); err == nil && !existing.Revoked {
+		return nil, errors.New("a PGP keypair already exists; rotate it instead")
+	} else if err != nil && !errors.Is(err, ErrNoKeypair) {
+		return nil, err
+	}
+	entity, err := newProjectPGPEntity(appName, contactEmail)
+	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
 	fingerprint := strings.ToUpper(hex.EncodeToString(entity.PrimaryKey.Fingerprint))
-	var rotated any
-	if rotate {
-		rotated = now
+	stagedPublic := m.pubPath() + ".generate"
+	stagedPrivate := m.privPath() + ".generate"
+	defer func() {
+		for _, path := range []string{stagedPublic, stagedPrivate} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				retErr = errors.Join(retErr, fmt.Errorf("remove staged PGP key file: %w", err))
+			}
+		}
+	}()
+	if err := m.saveToPaths(entity, stagedPublic, stagedPrivate); err != nil {
+		return nil, err
 	}
-	_, err = database.ExecContext(context.Background(), m.db, database.TimeoutWrite, `INSERT INTO security_keypair (id, fingerprint, created_at, expires_at, last_rotated_at, keyservers_published, revoked)
-		VALUES (1, ?, ?, ?, ?, '{}', 0)
-		ON CONFLICT(id) DO UPDATE SET fingerprint = excluded.fingerprint, created_at = excluded.created_at,
-		expires_at = excluded.expires_at, last_rotated_at = excluded.last_rotated_at, keyservers_published = '{}', revoked = 0`,
-		fingerprint, now, now.Add(pgpKeyLifetime), rotated)
-	if err != nil {
+	if err := m.db.Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO security_keypair (id, fingerprint, created_at, expires_at, last_rotated_at, keyservers_published, revoked)
+			VALUES (1, ?, ?, ?, ?, '{}', 0)
+			ON CONFLICT(id) DO UPDATE SET fingerprint = excluded.fingerprint, created_at = excluded.created_at,
+			expires_at = excluded.expires_at, last_rotated_at = excluded.last_rotated_at, keyservers_published = '{}', revoked = 0`,
+			fingerprint, now, now.Add(pgpKeyLifetime), nil); err != nil {
+			return err
+		}
+		return m.persistPGPFiles(tx, stagedPublic, stagedPrivate)
+	}); err != nil {
+		return nil, fmt.Errorf("store cluster PGP keypair: %w", err)
+	}
+	if err := os.Rename(stagedPublic, m.pubPath()); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(stagedPrivate, m.privPath()); err != nil {
+		return nil, err
+	}
+	if err := syncPGPDirectory(m.dir); err != nil {
 		return nil, err
 	}
 	return m.Info()
 }
 
-// save writes the armored public key and the encrypted armored private key.
-func (m *PGPKeyManager) save(entity *openpgp.Entity) error {
+func (m *PGPKeyManager) oldPrivPath() string { return filepath.Join(m.dir, "pgp.priv.old.asc.enc") }
+
+func (m *PGPKeyManager) rotateLocked(appName, contactEmail string) (*PGPKeyInfo, error) {
+	current, err := m.Info()
+	if err != nil {
+		return nil, err
+	}
+	if current.Revoked {
+		return nil, errors.New("cannot rotate a revoked PGP keypair")
+	}
+	oldEntity, err := m.entityLocked()
+	if err != nil {
+		return nil, fmt.Errorf("load current PGP keypair: %w", err)
+	}
+	oldPub, err := m.publicKeyLocked()
+	if err != nil {
+		return nil, err
+	}
+	oldRing, err := openpgp.ReadArmoredKeyRing(strings.NewReader(oldPub))
+	if err != nil || len(oldRing) == 0 {
+		return nil, errors.New("read current PGP public key")
+	}
+	if strings.ToUpper(hex.EncodeToString(oldRing[0].PrimaryKey.Fingerprint)) != current.Fingerprint {
+		return nil, errors.New("current PGP key files do not match stored fingerprint")
+	}
+	if err := m.prepareOldKeySlot(); err != nil {
+		return nil, err
+	}
+	entity, err := newProjectPGPEntity(appName, contactEmail)
+	if err != nil {
+		return nil, err
+	}
+	for identity := range entity.Identities {
+		if err := entity.SignIdentity(identity, oldEntity, nil); err != nil {
+			return nil, fmt.Errorf("sign new PGP key with previous key: %w", err)
+		}
+	}
+	if err := m.stageRotation(entity); err != nil {
+		m.removeStagedRotation()
+		return nil, err
+	}
+	now := time.Now().UTC()
+	fingerprint := strings.ToUpper(hex.EncodeToString(entity.PrimaryKey.Fingerprint))
+	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutTransaction)
+	defer cancel()
+	err = m.db.Write(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT tracking_id, body_enc FROM security_reports WHERE body_alg = 'pgp'`)
+		if err != nil {
+			return fmt.Errorf("read PGP-encrypted reports: %w", err)
+		}
+		type reportBody struct {
+			trackingID string
+			body       []byte
+		}
+		var reports []reportBody
+		for rows.Next() {
+			var item reportBody
+			if err := rows.Scan(&item.trackingID, &item.body); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan PGP-encrypted report: %w", err)
+			}
+			reports = append(reports, item)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("iterate PGP-encrypted reports: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("close PGP-encrypted report query: %w", err)
+		}
+		for _, report := range reports {
+			plain, err := decryptPGPMessage(oldEntity, report.body)
+			if err != nil {
+				return fmt.Errorf("decrypt report %q during PGP rotation: %w", report.trackingID, err)
+			}
+			ciphertext, err := pgpEncrypt(openpgp.EntityList{entity}, plain)
+			if err != nil {
+				return fmt.Errorf("encrypt report %q during PGP rotation: %w", report.trackingID, err)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE security_reports SET body_enc = ? WHERE tracking_id = ? AND body_alg = 'pgp'`, ciphertext, report.trackingID); err != nil {
+				return fmt.Errorf("update report %q during PGP rotation: %w", report.trackingID, err)
+			}
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE security_keypair SET fingerprint = ?, created_at = ?, expires_at = ?, last_rotated_at = ?, keyservers_published = '{}', revoked = 0 WHERE id = 1`, fingerprint, now, now.Add(pgpKeyLifetime), now)
+		if err != nil {
+			return fmt.Errorf("write PGP rotation commit marker: %w", err)
+		}
+		updated, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if updated != 1 {
+			return ErrNoKeypair
+		}
+		return m.persistPGPFiles(tx, m.pubPath()+".new", m.privPath()+".new")
+	})
+	if err != nil {
+		m.removeStagedRotation()
+		return nil, err
+	}
+	if err := m.promoteStagedRotation(); err != nil {
+		return nil, fmt.Errorf("PGP rotation committed but staged files need recovery: %w", err)
+	}
+	return m.Info()
+}
+
+func newProjectPGPEntity(appName, contactEmail string) (*openpgp.Entity, error) {
+	cfg := &packet.Config{Algorithm: packet.PubKeyAlgoEdDSA, KeyLifetimeSecs: uint32(pgpKeyLifetime.Seconds())}
+	entity, err := openpgp.NewEntity(appName+" Security", "", contactEmail, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("generate keypair: %w", err)
+	}
+	return entity, nil
+}
+
+func (m *PGPKeyManager) prepareOldKeySlot() error {
+	info, err := os.Stat(m.oldPrivPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if time.Since(info.ModTime()) < 30*24*time.Hour {
+		return errors.New("the previous PGP key is still inside its 30-day retention window")
+	}
+	return os.Remove(m.oldPrivPath())
+}
+
+func (m *PGPKeyManager) stageRotation(entity *openpgp.Entity) error {
+	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+		return err
+	}
+	pub, priv, err := serializePGPEntity(entity)
+	if err != nil {
+		return err
+	}
+	key, err := m.privateKeyKey()
+	if err != nil {
+		return err
+	}
+	sealed, err := util.EncryptAtRest(key, string(priv))
+	if err != nil {
+		return err
+	}
+	oldPrivate, err := os.ReadFile(m.privPath())
+	if err != nil {
+		return fmt.Errorf("read previous encrypted PGP key: %w", err)
+	}
+	if err := writeSyncedFile(m.pubPath()+".new", pub, 0o644); err != nil {
+		return fmt.Errorf("stage new PGP public key: %w", err)
+	}
+	if err := writeSyncedFile(m.privPath()+".new", []byte(sealed), 0o600); err != nil {
+		return fmt.Errorf("stage new PGP private key: %w", err)
+	}
+	if err := writeSyncedFile(m.oldPrivPath()+".new", oldPrivate, 0o600); err != nil {
+		return fmt.Errorf("stage previous PGP private key: %w", err)
+	}
+	return syncPGPDirectory(m.dir)
+}
+
+func serializePGPEntity(entity *openpgp.Entity) ([]byte, []byte, error) {
+	var pub, priv bytes.Buffer
+	pubW, err := armor.Encode(&pub, openpgp.PublicKeyType, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := entity.Serialize(pubW); err != nil {
+		return nil, nil, err
+	}
+	if err := pubW.Close(); err != nil {
+		return nil, nil, err
+	}
+	privW, err := armor.Encode(&priv, openpgp.PrivateKeyType, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := entity.SerializePrivate(privW, nil); err != nil {
+		return nil, nil, err
+	}
+	if err := privW.Close(); err != nil {
+		return nil, nil, err
+	}
+	return pub.Bytes(), priv.Bytes(), nil
+}
+
+func writeSyncedFile(path string, contents []byte, mode os.FileMode) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	if err := file.Chmod(mode); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if _, err := file.Write(contents); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+func (m *PGPKeyManager) removeStagedRotation() {
+	for _, path := range []string{m.pubPath() + ".new", m.privPath() + ".new", m.oldPrivPath() + ".new"} {
+		_ = os.Remove(path)
+	}
+}
+
+func (m *PGPKeyManager) promoteStagedRotation() error {
+	if _, err := os.Stat(m.oldPrivPath() + ".new"); err == nil {
+		if err := replaceFromStaged(m.oldPrivPath()+".new", m.oldPrivPath()); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, item := range []struct{ staged, active string }{
+		{m.privPath() + ".new", m.privPath()},
+		{m.pubPath() + ".new", m.pubPath()},
+	} {
+		if err := replaceFromStaged(item.staged, item.active); err != nil {
+			return err
+		}
+	}
+	m.removeStagedRotation()
+	return nil
+}
+
+func replaceFromStaged(staged, active string) (retErr error) {
+	input, err := os.Open(staged)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := input.Close(); closeErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("close staged PGP key file: %w", closeErr))
+		}
+	}()
+	temp := active + ".tmp"
+	mode := os.FileMode(0o600)
+	if strings.HasSuffix(active, ".pub.asc") {
+		mode = 0o644
+	}
+	output, err := os.OpenFile(temp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	if err := output.Chmod(mode); err != nil {
+		_ = output.Close()
+		return err
+	}
+	if _, err := io.Copy(output, input); err != nil {
+		_ = output.Close()
+		return err
+	}
+	if err := output.Sync(); err != nil {
+		_ = output.Close()
+		return err
+	}
+	if err := output.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temp, active); err != nil {
+		return err
+	}
+	return syncPGPDirectory(filepath.Dir(active))
+}
+
+func syncPGPDirectory(path string) (retErr error) {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := dir.Close(); closeErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("close PGP directory: %w", closeErr))
+		}
+	}()
+	return dir.Sync()
+}
+
+// RecoverRotation completes a committed file promotion or removes files from an
+// uncommitted rotation. Call it during startup before accepting report submissions.
+func (m *PGPKeyManager) RecoverRotation() error {
+	return WithPGPKeyOperation(m, func() error { return m.syncClusterKeyFiles() })
+}
+
+func (m *PGPKeyManager) recoverRotationLocked() error {
+	stagedPub, err := os.ReadFile(m.pubPath() + ".new")
+	if errors.Is(err, os.ErrNotExist) {
+		if _, privErr := os.Stat(m.privPath() + ".new"); errors.Is(privErr, os.ErrNotExist) {
+			_ = os.Remove(m.oldPrivPath() + ".new")
+			return nil
+		}
+		return errors.New("staged PGP private key is missing its public key")
+	}
+	if err != nil {
+		return err
+	}
+	ring, err := openpgp.ReadArmoredKeyRing(bytes.NewReader(stagedPub))
+	if err != nil || len(ring) == 0 {
+		return errors.New("staged PGP public key is invalid")
+	}
+	fingerprint := strings.ToUpper(hex.EncodeToString(ring[0].PrimaryKey.Fingerprint))
+	info, err := m.Info()
+	if errors.Is(err, ErrNoKeypair) {
+		m.removeStagedRotation()
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Fingerprint != fingerprint {
+		m.removeStagedRotation()
+		return nil
+	}
+	if _, err := os.Stat(m.privPath() + ".new"); err != nil {
+		return errors.New("committed PGP rotation is missing its staged private key")
+	}
+	return m.promoteStagedRotation()
+}
+
+// CleanupOldPrivateKey removes the previous encrypted private key after 30 days.
+func (m *PGPKeyManager) CleanupOldPrivateKey(now time.Time) error {
+	return WithPGPKeyOperation(m, func() error { return m.cleanupOldPrivateKeyLocked(now) })
+}
+
+func (m *PGPKeyManager) cleanupOldPrivateKeyLocked(now time.Time) error {
+	info, err := os.Stat(m.oldPrivPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if now.Sub(info.ModTime()) < 30*24*time.Hour {
+		return nil
+	}
+	return os.Remove(m.oldPrivPath())
+}
+
+func (m *PGPKeyManager) saveToPaths(entity *openpgp.Entity, publicPath, privatePath string) error {
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
 		return err
 	}
@@ -311,14 +742,198 @@ func (m *PGPKeyManager) save(entity *openpgp.Entity) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(m.pubPath(), pub.Bytes(), 0o644); err != nil {
+	if err := writePGPFile(publicPath, pub.Bytes(), 0o644); err != nil {
 		return err
 	}
-	return os.WriteFile(m.privPath(), []byte(sealed), 0o600)
+	return writePGPFile(privatePath, []byte(sealed), 0o600)
+}
+
+// persistPGPFiles stores the encrypted private key and public key as versioned shared
+// app_secrets rows. The database is authoritative for every cluster replica.
+func (m *PGPKeyManager) persistPGPFiles(tx *sql.Tx, publicPath, privatePath string) error {
+	if m.db == nil {
+		return errors.New("server database is unavailable")
+	}
+	publicKey, err := os.ReadFile(publicPath)
+	if err != nil {
+		return err
+	}
+	privateKey, err := os.ReadFile(privatePath)
+	if err != nil {
+		return err
+	}
+	write := func(tx *sql.Tx) error {
+		for name, data := range map[string][]byte{"pgp_pub": publicKey, "pgp_priv_enc": privateKey} {
+			encoded := base64.StdEncoding.EncodeToString(data)
+			_, err := tx.Exec(`INSERT INTO app_secrets (name, value, version, updated_at) VALUES (?, ?, 1, CURRENT_TIMESTAMP)
+				ON CONFLICT(name) DO UPDATE SET value = excluded.value, version = app_secrets.version + 1, updated_at = CURRENT_TIMESTAMP`, name, encoded)
+			if err != nil {
+				return fmt.Errorf("write %s: %w", name, err)
+			}
+		}
+		return nil
+	}
+	if tx != nil {
+		return write(tx)
+	}
+	return m.db.Write(context.Background(), write)
+}
+
+// SyncClusterKeyFiles refreshes this node's local copies from versioned shared rows.
+func (m *PGPKeyManager) SyncClusterKeyFiles() error {
+	return WithPGPKeyOperation(m, func() error { return m.syncClusterKeyFiles() })
+}
+
+func (m *PGPKeyManager) syncClusterKeyFiles() error {
+	m.syncMu.Lock()
+	defer m.syncMu.Unlock()
+	if m.db == nil {
+		return nil
+	}
+	var publicValue, privateValue string
+	var publicVersion, privateVersion int64
+	publicMissing, privateMissing := true, true
+	rows, err := database.QueryContext(context.Background(), m.db, database.TimeoutSimpleSelect,
+		`SELECT name, value, version FROM app_secrets WHERE name IN ('pgp_pub', 'pgp_priv_enc')`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var name, value string
+		var version int64
+		if err := rows.Scan(&name, &value, &version); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		switch name {
+		case "pgp_pub":
+			publicValue, publicVersion, publicMissing = value, version, false
+		case "pgp_priv_enc":
+			privateValue, privateVersion, privateMissing = value, version, false
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if publicMissing && privateMissing {
+		publicExists, publicErr := localPGPFileExists(m.pubPath())
+		privateExists, privateErr := localPGPFileExists(m.privPath())
+		if publicErr != nil {
+			return publicErr
+		}
+		if privateErr != nil {
+			return privateErr
+		}
+		if publicExists || privateExists {
+			return errors.New("local PGP key files exist but the shared cluster keypair is missing; refusing to use a node-local keypair")
+		}
+		return nil
+	}
+	if publicMissing || privateMissing {
+		return errors.New("cluster PGP key rows are incomplete")
+	}
+	if publicVersion != privateVersion {
+		return errors.New("cluster PGP key rows have mismatched versions")
+	}
+	if publicValue == "" && privateValue == "" {
+		for _, path := range []string{m.pubPath(), m.privPath()} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		m.syncedVersion = publicVersion
+		return nil
+	}
+	if publicValue == "" || privateValue == "" {
+		return errors.New("cluster PGP key rows contain an incomplete keypair")
+	}
+	if publicVersion == m.syncedVersion {
+		return nil
+	}
+	publicKey, err := base64.StdEncoding.DecodeString(publicValue)
+	if err != nil {
+		return errors.New("cluster public PGP key is invalid")
+	}
+	privateKey, err := base64.StdEncoding.DecodeString(privateValue)
+	if err != nil {
+		return errors.New("cluster encrypted private PGP key is invalid")
+	}
+	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+		return err
+	}
+	if err := writePGPFile(m.pubPath(), publicKey, 0o644); err != nil {
+		return err
+	}
+	if err := writePGPFile(m.privPath(), privateKey, 0o600); err != nil {
+		return err
+	}
+	m.syncedVersion = publicVersion
+	return nil
+}
+
+func localPGPFileExists(path string) (bool, error) {
+	_, err := os.Stat(path)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return false, err
+}
+
+func writePGPFile(path string, data []byte, mode os.FileMode) (retErr error) {
+	dir := filepath.Dir(path)
+	file, err := os.CreateTemp(dir, ".pgp-sync-*")
+	if err != nil {
+		return err
+	}
+	temp := file.Name()
+	defer func() {
+		if err := os.Remove(temp); err != nil && !errors.Is(err, os.ErrNotExist) {
+			retErr = errors.Join(retErr, fmt.Errorf("remove temporary PGP key file: %w", err))
+		}
+	}()
+	if err := file.Chmod(mode); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temp, path); err != nil {
+		return err
+	}
+	return syncPGPDirectory(dir)
 }
 
 // PublicKey returns the ASCII-armored public key.
 func (m *PGPKeyManager) PublicKey() (string, error) {
+	var publicKey string
+	err := WithPGPKeyOperation(m, func() error {
+		var err error
+		publicKey, err = m.publicKeyLocked()
+		return err
+	})
+	return publicKey, err
+}
+
+func (m *PGPKeyManager) publicKeyLocked() (string, error) {
+	if err := m.syncClusterKeyFiles(); err != nil {
+		return "", err
+	}
 	data, err := os.ReadFile(m.pubPath())
 	if err != nil {
 		return "", ErrNoKeypair
@@ -330,6 +945,19 @@ func (m *PGPKeyManager) PublicKey() (string, error) {
 // fails under the current installation_secret is tried with the previous one during the grace
 // period, and a success re-encrypts it under the current one.
 func (m *PGPKeyManager) PrivateKey() (string, error) {
+	var privateKey string
+	err := WithPGPKeyOperation(m, func() error {
+		var err error
+		privateKey, err = m.privateKeyLocked()
+		return err
+	})
+	return privateKey, err
+}
+
+func (m *PGPKeyManager) privateKeyLocked() (string, error) {
+	if err := m.syncClusterKeyFiles(); err != nil {
+		return "", err
+	}
 	data, err := os.ReadFile(m.privPath())
 	if err != nil {
 		return "", ErrNoKeypair
@@ -346,15 +974,17 @@ func (m *PGPKeyManager) PrivateKey() (string, error) {
 			continue
 		}
 		if index > 0 {
-			_ = m.Rebase(candidate, candidates[0])
+			if err := m.Rebase(candidate, candidates[0]); err != nil {
+				return "", fmt.Errorf("rebase PGP private key to current installation secret: %w", err)
+			}
 		}
 		return armored, nil
 	}
 	return "", lastErr
 }
 
-func (m *PGPKeyManager) entity() (*openpgp.Entity, error) {
-	armored, err := m.PrivateKey()
+func (m *PGPKeyManager) entityLocked() (*openpgp.Entity, error) {
+	armored, err := m.privateKeyLocked()
 	if err != nil {
 		return nil, err
 	}
@@ -382,19 +1012,47 @@ func (m *PGPKeyManager) ImportPrivate(armored, expectedIdentity string) (warning
 	if !matched {
 		warning = "identity_mismatch"
 	}
-	if err := m.save(entity); err != nil {
-		return "", err
-	}
 	now := time.Now().UTC()
 	var expires any
 	if life, ok := entityExpiry(entity); ok {
 		expires = life
 	}
-	_, err = database.ExecContext(context.Background(), m.db, database.TimeoutWrite, `INSERT INTO security_keypair (id, fingerprint, created_at, expires_at, keyservers_published, revoked)
-		VALUES (1, ?, ?, ?, '{}', 0)
-		ON CONFLICT(id) DO UPDATE SET fingerprint = excluded.fingerprint, created_at = excluded.created_at,
-		expires_at = excluded.expires_at, keyservers_published = '{}', revoked = 0`,
-		strings.ToUpper(hex.EncodeToString(entity.PrimaryKey.Fingerprint)), now, expires)
+	if m.db == nil {
+		return "", errors.New("server database is unavailable")
+	}
+	err = WithPGPKeyOperation(m, func() (retErr error) {
+		stagedPublic := m.pubPath() + ".import"
+		stagedPrivate := m.privPath() + ".import"
+		defer func() {
+			for _, path := range []string{stagedPublic, stagedPrivate} {
+				if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+					retErr = errors.Join(retErr, fmt.Errorf("remove staged PGP import file: %w", removeErr))
+				}
+			}
+		}()
+		if err := m.saveToPaths(entity, stagedPublic, stagedPrivate); err != nil {
+			return err
+		}
+		fingerprint := strings.ToUpper(hex.EncodeToString(entity.PrimaryKey.Fingerprint))
+		if err := m.db.Write(context.Background(), func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`INSERT INTO security_keypair (id, fingerprint, created_at, expires_at, keyservers_published, revoked)
+				VALUES (1, ?, ?, ?, '{}', 0)
+				ON CONFLICT(id) DO UPDATE SET fingerprint = excluded.fingerprint, created_at = excluded.created_at,
+				expires_at = excluded.expires_at, keyservers_published = '{}', revoked = 0`, fingerprint, now, expires); err != nil {
+				return err
+			}
+			return m.persistPGPFiles(tx, stagedPublic, stagedPrivate)
+		}); err != nil {
+			return err
+		}
+		if err := os.Rename(stagedPublic, m.pubPath()); err != nil {
+			return err
+		}
+		if err := os.Rename(stagedPrivate, m.privPath()); err != nil {
+			return err
+		}
+		return syncPGPDirectory(m.dir)
+	})
 	return warning, err
 }
 
@@ -409,15 +1067,45 @@ func entityExpiry(e *openpgp.Entity) (time.Time, bool) {
 
 // Delete removes both key files and marks the keypair revoked; the fingerprint stays for history.
 func (m *PGPKeyManager) Delete() error {
-	_ = os.Remove(m.pubPath())
-	_ = os.Remove(m.privPath())
-	_, err := database.ExecContext(context.Background(), m.db, database.TimeoutWrite, `UPDATE security_keypair SET revoked = 1 WHERE id = 1`)
-	return err
+	return WithPGPKeyOperation(m, func() error {
+		if m.db == nil {
+			return errors.New("server database is unavailable")
+		}
+		if err := m.db.Write(context.Background(), func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`UPDATE security_keypair SET revoked = 1 WHERE id = 1`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`UPDATE app_secrets SET value = '', version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE name IN ('pgp_pub', 'pgp_priv_enc')`)
+			return err
+		}); err != nil {
+			return err
+		}
+		for _, path := range []string{m.pubPath(), m.privPath(), m.oldPrivPath()} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		m.removeStagedRotation()
+		if err := syncPGPDirectory(m.dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
 }
 
 // Encrypt encrypts plaintext to the project key and returns an ASCII-armored message.
 func (m *PGPKeyManager) Encrypt(plaintext []byte) ([]byte, error) {
-	armoredPub, err := m.PublicKey()
+	var encrypted []byte
+	err := WithPGPKeyOperation(m, func() error {
+		var err error
+		encrypted, err = m.encryptLocked(plaintext)
+		return err
+	})
+	return encrypted, err
+}
+
+func (m *PGPKeyManager) encryptLocked(plaintext []byte) ([]byte, error) {
+	armoredPub, err := m.publicKeyLocked()
 	if err != nil {
 		return nil, err
 	}
@@ -430,10 +1118,34 @@ func (m *PGPKeyManager) Encrypt(plaintext []byte) ([]byte, error) {
 
 // Decrypt decrypts an ASCII-armored message addressed to the project key.
 func (m *PGPKeyManager) Decrypt(message []byte) ([]byte, error) {
-	entity, err := m.entity()
+	var plaintext []byte
+	err := WithPGPKeyOperation(m, func() error {
+		var err error
+		plaintext, err = m.decryptLocked(message)
+		return err
+	})
+	return plaintext, err
+}
+
+func (m *PGPKeyManager) decryptLocked(message []byte) ([]byte, error) {
+	entity, err := m.entityLocked()
 	if err != nil {
 		return nil, err
 	}
+	plain, currentErr := decryptPGPMessage(entity, message)
+	if currentErr == nil {
+		return plain, nil
+	}
+	previous, previousErr := m.previousEntity()
+	if previousErr == nil {
+		if plain, err := decryptPGPMessage(previous, message); err == nil {
+			return plain, nil
+		}
+	}
+	return nil, currentErr
+}
+
+func decryptPGPMessage(entity *openpgp.Entity, message []byte) ([]byte, error) {
 	block, err := armor.Decode(bytes.NewReader(message))
 	if err != nil {
 		return nil, err
@@ -443,6 +1155,38 @@ func (m *PGPKeyManager) Decrypt(message []byte) ([]byte, error) {
 		return nil, err
 	}
 	return io.ReadAll(io.LimitReader(md.UnverifiedBody, 1<<20))
+}
+
+func (m *PGPKeyManager) previousEntity() (*openpgp.Entity, error) {
+	info, err := os.Stat(m.oldPrivPath())
+	if err != nil {
+		return nil, err
+	}
+	if time.Since(info.ModTime()) >= 30*24*time.Hour {
+		return nil, errors.New("previous PGP key retention expired")
+	}
+	data, err := os.ReadFile(m.oldPrivPath())
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := m.installationSecretCandidates()
+	if err != nil {
+		return nil, err
+	}
+	var lastErr error
+	for _, candidate := range candidates {
+		armored, decryptErr := util.DecryptAtRest(privateKeyKeyFor(candidate), string(data))
+		if decryptErr != nil {
+			lastErr = decryptErr
+			continue
+		}
+		ring, parseErr := openpgp.ReadArmoredKeyRing(strings.NewReader(armored))
+		if parseErr != nil || len(ring) == 0 {
+			return nil, errors.New("read previous PGP private key")
+		}
+		return ring[0], nil
+	}
+	return nil, lastErr
 }
 
 func pgpEncrypt(recipients openpgp.EntityList, plaintext []byte) ([]byte, error) {

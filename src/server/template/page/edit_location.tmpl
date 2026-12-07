@@ -1,7 +1,7 @@
 {{template "head" .}}
 
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
 
 
@@ -10,13 +10,13 @@
             <a href="/users/dashboard" class="back-link">← {{t .server.Lang "add.location_back_to_dashboard"}}</a>
         </header>
 
-        <div class="form-card">
+        <div class="section-card stack">
             <div id="message" role="alert" aria-live="polite"></div>
 
             <form id="locationForm" role="form" aria-label="{{t .server.Lang "edit.location_form_aria"}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="form-group">
-                    <label for="name">{{t .server.Lang "add.location_name_label"}}</label>
+                    <label for="name" class="form-group-label">{{t .server.Lang "add.location_name_label"}}</label>
                     <input type="text"
                            id="name"
                            name="name"
@@ -25,12 +25,12 @@
                            aria-label="{{t .server.Lang "add.location_name_aria"}}"
                            aria-required="true"
                            aria-describedby="name-hint"
-                           title="{{t .server.Lang "edit.location_name_title"}}">
-                    <small id="name-hint">{{t .server.Lang "add.location_name_help"}}</small>
+                           title="{{t .server.Lang "edit.location_name_title"}}" class="input">
+                    <small id="name-hint" class="form-group-help">{{t .server.Lang "add.location_name_help"}}</small>
                 </div>
 
                 <div class="form-group">
-                    <label for="latitude">{{t .server.Lang "add.location_latitude_label"}}</label>
+                    <label for="latitude" class="form-group-label">{{t .server.Lang "add.location_latitude_label"}}</label>
                     <input type="number"
                            id="latitude"
                            name="latitude"
@@ -42,12 +42,12 @@
                            aria-label="{{t .server.Lang "add.location_latitude_aria"}}"
                            aria-required="true"
                            aria-describedby="latitude-hint"
-                           title="{{t .server.Lang "edit.location_latitude_title"}}">
-                    <small id="latitude-hint">{{t .server.Lang "add.location_latitude_help"}}</small>
+                           title="{{t .server.Lang "edit.location_latitude_title"}}" class="input">
+                    <small id="latitude-hint" class="form-group-help">{{t .server.Lang "add.location_latitude_help"}}</small>
                 </div>
 
                 <div class="form-group">
-                    <label for="longitude">{{t .server.Lang "add.location_longitude_label"}}</label>
+                    <label for="longitude" class="form-group-label">{{t .server.Lang "add.location_longitude_label"}}</label>
                     <input type="number"
                            id="longitude"
                            name="longitude"
@@ -59,20 +59,20 @@
                            aria-label="{{t .server.Lang "add.location_longitude_aria"}}"
                            aria-required="true"
                            aria-describedby="longitude-hint"
-                           title="{{t .server.Lang "edit.location_longitude_title"}}">
-                    <small id="longitude-hint">{{t .server.Lang "add.location_longitude_help"}}</small>
+                           title="{{t .server.Lang "edit.location_longitude_title"}}" class="input">
+                    <small id="longitude-hint" class="form-group-help">{{t .server.Lang "add.location_longitude_help"}}</small>
                 </div>
 
                 <div class="form-group">
-                    <label for="timezone">{{t .server.Lang "edit.location_timezone_label"}}</label>
+                    <label for="timezone" class="form-group-label">{{t .server.Lang "edit.location_timezone_label"}}</label>
                     <input type="text"
                            id="timezone"
                            name="timezone"
                            value="{{ .location.Timezone }}"
                            aria-label="{{t .server.Lang "edit.location_timezone_aria"}}"
                            aria-describedby="timezone-hint"
-                           title="{{t .server.Lang "edit.location_timezone_title"}}">
-                    <small id="timezone-hint">{{t .server.Lang "edit.location_timezone_help"}}</small>
+                           title="{{t .server.Lang "edit.location_timezone_title"}}" class="input">
+                    <small id="timezone-hint" class="form-group-help">{{t .server.Lang "edit.location_timezone_help"}}</small>
                 </div>
 
                 <div class="form-group">
@@ -82,8 +82,8 @@
                                name="alerts_enabled"
                                {{ if .location.AlertsEnabled }}checked{{ end }}
                                aria-label="{{t .server.Lang "edit.location_alerts_label"}}"
-                               title="{{t .server.Lang "edit.location_alerts_title"}}">
-                        <label for="alerts_enabled">{{t .server.Lang "edit.location_alerts_label"}}</label>
+                               title="{{t .server.Lang "edit.location_alerts_title"}}" class="input">
+                        <label for="alerts_enabled" class="form-group-label">{{t .server.Lang "edit.location_alerts_label"}}</label>
                     </div>
                 </div>
 
@@ -114,4 +114,6 @@
 
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}

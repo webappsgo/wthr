@@ -78,11 +78,14 @@ func TestLogger_WriteMethods(t *testing.T) {
 	logger.Warn("warn message %d", 4)
 
 	access := readLogFile(t, logDir, "access.log")
-	if !strings.Contains(access, "info message 1") {
-		t.Error("access.log missing Info() output")
+	if strings.Contains(access, "info message 1") {
+		t.Error("access.log unexpectedly contains Info() output")
 	}
 
 	server := readLogFile(t, logDir, "server.log")
+	if !strings.Contains(server, "info message 1") {
+		t.Error("server.log missing Info() output")
+	}
 	if !strings.Contains(server, "server message 3") {
 		t.Error("server.log missing Server() output")
 	}
@@ -374,5 +377,31 @@ func TestCopyFile_MissingSource(t *testing.T) {
 	}
 	if _, err := os.Stat(dst); !os.IsNotExist(err) {
 		t.Errorf("dst file should not have been created, stat err = %v", err)
+	}
+}
+
+func TestLogger_ConfigureDebug(t *testing.T) {
+	t.Setenv("MODE", "production")
+	t.Setenv("DEBUG", "")
+	logDir := filepath.Join(t.TempDir(), "logs")
+	logger, err := NewLogger(logDir)
+	if err != nil {
+		t.Fatalf("NewLogger: %v", err)
+	}
+	if err := logger.ConfigureDebug(true); err != nil {
+		t.Fatalf("ConfigureDebug(true): %v", err)
+	}
+	logger.Debug("configured debug message")
+	debug := readLogFile(t, logDir, "debug.log")
+	if !strings.Contains(debug, "configured debug message") {
+		t.Fatal("debug.log is missing output after debug mode was enabled")
+	}
+	if err := logger.ConfigureDebug(false); err != nil {
+		t.Fatalf("ConfigureDebug(false): %v", err)
+	}
+	logger.Debug("disabled debug message")
+	debug = readLogFile(t, logDir, "debug.log")
+	if strings.Contains(debug, "disabled debug message") {
+		t.Fatal("debug.log received output after debug mode was disabled")
 	}
 }

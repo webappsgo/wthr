@@ -1,7 +1,11 @@
 package handler
 
 import (
+	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -116,5 +120,47 @@ func TestCacheConfigViewNeverReturnsCredentials(t *testing.T) {
 	}
 	if view["url_configured"] != true || view["username_configured"] != true || view["password_configured"] != true {
 		t.Fatalf("cache settings view does not report configured secrets: %#v", view)
+	}
+}
+
+func TestUpdateCacheConfigAPIPersistsSafeSettings(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previous := config.GetGlobalConfig()
+	cfg := &config.AppConfig{}
+	cfg.Server.Database.Driver = "file"
+	cfg.Server.Cache = config.DefaultCacheConfig()
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	request, response := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/settings/cache", map[string]interface{}{
+		"type": "memory", "port": 6379, "pool_size": 8, "min_idle": 2, "timeout": "5s", "ttl": "30m", "prefix": "weather:", "password": "never-expose-cache-secret",
+	})
+	request.Header.Set("Accept", "application/json")
+	UpdateCacheConfig(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"requires_restart": true`) || strings.Contains(response.Body.String(), "never-expose-cache-secret") {
+		t.Fatalf("cache update status=%d body=%s", response.Code, response.Body.String())
+	}
+	updated, err := config.CurrentConfig()
+	if err != nil || updated.Server.Cache.Type != "memory" || updated.Server.Cache.Prefix != "weather:" || updated.Server.Cache.PoolSize != 8 {
+		t.Fatalf("updated cache config=%#v err=%v", updated.Server.Cache, err)
+	}
+
+	invalidRequest, invalidResponse := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/settings/cache", "{")
+	UpdateCacheConfig(invalidResponse, invalidRequest)
+	if invalidResponse.Code != http.StatusBadRequest {
+		t.Fatalf("invalid JSON status=%d body=%s", invalidResponse.Code, invalidResponse.Body.String())
+	}
+
+	form := url.Values{"type": {"memory"}, "port": {"6379"}, "db": {"0"}, "pool_size": {"8"}, "min_idle": {"1"}, "timeout": {"5s"}, "ttl": {"1h"}}
+	formRequest := httptest.NewRequest(http.MethodPost, "/server/administration/settings/cache", strings.NewReader(form.Encode()))
+	formRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	formResponse := httptest.NewRecorder()
+	UpdateCacheConfig(formResponse, formRequest)
+	if formResponse.Code != http.StatusSeeOther {
+		t.Fatalf("cache form update status=%d location=%q body=%s", formResponse.Code, formResponse.Header().Get("Location"), formResponse.Body.String())
 	}
 }

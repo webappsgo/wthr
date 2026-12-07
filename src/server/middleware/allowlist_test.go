@@ -13,7 +13,6 @@ func TestAllowlistMarksRequestsAndSkipsRateLimiting(t *testing.T) {
 	cfg := &config.AppConfig{}
 	cfg.Server.Security.Allowlist = []config.IPAllowlistEntry{{CIDR: "203.0.113.27"}}
 	cfg.Server.RateLimit = config.DefaultRateLimitConfig()
-	cfg.Server.RateLimit.Enabled = true
 	cfg.Server.RateLimit.GlobalBurst = 1
 	previous := config.GetGlobalConfig()
 	config.SetGlobalConfig(cfg)

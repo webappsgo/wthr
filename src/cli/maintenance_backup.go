@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,7 +15,8 @@ import (
 	"github.com/webappsgo/wthr/src/backup"
 	"github.com/webappsgo/wthr/src/common/display"
 	"github.com/webappsgo/wthr/src/config"
-	"github.com/webappsgo/wthr/src/path"
+	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/paths"
 	"golang.org/x/term"
 )
 
@@ -60,7 +62,7 @@ func MaintenanceBackupCommand(args []string) error {
 	}
 
 	// Get paths per AI.md PART 4
-	p := path.GetDefaultPaths("wthr")
+	p := paths.GetDefaultPaths("wthr")
 	if p == nil {
 		return fmt.Errorf("failed to get default paths")
 	}
@@ -72,6 +74,11 @@ func MaintenanceBackupCommand(args []string) error {
 	if dataDir := os.Getenv("DATA_DIR"); dataDir != "" {
 		p.DataDir = dataDir
 	}
+	closeDatabase, err := initializeMaintenanceDatabase(p.DataDir)
+	if err != nil {
+		return fmt.Errorf("connect to the configured database for backup: %w", err)
+	}
+	defer closeDatabase()
 
 	// Create backup service
 	svc := backup.New(p.ConfigDir, p.DataDir)
@@ -167,7 +174,7 @@ func MaintenanceRestoreCommand(args []string) error {
 	}
 
 	// Get paths per AI.md PART 4
-	p := path.GetDefaultPaths("wthr")
+	p := paths.GetDefaultPaths("wthr")
 	if p == nil {
 		return fmt.Errorf("failed to get default paths")
 	}
@@ -179,6 +186,11 @@ func MaintenanceRestoreCommand(args []string) error {
 	if dataDir := os.Getenv("DATA_DIR"); dataDir != "" {
 		p.DataDir = dataDir
 	}
+	closeDatabase, err := initializeMaintenanceDatabase(p.DataDir)
+	if err != nil {
+		return fmt.Errorf("connect to the configured database for restore: %w", err)
+	}
+	defer closeDatabase()
 
 	// Confirm restore operation
 	fmt.Printf(T("cli.maintenance_backup.restore_warning")+"\n", display.Emoji("⚠️", "[!]"))
@@ -208,6 +220,7 @@ func MaintenanceRestoreCommand(args []string) error {
 		ConfigDir:  p.ConfigDir,
 		DataDir:    p.DataDir,
 		Force:      false,
+		SameServer: maintenanceRestoreSameServer(p.DataDir),
 	}
 
 	if err := svc.Restore(opts); err != nil {
@@ -223,4 +236,45 @@ func MaintenanceRestoreCommand(args []string) error {
 	fmt.Println(T("cli.maintenance_backup.restart_wthr_service"))
 
 	return nil
+}
+
+func maintenanceRestoreSameServer(dataDir string) bool {
+	for _, name := range []string{"server.db", "users.db"} {
+		if _, err := os.Stat(filepath.Join(dataDir, "db", name)); err == nil {
+			return true
+		}
+	}
+	if store := database.GetUsersStore(); store != nil {
+		var admins int
+		if err := store.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM admins`).Scan(&admins); err == nil && admins > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func initializeMaintenanceDatabase(dataDir string) (func(), error) {
+	if database.GetGlobalDualDB() != nil {
+		return func() {}, nil
+	}
+	previousConfig := config.GetGlobalConfig()
+	cfg, err := config.CurrentConfig()
+	if err != nil {
+		return nil, err
+	}
+	config.SetGlobalConfig(cfg)
+	if !database.RemoteDatabaseConfigured() {
+		return func() { config.SetGlobalConfig(previousConfig) }, nil
+	}
+	ddb, err := database.InitDualDB(dataDir)
+	if err != nil {
+		config.SetGlobalConfig(previousConfig)
+		return nil, err
+	}
+	database.SetGlobalDualDB(ddb)
+	return func() {
+		database.SetGlobalDualDB(nil)
+		_ = ddb.Close()
+		config.SetGlobalConfig(previousConfig)
+	}, nil
 }

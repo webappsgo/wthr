@@ -1,87 +1,122 @@
-// Package banner provides responsive startup banner printing per AI.md PART 7.
-// Used by the server binary on startup; the CLI has its own TUI setup wizard.
+// Package banner renders startup banners shared by every project binary.
 package banner
 
 import (
-	"fmt"
+	"os"
 	"strings"
 
-	"github.com/webappsgo/wthr/src/common/terminal"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/webappsgo/wthr/src/common/display"
+	"github.com/webappsgo/wthr/src/util"
+	"golang.org/x/term"
 )
 
-// BannerConfig carries the data displayed in the startup banner.
-type BannerConfig struct {
-	AppName string
-	Version string
-	// "production" or "development"
-	AppMode string
-	Debug   bool
-	URLs    []string
-	// true on first run only
-	ShowSetup bool
-	// first-run setup token
-	SetupToken string
+// Line contains plain text and optional decoration for one banner row.
+type Line struct {
+	Icon  string
+	Plain string
+	Fancy string
 }
 
-// PrintStartupBanner prints a banner sized to the current terminal.
-func PrintStartupBanner(cfg BannerConfig) {
-	size := terminal.GetTerminalSize()
-
-	switch {
-	case size.Mode >= terminal.SizeModeStandard:
-		printFull(cfg, size)
-	case size.Mode >= terminal.SizeModeCompact:
-		printCompact(cfg)
-	case size.Mode >= terminal.SizeModeMinimal:
-		printMinimal(cfg)
-	default:
-		printMicro(cfg)
+func (line Line) fancy() string {
+	if line.Fancy != "" {
+		return line.Fancy
 	}
+	if line.Icon != "" {
+		return line.Icon + " " + line.Plain
+	}
+	return line.Plain
 }
 
-// printFull renders a full-width banner for standard and larger terminals.
-func printFull(cfg BannerConfig, size terminal.TerminalSize) {
-	width := size.Cols
-	if width > 120 {
-		width = 120
-	}
+// Banner contains ordered groups, a micro layout, and plain lines after the banner.
+type Banner struct {
+	Groups [][]Line
+	Micro  string
+	After  []string
+}
 
-	line := strings.Repeat("─", width-2)
-	fmt.Printf("┌%s┐\n", line)
-	fmt.Printf("│  %-*s│\n", width-4, fmt.Sprintf("%s %s (%s)", cfg.AppName, cfg.Version, cfg.AppMode))
-	if len(cfg.URLs) > 0 {
-		fmt.Printf("├%s┤\n", line)
-		for _, u := range cfg.URLs {
-			fmt.Printf("│  %-*s│\n", width-4, u)
+// Render builds the complete banner using the current stdout terminal width and output policy.
+func Render(banner Banner) string {
+	fd := int(os.Stdout.Fd())
+	width, _, err := term.GetSize(fd)
+	if err != nil || width <= 0 {
+		width = 80
+	}
+	plain := !term.IsTerminal(fd) || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" || !display.EmojiEnabled()
+	return renderAtWidth(banner, width, plain)
+}
+
+// renderAtWidth applies the four documented layouts at an explicit width.
+func renderAtWidth(banner Banner, width int, plain bool) string {
+	var out strings.Builder
+	writeLines := func(fancy bool) {
+		for _, group := range banner.Groups {
+			for _, line := range group {
+				if fancy {
+					out.WriteString(line.fancy())
+				} else {
+					out.WriteString(line.Plain)
+				}
+				out.WriteByte('\n')
+			}
 		}
 	}
-	if cfg.ShowSetup && cfg.SetupToken != "" {
-		fmt.Printf("├%s┤\n", line)
-		fmt.Printf("│  %-*s│\n", width-4, "Setup token: "+cfg.SetupToken)
+	switch {
+	case plain:
+		writeLines(false)
+	case width < 40:
+		out.WriteString(banner.Micro)
+		out.WriteByte('\n')
+	case width < 60:
+		writeLines(false)
+	case width < 80:
+		writeLines(true)
+	default:
+		if box, ok := renderBox(banner.Groups, width); ok {
+			out.WriteString(box)
+		} else {
+			writeLines(true)
+		}
 	}
-	fmt.Printf("└%s┘\n", line)
+	for _, line := range banner.After {
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	return out.String()
 }
 
-// printCompact renders a compact banner for 60-79 column terminals.
-func printCompact(cfg BannerConfig) {
-	fmt.Printf("=== %s %s (%s) ===\n", cfg.AppName, cfg.Version, cfg.AppMode)
-	for _, u := range cfg.URLs {
-		fmt.Println(u)
+func renderBox(groups [][]Line, width int) (string, bool) {
+	inner := 0
+	for _, group := range groups {
+		for _, line := range group {
+			inner = max(inner, lipgloss.Width(line.fancy()))
+		}
 	}
-	if cfg.ShowSetup && cfg.SetupToken != "" {
-		fmt.Println("Setup: " + cfg.SetupToken)
+	if inner+6 > width {
+		return "", false
 	}
+	bar := strings.Repeat("─", inner+4)
+	var out strings.Builder
+	out.WriteString("╭" + bar + "╮\n")
+	firstGroup := true
+	for _, group := range groups {
+		if len(group) == 0 {
+			continue
+		}
+		if !firstGroup {
+			out.WriteString("├" + bar + "┤\n")
+		}
+		firstGroup = false
+		for _, line := range group {
+			fancy := line.fancy()
+			out.WriteString("│  " + fancy + strings.Repeat(" ", inner-lipgloss.Width(fancy)) + "  │\n")
+		}
+	}
+	out.WriteString("╰" + bar + "╯\n")
+	return out.String(), true
 }
 
-// printMinimal renders a minimal single-line banner for 40-59 column terminals.
-func printMinimal(cfg BannerConfig) {
-	fmt.Printf("%s %s\n", cfg.AppName, cfg.Version)
-	for _, u := range cfg.URLs {
-		fmt.Println(u)
-	}
-}
-
-// printMicro renders a single-line output for terminals narrower than 40 columns.
-func printMicro(cfg BannerConfig) {
-	fmt.Printf("%s\n", cfg.AppName)
+// Print writes the complete banner with one stdout write under the console lock.
+func Print(banner Banner) {
+	util.WriteConsole([]byte(Render(banner)))
 }

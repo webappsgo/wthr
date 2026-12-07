@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
-	paths "github.com/webappsgo/wthr/src/path"
+	paths "github.com/webappsgo/wthr/src/paths"
 )
 
 // testI2PConfig returns a valid baseline config that individual tests mutate.

@@ -690,7 +690,7 @@ func (s *SMTPService) saveSetting(key, value string) error {
 	var typedValue any = value
 	switch key {
 	case "smtp.enabled":
-		parsed, err := strconv.ParseBool(value)
+		parsed, err := appconfig.ParseBool(value, false)
 		if err != nil {
 			return fmt.Errorf("invalid boolean setting %s: %w", key, err)
 		}

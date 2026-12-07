@@ -2,7 +2,6 @@ package scheduler
 
 import (
 	"fmt"
-	"log"
 )
 
 // OverlayHealth is the view of an overlay network service (Tor hidden service,
@@ -29,12 +28,12 @@ func CheckOverlayHealth(name string, service OverlayHealth, restartOnFail bool) 
 		return nil
 	}
 
-	log.Printf("WARNING: %s health check: service is unavailable", name)
+	schedulerLogf("WARNING: %s health check: service is unavailable", name)
 	if !restartOnFail {
 		return fmt.Errorf("%s is unavailable", name)
 	}
 
-	log.Printf("INFO: %s health check: restarting the service", name)
+	schedulerLogf("INFO: %s health check: restarting the service", name)
 	if err := service.Restart(); err != nil {
 		return fmt.Errorf("%s restart failed: %w", name, err)
 	}

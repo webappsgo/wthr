@@ -1,10 +1,13 @@
 package model
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/google/uuid"
 )
 
 // TestPasskeyTransportRoundTrip covers marshal/unmarshal of the transport
@@ -130,8 +133,8 @@ func TestUserPasskeyModel_CreateListCountDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
-	if created.ID == 0 {
-		t.Error("Create() returned zero ID")
+	if _, err := uuid.Parse(created.ID); err != nil {
+		t.Errorf("Create() ID = %q, want opaque UUID: %v", created.ID, err)
 	}
 	if created.Name != "My Key" {
 		t.Errorf("Create() name = %q, want %q", created.Name, "My Key")
@@ -228,10 +231,121 @@ func TestUserPasskeyModel_CreateListCountDelete(t *testing.T) {
 	})
 
 	t.Run("DeleteByID not found", func(t *testing.T) {
-		if err := model.DeleteByID(userID, 999999); err == nil {
+		if err := model.DeleteByID(userID, "00000000-0000-4000-8000-000000000001"); err == nil {
 			t.Error("DeleteByID() expected error for missing passkey")
 		}
 	})
+}
+
+func TestUserPasskeyModel_LegacyIntegerIDsUseStablePublicUUID(t *testing.T) {
+	db := newModelUsersDB(t)
+	userID := insertTestUser(t, db, "legacy-pk-user", "legacy-pk-user@example.com")
+	if _, err := db.Exec(`DROP TABLE passkeys`); err != nil {
+		t.Fatalf("drop canonical passkeys table: %v", err)
+	}
+	legacySchema := `CREATE TABLE passkeys (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_type TEXT NOT NULL DEFAULT 'user', user_id INTEGER NOT NULL,
+		credential_id TEXT UNIQUE NOT NULL, public_key TEXT NOT NULL, aaguid TEXT,
+		sign_count INTEGER DEFAULT 0, name TEXT NOT NULL, transport TEXT NOT NULL DEFAULT '[]',
+		attestation_type TEXT NOT NULL DEFAULT '', backup_eligible BOOLEAN NOT NULL DEFAULT 0,
+		backup_state BOOLEAN NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'active', pending_expires_at INTEGER,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+		last_used_at DATETIME
+	)`
+	if _, err := db.Exec(legacySchema); err != nil {
+		t.Fatalf("create legacy integer passkeys table: %v", err)
+	}
+	model := &UserPasskeyModel{testDB: db}
+	created, err := model.CreateUserPasskey(userID, "Legacy Key", testCredential(3))
+	if err != nil {
+		t.Fatalf("CreateUserPasskey() error = %v", err)
+	}
+	publicID, err := uuid.Parse(created.ID)
+	if err != nil {
+		t.Fatalf("public passkey ID %q is not a UUID: %v", created.ID, err)
+	}
+	if created.StoredID == created.ID {
+		t.Fatal("public passkey ID exposed the stored integer ID")
+	}
+	again, err := EnsurePasskeyPublicID(model.getDB(), created.StoredID)
+	if err != nil {
+		t.Fatalf("EnsurePasskeyPublicID() error = %v", err)
+	}
+	if again != publicID.String() {
+		t.Errorf("EnsurePasskeyPublicID() = %q, want stable %q", again, publicID.String())
+	}
+	resolved, err := LookupPasskeyStoredID(model.getDB(), created.ID)
+	if err != nil {
+		t.Fatalf("LookupPasskeyStoredID() error = %v", err)
+	}
+	if resolved != created.StoredID {
+		t.Errorf("resolved stored ID = %q, want %q", resolved, created.StoredID)
+	}
+}
+
+func TestUserPasskeyModel_PendingAcknowledgementGatesLoginAndRecoveryKeys(t *testing.T) {
+	db := newModelUsersDB(t)
+	userID := insertTestUser(t, db, "pending-pk-user", "pending-pk-user@example.com")
+	model := &UserPasskeyModel{testDB: db}
+	created, keys, acknowledgementID, err := model.CreatePendingUserPasskey(userID, "Pending Key", testCredential(4))
+	if err != nil {
+		t.Fatalf("CreatePendingUserPasskey() error = %v", err)
+	}
+	if len(keys) != 10 || acknowledgementID == "" {
+		t.Fatalf("pending registration returned %d recovery keys and acknowledgement %q", len(keys), acknowledgementID)
+	}
+	if !created.PendingAck {
+		t.Fatal("new passkey must remain pending until recovery keys are acknowledged")
+	}
+	if has, err := model.HasPasskeys(userID); err != nil || has {
+		t.Fatalf("HasPasskeys() = %v, %v before acknowledgement; want false", has, err)
+	}
+	if credentials, err := model.ListCredentialsByUserID(userID); err != nil || len(credentials) != 0 {
+		t.Fatalf("ListCredentialsByUserID() returned %d credentials, %v before acknowledgement", len(credentials), err)
+	}
+	if _, err := (&RecoveryKeyModel{testDB: db}).GetUnusedKeysCount(int(userID)); err != nil {
+		t.Fatalf("GetUnusedKeysCount() error = %v", err)
+	} else if count, _ := (&RecoveryKeyModel{testDB: db}).GetUnusedKeysCount(int(userID)); count != 0 {
+		t.Errorf("active recovery key count = %d before acknowledgement, want 0", count)
+	}
+	if err := model.AcknowledgePendingPasskey(userID, "incorrect"); err == nil {
+		t.Fatal("AcknowledgePendingPasskey() accepted the wrong acknowledgement")
+	}
+	if err := model.AcknowledgePendingPasskey(userID, acknowledgementID); err != nil {
+		t.Fatalf("AcknowledgePendingPasskey() error = %v", err)
+	}
+	if has, err := model.HasPasskeys(userID); err != nil || !has {
+		t.Fatalf("HasPasskeys() = %v, %v after acknowledgement; want true", has, err)
+	}
+	if count, err := (&RecoveryKeyModel{testDB: db}).GetUnusedKeysCount(int(userID)); err != nil || count != 10 {
+		t.Fatalf("active recovery key count = %d, %v after acknowledgement; want 10", count, err)
+	}
+	if err := model.AcknowledgePendingPasskey(userID, acknowledgementID); err == nil {
+		t.Fatal("AcknowledgePendingPasskey() accepted a replayed acknowledgement")
+	}
+}
+
+func TestUserPasskeyModel_ExpiredAcknowledgementDeletesPendingCredential(t *testing.T) {
+	db := newModelUsersDB(t)
+	userID := insertTestUser(t, db, "expired-pk-user", "expired-pk-user@example.com")
+	model := &UserPasskeyModel{testDB: db}
+	created, _, acknowledgementID, err := model.CreatePendingUserPasskey(userID, "Expired Key", testCredential(5))
+	if err != nil {
+		t.Fatalf("CreatePendingUserPasskey() error = %v", err)
+	}
+	if _, err := db.Exec(`UPDATE recovery_acknowledgements SET expires_at = ? WHERE user_type = 'user' AND user_id = ? AND credential_kind = 'passkey'`, time.Now().Add(-time.Minute).UTC().Unix(), userID); err != nil {
+		t.Fatalf("expire pending acknowledgement: %v", err)
+	}
+	if err := model.AcknowledgePendingPasskey(userID, acknowledgementID); !errors.Is(err, ErrPasskeyAcknowledgementExpired) {
+		t.Fatalf("AcknowledgePendingPasskey() error = %v, want %v", err, ErrPasskeyAcknowledgementExpired)
+	}
+	if _, err := LookupPasskeyStoredID(model.getDB(), created.ID); err == nil {
+		t.Fatal("expired pending credential still resolves by public ID")
+	}
+	if count, err := model.CountByUserID(userID); err != nil || count != 0 {
+		t.Fatalf("CountByUserID() = %d, %v after expiry; want 0", count, err)
+	}
 }
 
 // TestUserPasskeyModel_GetDB_FallsBackToGlobal verifies getDB() prefers the

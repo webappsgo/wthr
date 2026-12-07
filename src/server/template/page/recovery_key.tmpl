@@ -1,20 +1,10 @@
 {{define "page/recovery_key.tmpl"}}
-<!DOCTYPE html>
-<html lang="{{if .server.Lang}}{{.server.Lang}}{{else}}en{{end}}" dir="{{if eq (printf "%v" .server.Lang) "ar"}}rtl{{else}}ltr{{end}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{.title}}</title>
-    <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/public.css"}}">
-</head>
-<body>
-<a href="#main-content" class="skip-link">{{t .server.Lang "aria.skip_to_main"}}</a>
-<a href="#navigation" class="skip-link">{{t .server.Lang "aria.skip_to_nav"}}</a>
+{{template "head" .}}
+
+
 {{template "header" .}}
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
     <div class="auth-container">
         <div class="auth-card">
@@ -28,19 +18,21 @@
             <form method="POST" class="auth-form">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="form-group">
-                    <label for="recovery_key">{{t .server.Lang "recovery.key_field_label"}}</label>
-                    <input type="text" id="recovery_key" name="recovery_key" required autocomplete="off" placeholder="{{t .server.Lang "recovery.key_field_placeholder"}}">
+                    <label for="recovery_key" class="form-group-label">{{t .server.Lang "recovery.key_field_label"}}</label>
+                    <input type="text" id="recovery_key" name="recovery_key" required autocomplete="off" placeholder="{{t .server.Lang "recovery.key_field_placeholder"}}" class="input">
                 </div>
                 <button type="submit" class="btn btn-primary">{{t .server.Lang "recovery.key_submit_button"}}</button>
             </form>
 
             <div class="auth-links">
-                <a href="/server/auth/login">{{t .server.Lang "oidc.back_to_login_link"}}</a>
+                <a href="/server/auth/login" class="auth-link">{{t .server.Lang "oidc.back_to_login_link"}}</a>
             </div>
         </div>
     </div>
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}
 
 {{end}}

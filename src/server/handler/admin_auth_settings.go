@@ -186,10 +186,15 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "VALIDATION_FAILED", "message": Translate(r, "errors.admin.auth_settings.invalid_request")})
 		return
 	}
+	existingSAMLProviders := make(map[string]service.SAMLProviderConfig)
+	for _, provider := range readAuthSettings(h.ConfigPath).SAMLProviders {
+		existingSAMLProviders[provider.Name] = provider
+	}
 	seenSAML := make(map[string]bool)
 	for i := range req.SAMLProviders {
 		p := &req.SAMLProviders[i]
 		p.Name = strings.ToLower(strings.TrimSpace(p.Name))
+		preserveSAMLRotationState(existingSAMLProviders[p.Name], p)
 		if !validOIDCProviderName(p.Name) || seenSAML[p.Name] || len(p.IDPMetadataURL) > 2048 || !validSAMLMetadataURL(p.IDPMetadataURL) || ((p.SPCertPath == "") != (p.SPKeyPath == "")) {
 			if wantsFormSubmission(r) {
 				redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("invalid SAML provider configuration"))
@@ -212,27 +217,16 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 		seenSAML[p.Name] = true
 	}
 	for _, p := range req.SAMLProviders {
-		if p.SPCertPath != "" {
+		if !req.SAMLEnabled || !p.AutoGenerateCert || p.SPCertPath != "" {
 			continue
 		}
-		key, keyErr := config.ReadSecret("server.auth.saml.providers." + p.Name + ".sp_private_key")
-		if keyErr != nil {
+		if err := service.EnsureSAMLSPKeyPair(p.Name, p.CertExpiryDays); err != nil {
 			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", keyErr)
+				redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", err)
 				return
 			}
 			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "INTERNAL_ERROR", "message": Translate(r, "errors.admin.auth_settings.failed_to_update_settings")})
 			return
-		}
-		if key == "" && p.AutoGenerateCert {
-			if err := service.GenerateSAMLSPKeyPair(p.Name, p.CertExpiryDays); err != nil {
-				if wantsFormSubmission(r) {
-					redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", err)
-					return
-				}
-				writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "INTERNAL_ERROR", "message": Translate(r, "errors.admin.auth_settings.failed_to_update_settings")})
-				return
-			}
 		}
 	}
 

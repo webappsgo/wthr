@@ -2,12 +2,18 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
+	"github.com/webappsgo/wthr/src/common/display"
+	appconfig "github.com/webappsgo/wthr/src/config"
 	"gopkg.in/yaml.v3"
 )
+
+var invalidClientColorEnvironment sync.Once
 
 // CLIConfig represents the CLI client configuration
 // Per AI.md PART 33 lines 45267-45326: Nested YAML structure
@@ -17,7 +23,12 @@ type CLIConfig struct {
 	// Authentication
 	Auth AuthConfig `yaml:"auth,omitempty"`
 	// Output preferences
-	Output OutputConfig `yaml:"output,omitempty"`
+	Output                       OutputConfig `yaml:"output,omitempty"`
+	emojiFromEnvironment         bool         `yaml:"-"`
+	serverPrimaryFromEnvironment bool         `yaml:"-"`
+	resolvedServer               string       `yaml:"-"`
+	// Display mode override; this binary currently includes the TUI but not the optional GUI.
+	Display DisplayConfig `yaml:"display,omitempty"`
 	// TUI preferences
 	TUI TUIConfig `yaml:"tui,omitempty"`
 	// Logging
@@ -33,7 +44,12 @@ type CLIConfig struct {
 	// User/org context (--user flag value)
 	User string `yaml:"user,omitempty"`
 	// Language override for client output.
-	Language string `yaml:"lang,omitempty"`
+	Language      string `yaml:"lang,omitempty"`
+	configProfile string
+}
+
+type DisplayConfig struct {
+	Mode string `yaml:"mode,omitempty"`
 }
 
 type ClientUpdateConfig struct {
@@ -66,6 +82,7 @@ type AuthConfig struct {
 type OutputConfig struct {
 	Format  string `yaml:"format,omitempty"`
 	Color   string `yaml:"color,omitempty"`
+	Emoji   *bool  `yaml:"emoji,omitempty"`
 	Pager   string `yaml:"pager,omitempty"`
 	Quiet   bool   `yaml:"quiet,omitempty"`
 	Verbose bool   `yaml:"verbose,omitempty"`
@@ -109,10 +126,10 @@ func (c *CLIConfig) GetAPIPath() string {
 // GetPrimaryServer returns the primary server URL
 // Per AI.md PART 33 line 45376-45395: Priority order for server resolution
 func (c *CLIConfig) GetPrimaryServer() string {
-	if c.Server.Primary != "" {
-		return c.Server.Primary
+	if c.resolvedServer != "" {
+		return c.resolvedServer
 	}
-	return OfficialSite
+	return c.Server.Primary
 }
 
 // GetAllServers returns all available servers (primary + cluster) for failover
@@ -134,19 +151,9 @@ func (c *CLIConfig) GetAllServers() []string {
 	return servers
 }
 
-// GetDefaultLocation returns the default location from config or environment variables
-// Priority: 1. config location, 2. MYLOCATION_NAME, 3. MYLOCATION_ZIP
+// GetDefaultLocation returns the configured default location.
 func (c *CLIConfig) GetDefaultLocation() string {
-	if c.Location != "" {
-		return c.Location
-	}
-	if loc := os.Getenv("MYLOCATION_NAME"); loc != "" {
-		return loc
-	}
-	if zip := os.Getenv("MYLOCATION_ZIP"); zip != "" {
-		return zip
-	}
-	return ""
+	return c.Location
 }
 
 // projectName is defined in paths.go
@@ -156,7 +163,6 @@ func (c *CLIConfig) GetDefaultLocation() string {
 func DefaultConfig() *CLIConfig {
 	return &CLIConfig{
 		Server: ServerConfig{
-			Primary:    OfficialSite,
 			APIVersion: "v1",
 			AdminPath:  "administration",
 			Timeout:    "30s",
@@ -168,6 +174,7 @@ func DefaultConfig() *CLIConfig {
 			Color:  "auto",
 			Pager:  "auto",
 		},
+		Display: DisplayConfig{Mode: "auto"},
 		TUI: TUIConfig{
 			Enabled: true,
 			Theme:   "dark",
@@ -246,6 +253,7 @@ func LoadConfigFromProfile(profile string) (*CLIConfig, error) {
 
 	// Start with defaults
 	config := DefaultConfig()
+	config.configProfile = profile
 
 	// If config exists, load it — but check permissions first per AI.md PART 33
 	if _, err := os.Stat(configPath); err == nil {
@@ -264,26 +272,57 @@ func LoadConfigFromProfile(profile string) (*CLIConfig, error) {
 		}
 	}
 
-	// Apply environment variable overrides per AI.md PART 33
-	// Pattern: WTHR_{SECTION}_{KEY}
+	// Apply only the client environment variables listed in AI.md PART 33.
 	if v := os.Getenv("WTHR_SERVER_PRIMARY"); v != "" {
 		config.Server.Primary = v
+		config.serverPrimaryFromEnvironment = true
+	}
+	if v := os.Getenv("WTHR_SERVER_TIMEOUT"); v != "" {
+		config.Server.Timeout = v
 	}
 	if v := os.Getenv("WTHR_TOKEN"); v != "" {
+		config.Auth.Token = v
+	} else if v := os.Getenv("TOKEN"); v != "" {
 		config.Auth.Token = v
 	}
 	if v := os.Getenv("WTHR_OUTPUT_FORMAT"); v != "" {
 		config.Output.Format = v
 	}
-	if os.Getenv("WTHR_DEBUG") != "" {
-		config.Debug = true
+	if v := os.Getenv("WTHR_OUTPUT_COLOR"); v != "" {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v == display.ColorModeAuto {
+			config.Output.Color = v
+		} else if enabled, err := appconfig.ParseBool(v, false); err == nil {
+			if enabled {
+				config.Output.Color = display.ColorModeYes
+			} else {
+				config.Output.Color = display.ColorModeNo
+			}
+		} else {
+			invalidClientColorEnvironment.Do(func() {
+				slog.Warn("invalid color mode, using configured output policy", "setting", "WTHR_OUTPUT_COLOR")
+			})
+		}
 	}
+	if v, ok := os.LookupEnv("WTHR_OUTPUT_EMOJI"); ok && strings.TrimSpace(v) != "" {
+		if enabled, err := appconfig.ParseBool(v, false); err == nil {
+			config.Output.Emoji = &enabled
+			config.emojiFromEnvironment = true
+		}
+	}
+	config.Debug = appconfig.ParseBoolOrDefault("client.debug", os.Getenv("WTHR_DEBUG"), config.Debug)
+	var colorPreference *bool
+	if enabled, err := appconfig.ParseBool(config.Output.Color, false); err == nil && config.Output.Color != display.ColorModeAuto {
+		colorPreference = &enabled
+	}
+	display.SetClientColorPreference(colorPreference)
+	display.SetClientEmojiPreference(config.Output.Emoji)
 
 	return config, nil
 }
 
 // GetToken returns the API token using priority order per AI.md line 43367-43372
-// Priority: 1. explicit flag, 2. token-file flag, 3. env var, 4. config, 5. token file
+// Priority: 1. explicit flag, 2. token-file flag, 3. project/generic env var, 4. config, 5. token file
 func GetToken(flagToken, flagTokenFile string, config *CLIConfig) string {
 	// 1. Explicit --token flag
 	if flagToken != "" {
@@ -297,8 +336,11 @@ func GetToken(flagToken, flagTokenFile string, config *CLIConfig) string {
 		}
 	}
 
-	// 3. Environment variable: WTHR_TOKEN
+	// 3. Environment variables: WTHR_TOKEN, then TOKEN
 	if token := os.Getenv("WTHR_TOKEN"); token != "" {
+		return token
+	}
+	if token := os.Getenv("TOKEN"); token != "" {
 		return token
 	}
 
@@ -375,13 +417,42 @@ func writeConfigFile(configPath string, config *CLIConfig) error {
 		return NewConfigError(fmt.Sprintf("failed to create config directory: %v", err))
 	}
 
-	data, err := yaml.Marshal(config)
+	configToWrite := *config
+	if config.serverPrimaryFromEnvironment {
+		var saved CLIConfig
+		if data, err := os.ReadFile(configPath); err == nil && yaml.Unmarshal(data, &saved) == nil {
+			configToWrite.Server.Primary = saved.Server.Primary
+		} else {
+			configToWrite.Server.Primary = ""
+		}
+		configToWrite.serverPrimaryFromEnvironment = false
+	}
+	if config.emojiFromEnvironment {
+		var saved CLIConfig
+		if data, err := os.ReadFile(configPath); err == nil && yaml.Unmarshal(data, &saved) == nil {
+			configToWrite.Output.Emoji = saved.Output.Emoji
+		} else {
+			configToWrite.Output.Emoji = nil
+		}
+		configToWrite.emojiFromEnvironment = false
+	}
+	environmentToken := os.Getenv("WTHR_TOKEN")
+	if environmentToken == "" {
+		environmentToken = os.Getenv("TOKEN")
+	}
+	if environmentToken != "" && configToWrite.Auth.Token == environmentToken {
+		configToWrite.Auth.Token = ""
+	}
+	data, err := yaml.Marshal(&configToWrite)
 	if err != nil {
 		return NewConfigError(fmt.Sprintf("failed to marshal config: %v", err))
 	}
 
 	if err := os.WriteFile(configPath, data, 0600); err != nil {
 		return NewConfigError(fmt.Sprintf("failed to write config: %v", err))
+	}
+	if err := os.Chmod(configPath, 0600); err != nil {
+		return NewConfigError(fmt.Sprintf("failed to protect config file permissions: %v", err))
 	}
 
 	return nil
@@ -447,6 +518,11 @@ func GetConfigValue(key string) (string, error) {
 		return config.Output.Format, nil
 	case "output.color":
 		return config.Output.Color, nil
+	case "output.emoji":
+		if config.Output.Emoji == nil {
+			return "auto", nil
+		}
+		return fmt.Sprintf("%t", *config.Output.Emoji), nil
 	case "tui.theme":
 		return config.TUI.Theme, nil
 	case "location":
@@ -484,9 +560,27 @@ func SetConfigValue(key, value string) error {
 		config.Output.Format = value
 	case "output.color":
 		if value != "auto" && value != "yes" && value != "no" {
-			return NewConfigError("output.color must be auto, yes, or no")
+			enabled, err := appconfig.ParseBool(value, false)
+			if err != nil {
+				return NewConfigError("output.color must be auto or a boolean value")
+			}
+			if enabled {
+				value = display.ColorModeYes
+			} else {
+				value = display.ColorModeNo
+			}
 		}
 		config.Output.Color = value
+	case "output.emoji":
+		if value == "auto" {
+			config.Output.Emoji = nil
+			break
+		}
+		enabled, err := appconfig.ParseBool(value, false)
+		if err != nil {
+			return NewConfigError("output.emoji must be true, false, or auto")
+		}
+		config.Output.Emoji = &enabled
 	case "tui.theme":
 		if value != "dark" && value != "light" && value != "system" {
 			return NewConfigError("tui.theme must be dark, light, or system")

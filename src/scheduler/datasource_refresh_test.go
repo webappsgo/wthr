@@ -89,7 +89,9 @@ func TestScheduleDataSourceRefresh_ReturnsImmediately(t *testing.T) {
 
 	finished := make(chan struct{})
 	go func() {
-		s.ScheduleDataSourceRefresh(dsr, target)
+		if err := s.ScheduleDataSourceRefresh(dsr, target); err != nil {
+			t.Errorf("ScheduleDataSourceRefresh() error = %v", err)
+		}
 		close(finished)
 	}()
 

@@ -12,7 +12,7 @@ import (
 
 const (
 	// operatorTokenPrefix starts every operator token (AI.md PART 11 "Operator Token")
-	operatorTokenPrefix = "tok_"
+	operatorTokenPrefix = "adm_"
 	// operatorTokenChars is the number of random base62 characters after the prefix
 	operatorTokenChars = 32
 	// base62Alphabet is the alphabet of the random part
@@ -25,7 +25,7 @@ const (
 // tokens are hashed and compared in constant time, so the raw value is never retained here.
 var operatorTokenHash atomic.Pointer[[sha256.Size]byte]
 
-// NewOperatorToken returns a new operator token: the tok_ prefix and 32 URL-safe random
+// NewOperatorToken returns a new operator token: the adm_ prefix and 32 URL-safe random
 // base62 characters (AI.md PART 11 "Operator Token").
 func NewOperatorToken() (string, error) {
 	// A byte above 247 is discarded so every character is equally likely (248 = 4 * 62)
@@ -66,7 +66,7 @@ func IsOperatorTokenFormat(token string) bool {
 // SetOperatorToken installs the current operator token. Only its SHA-256 is kept in memory;
 // an empty value clears it, so no request can authenticate as the operator.
 func SetOperatorToken(token string) {
-	if token == "" {
+	if !IsOperatorTokenFormat(token) {
 		operatorTokenHash.Store(nil)
 		return
 	}
@@ -101,15 +101,22 @@ func MaskOperatorToken(token string) string {
 func RequireOperatorToken() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if rejectLockedAuthentication(w, r) {
+				return
+			}
 			header := r.Header.Get("Authorization")
 			if !strings.HasPrefix(header, "Bearer ") {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="wthr"`)
-				writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Operator token required")
+				if strings.TrimSpace(header) == "" {
+					writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Operator token required")
+				} else {
+					rejectInvalidToken(w, r, "Operator token required")
+				}
 				return
 			}
 			if !IsOperatorToken(strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))) {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="wthr", error="invalid_token"`)
-				writeAPIError(w, http.StatusUnauthorized, "TOKEN_INVALID", "Operator token required")
+				rejectInvalidToken(w, r, "Operator token required")
 				return
 			}
 			next.ServeHTTP(w, r)

@@ -1,0 +1,11 @@
+{{define "page/user/data_deletion_status_once.tmpl"}}
+<main id="main-content" class="site-main page-user-data">
+  <div class="container container-md">
+  <h1>Deletion request queued</h1>
+  <p>Save this status capability now. It is shown only once and is required to check the request after your account is deleted.</p>
+  <p><code>{{.status_capability}}</code></p>
+  <p>Request ID: <code>{{.request.ID}}</code></p>
+  <a href="/users/data/export">Return to your data requests</a>
+  </div>
+</main>
+{{end}}

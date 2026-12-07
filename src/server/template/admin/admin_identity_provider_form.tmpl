@@ -1,0 +1,49 @@
+{{template "head" .}}
+{{template "admin_header" .}}
+{{- $lang := "en" -}}
+{{- if .lang}}{{$lang = .lang}}{{end -}}
+{{- $ap := "/server/administration" -}}
+{{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
+<div class="admin-header"><header class="page-header"><h1 class="page-title">{{.title}}</h1></header></div>
+{{if .flash}}<div class="alert alert-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</div>{{end}}
+<section class="admin-section" aria-labelledby="provider-form-heading">
+  <h2 id="provider-form-heading">{{t $lang "admin.auth.identity_provider_settings"}}</h2>
+  <form method="post" action="{{.provider_url}}">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <label for="provider-name">{{t $lang "admin.auth.oidc_provider_name_label"}}</label><input id="provider-name" name="name" value="{{.provider.Name}}" pattern="[a-z][a-z0-9_-]{0,47}" maxlength="48" {{if .provider.Name}}readonly{{else}}required{{end}}>
+    <label for="provider-display-name">{{t $lang "admin.auth.saml_provider_display_name"}}</label><input id="provider-display-name" name="display_name" value="{{.provider.DisplayName}}" maxlength="128">
+    <input type="hidden" name="enabled" value="0"><label><input type="checkbox" name="enabled" value="1" {{if .provider.Enabled}}checked{{end}}> {{t $lang "admin.channels.field_enabled"}}</label>
+    {{if eq .kind "oidc"}}
+      <label for="provider-client-id">{{t $lang "admin.auth.oidc_client_id_label"}}</label><input id="provider-client-id" name="client_id" value="{{.provider.ClientID}}" maxlength="512" required>
+      <label for="provider-client-secret">{{t $lang "admin.auth.oidc_client_secret_label"}}</label><input id="provider-client-secret" type="password" name="client_secret" autocomplete="new-password" {{if not .provider.Name}}required{{end}}><small>{{t $lang "admin.auth.oidc_secret_saved_hint"}}</small>
+      <label for="provider-issuer">{{t $lang "admin.auth.oidc_issuer_url_label"}}</label><input id="provider-issuer" type="url" name="issuer_url" value="{{.provider.IssuerURL}}" maxlength="2048" required>
+      <label for="provider-redirect">{{t $lang "admin.auth.oidc_redirect_url_label"}}</label><input id="provider-redirect" type="url" name="redirect_url" value="{{.provider.RedirectURL}}" maxlength="2048" required>
+      <label for="provider-scopes">{{t $lang "admin.auth.oidc_scopes_label"}}</label><input id="provider-scopes" name="scopes" value="{{.provider.Scopes}}">
+      <label><input type="hidden" name="auto_register" value="0"><input type="checkbox" name="auto_register" value="1" {{if .provider.AutoRegister}}checked{{end}}> {{t $lang "admin.auth.saml_auto_register"}}</label>
+      <label for="provider-groups">{{t $lang "admin.auth.provider_admin_groups_lines"}}</label><textarea id="provider-groups" name="admin_groups">{{.provider.AdminGroups}}</textarea>
+      <label for="provider-groups-claim">{{t $lang "admin.auth.oidc_groups_claim_label"}}</label><input id="provider-groups-claim" name="groups_claim" value="{{.provider.GroupsClaim}}">
+      <label for="provider-username-claim">{{t $lang "admin.auth.oidc_username_claim_label"}}</label><input id="provider-username-claim" name="username_claim" value="{{.provider.UsernameClaim}}">
+      <label for="provider-email-claim">{{t $lang "admin.auth.oidc_email_claim_label"}}</label><input id="provider-email-claim" name="email_claim" value="{{.provider.EmailClaim}}">
+      <label for="provider-name-claim">{{t $lang "admin.auth.oidc_name_claim_label"}}</label><input id="provider-name-claim" name="name_claim" value="{{.provider.NameClaim}}">
+    {{else}}
+      <label for="provider-server">{{t $lang "admin.auth.ldap_server_label"}}</label><input id="provider-server" name="server" value="{{.provider.Server}}" maxlength="255" required>
+      <label for="provider-port">{{t $lang "admin.auth.ldap_port_label"}}</label><input id="provider-port" type="number" min="1" max="65535" name="port" value="{{.provider.Port}}" required>
+      <label for="provider-tls">{{t $lang "admin.auth.ldap_tls_mode_label"}}</label><select id="provider-tls" name="tls_mode"><option value="ldaps" {{if eq .provider.TLSMode "ldaps"}}selected{{end}}>{{t $lang "admin.auth.ldap_tls_ldaps"}}</option><option value="starttls" {{if eq .provider.TLSMode "starttls"}}selected{{end}}>{{t $lang "admin.auth.ldap_tls_starttls"}}</option><option value="none" {{if eq .provider.TLSMode "none"}}selected{{end}}>{{t $lang "admin.auth.ldap_tls_none_localhost"}}</option></select>
+      <label for="provider-bind-dn">{{t $lang "admin.auth.ldap_bind_dn_label"}}</label><input id="provider-bind-dn" name="bind_dn" value="{{.provider.BindDN}}" maxlength="2048" required>
+      <label for="provider-password">{{t $lang "admin.auth.ldap_bind_password_label"}}</label><input id="provider-password" type="password" name="bind_password" autocomplete="new-password" {{if not .provider.Name}}required{{end}}><small>{{t $lang "admin.auth.ldap_bind_password_saved_hint"}}</small>
+      <label for="provider-base-dn">{{t $lang "admin.auth.ldap_base_dn_label"}}</label><input id="provider-base-dn" name="base_dn" value="{{.provider.BaseDN}}" maxlength="2048" required>
+      <label><input type="hidden" name="auto_register" value="0"><input type="checkbox" name="auto_register" value="1" {{if .provider.AutoRegister}}checked{{end}}> {{t $lang "admin.auth.saml_auto_register"}}</label>
+      <label for="provider-filter">{{t $lang "admin.auth.ldap_user_filter_label"}}</label><input id="provider-filter" name="user_filter" value="{{.provider.UserFilter}}" required>
+      <label for="provider-username-attribute">{{t $lang "admin.auth.saml_username_attribute"}}</label><input id="provider-username-attribute" name="username_attribute" value="{{.provider.UsernameAttribute}}">
+      <label for="provider-email-attribute">{{t $lang "admin.auth.saml_email_attribute"}}</label><input id="provider-email-attribute" name="email_attribute" value="{{.provider.EmailAttribute}}">
+      <label for="provider-name-attribute">{{t $lang "admin.auth.saml_name_attribute"}}</label><input id="provider-name-attribute" name="name_attribute" value="{{.provider.NameAttribute}}">
+      <label for="provider-groups-attribute">{{t $lang "admin.auth.saml_groups_attribute"}}</label><input id="provider-groups-attribute" name="groups_attribute" value="{{.provider.GroupsAttribute}}">
+      <label for="provider-unique-id">{{t $lang "admin.auth.ldap_unique_id_attribute"}}</label><input id="provider-unique-id" name="unique_id_attribute" value="{{.provider.UniqueIDAttribute}}">
+      <label for="provider-admin-groups">{{t $lang "admin.auth.provider_admin_groups_lines"}}</label><textarea id="provider-admin-groups" name="admin_groups">{{.provider.AdminGroups}}</textarea>
+    {{end}}
+    <button class="btn btn-primary" type="submit" data-loading-text="{{t $lang "action.submitting"}}">{{t $lang "action.save"}}</button>
+    <a class="btn btn-secondary" href="{{$ap}}/security/auth/{{.kind}}">{{t $lang "action.cancel"}}</a>
+  </form>
+  {{if .provider.Name}}<form method="post" action="{{$ap}}/security/auth/{{.kind}}/{{.provider.Name}}/remove"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><label for="provider-confirm">{{t $lang "admin.auth.provider_remove_confirm"}}</label><input id="provider-confirm" name="confirm" required><button class="btn btn-danger" type="submit" data-loading-text="{{t $lang "action.submitting"}}">{{t $lang "admin.auth.oidc_remove_provider"}}</button></form>{{end}}
+</section>
+{{template "admin_footer" .}}

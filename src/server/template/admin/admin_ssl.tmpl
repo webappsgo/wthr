@@ -5,10 +5,10 @@
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 
     <header class="page-header"><h1 class="page-title">🔒 {{t $lang "admin.ssl.title"}}</h1></header>
-    <p class="text-comment mb-4">{{t $lang "admin.ssl.subtitle"}}</p>
-    {{if .flash}}<p class="flash flash-{{.flash.Kind}}" role="status" aria-live="polite">{{t $lang .flash.Key}}</p>{{end}}
+    <p class="text-muted mb-4">{{t $lang "admin.ssl.subtitle"}}</p>
+    {{if .flash}}<p class="flash-alert flash-{{.flash.Kind}}" role="status" aria-live="polite">{{t $lang .flash.Key}}</p>{{end}}
 
-    <section class="section-card p-4 mb-4" aria-labelledby="ssl-renewal-heading">
+        <section class="section-card mb-4" aria-labelledby="ssl-renewal-heading">
         <h2 id="ssl-renewal-heading" class="section-title">{{t $lang "admin.ssl.auto_renewal_heading"}}</h2>
         <form method="post" action="/server/{{.admin_path}}/ssl/auto-renew">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
@@ -25,7 +25,7 @@
         </form>
     </section>
 
-    <section class="section-card p-4 mb-4" aria-labelledby="ssl-revoke-heading">
+        <section class="section-card mb-4" aria-labelledby="ssl-revoke-heading">
         <h2 id="ssl-revoke-heading" class="section-title">{{t $lang "admin.ssl.revoke_cert_action"}}</h2>
         <form method="post" action="/server/{{.admin_path}}/ssl/revoke">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
@@ -40,18 +40,18 @@
         </form>
     </section>
 
-    <div class="grid-2 gap-lg">
-        <section class="section-card p-4" aria-labelledby="admin_ssl-section-3">
+    <div class="grid">
+        <section class="section-card" aria-labelledby="admin_ssl-section-3">
             <h2 class="section-title" id="admin_ssl-section-3">📜 {{t $lang "admin.ssl.cert_status_heading"}}</h2>
 
             <div id="certStatus" role="status" aria-live="polite">
-                <div class="text-center p-4 text-comment">
-                    <div class="loading"></div>
+                <div class="text-center text-muted">
+                    <div class="spinner" aria-hidden="true"></div>
                     <p class="mt-3">{{t $lang "admin.ssl.loading_cert_info"}}</p>
                 </div>
             </div>
 
-            <div class="flex gap-sm mt-3">
+            <div class="cluster mt-3">
                 <button type="button" class="btn btn-primary" id="refreshBtn" aria-label="{{t $lang "admin.ssl.refresh_cert_aria"}}">
                     🔄 {{t $lang "action.refresh"}}
                 </button>
@@ -61,32 +61,32 @@
             </div>
         </section>
 
-        <section class="section-card p-4" aria-labelledby="admin_ssl-section-4">
+        <section class="section-card" aria-labelledby="admin_ssl-section-4">
             <h2 class="section-title" id="admin_ssl-section-4">🌐 {{t $lang "admin.ssl.lets_encrypt_heading"}}</h2>
 
             <form id="letsEncryptForm" method="post" action="{{.admin_path}}/ssl/obtain">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="form-group">
-                    <label for="domain" class="form-label">{{t $lang "admin.ssl.domain_name_label"}}</label>
-                    <input type="text" id="domain" name="domain" class="form-input" placeholder="example.com" required aria-required="true">
-                    <small class="form-help">{{t $lang "admin.ssl.domain_name_hint"}}</small>
+                    <label for="domain" class="form-label form-group-label">{{t $lang "admin.ssl.domain_name_label"}}</label>
+                    <input type="text" id="domain" name="domain" class="form-input input" placeholder="example.com" required aria-required="true">
+                    <small class="form-help form-group-help">{{t $lang "admin.ssl.domain_name_hint"}}</small>
                 </div>
 
                 <div class="form-group">
-                    <label for="email" class="form-label">{{t $lang "admin.ssl.contact_email_label"}}</label>
-                    <input type="email" id="email" name="email" class="form-input" placeholder="admin@example.com" required aria-required="true">
-                    <small class="form-help">{{t $lang "admin.ssl.contact_email_hint"}}</small>
+                    <label for="email" class="form-label form-group-label">{{t $lang "admin.ssl.contact_email_label"}}</label>
+                    <input type="email" id="email" name="email" class="form-input input" placeholder="admin@example.com" required aria-required="true">
+                    <small class="form-help form-group-help">{{t $lang "admin.ssl.contact_email_hint"}}</small>
                 </div>
 
                 <div class="form-group">
-                    <label for="altNames" class="form-label">{{t $lang "admin.ssl.alt_names_label"}}</label>
-                    <textarea id="altNames" name="altNames" class="form-textarea" rows="3" placeholder="www.example.com&#10;api.example.com"></textarea>
-                    <small class="form-help">{{t $lang "admin.ssl.alt_names_hint"}}</small>
+                    <label for="altNames" class="form-label form-group-label">{{t $lang "admin.ssl.alt_names_label"}}</label>
+                    <textarea id="altNames" name="altNames" class="form-textarea input" rows="3" placeholder="www.example.com&#10;api.example.com"></textarea>
+                    <small class="form-help form-group-help">{{t $lang "admin.ssl.alt_names_hint"}}</small>
                 </div>
 
                 <div class="form-group">
-                    <label for="challengeType" class="form-label">{{t $lang "admin.ssl.challenge_label"}}</label>
-                    <select id="challengeType" name="challengeType" class="form-select">
+                    <label for="challengeType" class="form-label form-group-label">{{t $lang "admin.ssl.challenge_label"}}</label>
+                    <select id="challengeType" name="challengeType" class="form-select input">
                         <option value="http-01">{{t $lang "admin.ssl.challenge_http01"}}</option>
                         <option value="tls-alpn-01">{{t $lang "admin.ssl.challenge_tlsalpn01"}}</option>
                         <option value="dns-01">{{t $lang "admin.ssl.challenge_dns01"}}</option>
@@ -94,20 +94,20 @@
                 </div>
 
                 <div class="form-group">
-                    <label class="checkbox-row">
-                        <input type="checkbox" id="staging" name="staging" value="true">
+                    <label class="checkbox-row form-group-label">
+                        <input type="checkbox" id="staging" name="staging" value="true" class="input">
                         <span>{{t $lang "admin.ssl.staging_label"}}</span>
                     </label>
                 </div>
 
                 <div class="form-group">
-                    <label class="checkbox-row">
-                        <input type="checkbox" id="agreeToS" required>
+                    <label class="checkbox-row form-group-label">
+                        <input type="checkbox" id="agreeToS" required class="input">
                         <span>{{t $lang "admin.ssl.agree_tos_label"}}</span>
                     </label>
                 </div>
 
-                <div class="flex gap-sm">
+                <div class="cluster">
                     <button type="submit" class="btn btn-success" id="obtainBtn">
                         🔐 {{t $lang "admin.ssl.obtain_cert_action"}}
                     </button>
@@ -133,37 +133,62 @@
         </section>
     </div>
 
-    <section class="section-card p-4 mt-4" id="dnsCard" aria-labelledby="admin_ssl-section-5">
-        <h2 class="section-title" id="admin_ssl-section-5">🧩 {{t $lang "admin.ssl.dns_heading"}}</h2>
-        <p class="text-comment mb-3">{{t $lang "admin.ssl.dns_intro"}}</p>
-
-        <form id="dnsForm" method="post" action="{{.admin_path}}/ssl/dns">
+    <section class="section-card mt-4" id="sslSettingsCard" aria-labelledby="ssl-settings-heading">
+        <h2 class="section-title" id="ssl-settings-heading">{{t $lang "admin.ssl.lets_encrypt_heading"}}</h2>
+        <form method="post" action="{{.admin_path}}/ssl">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-            <div class="form-group">
-                <label for="dnsProvider" class="form-label">{{t $lang "admin.ssl.dns_provider_label"}}</label>
-                <select id="dnsProvider" name="provider" class="form-select">
-                    <option value=""{{if not .dns_provider}} selected{{end}}>{{t $lang "admin.ssl.dns_provider_manual"}}</option>
-                    {{range .dns_providers}}<option value="{{.}}"{{if eq . $.dns_provider}} selected{{end}}>{{.}}</option>{{end}}
-                </select>
-            </div>
-
-            <div class="form-group">
-                <label for="dnsCredentials">{{t $lang "admin.ssl.dns_variable_name"}}={{t $lang "admin.ssl.dns_variable_value"}}</label>
-                <textarea id="dnsCredentials" name="credentials" rows="6" class="form-control" aria-describedby="dns-credentials-help">{{.dns_credentials_form}}</textarea>
-                <small id="dns-credentials-help">{{t $lang "admin.ssl.dns_variable_stored_hint"}}</small>
-            </div>
-
-            <div class="flex gap-sm mt-2">
-                <button type="button" class="btn btn-secondary" id="dnsVariableAdd" data-name-label="{{t $lang "admin.ssl.dns_variable_name"}}" data-value-label="{{t $lang "admin.ssl.dns_variable_value"}}">➕ {{t $lang "admin.ssl.dns_variable_add"}}</button>
-                <button type="button" class="btn btn-secondary" id="dnsCheckBtn">🧪 {{t $lang "admin.ssl.dns_check_action"}}</button>
-                <button type="submit" class="btn btn-primary" id="dnsSaveBtn">💾 {{t $lang "action.save"}}</button>
-            </div>
-            <p class="text-comment mt-2" id="dnsValidated" data-label="{{t $lang "admin.ssl.dns_validated_label"}}" role="status" aria-live="polite"></p>
+            <input type="hidden" name="enabled" value="false">
+            <label class="form-group-label"><input type="checkbox" name="enabled" value="true"{{if .ssl_enabled}} checked{{end}}> {{t $lang "admin.settings.ssl_enabled_toggle"}}</label>
+            <input type="hidden" name="letsencrypt.enabled" value="false">
+            <label class="form-group-label"><input type="checkbox" name="letsencrypt.enabled" value="true"{{if .letsencrypt_enabled}} checked{{end}}> {{t $lang "admin.ssl.auto_renewal_heading"}}</label>
+            <label for="settingsLetsEncryptEmail" class="form-group-label">{{t $lang "admin.ssl.contact_email_label"}}</label>
+            <input id="settingsLetsEncryptEmail" class="form-input" type="email" name="letsencrypt.email" value="{{.letsencrypt_email}}">
+            <label for="settingsChallenge" class="form-group-label">{{t $lang "admin.ssl.challenge_label"}}</label>
+            <select id="settingsChallenge" class="form-select input" name="letsencrypt.challenge">
+                <option value="http-01"{{if eq .letsencrypt_challenge "http-01"}} selected{{end}}>{{t $lang "admin.ssl.challenge_http01"}}</option>
+                <option value="tls-alpn-01"{{if eq .letsencrypt_challenge "tls-alpn-01"}} selected{{end}}>{{t $lang "admin.ssl.challenge_tlsalpn01"}}</option>
+                <option value="dns-01"{{if eq .letsencrypt_challenge "dns-01"}} selected{{end}}>{{t $lang "admin.ssl.challenge_dns01"}}</option>
+            </select>
+            <label for="dnsProvider" class="form-group-label">{{t $lang "admin.ssl.dns_provider_label"}}</label>
+            <select id="dnsProvider" class="form-select input" name="letsencrypt.dns_provider">
+                <option value="">{{t $lang "admin.ssl.dns_provider_manual"}}</option>
+                {{range .dns_providers}}<option value="{{.}}"{{if eq . $.dns_provider}} selected{{end}}>{{.}}</option>{{end}}
+            </select>
+            <label for="sslDomains" class="form-group-label">{{t $lang "admin.ssl.auto_renew_domains_label"}}</label>
+            <textarea id="sslDomains" name="domains" rows="3" class="form-textarea input">{{.ssl_domains}}</textarea>
+            <button type="submit" class="btn btn-primary">{{t $lang "action.save"}}</button>
         </form>
     </section>
 
-<textarea hidden id="admin-ssl-data">{"adminApiPath": {{.admin_api_path}}, "csrfToken": {{.csrf_token}}, "messages": {"load_failed": {{t $lang "admin.ssl.js.load_failed"}}, "obtained": {{t $lang "admin.ssl.js.obtained"}}, "renewed": {{t $lang "admin.ssl.js.renewed"}}, "valid": {{t $lang "admin.ssl.js.valid"}}, "request_failed": {{t $lang "admin.ssl.js.request_failed"}}, "check_variables": {{t $lang "admin.ssl.js.check_variables"}}, "confirm_renew": {{t $lang "admin.ssl.js.confirm_renew"}}, "no_certificate": {{t $lang "admin.ssl.js.no_certificate"}}, "subject": {{t $lang "admin.ssl.js.subject"}}, "issuer": {{t $lang "admin.ssl.js.issuer"}}, "valid_until": {{t $lang "admin.ssl.js.valid_until"}}, "days_remaining": {{t $lang "admin.ssl.js.days_remaining"}}}}</textarea>
-<script src="{{asset "/static/js/app.js"}}"></script>
+    <section class="section-card mt-4" id="dnsCard" aria-labelledby="admin_ssl-section-5">
+        <h2 class="section-title" id="admin_ssl-section-5">🧩 {{t $lang "admin.ssl.dns_heading"}}</h2>
+        <p class="text-muted mb-3">{{t $lang "admin.ssl.dns_intro"}}</p>
+
+        <form id="dnsForm" method="post" action="{{.admin_path}}/ssl/dns-credentials">
+            <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+            <div class="form-group" id="dnsVariables" aria-describedby="dns-credentials-help">
+                {{range .dns_credential_names}}
+                <div class="form-group">
+                    <label class="form-group-label" for="dns-credential-{{.}}">{{.}}</label>
+                    <input id="dns-credential-{{.}}" class="form-input" type="password" name="credential[{{.}}]" autocomplete="new-password" placeholder="********" aria-label="{{.}}">
+                    <input type="hidden"  value="{{.}}">
+                </div>
+                {{end}}
+            </div>
+            <small id="dns-credentials-help" class="form-group-help">{{t $lang "admin.ssl.dns_variable_stored_hint"}}</small>
+
+            <div class="cluster mt-2">
+                <label class="form-group-label"><input type="checkbox" name="clear"> Clear all stored credentials</label>
+                <label for="dnsCurrentPassword" class="form-group-label">{{t $lang "profile.current_password_label"}}</label>
+                <input id="dnsCurrentPassword" class="form-input" type="password" name="current_password" autocomplete="current-password" required>
+                <button type="button" class="btn btn-secondary" id="dnsVariableAdd" data-name-label="{{t $lang "admin.ssl.dns_variable_name"}}" data-value-label="{{t $lang "admin.ssl.dns_variable_value"}}">➕ {{t $lang "admin.ssl.dns_variable_add"}}</button>
+                <button type="submit" class="btn btn-primary" id="dnsSaveBtn">💾 {{t $lang "action.save"}}</button>
+            </div>
+            <p class="text-muted mt-2" id="dnsValidated" data-label="{{t $lang "admin.ssl.dns_validated_label"}}" role="status" aria-live="polite"></p>
+        </form>
+    </section>
+
+<textarea hidden id="admin-ssl-data">{"adminApiPath": {{.admin_api_path}}, "csrfToken": {{.csrf_token}}, "messages": {"load_failed": {{t $lang "admin.ssl.js.load_failed"}}, "obtained": {{t $lang "admin.ssl.js.obtained"}}, "renewed": {{t $lang "admin.ssl.js.renewed"}}, "valid": {{t $lang "admin.ssl.js.valid"}}, "request_failed": {{t $lang "admin.ssl.js.request_failed"}}, "dns_saved": {{t $lang "success.admin.ssl.dns_saved"}}, "check_variables": {{t $lang "admin.ssl.js.check_variables"}}, "confirm_renew": {{t $lang "admin.ssl.js.confirm_renew"}}, "no_certificate": {{t $lang "admin.ssl.js.no_certificate"}}, "subject": {{t $lang "admin.ssl.js.subject"}}, "issuer": {{t $lang "admin.ssl.js.issuer"}}, "valid_until": {{t $lang "admin.ssl.js.valid_until"}}, "days_remaining": {{t $lang "admin.ssl.js.days_remaining"}}}}</textarea>
 
 {{template "admin_footer" .}}
 {{end}}

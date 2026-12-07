@@ -15,17 +15,35 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 )
 
-// ServeAccentCSS emits theme-specific primary colors for a configured accent.
-func ServeAccentCSS(w http.ResponseWriter, r *http.Request) {
-	cfg := config.GetGlobalConfig()
-	if cfg == nil || !validAccent(cfg.Web.UI.Accent) {
-		http.NotFound(w, r)
-		return
+// ServeRuntimeCSS renders configuration-derived tokens with an input ETag.
+func ServeRuntimeCSS(w http.ResponseWriter, r *http.Request) {
+	duration, warningDuration := 3, 5
+	accentCSS := ""
+	if cfg := config.GetGlobalConfig(); cfg != nil {
+		duration = cfg.Server.Notifications.WebUI.Duration
+		warningDuration = cfg.Server.Notifications.WebUI.WarningDuration
+		if config.IsValidAccentColor(cfg.Web.UI.Accent) {
+			dark, light := accentForBackground(cfg.Web.UI.Accent, "#282a36"), accentForBackground(cfg.Web.UI.Accent, "#ffffff")
+			accentCSS = fmt.Sprintf(":root{--color-primary:%s;--color-primary-bg:%s}html.theme-light{--color-primary:%s;--color-primary-bg:%s}@media(prefers-color-scheme:light){html.theme-auto{--color-primary:%s;--color-primary-bg:%s}}", dark, rgba(dark, .15), light, rgba(light, .12), light, rgba(light, .12))
+		}
 	}
-	dark, light := accentForBackground(cfg.Web.UI.Accent, "#282a36"), accentForBackground(cfg.Web.UI.Accent, "#ffffff")
+	if duration < 0 || duration > 60 {
+		duration = 3
+	}
+	if warningDuration < 0 || warningDuration > 60 {
+		warningDuration = 5
+	}
+	css := fmt.Sprintf("@layer tokens{:root{--toast-duration:%ds;--toast-duration-warning:%ds}%s}\n", duration, warningDuration, accentCSS)
+	digest := sha256.Sum256([]byte(css))
+	etag := `"` + hex.EncodeToString(digest[:]) + `"`
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=300")
-	_, _ = fmt.Fprintf(w, ":root{--color-primary:%s;--color-primary-bg:%s}\nhtml.theme-light{--color-primary:%s;--color-primary-bg:%s}\n@media(prefers-color-scheme:light){html.theme-auto{--color-primary:%s;--color-primary-bg:%s}}\n", dark, rgba(dark, .15), light, rgba(light, .12), light, rgba(light, .12))
+	w.Header().Set("ETag", etag)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write([]byte(css))
 }
 
 // ServeBrandingAsset serves one validated local branding image.
@@ -77,14 +95,6 @@ func ServeBrandingAsset(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Length", fmt.Sprint(len(content)))
 	_, _ = w.Write(content)
-}
-
-func validAccent(value string) bool {
-	if len(value) != 7 || value[0] != '#' {
-		return false
-	}
-	_, err := strconv.ParseUint(value[1:], 16, 24)
-	return err == nil
 }
 
 func accentForBackground(accent, background string) string {

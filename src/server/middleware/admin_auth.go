@@ -43,6 +43,7 @@ func RequireAdminAuth() func(http.Handler) http.Handler {
 			// Check for admin session
 			sessionCookie, err := r.Cookie(AdminSessionCookieName())
 			if err != nil || sessionCookie.Value == "" {
+				recordAnonymousAdminAction(r)
 				redirectAdminUnauthenticated(w, r)
 				return
 			}
@@ -102,6 +103,7 @@ func RequireAdminAuth() func(http.Handler) http.Handler {
 
 			if err != nil || idleExpired || !dbtime.IsAfter(activity.ExpiresAt, now) {
 				// Invalid or expired session
+				recordAnonymousAdminAction(r)
 				if idleExpired {
 					_ = (&model.AdminSessionModel{Store: db}).DeleteSession(session)
 				}
@@ -181,6 +183,7 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 		// Verify the stored credentials and update last_login together so a
 		// successful authentication cannot race a credential change.
 		var adminID int
+		accountLocked := false
 		credentialsInvalid := errors.New("invalid admin credentials")
 		if store == nil {
 			RenderHTML(w, r, http.StatusServiceUnavailable, "admin/login.tmpl", map[string]interface{}{
@@ -192,12 +195,19 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 		}
 		err := store.Write(r.Context(), func(tx *sql.Tx) error {
 			var passwordHash string
+			var lockedUntil sql.NullString
 			if err := tx.QueryRowContext(r.Context(), `
-				SELECT id, password_hash
+				SELECT id, password_hash, lockout_until
 				FROM admins
 				WHERE username = ? AND is_active = 1
-			`, username).Scan(&adminID, &passwordHash); err != nil {
+			`, username).Scan(&adminID, &passwordHash, &lockedUntil); err != nil {
 				return err
+			}
+			if lockedUntil.Valid {
+				if until, ok := dbtime.ParseStoredTimestamp(lockedUntil.String); ok && until.After(time.Now()) {
+					accountLocked = true
+					return credentialsInvalid
+				}
 			}
 			if !verifyPasswordHash(password, passwordHash) {
 				return credentialsInvalid
@@ -207,6 +217,11 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 		})
 
 		if err == sql.ErrNoRows || errors.Is(err, credentialsInvalid) {
+			if adminID > 0 && !accountLocked {
+				if lockErr := model.RecordAccountLoginFailure(store, model.OwnerTypeAdmin, int64(adminID), time.Now()); lockErr != nil {
+					log.Printf("WARNING: failed to record administrator lockout attempt: %v", lockErr)
+				}
+			}
 			// Admin not found - generic error to prevent enumeration
 			RenderHTML(w, r, http.StatusUnauthorized, "admin/login.tmpl", map[string]interface{}{
 				"error": "Invalid credentials",
@@ -228,6 +243,9 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 				"version": version,
 			})
 			return
+		}
+		if clearErr := model.ClearAccountLoginFailures(store, model.OwnerTypeAdmin, int64(adminID), time.Now()); clearErr != nil {
+			log.Printf("WARNING: failed to clear administrator lockout attempts: %v", clearErr)
 		}
 
 		// Calculate expiry time

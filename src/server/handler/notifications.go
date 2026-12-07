@@ -7,14 +7,16 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
-	"github.com/webappsgo/wthr/src/util"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -320,6 +322,91 @@ func (h *NotificationHandler) DeleteNotification(w http.ResponseWriter, r *http.
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
 }
 
+// MarkAsReadForm handles the no-JavaScript notification read action.
+func (h *NotificationHandler) MarkAsReadForm(w http.ResponseWriter, r *http.Request) {
+	if !middleware.ValidateCSRFRequest(r) {
+		RespondError(w, r, http.StatusForbidden, ErrForbidden, "CSRF validation failed")
+		return
+	}
+	userID, ok := authedUserID(r)
+	if !ok {
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
+		return
+	}
+	notificationID := notificationIDFromRequest(r)
+	if notificationID == "" {
+		BadRequest(w, r, Translate(r, "errors.user.notifications.notification_id_required"))
+		return
+	}
+	result, err := database.ExecContext(r.Context(), h.DB, database.TimeoutWrite,
+		"UPDATE user_notifications SET read = 1 WHERE id = ? AND user_id = ?", notificationID, userID)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_mark_notification_as_read"))
+		return
+	}
+	if affected, err := result.RowsAffected(); err != nil {
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_mark_notification_as_read"))
+		return
+	} else if affected == 0 {
+		NotFound(w, r, Translate(r, "errors.notifications.core.notification_not_found"))
+		return
+	}
+	h.redirectNotificationsForm(w, r)
+}
+
+// MarkAllAsReadForm handles the no-JavaScript mark-all-read action.
+func (h *NotificationHandler) MarkAllAsReadForm(w http.ResponseWriter, r *http.Request) {
+	if !middleware.ValidateCSRFRequest(r) {
+		RespondError(w, r, http.StatusForbidden, ErrForbidden, "CSRF validation failed")
+		return
+	}
+	userID, ok := authedUserID(r)
+	if !ok {
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
+		return
+	}
+	if _, err := database.ExecContext(r.Context(), h.DB, database.TimeoutWrite,
+		"UPDATE user_notifications SET read = 1 WHERE user_id = ? AND read = 0", userID); err != nil {
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_mark_notifications_as_read"))
+		return
+	}
+	h.redirectNotificationsForm(w, r)
+}
+
+// ClearAllForm clears the signed-in user's notification center only.
+func (h *NotificationHandler) ClearAllForm(w http.ResponseWriter, r *http.Request) {
+	if !middleware.ValidateCSRFRequest(r) {
+		RespondError(w, r, http.StatusForbidden, ErrForbidden, "CSRF validation failed")
+		return
+	}
+	userID, ok := authedUserID(r)
+	if !ok {
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
+		return
+	}
+	if _, err := database.ExecContext(r.Context(), h.DB, database.TimeoutWrite,
+		"DELETE FROM user_notifications WHERE user_id = ?", userID); err != nil {
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_delete_notification"))
+		return
+	}
+	h.redirectNotificationsForm(w, r)
+}
+
+func notificationIDFromRequest(r *http.Request) string {
+	if id := chi.URLParam(r, "notification_id"); id != "" {
+		return id
+	}
+	return chi.URLParam(r, "id")
+}
+
+func (h *NotificationHandler) redirectNotificationsForm(w http.ResponseWriter, r *http.Request) {
+	destination := "/users/notifications"
+	if r.URL.Query().Get("unread") == "true" {
+		destination += "?unread=true"
+	}
+	http.Redirect(w, r, destination, http.StatusSeeOther)
+}
+
 // isValidNotificationType reports whether notifType is one of the five values
 // the user_notifications.type CHECK constraint accepts. Writing anything else
 // aborts the INSERT at the database level, so it is rejected here first.
@@ -362,11 +449,103 @@ func (h *NotificationHandler) CreateNotification(userID int, notifType, title, m
 
 // ShowNotificationsPage renders the notifications page
 func (h *NotificationHandler) ShowNotificationsPage(w http.ResponseWriter, r *http.Request) {
+	userID, ok := authedUserID(r)
+	if !ok {
+		http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+		return
+	}
+	page, limit := notificationPageQuery(r)
+	unreadOnly := r.URL.Query().Get("unread") == "true"
+	userNotificationModel := &model.UserNotificationModel{Store: h.DB}
+	var records []*model.Notification
+	var total int
+	var err error
+	if unreadOnly {
+		records, err = userNotificationModel.GetUnread(userID)
+		if err == nil {
+			total = len(records)
+			start := (page - 1) * limit
+			if start >= total {
+				records = nil
+			} else {
+				end := start + limit
+				if end > total {
+					end = total
+				}
+				records = records[start:end]
+			}
+		}
+	} else {
+		var stats *model.NotificationStatistics
+		stats, err = userNotificationModel.GetStatistics(userID)
+		if err == nil {
+			total = stats.Total
+			records, err = userNotificationModel.GetByUserID(userID, limit, (page-1)*limit)
+		}
+	}
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
+		return
+	}
+	notifications := make([]Notification, 0, limit)
+	for _, record := range records {
+		var recordUserID int
+		if record.UserID != nil {
+			recordUserID = *record.UserID
+		}
+		item := Notification{
+			ID: record.ID, UserID: recordUserID, Type: string(record.Type), Display: string(record.Display),
+			Title: record.Title, Message: record.Message, Read: record.Read, Dismissed: record.Dismissed, CreatedAt: record.CreatedAt,
+		}
+		if record.Action != nil {
+			item.Link = safeNotificationLink(record.Action.URL)
+		}
+		notifications = append(notifications, item)
+	}
 	userRole := reqctx.GetString(r.Context(), "user_role")
+	NegotiateResponse(w, r, "page/notifications.tmpl", map[string]interface{}{
+		"IsAdmin":       userRole == "admin",
+		"title":         Translate(r, "notifications.notifications_page_title"),
+		"page":          "notifications",
+		"notifications": notifications,
+		"total":         total,
+		"page_number":   page,
+		"page_size":     limit,
+		"unread_only":   unreadOnly,
+		"has_previous":  page > 1,
+		"has_next":      page*limit < total,
+	})
+}
 
-	NegotiateResponse(w, r, "page/notifications.tmpl", util.TemplateData(r, map[string]interface{}{
-		"IsAdmin": userRole == "admin",
-		"title":   Translate(r, "notifications.notifications_page_title"),
-		"page":    "notifications",
-	}))
+func notificationPageQuery(r *http.Request) (int, int) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit < 1 || limit > maxNotificationPageSize {
+		limit = defaultNotificationPageSize
+	}
+	return page, limit
+}
+
+func safeNotificationLink(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" || strings.ContainsAny(value, "\\\r\n") {
+		return ""
+	}
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return ""
+	}
+	if parsed.IsAbs() {
+		if (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" {
+			return value
+		}
+		return ""
+	}
+	if strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "//") {
+		return value
+	}
+	return ""
 }

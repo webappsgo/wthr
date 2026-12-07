@@ -1,26 +1,14 @@
-<!DOCTYPE html>
-<html lang="{{if .server.Lang}}{{.server.Lang}}{{else}}en{{end}}" dir="{{if eq (printf "%v" .server.Lang) "ar"}}rtl{{else}}ltr{{end}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="robots" content="noindex, nofollow">
-    <title>{{.Title}}</title>
-    <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/public.css"}}">
-    <script src="{{asset "/static/js/app.js"}}" defer></script>
-</head>
-<body>
-<a href="#main-content" class="skip-link">{{t .server.Lang "aria.skip_to_main"}}</a>
-<a href="#navigation" class="skip-link">{{t .server.Lang "aria.skip_to_nav"}}</a>
+{{template "head" .}}
+
+
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-sm">
     <div class="login-container">
         <div class="login-card setup-card">
             <div class="login-header">
                 <header class="page-header"><h1 class="page-title">{{t .server.Lang "setup.services_title"}}</h1></header>
-                <p class="login-subtitle">{{t .server.Lang "setup.services_step_subtitle"}}</p>
+                <p class="login-subtitle login-header-description">{{t .server.Lang "setup.services_step_subtitle"}}</p>
             </div>
 
             <div class="setup-progress">
@@ -28,25 +16,26 @@
                     <div class="progress-fill progress-fill--step-5"></div>
                 </div>
                 <div class="progress-steps">
-                    <span class="step completed">{{t .server.Lang "setup.step_admin"}}</span>
-                    <span class="step completed">{{t .server.Lang "setup.step_api_token"}}</span>
-                    <span class="step completed">{{t .server.Lang "setup.step_server"}}</span>
-                    <span class="step completed">{{t .server.Lang "setup.step_security"}}</span>
-                    <span class="step active">{{t .server.Lang "setup.step_services"}}</span>
+                    <span class="step" data-step-state="complete">{{t .server.Lang "setup.step_admin"}}</span>
+                    <span class="step" data-step-state="complete">{{t .server.Lang "setup.step_api_token"}}</span>
+                    <span class="step" data-step-state="complete">{{t .server.Lang "setup.step_server"}}</span>
+                    <span class="step" data-step-state="complete">{{t .server.Lang "setup.step_security"}}</span>
+                    <span class="step" aria-current="step">{{t .server.Lang "setup.step_services"}}</span>
                     <span class="step">{{t .server.Lang "setup.step_complete"}}</span>
                 </div>
             </div>
 
             <div class="login-info">
-                <p>{{t .server.Lang "setup.services_intro"}}</p>
+                <p class="login-info-text">{{t .server.Lang "setup.services_intro"}}</p>
             </div>
 
             {{ if .error }}
             <div class="error-message" role="alert">{{ .error }}</div>
             {{ end }}
 
-            <form method="POST" action="" id="services-form" autocomplete="off">
+            <form method="POST" action="{{.admin_path}}/setup/services" id="services-form" autocomplete="off">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                <input type="hidden" name="setup_token" value="{{.SetupToken}}">
 
                 <div class="service-option">
                     <label class="checkbox-label">
@@ -59,58 +48,50 @@
                     </label>
                     <p class="form-hint">{{t .server.Lang "setup.services_enable_ssl_hint"}}</p>
 
-                    <div id="ssl-options" class="sub-options hidden">
+                    <div id="ssl-options" class="sub-options" hidden>
                         <div class="form-group">
-                            <label class="form-label" for="ssl_domain">{{t .server.Lang "setup.services_ssl_domain_label"}}</label>
+                            <label class="form-label form-group-label" for="ssl_domain">{{t .server.Lang "setup.services_ssl_domain_label"}}</label>
                             <input type="text"
                                    id="ssl_domain"
                                    name="ssl_domain"
-                                   class="form-input"
+                                   class="form-input input"
                                    value="{{ .DefaultDomain }}"
                                    placeholder="example.com">
-                            <small class="form-hint">{{t .server.Lang "setup.services_ssl_domain_hint"}}</small>
+                            <small class="form-hint form-group-help">{{t .server.Lang "setup.services_ssl_domain_hint"}}</small>
                         </div>
                         <div class="form-group">
-                            <label class="form-label" for="ssl_email">{{t .server.Lang "setup.services_ssl_email_label"}}</label>
+                            <label class="form-label form-group-label" for="ssl_email">{{t .server.Lang "setup.services_ssl_email_label"}}</label>
                             <input type="email"
                                    id="ssl_email"
                                    name="ssl_email"
-                                   class="form-input"
+                                   class="form-input input"
                                    value="{{ .AdminEmail }}"
                                    placeholder="admin@example.com">
-                            <small class="form-hint">{{t .server.Lang "setup.services_ssl_email_hint"}}</small>
+                            <small class="form-hint form-group-help">{{t .server.Lang "setup.services_ssl_email_hint"}}</small>
                         </div>
                     </div>
                 </div>
 
+                <input type="hidden" name="enable_multiuser" value="true">
                 <div class="service-option">
-                    <label class="checkbox-label">
-                        <input type="checkbox"
-                               id="enable_multiuser"
-                               name="enable_multiuser"
-                               value="true"
-                               data-toggle-target="#multiuser-options">
-                        <span>{{t .server.Lang "setup.services_enable_multiuser_label"}}</span>
-                    </label>
+                    <h2 class="section-header-title">{{t .server.Lang "setup.services_enable_multiuser_label"}}</h2>
                     <p class="form-hint">{{t .server.Lang "setup.services_enable_multiuser_hint"}}</p>
 
-                    <div id="multiuser-options" class="sub-options hidden">
-                        <div class="form-group">
-                            <label class="form-label" for="registration_mode">{{t .server.Lang "setup.services_registration_mode_label"}}</label>
-                            <select id="registration_mode" name="registration_mode" class="form-input">
-                                <option value="open" selected>{{t .server.Lang "setup.services_registration_mode_open"}}</option>
-                                <option value="private">{{t .server.Lang "setup.services_registration_mode_private"}}</option>
-                            </select>
-                        </div>
+                    <div class="form-group">
+                        <label class="form-label form-group-label" for="registration_mode">{{t .server.Lang "setup.services_registration_mode_label"}}</label>
+                        <select id="registration_mode" name="registration_mode" class="form-input input">
+                            <option value="open" selected>{{t .server.Lang "setup.services_registration_mode_open"}}</option>
+                            <option value="private">{{t .server.Lang "setup.services_registration_mode_private"}}</option>
+                        </select>
                     </div>
                 </div>
 
                 {{ if .TorAvailable }}
                 <div class="service-option">
                     <div class="service-status">
-                        <span class="status-badge status-active">{{t .server.Lang "setup.services_auto_enabled_badge"}}</span>
+                        <span class="status-badge status-ok">{{t .server.Lang "setup.services_auto_enabled_badge"}}</span>
                     </div>
-                    <label class="checkbox-label disabled">
+                    <label class="checkbox-label">
                         <input type="checkbox" checked disabled>
                         <span>{{t .server.Lang "setup.services_tor_label"}}</span>
                     </label>
@@ -121,12 +102,15 @@
                 </div>
                 {{ end }}
 
-                <button type="submit" id="submit-btn" class="btn-login" data-loading-label="{{t .server.Lang "setup.services_completing_button"}}">{{t .server.Lang "setup.services_complete_button"}}</button>
+                <button type="submit" id="submit-btn" class="btn-login" data-loading-text="{{t .server.Lang "setup.services_completing_button"}}">{{t .server.Lang "setup.services_complete_button"}}</button>
             </form>
 
-            <div class="setup-skip">
-                <a href="?skip=true" class="text-comment">{{t .server.Lang "setup.services_skip_step"}}</a>
-            </div>
+            <form method="POST" action="{{.admin_path}}/setup/services" class="setup-skip">
+                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                <input type="hidden" name="setup_token" value="{{.SetupToken}}">
+                <input type="hidden" name="skip" value="true">
+                <button type="submit" class="btn btn-ghost setup-skip-link">{{t .server.Lang "setup.services_skip_step"}}</button>
+            </form>
         </div>
 
         {{ if .version }}
@@ -138,4 +122,6 @@
 
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}

@@ -8,16 +8,36 @@
     <header class="page-header"><h1 class="page-title">{{t $lang "admin.cluster_nodes.title"}}</h1></header>
     <p class="admin-page-intro">{{t $lang "admin.cluster_nodes.intro"}}</p>
   </div>
+  {{if .cluster_api_key_configured}}<p class="alert alert-warning" role="status">CLUSTER_API_KEY is enabled: a non-expiring, unlimited global admin key. Not recommended; remove it when automation no longer needs it. <a href="{{$ap}}/nodes/settings">Review node settings</a></p>{{end}}
 
   <section class="admin-section" aria-labelledby="cluster-nodes-list-heading">
     <div class="section-header">
-      <h2 id="cluster-nodes-list-heading">{{t $lang "admin.cluster_nodes.list_heading"}}</h2>
+      <h2 id="cluster-nodes-list-heading" class="section-header-title">{{t $lang "admin.cluster_nodes.list_heading"}}</h2>
     </div>
+    {{if .nodes}}
+    <div class="table-wrapper">
+      <table class="table">
+        <thead><tr><th scope="col">{{t $lang "admin.cluster_nodes.node_name"}}</th><th scope="col">{{t $lang "admin.cluster_nodes.status"}}</th><th scope="col">{{t $lang "admin.cluster_nodes.uptime"}}</th><th scope="col">{{t $lang "admin.cluster_nodes.version"}}</th><th scope="col">{{t $lang "admin.cluster_nodes.last_seen"}}</th></tr></thead>
+        <tbody>
+          {{range .nodes}}
+          <tr>
+            <th scope="row"><div class="stack"><a href="{{$ap}}/nodes/{{.ID}}">{{.Name}}</a><small class="text-muted">{{.ID}}</small></div></th>
+            <td><span class="status-badge status-{{.Status}}">{{t $lang (printf "admin.cluster_nodes.%s" .Status)}}</span></td>
+            <td>{{.Uptime}}</td>
+            <td>{{if .Metadata.Version}}{{.Metadata.Version}}{{else}}Unknown{{end}}</td>
+            <td>{{if .HasHeartbeat}}{{call $.formatTimestamp .LastHeartbeat "datetime-zone"}}{{else}}Unknown{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
     <div class="empty-state">
-      <p class="empty-state__icon" aria-hidden="true">&#128421;</p>
-      <h3 class="empty-state__title">{{t $lang "admin.cluster_nodes.empty_title"}}</h3>
-      <p class="empty-state__message">{{t $lang "admin.cluster_nodes.empty_message"}}</p>
-      <a class="btn btn-primary" href="{{$ap}}/cluster/add">{{t $lang "admin.cluster_nodes.empty_action"}}</a>
+      <p class="empty-state-icon" aria-hidden="true">&#128421;</p>
+      <h3 class="empty-state-title">{{t $lang "admin.cluster_nodes.empty_title"}}</h3>
+      <p class="empty-state-message">{{t $lang "admin.cluster_nodes.empty_message"}}</p>
+      <a class="btn btn-primary" href="{{$ap}}/nodes/add">{{t $lang "admin.cluster_nodes.empty_action"}}</a>
     </div>
+    {{end}}
   </section>
 {{template "admin_footer" .}}

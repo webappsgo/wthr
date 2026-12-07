@@ -1,0 +1,27 @@
+{{template "head" .}}
+{{template "admin_header" .}}
+{{- $path := .admin_path -}}
+<div class="page-admin">
+  <header class="page-header"><h1 class="page-title">Breach management</h1><p class="admin-page-intro">Breach response records and aggregate notification status.</p></header>
+  {{template "flash" .}}
+  <section class="admin-section" aria-labelledby="breaches-heading"><h2 id="breaches-heading">Breach history</h2>
+    {{if .breaches}}<div class="table-wrapper"><table class="table"><thead><tr><th scope="col">Summary</th><th scope="col">Severity</th><th scope="col">Status</th><th scope="col">Discovered</th><th scope="col">Deadline</th></tr></thead><tbody>{{range .breaches}}<tr><td><a href="{{$path}}/compliance/breaches/{{.ID}}">{{.Summary}}</a></td><td>{{.Severity}}</td><td>{{.Status}}</td><td>{{.DiscoveredAt.Format "2006-01-02 15:04 UTC"}}</td><td>{{.NotifyDeadline.Format "2006-01-02 15:04 UTC"}}</td></tr>{{end}}</tbody></table></div>{{else}}<p>No breaches have been reported.</p>{{end}}
+  </section>
+  <section class="admin-section" aria-labelledby="new-breach-heading"><h2 id="new-breach-heading">Report a breach</h2>
+    <form method="post" action="{{$path}}/compliance/breaches">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <div class="form-group"><label for="breach-severity">Severity</label><select id="breach-severity" name="severity" required><option value="">Choose severity</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select></div>
+      <div class="form-group"><label for="breach-type">Type</label><input id="breach-type" name="type" type="text" maxlength="120" required></div>
+      <div class="form-group"><label for="breach-summary">Summary</label><input id="breach-summary" name="summary" type="text" maxlength="500" required></div>
+      <div class="form-group"><label for="breach-description">Description</label><textarea id="breach-description" name="description" maxlength="10000" required></textarea></div>
+      <fieldset class="form-group"><legend>Affected data</legend><label class="check"><input type="checkbox" name="affected_data" value="credentials"> Credentials</label><label class="check"><input type="checkbox" name="affected_data" value="email"> Email</label><label class="check"><input type="checkbox" name="affected_data" value="profile"> Profile</label><label class="check"><input type="checkbox" name="affected_data" value="consent"> Consent</label><label class="check"><input type="checkbox" name="affected_data" value="location"> Location</label><label class="check"><input type="checkbox" name="affected_data" value="activity"> Activity</label></fieldset>
+      <div class="form-group"><label for="detection-method">Detection method</label><select id="detection-method" name="detection_method" required><option value="manual">Manual</option><option value="automated">Automated</option><option value="external">External report</option></select></div>
+      <div class="form-group"><label for="occurred-at">Occurred at</label><input id="occurred-at" name="occurred_at" type="datetime-local" required></div>
+      <div class="form-group"><label for="discovered-at">Discovered at</label><input id="discovered-at" name="discovered_at" type="datetime-local" required></div>
+      <div class="form-group"><label for="affected-count">Estimated affected users</label><input id="affected-count" name="affected_count" type="number" min="0" value="0"></div>
+      <div class="form-group"><label for="containment">Containment notes</label><textarea id="containment" name="containment" maxlength="4000"></textarea></div>
+      <button class="btn btn-primary" type="submit">Report breach</button>
+    </form>
+  </section>
+</div>
+{{template "admin_footer" .}}

@@ -11,12 +11,12 @@
 
   <section class="admin-section" aria-labelledby="audit-entries-heading">
     <div class="section-header">
-      <h2 id="audit-entries-heading">{{t $lang "admin.audit.entries_heading"}}</h2>
+      <h2 id="audit-entries-heading" class="section-header-title">{{t $lang "admin.audit.entries_heading"}}</h2>
     </div>
     <div class="empty-state">
-      <p class="empty-state__icon" aria-hidden="true">&#128203;</p>
-      <h3 class="empty-state__title">{{t $lang "admin.audit.empty_title"}}</h3>
-      <p class="empty-state__message">{{t $lang "admin.audit.empty_message"}}</p>
+      <p class="empty-state-icon" aria-hidden="true">&#128203;</p>
+      <h3 class="empty-state-title">{{t $lang "admin.audit.empty_title"}}</h3>
+      <p class="empty-state-message">{{t $lang "admin.audit.empty_message"}}</p>
       <a class="btn btn-primary" href="{{$ap}}/logs">{{t $lang "admin.audit.empty_action"}}</a>
     </div>
   </section>

@@ -1,8 +1,8 @@
 {
-  "name": "Weather Service",
+  "name": "Weather",
   "short_name": "Weather",
   "description": "Beautiful weather forecasts, moon phases, earthquakes, and hurricane tracking",
-  "start_url": "/",
+  "start_url": "/?source=pwa",
   "display": "standalone",
   "background_color": "#282a36",
   "theme_color": "#bd93f9",

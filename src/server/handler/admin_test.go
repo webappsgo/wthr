@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,10 +109,16 @@ func TestAdminHandler_ListUsers(t *testing.T) {
 func TestAdminHandler_CreateUser(t *testing.T) {
 	t.Run("success creates user", func(t *testing.T) {
 		h, _, _ := newAdminTestHandler(t)
+		previousConfig := config.GetGlobalConfig()
+		cfg := &config.AppConfig{}
+		cfg.Server.PublicOrigin = "https://configured.example.org"
+		config.SetGlobalConfig(cfg)
+		t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+		t.Setenv("PUBLIC_ORIGIN", "https://environment-alias.example.org")
+		t.Setenv("DOMAIN", "https://domain-alias.example.org/path")
 		body := map[string]interface{}{
 			"username": "bobsmith",
 			"email":    "bob@example.com",
-			"password": "password123",
 			"role":     "user",
 		}
 		r, w := newTestContextJSON(t, http.MethodPost, "/api/v1/server/administration/users", body)
@@ -118,6 +126,19 @@ func TestAdminHandler_CreateUser(t *testing.T) {
 
 		if w.Code != http.StatusCreated {
 			t.Fatalf("status = %d, want 201; body=%s", w.Code, w.Body.String())
+		}
+		var response struct {
+			ID            int64  `json:"id"`
+			Email         string `json:"email"`
+			Status        string `json:"status"`
+			ActivationURL string `json:"activation_url"`
+			Delivery      string `json:"delivery"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if response.ID == 0 || response.Email != "b*b@e******.com" || response.Status != "pending_activation" || !strings.HasPrefix(response.ActivationURL, "https://configured.example.org/") || response.Delivery != "unavailable" {
+			t.Fatalf("unexpected activation response: %+v", response)
 		}
 	})
 
@@ -136,7 +157,6 @@ func TestAdminHandler_CreateUser(t *testing.T) {
 		body := map[string]interface{}{
 			"username": "a_b", // underscore is not allowed - fails ValidateUsername
 			"email":    "ab@example.com",
-			"password": "password123",
 			"role":     "user",
 		}
 		r, w := newTestContextJSON(t, http.MethodPost, "/api/v1/server/administration/users", body)
@@ -449,7 +469,7 @@ func TestAdminHandler_ListTokens_AdminWideView_ReturnsTokensAcrossUsers(t *testi
 		{frank.ID, "hash-frank", "frank token"},
 		{grace.ID, "hash-grace", "grace token"},
 	} {
-		if _, err := usersDB.Exec(`INSERT INTO tokens (owner_type, owner_id, token_hash, token_prefix, name) VALUES ('user', ?, ?, 'usr_', ?)`,
+		if _, err := usersDB.Exec(`INSERT INTO tokens (owner_type, owner_id, token_hash, token_prefix, token_last4, name) VALUES ('user', ?, ?, 'usr_', '1234', ?)`,
 			seed.userID, seed.hash, seed.name); err != nil {
 			t.Fatalf("seed token for user %d: %v", seed.userID, err)
 		}
@@ -643,10 +663,8 @@ func TestAdminHandler_GetScheduledTasksReturnsCanonicalRows(t *testing.T) {
 	}
 }
 
-// TestAdminHandler_ShowSettingsPage_RedirectBranches covers the three
-// pre-render redirect/error paths (missing admin_id, wrong-typed admin_id,
-// admin lookup failure). The success path renders an HTML template and is
-// intentionally not exercised here (see coverage gaps in final report).
+// TestAdminHandler_ShowSettingsPage_RedirectBranches covers missing, invalid,
+// and unknown admin identities before the page is rendered.
 func TestAdminHandler_ShowSettingsPage_RedirectBranches(t *testing.T) {
 	t.Run("missing admin_id redirects", func(t *testing.T) {
 		h, _, _ := newAdminTestHandler(t)
@@ -676,4 +694,109 @@ func TestAdminHandler_ShowSettingsPage_RedirectBranches(t *testing.T) {
 			t.Fatalf("status = %d, want 302; body=%s", w.Code, w.Body.String())
 		}
 	})
+}
+
+func TestAdminHandler_ShowSettingsPageRendersStoredAdminAndSettings(t *testing.T) {
+	h, _, usersDB := newAdminTestHandler(t)
+	previousConfig := config.GetGlobalConfig()
+	config.SetGlobalConfig(nil)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+	admin, err := (&models.AdminModel{Store: storeForDB(usersDB)}).CreateAdminAccount("settings-admin", "settings-admin@example.com", "fixture-password-for-settings-test", true)
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	previousRenderer := middleware.RenderHTML
+	var renderedTemplate string
+	var renderedData map[string]interface{}
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
+		w.WriteHeader(status)
+		renderedTemplate = name
+		renderedData = data
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	r, w := newTestContext(http.MethodGet, "/server/administration/settings")
+	r = withReqCtxValue(r, "admin_id", int(admin.ID))
+	h.ShowSettingsPage(w, r)
+	if w.Code != http.StatusOK || renderedTemplate != "admin/admin_settings.tmpl" {
+		t.Fatalf("status/template = %d/%q, want 200/admin/admin_settings.tmpl", w.Code, renderedTemplate)
+	}
+	if renderedData["user"].(*models.Admin).ID != admin.ID {
+		t.Fatalf("rendered admin = %#v, want id %d", renderedData["user"], admin.ID)
+	}
+	settings, ok := renderedData["settings"].(map[string]interface{})
+	if !ok || settings["server_title"] != "Weather" || settings["server_port"] != 64580 || settings["security_session_timeout"] != 2592000 {
+		t.Fatalf("rendered settings = %#v, want default server and security values", renderedData["settings"])
+	}
+}
+
+func TestAdminHandlerOwnTokenListRotateAndRevoke(t *testing.T) {
+	h, _, usersDB := newAdminTestHandler(t)
+	admin, err := (&models.AdminModel{Store: storeForDB(usersDB)}).CreateAdminAccount("own-token-admin", "own-token@example.com", "fixture-password-for-token-test", true)
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	tokens := &models.TokenModelV2{Store: storeForDB(usersDB)}
+	original, err := tokens.CreateToken(models.OwnerTypeAdmin, admin.ID, "integration token", models.ScopeRead, 0)
+	if err != nil {
+		t.Fatalf("create admin token: %v", err)
+	}
+
+	listRequest, listResponse := newTestContext(http.MethodGet, "/api/v1/server/administration/me/tokens")
+	listRequest.Header.Set("Accept", "application/json")
+	listRequest = withAdminID(listRequest, int(admin.ID))
+	h.ListOwnAdminTokens(listResponse, listRequest)
+	if listResponse.Code != http.StatusOK || strings.Contains(listResponse.Body.String(), original.Token) || strings.Contains(listResponse.Body.String(), original.TokenHash) {
+		t.Fatalf("token list response = %d %s; secret material must not be returned", listResponse.Code, listResponse.Body.String())
+	}
+	var listed []models.Token
+	if err := json.Unmarshal(listResponse.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode listed tokens: %v", err)
+	}
+	foundOriginal := false
+	for _, listedToken := range listed {
+		if listedToken.ID == original.ID {
+			foundOriginal = true
+		}
+		if listedToken.Token != "" || listedToken.TokenHash != "" {
+			t.Fatalf("listed token metadata contains secret material: %#v", listedToken)
+		}
+	}
+	if !foundOriginal {
+		t.Fatalf("listed tokens = %#v, want original token metadata", listed)
+	}
+
+	rotateRequest, rotateResponse := newTestContext(http.MethodPost, "/api/v1/server/administration/me/tokens/"+strconv.FormatInt(original.ID, 10)+"/rotate")
+	rotateRequest.Header.Set("Accept", "application/json")
+	rotateRequest = setURLParam(rotateRequest, "id", strconv.FormatInt(original.ID, 10))
+	rotateRequest = withAdminID(rotateRequest, int(admin.ID))
+	h.RotateOwnAdminToken(rotateResponse, rotateRequest)
+	if rotateResponse.Code != http.StatusOK {
+		t.Fatalf("rotate status = %d, body=%s", rotateResponse.Code, rotateResponse.Body.String())
+	}
+	var rotated models.Token
+	if err := json.Unmarshal(rotateResponse.Body.Bytes(), &rotated); err != nil {
+		t.Fatalf("decode rotated token: %v", err)
+	}
+	if rotated.Token == "" || rotated.Token == original.Token || rotated.ID != original.ID {
+		t.Fatalf("rotated token = %#v, want the same token ID and a newly revealed secret", rotated)
+	}
+	if _, err := tokens.ValidateToken(original.Token); err == nil {
+		t.Fatal("the old token remained valid after rotation")
+	}
+	if _, err := tokens.ValidateToken(rotated.Token); err != nil {
+		t.Fatalf("rotated token did not validate: %v", err)
+	}
+
+	revokeRequest, revokeResponse := newTestContext(http.MethodDelete, "/api/v1/server/administration/me/tokens/"+strconv.FormatInt(rotated.ID, 10))
+	revokeRequest.Header.Set("Accept", "application/json")
+	revokeRequest = setURLParam(revokeRequest, "id", strconv.FormatInt(rotated.ID, 10))
+	revokeRequest = withAdminID(revokeRequest, int(admin.ID))
+	h.RevokeOwnAdminToken(revokeResponse, revokeRequest)
+	if revokeResponse.Code != http.StatusNoContent || revokeResponse.Body.Len() != 0 {
+		t.Fatalf("revoke response = %d %q, want empty 204", revokeResponse.Code, revokeResponse.Body.String())
+	}
+	if _, err := tokens.ValidateToken(rotated.Token); err == nil {
+		t.Fatal("the token remained valid after revocation")
+	}
 }

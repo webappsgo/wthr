@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -610,4 +611,61 @@ func TestLogsHandler_GetAuditStats(t *testing.T) {
 			t.Fatalf("status = %d, want 200", w.Code)
 		}
 	})
+}
+
+func TestLogsPageFilteringAndLogTypeDeletion(t *testing.T) {
+	dir := t.TempDir()
+	writeLogFile(t, dir, "wthr.log", "[2025-12-13 10:30:45] [ERROR] [server] failed request\n[2025-12-13 10:30:46] [WARN] [worker] retrying request\n")
+	h := NewLogsHandler(dir)
+	previousRenderer := middleware.RenderHTML
+	var rendered map[string]interface{}
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, template string, data map[string]interface{}) {
+		if template != "admin/admin_logs.tmpl" {
+			t.Errorf("template = %q", template)
+		}
+		rendered = data
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	request, response := newLogsTestRequest(http.MethodGet, "/server/administration/logs?level=error&source=server&q=failed")
+	h.ShowLogsPage(response, request)
+	if response.Code != http.StatusOK || rendered["filtered"] != 1 || rendered["errors"] != 1 || rendered["warnings"] != 0 {
+		t.Fatalf("page status=%d data=%#v", response.Code, rendered)
+	}
+
+	writeLogFile(t, dir, "application.log", "preserve this line\n")
+	deleteRequest, deleteResponse := newLogsTestRequest(http.MethodDelete, "/api/v1/server/administration/logs/application")
+	deleteRequest.Header.Set("Accept", "application/json")
+	deleteRequest = setURLParam(deleteRequest, "type", "application.log")
+	h.DeleteLogType(deleteResponse, deleteRequest)
+	if deleteResponse.Code != http.StatusOK {
+		t.Fatalf("delete log type status=%d body=%s", deleteResponse.Code, deleteResponse.Body.String())
+	}
+	if info, err := os.Stat(filepath.Join(dir, "application.log")); err != nil || info.Size() != 0 {
+		t.Fatalf("log file after deletion: info=%v err=%v", info, err)
+	}
+
+	for _, blockedType := range []string{"audit", "../wthr.log", "missing.log"} {
+		request, response := newLogsTestRequest(http.MethodDelete, "/api/v1/server/administration/logs/"+blockedType)
+		request.Header.Set("Accept", "application/json")
+		request = setURLParam(request, "type", blockedType)
+		h.DeleteLogType(response, request)
+		if response.Code != http.StatusForbidden && response.Code != http.StatusNotFound {
+			t.Errorf("delete %q status=%d body=%s", blockedType, response.Code, response.Body.String())
+		}
+	}
+}
+
+func TestWriteSSEEvent(t *testing.T) {
+	response := httptest.NewRecorder()
+	if err := writeSSEEvent(response, "update", map[string]string{"status": "ready"}); err != nil {
+		t.Fatalf("write event: %v", err)
+	}
+	if got, want := response.Body.String(), "event: update\ndata: {\"status\":\"ready\"}\n\n"; got != want {
+		t.Fatalf("event body = %q, want %q", got, want)
+	}
+	if err := writeSSEEvent(httptest.NewRecorder(), "update", make(chan int)); err == nil {
+		t.Fatal("expected unsupported event data to fail JSON encoding")
+	}
 }

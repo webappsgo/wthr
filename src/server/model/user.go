@@ -10,6 +10,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	utils "github.com/webappsgo/wthr/src/util"
@@ -31,12 +32,14 @@ type User struct {
 	Phone             string `json:"phone,omitempty"`
 	// Never serialize password hash
 	PasswordHash  string `json:"-"`
+	AccountStatus string `json:"account_status,omitempty"`
 	EmailVerified bool   `json:"email_verified"`
 	IsActive      bool   `json:"is_active"`
 	IsBanned      bool   `json:"is_banned"`
 	BanReason     string `json:"ban_reason,omitempty"`
 	// user or admin
-	Role string `json:"role"`
+	Role   string `json:"role"`
+	RoleID int64  `json:"-"`
 	// Profile visibility: public or private
 	// Per AI.md PART 34: Private profiles hidden from search/listings/public pages
 	Visibility       string `json:"visibility"`
@@ -56,13 +59,15 @@ type User struct {
 	// Website: Personal website URL
 	Website string `json:"website,omitempty"`
 	// Timezone: IANA timezone
-	Timezone string `json:"timezone,omitempty"`
-	// Language: Preferred language
-	Language    string     `json:"language,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
-	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
-	LastLoginIP string     `json:"last_login_ip,omitempty"`
+	Timezone     string     `json:"timezone,omitempty"`
+	DateFormat   string     `json:"date_format,omitempty"`
+	TimeFormat   string     `json:"time_format,omitempty"`
+	FontSize     string     `json:"font_size,omitempty"`
+	ReduceMotion bool       `json:"reduce_motion,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	LastLoginAt  *time.Time `json:"last_login_at,omitempty"`
+	LastLoginIP  string     `json:"last_login_ip,omitempty"`
 }
 
 // UserSession represents an active user session
@@ -74,6 +79,7 @@ type UserSession struct {
 	SessionID  string    `json:"session_id"`
 	IPAddress  string    `json:"ip_address"`
 	UserAgent  string    `json:"user_agent"`
+	Source     string    `json:"source"`
 	CreatedAt  time.Time `json:"created_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
 	LastUsedAt time.Time `json:"last_used_at"`
@@ -84,9 +90,11 @@ type UserPreferences struct {
 	ID     int64 `json:"id"`
 	UserID int64 `json:"user_id"`
 	// light, dark, auto
-	Theme    string `json:"theme"`
-	Language string `json:"language"`
-	Timezone string `json:"timezone"`
+	Theme        string `json:"theme"`
+	FontSize     string `json:"font_size"`
+	ReduceMotion bool   `json:"reduce_motion"`
+	DateFormat   string `json:"date_format"`
+	TimeFormat   string `json:"time_format"`
 	// celsius, fahrenheit
 	TemperatureUnit string `json:"temperature_unit"`
 	// hPa, inHg, mmHg
@@ -95,6 +103,7 @@ type UserPreferences struct {
 	WindSpeedUnit string `json:"wind_speed_unit"`
 	// mm, in
 	PrecipitationUnit    string    `json:"precipitation_unit"`
+	UseTorNetwork        *bool     `json:"use_tor_network"`
 	NotificationsEnabled bool      `json:"notifications_enabled"`
 	EmailNotifications   bool      `json:"email_notifications"`
 	CreatedAt            time.Time `json:"created_at"`
@@ -104,11 +113,13 @@ type UserPreferences struct {
 // UserEmailVerification represents an email verification token
 type UserEmailVerification struct {
 	ID        int64     `json:"id"`
+	UserType  string    `json:"user_type"`
 	UserID    int64     `json:"user_id"`
 	Token     string    `json:"token"`
 	Email     string    `json:"email"`
+	Purpose   string    `json:"purpose"`
 	CreatedAt time.Time `json:"created_at"`
-	// 24 hours from creation
+	// Expiry follows auth.email_verify_ttl.
 	ExpiresAt time.Time  `json:"expires_at"`
 	UsedAt    *time.Time `json:"used_at,omitempty"`
 }
@@ -190,10 +201,25 @@ func (m *UserModel) getDB() *database.Store {
 // CreateUserAccount creates a new user account
 // Per AI.md PART 0: Uses Argon2id for password hashing
 func (m *UserModel) CreateUserAccount(username, email, password string, role ...string) (*User, error) {
-	// Default role to "user" if not provided
-	userRole := "user"
-	if len(role) > 0 && role[0] != "" {
+	// Use the configured default role when no role was supplied.
+	userRole := ""
+	if len(role) > 0 {
 		userRole = role[0]
+	}
+	if userRole == "" {
+		var err error
+		userRole, err = ConfiguredDefaultRole()
+		if err != nil {
+			return nil, fmt.Errorf("resolve default user role: %w", err)
+		}
+	}
+	userRole, err := NormalizeRoleName(userRole)
+	if err != nil {
+		return nil, fmt.Errorf("invalid user role: %w", err)
+	}
+	roleID, err := (&RoleModel{Store: m.getDB()}).IDByName(userRole)
+	if err != nil {
+		return nil, fmt.Errorf("resolve user role: %w", err)
 	}
 
 	// Hash password using Argon2id (AI.md PART 0 requirement)
@@ -212,9 +238,9 @@ func (m *UserModel) CreateUserAccount(username, email, password string, role ...
 	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
 		// Insert the account and its default preferences as one short transaction.
 		result, err := tx.Exec(`
-			INSERT INTO users (username, email, password_hash, role, email_verified, is_active, is_banned, two_factor_enabled, created_at, updated_at)
-			VALUES (?, ?, ?, ?, 0, 1, 0, 0, ?, ?)
-		`, username, email, passwordHash, userRole, sqlTimestamp(now), sqlTimestamp(now))
+			INSERT INTO users (username, email, password_hash, role, role_id, email_verified, is_active, is_banned, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, 0, 1, 0, ?, ?)
+		`, username, email, passwordHash, userRole, roleID, sqlTimestamp(now), sqlTimestamp(now))
 		if err != nil {
 			return fmt.Errorf("failed to create user: %w", err)
 		}
@@ -223,8 +249,8 @@ func (m *UserModel) CreateUserAccount(username, email, password string, role ...
 			return fmt.Errorf("failed to get user ID: %w", err)
 		}
 		if _, err := tx.Exec(`
-			INSERT INTO user_preferences (user_id, theme, language, timezone, temperature_unit, pressure_unit, wind_speed_unit, precipitation_unit, notifications_enabled, email_notifications, created_at, updated_at)
-			VALUES (?, 'auto', 'en', 'UTC', 'celsius', 'hPa', 'kmh', 'mm', 1, 1, ?, ?)
+			INSERT INTO user_preferences (user_id, theme, temperature_unit, pressure_unit, wind_speed_unit, precipitation_unit, notifications_enabled, email_notifications, created_at, updated_at)
+			VALUES (?, 'auto', 'celsius', 'hPa', 'kmh', 'mm', 1, 1, ?, ?)
 		`, userID, sqlTimestamp(now), sqlTimestamp(now)); err != nil {
 			return fmt.Errorf("failed to create user preferences: %w", err)
 		}
@@ -235,6 +261,64 @@ func (m *UserModel) CreateUserAccount(username, email, password string, role ...
 	}
 
 	return m.GetByID(userID)
+}
+
+// CreatePendingActivationAccount creates a passwordless user that cannot log
+// in until its one-shot activation token is consumed.
+func (m *UserModel) CreatePendingActivationAccount(username, email, role string) (int64, string, error) {
+	if role == "" {
+		var err error
+		role, err = ConfiguredDefaultRole()
+		if err != nil {
+			return 0, "", fmt.Errorf("resolve default activation role: %w", err)
+		}
+	}
+	role, err := NormalizeRoleName(role)
+	if err != nil {
+		return 0, "", fmt.Errorf("invalid activation role: %w", err)
+	}
+	roleID, err := (&RoleModel{Store: m.getDB()}).IDByName(role)
+	if err != nil {
+		return 0, "", fmt.Errorf("resolve activation role: %w", err)
+	}
+	token, err := GenerateSecureToken(32)
+	if err != nil {
+		return 0, "", fmt.Errorf("failed to generate activation token: %w", err)
+	}
+	now := time.Now().UTC()
+	var userID int64
+	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
+		result, err := tx.Exec(`
+			INSERT INTO users (username, email, password_hash, account_status, role, role_id, email_verified, is_active, is_banned, created_at, updated_at)
+			VALUES (?, ?, NULL, 'pending_activation', ?, ?, 0, 0, 0, ?, ?)
+		`, username, email, role, roleID, sqlTimestamp(now), sqlTimestamp(now))
+		if err != nil {
+			return fmt.Errorf("failed to create pending account: %w", err)
+		}
+		userID, err = result.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("failed to get new user ID: %w", err)
+		}
+		_, err = tx.Exec(`
+			INSERT INTO user_preferences (user_id, theme, temperature_unit, pressure_unit, wind_speed_unit, precipitation_unit, notifications_enabled, email_notifications, created_at, updated_at)
+			VALUES (?, 'auto', 'celsius', 'hPa', 'kmh', 'mm', 1, 1, ?, ?)
+		`, userID, sqlTimestamp(now), sqlTimestamp(now))
+		if err != nil {
+			return fmt.Errorf("failed to create user preferences: %w", err)
+		}
+		_, err = tx.Exec(`
+			INSERT INTO user_activations (token_hash, user_id, created_at, expires_at)
+			VALUES (?, ?, ?, ?)
+		`, HashAPIToken(token), userID, dbtime.FormatSQLTimestamp(now), dbtime.FormatSQLTimestamp(now.Add(UserActivationTTL)))
+		if err != nil {
+			return fmt.Errorf("failed to create activation token: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	return userID, token, nil
 }
 
 // GetByID retrieves a user by ID
@@ -251,6 +335,7 @@ func (m *UserModel) GetByID(id int64) (*User, error) {
 	var storedUpdatedAt interface{}
 	var storedLastLoginAt interface{}
 	var displayName sql.NullString
+	var passwordHash sql.NullString
 	var notificationEmail sql.NullString
 	var phone sql.NullString
 	var banReason sql.NullString
@@ -262,15 +347,18 @@ func (m *UserModel) GetByID(id int64) (*User, error) {
 	var location sql.NullString
 	var website sql.NullString
 	var timezone sql.NullString
-	var language sql.NullString
 	var lastLoginIP sql.NullString
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
 		SELECT id, username, display_name, notification_email, email, phone, password_hash,
-		       email_verified, is_active, is_banned, ban_reason, role, visibility,
-		       two_factor_enabled, two_factor_secret, avatar_type, avatar_url, bio,
-		       location, website, timezone, language, created_at, updated_at,
-		       last_login_at, last_login_ip
+		       account_status, email_verified, is_active, is_banned, ban_reason,
+		       COALESCE((SELECT name FROM server_roles WHERE id = users.role_id), 'user'), role_id, visibility,
+		       CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active') THEN 1 ELSE 0 END,
+		       (SELECT secret FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active'), avatar_type, avatar_url, bio,
+		       location, website, timezone, created_at, updated_at,
+		       last_login_at, last_login_ip,
+		       COALESCE((SELECT date_format FROM user_preferences WHERE user_id = users.id), 'YYYY-MM-DD'),
+		       COALESCE((SELECT time_format FROM user_preferences WHERE user_id = users.id), '24h')
 		FROM users
 		WHERE id = ?
 	`, id).Scan(
@@ -280,12 +368,14 @@ func (m *UserModel) GetByID(id int64) (*User, error) {
 		&notificationEmail,
 		&user.Email,
 		&phone,
-		&user.PasswordHash,
+		&passwordHash,
+		&user.AccountStatus,
 		&user.EmailVerified,
 		&user.IsActive,
 		&user.IsBanned,
 		&banReason,
 		&user.Role,
+		&user.RoleID,
 		&visibility,
 		&user.TwoFactorEnabled,
 		&twoFactorSecret,
@@ -295,11 +385,12 @@ func (m *UserModel) GetByID(id int64) (*User, error) {
 		&location,
 		&website,
 		&timezone,
-		&language,
 		&storedCreatedAt,
 		&storedUpdatedAt,
 		&storedLastLoginAt,
 		&lastLoginIP,
+		&user.DateFormat,
+		&user.TimeFormat,
 	)
 
 	if err == sql.ErrNoRows {
@@ -312,6 +403,7 @@ func (m *UserModel) GetByID(id int64) (*User, error) {
 	if parsed, ok := parseStoredTimestamp(storedCreatedAt); ok {
 		user.CreatedAt = parsed
 	}
+	user.PasswordHash = passwordHash.String
 	if parsed, ok := parseStoredTimestamp(storedUpdatedAt); ok {
 		user.UpdatedAt = parsed
 	}
@@ -357,9 +449,6 @@ func (m *UserModel) GetByID(id int64) (*User, error) {
 	if timezone.Valid {
 		user.Timezone = timezone.String
 	}
-	if language.Valid {
-		user.Language = language.String
-	}
 
 	return &user, nil
 }
@@ -373,17 +462,24 @@ func (m *UserModel) GetByUsername(username string) (*User, error) {
 	var storedCreatedAt interface{}
 	var storedUpdatedAt interface{}
 	var storedLastLoginAt interface{}
-	var lastLoginIP, banReason, twoFactorSecret sql.NullString
+	var lastLoginIP, banReason, twoFactorSecret, passwordHash sql.NullString
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, username, email, password_hash, email_verified, is_active, is_banned, ban_reason, two_factor_enabled, two_factor_secret, created_at, updated_at, last_login_at, last_login_ip
+		SELECT id, username, email, password_hash, account_status,
+		       COALESCE((SELECT name FROM server_roles WHERE id = users.role_id), 'user'), role_id,
+		       email_verified, is_active, is_banned, ban_reason,
+		       CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active') THEN 1 ELSE 0 END,
+		       (SELECT secret FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active'), created_at, updated_at, last_login_at, last_login_ip
 		FROM users
 		WHERE username = ?
 	`, username).Scan(
 		&user.ID,
 		&user.Username,
 		&user.Email,
-		&user.PasswordHash,
+		&passwordHash,
+		&user.AccountStatus,
+		&user.Role,
+		&user.RoleID,
 		&user.EmailVerified,
 		&user.IsActive,
 		&user.IsBanned,
@@ -406,6 +502,7 @@ func (m *UserModel) GetByUsername(username string) (*User, error) {
 	if parsed, ok := parseStoredTimestamp(storedCreatedAt); ok {
 		user.CreatedAt = parsed
 	}
+	user.PasswordHash = passwordHash.String
 	if parsed, ok := parseStoredTimestamp(storedUpdatedAt); ok {
 		user.UpdatedAt = parsed
 	}
@@ -434,17 +531,20 @@ func (m *UserModel) GetByEmail(email string) (*User, error) {
 	var storedCreatedAt interface{}
 	var storedUpdatedAt interface{}
 	var storedLastLoginAt interface{}
-	var lastLoginIP, banReason, twoFactorSecret sql.NullString
+	var lastLoginIP, banReason, twoFactorSecret, passwordHash sql.NullString
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, username, email, password_hash, email_verified, is_active, is_banned, ban_reason, two_factor_enabled, two_factor_secret, created_at, updated_at, last_login_at, last_login_ip
+		SELECT id, username, email, password_hash, account_status, email_verified, is_active, is_banned, ban_reason,
+		       CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active') THEN 1 ELSE 0 END,
+		       (SELECT secret FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active'), created_at, updated_at, last_login_at, last_login_ip
 		FROM users
 		WHERE email = ?
 	`, email).Scan(
 		&user.ID,
 		&user.Username,
 		&user.Email,
-		&user.PasswordHash,
+		&passwordHash,
+		&user.AccountStatus,
 		&user.EmailVerified,
 		&user.IsActive,
 		&user.IsBanned,
@@ -467,6 +567,7 @@ func (m *UserModel) GetByEmail(email string) (*User, error) {
 	if parsed, ok := parseStoredTimestamp(storedCreatedAt); ok {
 		user.CreatedAt = parsed
 	}
+	user.PasswordHash = passwordHash.String
 	if parsed, ok := parseStoredTimestamp(storedUpdatedAt); ok {
 		user.UpdatedAt = parsed
 	}
@@ -489,7 +590,9 @@ func (m *UserModel) GetByEmail(email string) (*User, error) {
 // ListUsers retrieves all users with pagination
 func (m *UserModel) ListUsers(offset, limit int) ([]*User, error) {
 	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutComplexSelect, `
-		SELECT id, username, email, display_name, email_verified, is_active, is_banned, ban_reason, two_factor_enabled, created_at, updated_at, last_login_at, last_login_ip
+		SELECT id, username, email, display_name, email_verified, is_active, is_banned, ban_reason,
+		       CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active') THEN 1 ELSE 0 END,
+		       created_at, updated_at, last_login_at, last_login_ip
 		FROM users
 		ORDER BY created_at DESC
 		LIMIT ? OFFSET ?
@@ -572,11 +675,19 @@ func (m *UserModel) CountUsers() (int, error) {
 func (m *UserModel) UpdateUserProfile(id int64, username, email string, role ...string) error {
 	// If role is provided, update it too
 	if len(role) > 0 && role[0] != "" {
-		_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
+		roleName, err := NormalizeRoleName(role[0])
+		if err != nil {
+			return fmt.Errorf("invalid user role: %w", err)
+		}
+		roleID, err := (&RoleModel{Store: m.getDB()}).IDByName(roleName)
+		if err != nil {
+			return fmt.Errorf("resolve user role: %w", err)
+		}
+		_, err = database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
 			UPDATE users
-			SET username = ?, email = ?, role = ?, updated_at = ?
+			SET username = ?, email = ?, role = ?, role_id = ?, updated_at = ?
 			WHERE id = ?
-		`, username, email, role[0], sqlTimestamp(time.Now()), id)
+		`, username, email, roleName, roleID, sqlTimestamp(time.Now()), id)
 
 		if err != nil {
 			return fmt.Errorf("failed to update user: %w", err)
@@ -697,9 +808,7 @@ func (m *UserModel) UnbanUser(id int64) error {
 
 // DeleteUserAccount deletes a user account
 func (m *UserModel) DeleteUserAccount(id int64) error {
-	// Delete user (cascades to sessions, preferences, etc.)
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `DELETE FROM users WHERE id = ?`, id)
-	if err != nil {
+	if err := database.DeleteUserAccount(context.Background(), m.getDB(), int64(id)); err != nil {
 		return fmt.Errorf("failed to delete user: %w", err)
 	}
 	return nil
@@ -716,6 +825,9 @@ func (m *UserModel) VerifyCredentials(username, password string) (*User, error) 
 		if err != nil {
 			return nil, fmt.Errorf("invalid credentials")
 		}
+	}
+	if user.AccountStatus == "pending_activation" || user.PasswordHash == "" {
+		return nil, fmt.Errorf("invalid credentials")
 	}
 
 	// Verify password with Argon2id
@@ -750,11 +862,22 @@ func (m *UserModel) Enable2FA(id int64, secret string) error {
 		return fmt.Errorf("failed to encrypt 2FA secret: %w", err)
 	}
 
-	_, err = database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		UPDATE users
-		SET two_factor_enabled = 1, two_factor_secret = ?, updated_at = ?
-		WHERE id = ?
-	`, encryptedSecret, sqlTimestamp(time.Now()), id)
+	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
+		var state string
+		lookupErr := tx.QueryRow(`SELECT state FROM totp_secrets WHERE user_type = 'user' AND user_id = ?`, id).Scan(&state)
+		if lookupErr != nil && lookupErr != sql.ErrNoRows {
+			return lookupErr
+		}
+		if lookupErr == sql.ErrNoRows {
+			if _, err := tx.Exec(`INSERT INTO totp_secrets (user_type, user_id, secret, state) VALUES ('user', ?, ?, 'active')`, id, encryptedSecret); err != nil {
+				return err
+			}
+		} else if _, err := tx.Exec(`UPDATE totp_secrets SET secret = ?, state = 'active', pending_expires_at = NULL WHERE user_type = 'user' AND user_id = ?`, encryptedSecret, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE users SET updated_at = ? WHERE id = ?`, sqlTimestamp(time.Now()), id)
+		return err
+	})
 
 	if err != nil {
 		return fmt.Errorf("failed to enable 2FA: %w", err)
@@ -791,7 +914,7 @@ func encryptTwoFactorSecret(secret string) (string, error) {
 }
 
 // DecryptTwoFactorSecret returns the plaintext TOTP secret for a stored
-// users.two_factor_secret value. It transparently handles the
+// totp_secrets.secret value. It transparently handles the
 // one-time migration from legacy plaintext secrets (stored before AI.md
 // PART 11 at-rest encryption was implemented): if the stored value does not
 // decrypt as AES-256-GCM ciphertext, it is treated as legacy plaintext and
@@ -815,11 +938,13 @@ func DecryptTwoFactorSecret(stored string) (string, error) {
 
 // Disable2FA disables two-factor authentication for a user
 func (m *UserModel) Disable2FA(id int64) error {
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		UPDATE users
-		SET two_factor_enabled = 0, two_factor_secret = NULL, updated_at = ?
-		WHERE id = ?
-	`, sqlTimestamp(time.Now()), id)
+	err := database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM totp_secrets WHERE user_type = 'user' AND user_id = ?`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE users SET updated_at = ? WHERE id = ?`, sqlTimestamp(time.Now()), id)
+		return err
+	})
 
 	if err != nil {
 		return fmt.Errorf("failed to disable 2FA: %w", err)
@@ -840,7 +965,7 @@ func (m *UserModel) Count() (int, error) {
 
 // CountByRole returns count of users by role
 func (m *UserModel) CountByRole(role string) (int, error) {
-	query := `SELECT COUNT(*) FROM users WHERE role = ?`
+	query := `SELECT COUNT(*) FROM users u JOIN server_roles r ON r.id = u.role_id WHERE r.name = ?`
 	var count int
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, query, role).Scan(&count)
 	return count, err
@@ -925,6 +1050,11 @@ func (m *UserSessionModel) getDB() *database.Store {
 
 // CreateSession creates a new user session
 func (m *UserSessionModel) CreateSession(userID int64, ipAddress, userAgent string, duration time.Duration) (*UserSession, error) {
+	return m.CreateSessionWithSource(userID, ipAddress, userAgent, duration, "local")
+}
+
+// CreateSessionWithSource creates a session tied to its authentication provider.
+func (m *UserSessionModel) CreateSessionWithSource(userID int64, ipAddress, userAgent string, duration time.Duration, source string) (*UserSession, error) {
 	sessionID, err := GenerateSessionID()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate session ID: %w", err)
@@ -941,9 +1071,9 @@ func (m *UserSessionModel) CreateSession(userID int64, ipAddress, userAgent stri
 	// PostgreSQL/MySQL; either compares wrongly against rows written by
 	// SessionModel.
 	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		INSERT INTO user_sessions (user_id, token_hash, ip_address, user_agent, created_at, expires_at, last_used_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, userID, hashUserToken(sessionID), ipAddress, userAgent, sqlTimestamp(now), sqlTimestamp(expiresAt), sqlTimestamp(now))
+		INSERT INTO user_sessions (user_id, token_hash, ip_address, user_agent, created_at, expires_at, last_used_at, source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, userID, hashUserToken(sessionID), ipAddress, userAgent, sqlTimestamp(now), sqlTimestamp(expiresAt), sqlTimestamp(now), source)
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
@@ -960,6 +1090,7 @@ func (m *UserSessionModel) CreateSession(userID int64, ipAddress, userAgent stri
 		SessionID:  sessionID,
 		IPAddress:  ipAddress,
 		UserAgent:  userAgent,
+		Source:     source,
 		CreatedAt:  now,
 		ExpiresAt:  expiresAt,
 		LastUsedAt: now,
@@ -982,7 +1113,7 @@ func (m *UserSessionModel) GetSession(rawToken string) (*UserSession, error) {
 	var storedLastUsedAt interface{}
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, user_id, token_hash, ip_address, user_agent, created_at, expires_at, last_used_at
+		SELECT id, user_id, token_hash, ip_address, user_agent, created_at, expires_at, last_used_at, source
 		FROM user_sessions
 		WHERE token_hash = ?
 	`, hashUserToken(rawToken)).Scan(
@@ -994,6 +1125,7 @@ func (m *UserSessionModel) GetSession(rawToken string) (*UserSession, error) {
 		&storedCreatedAt,
 		&storedExpiresAt,
 		&storedLastUsedAt,
+		&session.Source,
 	)
 
 	if err == sql.ErrNoRows {
@@ -1034,11 +1166,7 @@ func (m *UserSessionModel) UpdateSessionLastUsed(rawToken string) error {
 
 // DeleteSession removes a session by its raw bearer token (logout).
 func (m *UserSessionModel) DeleteSession(rawToken string) error {
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		DELETE FROM user_sessions WHERE token_hash = ?
-	`, hashUserToken(rawToken))
-
-	if err != nil {
+	if err := database.DeleteUserSessionByTokenHash(context.Background(), m.getDB(), hashUserToken(rawToken)); err != nil {
 		return fmt.Errorf("failed to delete session: %w", err)
 	}
 
@@ -1048,8 +1176,9 @@ func (m *UserSessionModel) DeleteSession(rawToken string) error {
 // DeleteSessionByRowID removes a session by its integer row ID.
 // Used by the session-revocation endpoint where the client supplies the row ID.
 func (m *UserSessionModel) DeleteSessionByRowID(rowID int64) error {
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, "DELETE FROM user_sessions WHERE id = ?", rowID)
-	if err != nil {
+	if err := database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
+		return database.DeleteUserSession(context.Background(), tx, rowID)
+	}); err != nil {
 		return fmt.Errorf("failed to delete session: %w", err)
 	}
 	return nil
@@ -1087,11 +1216,7 @@ func (m *UserSessionModel) GetRowIDByToken(rawToken string) (int64, error) {
 
 // DeleteAllSessionsForUser deletes all sessions for a user (logout all)
 func (m *UserSessionModel) DeleteAllSessionsForUser(userID int64) error {
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		DELETE FROM user_sessions WHERE user_id = ?
-	`, userID)
-
-	if err != nil {
+	if err := database.DeleteUserSessionsByUserID(context.Background(), m.getDB(), userID); err != nil {
 		return fmt.Errorf("failed to delete user sessions: %w", err)
 	}
 
@@ -1104,7 +1229,9 @@ func (m *UserSessionModel) DeleteAllSessionsForUser(userID int64) error {
 // does not exist on PostgreSQL/MySQL, and a row stored in an unrecognised
 // layout must never be deleted early.
 func (m *UserSessionModel) DeleteExpiredSessions() error {
-	_, err := deleteRowsWithTimestampBefore(m.getDB(), "user_sessions", "id", "expires_at", time.Now().UTC(), false)
+	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutBulk)
+	defer cancel()
+	_, err := database.DeleteExpiredUserSessions(ctx, m.getDB(), time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("failed to delete expired sessions: %w", err)
 	}
@@ -1218,41 +1345,64 @@ func (m *UserEmailVerificationModel) getDB() *database.Store {
 	return database.GetUsersStore()
 }
 
-// CreateVerification creates a new email verification token (24-hour expiry)
+// CreateVerification creates a new email verification token.
 func (m *UserEmailVerificationModel) CreateVerification(userID int64, email string) (*UserEmailVerification, error) {
-	// Generate secure token
+	return m.CreateVerificationForPurpose(userID, email, "account")
+}
+
+// CreateVerificationForPurpose creates a hash-only token for a pending address.
+func (m *UserEmailVerificationModel) CreateVerificationForPurpose(userID int64, email, purpose string) (*UserEmailVerification, error) {
+	return m.CreateVerificationForOwner("user", userID, email, purpose)
+}
+
+// CreateVerificationForOwner creates a single-use verification token for an
+// account or notification address owned by an admin or regular user.
+func (m *UserEmailVerificationModel) CreateVerificationForOwner(userType string, userID int64, email, purpose string) (*UserEmailVerification, error) {
+	if userType != "admin" && userType != "user" {
+		return nil, fmt.Errorf("unsupported email verification owner")
+	}
+	if purpose != "account" && purpose != "notification" {
+		return nil, fmt.Errorf("unsupported email verification purpose")
+	}
 	token, err := GenerateSecureToken(32)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate token: %w", err)
 	}
 
-	// 24-hour expiry
-	expiresAt := time.Now().Add(24 * time.Hour)
-
+	now := time.Now().UTC()
+	expiresAt := now.Add(config.EmailVerificationTTL())
 	tokenHash := HashAPIToken(token)
-
-	// See CreateSession for why expires_at must be bound as SQLite's own
-	// canonical text format rather than a raw time.Time.
-	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		INSERT INTO email_verifications (user_id, token, email, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, userID, tokenHash, email, sqlTimestamp(time.Now()), sqlTimestamp(expiresAt))
-
-	if err != nil {
+	var id int64
+	if err := m.getDB().Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(context.Background(), `
+			DELETE FROM email_verifications
+			WHERE user_type = ? AND user_id = ? AND purpose = ?
+			  AND verified_at IS NULL AND used_at IS NULL
+		`, userType, userID, purpose); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(context.Background(), `
+			INSERT INTO email_verifications
+				(token_hash, user_type, user_id, email, purpose, created_at, expires_at, token)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`, tokenHash, userType, userID, email, purpose, dbtime.FormatSQLTimestamp(now), dbtime.FormatSQLTimestamp(expiresAt), tokenHash)
+		if err != nil {
+			return err
+		}
+		id, err = result.LastInsertId()
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("failed to create verification: %w", err)
-	}
-
-	id, err := result.LastInsertId()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get verification ID: %w", err)
 	}
 
 	return &UserEmailVerification{
 		ID:        id,
+		UserType:  userType,
 		UserID:    userID,
 		Token:     token,
 		Email:     email,
-		CreatedAt: time.Now(),
+		Purpose:   purpose,
+		CreatedAt: now,
 		ExpiresAt: expiresAt,
 	}, nil
 }
@@ -1267,14 +1417,16 @@ func (m *UserEmailVerificationModel) GetVerification(token string) (*UserEmailVe
 	var storedUsedAt interface{}
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, user_id, token, email, created_at, expires_at, used_at
+		SELECT id, user_type, user_id, token_hash, email, purpose, created_at, expires_at, COALESCE(verified_at, used_at)
 		FROM email_verifications
-		WHERE token = ?
-	`, HashAPIToken(token)).Scan(
+		WHERE token_hash = ? OR (token_hash IS NULL AND token = ?)
+	`, HashAPIToken(token), HashAPIToken(token)).Scan(
 		&verification.ID,
+		&verification.UserType,
 		&verification.UserID,
 		&verification.Token,
 		&verification.Email,
+		&verification.Purpose,
 		&storedCreatedAt,
 		&storedExpiresAt,
 		&storedUsedAt,
@@ -1304,9 +1456,9 @@ func (m *UserEmailVerificationModel) GetVerification(token string) (*UserEmailVe
 func (m *UserEmailVerificationModel) MarkVerificationUsed(token string) error {
 	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
 		UPDATE email_verifications
-		SET used_at = ?
-		WHERE token = ?
-	`, sqlTimestamp(time.Now()), HashAPIToken(token))
+		SET verified_at = ?, used_at = ?
+		WHERE token_hash = ? OR (token_hash IS NULL AND token = ?)
+	`, sqlTimestamp(time.Now()), sqlTimestamp(time.Now()), HashAPIToken(token), HashAPIToken(token))
 
 	if err != nil {
 		return fmt.Errorf("failed to mark verification as used: %w", err)
@@ -1322,7 +1474,7 @@ func (m *UserEmailVerificationModel) MarkVerificationUsed(token string) error {
 func (m *UserEmailVerificationModel) DeleteExpiredVerifications() error {
 	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutBulk, `
 		DELETE FROM email_verifications
-		WHERE used_at IS NOT NULL
+		WHERE verified_at IS NOT NULL OR used_at IS NOT NULL
 	`)
 
 	if err != nil {

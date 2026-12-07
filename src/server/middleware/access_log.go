@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	chimw "github.com/go-chi/chi/v5/middleware"
@@ -23,7 +24,7 @@ func AccessLogger(logger *util.Logger) func(http.Handler) http.Handler {
 
 			clientIP := util.TrustedGetClientIP(r)
 			method := r.Method
-			path := r.URL.Path
+			path := RedactOneShotTokenPath(r.URL.Path)
 			protocol := r.Proto
 			statusCode := ww.Status()
 			bodySize := int64(ww.BytesWritten())
@@ -56,6 +57,7 @@ func AccessLoggerWithFormat(logger *util.Logger, formatter *service.LogFormatter
 			next.ServeHTTP(ww, r)
 
 			entry := service.ExtractLogEntry(r, start, ww.Status(), ww.BytesWritten())
+			entry.Path = RedactOneShotTokenPath(entry.Path)
 
 			if user, exists := reqctx.GetValue(r.Context(), UserContextKey); exists {
 				if u, ok := user.(*model.User); ok && u != nil {
@@ -71,4 +73,14 @@ func AccessLoggerWithFormat(logger *util.Logger, formatter *service.LogFormatter
 			}
 		})
 	}
+}
+
+// RedactOneShotTokenPath hides emailed one-shot credentials from logs.
+func RedactOneShotTokenPath(requestPath string) string {
+	for _, prefix := range []string{"/server/auth/verify/", "/server/auth/activate/"} {
+		if strings.HasPrefix(requestPath, prefix) {
+			return prefix + "[redacted]"
+		}
+	}
+	return requestPath
 }

@@ -1,0 +1,53 @@
+{{template "head" .}}
+{{template "admin_header" .}}
+{{- $lang := "en" -}}
+{{- if .lang}}{{$lang = .lang}}{{end -}}
+{{- $ap := "/server/administration" -}}
+{{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
+{{- $role := .role -}}
+  <div class="admin-header">
+    <header class="page-header"><h1 class="page-title">{{t $lang "admin.roles.detail_heading"}}: {{.role.Name}}</h1></header>
+    <p class="admin-page-intro">{{t $lang "admin.roles.detail_intro"}}</p>
+    <p><a href="{{$ap}}/users/roles">{{t $lang "admin.roles.back_to_list"}}</a></p>
+  </div>
+  {{if .flash}}<div class="alert alert-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</div>{{end}}
+  <section class="admin-section" aria-labelledby="role-permissions-heading">
+    <div class="section-header"><h2 id="role-permissions-heading" class="section-header-title">{{t $lang "admin.roles.permissions_heading"}}</h2></div>
+    {{if .role.Builtin}}
+      <p role="note">{{t $lang "admin.roles.builtin_locked"}}</p>
+      <fieldset disabled>
+        <legend>{{t $lang "admin.roles.permissions_heading"}}</legend>
+        {{range .permissions}}<label><input type="checkbox" {{if index $.role_permissions .}}checked{{end}}> {{t $lang (printf "admin.roles.permission_%s" .)}}</label>{{end}}
+      </fieldset>
+    {{else}}
+      <form method="post" action="{{$ap}}/users/roles/{{.role.ID}}">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <label for="role-name">{{t $lang "admin.roles.name_label"}}</label>
+        <input id="role-name" name="name" value="{{.role.Name}}" pattern="[a-z][a-z0-9_-]{0,31}" maxlength="32" autocomplete="off" required>
+        <fieldset>
+          <legend>{{t $lang "admin.roles.permissions_heading"}}</legend>
+          {{range .permissions}}<label><input type="checkbox" name="permissions" value="{{.}}" {{if index $.role_permissions .}}checked{{end}}> {{t $lang (printf "admin.roles.permission_%s" .)}}</label>{{end}}
+        </fieldset>
+        <button class="btn btn-primary" type="submit">{{t $lang "admin.roles.save_permissions"}}</button>
+      </form>
+    {{end}}
+  </section>
+  <section class="admin-section" aria-labelledby="role-assignment-heading">
+    <div class="section-header"><h2 id="role-assignment-heading" class="section-header-title">{{t $lang "admin.roles.user_count"}}</h2></div>
+    <p>{{.role.UserCount}}</p>
+  </section>
+  {{if not .role.Builtin}}<section class="admin-section" aria-labelledby="role-delete-heading">
+    <div class="section-header"><h2 id="role-delete-heading" class="section-header-title">{{t $lang "admin.roles.delete_action"}}</h2></div>
+    <p>{{t $lang "admin.roles.delete_explanation"}}</p>
+    <form method="post" action="{{$ap}}/users/roles/{{.role.ID}}/delete">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <label for="replacement-role">{{t $lang "admin.roles.replacement_role"}}</label>
+      <select id="replacement-role" name="replacement_role_id" required>
+        {{range .roles}}{{if ne .ID $role.ID}}<option value="{{.ID}}">{{.Name}}</option>{{end}}{{end}}
+      </select>
+      <label for="confirm-role-delete">{{t $lang "admin.roles.confirm_role_name"}}</label>
+      <input id="confirm-role-delete" name="confirm" autocomplete="off" required>
+      <button class="btn btn-danger" type="submit">{{t $lang "admin.roles.delete_action"}}</button>
+    </form>
+  </section>{{end}}
+{{template "admin_footer" .}}

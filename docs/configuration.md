@@ -35,6 +35,45 @@ Configuration is applied in this order:
 - libSQL/Turso is a remote database for a single instance; it is not a cluster or Mixed Mode database
 - Most changes apply live without restarting the service
 
+### URL detection and public origin
+
+`server.url_detection` controls host learning from trusted reverse proxies. Learning is enabled
+by default, requires three observations of a host within five minutes before it contributes to
+wildcard inference, and logs newly learned hosts. With one `DOMAIN` entry, only strict
+subdomains of that domain are learned; two or more explicit entries skip learning. Proxy
+headers are considered only when the immediate TCP peer is in `server.trusted_proxies`.
+
+```yaml
+server:
+  url_detection:
+    learning: true
+    min_samples: 3
+    sample_window: 5m
+    log_changes: true
+    live_reload: true
+  public_origin: "https://weather.example.com"
+```
+
+`server.public_origin` is an optional absolute origin for links that must not depend on the
+request host, such as account activation links. It accepts HTTPS for public hostnames and HTTP
+only for loopback, private, or overlay hosts. It must not include a path, query, fragment, or
+userinfo, and it has no environment-variable override. Leave it empty to use the primary valid
+`DOMAIN` host with the scheme resolved from the configured HTTPS listener or the newest trusted
+proxy observation. The authenticated Admin URL Detection page can update these settings without a
+restart.
+
+### Base URL and reverse-proxy prefixes
+
+`server.baseurl` sets the path prefix when the application is mounted below the domain root, such
+as `/weather`. The server accepts both prefixed and unprefixed backend paths and emits page links,
+assets, redirects, and generated URLs with the resolved prefix. A trusted proxy may supply the
+prefix per request with `X-Forwarded-Prefix`, `X-Forwarded-Path`, or `X-Script-Name`, in that order;
+otherwise the configured `server.baseurl` is used. These headers are ignored unless the immediate
+TCP peer is listed in `server.trusted_proxies`.
+
+The same trusted-peer rule applies to forwarded host, scheme, and port headers. Configure the
+proxy's address or CIDR in `server.trusted_proxies` before relying on those headers.
+
 ## Drop-in Config Directory (`yaml.d`)
 
 A large configuration may be split into files in `{config_dir}/yaml.d/`, next to `server.yml`. The directory is optional; `server.yml` alone is always valid.
@@ -243,6 +282,28 @@ not configure libSQL TLS; install a private CA in the host system trust store.
 the separate `host`, `port`, `name`, `username`, `password`, and `sslmode`
 fields for SQL databases. libSQL authentication is always supplied separately
 through `server.database.token` in `secrets.yml`.
+
+When the primary is remote, the local SQLite mirror is always enabled. Its
+configuration is under `server.database.cache`:
+
+```yaml
+server:
+  database:
+    cache:
+      path: /var/lib/wthr/db/cache.db
+      sync_interval: 30s
+      max_age: 1h
+```
+
+The default mirror path is `{data_dir}/db/cache.db`; the mirror file is mode
+`0600` and its directory is mode `0700`. Healthy background reconciliation
+applies changed rows and remote deletions. Tables without `updated_at` are
+refreshed in full. If the remote becomes unavailable, reads and writes use the
+mirror and writes are journaled for ordered replay. When the remote returns,
+the journal is replayed before the full table sync; mutating requests receive
+`503 MAINTENANCE`, `Retry-After: 5`, and `details.reason: database_sync` while
+that full sync runs. `/server/healthz` reports mirror state and pending writes.
+
 Cluster settings are stored in `srv_config`/`srv_config_meta` and
 written to each node's `yaml.d/` area files. Nodes poll shared changes every
 five seconds and reconcile hand-edited area files every five minutes. Uploaded

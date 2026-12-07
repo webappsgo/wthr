@@ -1,20 +1,20 @@
 {{template "head" .}}
 
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
 
 
 <div class="profile-container">
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "settings.account_settings_title"}}</h1>
-        <p class="text-comment">{{t .server.Lang "profile.subtitle"}}</p>
+        <p class="text-muted">{{t .server.Lang "profile.subtitle"}}</p>
     </header>
 
     {{template "flash" .}}
 
     <!-- Settings Navigation -->
     <div class="settings-nav">
-        <a href="/users/settings" class="settings-nav-item active">{{t .server.Lang "settings.nav_account"}}</a>
+        <a href="/users/settings" class="settings-nav-item" aria-current="page">{{t .server.Lang "settings.nav_account"}}</a>
         <a href="/users/settings/privacy" class="settings-nav-item">{{t .server.Lang "settings.nav_privacy"}}</a>
         <a href="/users/settings/notifications" class="settings-nav-item">{{t .server.Lang "settings.nav_notifications"}}</a>
         <a href="/users/settings/appearance" class="settings-nav-item">{{t .server.Lang "settings.nav_appearance"}}</a>
@@ -32,35 +32,36 @@
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
 
                 <div class="form-group">
-                    <label for="displayName" class="form-label">{{t .server.Lang "profile.display_name_label"}}</label>
-                    <input type="text" id="displayName" name="displayName" class="form-input" value="{{.user.DisplayName}}" placeholder="{{.user.Username}}">
-                    <small class="text-comment">{{t .server.Lang "settings.display_name_hint"}}</small>
+                    <label for="displayName" class="form-label form-group-label">{{t .server.Lang "profile.display_name_label"}}</label>
+                    <input type="text" id="displayName" name="displayName" class="form-input input" value="{{.user.DisplayName}}" placeholder="{{.user.Username}}">
+                    <small class="text-muted form-group-help">{{t .server.Lang "settings.display_name_hint"}}</small>
                 </div>
 
                 <div class="form-group">
-                    <label for="bio" class="form-label">{{t .server.Lang "settings.bio_label"}}</label>
-                    <textarea id="bio" name="bio" class="form-input" rows="3" maxlength="500" placeholder="{{t .server.Lang "settings.bio_placeholder"}}">{{.user.Bio}}</textarea>
-                    <small class="text-comment"><span id="bioCount">{{len .user.Bio}}</span>{{t .server.Lang "settings.bio_char_count_suffix"}}</small>
+                    <label for="bio" class="form-label form-group-label">{{t .server.Lang "settings.bio_label"}}</label>
+                    <textarea id="bio" name="bio" class="form-input input" rows="3" maxlength="500" placeholder="{{t .server.Lang "settings.bio_placeholder"}}">{{.user.Bio}}</textarea>
+                    <small class="text-muted form-group-help"><span id="bioCount">{{len .user.Bio}}</span>{{t .server.Lang "settings.bio_char_count_suffix"}}</small>
                 </div>
 
                 <div class="form-group">
-                    <label for="location" class="form-label">{{t .server.Lang "settings.location_label"}}</label>
-                    <input type="text" id="location" name="location" class="form-input" value="{{.user.Location}}" placeholder="San Francisco, CA">
-                    <small class="text-comment">{{t .server.Lang "settings.location_hint"}}</small>
+                    <label for="location" class="form-label form-group-label">{{t .server.Lang "settings.location_label"}}</label>
+                    <input type="text" id="location" name="location" class="form-input input" value="{{.user.Location}}" placeholder="San Francisco, CA">
+                    <small class="text-muted form-group-help">{{t .server.Lang "settings.location_hint"}}</small>
                 </div>
 
                 <div class="form-group">
-                    <label for="website" class="form-label">{{t .server.Lang "settings.website_label"}}</label>
-                    <input type="url" id="website" name="website" class="form-input" value="{{.user.Website}}" placeholder="https://example.com">
-                    <small class="text-comment">{{t .server.Lang "settings.website_hint"}}</small>
+                    <label for="website" class="form-label form-group-label">{{t .server.Lang "settings.website_label"}}</label>
+                    <input type="url" id="website" name="website" class="form-input input" value="{{.user.Website}}" placeholder="https://example.com">
+                    <small class="text-muted form-group-help">{{t .server.Lang "settings.website_hint"}}</small>
                 </div>
 
                 <hr class="settings-divider">
 
                 <div class="form-grid">
                     <div class="form-group">
-                        <label for="timezone" class="form-label">{{t .server.Lang "settings.timezone_label"}}</label>
-                        <select id="timezone" name="timezone" class="form-input">
+                        <label for="timezone" class="form-label form-group-label">{{t .server.Lang "settings.timezone_label"}}</label>
+                        <select id="timezone" name="timezone" class="form-input input">
+                            <option value="" {{if or (not .user.Timezone) (eq .user.Timezone "auto")}}selected{{end}}>{{t .server.Lang "settings.timezone_auto_detect"}}</option>
                             <option value="UTC" {{if eq .user.Timezone "UTC"}}selected{{end}}>UTC</option>
                             <option value="America/New_York" {{if eq .user.Timezone "America/New_York"}}selected{{end}}>America/New_York (UTC-5)</option>
                             <option value="America/Chicago" {{if eq .user.Timezone "America/Chicago"}}selected{{end}}>America/Chicago (UTC-6)</option>
@@ -75,50 +76,6 @@
                         </select>
                     </div>
 
-                    <div class="form-group">
-                        <label for="language" class="form-label">{{t .server.Lang "settings.language_label"}}</label>
-                        <select id="language" name="language" class="form-input">
-                            <option value="en" {{if eq .user.Language "en"}}selected{{end}}>{{t .server.Lang "lang.english"}}</option>
-                            <option value="es" {{if eq .user.Language "es"}}selected{{end}}>{{t .server.Lang "lang.spanish"}}</option>
-                            <option value="fr" {{if eq .user.Language "fr"}}selected{{end}}>{{t .server.Lang "lang.french"}}</option>
-                            <option value="de" {{if eq .user.Language "de"}}selected{{end}}>{{t .server.Lang "lang.german"}}</option>
-                            <option value="ja" {{if eq .user.Language "ja"}}selected{{end}}>{{t .server.Lang "lang.japanese"}}</option>
-                            <option value="zh" {{if eq .user.Language "zh"}}selected{{end}}>{{t .server.Lang "lang.chinese"}}</option>
-                            <option value="ar" {{if eq .user.Language "ar"}}selected{{end}}>{{t .server.Lang "lang.arabic"}}</option>
-                        </select>
-                    </div>
-                </div>
-
-                <div class="form-group">
-                    <label class="form-label">{{t .server.Lang "settings.date_format_label"}}</label>
-                    <div class="radio-group">
-                        <label class="radio-label">
-                            <input type="radio" name="dateFormat" value="YYYY-MM-DD" checked>
-                            <span>YYYY-MM-DD (2025-01-15)</span>
-                        </label>
-                        <label class="radio-label">
-                            <input type="radio" name="dateFormat" value="MM/DD/YYYY">
-                            <span>MM/DD/YYYY (01/15/2025)</span>
-                        </label>
-                        <label class="radio-label">
-                            <input type="radio" name="dateFormat" value="DD/MM/YYYY">
-                            <span>DD/MM/YYYY (15/01/2025)</span>
-                        </label>
-                    </div>
-                </div>
-
-                <div class="form-group">
-                    <label class="form-label">{{t .server.Lang "settings.time_format_label"}}</label>
-                    <div class="radio-group">
-                        <label class="radio-label">
-                            <input type="radio" name="timeFormat" value="24h" checked>
-                            <span>{{t .server.Lang "settings.time_format_24h"}} (14:30)</span>
-                        </label>
-                        <label class="radio-label">
-                            <input type="radio" name="timeFormat" value="12h">
-                            <span>{{t .server.Lang "settings.time_format_12h"}} (2:30 PM)</span>
-                        </label>
-                    </div>
                 </div>
 
                 <div class="profile-form-actions">
@@ -136,6 +93,6 @@
 
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}
-</body>
-</html>

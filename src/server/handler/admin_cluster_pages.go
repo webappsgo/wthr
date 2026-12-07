@@ -1,0 +1,527 @@
+package handler
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/webappsgo/wthr/src/cluster"
+	"github.com/webappsgo/wthr/src/common/dbtime"
+	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server/metric"
+	"github.com/webappsgo/wthr/src/server/middleware"
+)
+
+var (
+	errClusterNodeIDTooLong      = errors.New("node ID must contain at most 128 characters")
+	errClusterNodeIDInvalid      = errors.New("node ID must be a lowercase ASCII slug")
+	errClusterNodeIDImmutable    = errors.New("node ID cannot change after joining a cluster")
+	errClusterDisplayNameTooLong = errors.New("display name must contain at most 80 characters")
+	errClusterDisplayNameControl = errors.New("display name cannot contain control characters")
+	errClusterNodeIDAlreadyUsed  = errors.New("node ID is already used by another cluster member")
+)
+
+var clusterNodeIdentityMu sync.Mutex
+
+type clusterNodeDatabaseInfo struct {
+	Status    string `json:"status"`
+	LatencyMS int64  `json:"latency_ms"`
+}
+
+type clusterNodeTorInfo struct {
+	Status  string `json:"status"`
+	Address string `json:"onion_address"`
+}
+
+type clusterNodeMetadata struct {
+	DisplayName string                  `json:"display_name"`
+	Version     string                  `json:"version"`
+	CommitHash  string                  `json:"commit_hash"`
+	StartedAt   string                  `json:"started_at"`
+	SystemInfo  metric.NodeSystemInfo   `json:"system_info"`
+	Database    clusterNodeDatabaseInfo `json:"database"`
+	Tor         clusterNodeTorInfo      `json:"tor"`
+}
+
+type clusterNodePageData struct {
+	ID            string              `json:"id"`
+	NodeID        string              `json:"-"`
+	Name          string              `json:"display_name"`
+	Hostname      string              `json:"hostname"`
+	PublicURL     string              `json:"public_url"`
+	IPAddress     string              `json:"-"`
+	Port          int                 `json:"port"`
+	Status        string              `json:"status"`
+	Version       string              `json:"version"`
+	LastHeartbeat time.Time           `json:"last_heartbeat,omitempty"`
+	HasHeartbeat  bool                `json:"-"`
+	IsCurrent     bool                `json:"is_current"`
+	Uptime        string              `json:"uptime"`
+	Metadata      clusterNodeMetadata `json:"metadata"`
+}
+
+// ShowClusterNodesPage renders the current shared cluster membership.
+func ShowClusterNodesPage(w http.ResponseWriter, r *http.Request) {
+	nodes, err := getClusterNodePageData(r.Context())
+	if err != nil {
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", AdminTemplateData(r, map[string]interface{}{
+			"title": Translate(r, "admin.cluster_nodes.page_title"),
+			"error": Translate(r, "admin.cluster_nodes.error_load"),
+		}))
+		return
+	}
+	cfg, _ := config.CurrentConfig()
+	clusterEnabled := cfg != nil && cfg.Server.Cluster.Enabled
+	var clusterKeyConfigured int
+	if store := database.GetServerStore(); store != nil {
+		_ = store.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM cluster_state WHERE key = ? AND node_id = '' AND length(value) = 64`, cluster.ClusterAPIKeyState).Scan(&clusterKeyConfigured)
+	}
+	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_cluster_nodes.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"title": Translate(r, "admin.cluster_nodes.page_title"), "page": "cluster_nodes", "nodes": nodes,
+		"cluster_enabled": clusterEnabled, "cluster_api_key_configured": clusterKeyConfigured > 0,
+	}))
+}
+
+// ShowClusterNodeDetailPage renders safe heartbeat details for one cluster node.
+func ShowClusterNodeDetailPage(w http.ResponseWriter, r *http.Request) {
+	nodeID := chi.URLParam(r, "node")
+	nodes, err := getClusterNodePageData(r.Context())
+	if err != nil {
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", AdminTemplateData(r, map[string]interface{}{
+			"title": Translate(r, "admin.cluster_node.page_title_generic"),
+			"error": Translate(r, "admin.cluster_node.error_load"),
+		}))
+		return
+	}
+	for _, node := range nodes {
+		if node.ID == nodeID {
+			title := TranslateFormat(r, "admin.cluster_node.page_title", map[string]string{"name": node.Name})
+			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_cluster_node.tmpl", AdminTemplateData(r, map[string]interface{}{"title": title, "page": "cluster_nodes", "node": node}))
+			return
+		}
+	}
+	middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"title": Translate(r, "admin.cluster_node.page_title_generic"),
+		"error": Translate(r, "admin.cluster_node.error_not_found"),
+	}))
+}
+
+// ShowClusterNodeSettingsPage renders this node's identity settings.
+func ShowClusterNodeSettingsPage(w http.ResponseWriter, r *http.Request) {
+	settings, err := currentClusterNodeIdentity()
+	if err != nil {
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", AdminTemplateData(r, map[string]interface{}{
+			"title": Translate(r, "admin.cluster_settings.page_title"),
+			"error": Translate(r, "admin.cluster_settings.error_load"),
+		}))
+		return
+	}
+	_, markerErr := os.Stat(filepath.Join(config.CurrentConfigDir(), ".cluster-joined"))
+	var clusterKeyConfigured int
+	if store := database.GetServerStore(); store != nil {
+		_ = store.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM cluster_state WHERE key = ? AND node_id = '' AND length(value) = 64`, cluster.ClusterAPIKeyState).Scan(&clusterKeyConfigured)
+	}
+	pendingMessage := ""
+	if data, readErr := os.ReadFile(filepath.Join(config.CurrentConfigDir(), ".cluster-join-pending")); readErr == nil {
+		var pending struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(data, &pending) == nil {
+			pendingMessage = pending.Message
+		}
+	}
+	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_cluster_settings.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"title": Translate(r, "admin.cluster_settings.page_title"), "page": "cluster_settings",
+		"settings": settings, "saved": r.URL.Query().Get("saved") == "1", "node_id_locked": markerErr == nil, "join_pending": pendingMessage, "cluster_api_key_configured": clusterKeyConfigured > 0,
+	}))
+}
+
+func UpdateClusterAPIKeyForm(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil || !verifyAdminPassword(r, r.FormValue("password")) {
+		logSecurityAudit(r, "cluster.api_key_set_denied", "cluster", "sensitive operation re-prompt failed")
+		http.Redirect(w, r, adminPagePath(r, "/nodes/settings")+"?error=1", http.StatusSeeOther)
+		return
+	}
+	key := r.FormValue("key")
+	if err := cluster.StoreClusterAPIKey(r.Context(), database.GetServerStore(), key); err != nil {
+		http.Redirect(w, r, adminPagePath(r, "/nodes/settings")+"?error=1", http.StatusSeeOther)
+		return
+	}
+	logSecurityAudit(r, "cluster.api_key_set", "cluster", "")
+	http.Redirect(w, r, adminPagePath(r, "/nodes/settings")+"?saved=1", http.StatusSeeOther)
+}
+
+func RemoveClusterAPIKeyForm(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil || !verifyAdminPassword(r, r.FormValue("password")) {
+		logSecurityAudit(r, "cluster.api_key_removed_denied", "cluster", "sensitive operation re-prompt failed")
+		http.Redirect(w, r, adminPagePath(r, "/nodes/settings")+"?error=1", http.StatusSeeOther)
+		return
+	}
+	if err := cluster.RemoveClusterAPIKey(r.Context(), database.GetServerStore()); err != nil {
+		http.Redirect(w, r, adminPagePath(r, "/nodes/settings")+"?error=1", http.StatusSeeOther)
+		return
+	}
+	logSecurityAudit(r, "cluster.api_key_removed", "cluster", "")
+	http.Redirect(w, r, adminPagePath(r, "/nodes/settings")+"?saved=1", http.StatusSeeOther)
+}
+
+// UpdateClusterNodeSettings saves node-local identity settings and requires a restart to apply them.
+func UpdateClusterNodeSettings(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		middleware.RenderHTML(w, r, http.StatusBadRequest, "admin/admin_cluster_settings.tmpl", AdminTemplateData(r, map[string]interface{}{
+			"title": Translate(r, "admin.cluster_settings.page_title"), "page": "cluster_settings",
+			"error": Translate(r, "admin.cluster_settings.error_invalid_form"),
+		}))
+		return
+	}
+	nodeID, displayName, publicURL := r.FormValue("node_id"), r.FormValue("display_name"), r.FormValue("public_url")
+	if err := validateClusterNodeIdentity(nodeID, displayName); err != nil {
+		settings := clusterNodeIdentity{NodeID: strings.TrimSpace(nodeID), DisplayName: strings.TrimSpace(displayName), PublicURL: strings.TrimSpace(publicURL)}
+		middleware.RenderHTML(w, r, http.StatusBadRequest, "admin/admin_cluster_settings.tmpl", AdminTemplateData(r, map[string]interface{}{
+			"title": Translate(r, "admin.cluster_settings.page_title"), "page": "cluster_settings",
+			"settings": settings, "error": Translate(r, clusterNodeIdentityErrorKey(err)),
+		}))
+		return
+	}
+	if err := cluster.ValidateNodePublicURL(r.Context(), publicURL); err != nil {
+		middleware.RenderHTML(w, r, http.StatusBadRequest, "admin/admin_cluster_settings.tmpl", AdminTemplateData(r, map[string]interface{}{
+			"title": Translate(r, "admin.cluster_settings.page_title"), "page": "cluster_settings",
+			"settings": clusterNodeIdentity{NodeID: strings.TrimSpace(nodeID), DisplayName: strings.TrimSpace(displayName), PublicURL: strings.TrimSpace(publicURL)}, "error": Translate(r, "admin.cluster_settings.error_public_url"),
+		}))
+		return
+	}
+	if err := saveClusterNodeIdentity(nodeID, displayName, publicURL); err != nil {
+		status := http.StatusInternalServerError
+		message := Translate(r, "admin.cluster_settings.error_save")
+		if errors.Is(err, errClusterNodeIDAlreadyUsed) {
+			status = http.StatusConflict
+			message = Translate(r, "admin.cluster_settings.error_node_id_in_use")
+		} else if errors.Is(err, errClusterNodeIDImmutable) {
+			status = http.StatusConflict
+			message = Translate(r, "admin.cluster_settings.error_node_id_immutable")
+		}
+		middleware.RenderHTML(w, r, status, "admin/admin_cluster_settings.tmpl", AdminTemplateData(r, map[string]interface{}{
+			"title": Translate(r, "admin.cluster_settings.page_title"), "page": "cluster_settings",
+			"settings": clusterNodeIdentity{NodeID: nodeID, DisplayName: displayName, PublicURL: publicURL}, "error": message,
+		}))
+		return
+	}
+	resumePendingJoinAfterNodeSettingsSave()
+	http.Redirect(w, r, "./settings?saved=1", http.StatusSeeOther)
+}
+
+func resumePendingJoinAfterNodeSettingsSave() {
+	if err := cluster.ResumePendingJoin(config.CurrentConfigDir()); err != nil {
+		log.Printf("WARNING: cluster enrollment remains pending after Node Identity settings were saved")
+	}
+}
+
+func clusterNodeIdentityErrorKey(err error) string {
+	switch {
+	case errors.Is(err, errClusterNodeIDTooLong):
+		return "admin.cluster_settings.error_node_id_too_long"
+	case errors.Is(err, errClusterNodeIDInvalid):
+		return "admin.cluster_settings.error_node_id_invalid"
+	case errors.Is(err, errClusterNodeIDImmutable):
+		return "admin.cluster_settings.error_node_id_immutable"
+	case errors.Is(err, errClusterDisplayNameTooLong):
+		return "admin.cluster_settings.error_display_name_too_long"
+	case errors.Is(err, errClusterDisplayNameControl):
+		return "admin.cluster_settings.error_display_name_control"
+	default:
+		return "admin.cluster_settings.error_invalid_form"
+	}
+}
+
+type clusterNodeIdentity struct {
+	NodeID      string `json:"id"`
+	DisplayName string `json:"display_name"`
+	PublicURL   string `json:"public_url"`
+}
+
+func currentClusterNodeIdentity() (clusterNodeIdentity, error) {
+	cfg, err := config.CurrentConfig()
+	if err != nil {
+		return clusterNodeIdentity{}, err
+	}
+	hostname, err := os.Hostname()
+	if err != nil || strings.TrimSpace(hostname) == "" {
+		hostname = "unknown"
+	}
+	nodeID := strings.TrimSpace(cfg.Server.Cluster.NodeID)
+	if nodeID == "" {
+		nodeID = cluster.DefaultNodeID(hostname)
+		if err := config.WriteSetting("server.cluster.node_id", nodeID); err != nil {
+			return clusterNodeIdentity{}, err
+		}
+		cfg.Server.Cluster.NodeID = nodeID
+	}
+	displayName := strings.TrimSpace(cfg.Server.Cluster.DisplayName)
+	if displayName == "" {
+		displayName = hostname
+		if len([]rune(displayName)) > 80 {
+			displayName = string([]rune(displayName)[:80])
+		}
+		if err := config.WriteSetting("server.cluster.display_name", displayName); err != nil {
+			return clusterNodeIdentity{}, err
+		}
+		cfg.Server.Cluster.DisplayName = displayName
+	}
+	publicURL := strings.TrimSpace(cfg.Server.Cluster.PublicURL)
+	if publicURL == "" {
+		fqdn := cfg.Server.FQDN
+		if strings.TrimSpace(fqdn) == "" {
+			fqdn = hostname
+		}
+		publicURL = cluster.DefaultNodePublicURL(fqdn)
+	}
+	return clusterNodeIdentity{NodeID: nodeID, DisplayName: displayName, PublicURL: publicURL}, nil
+}
+
+func validateClusterNodeIdentity(nodeID, displayName string) error {
+	nodeID = strings.TrimSpace(nodeID)
+	displayName = strings.TrimSpace(displayName)
+	if len(nodeID) > 63 {
+		return errClusterNodeIDTooLong
+	}
+	if !cluster.IsValidNodeID(nodeID) {
+		return errClusterNodeIDInvalid
+	}
+	if len([]rune(displayName)) == 0 || len([]rune(displayName)) > 80 {
+		return errClusterDisplayNameTooLong
+	}
+	for _, char := range displayName {
+		if unicode.IsControl(char) {
+			return errClusterDisplayNameControl
+		}
+	}
+	return nil
+}
+
+func saveClusterNodeIdentity(nodeID, displayName, publicURL string) error {
+	clusterNodeIdentityMu.Lock()
+	defer clusterNodeIdentityMu.Unlock()
+	candidate := strings.TrimSpace(nodeID)
+	if candidate == "" {
+		current, err := currentClusterNodeIdentity()
+		if err != nil {
+			return err
+		}
+		candidate = current.NodeID
+	}
+	current, err := currentClusterNodeIdentity()
+	if err != nil {
+		return err
+	}
+	_, markerErr := os.Stat(filepath.Join(config.CurrentConfigDir(), ".cluster-joined"))
+	joined := markerErr == nil
+	if markerErr != nil && !os.IsNotExist(markerErr) {
+		return fmt.Errorf("inspect cluster enrollment state: %w", markerErr)
+	}
+	if joined && candidate != current.NodeID {
+		return errClusterNodeIDImmutable
+	}
+	if !joined && candidate != current.NodeID {
+		var count int
+		if err := database.QueryRowContext(context.Background(), database.GetServerStore(), database.TimeoutSimpleSelect, `SELECT COUNT(*) FROM server_nodes WHERE id = ?`, candidate).Scan(&count); err != nil {
+			return fmt.Errorf("check cluster node ID: %w", err)
+		} else if count > 0 {
+			return errClusterNodeIDAlreadyUsed
+		}
+	}
+	previous, err := config.LoadConfig()
+	if err != nil {
+		return err
+	}
+	updated := *previous
+	updated.Server.Cluster.NodeID = candidate
+	updated.Server.Cluster.DisplayName = strings.TrimSpace(displayName)
+	updated.Server.Cluster.PublicURL = strings.TrimSpace(publicURL)
+	if err := config.SaveConfig(&updated); err != nil {
+		return err
+	}
+	if joined {
+		store := database.GetServerStore()
+		if store == nil {
+			_ = config.SaveConfig(previous)
+			config.SetGlobalConfig(previous)
+			return errors.New("cluster database is unavailable")
+		}
+		if err := store.Write(context.Background(), func(tx *sql.Tx) error {
+			result, err := tx.Exec(`UPDATE server_nodes SET display_name = ?, public_url = ? WHERE id = ?`, updated.Server.Cluster.DisplayName, updated.Server.Cluster.PublicURL, candidate)
+			if err != nil {
+				return err
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if count != 1 {
+				return sql.ErrNoRows
+			}
+			return nil
+		}); err != nil {
+			rollbackErr := config.SaveConfig(previous)
+			config.SetGlobalConfig(previous)
+			return errors.Join(err, rollbackErr)
+		}
+	}
+	config.SetGlobalConfig(&updated)
+	return nil
+}
+
+func getClusterNodePageData(ctx context.Context) ([]clusterNodePageData, error) {
+	store := database.GetServerStore()
+	rows, err := database.QueryContext(ctx, store, database.TimeoutSimpleSelect, `SELECT COALESCE(id, node_id), node_id, hostname, COALESCE(display_name, ''), COALESCE(public_url, ''), COALESCE(ip_address, ''), COALESCE(port, 0), COALESCE(status, ''), last_heartbeat, COALESCE(metadata, '') FROM server_nodes ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("query cluster nodes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	nodes := make([]clusterNodePageData, 0)
+	identity, _ := currentClusterNodeIdentity()
+	now := time.Now().UTC()
+	for rows.Next() {
+		var node clusterNodePageData
+		var heartbeat, rawMetadata interface{}
+		if err := rows.Scan(&node.ID, &node.NodeID, &node.Hostname, &node.Name, &node.PublicURL, &node.IPAddress, &node.Port, &node.Status, &heartbeat, &rawMetadata); err != nil {
+			return nil, fmt.Errorf("scan cluster node: %w", err)
+		}
+		if parsed, ok := dbtime.ParseStoredTimestamp(heartbeat); ok {
+			node.LastHeartbeat = parsed
+			node.HasHeartbeat = true
+			age := now.Sub(parsed)
+			switch {
+			case age < 90*time.Second:
+				node.Status = "healthy"
+			case age < 5*time.Minute:
+				node.Status = "degraded"
+			default:
+				node.Status = "offline"
+			}
+		} else {
+			node.Status = "offline"
+		}
+		if raw, ok := rawMetadata.([]byte); ok {
+			rawMetadata = string(raw)
+		}
+		if raw, ok := rawMetadata.(string); ok && strings.TrimSpace(raw) != "" {
+			if err := json.Unmarshal([]byte(raw), &node.Metadata); err != nil {
+				return nil, fmt.Errorf("decode cluster node metadata: %w", err)
+			}
+		}
+		node.Name = strings.TrimSpace(node.Name)
+		if node.Name == "" {
+			node.Name = strings.TrimSpace(node.Metadata.DisplayName)
+		}
+		if node.Name == "" {
+			node.Name = node.Hostname
+		}
+		node.IsCurrent = node.ID == identity.NodeID
+		if startedAt, err := time.Parse(time.RFC3339, node.Metadata.StartedAt); err == nil && startedAt.Before(now) {
+			node.Uptime = now.Sub(startedAt).Round(time.Second).String()
+		}
+		if node.Uptime == "" {
+			node.Uptime = "Unknown"
+		}
+		nodes = append(nodes, node)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate cluster nodes: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close cluster nodes: %w", err)
+	}
+	return nodes, nil
+}
+
+// ListClusterNodesAPI returns the shared cluster node list to admin tokens.
+func ListClusterNodesAPI(w http.ResponseWriter, r *http.Request) {
+	nodes, err := getClusterNodePageData(r.Context())
+	if err != nil {
+		RespondError(w, r, http.StatusInternalServerError, "CLUSTER_NODES_FAILED", Translate(r, "admin.cluster_nodes.error_load"))
+		return
+	}
+	RespondSuccess(w, r, Translate(r, "admin.cluster_nodes.title"), map[string]any{"nodes": nodes})
+}
+
+// GetClusterNodeAPI returns one node's heartbeat details.
+func GetClusterNodeAPI(w http.ResponseWriter, r *http.Request) {
+	nodeID := chi.URLParam(r, "node")
+	nodes, err := getClusterNodePageData(r.Context())
+	if err != nil {
+		RespondError(w, r, http.StatusInternalServerError, "CLUSTER_NODE_FAILED", Translate(r, "admin.cluster_node.error_load"))
+		return
+	}
+	for _, node := range nodes {
+		if node.ID == nodeID {
+			RespondSuccess(w, r, Translate(r, "admin.cluster_node.page_title_generic"), map[string]any{"node": node})
+			return
+		}
+	}
+	RespondError(w, r, http.StatusNotFound, "NOT_FOUND", Translate(r, "admin.cluster_node.error_not_found"))
+}
+
+// GetClusterNodeSettingsAPI returns the current node's identity settings.
+func GetClusterNodeSettingsAPI(w http.ResponseWriter, r *http.Request) {
+	settings, err := currentClusterNodeIdentity()
+	if err != nil {
+		RespondError(w, r, http.StatusInternalServerError, "NODE_SETTINGS_FAILED", Translate(r, "admin.cluster_settings.error_load"))
+		return
+	}
+	RespondSuccess(w, r, Translate(r, "admin.cluster_settings.page_title"), map[string]any{"id": settings.NodeID, "display_name": settings.DisplayName, "public_url": settings.PublicURL})
+}
+
+// UpdateClusterNodeSettingsAPI updates this node's identity and local cluster registry.
+func UpdateClusterNodeSettingsAPI(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
+	var settings clusterNodeIdentity
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&settings); err != nil {
+		RespondError(w, r, http.StatusBadRequest, "INVALID_BODY", Translate(r, "admin.cluster_settings.error_invalid_form"))
+		return
+	}
+	if strings.TrimSpace(settings.NodeID) == "" {
+		current, err := currentClusterNodeIdentity()
+		if err != nil {
+			RespondError(w, r, http.StatusInternalServerError, "NODE_SETTINGS_FAILED", Translate(r, "admin.cluster_settings.error_load"))
+			return
+		}
+		settings.NodeID = current.NodeID
+	}
+	if err := validateClusterNodeIdentity(settings.NodeID, settings.DisplayName); err != nil {
+		RespondError(w, r, http.StatusBadRequest, "INVALID_SETTINGS", Translate(r, clusterNodeIdentityErrorKey(err)))
+		return
+	}
+	if err := cluster.ValidateNodePublicURL(r.Context(), settings.PublicURL); err != nil {
+		RespondError(w, r, http.StatusBadRequest, "INVALID_PUBLIC_URL", Translate(r, "admin.cluster_settings.error_public_url"))
+		return
+	}
+	if err := saveClusterNodeIdentity(settings.NodeID, settings.DisplayName, settings.PublicURL); err != nil {
+		if errors.Is(err, errClusterNodeIDAlreadyUsed) {
+			RespondError(w, r, http.StatusConflict, "NODE_ID_IN_USE", Translate(r, "admin.cluster_settings.error_node_id_in_use"))
+			return
+		}
+		if errors.Is(err, errClusterNodeIDImmutable) {
+			RespondError(w, r, http.StatusConflict, "NODE_ID_IMMUTABLE", Translate(r, "admin.cluster_settings.error_node_id_immutable"))
+			return
+		}
+		RespondError(w, r, http.StatusInternalServerError, "NODE_SETTINGS_FAILED", Translate(r, "admin.cluster_settings.error_save"))
+		return
+	}
+	resumePendingJoinAfterNodeSettingsSave()
+	current, _ := currentClusterNodeIdentity()
+	RespondSuccess(w, r, Translate(r, "admin.cluster_settings.saved"), map[string]any{"id": current.NodeID, "display_name": current.DisplayName, "public_url": current.PublicURL})
+}

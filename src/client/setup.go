@@ -2,9 +2,7 @@ package main
 
 import (
 	"fmt"
-	"net/http"
 	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -231,40 +229,22 @@ func (m setupModel) View() string {
 // testConnection tests the connection to the server
 func testConnection(serverURL string) tea.Cmd {
 	return func() tea.Msg {
-		// Ensure URL has scheme
-		if !strings.HasPrefix(serverURL, "http://") && !strings.HasPrefix(serverURL, "https://") {
+		if !strings.Contains(serverURL, "://") {
 			serverURL = "https://" + serverURL
 		}
-
-		// Remove trailing slash
 		serverURL = strings.TrimSuffix(serverURL, "/")
-
-		// Try to connect to the health endpoint
-		client := &http.Client{
-			Timeout: 10 * time.Second,
-		}
-
-		// Try /api/v1/health first
-		resp, err := client.Get(serverURL + "/api/v1/health")
+		serverURL, err := normalizeServerAddress(serverURL)
 		if err != nil {
-			return setupMsg{
-				testSuccess: false,
-				testResult:  fmt.Sprintf("Connection failed: %v", err),
-			}
+			return setupMsg{testResult: "Invalid server URL"}
 		}
-		defer func() { _ = resp.Body.Close() }()
-
-		if resp.StatusCode == http.StatusOK {
+		if _, err := checkServerAddress(serverURL); err == nil {
 			return setupMsg{
 				testSuccess: true,
 				testResult:  fmt.Sprintf("Connected to %s", serverURL),
 			}
 		}
 
-		return setupMsg{
-			testSuccess: false,
-			testResult:  fmt.Sprintf("Server returned status %d", resp.StatusCode),
-		}
+		return setupMsg{testResult: "Server failed /api/autodiscover validation"}
 	}
 }
 

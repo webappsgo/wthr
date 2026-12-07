@@ -3,8 +3,10 @@ package handler
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,172 @@ import (
 
 	"github.com/webappsgo/wthr/src/server/service"
 )
+
+func TestOIDCAPIARequestLifecycle(t *testing.T) {
+	h := &OIDCAuthHandler{}
+	id, err := generateOIDCAPIRequestID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(id) != 64 {
+		t.Fatalf("request ID length = %d, want 64 hex characters", len(id))
+	}
+	if _, err := json.Marshal(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.storeOIDCAPIRequest(id, "provider", "state", "verifier", "nonce", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if request := h.oidcAPIRequestForState("state", "provider"); request == nil {
+		t.Fatal("first state lookup did not return transaction")
+	}
+	if request := h.oidcAPIRequestForState("state", "provider"); request != nil {
+		t.Fatal("state lookup succeeded more than once")
+	}
+
+	poll := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/oidc/provider/callback", strings.NewReader(body))
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("provider", "provider")
+		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+		w := httptest.NewRecorder()
+		h.ExchangeAPILogin(w, r)
+		return w
+	}
+	if got := poll(`{"request_id":"` + id + `"}`); got.Code != http.StatusAccepted {
+		t.Fatalf("pending exchange status = %d, want %d: %s", got.Code, http.StatusAccepted, got.Body)
+	}
+	if _, ok := h.completeOIDCAPIRequest(id, "session-token", false); !ok {
+		t.Fatal("could not complete OIDC API transaction")
+	}
+	if got := poll(`{"request_id":"` + id + `"}`); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"token":"session-token"`) {
+		t.Fatalf("completed exchange = %d %s", got.Code, got.Body)
+	}
+	if got := poll(`{"request_id":"` + id + `"}`); got.Code != http.StatusBadRequest {
+		t.Fatalf("replayed exchange status = %d, want %d", got.Code, http.StatusBadRequest)
+	}
+}
+
+func TestOIDCAPIEarlyMismatchedCodeEndsTransaction(t *testing.T) {
+	h := &OIDCAuthHandler{}
+	id, err := generateOIDCAPIRequestID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.storeOIDCAPIRequest(id, "provider", "state", "verifier", "nonce", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	poll := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/oidc/provider/callback", strings.NewReader(body))
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("provider", "provider")
+		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+		w := httptest.NewRecorder()
+		h.ExchangeAPILogin(w, r)
+		return w
+	}
+	if got := poll(`{"request_id":"` + id + `","code":"wrong"}`); got.Code != http.StatusAccepted {
+		t.Fatalf("pending exchange with code status = %d, want %d", got.Code, http.StatusAccepted)
+	}
+	if _, ok := h.completeOIDCAPIRequest(id, "session-token", false); ok {
+		t.Fatal("completed transaction despite mismatched early code")
+	}
+	if got := poll(`{"request_id":"` + id + `"}`); got.Code != http.StatusBadRequest {
+		t.Fatalf("poll after mismatched code status = %d, want %d", got.Code, http.StatusBadRequest)
+	}
+}
+
+func TestOIDCAPICallbackRejectsInvalidTransactions(t *testing.T) {
+	tests := []struct {
+		name        string
+		body        string
+		provider    string
+		transaction *oidcAPIRequest
+	}{
+		{name: "malformed JSON", body: "{"},
+		{name: "unknown fields", body: `{"request_id":"id","unexpected":true}`},
+		{name: "unknown request", body: `{"request_id":"missing"}`, provider: "provider"},
+		{name: "expired request", body: `{"request_id":"id"}`, provider: "provider", transaction: &oidcAPIRequest{requestID: "id", provider: "provider", state: "state", expires: time.Now().Add(-time.Minute)}},
+		{name: "provider mismatch", body: `{"request_id":"id"}`, provider: "other", transaction: &oidcAPIRequest{requestID: "id", provider: "provider", state: "state", expires: time.Now().Add(time.Minute)}},
+		{name: "failed transaction", body: `{"request_id":"id"}`, provider: "provider", transaction: &oidcAPIRequest{requestID: "id", provider: "provider", state: "state", failed: true, expires: time.Now().Add(time.Minute)}},
+		{name: "completed code mismatch", body: `{"request_id":"id","code":"wrong"}`, provider: "provider", transaction: &oidcAPIRequest{requestID: "id", provider: "provider", state: "state", code: "expected", sessionID: "session", expires: time.Now().Add(time.Minute)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := &OIDCAuthHandler{apiRequests: make(map[string]*oidcAPIRequest), apiStates: make(map[string]string)}
+			if tt.transaction != nil {
+				h.apiRequests[tt.transaction.requestID] = tt.transaction
+				h.apiStates[tt.transaction.state] = tt.transaction.requestID
+			}
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/oidc/"+tt.provider+"/callback", strings.NewReader(tt.body))
+			rctx := chi.NewRouteContext()
+			rctx.URLParams.Add("provider", tt.provider)
+			r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+			w := httptest.NewRecorder()
+			h.ExchangeAPILogin(w, r)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "INVALID_REQUEST") {
+				t.Fatalf("exchange = %d %s, want 400 INVALID_REQUEST", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestOIDCAPILoginDisabledReturnsJSON(t *testing.T) {
+	h := &OIDCAuthHandler{OIDCService: service.NewOIDCService()}
+	r, w := newOIDCTestRequest("/api/v1/server/auth/oidc/okta", "okta")
+	h.StartAPILogin(w, r)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "OIDC_UNAVAILABLE") {
+		t.Fatalf("disabled API login = %d %s, want 503 OIDC_UNAVAILABLE", w.Code, w.Body)
+	}
+}
+
+func TestOIDCAPITwoFactorExchangeShape(t *testing.T) {
+	h := &OIDCAuthHandler{}
+	id, err := generateOIDCAPIRequestID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.storeOIDCAPIRequest(id, "provider", "state", "verifier", "nonce", time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := h.completeOIDCAPIRequest(id, "pending-session", true); !ok {
+		t.Fatal("could not complete OIDC API transaction")
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/oidc/provider/callback", strings.NewReader(`{"request_id":"`+id+`"}`))
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("provider", "provider")
+	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+	w := httptest.NewRecorder()
+	h.ExchangeAPILogin(w, r)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"requires_2fa":true`) || !strings.Contains(w.Body.String(), `"session_token":"pending-session"`) {
+		t.Fatalf("2FA exchange = %d %s, want temporary login challenge", w.Code, w.Body)
+	}
+}
+
+func TestCreateOIDCAPIAuthSessionHonorsTwoFactor(t *testing.T) {
+	db := newTestServerDB(t)
+	setGlobalTestDualDB(t, db, db)
+	userID := seedAuthUser(t, db, "oidc-api-user", "oidc-api@example.com", "test-password")
+	store := storeForDB(db)
+
+	sessionID, required, err := createOIDCAPIAuthSession(store, userID, "127.0.0.1", "test-agent", "oidc")
+	if err != nil || required || sessionID == "" {
+		t.Fatalf("regular OIDC session = (%q, %t, %v), want session without challenge", sessionID, required, err)
+	}
+	var sessionCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM user_sessions WHERE user_id = ?", userID).Scan(&sessionCount); err != nil || sessionCount != 1 {
+		t.Fatalf("created OIDC session count = %d, err = %v", sessionCount, err)
+	}
+
+	seedActiveUserTOTP(t, db, userID, "JBSWY3DPEHPK3PXP")
+	pendingID, required, err := createOIDCAPIAuthSession(store, userID, "127.0.0.1", "test-agent", "oidc")
+	if err != nil || !required || pendingID == "" {
+		t.Fatalf("two-factor OIDC session = (%q, %t, %v), want pending challenge", pendingID, required, err)
+	}
+	if _, err := loadPendingTwoFactorSession(store, pendingID); err != nil {
+		t.Fatalf("OIDC pending session is not accepted by the API 2FA flow: %v", err)
+	}
+}
 
 // TestBuildOIDCCallbackURL covers scheme selection (plain HTTP, TLS request,
 // and X-Forwarded-Proto override) and path construction.

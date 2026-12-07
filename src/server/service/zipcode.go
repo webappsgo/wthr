@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -61,7 +62,7 @@ func (zs *ZipcodeService) loadZipcodes() error {
 	startTime := time.Now()
 	fmt.Printf("%s Loading US ZIP-code database...\n", display.Emoji("📮", "->"))
 
-	resp, err := downloadClient.Get(geoNamesUSZipURL)
+	resp, err := outboundHTTPClient(context.Background(), 0, downloadClient).Get(geoNamesUSZipURL)
 	if err != nil {
 		return fmt.Errorf("download GeoNames US postal codes: %w", err)
 	}

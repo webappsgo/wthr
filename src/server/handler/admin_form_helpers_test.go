@@ -118,12 +118,13 @@ func TestUpdateBrandingFromFormAndJSON(t *testing.T) {
 	if cfg.Server.Branding.Title != "Wthr" || cfg.Server.Branding.Content.Header.Body != "Welcome" || cfg.Server.SEO.TwitterHandle != "@weather" || !cfg.Server.SEO.Noindex || !cfg.Server.SEO.OpenGraph.Enabled {
 		t.Fatalf("branding form update = %#v %#v", cfg.Server.Branding, cfg.Server.SEO)
 	}
+	config.ValidateBrandingConfig(cfg)
 
-	jsonRequest := httptest.NewRequest(http.MethodPost, "/branding", strings.NewReader(`{"branding":{"title":"New title"},"accent":"violet"}`))
+	jsonRequest := httptest.NewRequest(http.MethodPost, "/branding", strings.NewReader(`{"branding":{"title":"New title"},"web":{"ui":{"accent":"#336699"}}}`))
 	if err := updateBrandingFromJSON(cfg, httptest.NewRecorder(), jsonRequest); err != nil {
 		t.Fatalf("updateBrandingFromJSON() error = %v", err)
 	}
-	if cfg.Server.Branding.Title != "New title" || cfg.Web.UI.Accent != "violet" {
+	if cfg.Server.Branding.Title != "New title" || cfg.Web.UI.Accent != "#336699" {
 		t.Fatalf("JSON branding update = %#v, accent %q", cfg.Server.Branding, cfg.Web.UI.Accent)
 	}
 	for _, body := range []string{"not json", `{}`, `{} {}`} {
@@ -142,7 +143,7 @@ func TestCurrentBrandingSettings(t *testing.T) {
 	if branding.Title != "wthr" || seo.TitleSeparator != " - " || accent != "" {
 		t.Fatalf("defaults = %#v %#v %q", branding, seo, accent)
 	}
-	cfg := &config.AppConfig{Server: config.ServerConfig{Branding: config.BrandingConfig{Title: "Custom"}, SEO: config.SEOConfig{TitleSeparator: " | "}}, Web: config.WebConfig{UI: config.UIConfig{Accent: "violet"}}}
+	cfg := &config.AppConfig{Server: config.ServerSettings{Branding: config.BrandingConfig{Title: "Custom"}, SEO: config.SEOConfig{TitleSeparator: " | "}}, Web: config.WebConfig{UI: config.UIConfig{Accent: "violet"}}}
 	config.SetGlobalConfig(cfg)
 	branding, seo, accent = currentBrandingSettings()
 	if branding.Title != "Custom" || seo.TitleSeparator != " | " || accent != "violet" {

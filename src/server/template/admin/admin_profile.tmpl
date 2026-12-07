@@ -13,28 +13,82 @@
 
   <section class="admin-section" aria-labelledby="profile-account-heading">
     <div class="section-header">
-      <h2 id="profile-account-heading">{{t $lang "admin.profile.account_heading"}}</h2>
+      <h2 id="profile-account-heading" class="section-header-title">{{t $lang "admin.profile.account_heading"}}</h2>
     </div>
-    <div class="empty-state">
-      <p class="empty-state__icon" aria-hidden="true">&#128100;</p>
-      <h3 class="empty-state__title">{{t $lang "admin.profile.empty_title"}}</h3>
-      <p class="empty-state__message">{{t $lang "admin.profile.empty_message"}}</p>
-      <a class="btn btn-primary" href="{{$self}}/preferences">{{t $lang "admin.profile.empty_action"}}</a>
-    </div>
+    {{if .admin}}
+    <form class="stack" method="post" action="{{$self}}/profile">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <label for="admin-profile-username">{{t $lang "profile.username_label"}}</label>
+      <input id="admin-profile-username" name="username" type="text" value="{{.admin.Username}}" autocomplete="username" required>
+      <button class="btn" type="submit">{{t $lang "action.save"}}</button>
+    </form>
+    <section class="section-card" aria-labelledby="admin-account-email-heading">
+      <h3 id="admin-account-email-heading">{{t $lang "user.email.account_label"}}</h3>
+      <p>{{.admin.Email}} — {{if .admin.EmailVerified}}{{t $lang "user.email.verified"}}{{else}}{{t $lang "user.email.unverified"}}{{end}}</p>
+      {{if .pending_account_email}}<p>{{t $lang "user.email.pending"}}: {{.pending_account_email}}</p>{{end}}
+      <form class="stack" method="post" action="{{$self}}/profile">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <label for="admin-account-email">{{t $lang "user.email.new_address"}}</label>
+        <input id="admin-account-email" name="email" type="email" autocomplete="email" required>
+        <label for="admin-account-password">{{t $lang "user.email.current_password"}}</label>
+        <input id="admin-account-password" name="current_password" type="password" autocomplete="current-password" required>
+        <label for="admin-account-totp">{{t $lang "user.email.totp_code"}}</label>
+        <input id="admin-account-totp" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code">
+        <button class="btn btn-primary" type="submit">{{t $lang "user.email.change_account"}}</button>
+      </form>
+    </section>
+    <section class="section-card" aria-labelledby="admin-notification-email-heading">
+      <h3 id="admin-notification-email-heading">{{t $lang "user.email.notification_label"}}</h3>
+      {{if .admin.NotificationEmail}}<p>{{.admin.NotificationEmail}} — {{if .admin.NotificationEmailVerified}}{{t $lang "user.email.verified"}}{{else}}{{t $lang "user.email.unverified"}}{{end}}</p>{{else}}<p>{{t $lang "user.email.using_account"}}</p>{{end}}
+      {{if .pending_notification_email}}<p>{{t $lang "user.email.pending"}}: {{.pending_notification_email}}</p>{{end}}
+      <form class="stack" method="post" action="{{$self}}/profile">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <label for="admin-notification-email">{{t $lang "user.email.new_address"}}</label>
+        <input id="admin-notification-email" name="notification_email" type="email" autocomplete="email">
+        <label for="admin-notification-password">{{t $lang "user.email.current_password"}}</label>
+        <input id="admin-notification-password" name="current_password" type="password" autocomplete="current-password" required>
+        <button class="btn btn-primary" type="submit">{{t $lang "user.email.change_notification"}}</button>
+      </form>
+    </section>
+    {{end}}
+  </section>
+  <section class="admin-section" aria-labelledby="profile-token-heading">
+    <div class="section-header"><h2 id="profile-token-heading" class="section-header-title">{{t $lang "admin.profile.token_heading"}}</h2></div>
+    <p>{{t $lang "admin.profile.token_description"}}</p>
+    {{if .profile_token_metadata}}
+      <p><span class="text-muted">{{t $lang "admin.profile.token_masked"}}</span> <span class="copy-value">{{.profile_token_metadata.prefix}}</span></p>
+      <p>{{t $lang "settings.tokens_scopes_label"}} {{.profile_token_metadata.scope}}</p>
+    {{end}}
+    {{if .profile_token}}
+      <div class="section-card" aria-labelledby="profile-token-created-heading">
+        <h3 id="profile-token-created-heading">{{t $lang "admin.profile.token_created"}}</h3>
+        <div class="copy-value" id="admin-profile-token">{{.profile_token}}</div>
+        <button class="copy-btn" type="button" data-js-copy data-copy-target="admin-profile-token" data-copied-label="{{t $lang "copied"}}" aria-live="polite">{{t $lang "btn.copy"}}</button>
+        <p class="text-muted">{{t $lang "admin.profile.token_once"}}</p>
+      </div>
+    {{end}}
+    <form class="stack" method="post" action="{{$self}}/profile/token">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <label for="profile-token-current-password">{{t $lang "admin.profile.token_current_password"}}</label>
+      <input id="profile-token-current-password" name="current_password" type="password" autocomplete="current-password" required>
+      <label for="profile-token-totp">{{t $lang "admin.profile.token_totp"}}</label>
+      <input id="profile-token-totp" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code">
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.profile.token_create_button"}}</button>
+    </form>
   </section>
   <section class="admin-section" aria-labelledby="profile-pgp-heading">
-    <div class="section-header"><h2 id="profile-pgp-heading">{{t $lang "admin.profile.pgp_heading"}}</h2></div>
+    <div class="section-header"><h2 id="profile-pgp-heading" class="section-header-title">{{t $lang "admin.profile.pgp_heading"}}</h2></div>
     <p>{{t $lang "admin.profile.pgp_description"}}</p>
     {{if .flash}}{{template "flash" .}}{{end}}
     {{if .pgp_registered}}<p>{{t $lang "admin.profile.pgp_registered"}}</p>{{end}}
-    <form class="admin-form" method="post" action="{{$self}}/profile/security/pgp">
+    <form class="stack" method="post" action="{{$self}}/profile/security/pgp">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       <label for="admin-pgp-key">{{t $lang "admin.profile.pgp_key_label"}}</label>
       <textarea id="admin-pgp-key" name="public_key" rows="8" autocomplete="off" spellcheck="false" required></textarea>
       <button class="btn btn-primary" type="submit">{{t $lang "admin.profile.pgp_save"}}</button>
     </form>
     {{if .pgp_registered}}
-    <form class="admin-form" method="post" action="{{$self}}/profile/security/pgp/remove">
+    <form class="stack" method="post" action="{{$self}}/profile/security/pgp/remove">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       <button class="btn" type="submit">{{t $lang "admin.profile.pgp_remove"}}</button>
     </form>

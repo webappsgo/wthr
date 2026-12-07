@@ -4,11 +4,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
+	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
 )
 
@@ -50,9 +52,9 @@ func seedNotification(t *testing.T, db *sql.DB, id string, userID int, notifType
 	t.Helper()
 
 	_, err := db.Exec(`
-		INSERT INTO user_notifications (id, user_id, type, display, title, message, action_json, read, dismissed, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, userID, notifType, display, title, title+" body", actionJSON, read, dismissed, dbtime.FormatSQLTimestamp(createdAt))
+		INSERT INTO user_notifications (id, user_id, type, display, title, message, action_json, read, dismissed, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, userID, notifType, display, title, title+" body", actionJSON, read, dismissed, dbtime.FormatSQLTimestamp(createdAt), dbtime.FormatSQLTimestamp(time.Now().UTC().Add(30*24*time.Hour)))
 	if err != nil {
 		t.Fatalf("seed user_notifications id=%s: %v", id, err)
 	}
@@ -476,6 +478,48 @@ func TestNotificationHandler_DeleteNotification(t *testing.T) {
 			t.Errorf("status = %d, want 401; body=%s", w.Code, w.Body.String())
 		}
 	})
+}
+
+func TestNotificationHandler_ShowNotificationsPageRendersOnlyCurrentUsersRows(t *testing.T) {
+	db := newNotificationsTestDB(t)
+	h := &NotificationHandler{DB: storeForDB(db)}
+	created := time.Now().UTC()
+	seedNotification(t, db, "01JPAGEUSER100000000000000", 1, "info", "center", "Mine", nil, false, false, created)
+	seedNotification(t, db, "01JPAGEUSER200000000000000", 2, "info", "center", "Theirs", nil, false, false, created)
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, page string, data map[string]interface{}) {
+		w.WriteHeader(status)
+		items, ok := data["notifications"].([]Notification)
+		if !ok || page != "page/notifications.tmpl" || len(items) != 1 || items[0].Title != "Mine" {
+			t.Errorf("page data = %#v; want one owned notification", data["notifications"])
+		}
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+	r := httptest.NewRequest(http.MethodGet, "/users/notifications", nil)
+	r.Header.Set("Accept", "text/html")
+	r = setUserIDContext(r, 1)
+	w := httptest.NewRecorder()
+	h.ShowNotificationsPage(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+}
+
+func TestSafeNotificationLinkRejectsUnsafeSchemesAndOpenRedirects(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  string
+	}{
+		{input: "/users/notifications", want: "/users/notifications"},
+		{input: "https://example.test/notice", want: "https://example.test/notice"},
+		{input: "javascript:alert(1)", want: ""},
+		{input: "//evil.example/path", want: ""},
+		{input: "/\\evil.example", want: ""},
+	} {
+		if got := safeNotificationLink(test.input); got != test.want {
+			t.Errorf("safeNotificationLink(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
 }
 
 func TestNotificationHandler_CreateNotification(t *testing.T) {

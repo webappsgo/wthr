@@ -1,11 +1,14 @@
 package model
 
 import (
+	"context"
+	"database/sql"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/database"
 )
 
 // testUserPassword is a fake fixture password, not a real credential.
@@ -67,6 +70,35 @@ func TestUserSessionExpired(t *testing.T) {
 			t.Fatal("expected reset to be used")
 		}
 	})
+}
+
+func TestCreatePendingActivationAccount(t *testing.T) {
+	newUserTestDB(t)
+	usersDB := database.GetUsersStore()
+	userModel := &UserModel{Store: usersDB}
+	userID, token, err := userModel.CreatePendingActivationAccount("pending", "pending@example.com", "user")
+	if err != nil {
+		t.Fatalf("CreatePendingActivationAccount: %v", err)
+	}
+	if token == "" {
+		t.Fatal("activation token is empty")
+	}
+	var passwordHash sql.NullString
+	var status string
+	if err := database.QueryRowContext(context.Background(), usersDB, database.TimeoutSimpleSelect,
+		`SELECT password_hash, account_status FROM users WHERE id = ?`, userID).Scan(&passwordHash, &status); err != nil {
+		t.Fatalf("query pending account: %v", err)
+	}
+	if passwordHash.Valid || status != "pending_activation" {
+		t.Fatalf("pending account has password hash/status = %v/%q", passwordHash, status)
+	}
+	activation, err := (&UserActivationModel{Store: usersDB}).GetActivation(token)
+	if err != nil {
+		t.Fatalf("GetActivation: %v", err)
+	}
+	if activation.UserID != userID || time.Until(activation.ExpiresAt) < 23*time.Hour || time.Until(activation.ExpiresAt) > 24*time.Hour {
+		t.Fatalf("activation user/expiry = %d/%s", activation.UserID, activation.ExpiresAt)
+	}
 }
 
 // TestUserModelCreateAndGet covers the happy path for Create plus each
@@ -687,6 +719,11 @@ func m_createUser(t *testing.T, m *UserModel, username, email string) (*User, er
 // not-found error path, and the expired-cleanup boundary.
 func TestUserEmailVerificationModel(t *testing.T) {
 	newUserTestDB(t)
+	previousConfig := config.GetGlobalConfig()
+	verificationConfig := config.DefaultAppConfig()
+	verificationConfig.Auth.EmailVerifyTTL = "72h"
+	config.SetGlobalConfig(verificationConfig)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
 	users := &UserModel{}
 	verifications := &UserEmailVerificationModel{}
 
@@ -702,6 +739,9 @@ func TestUserEmailVerificationModel(t *testing.T) {
 		}
 		if v.Token == "" {
 			t.Fatal("expected non-empty token")
+		}
+		if remaining := time.Until(v.ExpiresAt); remaining < 71*time.Hour || remaining > 72*time.Hour {
+			t.Fatalf("verification lifetime = %s, want configured 72h", remaining)
 		}
 
 		got, err := verifications.GetVerification(v.Token)

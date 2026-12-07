@@ -7,43 +7,36 @@
     <p>{{t $lang "admin.tor.intro"}}</p>
 
     <!-- Status Card -->
-    <section class="section-card mb-4 p-4" role="region" aria-labelledby="status-heading">
+    <section class="section-card mb-4" role="region" aria-labelledby="status-heading">
         <h2 id="status-heading">{{t $lang "admin.tor.status_heading"}}</h2>
 
         <div class="status-row">
-            <span class="status-indicator {{if .TorStatus.enabled}}status-connected{{else}}status-disconnected{{end}}"
+            <span class="status-indicator {{if eq .TorStatus.state "connected"}}status-connected{{else}}status-disconnected{{end}}"
                   role="img"
-                  aria-label="{{if .TorStatus.enabled}}{{t $lang "admin.tor.status_connected"}}{{else}}{{t $lang "admin.tor.status_disconnected"}}{{end}}"></span>
-            <strong id="tor-status-text">{{if .TorStatus.enabled}}{{t $lang "admin.tor.status_connected"}}{{else}}{{t $lang "admin.tor.status_disconnected"}}{{end}}</strong>
+                  aria-label="{{if eq .TorStatus.state "connected"}}{{t $lang "admin.tor.status_connected"}}{{else}}{{t $lang "admin.tor.status_disconnected"}}{{end}}"></span>
+            <strong id="tor-status-text">{{if eq .TorStatus.state "connected"}}{{t $lang "admin.tor.status_connected"}}{{else}}{{t $lang "admin.tor.status_disconnected"}}{{end}}</strong>
         </div>
 
-        {{if .TorStatus.enabled}}
+        {{if .TorStatus.onion_address}}
         <div class="onion-address-box" role="region" aria-labelledby="address-label">
             <div>
-                <label id="address-label" class="d-block mb-1">{{t $lang "admin.tor.onion_address_label"}}</label>
+                <label id="address-label" class="mb-1">{{t $lang "admin.tor.onion_address_label"}}</label>
                 <code id="onion-address" class="onion-address">{{.TorStatus.onion_address}}</code>
             </div>
-            <button class="btn btn-secondary"
-                    data-action="admin-tor-copy-address"
+            <button type="button" class="copy-btn btn btn-secondary"
+                    data-js-copy data-copy="{{.TorStatus.onion_address}}"
+                    data-copied-label="{{t $lang "copied"}}" aria-live="polite"
                     aria-label="{{t $lang "admin.tor.copy_address_aria"}}">
                 📋 {{t $lang "admin.tor.copy_action"}}
             </button>
         </div>
         {{end}}
 
-        <div class="action-row">
-            {{if .TorStatus.enabled}}
-            <form method="post" action="{{.admin_path}}/network/tor/disable">
-                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-            <button class="btn btn-danger mr-md"
-                    type="submit"
-                    aria-label="{{t $lang "admin.tor.disable_aria"}}">
-                {{t $lang "admin.tor.disable_action"}}
-            </button>
-            </form>
+        <div class="cluster mt-6">
+            {{if .TorStatus.onion_address}}
             <form method="post" action="{{.admin_path}}/network/tor/regenerate">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-                <label class="form-check">
+                <label class="check">
                     <input type="checkbox" name="confirm_regenerate" value="yes" required>
                     {{t $lang "admin.tor.regenerate_confirm_notice"}}
                 </label>
@@ -53,41 +46,33 @@
                 🔄 {{t $lang "admin.tor.regenerate_action"}}
             </button>
             </form>
-            {{else}}
-            <form method="post" action="{{.admin_path}}/network/tor/enable">
-                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-            <button class="btn btn-primary"
-                    type="submit"
-                    aria-label="{{t $lang "admin.tor.enable_aria"}}">
-                {{t $lang "admin.tor.enable_action"}}
-            </button>
             </form>
             {{end}}
         </div>
     </section>
 
     <!-- Vanity Address Generation -->
-    <section class="section-card mb-4 p-4" role="region" aria-labelledby="vanity-heading">
+    <section class="section-card mb-4" role="region" aria-labelledby="vanity-heading">
         <h2 id="vanity-heading">{{t $lang "admin.tor.vanity_heading"}}</h2>
         <p>{{t $lang "admin.tor.vanity_intro"}}</p>
 
         <form method="post" action="{{.admin_path}}/network/tor/vanity/generate">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
         <div class="form-group">
-            <label for="vanity-prefix" class="form-label text-purple">
+            <label for="vanity-prefix" class="form-label text-muted form-group-label">
                 {{t $lang "admin.tor.vanity_prefix_label"}}
                 <span aria-hidden="true">*</span>
             </label>
             <input type="text"
                    id="vanity-prefix"
                    name="prefix"
-                   class="form-input"
+                   class="form-input input"
                    maxlength="6"
                    pattern="[a-z2-7]+"
                    placeholder="{{t $lang "admin.tor.vanity_prefix_placeholder"}}"
                    aria-required="true"
                    aria-describedby="prefix-help">
-            <small id="prefix-help" class="form-help">
+            <small id="prefix-help" class="form-help form-group-help">
                 {{t $lang "admin.tor.vanity_prefix_help"}}
             </small>
         </div>
@@ -111,7 +96,7 @@
         </form>
 
         <!-- Vanity Progress (shown when generating) -->
-        <div id="vanity-progress" class="vanity-progress d-none" role="status" aria-live="polite">
+        <div id="vanity-progress" class="vanity-progress" role="status" aria-live="polite" hidden>
             <h3>⏳ {{t $lang "admin.tor.vanity_generating_label"}}: "<span id="vanity-prefix-display"></span>"</h3>
 
             <div class="progress-stats">
@@ -140,7 +125,7 @@
             </div>
 
             <!-- Success message (shown when complete) -->
-            <div id="vanity-success" class="success-box d-none">
+            <div id="vanity-success" class="success-box" hidden>
                 <strong>✅ {{t $lang "admin.tor.vanity_found_label"}}</strong>
                 <div class="mt-1">
                     <code id="vanity-address-result"></code>
@@ -156,29 +141,29 @@
         </div>
     </section>
 
-    <p><a href="{{.admin_path}}/network/tor/export">{{t $lang "admin.tor.export_action"}}</a></p>
+    <p><a class="admin-action-link" href="{{.admin_path}}/network/tor/export">{{t $lang "admin.tor.export_action"}}</a></p>
 
     <!-- Import External Keys -->
-    <section class="section-card mb-4 p-4" role="region" aria-labelledby="import-heading">
+    <section class="section-card mb-4" role="region" aria-labelledby="import-heading">
         <h2 id="import-heading">{{t $lang "admin.tor.import_heading"}}</h2>
         <p>{{t $lang "admin.tor.import_intro"}}</p>
 
         <form id="import-form" method="post" action="{{.admin_path}}/network/tor/import" enctype="multipart/form-data">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <div class="form-group">
-                <label for="key-file" class="form-label text-purple">
+                <label for="key-file" class="form-label text-muted form-group-label">
                     {{t $lang "admin.tor.import_file_label"}}
                     <span aria-hidden="true">*</span>
                 </label>
                 <input type="file"
                        id="key-file"
                        name="key_file"
-                       class="form-input"
+                       class="form-input input"
                        accept=".key,.pem"
                        required
                        aria-required="true"
                        aria-describedby="import-help">
-                <small id="import-help" class="form-help">
+                <small id="import-help" class="form-help form-group-help">
                     {{t $lang "admin.tor.import_file_help"}}
                 </small>
             </div>
@@ -190,7 +175,7 @@
 
         <div class="help-section mt-3">
             <details>
-                <summary class="cursor-pointer font-semibold">
+                <summary >
                     ℹ️ {{t $lang "admin.tor.longer_vanity_help_summary"}}
                 </summary>
                 <div class="mt-3">
@@ -241,7 +226,7 @@ cd mkp224o && ./autogen.sh && ./configure && make
     </section>
 
     <!-- Export Keys -->
-    <section class="section-card mb-4 p-4" role="region" aria-labelledby="export-heading">
+    <section class="section-card mb-4" role="region" aria-labelledby="export-heading">
         <h2 id="export-heading">{{t $lang "admin.tor.export_heading"}}</h2>
         <p>{{t $lang "admin.tor.export_intro"}}</p>
 
@@ -257,7 +242,7 @@ cd mkp224o && ./autogen.sh && ./configure && make
     </section>
 
 <!-- Regenerate Confirmation Modal -->
-<div id="regenerate-modal" class="modal-overlay" role="dialog" aria-labelledby="modal-title" aria-modal="true">
+<dialog id="regenerate-modal" class="modal-overlay" aria-labelledby="modal-title">
     <div class="modal">
         <h2 id="modal-title">⚠️ {{t $lang "admin.tor.regenerate_modal_title"}}</h2>
         <p>{{t $lang "admin.tor.regenerate_modal_body1"}}</p>
@@ -265,7 +250,7 @@ cd mkp224o && ./autogen.sh && ./configure && make
         <p>{{t $lang "admin.tor.regenerate_modal_current_label"}} <code>{{.TorStatus.onion_address}}</code></p>
 
         <div class="modal-actions">
-            <button class="btn btn-danger mr-md"
+            <button class="btn btn-danger"
                     data-action="admin-tor-confirm-regenerate"
                     aria-label="{{t $lang "admin.tor.regenerate_confirm_aria"}}">
                 {{t $lang "admin.tor.regenerate_confirm_action"}}
@@ -277,7 +262,7 @@ cd mkp224o && ./autogen.sh && ./configure && make
             </button>
         </div>
     </div>
-</div>
+</dialog>
 
 <textarea hidden id="admin-tor-data">
 {"apiPath": "{{.api_path}}", "adminApiPath": "{{.admin_api_path}}"}

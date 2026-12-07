@@ -13,11 +13,12 @@
     <form method="post" action="{{$ap}}/security/policy">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       <div class="form-group">
-        <label for="policy" class="form-label">{{t $lang "admin.security_reports.policy_label"}}</label>
-        <textarea id="policy" name="policy" class="form-input" rows="16" maxlength="20000" aria-describedby="policy-help">{{.Policy}}</textarea>
-        <small id="policy-help" class="form-help">{{t $lang "admin.security_reports.policy_help"}}</small>
+        <label for="policy" class="form-label form-group-label">{{t $lang "admin.security_reports.policy_label"}}</label>
+        <textarea id="policy" name="policy" class="form-input input" rows="16" maxlength="65536" aria-describedby="policy-help">{{.Policy}}</textarea>
+        <small id="policy-help" class="form-help form-group-help">{{t $lang "admin.security_reports.policy_help"}}</small>
       </div>
       <button type="submit" class="btn btn-primary">{{t $lang "admin.security_reports.save"}}</button>
+      <button type="submit" class="btn btn-secondary" name="reset" value="true">{{t $lang "admin.security_reports.reset_policy"}}</button>
     </form>
   </section>
 {{template "admin_footer" .}}

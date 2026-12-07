@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -31,6 +32,7 @@ type Earthquake struct {
 	URL           string    `json:"url"`
 	Tsunami       int       `json:"tsunami"`
 	Status        string    `json:"status"`
+	Alert         string    `json:"alert,omitempty"`
 	Felt          *int      `json:"felt,omitempty"`
 	CDI           *float64  `json:"cdi,omitempty"`
 	MMI           *float64  `json:"mmi,omitempty"`
@@ -123,10 +125,21 @@ func NewEarthquakeService() *EarthquakeService {
 		Timeout:   30 * time.Second,
 	}
 
+	return NewEarthquakeServiceWithClient(client, "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary")
+}
+
+// NewEarthquakeServiceWithClient creates an earthquake service with an
+// injected HTTP client and feed URL, allowing deployments and tests to control
+// the upstream transport.
+func NewEarthquakeServiceWithClient(client *http.Client, usgsAPIURL string) *EarthquakeService {
+	if client == nil {
+		client = http.DefaultClient
+	}
+
 	return &EarthquakeService{
 		client:     client,
 		cache:      cache.New(1*time.Minute, 2*time.Minute), // IDEA.md: 1 minute update frequency
-		usgsAPIURL: "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary",
+		usgsAPIURL: strings.TrimRight(usgsAPIURL, "/"),
 	}
 }
 
@@ -138,6 +151,10 @@ func NewEarthquakeService() *EarthquakeService {
 //	"4.5_hour", "4.5_day", "4.5_week", "4.5_month"
 //	"significant_hour", "significant_day", "significant_week", "significant_month"
 func (es *EarthquakeService) GetEarthquakes(feedType string) (*EarthquakeCollection, error) {
+	return es.GetEarthquakesContext(context.Background(), feedType)
+}
+
+func (es *EarthquakeService) GetEarthquakesContext(ctx context.Context, feedType string) (*EarthquakeCollection, error) {
 	if !validUSGSFeedType(feedType) {
 		return nil, fmt.Errorf("unsupported USGS earthquake feed %q", feedType)
 	}
@@ -148,7 +165,7 @@ func (es *EarthquakeService) GetEarthquakes(feedType string) (*EarthquakeCollect
 
 	url := fmt.Sprintf("%s/%s.geojson", es.usgsAPIURL, feedType)
 
-	resp, err := es.client.Get(url)
+	resp, err := outboundHTTPClient(ctx, es.client.Timeout, es.client).Get(url)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch earthquake data: %w", err)
 	}
@@ -182,6 +199,10 @@ func (es *EarthquakeService) GetEarthquakes(feedType string) (*EarthquakeCollect
 		if len(feature.Geometry.Coordinates) < 3 {
 			continue
 		}
+		alert := ""
+		if feature.Properties.Alert != nil {
+			alert = *feature.Properties.Alert
+		}
 		eq := Earthquake{
 			ID:            feature.ID,
 			Magnitude:     feature.Properties.Mag,
@@ -194,6 +215,7 @@ func (es *EarthquakeService) GetEarthquakes(feedType string) (*EarthquakeCollect
 			URL:           feature.Properties.URL,
 			Tsunami:       feature.Properties.Tsunami,
 			Status:        feature.Properties.Status,
+			Alert:         alert,
 			Felt:          feature.Properties.Felt,
 			CDI:           feature.Properties.CDI,
 			MMI:           feature.Properties.MMI,
@@ -261,7 +283,11 @@ func (es *EarthquakeService) HasCachedEarthquake(feedType, id string) bool {
 // GetEarthquakesByLocation filters earthquakes within radius of location
 // and calculates distance from user location for each earthquake
 func (es *EarthquakeService) GetEarthquakesByLocation(latitude, longitude, radiusKm float64, feedType string) (*EarthquakeCollection, error) {
-	allEarthquakes, err := es.GetEarthquakes(feedType)
+	return es.GetEarthquakesByLocationContext(context.Background(), latitude, longitude, radiusKm, feedType)
+}
+
+func (es *EarthquakeService) GetEarthquakesByLocationContext(ctx context.Context, latitude, longitude, radiusKm float64, feedType string) (*EarthquakeCollection, error) {
+	allEarthquakes, err := es.GetEarthquakesContext(ctx, feedType)
 	if err != nil {
 		return nil, err
 	}

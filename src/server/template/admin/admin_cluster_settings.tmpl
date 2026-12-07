@@ -1,0 +1,50 @@
+{{template "head" .}}
+{{template "admin_header" .}}
+{{- $lang := "en" -}}
+{{- if .lang}}{{$lang = .lang}}{{end -}}
+{{- $ap := "/server/administration" -}}
+{{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
+<div class="admin-header">
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.cluster_settings.title"}}</h1></header>
+  <p class="admin-page-intro">{{t $lang "admin.cluster_settings.intro"}}</p>
+</div>
+<section class="admin-section" aria-labelledby="node-settings-heading">
+  <h2 id="node-settings-heading">{{t $lang "admin.cluster_settings.identity"}}</h2>
+  {{if .join_pending}}<p class="alert alert-warning" role="status">{{.join_pending}}</p>{{end}}
+  {{if .error}}<p class="alert alert-error" role="alert">{{.error}}</p>{{end}}
+  {{if .saved}}<p class="alert alert-success" role="status">{{t $lang "admin.cluster_settings.saved"}}</p>{{end}}
+  {{if .cluster_api_key_configured}}
+  <p class="alert alert-warning" role="status">CLUSTER_API_KEY is enabled: a non-expiring, unlimited global admin key. Not recommended; remove it when automation no longer needs it.</p>
+  <form method="post" action="{{$ap}}/nodes/settings/api-key/remove">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <label for="cluster-key-remove-password">Current admin password</label>
+    <input id="cluster-key-remove-password" name="password" type="password" autocomplete="current-password" required>
+    <button class="btn btn-danger" type="submit">Remove cluster API key</button>
+  </form>
+  {{end}}
+  <form method="post" action="{{$ap}}/nodes/settings/api-key">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <label for="cluster-api-key">{{if .cluster_api_key_configured}}Replace{{else}}Set{{end}} cluster API key</label>
+    <input id="cluster-api-key" name="key" type="password" minlength="64" maxlength="512" pattern="[!-~]{64,512}" autocomplete="new-password" required>
+    <label for="cluster-api-key-password">Current admin password</label>
+    <input id="cluster-api-key-password" name="password" type="password" autocomplete="current-password" required>
+    <button class="btn btn-secondary" type="submit">Save cluster API key</button>
+  </form>
+  <form method="post" action="{{$ap}}/nodes/settings">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <label for="node-id">{{t $lang "admin.cluster_settings.node_id"}}</label>
+    <input id="node-id" name="node_id" type="text" maxlength="63" pattern="[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?" value="{{if .settings}}{{.settings.NodeID}}{{end}}" autocomplete="off"{{if .node_id_locked}} readonly{{end}}>
+    <small>{{t $lang "admin.cluster_settings.node_id_help"}}</small>
+    <label for="node-display-name">{{t $lang "admin.cluster_settings.display_name"}}</label>
+    <input id="node-display-name" name="display_name" type="text" maxlength="80" value="{{if .settings}}{{.settings.DisplayName}}{{end}}" autocomplete="off">
+    <small>{{t $lang "admin.cluster_settings.display_name_help"}}</small>
+    <label for="node-public-url">{{t $lang "admin.cluster_settings.public_url"}}</label>
+    <input id="node-public-url" name="public_url" type="url" maxlength="253" value="{{if .settings}}{{.settings.PublicURL}}{{end}}" autocomplete="url" required>
+    <small>{{t $lang "admin.cluster_settings.public_url_help"}}</small>
+    <div class="form-actions">
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.cluster_settings.save"}}</button>
+      <a class="btn btn-secondary" href="{{$ap}}/nodes">{{t $lang "admin.cluster_settings.cancel"}}</a>
+    </div>
+  </form>
+</section>
+{{template "admin_footer" .}}

@@ -4,19 +4,19 @@ import (
 	"bufio"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
-	"golang.org/x/term"
-
 	"github.com/webappsgo/wthr/src/common/display"
+	appconfig "github.com/webappsgo/wthr/src/config"
+	"golang.org/x/term"
 )
 
-// OfficialSite is the default server URL (set at build time or default)
-// Per AI.md PART 33: Official site is https://wthr.top
-var OfficialSite = "https://wthr.top"
+// OfficialSite is public site metadata embedded at build time.
+var OfficialSite = ""
 
 // Execute is the main entry point for the CLI
 // Per AI.md PART 33: Automatic mode detection, NEVER implement --tui flag
@@ -78,14 +78,14 @@ func Execute() error {
 
 	// Define global flags per AI.md PART 33 line 45519-45523
 	// Standard Config Flags: --server, --token, --config, --output, --debug
-	serverFlag := flagSet.String("server", "", "Server URL (default: "+OfficialSite+")")
+	serverFlag := flagSet.String("server", "", serverFlagHelp())
 	tokenFlag := flagSet.String("token", "", "API token for authentication")
 	tokenFileFlag := flagSet.String("token-file", "", "Read token from file")
 	userFlag := flagSet.String("user", "", "Target user or org (@user, +org, or auto-detect)")
 	configFlag := flagSet.String("config", "", "Config profile name")
 	outputFlag := flagSet.String("output", "", "Output format: json, table, plain, yaml, csv")
 	debugFlag := flagSet.Bool("debug", false, "Enable debug mode")
-	colorFlag := flagSet.String("color", "auto", "Color output: auto, yes, no")
+	colorFlag := flagSet.String("color", "auto", "Color output: auto or a boolean value")
 	updateFlag := flagSet.String("update", "", "Check or install CLI updates: check, yes")
 	langFlag := flagSet.String("lang", "", "Language for output: auto, en, es, zh, fr, ar, de, ja")
 
@@ -120,17 +120,24 @@ func Execute() error {
 	}
 	setCLIUpdateLanguage(config.Language)
 
-	// Apply server resolution priority per AI.md PART 33 line 45376-45395
-	// 1. --server flag > 2. config server.primary > 3. OfficialSite
-	if config.Server.Primary == "" {
-		config.Server.Primary = OfficialSite
+	config.configProfile = *configFlag
+	serverResolved := false
+	var triedServers []string
+	if requiresServer(flagSet.Args()) || len(flagSet.Args()) == 0 || *updateFlag != "" {
+		serverResolved, triedServers, err = resolveServerAddress(config, *serverFlag)
+		if err != nil {
+			return err
+		}
 	}
 	if *updateFlag != "" {
 		if *updateFlag != "check" && *updateFlag != "yes" {
 			return NewUsageError("--update must be check or yes")
 		}
 	}
-	if !updateReexec {
+	if *updateFlag != "" && !serverResolved {
+		return NewUsageError("no server passed /api/autodiscover validation; use --server to select a server")
+	}
+	if !updateReexec && serverResolved {
 		updateInfo, updateErr := discoverCLIUpdate(config, *configFlag)
 		if updateErr != nil && *updateFlag != "" {
 			return updateErr
@@ -186,18 +193,22 @@ func Execute() error {
 		config.Debug = true
 	}
 
-	// Handle --color flag per AI.md PART 8: precedence is CLI flag > config >
-	// NO_COLOR > auto-detect (TTY + TERM). All four layers are resolved by the
-	// single canonical gate in src/common/display, which every binary shares;
-	// the flag and the config value reach it through display.ColorModeEnvVar.
-	if *colorFlag != "" {
-		if err := os.Setenv(display.ColorModeEnvVar, *colorFlag); err != nil {
-			return fmt.Errorf("set color mode: %w", err)
+	// The TTY and NO_COLOR gates are enforced centrally; this marker carries
+	// only the explicit command-line flag, never the config-file preference.
+	colorMode := display.ColorModeAuto
+	if *colorFlag != display.ColorModeAuto {
+		enabled, err := appconfig.ParseBool(*colorFlag, false)
+		if err != nil {
+			return NewUsageError("--color must be auto or a boolean value")
 		}
-	} else if config.Output.Color == display.ColorModeYes || config.Output.Color == display.ColorModeNo {
-		if err := os.Setenv(display.ColorModeEnvVar, config.Output.Color); err != nil {
-			return fmt.Errorf("set color mode: %w", err)
+		if enabled {
+			colorMode = display.ColorModeYes
+		} else {
+			colorMode = display.ColorModeNo
 		}
+	}
+	if err := os.Setenv(display.ColorModeEnvVar, colorMode); err != nil {
+		return fmt.Errorf("set color mode: %w", err)
 	}
 
 	// Collapse the tri-state preference into the resolved answer so every
@@ -210,7 +221,10 @@ func Execute() error {
 
 	// Detect mode automatically
 	// Per AI.md PART 33: Mode is auto-detected, NEVER use --tui/--cli/--gui flags
-	mode := detectMode(flagSet.Args())
+	mode, modeErr := resolveDisplayMode(flagSet.Args(), config.Display.Mode, display.DetectDisplayEnv())
+	if modeErr != nil {
+		return modeErr
+	}
 
 	if config.Debug {
 		fmt.Fprintf(os.Stderr, "[DEBUG] Mode: %s\n", mode)
@@ -222,7 +236,7 @@ func Execute() error {
 	switch mode {
 	case "tui":
 		// Per AI.md PART 33: Check for first-run setup
-		if config.Server.Primary == "" {
+		if !serverResolved {
 			return runSetupWizard(config)
 		}
 		return runTUI(config)
@@ -231,10 +245,63 @@ func Execute() error {
 		config.Output.Color = "no"
 		fallthrough
 	case "cli":
+		if requiresServer(flagSet.Args()) && !serverResolved {
+			if !isInteractive() {
+				return NewUsageError("no server passed /api/autodiscover validation; tried: " + strings.Join(triedServers, ", ") + "; use --server")
+			}
+			server, err := promptServerURL()
+			if err != nil {
+				return err
+			}
+			if _, err := checkServerAddress(server); err != nil {
+				return NewUsageError("server failed /api/autodiscover validation")
+			}
+			config.resolvedServer = server
+			if err := saveServerIfUnset(config, server); err != nil {
+				return err
+			}
+		}
 		return handleCommand(config, flagSet.Args(), binaryName)
 	default:
 		return NewUsageError("failed to detect mode")
 	}
+}
+
+func serverFlagHelp() string {
+	if server := strings.TrimSpace(OfficialSite); server != "" {
+		return "Server URL (default: " + server + ")"
+	}
+	return "Server URL"
+}
+
+func requiresServer(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "config", "version", "logout":
+		return false
+	default:
+		return true
+	}
+}
+
+func promptServerURL() (string, error) {
+	reader := bufio.NewReader(os.Stdin)
+	fmt.Fprint(os.Stderr, "Server URL: ")
+	value, err := reader.ReadString('\n')
+	if err != nil && value == "" {
+		return "", NewUsageError("no server URL entered; use --server")
+	}
+	value = strings.TrimSpace(value)
+	if !strings.Contains(value, "://") {
+		value = "https://" + value
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return "", NewUsageError("invalid server URL; use an http or https URL")
+	}
+	return strings.TrimRight(parsed.String(), "/"), nil
 }
 
 func normalizeClientUpdateArgs(args []string) []string {
@@ -252,36 +319,42 @@ func normalizeClientUpdateArgs(args []string) []string {
 // detectMode determines if we should use TUI or CLI mode
 // Per AI.md PART 33: Mode is auto-detected, NEVER implement --tui flag
 func detectMode(args []string) string {
-	// Not a terminal = plain output
-	if !term.IsTerminal(int(os.Stdout.Fd())) {
-		return "plain"
+	mode, err := resolveDisplayMode(args, "auto", display.DetectDisplayEnv())
+	if err != nil {
+		return "headless"
 	}
+	return mode
+}
 
-	// Config-only flags don't prevent TUI
-	// Per AI.md PART 33 line 43809-43825
-	configFlags := map[string]bool{
-		"--config": true, "--server": true, "--token": true, "--debug": true,
-		"--token-file": true, "--user": true, "--color": true, "--output": true,
-		"--update": true,
-		"--lang":   true,
-	}
-
-	// Check if any non-config args provided
-	for _, arg := range args {
-		if !strings.HasPrefix(arg, "-") {
-			// Command or argument provided = CLI mode
-			return "cli"
+func resolveDisplayMode(args []string, configuredMode string, env display.DisplayEnv) (string, error) {
+	if len(args) != 0 {
+		if !env.IsTerminal || env.TerminalType == "dumb" {
+			return "plain", nil
 		}
-		f := strings.Split(arg, "=")[0]
-		if !configFlags[f] {
-			// Unknown flag = CLI mode
-			return "cli"
-		}
+		return "cli", nil
 	}
 
-	// No args or config-only args = TUI mode
-	// Per AI.md PART 33 line 43765: Interactive terminal + no command = TUI
-	return "tui"
+	mode := strings.ToLower(strings.TrimSpace(configuredMode))
+	if mode == "" {
+		mode = "auto"
+	}
+	if mode != "auto" && mode != "gui" && mode != "tui" {
+		return "", NewConfigError("display.mode must be auto, gui, or tui")
+	}
+	switch mode {
+	case "gui":
+		return "", NewExitError("gui_unavailable: this client build does not include GUI support", ExitUnavailable)
+	case "tui":
+		if !env.IsTerminal {
+			return "", NewUsageError("display.mode tui requires an interactive terminal")
+		}
+		return "tui", nil
+	default:
+		if env.IsTerminal {
+			return "tui", nil
+		}
+		return "", NewUsageError("the interactive client requires a terminal; set server.primary in cli.yml or run a CLI command")
+	}
 }
 
 // handleCommand routes to the appropriate command handler
@@ -327,7 +400,7 @@ func handleCommand(config *CLIConfig, args []string, binaryName string) error {
 // printUsage prints the usage information
 // Per AI.md PART 33 line 9551: Shows actual binary name
 func printUsage(binaryName string) {
-	fmt.Printf("%s - Weather CLI for %s\n", binaryName, OfficialSite)
+	fmt.Printf("%s - Weather CLI\n", binaryName)
 	fmt.Println()
 	fmt.Println("Usage:")
 	fmt.Printf("  %s [flags] <command> [args]\n", binaryName)
@@ -347,20 +420,22 @@ func printUsage(binaryName string) {
 	fmt.Println("  version      Show version information")
 	fmt.Println()
 	fmt.Println("Global Flags:")
-	fmt.Println("  --server URL          Server URL (default: " + OfficialSite + ")")
+	fmt.Println("  --server URL          " + strings.TrimPrefix(serverFlagHelp(), "Server URL"))
 	fmt.Println("  --token TOKEN         API token for authentication")
 	fmt.Println("  --token-file FILE     Read token from file")
 	fmt.Println("  --user NAME           Target user or org (@user, +org, or auto-detect)")
 	fmt.Println("  --config NAME         Config profile name")
 	fmt.Println("  --output FORMAT       Output format: json, table, plain, yaml, csv")
 	fmt.Println("  --debug               Enable debug mode")
-	fmt.Println("  --color MODE          Color output: auto, yes, no (default: auto)")
+	fmt.Println("  --color MODE          Color output: auto|on|off (default: auto)")
 	fmt.Println("  --update MODE         Check for updates or install one (check, yes)")
 	fmt.Println("  --lang CODE           Language for output (default: auto)")
 	fmt.Println("  --shell completions   Print shell completions")
 	fmt.Println("  --shell init          Print shell init command")
 	fmt.Println("  -v, --version         Show version information")
 	fmt.Println("  -h, --help            Show this help message")
+	fmt.Println()
+	fmt.Println("Accessibility: screen reader users can set display.mode: tui in cli.yml or use CLI commands, which print plain text in order.")
 	fmt.Println()
 	fmt.Println("Examples:")
 	fmt.Printf("  %s                                    # Launch TUI\n", binaryName)
@@ -371,10 +446,15 @@ func printUsage(binaryName string) {
 	fmt.Println()
 	fmt.Println("Environment Variables:")
 	fmt.Println("  WTHR_TOKEN              API token")
+	fmt.Println("  TOKEN                   Generic fallback API token")
 	fmt.Println("  WTHR_SERVER_PRIMARY     Server URL")
+	fmt.Println("  DOMAIN                  Server host or URL")
+	fmt.Println("  PORT                    Optional port for DOMAIN")
+	fmt.Println("  WTHR_SERVER_TIMEOUT     Request timeout")
 	fmt.Println("  WTHR_OUTPUT_FORMAT      Output format")
-	fmt.Println("  MYLOCATION_NAME         Default location name")
-	fmt.Println("  MYLOCATION_ZIP          Default ZIP code")
+	fmt.Println("  WTHR_OUTPUT_COLOR       Color output mode")
+	fmt.Println("  WTHR_OUTPUT_EMOJI      Emoji output mode")
+	fmt.Println("  WTHR_DEBUG              Enable debug output")
 	fmt.Println("  NO_COLOR                Disable colors when set")
 	fmt.Println()
 }
@@ -431,6 +511,11 @@ func printShellCompletions(binaryName, shell string) error {
 		fmt.Printf(`# Bash completion for %s
 _%s_completions() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
+    local prev="${COMP_WORDS[COMP_CWORD-1]}"
+    if [[ "$prev" == "--color" ]]; then
+        COMPREPLY=($(compgen -W "auto on off" -- "$cur"))
+        return
+    fi
     local commands="current forecast alerts moon history earthquakes hurricanes config login logout version"
     COMPREPLY=($(compgen -W "$commands" -- "$cur"))
 }
@@ -439,6 +524,7 @@ complete -F _%s_completions %s
 	case "zsh":
 		fmt.Printf(`#compdef %s
 _arguments \
+    '--color=[Color output]:mode:(auto on off)' \
     '1:command:(current forecast alerts moon history earthquakes hurricanes config login logout version)' \
     '*::arg:->args'
 `, binaryName)
@@ -455,7 +541,8 @@ complete -c %s -f -n "__fish_use_subcommand" -a "config" -d "Manage configuratio
 complete -c %s -f -n "__fish_use_subcommand" -a "login" -d "Authenticate"
 complete -c %s -f -n "__fish_use_subcommand" -a "logout" -d "Remove token"
 complete -c %s -f -n "__fish_use_subcommand" -a "version" -d "Show version"
-`, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName)
+complete -c %s -l color -x -a "auto on off" -d "Color output"
+`, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName)
 	default:
 		return NewUsageError(fmt.Sprintf("unsupported shell: %s (use bash, zsh, or fish)", shell))
 	}

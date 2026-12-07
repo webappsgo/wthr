@@ -11,10 +11,9 @@ import (
 )
 
 var adminSecurityFormFields = map[string][]string{
-	"headers":   {"security.csp", "security.hsts", "security.x_frame_options", "security.x_content_type", "security.referrer_policy", "security.permissions_policy"},
-	"cors":      {"security.cors_enabled", "security.cors_origins", "security.cors_methods", "security.cors_headers", "security.cors_credentials", "security.cors_max_age"},
-	"ratelimit": {"rate_limit.enabled", "rate_limit.global", "rate_limit.per_ip", "rate_limit.api", "rate_limit.admin"},
-	"auth":      {"security.session_timeout", "security.max_login_attempts", "security.lockout_duration", "security.password_min_length"},
+	"headers": {"security.csp", "security.hsts", "security.x_frame_options", "security.x_content_type", "security.referrer_policy", "security.permissions_policy"},
+	"cors":    {"security.cors_enabled", "security.cors_origins", "security.cors_methods", "security.cors_headers", "security.cors_credentials", "security.cors_max_age"},
+	"auth":    {"security.session_timeout", "security.max_login_attempts", "security.lockout_duration", "security.password_min_length"},
 }
 
 // SaveSecuritySettingsForm saves one section of settings submitted from the
@@ -33,20 +32,17 @@ func SaveSecuritySettingsForm(w http.ResponseWriter, r *http.Request) {
 	values := make(map[string]string, len(fields))
 	for _, key := range fields {
 		value := strings.TrimSpace(r.PostForm.Get(key))
-		if key == "security.cors_enabled" || key == "security.cors_credentials" || key == "rate_limit.enabled" {
+		if key == "security.cors_enabled" || key == "security.cors_credentials" {
 			value = strconv.FormatBool(r.PostForm.Get(key) != "")
 		}
-		if value == "" && ((strings.HasPrefix(key, "rate_limit.") && key != "rate_limit.enabled") || strings.HasPrefix(key, "security.session_") || strings.HasPrefix(key, "security.max_login_") || strings.HasPrefix(key, "security.lockout_") || strings.HasPrefix(key, "security.password_min_")) {
+		if value == "" && (strings.HasPrefix(key, "security.session_") || strings.HasPrefix(key, "security.max_login_") || strings.HasPrefix(key, "security.lockout_") || strings.HasPrefix(key, "security.password_min_")) {
 			redirectAdminForm(w, r, adminPagePath(r, "/security"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("%s is required", key))
 			return
 		}
-		if strings.HasPrefix(key, "rate_limit.") && key != "rate_limit.enabled" || key == "security.cors_max_age" || key == "security.session_timeout" || key == "security.max_login_attempts" || key == "security.lockout_duration" || key == "security.password_min_length" {
+		if key == "security.cors_max_age" || key == "security.session_timeout" || key == "security.max_login_attempts" || key == "security.lockout_duration" || key == "security.password_min_length" {
 			n, err := strconv.Atoi(value)
 			min := 0
 			max := 1000000
-			if strings.HasPrefix(key, "rate_limit.") {
-				min, max = 1, 10000
-			}
 			if key == "security.cors_max_age" {
 				max = 86400
 			}

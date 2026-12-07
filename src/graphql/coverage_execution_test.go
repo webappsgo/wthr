@@ -75,6 +75,128 @@ func TestGraphQLSchemaRootFieldsExecuteThroughGeneratedExecutor(t *testing.T) {
 	}
 }
 
+func TestGraphQLRootResolversDispatchToPublicAPI(t *testing.T) {
+	schema := NewExecutableSchema(Config{}).Schema()
+	var currentField *ast.FieldDefinition
+	publicRouter := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if currentField == nil {
+			t.Fatal("public API request arrived without an active GraphQL field")
+		}
+		if r.Method != http.MethodGet || r.Header.Get("Accept") != "application/json" {
+			t.Errorf("public API request method/header = %s/%q, want GET/application/json", r.Method, r.Header.Get("Accept"))
+		}
+		if _, ok := publicRoutes[currentField.Name]; !ok {
+			t.Errorf("GraphQL root %q has no public API route", currentField.Name)
+		}
+		value, ok := graphQLCoverageJSONValue(schema, currentField.Type, 0, map[string]bool{})
+		if !ok {
+			t.Fatalf("could not construct API fixture for GraphQL root %q", currentField.Name)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]any{"data": value}); err != nil {
+			t.Errorf("encode public API fixture: %v", err)
+		}
+	})
+	resolver := NewResolver(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, publicRouter)
+	handler := GraphQLHandler(NewServer(resolver))
+
+	for _, field := range schema.Query.Fields {
+		field := field
+		t.Run(field.Name, func(t *testing.T) {
+			if strings.HasPrefix(field.Name, "__") {
+				t.Skip("built-in introspection fields are exercised separately")
+			}
+			args, ok := graphQLCoverageArguments(schema, field.Arguments)
+			if !ok {
+				t.Skip("required argument has no safe GraphQL literal")
+			}
+			selection, ok := graphQLCoverageSelection(schema, field.Type, 0, map[string]bool{})
+			if !ok {
+				t.Skip("root field has no selectable output type")
+			}
+			currentField = field
+			body, err := json.Marshal(map[string]string{"query": "{ " + field.Name + args + selection + " }"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "/graphql", strings.NewReader(string(body)))
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GraphQL status = %d, body = %s", response.Code, response.Body.String())
+			}
+			var result struct {
+				Data   map[string]json.RawMessage `json:"data"`
+				Errors []json.RawMessage          `json:"errors"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatalf("decode GraphQL response: %v; body = %s", err, response.Body.String())
+			}
+			if len(result.Errors) != 0 {
+				t.Fatalf("GraphQL root %q returned errors: %s", field.Name, response.Body.String())
+			}
+			if _, ok := result.Data[field.Name]; !ok {
+				t.Fatalf("GraphQL root %q returned no data: %s", field.Name, response.Body.String())
+			}
+		})
+	}
+}
+
+func graphQLCoverageJSONValue(schema *ast.Schema, typ *ast.Type, depth int, seen map[string]bool) (any, bool) {
+	if typ == nil || depth > 16 {
+		return nil, false
+	}
+	if typ.Elem != nil {
+		value, ok := graphQLCoverageJSONValue(schema, typ.Elem, depth+1, seen)
+		if !ok {
+			return nil, false
+		}
+		return []any{value}, true
+	}
+	switch typ.NamedType {
+	case "String", "ID":
+		return "value", true
+	case "Int":
+		return 1, true
+	case "Float":
+		return 1.5, true
+	case "Boolean":
+		return true, true
+	case "Time":
+		return "2026-01-01T00:00:00Z", true
+	case "Any":
+		return map[string]any{}, true
+	}
+	definition := schema.Types[typ.NamedType]
+	if definition == nil {
+		return nil, false
+	}
+	if definition.Kind == ast.Enum {
+		if len(definition.EnumValues) == 0 {
+			return nil, false
+		}
+		return definition.EnumValues[0].Name, true
+	}
+	if definition.Kind != ast.Object && definition.Kind != ast.Interface {
+		return nil, false
+	}
+	if seen[definition.Name] {
+		return map[string]any{"__typename": definition.Name}, true
+	}
+	seen[definition.Name] = true
+	defer delete(seen, definition.Name)
+	value := map[string]any{"__typename": definition.Name}
+	for _, field := range definition.Fields {
+		fieldValue, ok := graphQLCoverageJSONValue(schema, field.Type, depth+1, seen)
+		if !ok {
+			return nil, false
+		}
+		value[field.Name] = fieldValue
+	}
+	return value, true
+}
+
 func graphQLCoverageArguments(schema *ast.Schema, args ast.ArgumentDefinitionList) (string, bool) {
 	values := make([]string, 0, len(args))
 	for _, arg := range args {
@@ -155,7 +277,7 @@ func graphQLCoverageSelection(schema *ast.Schema, typ *ast.Type, depth int, seen
 	if definition == nil || (definition.Kind != ast.Object && definition.Kind != ast.Interface) {
 		return "", true
 	}
-	if depth >= 6 || seen[definition.Name] {
+	if depth >= 16 || seen[definition.Name] {
 		return " { __typename }", true
 	}
 	seen[definition.Name] = true

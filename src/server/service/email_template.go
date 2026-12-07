@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/webappsgo/wthr/src/common/i18n"
-	"github.com/webappsgo/wthr/src/path"
+	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server"
 )
 
@@ -63,7 +63,7 @@ func loadEmbeddedEmailTemplate(name string) (emailTemplateSource, error) {
 // name, if one has been saved to disk. It returns ok=false (no error) when
 // no override exists, so callers fall through to the next source.
 func loadAdminOverrideEmailTemplate(name string) (source emailTemplateSource, ok bool, err error) {
-	overridePath := filepath.Join(path.GetConfigDir(), "template", "email", name+".tmpl")
+	overridePath := filepath.Join(paths.GetConfigDir(), "template", "email", name+".tmpl")
 	content, readErr := os.ReadFile(overridePath)
 	if readErr != nil {
 		return emailTemplateSource{}, false, nil

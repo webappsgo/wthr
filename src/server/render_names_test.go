@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // buildProductionLikeTemplate replicates the production template loader in
@@ -36,18 +37,21 @@ func buildProductionLikeTemplate(t *testing.T) map[string]bool {
 		t.Fatalf("walk templates: %v", err)
 	}
 	funcs := template.FuncMap{
-		"upper":     strings.ToUpper,
-		"lower":     strings.ToLower,
-		"nextTheme": NextTheme,
-		"dict":      TemplateDict,
-		"path":      func(p string) string { return p },
-		"asset":     func(p string) string { return p },
-		"title":     func(s string) string { return s },
-		"add":       func(a, b int) int { return a + b },
-		"sub":       func(a, b int) int { return a - b },
-		"t":         func(_, key string) string { return key },
-		"tp":        func(_, key string, _ int) string { return key },
-		"tf":        func(_, key string, _ ...string) string { return key },
+		"upper":            strings.ToUpper,
+		"lower":            strings.ToLower,
+		"nextTheme":        NextTheme,
+		"dict":             TemplateDict,
+		"path":             func(p string) string { return p },
+		"asset":            func(p string) string { return p },
+		"runtimeCSSAsset":  func() string { return "/static/css/runtime.css" },
+		"timestampRFC3339": func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
+		"formatTimestamp":  func(value time.Time, _ string) string { return value.UTC().Format(time.RFC3339) },
+		"title":            func(s string) string { return s },
+		"add":              func(a, b int) int { return a + b },
+		"sub":              func(a, b int) int { return a - b },
+		"t":                func(_, key string) string { return key },
+		"tp":               func(_, key string, _ int) string { return key },
+		"tf":               func(_, key string, _ ...string) string { return key },
 	}
 	tmpl := template.New("").Funcs(funcs)
 	for _, path := range paths {
@@ -120,6 +124,7 @@ var mustResolveRenderNames = []string{
 	"page/healthz.tmpl",
 	"page/help.tmpl",
 	"page/history.tmpl",
+	"page/index.tmpl",
 	"page/hurricane.tmpl",
 	"page/login.tmpl",
 	"page/moon.tmpl",
@@ -165,6 +170,38 @@ func TestRenderNamesResolve(t *testing.T) {
 	for _, want := range mustResolveRenderNames {
 		if !names[want] {
 			t.Errorf("render name %q does not resolve under the production loader (route would 500)", want)
+		}
+	}
+}
+
+func TestHomepageUsesDeclaredSharedComponents(t *testing.T) {
+	root, err := fs.Sub(GetTemplatesFS(), "template")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := fs.ReadFile(root, "page/index.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markup := string(page)
+	for _, fragment := range []string{
+		`<main id="main-content" class="site-main page-home">`,
+		`<header class="page-header text-center">`,
+		`<h1 class="page-title">`,
+		`<p class="page-lead">`,
+		`id="homepage-section-weather_lookup"`,
+		`id="homepage-section-current_weather"`,
+		`id="homepage-section-forecast"`,
+		`class="section-card stack"`,
+		`class="weather-form"`,
+	} {
+		if !strings.Contains(markup, fragment) {
+			t.Errorf("homepage is missing AI.md/IDEA.md contract element %q", fragment)
+		}
+	}
+	for _, forbidden := range []string{"No Tracking", "Multiple Engines", "Tor Support", "feature-list", "stats-grid"} {
+		if strings.Contains(markup, forbidden) {
+			t.Errorf("homepage contains forbidden feature or marketing content %q", forbidden)
 		}
 	}
 }

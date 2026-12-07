@@ -155,7 +155,7 @@ func dispatchContactWebhook(ctx context.Context, contact config.ContactConfig, r
 	if err := setContactWebhookHeaders(req, secret, message, deps.now); err != nil {
 		return err
 	}
-	client := boundedContactWebhookClient(deps.client)
+	client := boundedContactWebhookClient(outboundHTTPClient(ctx, contactWebhookTimeout, deps.client))
 	resp, err := client.Do(req)
 	if err != nil {
 		return errors.New("contact webhook request failed")

@@ -34,7 +34,7 @@ func TestContactAntispamRejectsEarlyExpiredAndForgedTokens(t *testing.T) {
 	}{
 		{"early", token, now.Add(time.Second)},
 		{"expired", token, now.Add(2 * time.Hour)},
-		{"forged", token[:len(token)-1] + "0", now.Add(10 * time.Second)},
+		{"forged", forgedContactFormToken(token), now.Add(10 * time.Second)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if ok, _ := gate.ConsumeContactFormToken(tc.token, tc.when); ok {
@@ -42,6 +42,14 @@ func TestContactAntispamRejectsEarlyExpiredAndForgedTokens(t *testing.T) {
 			}
 		})
 	}
+}
+
+func forgedContactFormToken(token string) string {
+	replacement := byte('0')
+	if token[len(token)-1] == replacement {
+		replacement = '1'
+	}
+	return token[:len(token)-1] + string(replacement)
 }
 
 func TestContactAntispamReviewTokenCoversNormalizedSnapshotAndDropFlag(t *testing.T) {

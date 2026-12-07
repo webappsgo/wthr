@@ -1,7 +1,10 @@
 {{define "navbar"}}
-<input class="nav-toggle" type="checkbox" id="nav-toggle" aria-label="{{t .lang "nav.menu_toggle"}}">
+<a href="#navigation" class="skip-link">{{t .lang "aria.skip_to_nav"}}</a>
+<div class="banner-dock" id="banner-dock">{{template "cookie_consent" .}}</div>
+{{if .server.ConsentRequired}}<p class="alert alert-info" role="status" aria-live="polite">{{t .lang "preferences.consent_required"}} <a href="/server/preferences#preferences-privacy">{{t .lang "preferences.cookie_heading"}}</a></p>{{end}}
+<input class="nav-checkbox" type="checkbox" id="nav-toggle" aria-label="{{t .lang "nav.menu_toggle"}}">
 <header class="site-header">
-    <a class="navbar-brand" href="/">
+    <a class="site-brand" href="/">
         {{if and .server.Logo .server.Logo200}}
         <img src="{{.server.Logo200}}" srcset="{{.server.Logo50}} 50w, {{.server.Logo200}} 200w" sizes="(max-width: 767px) 50px, 200px" width="200" alt="{{.server.Title}}">
         {{else}}
@@ -9,13 +12,13 @@
         {{end}}
     </a>
     <nav class="nav-links" id="navigation" aria-label="{{t .lang "nav.main_aria"}}">
-        <a href="/" class="navbar-link {{if eq .page "weather"}}active{{end}}"{{if eq .page "weather"}} aria-current="page"{{end}}>{{t .lang "nav.home"}}</a>
-        <a href="/moon" class="navbar-link {{if eq .page "moon"}}active{{end}}"{{if eq .page "moon"}} aria-current="page"{{end}}>{{t .lang "nav.moon"}}</a>
-        <a href="/severe-weather" class="navbar-link {{if eq .page "severe-weather"}}active{{end}}"{{if eq .page "severe-weather"}} aria-current="page"{{end}}>{{t .lang "nav.alerts"}}</a>
-        <a href="/earthquakes" class="navbar-link {{if eq .page "earthquake"}}active{{end}}"{{if eq .page "earthquake"}} aria-current="page"{{end}}>{{t .lang "nav.earthquakes"}}</a>
+        <a href="/" class="site-header-link"{{if eq .page "weather"}} aria-current="page"{{end}}>{{t .lang "nav.home"}}</a>
+        <a href="/moon" class="site-header-link"{{if eq .page "moon"}} aria-current="page"{{end}}>{{t .lang "nav.moon"}}</a>
+        <a href="/severe-weather" class="site-header-link"{{if eq .page "severe-weather"}} aria-current="page"{{end}}>{{t .lang "nav.alerts"}}</a>
+        <a href="/earthquakes" class="site-header-link"{{if eq .page "earthquake"}} aria-current="page"{{end}}>{{t .lang "nav.earthquakes"}}</a>
     </nav>
-    <label class="nav-toggle-label" for="nav-toggle" aria-label="{{t .lang "nav.menu_toggle"}}">☰</label>
-    <div class="header-actions">
+    <label class="nav-toggle" for="nav-toggle" aria-label="{{t .lang "nav.menu_toggle"}}">☰</label>
+    <div class="site-header-actions">
         {{if .user.Email}}
         <div class="notification-bell">
             <button class="bell-button" data-action="nav-dropdown-toggle" data-dropdown-id="notification-dropdown" data-trigger-id="notification-bell" id="notification-bell" aria-label="{{t .lang "nav.notifications"}}" aria-haspopup="true" aria-expanded="false">
@@ -37,7 +40,7 @@
             </button>
             <div class="profile-dropdown" id="profile-dropdown" role="menu" aria-labelledby="profile-avatar" hidden>
                 <div class="profile-dropdown-header">
-                    <div>{{if .user.DisplayName}}{{.user.DisplayName}}{{else if .user.Username}}{{.user.Username}}{{else}}{{.user.Email}}{{end}}</div>
+                    <div class="profile-dropdown-name">{{if .user.DisplayName}}{{.user.DisplayName}}{{else if .user.Username}}{{.user.Username}}{{else}}{{.user.Email}}{{end}}</div>
                     <div class="profile-dropdown-role">{{if .user.Role}}{{.user.Role}}{{else}}{{t .lang "nav.profile"}}{{end}}</div>
                 </div>
                 <nav class="profile-dropdown-menu">
@@ -45,12 +48,12 @@
                     <a href="/users/settings" class="profile-dropdown-item" role="menuitem">{{t .lang "nav.settings"}}</a>
                     <a href="/users/security" class="profile-dropdown-item" role="menuitem">{{t .lang "nav.security"}}</a>
                     <a href="/users/tokens" class="profile-dropdown-item" role="menuitem">{{t .lang "nav.api_tokens"}}</a>
-                    <form action="/server/preferences" method="post" class="profile-dropdown-item theme-toggle-row">
+                    {{if ne .page "preferences"}}<form action="/server/preferences" method="post" class="profile-dropdown-item theme-toggle-row">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <input type="hidden" name="theme" value="{{nextTheme (or .server.Theme "dark")}}">
                         <span class="theme-toggle-label">{{t .lang "theme.label"}}</span>
                         <button type="submit" class="theme-btn">{{t .lang (printf "theme.%s" (or .server.Theme "dark"))}}</button>
-                    </form>
+                    </form>{{end}}
                     <form action="/server/auth/logout" method="post" class="profile-dropdown-item logout-form">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <button type="submit" class="nav-logout" role="menuitem">{{t .lang "nav.logout"}}</button>
@@ -60,24 +63,17 @@
         </div>
         {{else}}
         <a href="/server/preferences" class="header-preferences">{{t .lang "nav.preferences"}}</a>
-        <form action="/server/preferences" method="post" class="theme-toggle-form">
+        {{if ne .page "preferences"}}<form action="/server/preferences" method="post" class="theme-toggle-form">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <input type="hidden" name="theme" value="{{nextTheme (or .server.Theme "dark")}}">
             <button type="submit" class="theme-button" aria-label="{{t .lang "theme.switch"}} ({{t .lang (printf "theme.%s" (or .server.Theme "dark"))}})" title="{{t .lang "theme.switch"}}">{{t .lang (printf "theme.%s" (or .server.Theme "dark"))}}</button>
-        </form>
+        </form>{{end}}
         {{end}}
     </div>
     {{if .operator_header}}{{.operator_header}}{{end}}
 </header>
-<nav class="nav-drawer" id="mobile-navigation" aria-label="{{t .lang "nav.mobile_aria"}}">
-    <a href="/" class="mobile-menu-item {{if eq .page "weather"}}active{{end}}"{{if eq .page "weather"}} aria-current="page"{{end}}>{{t .lang "nav.home"}}</a>
-    <a href="/moon" class="mobile-menu-item {{if eq .page "moon"}}active{{end}}"{{if eq .page "moon"}} aria-current="page"{{end}}>{{t .lang "nav.moon"}}</a>
-    <a href="/severe-weather" class="mobile-menu-item {{if eq .page "severe-weather"}}active{{end}}"{{if eq .page "severe-weather"}} aria-current="page"{{end}}>{{t .lang "nav.alerts"}}</a>
-    <a href="/earthquakes" class="mobile-menu-item {{if eq .page "earthquake"}}active{{end}}"{{if eq .page "earthquake"}} aria-current="page"{{end}}>{{t .lang "nav.earthquakes"}}</a>
-</nav>
-<label class="nav-scrim" for="nav-toggle" aria-hidden="true"></label>
 {{if .admin_impersonation}}
-<aside class="impersonation-banner" role="status">
+<aside class="site-banner site-banner-warning" role="status">
     <p>{{t .lang "admin.impersonation.active_notice"}}</p>
     <form method="post" action="/server/auth/impersonation/stop">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">

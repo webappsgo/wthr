@@ -2,12 +2,16 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -68,6 +72,152 @@ func ShowSecurityReport(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ListSecurityReportsAPI returns paginated report metadata and never reads encrypted bodies.
+func ListSecurityReportsAPI(w http.ResponseWriter, r *http.Request) {
+	page, limit := 1, 250
+	if raw := r.URL.Query().Get("page"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "page must be positive")
+			return
+		}
+		page = n
+	}
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 250 {
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "limit must be between 1 and 250")
+			return
+		}
+		limit = n
+	}
+	status := r.URL.Query().Get("status")
+	if status != "" && !service.ValidStatus(status) {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "invalid status")
+		return
+	}
+	store := newSecurityStore()
+	if store == nil {
+		InternalError(w, r, "security report store is unavailable")
+		return
+	}
+	rows, total, err := store.ListPage(status, limit, (page-1)*limit)
+	if err != nil {
+		InternalError(w, r, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": rows, "pagination": map[string]interface{}{"page": page, "limit": limit, "total": total, "total_pages": (total + limit - 1) / limit}})
+}
+
+// GetSecurityReportAPI decrypts and audits one report view.
+func GetSecurityReportAPI(w http.ResponseWriter, r *http.Request) {
+	store := newSecurityStore()
+	if store == nil {
+		InternalError(w, r, "security report store is unavailable")
+		return
+	}
+	id := chi.URLParam(r, "tracking_id")
+	row, err := store.Get(id)
+	if err != nil {
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "security report not found")
+		return
+	}
+	body, contact, err := store.Body(id)
+	if err != nil {
+		InternalError(w, r, "security report body could not be decrypted")
+		return
+	}
+	logSecurityAudit(r, "security.report_viewed", id, "")
+	RespondData(w, r, map[string]interface{}{"report": row, "body": body, "contact": contact})
+}
+
+// UpdateSecurityReportAPI updates report triage metadata without exposing encrypted content.
+func UpdateSecurityReportAPI(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Status            string `json:"status"`
+		Severity          string `json:"severity"`
+		ResearcherComment string `json:"researcher_comment"`
+		DisclosureDate    string `json:"disclosure_date"`
+		CVEID             string `json:"cve_id"`
+	}
+	if !DecodeAndValidate(w, r, &input) {
+		return
+	}
+	if input.CVEID != "" && !regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`).MatchString(input.CVEID) {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "invalid CVE identifier")
+		return
+	}
+	store := newSecurityStore()
+	if store == nil {
+		InternalError(w, r, "security report store is unavailable")
+		return
+	}
+	id := chi.URLParam(r, "tracking_id")
+	row, err := store.Get(id)
+	if err != nil {
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "security report not found")
+		return
+	}
+	if input.Severity == "" {
+		input.Severity = row.Severity
+	}
+	if input.CVEID == "" {
+		input.CVEID = row.CVEID
+	}
+	if input.Severity != "critical" && input.Severity != "high" && input.Severity != "medium" && input.Severity != "low" && input.Severity != "informational" {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "invalid severity")
+		return
+	}
+	if input.Status == "" {
+		input.Status = row.Status
+	}
+	if input.ResearcherComment == "" {
+		input.ResearcherComment = row.ResearcherComment
+	}
+	if input.DisclosureDate == "" {
+		input.DisclosureDate = row.DisclosureDate
+	}
+	old, err := store.UpdateDetails(id, input.Status, input.ResearcherComment, input.DisclosureDate, input.Severity, input.CVEID)
+	if err != nil {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
+		return
+	}
+	if input.Status == "disclosed" && old != "disclosed" {
+		_ = store.AddThanks(id)
+	}
+	if input.Status != old {
+		notifyResearcherStatus(r, store, id, input.Status)
+	}
+	if input.CVEID != "" && input.CVEID != row.CVEID {
+		notifyResearcherCVE(r, store, id, input.CVEID)
+	}
+	logSecurityAudit(r, "security.report_updated", id, "old_status="+old+" new_status="+input.Status)
+	updated, err := store.Get(id)
+	if err != nil {
+		InternalError(w, r, err.Error())
+		return
+	}
+	RespondData(w, r, updated)
+}
+
+func notifyResearcherCVE(r *http.Request, store *service.SecurityReportStore, id, cveID string) {
+	smtp := GetSMTPService(r)
+	if smtp == nil {
+		return
+	}
+	_, contact, err := store.Body(id)
+	if err != nil || contact == nil || contact.Email == "" {
+		return
+	}
+	body := fmt.Sprintf("%s\n\n%s: %s\nCVE: %s", Translate(r, "email.security_report.status_intro"), Translate(r, "email.security_report.label_tracking"), id, cveID)
+	if contact.PGPKey != "" {
+		if sealed, sealErr := service.EncryptToArmoredKey(contact.PGPKey, []byte(body)); sealErr == nil {
+			body = string(sealed)
+		}
+	}
+	_ = smtp.SendEmail(contact.Email, Translate(r, "email.security_report.status_subject"), body)
+}
+
 // UpdateSecurityReport changes status, researcher comment and disclosure date, then emails the
 // researcher a content-free status notice when SMTP works.
 // POST /server/{admin_path}/security/reports/{tracking_id}
@@ -120,19 +270,80 @@ func ShowSecurityPolicyEditor(w http.ResponseWriter, r *http.Request) {
 	renderAdminSecurity(w, r, "admin/admin_security_policy.tmpl", "policy", map[string]interface{}{"Policy": securityPolicyText()})
 }
 
-// UpdateSecurityPolicy saves the disclosure policy (Markdown, at most 20000 characters).
+// UpdateSecurityPolicy saves the disclosure policy (Markdown, at most 65536 bytes).
 // POST /server/{admin_path}/security/policy
 func UpdateSecurityPolicy(w http.ResponseWriter, r *http.Request) {
 	back := adminPagePath(r, adminSecurityPath+"/policy")
-	text := strings.TrimSpace(r.PostFormValue("policy"))
+	text := r.PostFormValue("policy")
+	if r.PostFormValue("reset") == "true" {
+		text = ""
+	}
 	var err error
 	switch db := database.GetServerStore(); {
-	case db == nil, len([]rune(text)) > 20000:
+	case db == nil, !utf8.ValidString(text), len(text) > 65536:
 		err = errors.New("invalid policy")
 	default:
-		err = (&model.SettingsModel{Store: db}).SetString("security.policy_text", text)
+		err = (&model.SettingsModel{Store: db}).SetString("web.security.policy", text)
+		if err == nil {
+			auditSecurityPolicyUpdated(r, text)
+		}
 	}
 	redirectAdminForm(w, r, back, "flash.settings_saved", "flash.settings_save_failed", err)
+}
+
+// GetSecurityPolicyAPI returns the effective operator disclosure policy.
+func GetAdminSecurityPolicyAPI(w http.ResponseWriter, r *http.Request) {
+	policy := securityPolicyText()
+	writeJSON(w, http.StatusOK, APIResponse{OK: true, Data: map[string]interface{}{"policy": policy, "is_default": securityPolicyIsDefault()}})
+}
+
+// PutAdminSecurityPolicyAPI replaces the operator disclosure policy.
+func PutAdminSecurityPolicyAPI(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 393316)
+	var request struct {
+		Policy *string `json:"policy"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil || request.Policy == nil {
+		RespondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "A policy string is required")
+		return
+	}
+	var extra interface{}
+	if decoder.Decode(&extra) != io.EOF {
+		RespondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body")
+		return
+	}
+	if !utf8.ValidString(*request.Policy) || len(*request.Policy) > 65536 {
+		RespondError(w, r, http.StatusUnprocessableEntity, "INVALID_INPUT", "Policy must be valid UTF-8 and at most 65,536 bytes")
+		return
+	}
+	db := database.GetServerStore()
+	if db == nil {
+		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", "Could not persist the policy")
+		return
+	}
+	if err := (&model.SettingsModel{Store: db}).SetString("web.security.policy", *request.Policy); err != nil {
+		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", "Could not persist the policy")
+		return
+	}
+	auditSecurityPolicyUpdated(r, *request.Policy)
+	GetAdminSecurityPolicyAPI(w, r)
+}
+
+// DeleteAdminSecurityPolicyAPI resets the policy to the built-in default.
+func DeleteAdminSecurityPolicyAPI(w http.ResponseWriter, r *http.Request) {
+	db := database.GetServerStore()
+	if db == nil {
+		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", "Could not reset the policy")
+		return
+	}
+	if err := (&model.SettingsModel{Store: db}).SetString("web.security.policy", ""); err != nil {
+		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", "Could not reset the policy")
+		return
+	}
+	auditSecurityPolicyUpdated(r, "")
+	GetAdminSecurityPolicyAPI(w, r)
 }
 
 // ShowSecurityThanksEditor lists every hall-of-fame entry for the admin.

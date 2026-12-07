@@ -223,14 +223,7 @@ func TestCreateLocation(t *testing.T) {
 		}
 	})
 
-	// BUG: latitude/longitude are declared `binding:"required"` on float64
-	// fields (locations.go:116-117). gin's validator treats the Go zero
-	// value (0.0) as "missing" for a required numeric field, so a
-	// perfectly valid location sitting on the equator (latitude 0) or the
-	// prime meridian (longitude 0) is rejected with 400 "Latitude/Longitude
-	// is a required field" instead of being created. Left failing to
-	// document correct expected behavior; not fixed per task instructions.
-	t.Run("BUG: latitude of exactly zero is wrongly rejected as missing", func(t *testing.T) {
+	t.Run("zero latitude and longitude are valid coordinates", func(t *testing.T) {
 		h, _ := newLocationTestHandler(t)
 		body := map[string]interface{}{"name": "Null Island", "latitude": 0.0, "longitude": 0.0}
 		r, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/locations", body)

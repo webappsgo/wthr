@@ -1,9 +1,12 @@
 package util
 
 import (
+	"bytes"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -50,9 +53,12 @@ func TestGetHostFromRequest(t *testing.T) {
 }
 
 func TestConfiguredURLHostRequiresExplicitConfiguration(t *testing.T) {
-	t.Setenv("DOMAIN", "weather.example.com, 203.0.113.10")
+	t.Setenv("DOMAIN", "https://Weather.Example.com.:8443/path, 203.0.113.10")
 	t.Setenv("HOSTNAME", "weather-host")
 
+	if !isConfiguredURLHost("weather.example.com") {
+		t.Fatal("normalized DOMAIN host should be accepted")
+	}
 	if !isConfiguredURLHost("203.0.113.10") {
 		t.Fatal("explicitly configured IP should be accepted")
 	}
@@ -274,6 +280,79 @@ func TestGetFQDN_DomainEnvOverride(t *testing.T) {
 			t.Errorf("GetFQDN() = %q, want example.com", got)
 		}
 	})
+}
+
+func TestResolveFQDNUsesConfiguredFallbackOrderAndAllowsEmpty(t *testing.T) {
+	tests := []struct {
+		name                  string
+		domain, hostname, env string
+		ipv6, ipv4, want      string
+	}{
+		{name: "domain takes priority", domain: "weather.example.com", hostname: "host.example.com", want: "weather.example.com"},
+		{name: "loopback domain is skipped", domain: "localhost", hostname: "host.example.com", want: "host.example.com"},
+		{name: "hostname precedes environment", hostname: "host.example.com", env: "env.example.com", want: "host.example.com"},
+		{name: "environment precedes global IP", env: "env.example.com", ipv6: "2001:db8::1", want: "env.example.com"},
+		{name: "global IPv6 precedes IPv4", ipv6: "2001:db8::1", ipv4: "203.0.113.4", want: "2001:db8::1"},
+		{name: "no source remains empty", domain: "localhost", hostname: "127.0.0.1", env: "::1", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := resolveFQDN(tt.domain, tt.hostname, tt.env, tt.ipv6, tt.ipv4); got != tt.want {
+				t.Errorf("resolveFQDN() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeDomainEntryAndList(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  string
+	}{
+		{" https://Mixed.Example.com.:8443/path?x=1#part ", "mixed.example.com"},
+		{"http://Another.Example.org/", "another.example.org"},
+		{"ftp://bad.example.com", ""},
+		{"https://user:pass@example.com", ""},
+	} {
+		if got := NormalizeDomainEntry(test.input); got != test.want {
+			t.Errorf("NormalizeDomainEntry(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+
+	const changedEntry = "https://Deduplicate.Example.com.:8443/path"
+	previousOutput := log.Writer()
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previousOutput) })
+	got := NormalizeDomainEntries(changedEntry + ",deduplicate.example.com,ftp://ignored.example.com,deduplicate.example.com")
+	if len(got) != 1 || got[0] != "deduplicate.example.com" {
+		t.Fatalf("normalized domain list = %v, want one deduplicated host", got)
+	}
+	if count := strings.Count(output.String(), `normalized DOMAIN entry "`+changedEntry+`"`); count != 1 {
+		t.Errorf("normalization log count = %d, want one line; log=%q", count, output.String())
+	}
+}
+
+func TestIsPublicIP(t *testing.T) {
+	for _, tt := range []struct {
+		address string
+		want    bool
+	}{
+		{"8.8.8.8", true},
+		{"10.0.0.1", false},
+		{"192.168.1.1", false},
+		{"169.254.1.1", false},
+		{"127.0.0.1", false},
+		{"2001:4860:4860::8888", true},
+		{"fd00::1", false},
+		{"fe80::1", false},
+	} {
+		t.Run(tt.address, func(t *testing.T) {
+			if got := isPublicIP(net.ParseIP(tt.address)); got != tt.want {
+				t.Errorf("isPublicIP(%s) = %t, want %t", tt.address, got, tt.want)
+			}
+		})
+	}
 }
 
 // TestGetGlobalIPv6 exercises the network-interface scan without asserting a

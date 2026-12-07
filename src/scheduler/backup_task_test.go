@@ -32,9 +32,13 @@ func TestScheduledBackupPasswordRequiresEncryptionUnderCompliance(t *testing.T) 
 func TestBackupHourlyTask(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()
+	t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backups"))
 
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("mode: testing\n"), 0644); err != nil {
 		t.Fatalf("seed server.yml: %v", err)
+	}
+	if _, _, err := backup.New(configDir, dataDir).CreateBackupArchive(backup.BackupOptions{Kind: backup.KindDailyFull}); err != nil {
+		t.Fatalf("create incremental base: %v", err)
 	}
 
 	fn := BackupHourlyTask(configDir, dataDir)

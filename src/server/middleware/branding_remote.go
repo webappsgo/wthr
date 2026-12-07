@@ -27,6 +27,7 @@ import (
 
 const brandingRemoteRefresh = 24 * time.Hour
 const brandingRemoteRetry = time.Hour
+const brandingVariantMaxSize = 2 << 20
 
 var brandingRemoteMu sync.Mutex
 var brandingRemoteStates = map[string]*brandingRemoteState{}
@@ -86,7 +87,9 @@ func refreshRemoteBrandingAsset(source, key string, state *brandingRemoteState) 
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
-	data, contentType, err := urlutil.FetchRemoteImage(ctx, source, urlutil.DefaultFetchRemoteImageConfig())
+	fetchConfig := urlutil.DefaultFetchRemoteImageConfig()
+	fetchConfig.MaxSize = config.BrandingAssetMaxSize()
+	data, contentType, err := urlutil.FetchRemoteImage(ctx, source, fetchConfig)
 	if err != nil {
 		log.Printf("WARNING: remote branding image refresh failed: %v", err)
 		return
@@ -98,7 +101,7 @@ func refreshRemoteBrandingAsset(source, key string, state *brandingRemoteState) 
 		return
 	}
 	if extension == "" || int64(len(data)) > config.BrandingAssetMaxSize() {
-		log.Printf("WARNING: remote branding image is not a supported cached image or exceeds the 2 MiB cache limit")
+		log.Printf("WARNING: remote branding image is not a supported cached image or exceeds the 256 KiB source limit")
 		return
 	}
 	name := key[:24] + extension
@@ -131,7 +134,7 @@ func SaveBrandingImageVariants(prefix string, data []byte, contentType string) e
 		return err
 	}
 	for _, variant := range variants {
-		if err := config.SaveBrandingAsset(variant.Name, variant.Data); err != nil {
+		if err := config.SaveBrandingImageVariant(variant.Name, variant.Data); err != nil {
 			return err
 		}
 	}
@@ -227,7 +230,7 @@ func encodeBrandingJPEG(source image.Image) ([]byte, error) {
 		if err := jpeg.Encode(&output, source, &jpeg.Options{Quality: quality}); err != nil {
 			return nil, fmt.Errorf("encode OpenGraph JPEG variant: %w", err)
 		}
-		if int64(output.Len()) <= config.BrandingAssetMaxSize() {
+		if int64(output.Len()) <= brandingVariantMaxSize {
 			return output.Bytes(), nil
 		}
 	}

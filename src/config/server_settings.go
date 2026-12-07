@@ -182,7 +182,10 @@ type PagesConfig struct {
 // PagesHelpConfig holds the project expansion of the help pages as Markdown.
 type PagesHelpConfig struct {
 	// Project section of /server/help/mcp
-	MCP string `yaml:"mcp"`
+	MCP     string      `yaml:"mcp"`
+	Content string      `yaml:"content"`
+	Format  string      `yaml:"format"`
+	Body    interface{} `yaml:"body"`
 }
 
 // PagesContactConfig holds the contact form captcha settings (AI.md PART 16 "Captcha providers").
@@ -364,12 +367,12 @@ var trackingTypesRequiringURL = map[string]bool{
 
 // PrivacyConfig represents the privacy and consent settings per AI.md PART 12
 type PrivacyConfig struct {
-	Data       PrivacyDataConfig       `yaml:"data"`
-	Retention  PrivacyRetentionConfig  `yaml:"retention"`
-	Consent    PrivacyConsentConfig    `yaml:"consent"`
-	Cookies    PrivacyCookiesConfig    `yaml:"cookies"`
-	ThirdParty PrivacyThirdPartyConfig `yaml:"third_party"`
-	Content    PrivacyContentConfig    `yaml:"content"`
+	Data       PrivacyDataConfig       `yaml:"data" json:"data"`
+	Retention  PrivacyRetentionConfig  `yaml:"retention" json:"retention"`
+	Consent    PrivacyConsentConfig    `yaml:"consent" json:"consent"`
+	Cookies    PrivacyCookiesConfig    `yaml:"cookies" json:"cookies"`
+	ThirdParty PrivacyThirdPartyConfig `yaml:"third_party" json:"third_party"`
+	Content    PrivacyContentConfig    `yaml:"content" json:"-"`
 }
 
 // ComplianceConfig exposes the individual server.compliance standards
@@ -399,90 +402,91 @@ func (c ComplianceConfig) Enabled() bool {
 type PrivacyDataConfig struct {
 	// Whether user data is sold or shared for value - drives the dynamic
 	// consent and privacy page messaging
-	Sold bool `yaml:"sold"`
+	Sold bool `yaml:"sold" json:"sold"`
 	// Whether data is stored on this server rather than a third party
-	StoredOnServer bool                 `yaml:"stored_on_server"`
-	Sharing        []PrivacySharingItem `yaml:"sharing"`
+	StoredOnServer bool                 `yaml:"stored_on_server" json:"stored_on_server"`
+	Sharing        []PrivacySharingItem `yaml:"sharing" json:"sharing"`
 }
 
 // PrivacySharingItem represents one row of the data-sharing disclosure table
 type PrivacySharingItem struct {
-	Condition string `yaml:"condition"`
-	When      string `yaml:"when"`
-	Data      string `yaml:"data"`
+	Condition string `yaml:"condition" json:"condition"`
+	When      string `yaml:"when" json:"when"`
+	Data      string `yaml:"data" json:"data"`
 }
 
 // PrivacyRetentionConfig represents the retention statement per AI.md PART 12
 type PrivacyRetentionConfig struct {
-	Period            string `yaml:"period"`
-	ExportAvailable   bool   `yaml:"export_available"`
-	DeletionAvailable bool   `yaml:"deletion_available"`
+	Period            string `yaml:"period" json:"period"`
+	ExportAvailable   bool   `yaml:"export_available" json:"export_available"`
+	DeletionAvailable bool   `yaml:"deletion_available" json:"deletion_available"`
 }
 
 // PrivacyConsentConfig represents the consent banner per AI.md PART 12
 type PrivacyConsentConfig struct {
-	ShowUntilAcknowledged bool                       `yaml:"show_until_acknowledged"`
-	Message               string                     `yaml:"message"`
-	MessageIfSold         string                     `yaml:"message_if_sold"`
-	Policy                PrivacyConsentPolicyConfig `yaml:"policy"`
-	Buttons               PrivacyConsentButtonConfig `yaml:"buttons"`
+	ShowUntilAcknowledged bool                       `yaml:"show_until_acknowledged" json:"show_until_acknowledged"`
+	Message               string                     `yaml:"message" json:"message"`
+	MessageIfSold         string                     `yaml:"message_if_sold" json:"message_if_sold"`
+	Policy                PrivacyConsentPolicyConfig `yaml:"policy" json:"policy"`
+	Buttons               PrivacyConsentButtonConfig `yaml:"buttons" json:"buttons"`
 	// top or bottom
-	Position        string `yaml:"position"`
-	ShowPreferences bool   `yaml:"show_preferences"`
-	PreferencesText string `yaml:"preferences_text"`
+	Position        string `yaml:"position" json:"-"`
+	ShowPreferences bool   `yaml:"show_preferences" json:"show_preferences"`
+	PreferencesText string `yaml:"preferences_text" json:"preferences_text"`
 }
 
 // PrivacyConsentPolicyConfig represents the policy link in the consent banner
 type PrivacyConsentPolicyConfig struct {
-	Text string `yaml:"text"`
-	URL  string `yaml:"url"`
+	Text    string `yaml:"text" json:"text"`
+	URL     string `yaml:"url" json:"url"`
+	Version string `yaml:"version" json:"version"`
 }
 
 // PrivacyConsentButtonConfig represents the consent banner button labels
 type PrivacyConsentButtonConfig struct {
-	Decline string `yaml:"decline"`
-	Accept  string `yaml:"accept"`
+	Decline string `yaml:"decline" json:"decline"`
+	Accept  string `yaml:"accept" json:"accept"`
 }
 
 // PrivacyCookiesConfig represents the per-category cookie disclosure
 type PrivacyCookiesConfig struct {
-	Essential   PrivacyCookieCategory `yaml:"essential"`
-	Preferences PrivacyCookieCategory `yaml:"preferences"`
-	Analytics   PrivacyCookieCategory `yaml:"analytics"`
+	Essential   PrivacyCookieCategory `yaml:"essential" json:"essential"`
+	Preferences PrivacyCookieCategory `yaml:"preferences" json:"preferences"`
+	Analytics   PrivacyCookieCategory `yaml:"analytics" json:"analytics"`
 }
 
 // PrivacyCookieCategory represents one cookie category disclosure.
 // The analytics category additionally varies its description by data.sold.
 type PrivacyCookieCategory struct {
-	Enabled     bool   `yaml:"enabled"`
-	Description string `yaml:"description"`
+	Enabled     bool   `yaml:"enabled" json:"enabled"`
+	Description string `yaml:"description" json:"description"`
 	// Analytics only - appended when data.sold is false
-	DescriptionSuffixNotSold string `yaml:"description_suffix_not_sold,omitempty"`
+	DescriptionSuffixNotSold string `yaml:"description_suffix_not_sold,omitempty" json:"description_suffix_not_sold,omitempty"`
 	// Analytics only - appended when data.sold is true
-	DescriptionSuffixSold string `yaml:"description_suffix_sold,omitempty"`
+	DescriptionSuffixSold string `yaml:"description_suffix_sold,omitempty" json:"description_suffix_sold,omitempty"`
 }
 
 // PrivacyThirdPartyConfig lists third-party services that receive user data
 type PrivacyThirdPartyConfig struct {
-	Services []PrivacyThirdPartyService `yaml:"services"`
+	Services []PrivacyThirdPartyService `yaml:"services" json:"services"`
 }
 
 // PrivacyThirdPartyService represents one third-party data recipient
 type PrivacyThirdPartyService struct {
-	Name    string `yaml:"name"`
-	Purpose string `yaml:"purpose"`
-	Data    string `yaml:"data"`
-	URL     string `yaml:"url"`
+	Name    string `yaml:"name" json:"name"`
+	Purpose string `yaml:"purpose" json:"purpose"`
+	Data    string `yaml:"data_sent" json:"data_sent"`
+	URL     string `yaml:"policy_url" json:"policy_url"`
 }
 
 // PrivacyContentConfig holds the privacy page prose (Markdown supported)
 type PrivacyContentConfig struct {
-	DataCollection string `yaml:"data_collection"`
+	DataCollection string `yaml:"data_collection" json:"data_collection"`
 	// Used when data.sold is false
-	DataUsage string `yaml:"data_usage"`
+	DataUsage string `yaml:"data_usage" json:"data_usage"`
 	// Used when data.sold is true
-	DataUsageIfSold string `yaml:"data_usage_if_sold"`
-	DataSecurity    string `yaml:"data_security"`
+	DataUsageIfSold string `yaml:"data_usage_if_sold" json:"data_usage_if_sold"`
+	DataSecurity    string `yaml:"data_security" json:"data_security"`
 }
 
 // DefaultPrivacyConfig returns the AI.md PART 12 privacy defaults
@@ -519,8 +523,9 @@ func DefaultPrivacyConfig() PrivacyConfig {
 			Message:               "We use cookies for essential functionality and, with your consent, analytics. Your data is never sold.",
 			MessageIfSold:         "We use cookies for essential functionality and, with your consent, analytics. Your data may be shared with or sold to third parties.",
 			Policy: PrivacyConsentPolicyConfig{
-				Text: "Privacy Policy",
-				URL:  "/server/privacy",
+				Text:    "Privacy Policy",
+				URL:     "/server/privacy",
+				Version: "1",
 			},
 			Buttons: PrivacyConsentButtonConfig{
 				Decline: "Decline",
@@ -636,8 +641,12 @@ type CacheConfig struct {
 	TLS bool `yaml:"tls"`
 	// Skip TLS certificate verification
 	TLSSkipVerify bool `yaml:"tls_skip_verify"`
-	PoolSize      int  `yaml:"pool_size"`
-	MinIdle       int  `yaml:"min_idle"`
+	// Connection certificates are node-local files under the config ssl directory.
+	TLSCA    string `yaml:"tls_ca"`
+	TLSCert  string `yaml:"tls_cert"`
+	TLSKey   string `yaml:"tls_key"`
+	PoolSize int    `yaml:"pool_size"`
+	MinIdle  int    `yaml:"min_idle"`
 	// Connection timeout
 	Timeout string `yaml:"timeout"`
 	// Key prefix - must be unique per app
@@ -661,6 +670,9 @@ func DefaultCacheConfig() CacheConfig {
 		DB:            0,
 		TLS:           false,
 		TLSSkipVerify: false,
+		TLSCA:         "",
+		TLSCert:       "",
+		TLSKey:        "",
 		PoolSize:      10,
 		MinIdle:       2,
 		Timeout:       "5s",
@@ -680,6 +692,9 @@ func RequiresSharedCache(cfg *AppConfig, clusterEnabled bool) bool {
 	if cfg == nil {
 		return false
 	}
+	if len(cfg.Server.Database.Replicas) > 0 {
+		return true
+	}
 	switch strings.ToLower(strings.TrimSpace(cfg.Server.Database.Driver)) {
 	case "", "file", "sqlite":
 		return false
@@ -691,7 +706,6 @@ func RequiresSharedCache(cfg *AppConfig, clusterEnabled bool) bool {
 // RateLimitConfig represents rate limiting configuration per AI.md PART 12.
 // Limits are enforced as a sliding window per client IP.
 type RateLimitConfig struct {
-	Enabled bool `yaml:"enabled"`
 	// GET and other safe methods
 	Read RateLimitBucket `yaml:"read"`
 	// POST, PUT, PATCH, DELETE
@@ -699,8 +713,12 @@ type RateLimitConfig struct {
 	// Health endpoints
 	Health RateLimitBucket `yaml:"health"`
 	// Maximum requests per minute across all buckets
-	GlobalBurst int                 `yaml:"global_burst"`
-	Auth        RateLimitAuthConfig `yaml:"auth"`
+	GlobalBurst int `yaml:"global_burst"`
+	// Token reveal, rotation, and restore actions; per IP or authenticated owner.
+	Strict RateLimitBucket `yaml:"strict"`
+	// Invalid, revoked, or expired Bearer tokens; per IP.
+	AuthFailures RateLimitBucket     `yaml:"auth_failures"`
+	Auth         RateLimitAuthConfig `yaml:"auth"`
 }
 
 // RateLimitBucket represents one sliding-window limit per AI.md PART 12
@@ -720,11 +738,12 @@ type RateLimitAuthConfig struct {
 // DefaultRateLimitConfig returns the AI.md PART 12 rate limit defaults
 func DefaultRateLimitConfig() RateLimitConfig {
 	return RateLimitConfig{
-		Enabled:     true,
-		Read:        RateLimitBucket{Requests: 120, Window: 60},
-		Write:       RateLimitBucket{Requests: 10, Window: 60},
-		Health:      RateLimitBucket{Requests: 120, Window: 60},
-		GlobalBurst: 240,
+		Read:         RateLimitBucket{Requests: 120, Window: 60},
+		Write:        RateLimitBucket{Requests: 10, Window: 60},
+		Health:       RateLimitBucket{Requests: 120, Window: 60},
+		GlobalBurst:  240,
+		Strict:       RateLimitBucket{Requests: 10, Window: 900},
+		AuthFailures: RateLimitBucket{Requests: 5, Window: 900},
 		Auth: RateLimitAuthConfig{
 			Login:         RateLimitBucket{Requests: 5, Window: 900},
 			PasswordReset: RateLimitBucket{Requests: 3, Window: 3600},

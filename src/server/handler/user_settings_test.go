@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,9 +68,9 @@ func withUSURLParam(r *http.Request, key, value string) *http.Request {
 func seedUserAccountRow(t *testing.T, db *sql.DB, id int64, email, username string) {
 	t.Helper()
 	_, err := db.Exec(`
-		INSERT INTO users (id, email, username, display_name, password_hash, bio, location, website, timezone, language, role, visibility, is_active, email_verified, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, email, username, username, "argon2id$dummy", "", "", "", "UTC", "en", "user", "public", true, true, time.Now(), time.Now())
+		INSERT INTO users (id, email, username, display_name, password_hash, bio, location, website, timezone, role, visibility, is_active, email_verified, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, email, username, username, "argon2id$dummy", "", "", "", "UTC", "user", "public", true, true, time.Now(), time.Now())
 	if err != nil {
 		t.Fatalf("seed users: %v", err)
 	}
@@ -111,19 +112,7 @@ func TestUserSettingsHandler_GetSettings(t *testing.T) {
 		}
 	})
 
-	// BUG: getOrCreatePreferences (user_settings.go:367-371) runs
-	// `SELECT id, user_id, theme, ... FROM user_preferences WHERE user_id = ?`
-	// but the real production user_preferences table (src/database/users_schema.go,
-	// "CREATE TABLE IF NOT EXISTS user_preferences") has NO `id` column at all —
-	// its primary key is `user_id` itself. Against the real schema this query
-	// fails on every single call with "no such column: id", which loadSettings
-	// propagates as an error, and GetSettings turns into an unconditional
-	// 500 {"error":"Failed to get preferences"} for every authenticated user.
-	// Repro: seed a users row, call GetSettings — expect 200, get 500.
-	// This test encodes the CORRECT expected behavior (200 + populated
-	// settings) and is expected to fail until getOrCreatePreferences' SELECT
-	// (and its models.UserPreferences.Scan target list) drops the `id` column.
-	t.Run("BUG: success returns full settings and auto-creates default preferences", func(t *testing.T) {
+	t.Run("success returns flat account settings and creates defaults", func(t *testing.T) {
 		db := newTestUsersDB(t)
 		h := NewUserSettingsHandler(storeForDB(db))
 		seedUserAccountRow(t, db, 1, "a@example.com", "alice")
@@ -137,12 +126,12 @@ func TestUserSettingsHandler_GetSettings(t *testing.T) {
 			t.Errorf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 			return
 		}
-		var resp UserSettingsResponse
+		var resp AccountSettings
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal body: %v; body=%s", err, w.Body.String())
 		}
-		if resp.Account.DisplayName != "alice" {
-			t.Errorf("Account.DisplayName = %q, want alice", resp.Account.DisplayName)
+		if resp.DisplayName != "alice" {
+			t.Errorf("DisplayName = %q, want alice", resp.DisplayName)
 		}
 
 		// A second call must reuse the auto-created preferences row rather than
@@ -154,6 +143,39 @@ func TestUserSettingsHandler_GetSettings(t *testing.T) {
 			t.Errorf("second call status = %d, want 200; body=%s", w2.Code, w2.Body.String())
 		}
 	})
+}
+
+func TestUserSettingsPagesRenderForAuthenticatedUser(t *testing.T) {
+	db := newTestUsersDB(t)
+	seedUserAccountRow(t, db, 76, "settings-pages@example.test", "settings-pages")
+	h := NewUserSettingsHandler(storeForDB(db))
+	previousRenderer := middleware.RenderHTML
+	var renderedTemplate string
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, _ map[string]interface{}) {
+		renderedTemplate = name
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+	for _, test := range []struct {
+		name     string
+		template string
+		call     func(http.ResponseWriter, *http.Request)
+	}{
+		{name: "account", template: "page/user/settings.tmpl", call: h.ShowAccountSettings},
+		{name: "privacy", template: "page/user/settings_privacy.tmpl", call: h.ShowPrivacySettings},
+		{name: "appearance", template: "page/user/settings_appearance.tmpl", call: h.ShowAppearanceSettings},
+		{name: "tokens", template: "page/user/settings_tokens.tmpl", call: h.ShowTokensSettings},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r, w := newUSTestRequest(t, http.MethodGet, "/users/settings", nil)
+			r.Header.Set("Accept", "text/html")
+			r = withUSCurrentUser(r, 76)
+			test.call(w, r)
+			if w.Code != http.StatusOK || renderedTemplate != test.template {
+				t.Fatalf("page = %d, template %q; want 200 and %q", w.Code, renderedTemplate, test.template)
+			}
+		})
+	}
 }
 
 func TestUserSettingsHandler_UpdateSettings(t *testing.T) {
@@ -178,8 +200,8 @@ func TestUserSettingsHandler_UpdateSettings(t *testing.T) {
 
 		h.UpdateSettings(w, r)
 
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("status = %d, want 422; body=%s", w.Code, w.Body.String())
 		}
 	})
 
@@ -192,14 +214,14 @@ func TestUserSettingsHandler_UpdateSettings(t *testing.T) {
 		for i := range longBio {
 			longBio[i] = 'x'
 		}
-		req := UpdateSettingsRequest{Account: &AccountSettings{Bio: string(longBio)}}
+		req := AccountSettings{Bio: string(longBio)}
 		r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/settings", req)
 		r = withUSCurrentUser(r, 1)
 
 		h.UpdateSettings(w, r)
 
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("status = %d, want 422; body=%s", w.Code, w.Body.String())
 		}
 	})
 
@@ -208,7 +230,7 @@ func TestUserSettingsHandler_UpdateSettings(t *testing.T) {
 		h := NewUserSettingsHandler(storeForDB(db))
 		seedUserAccountRow(t, db, 1, "d@example.com", "dave")
 
-		req := UpdateSettingsRequest{Appearance: &AppearanceSettings{Theme: "rainbow"}}
+		req := map[string]interface{}{"unexpected": "value"}
 		r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/settings", req)
 		r = withUSCurrentUser(r, 1)
 
@@ -224,7 +246,7 @@ func TestUserSettingsHandler_UpdateSettings(t *testing.T) {
 		h := NewUserSettingsHandler(storeForDB(db))
 		seedUserAccountRow(t, db, 1, "e@example.com", "erin")
 
-		req := UpdateSettingsRequest{Account: &AccountSettings{Bio: "hello world"}}
+		req := map[string]interface{}{"bio": "hello world"}
 		r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/settings", req)
 		r = withUSCurrentUser(r, 1)
 
@@ -232,6 +254,62 @@ func TestUserSettingsHandler_UpdateSettings(t *testing.T) {
 
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+	})
+}
+
+func TestUserSettingsFormActions(t *testing.T) {
+	t.Run("privacy settings save", func(t *testing.T) {
+		db := newTestUsersDB(t)
+		h := NewUserSettingsHandler(storeForDB(db))
+		seedUserAccountRow(t, db, 9, "privacy@example.com", "privacy-user")
+		r := httptest.NewRequest(http.MethodPost, "/users/settings/privacy", strings.NewReader("visibility=private&showEmail=on"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r = withUSCurrentUser(r, 9)
+		w := httptest.NewRecorder()
+
+		h.PostPrivacySettings(w, r)
+
+		if w.Code != http.StatusSeeOther {
+			t.Fatalf("status = %d, want 303; body=%s", w.Code, w.Body.String())
+		}
+		var visibility string
+		if err := db.QueryRow("SELECT visibility FROM users WHERE id = ?", 9).Scan(&visibility); err != nil {
+			t.Fatal(err)
+		}
+		if visibility != "private" {
+			t.Fatalf("visibility = %q, want private", visibility)
+		}
+		var showEmail bool
+		if err := db.QueryRow("SELECT show_email FROM user_preferences WHERE user_id = ?", 9).Scan(&showEmail); err != nil {
+			t.Fatal(err)
+		}
+		if !showEmail {
+			t.Fatal("show_email is false after the form opted in")
+		}
+	})
+
+	t.Run("appearance settings save", func(t *testing.T) {
+		db := newTestUsersDB(t)
+		h := NewUserSettingsHandler(storeForDB(db))
+		seedUserAccountRow(t, db, 10, "appearance@example.com", "appearance-user")
+		r := httptest.NewRequest(http.MethodPost, "/users/settings/appearance", strings.NewReader("theme=light&fontSize=large&dateFormat=DD%2FMM%2FYYYY&timeFormat=12h&reduceMotion=on"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r = withUSCurrentUser(r, 10)
+		w := httptest.NewRecorder()
+
+		h.PostAppearanceSettings(w, r)
+
+		if w.Code != http.StatusSeeOther {
+			t.Fatalf("status = %d, want 303; body=%s", w.Code, w.Body.String())
+		}
+		var theme, fontSize string
+		var reduceMotion bool
+		if err := db.QueryRow("SELECT theme, font_size, reduce_motion FROM user_preferences WHERE user_id = ?", 10).Scan(&theme, &fontSize, &reduceMotion); err != nil {
+			t.Fatal(err)
+		}
+		if theme != "light" || fontSize != "large" || !reduceMotion {
+			t.Fatalf("saved appearance = %q/%q/%t, want light/large/true", theme, fontSize, reduceMotion)
 		}
 	})
 }
@@ -259,8 +337,8 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 
 		h.CreateToken(w, r)
 
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want 201; body=%s", w.Code, w.Body.String())
 		}
 		var got map[string]string
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
@@ -276,7 +354,7 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 		h := NewUserSettingsHandler(storeForDB(db))
 		seedUserAccountRow(t, db, 1, "g@example.com", "gina")
 
-		for i, want := range []int{http.StatusOK, http.StatusConflict} {
+		for i, want := range []int{http.StatusCreated, http.StatusConflict} {
 			r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/tokens", CreateTokenRequest{Name: "same"})
 			r = withUSCurrentUser(r, 1)
 			h.CreateToken(w, r)
@@ -295,7 +373,7 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 			r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/tokens", CreateTokenRequest{Name: fmt.Sprintf("tok-%d", i)})
 			r = withUSCurrentUser(r, 1)
 			h.CreateToken(w, r)
-			if w.Code != http.StatusOK {
+			if w.Code != http.StatusCreated {
 				t.Fatalf("seed token %d: status = %d, body=%s", i, w.Code, w.Body.String())
 			}
 		}
@@ -315,7 +393,7 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 		seedUserAccountRow(t, db, 1, "h@example.com", "hank")
 
 		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/tokens/999", "")
-		r = withUSURLParam(r, "id", "999")
+		r = withUSURLParam(r, "token_id", "999")
 		r = withUSCurrentUser(r, 1)
 
 		h.RevokeToken(w, r)
@@ -337,6 +415,107 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("GetTokenDetails returns only metadata for the owner", func(t *testing.T) {
+		db := newTestUsersDB(t)
+		h := NewUserSettingsHandler(storeForDB(db))
+		seedUserAccountRow(t, db, 1, "token-detail@example.com", "tokenowner")
+		seedUserAccountRow(t, db, 2, "other-token@example.com", "otherowner")
+		secret := "usr_secret_that_must_not_be_returned"
+		result, err := db.Exec(`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, created_at) VALUES ('user', 1, 'cli', ?, 'usr_abcd', 'wxyz', 'read', ?)`, models.HashToken(secret), dbtime.FormatSQLTimestamp(time.Now()))
+		if err != nil {
+			t.Fatalf("seed owned token: %v", err)
+		}
+		tokenID, err := result.LastInsertId()
+		if err != nil {
+			t.Fatalf("load token id: %v", err)
+		}
+		r, w := newUSTestRequest(t, http.MethodGet, "/api/v1/users/tokens/"+strconv.FormatInt(tokenID, 10), nil)
+		r = withUSURLParam(r, "token_id", strconv.FormatInt(tokenID, 10))
+		r = withUSCurrentUser(r, 1)
+		h.GetTokenDetails(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		var got map[string]interface{}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decode token metadata: %v", err)
+		}
+		if got["name"] != "cli" || got["token_prefix"] != "usr_abcd" || got["token_masked"] != models.MaskToken("usr_abcd", "wxyz") {
+			t.Fatalf("unexpected metadata: %#v", got)
+		}
+		if _, exists := got["token_hash"]; exists || strings.Contains(w.Body.String(), secret) {
+			t.Fatal("token detail exposed secret material")
+		}
+
+		r, w = newUSTestRequest(t, http.MethodGet, "/api/v1/users/tokens/"+strconv.FormatInt(tokenID, 10), nil)
+		r = withUSURLParam(r, "token_id", strconv.FormatInt(tokenID, 10))
+		r = withUSCurrentUser(r, 2)
+		h.GetTokenDetails(w, r)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("other owner's status = %d, want 404", w.Code)
+		}
+	})
+
+	t.Run("RotateToken replaces the secret on the same owned row", func(t *testing.T) {
+		db := newTestUsersDB(t)
+		h := NewUserSettingsHandler(storeForDB(db))
+		seedUserAccountRow(t, db, 1, "rotate@example.com", "rotator")
+		oldToken := "usr_old_secret_value"
+		_, err := db.Exec(`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, created_at) VALUES ('user', 1, 'cli', ?, 'usr_oldse', 'alue', 'read', ?)`, models.HashToken(oldToken), dbtime.FormatSQLTimestamp(time.Now()))
+		if err != nil {
+			t.Fatalf("seed token: %v", err)
+		}
+		var tokenID int64
+		if err := db.QueryRow(`SELECT id FROM tokens WHERE owner_type = 'user' AND owner_id = 1 AND name = 'cli'`).Scan(&tokenID); err != nil {
+			t.Fatalf("load token id: %v", err)
+		}
+
+		r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/tokens/rotate", "{}")
+		r = withUSURLParam(r, "token_id", strconv.FormatInt(tokenID, 10))
+		r = withUSCurrentUser(r, 1)
+		h.RotateToken(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		var got struct {
+			OK   bool `json:"ok"`
+			Data struct {
+				ID    string `json:"id"`
+				Token string `json:"token"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatalf("unmarshal rotated token: %v", err)
+		}
+		if !got.OK || got.Data.ID != strconv.FormatInt(tokenID, 10) || got.Data.Token == "" || got.Data.Token == oldToken {
+			t.Fatalf("unexpected rotation response: %+v", got)
+		}
+		var storedHash, storedScope string
+		if err := db.QueryRow(`SELECT token_hash, scope FROM tokens WHERE id = ?`, tokenID).Scan(&storedHash, &storedScope); err != nil {
+			t.Fatalf("load rotated row: %v", err)
+		}
+		if storedHash != models.HashToken(got.Data.Token) || storedScope != "read" || storedHash == models.HashToken(oldToken) {
+			t.Fatal("rotation did not replace the existing row while preserving its scope")
+		}
+	})
+
+	t.Run("one-time token view cookie carries only the token ID and consumes once", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodGet, "/users/tokens", nil)
+		w := httptest.NewRecorder()
+		storeUserTokenForOneTimeView(w, r, 42, "123", "usr_sensitive_value")
+		cookies := w.Result().Cookies()
+		if len(cookies) != 1 || cookies[0].Name != userTokenViewCookie || cookies[0].Value != "123" {
+			t.Fatalf("unexpected view cookie: %+v", cookies)
+		}
+		key := "42:123"
+		if got := takeUserTokenView(key); got != "usr_sensitive_value" {
+			t.Fatalf("first reveal = %q, want token", got)
+		}
+		if got := takeUserTokenView(key); got != "" {
+			t.Fatalf("replayed reveal = %q, want empty", got)
 		}
 	})
 }
@@ -425,32 +604,7 @@ func TestUserSettingsHandler_Sessions(t *testing.T) {
 		}
 	})
 
-	// BUG: RevokeSession's ownership lookup (user_settings.go:769) is
-	// `SELECT user_id FROM user_sessions WHERE id = ? AND expires_at >
-	// CURRENT_TIMESTAMP`. modernc.org/sqlite binds a Go time.Time parameter
-	// as its RFC3339Nano text representation WITH a numeric zone offset
-	// (e.g. "2026-07-21T05:23:45.484833776-04:00"), while SQLite's
-	// CURRENT_TIMESTAMP is UTC "YYYY-MM-DD HH:MM:SS" with no "T", no
-	// fractional seconds, and no offset. `>` on TEXT affinity columns is a
-	// byte-wise string comparison, so expires_at set even an hour in the
-	// future compares as NOT greater than CURRENT_TIMESTAMP purely because
-	// of the differing string shape/offset — confirmed directly: for
-	// expires_at="2026-07-21T05:23:45.484833776-04:00" and
-	// CURRENT_TIMESTAMP="2026-07-21 08:23:45", `expires_at >
-	// CURRENT_TIMESTAMP` evaluates to 0 (false) even though the moment in
-	// time is genuinely ~1h in the future. Every "still valid" row is
-	// therefore invisible to this WHERE clause, so RevokeSession always
-	// 404s "Session not found" for a real, unexpired session, and the
-	// intended 403 (wrong owner) branch is unreachable. The same pattern is
-	// used for real session validity in src/server/model/user.go:862 and
-	// admin session checks in src/server/model/admin.go:755,908 — this is a
-	// systemic, not file-local, timestamp-comparison bug.
-	// These two subtests encode the CORRECT expected behavior (403 for a
-	// session owned by someone else, 200 for the owner's own session) and
-	// are expected to fail until expires_at is stored/compared in a
-	// consistent, sortable format (e.g. UTC with no offset, or compared via
-	// a parsed-time query rather than raw string `>`).
-	t.Run("BUG: RevokeSession belonging to another user returns 403", func(t *testing.T) {
+	t.Run("session belonging to another user returns 403", func(t *testing.T) {
 		h, dbLike := newSessionsHandler(t)
 		seedUserAccountRow(t, dbLike, 1, "n@example.com", "nate")
 		seedUserAccountRow(t, dbLike, 2, "o@example.com", "olga")
@@ -478,7 +632,7 @@ func TestUserSettingsHandler_Sessions(t *testing.T) {
 		}
 	})
 
-	t.Run("BUG: RevokeSession success deletes owner's own session", func(t *testing.T) {
+	t.Run("session owner can revoke their own session", func(t *testing.T) {
 		h, dbLike := newSessionsHandler(t)
 		seedUserAccountRow(t, dbLike, 1, "p@example.com", "paul")
 
@@ -549,6 +703,26 @@ func TestUserSettingsHandler_ShowNotificationSettings_Unauthenticated(t *testing
 	}
 }
 
+func TestUserSettingsHandler_PostNotificationSettingsPersistsEventPreferences(t *testing.T) {
+	db := newTestUsersDB(t)
+	seedUserAccountRow(t, db, 71, "prefs@example.test", "prefs")
+	h := NewUserSettingsHandler(storeForDB(db))
+	r, w := newUSTestRequest(t, http.MethodPost, "/users/settings/notifications", "webui_profile_updated=false&email_login_alert=false")
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r = withUSCurrentUser(r, 71)
+	h.PostNotificationSettings(w, r)
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303; body=%s", w.Code, w.Body.String())
+	}
+	prefs, err := (&models.NotificationPreferencesModel{UserStore: storeForDB(db)}).GetUserEventPreferences(71)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prefs.WebUI["profile_updated"] || !prefs.Email["login_alert"] || !prefs.WebUI["password_changed"] {
+		t.Fatalf("saved preferences = %#v", prefs)
+	}
+}
+
 // TestGetUserTokens_LegacyTimestampLayoutsSurvive is the regression test for
 // the token listing. getUserTokens used to scan created_at/expires_at/
 // last_used_at straight into time.Time and sql.NullTime and to `continue` on a
@@ -593,8 +767,8 @@ func TestGetUserTokens_LegacyTimestampLayoutsSurvive(t *testing.T) {
 
 	for i, row := range rows {
 		_, err := db.Exec(`
-			INSERT INTO tokens (owner_type, owner_id, token_hash, token_prefix, name, scope, created_at, expires_at, last_used_at)
-			VALUES ('user', ?, ?, 'usr_', ?, 'read', ?, ?, ?)
+			INSERT INTO tokens (owner_type, owner_id, token_hash, token_prefix, token_last4, name, scope, created_at, expires_at, last_used_at)
+			VALUES ('user', ?, ?, 'usr_', '1234', ?, 'read', ?, ?, ?)
 		`, 1, strconv.Itoa(i)+"-hash", row.name, row.createdAt, row.createdAt, row.createdAt)
 		if err != nil {
 			t.Fatalf("seed token row %q: %v", row.name, err)

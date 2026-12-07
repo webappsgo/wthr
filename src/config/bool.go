@@ -2,8 +2,12 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 )
+
+var warnedBooleanSettings sync.Map
 
 // Truthy values (case-insensitive)
 // AI.md PART 5: Boolean Handling
@@ -50,14 +54,17 @@ func ParseBool(s string, defaultVal bool) (bool, error) {
 	return false, fmt.Errorf("invalid boolean value: %q", s)
 }
 
-// MustParseBool parses a string into a boolean, panics on invalid value.
-// Use only during initialization where invalid config should halt startup.
-func MustParseBool(s string, defaultVal bool) bool {
-	val, err := ParseBool(s, defaultVal)
-	if err != nil {
-		panic(err)
+// ParseBoolOrDefault parses configuration input without allowing an invalid
+// value to prevent startup. It warns once per setting and returns the default.
+func ParseBoolOrDefault(setting, value string, defaultVal bool) bool {
+	parsed, err := ParseBool(value, defaultVal)
+	if err == nil {
+		return parsed
 	}
-	return val
+	if _, warned := warnedBooleanSettings.LoadOrStore(setting, struct{}{}); !warned {
+		slog.Warn("invalid boolean value, using default", "setting", setting, "value", strings.TrimSpace(value), "default", defaultVal)
+	}
+	return defaultVal
 }
 
 // IsTruthy returns true if the string is a truthy value.

@@ -22,7 +22,9 @@ type Token struct {
 	Name        string     `json:"name"`
 	TokenHash   string     `json:"-"`            // Never expose hash
 	TokenPrefix string     `json:"token_prefix"` // First 8 chars for display
-	Scope       string     `json:"scope"`        // 'global', 'read-write', 'read'
+	TokenLast4  string     `json:"-"`
+	TokenMasked string     `json:"token_masked"`
+	Scope       string     `json:"scope"` // 'global', 'read-write', 'read'
 	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
 	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
@@ -85,12 +87,36 @@ func HashToken(token string) string {
 }
 
 // GetTokenPrefix returns first 8 chars for display per TEMPLATE.md PART 11
-// Example: "adm_a1b2..."
+// Example: "adm_a1b2"
 func GetTokenPrefix(token string) string {
 	if len(token) < 8 {
 		return token
 	}
 	return token[:8]
+}
+
+func GetTokenLast4(token string) string {
+	if len(token) <= 4 {
+		return token
+	}
+	return token[len(token)-4:]
+}
+
+func MaskToken(tokenPrefix, tokenLast4 string) string {
+	typePrefix := PrefixUser
+	switch {
+	case strings.HasPrefix(tokenPrefix, PrefixAdminAgt):
+		typePrefix = PrefixAdminAgt
+	case strings.HasPrefix(tokenPrefix, PrefixUserAgt):
+		typePrefix = PrefixUserAgt
+	case strings.HasPrefix(tokenPrefix, PrefixOrgAgt):
+		typePrefix = PrefixOrgAgt
+	case strings.HasPrefix(tokenPrefix, PrefixAdmin):
+		typePrefix = PrefixAdmin
+	case strings.HasPrefix(tokenPrefix, PrefixOrg):
+		typePrefix = PrefixOrg
+	}
+	return typePrefix + strings.Repeat("•", 28) + tokenLast4
 }
 
 // ValidateTokenFormat checks if token matches spec format
@@ -187,6 +213,7 @@ func (m *TokenModelV2) CreateToken(ownerType string, ownerID int64, name, scope 
 	// Hash token for storage (NEVER store plaintext)
 	tokenHash := HashToken(fullToken)
 	tokenPrefix := GetTokenPrefix(fullToken)
+	tokenLast4 := GetTokenLast4(fullToken)
 
 	// Calculate expiration
 	var expiresAt *time.Time
@@ -197,9 +224,9 @@ func (m *TokenModelV2) CreateToken(ownerType string, ownerID int64, name, scope 
 
 	// Insert into database
 	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, scope, expires_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, ownerType, ownerID, name, tokenHash, tokenPrefix, scope, expiresAt, time.Now())
+		INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, ownerType, ownerID, name, tokenHash, tokenPrefix, tokenLast4, scope, expiresAt, time.Now())
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to insert token: %w", err)
@@ -218,6 +245,8 @@ func (m *TokenModelV2) CreateToken(ownerType string, ownerID int64, name, scope 
 		Name:        name,
 		TokenHash:   tokenHash,
 		TokenPrefix: tokenPrefix,
+		TokenLast4:  tokenLast4,
+		TokenMasked: MaskToken(tokenPrefix, tokenLast4),
 		Scope:       scope,
 		ExpiresAt:   expiresAt,
 		CreatedAt:   time.Now(),
@@ -244,11 +273,11 @@ func (m *TokenModelV2) ValidateToken(token string) (*Token, error) {
 	var scopes sql.NullString
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, owner_type, owner_id, name, token_hash, token_prefix, scope, expires_at, last_used_at, created_at
+		SELECT id, owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, expires_at, last_used_at, created_at
 		FROM tokens
 		WHERE token_hash = ?
 	`, tokenHash).Scan(
-		&t.ID, &t.OwnerType, &t.OwnerID, &name, &t.TokenHash, &t.TokenPrefix,
+		&t.ID, &t.OwnerType, &t.OwnerID, &name, &t.TokenHash, &t.TokenPrefix, &t.TokenLast4,
 		&scopes, &expiresAt, &lastUsedAt, &t.CreatedAt,
 	)
 
@@ -261,6 +290,7 @@ func (m *TokenModelV2) ValidateToken(token string) (*Token, error) {
 
 	t.Name = name.String
 	t.Scope = scopes.String
+	t.TokenMasked = MaskToken(t.TokenPrefix, t.TokenLast4)
 
 	// Check expiration
 	if expiresAt.Valid {
@@ -305,7 +335,7 @@ func (m *TokenModelV2) ListTokens(ownerType string, ownerID int64) ([]*Token, er
 	}
 
 	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, owner_id, name, token_prefix, scope, expires_at, last_used_at, created_at
+		SELECT id, owner_id, name, token_prefix, token_last4, scope, expires_at, last_used_at, created_at
 		FROM tokens
 		WHERE owner_type = ? AND owner_id = ?
 		ORDER BY created_at DESC
@@ -325,7 +355,7 @@ func (m *TokenModelV2) ListTokens(ownerType string, ownerID int64) ([]*Token, er
 		var scopes sql.NullString
 
 		err := rows.Scan(
-			&t.ID, &t.OwnerID, &name, &t.TokenPrefix,
+			&t.ID, &t.OwnerID, &name, &t.TokenPrefix, &t.TokenLast4,
 			&scopes, &expiresAt, &lastUsedAt, &t.CreatedAt,
 		)
 		if err != nil {
@@ -335,6 +365,7 @@ func (m *TokenModelV2) ListTokens(ownerType string, ownerID int64) ([]*Token, er
 		t.OwnerType = ownerType
 		t.Name = name.String
 		t.Scope = scopes.String
+		t.TokenMasked = MaskToken(t.TokenPrefix, t.TokenLast4)
 
 		if expiresAt.Valid {
 			t.ExpiresAt = &expiresAt.Time
@@ -393,6 +424,7 @@ func (m *TokenModelV2) RotateToken(id int64, ownerType string, ownerID int64) (*
 
 	tokenHash := HashToken(fullToken)
 	tokenPrefix := GetTokenPrefix(fullToken)
+	tokenLast4 := GetTokenLast4(fullToken)
 
 	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
 		if err := tx.QueryRow(`
@@ -409,9 +441,9 @@ func (m *TokenModelV2) RotateToken(id int64, ownerType string, ownerID int64) (*
 		}
 		result, err := tx.Exec(`
 			UPDATE tokens
-			SET token_hash = ?, token_prefix = ?, last_used_at = NULL
+			SET token_hash = ?, token_prefix = ?, token_last4 = ?, last_used_at = NULL
 			WHERE id = ? AND owner_type = ? AND owner_id = ?
-		`, tokenHash, tokenPrefix, id, ownerType, ownerID)
+		`, tokenHash, tokenPrefix, tokenLast4, id, ownerType, ownerID)
 		if err != nil {
 			return fmt.Errorf("failed to update token: %w", err)
 		}
@@ -432,6 +464,8 @@ func (m *TokenModelV2) RotateToken(id int64, ownerType string, ownerID int64) (*
 	// Return updated token with full token value
 	existing.TokenHash = tokenHash
 	existing.TokenPrefix = tokenPrefix
+	existing.TokenLast4 = tokenLast4
+	existing.TokenMasked = MaskToken(tokenPrefix, tokenLast4)
 	existing.Token = fullToken
 	existing.LastUsedAt = nil
 

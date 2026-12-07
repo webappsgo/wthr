@@ -22,6 +22,13 @@ func NewSchedulerHandler(s *scheduler.Scheduler) *SchedulerHandler {
 	return &SchedulerHandler{Scheduler: s}
 }
 
+func schedulerTaskID(r *http.Request) string {
+	if id := chi.URLParam(r, "id"); id != "" {
+		return id
+	}
+	return chi.URLParam(r, "name")
+}
+
 // GetAllTasks returns all tasks with their status and history
 func (h *SchedulerHandler) GetAllTasks(w http.ResponseWriter, r *http.Request) {
 	tasks, err := h.Scheduler.GetAllTaskInfo()
@@ -78,7 +85,7 @@ func (h *SchedulerHandler) buildSchedulerTaskView(info scheduler.TaskInfo) sched
 
 // GetTask returns one task with its settings and recent history (GET .../scheduler/{id}).
 func (h *SchedulerHandler) GetTask(w http.ResponseWriter, r *http.Request) {
-	taskName := chi.URLParam(r, "name")
+	taskName := schedulerTaskID(r)
 
 	infos, err := h.Scheduler.GetAllTaskInfo()
 	if err != nil {
@@ -105,7 +112,7 @@ func (h *SchedulerHandler) GetTask(w http.ResponseWriter, r *http.Request) {
 
 // GetTaskHistory returns execution history for a specific task (GET .../scheduler/{id}/history)
 func (h *SchedulerHandler) GetTaskHistory(w http.ResponseWriter, r *http.Request) {
-	taskName := chi.URLParam(r, "name")
+	taskName := schedulerTaskID(r)
 
 	if h.Scheduler.GetTask(taskName) == nil {
 		RespondError(w, r, http.StatusNotFound, "TASK_NOT_FOUND", TranslateFormat(r, "errors.scheduler.task_not_found", map[string]string{"task": taskName}))
@@ -141,7 +148,7 @@ func (h *SchedulerHandler) setTaskEnabled(taskName string, enabled bool) []confi
 
 // EnableTask enables a specific task
 func (h *SchedulerHandler) EnableTask(w http.ResponseWriter, r *http.Request) {
-	taskName := chi.URLParam(r, "name")
+	taskName := schedulerTaskID(r)
 
 	if h.Scheduler.GetTask(taskName) == nil {
 		RespondError(w, r, http.StatusNotFound, "TASK_NOT_FOUND", TranslateFormat(r, "errors.scheduler.task_not_found", map[string]string{"task": taskName}))
@@ -158,7 +165,7 @@ func (h *SchedulerHandler) EnableTask(w http.ResponseWriter, r *http.Request) {
 
 // DisableTask disables a specific task
 func (h *SchedulerHandler) DisableTask(w http.ResponseWriter, r *http.Request) {
-	taskName := chi.URLParam(r, "name")
+	taskName := schedulerTaskID(r)
 
 	if h.Scheduler.GetTask(taskName) == nil {
 		RespondError(w, r, http.StatusNotFound, "TASK_NOT_FOUND", TranslateFormat(r, "errors.scheduler.task_not_found", map[string]string{"task": taskName}))
@@ -176,7 +183,7 @@ func (h *SchedulerHandler) DisableTask(w http.ResponseWriter, r *http.Request) {
 // fields present in the body change; the result is written to server.yml and
 // applied to the running scheduler without a restart.
 func (h *SchedulerHandler) UpdateTask(w http.ResponseWriter, r *http.Request) {
-	taskName := chi.URLParam(r, "name")
+	taskName := schedulerTaskID(r)
 
 	if h.Scheduler.GetTask(taskName) == nil {
 		RespondError(w, r, http.StatusNotFound, "TASK_NOT_FOUND", TranslateFormat(r, "errors.scheduler.task_not_found", map[string]string{"task": taskName}))
@@ -241,7 +248,7 @@ func (h *SchedulerHandler) UpdateTask(w http.ResponseWriter, r *http.Request) {
 
 // TriggerTask manually triggers a task to run immediately
 func (h *SchedulerHandler) TriggerTask(w http.ResponseWriter, r *http.Request) {
-	taskName := chi.URLParam(r, "name")
+	taskName := schedulerTaskID(r)
 
 	err := h.Scheduler.TriggerTask(taskName)
 	if err != nil {

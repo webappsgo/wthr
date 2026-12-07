@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/reqctx"
@@ -85,6 +86,20 @@ func SetTorAddressProvider(provider func() (string, bool)) {
 	torAddressProvider = provider
 }
 
+func ActiveTorAddress() string {
+	overlayProviderMu.RLock()
+	provider := torAddressProvider
+	overlayProviderMu.RUnlock()
+	if provider == nil {
+		return ""
+	}
+	address, active := provider()
+	if !active {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(address))
+}
+
 // i2pTemplateInfo resolves the shared I2P template payload for every page.
 func i2pTemplateInfo() map[string]interface{} {
 	overlayProviderMu.RLock()
@@ -108,14 +123,17 @@ func TemplateData(r *http.Request, data map[string]interface{}) map[string]inter
 	var serverCtx interface{}
 	if !exists {
 		// Fallback to defaults
-		serverCtx = map[string]string{
-			"Title":       "wthr",
-			"Tagline":     "Global weather data, self-hosted",
-			"Description": "Unified weather platform: forecasts, alerts, earthquakes, hurricanes",
-			"Version":     "unknown",
-			"Keywords":    "weather, forecast, alerts, earthquakes, hurricanes",
-			"Author":      "webappsgo",
-			"Lang":        "en",
+		serverCtx = map[string]interface{}{
+			"Title":                "wthr",
+			"Tagline":              "Global weather data, self-hosted",
+			"Description":          "Unified weather platform: forecasts, alerts, earthquakes, hurricanes",
+			"Version":              "unknown",
+			"Keywords":             "weather, forecast, alerts, earthquakes, hurricanes",
+			"Author":               "webappsgo",
+			"Lang":                 "en",
+			"ToastDuration":        "3",
+			"ToastWarningDuration": "5",
+			"ConsentRequired":      r.URL.Query().Get("consent_required") == "1",
 		}
 	} else {
 		serverCtx = serverCtxInterface
@@ -142,17 +160,11 @@ func TemplateData(r *http.Request, data map[string]interface{}) map[string]inter
 	}
 	adminImpersonation, _ := reqctx.GetValue(r.Context(), "admin_impersonation")
 
-	// Get current URL for OpenGraph per AI.md PART 16
-	// Resolved via TrustedGetHostFromRequest/TrustedIsHTTPS (gated on trusted_proxies)
-	// so overlay networks and reverse-proxy headers from trusted peers are honored
-	// consistently with every other host/proto resolution (GetHostInfo, BannerListenURL)
-	scheme := "http"
-	if TrustedIsHTTPS(r) {
-		scheme = "https"
-	}
-	currentURL := scheme + "://" + TrustedGetHostFromRequest(r) + r.URL.Path
+	// Build the OpenGraph URL through the shared resolver so the trusted proxy,
+	// overlay network, configured base URL and request path stay consistent.
+	currentURL := BuildURL(r, r.URL.Path)
 	if cfg, _ := config.CurrentConfig(); cfg != nil && cfg.Server.SEO.Canonical != "" {
-		currentURL = strings.TrimRight(cfg.Server.SEO.Canonical, "/") + r.URL.Path
+		currentURL = strings.TrimRight(cfg.Server.SEO.Canonical, "/") + OriginRelativePathForRequest(r, r.URL.Path)
 	}
 
 	// Compute the per-route robots directive per AI.md PART 16 "Robots Directive"
@@ -225,6 +237,12 @@ func TemplateData(r *http.Request, data map[string]interface{}) map[string]inter
 		"i2p_address":     i2pAddress,
 	}
 	enriched := map[string]interface{}{
+		"formatTimestamp": func(value time.Time, kind string) string {
+			return FormatTimestamp(r, value, kind)
+		},
+		"timestampRFC3339": func(value time.Time) string {
+			return value.UTC().Format(time.RFC3339Nano)
+		},
 		"server":              serverCtx,
 		"user":                userCtx,
 		"csrf_token":          csrfToken,

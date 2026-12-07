@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,24 +13,170 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/reqctx"
 )
 
-type fakeDistributedRateCache struct {
-	count int64
-	ttl   time.Duration
+func TestRateLimitCountersReloadAndQueuePersistence(t *testing.T) {
+	db, err := sql.Open("sqlite", "file:rate_limit_counter_reload?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`CREATE TABLE rate_limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, prev_count INTEGER NOT NULL, window_start INTEGER NOT NULL, updated_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	store := database.NewStore(db)
+	now := time.Now()
+	window := time.Minute
+	currentStart := now.Truncate(window)
+	identifier := rateLimitIdentifierHash("203.0.113.77")
+	endpoint := strconv.Itoa(int(rateLimitRead))
+	if _, err := db.Exec(`INSERT INTO rate_limits(key, count, prev_count, window_start, updated_at) VALUES(?, ?, ?, ?, ?)`, endpoint+":"+identifier, 2, 3, currentStart.Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := loadRateLimitCounters(store); err != nil {
+		t.Fatalf("loadRateLimitCounters(): %v", err)
+	}
+	mapKey := endpoint + ":" + identifier
+	slidingCounters.Lock()
+	loaded := slidingCounters.counters[mapKey]
+	slidingCounters.Unlock()
+	if loaded.current != 2 || loaded.previous != 3 || !loaded.windowFrom.Equal(currentStart) {
+		t.Fatalf("loaded counter = %+v, want current=2 previous=3 window=%s", loaded, currentStart)
+	}
+
+	t.Cleanup(func() {
+		setRateLimitCounterStore(nil)
+		_ = database.StopHotCounterFlusher(context.Background())
+	})
+	setRateLimitCounterStore(store)
+	queueRateLimitCounterSnapshot(rateLimitRead, identifier, slidingWindowCounter{current: 4, previous: 2, windowFrom: currentStart}, window)
+	if err := database.FlushHotCounterUpdates(context.Background()); err != nil {
+		t.Fatalf("FlushHotCounterUpdates(): %v", err)
+	}
+	if err := database.StopHotCounterFlusher(context.Background()); err != nil {
+		t.Fatalf("StopHotCounterFlusher(): %v", err)
+	}
+	setRateLimitCounterStore(nil)
+
+	var currentCount, previousCount int64
+	if err := db.QueryRow(`SELECT count FROM rate_limits WHERE key = ?`, endpoint+":"+identifier).Scan(&currentCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT prev_count FROM rate_limits WHERE key = ?`, endpoint+":"+identifier).Scan(&previousCount); err != nil {
+		t.Fatal(err)
+	}
+	if currentCount != 4 || previousCount != 2 {
+		t.Fatalf("persisted counters = (%d, %d), want (4, 2)", currentCount, previousCount)
+	}
 }
 
-func (c *fakeDistributedRateCache) IsEnabled() bool { return true }
-func (c *fakeDistributedRateCache) Increment(string) (int64, error) {
+func clearRateLimitTestCounter(t *testing.T, name rateLimiterName, key string) {
+	t.Helper()
+	mapKey := rateLimitMapKey(name, key)
+	slidingCounters.Lock()
+	delete(slidingCounters.counters, mapKey)
+	slidingCounters.Unlock()
+	t.Cleanup(func() {
+		slidingCounters.Lock()
+		delete(slidingCounters.counters, mapKey)
+		slidingCounters.Unlock()
+	})
+}
+
+func TestAuthenticationFailureLockoutThreshold(t *testing.T) {
+	original := config.GetGlobalConfig()
+	t.Cleanup(func() { config.SetGlobalConfig(original) })
+	limits := config.DefaultRateLimitConfig()
+	limits.AuthFailures = config.RateLimitBucket{Requests: 2, Window: 60}
+	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{RateLimit: limits}})
+	request := httptest.NewRequest(http.MethodGet, "/api/protected", nil)
+	request.RemoteAddr = "203.0.113.250:1234"
+	clearRateLimitTestCounter(t, rateLimitAuthFailures, "203.0.113.250")
+	if locked, _ := recordAuthenticationFailure(request); locked {
+		t.Fatal("first failed token attempt unexpectedly locked the IP")
+	}
+	if locked, retryAfter := recordAuthenticationFailure(request); !locked || retryAfter <= 0 {
+		t.Fatalf("second failure lockout = (%v, %s), want locked with positive Retry-After", locked, retryAfter)
+	}
+	if locked, _ := authenticationFailureLocked(request); !locked {
+		t.Fatal("threshold-reaching IP was not locked")
+	}
+}
+
+func TestStrictRateLimitOnlyAppliesToSensitiveActions(t *testing.T) {
+	original := config.GetGlobalConfig()
+	t.Cleanup(func() { config.SetGlobalConfig(original) })
+	limits := config.DefaultRateLimitConfig()
+	limits.Strict = config.RateLimitBucket{Requests: 1, Window: 60}
+	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{RateLimit: limits}})
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/backup/restore", nil)
+	request.RemoteAddr = "203.0.113.251:1234"
+	clearRateLimitTestCounter(t, rateLimitStrict, "203.0.113.251")
+	called := 0
+	handler := StrictRateLimitMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called++
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for attempt := 0; attempt < 2; attempt++ {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		want := http.StatusNoContent
+		if attempt == 1 {
+			want = http.StatusTooManyRequests
+		}
+		if response.Code != want {
+			t.Errorf("sensitive attempt %d status = %d, want %d", attempt+1, response.Code, want)
+		}
+	}
+	if called != 1 {
+		t.Errorf("sensitive action reached handler %d times, want 1", called)
+	}
+	normal := httptest.NewRecorder()
+	handler.ServeHTTP(normal, httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/settings", nil))
+	if normal.Code != http.StatusNoContent {
+		t.Errorf("non-sensitive admin request status = %d, want 204", normal.Code)
+	}
+}
+
+func TestLoginIdentifierRateLimitUsesIPAndIdentifierPair(t *testing.T) {
+	original := config.GetGlobalConfig()
+	t.Cleanup(func() { config.SetGlobalConfig(original) })
+	limits := config.DefaultRateLimitConfig()
+	limits.Auth.Login = config.RateLimitBucket{Requests: 2, Window: 60}
+	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{RateLimit: limits}})
+	request := httptest.NewRequest(http.MethodPost, "/server/auth/login", nil)
+	request.RemoteAddr = "203.0.113.252:1234"
+	key := "203.0.113.252\x00user@example.test"
+	clearRateLimitTestCounter(t, rateLimitLoginIdentifier, key)
+	for attempt := 0; attempt < 3; attempt++ {
+		response := httptest.NewRecorder()
+		limited := LoginIdentifierRateLimit(response, request, "User@example.test")
+		if limited != (attempt == 2) {
+			t.Errorf("attempt %d limited = %v, want %v", attempt+1, limited, attempt == 2)
+		}
+	}
+}
+
+type fakeDistributedRateCache struct {
+	count  int64
+	window time.Duration
+}
+
+func (c *fakeDistributedRateCache) IsDistributed() bool { return true }
+func (c *fakeDistributedRateCache) SlidingWindow(_ string, window time.Duration) (int64, time.Duration, error) {
 	c.count++
-	return c.count, nil
+	c.window = window
+	return c.count, window, nil
 }
-func (c *fakeDistributedRateCache) Expire(_ string, ttl time.Duration) error {
-	c.ttl = ttl
-	return nil
+func (c *fakeDistributedRateCache) SlidingWindowCount(_ string, window time.Duration) (int64, time.Duration, error) {
+	c.window = window
+	return c.count, window, nil
 }
-func (c *fakeDistributedRateCache) TTL(string) (time.Duration, error) { return c.ttl, nil }
+func (*fakeDistributedRateCache) MarkCacheDegraded() {}
+func (*fakeDistributedRateCache) MarkCacheHealthy()  {}
 
 func TestServeDistributedRateLimitUsesSharedCacheCounter(t *testing.T) {
 	cache := &fakeDistributedRateCache{}
@@ -56,8 +203,42 @@ func TestServeDistributedRateLimitUsesSharedCacheCounter(t *testing.T) {
 	if called != 2 {
 		t.Errorf("next handler called %d times, want 2", called)
 	}
-	if cache.ttl != time.Minute {
-		t.Errorf("cache TTL = %s, want 1m", cache.ttl)
+	if cache.window != time.Minute {
+		t.Errorf("cache window = %s, want 1m", cache.window)
+	}
+}
+
+func TestSlidingWindowIncludesCurrentRequestAndWeightsPreviousWindow(t *testing.T) {
+	window := time.Minute
+	start := time.Now().Truncate(window)
+	key := fmt.Sprintf("test-sliding-%d", time.Now().UnixNano())
+	mapKey := strconv.Itoa(int(rateLimitRead)) + ":" + rateLimitIdentifierHash(key)
+	slidingCounters.Lock()
+	slidingCounters.counters[mapKey] = slidingWindowCounter{current: 2, windowFrom: start}
+	slidingCounters.Unlock()
+	t.Cleanup(func() {
+		slidingCounters.Lock()
+		delete(slidingCounters.counters, mapKey)
+		slidingCounters.Unlock()
+	})
+
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "203.0.113.50:12345"
+	called := 0
+	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called++ })
+	now := start.Add(window)
+	first := httptest.NewRecorder()
+	serveSlidingRateLimit(first, request, next, rateLimitRead, key, 3, window, now)
+	if first.Code != http.StatusOK {
+		t.Fatalf("request at weighted limit status = %d, want 200", first.Code)
+	}
+	second := httptest.NewRecorder()
+	serveSlidingRateLimit(second, request, next, rateLimitRead, key, 3, window, now)
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("request above weighted limit status = %d, want 429", second.Code)
+	}
+	if called != 1 {
+		t.Errorf("next handler called %d times, want 1", called)
 	}
 }
 
@@ -228,10 +409,9 @@ func TestResolveRateLimitBuckets_FallsBackToSpecDefaults(t *testing.T) {
 	t.Cleanup(func() { config.SetGlobalConfig(original) })
 
 	config.SetGlobalConfig(&config.AppConfig{
-		Server: config.ServerConfig{
+		Server: config.ServerSettings{
 			RateLimit: config.RateLimitConfig{
-				Enabled: true,
-				Read:    config.RateLimitBucket{Requests: 0, Window: 0},
+				Read: config.RateLimitBucket{Requests: 0, Window: 0},
 			},
 		},
 	})
@@ -246,6 +426,9 @@ func TestResolveRateLimitBuckets_FallsBackToSpecDefaults(t *testing.T) {
 	if buckets.GlobalLimit != GlobalBurst {
 		t.Errorf("global burst = %d, want %d", buckets.GlobalLimit, GlobalBurst)
 	}
+	if buckets.StrictLimit != 10 || buckets.StrictWindow != 15*time.Minute || buckets.AuthFailuresLimit != 5 || buckets.AuthFailuresWindow != 15*time.Minute {
+		t.Errorf("strict/auth-failure buckets = %d/%s and %d/%s, want 10/15m and 5/15m", buckets.StrictLimit, buckets.StrictWindow, buckets.AuthFailuresLimit, buckets.AuthFailuresWindow)
+	}
 	if buckets.LoginLimit != LoginRequestsPerWindow {
 		t.Errorf("login bucket = %d, want %d", buckets.LoginLimit, LoginRequestsPerWindow)
 	}
@@ -258,13 +441,14 @@ func TestResolveRateLimitBuckets_UsesConfiguredValues(t *testing.T) {
 	t.Cleanup(func() { config.SetGlobalConfig(original) })
 
 	config.SetGlobalConfig(&config.AppConfig{
-		Server: config.ServerConfig{
+		Server: config.ServerSettings{
 			RateLimit: config.RateLimitConfig{
-				Enabled:     true,
-				Read:        config.RateLimitBucket{Requests: 7, Window: 30},
-				Write:       config.RateLimitBucket{Requests: 3, Window: 30},
-				Health:      config.RateLimitBucket{Requests: 9, Window: 30},
-				GlobalBurst: 11,
+				Read:         config.RateLimitBucket{Requests: 7, Window: 30},
+				Write:        config.RateLimitBucket{Requests: 3, Window: 30},
+				Health:       config.RateLimitBucket{Requests: 9, Window: 30},
+				GlobalBurst:  11,
+				Strict:       config.RateLimitBucket{Requests: 8, Window: 90},
+				AuthFailures: config.RateLimitBucket{Requests: 4, Window: 45},
 				Auth: config.RateLimitAuthConfig{
 					Login:         config.RateLimitBucket{Requests: 2, Window: 60},
 					PasswordReset: config.RateLimitBucket{Requests: 4, Window: 120},
@@ -287,6 +471,9 @@ func TestResolveRateLimitBuckets_UsesConfiguredValues(t *testing.T) {
 	if buckets.GlobalLimit != 11 {
 		t.Errorf("global burst = %d, want 11", buckets.GlobalLimit)
 	}
+	if buckets.StrictLimit != 8 || buckets.StrictWindow != 90*time.Second || buckets.AuthFailuresLimit != 4 || buckets.AuthFailuresWindow != 45*time.Second {
+		t.Errorf("strict/auth-failure buckets = %d/%s and %d/%s, want 8/90s and 4/45s", buckets.StrictLimit, buckets.StrictWindow, buckets.AuthFailuresLimit, buckets.AuthFailuresWindow)
+	}
 	if buckets.LoginLimit != 2 || buckets.LoginWindow != time.Minute {
 		t.Errorf("login bucket = %d/%v, want 2/1m", buckets.LoginLimit, buckets.LoginWindow)
 	}
@@ -298,16 +485,15 @@ func TestResolveRateLimitBuckets_UsesConfiguredValues(t *testing.T) {
 	}
 }
 
-// TestRateLimitEnabled_FalseDisablesLimiting verifies server.rate_limit.enabled
-// is honored end to end: with it off, the request chain is reached no matter how
-// many times the same IP hits the route.
-func TestRateLimitEnabled_FalseDisablesLimiting(t *testing.T) {
+// TestRateLimitAlwaysOnWithoutEnabledSetting verifies limits apply even when
+// configuration provides only a custom burst value.
+func TestRateLimitAlwaysOnWithoutEnabledSetting(t *testing.T) {
 	original := config.GetGlobalConfig()
 	t.Cleanup(func() { config.SetGlobalConfig(original) })
 
 	config.SetGlobalConfig(&config.AppConfig{
-		Server: config.ServerConfig{
-			RateLimit: config.RateLimitConfig{Enabled: false},
+		Server: config.ServerSettings{
+			RateLimit: config.RateLimitConfig{GlobalBurst: 2},
 		},
 	})
 
@@ -315,13 +501,18 @@ func TestRateLimitEnabled_FalseDisablesLimiting(t *testing.T) {
 	router.Use(GlobalRateLimitMiddleware())
 	router.Get("/ping", rateLimitOKHandler)
 
-	for i := 1; i <= 25; i++ {
+	ip := uniqueTestIP()
+	for i := 1; i <= 3; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/ping", nil)
-		req.RemoteAddr = "198.51.100.7:1234"
+		req.RemoteAddr = ip
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("request %d: status = %d, want 200 (limiting disabled)", i, w.Code)
+		want := http.StatusOK
+		if i == 3 {
+			want = http.StatusTooManyRequests
+		}
+		if w.Code != want {
+			t.Fatalf("request %d: status = %d, want %d", i, w.Code, want)
 		}
 	}
 }
@@ -391,11 +582,8 @@ func TestRateLimitResponse_RetryAfterHeader(t *testing.T) {
 }
 
 // TestRateLimitMiddleware_CanonicalRejectionShape verifies the 429 response
-// body follows AI.md PART 12, which names this exact shape: the canonical
-// PART 9/14 error envelope ({"ok":false,"error":"RATE_LIMITED"}) plus a
-// top-level "retry_after" field, carried alongside the Retry-After header.
-// PART 14's general ban on ad-hoc top-level body fields does not apply here —
-// the more specific rate-limit section governs its own response shape.
+// body follows the PART 9/14 error envelope and carries retry timing only in
+// the Retry-After header, as required by AI.md PART 12 and PART 14.
 func TestRateLimitMiddleware_CanonicalRejectionShape(t *testing.T) {
 	ip := uniqueTestIP()
 
@@ -433,21 +621,12 @@ func TestRateLimitMiddleware_CanonicalRejectionShape(t *testing.T) {
 	if got, _ := body["error"].(string); got != "RATE_LIMITED" {
 		t.Errorf("body[\"error\"] = %q, want \"RATE_LIMITED\"", got)
 	}
-	// AI.md PART 12 requires the retry window in BOTH carriers: the header
-	// and a top-level retry_after field. They must agree.
-	bodyRetry, present := body["retry_after"]
-	if !present {
-		t.Fatal("body missing the retry_after field required by AI.md PART 12")
+	if _, present := body["retry_after"]; present {
+		t.Fatal("body must not duplicate retry timing; AI.md requires Retry-After header only")
 	}
-	seconds, ok := bodyRetry.(float64)
-	if !ok {
-		t.Fatalf("body[\"retry_after\"] = %#v, want a JSON number", bodyRetry)
-	}
-	if got, want := strconv.Itoa(int(seconds)), retryHeader; got != want {
-		t.Errorf("body retry_after = %s, Retry-After header = %s; the two must carry the same window", got, want)
-	}
-	if want := resolveRateLimitBuckets().RegistrationT; time.Duration(int(seconds)*int(time.Second)) != want {
-		t.Errorf("body retry_after = %ds, want the bucket window %v", int(seconds), want)
+	seconds, err := strconv.Atoi(retryHeader)
+	if err != nil || seconds < 1 || time.Duration(seconds)*time.Second > resolveRateLimitBuckets().RegistrationT {
+		t.Errorf("Retry-After = %q, want positive seconds no greater than the registration window", retryHeader)
 	}
 }
 
@@ -488,10 +667,9 @@ func TestRateLimitMiddleware_LiveReloadsConfigChange(t *testing.T) {
 
 	setWriteLimit := func(requests int) {
 		config.SetGlobalConfig(&config.AppConfig{
-			Server: config.ServerConfig{
+			Server: config.ServerSettings{
 				RateLimit: config.RateLimitConfig{
-					Enabled: true,
-					Write:   config.RateLimitBucket{Requests: requests, Window: 60},
+					Write: config.RateLimitBucket{Requests: requests, Window: 60},
 				},
 			},
 		})

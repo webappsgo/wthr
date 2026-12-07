@@ -24,6 +24,21 @@ func TestGeoIPCountryPolicy(t *testing.T) {
 	}
 }
 
+func TestGeoIPPolicyDefaultsAndBehavior(t *testing.T) {
+	defaults := DefaultGeoIPConfig()
+	if defaults.UnknownBehavior != "allow" || defaults.TorBehavior != "allow" || len(defaults.ContentRestrictions) != 0 {
+		t.Fatalf("GeoIP defaults = %+v", defaults)
+	}
+	if defaults.BlocksUnknown() || defaults.BlocksTor() {
+		t.Fatal("default GeoIP behavior must allow unknown and Tor requests")
+	}
+	defaults.UnknownBehavior = "block"
+	defaults.TorBehavior = "BLOCK"
+	if !defaults.BlocksUnknown() || !defaults.BlocksTor() {
+		t.Fatal("explicit block behavior was not applied")
+	}
+}
+
 func TestIsIPAllowlisted(t *testing.T) {
 	previous := GetGlobalConfig()
 	cfg := &AppConfig{}

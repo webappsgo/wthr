@@ -2,16 +2,16 @@ name: Docker AIO Build
 
 on:
   push:
-    # ALL branches
-    branches: ['**']
+    branches: [main, master]
     tags:
       - 'v*'
       - '*.*.*'
+      - '*-beta'
   workflow_dispatch:
 
 concurrency:
   group: docker-aio-${{ gitea.ref }}
-  cancel-in-progress: ${{ gitea.ref == 'refs/heads/main' || gitea.ref == 'refs/heads/master' || gitea.ref == 'refs/heads/devel' || gitea.ref == 'refs/heads/dev' || gitea.ref == 'refs/heads/beta' }}
+  cancel-in-progress: ${{ gitea.ref == 'refs/heads/main' || gitea.ref == 'refs/heads/master' }}
 
 env:
   PROJECT_NAME: wthr
@@ -52,7 +52,7 @@ jobs:
         run: |
           echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITEA_ENV
           echo "YYMM=$(date +"%y%m")" >> $GITEA_ENV
-          if [[ "${{ gitea.ref }}" == refs/tags/* ]]; then
+          if [[ "${{ gitea.ref }}" == refs/tags/* && "${{ gitea.ref }}" != refs/tags/*-beta ]]; then
             VERSION="${GITEA_REF_NAME}"
             echo "VERSION=${VERSION#v}" >> $GITEA_ENV
             echo "IS_TAG=true" >> $GITEA_ENV
@@ -76,7 +76,7 @@ jobs:
             TAGS="$TAGS,${IMAGE}:latest-aio"
             TAGS="$TAGS,${IMAGE}:${{ env.YYMM }}-aio"
           else
-            if [[ "${{ gitea.ref }}" == refs/heads/beta ]]; then
+            if [[ "${{ gitea.ref }}" == refs/tags/*-beta ]]; then
               TAGS="$TAGS,${IMAGE}:beta-aio"
             fi
           fi

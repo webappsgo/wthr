@@ -87,6 +87,10 @@ func ParseStoredTimestamp(value interface{}) (time.Time, bool) {
 	switch stored := value.(type) {
 	case nil:
 		return time.Time{}, false
+	case int64:
+		return time.Unix(stored, 0).UTC(), true
+	case int:
+		return time.Unix(int64(stored), 0).UTC(), true
 	case time.Time:
 		return stored.UTC(), true
 	case []byte:

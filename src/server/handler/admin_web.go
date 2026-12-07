@@ -3,22 +3,232 @@ package handler
 import (
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/mail"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
 
 // AdminWebHandler handles web settings administration
 type AdminWebHandler struct {
-	db *database.Store
+	db                    *database.Store
+	llmsHandler           http.Handler
+	changePasswordHandler http.Handler
+}
+
+func (h *AdminWebHandler) SetLLMSHandler(handler http.Handler) { h.llmsHandler = handler }
+func (h *AdminWebHandler) SetChangePasswordHandler(handler http.Handler) {
+	h.changePasswordHandler = handler
+}
+
+func (h *AdminWebHandler) GetWellKnown(w http.ResponseWriter, r *http.Request) {
+	cfg := config.GetGlobalConfig()
+	if cfg == nil {
+		InternalError(w, r, "configuration is unavailable")
+		return
+	}
+	entries := []string{"security.txt", "llms.txt", "change-password"}
+	if service.NewPGPKeyManager(h.db, filepath.Join(paths.GetConfigDir(), "security")).Exists() {
+		entries = append(entries, "pgp-key.asc")
+	}
+	contacts := make([]string, 0, 3)
+	if cfg.Web.Security.ReportURL != "" {
+		contacts = append(contacts, cfg.Web.Security.ReportURL)
+	}
+	if cfg.Server.Pages.Contact.Enabled && h.db != nil {
+		if id, err := service.CurrentSecurityID(h.db); err == nil {
+			contacts = append(contacts, util.BuildURL(r, "/server/contact?security_id="+url.QueryEscape(id)))
+		}
+	}
+	if cfg.Server.Contact.Security.Email != "" {
+		contacts = append(contacts, "mailto:"+cfg.Server.Contact.Security.Email)
+	}
+	RespondData(w, r, map[string]interface{}{"expires": cfg.Web.Security.Expires, "contact": contacts, "entries": entries})
+}
+
+func (h *AdminWebHandler) PatchWellKnown(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Contact *[]string `json:"contact"`
+		Expires *string   `json:"expires"`
+	}
+	if !DecodeAndValidate(w, r, &req) {
+		return
+	}
+	if req.Contact == nil && req.Expires == nil {
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, "contact or expires is required")
+		return
+	}
+	if req.Expires != nil {
+		if _, err := time.Parse(time.RFC3339, *req.Expires); err != nil {
+			ValidationFailed(w, r, "invalid expires", map[string]interface{}{"field": "expires"})
+			return
+		}
+	}
+	cfg, err := config.CurrentConfig()
+	if err != nil {
+		InternalError(w, r, "configuration is unavailable")
+		return
+	}
+	updatedConfig := *cfg
+	cfg = &updatedConfig
+	if req.Expires != nil {
+		cfg.Web.Security.Expires = *req.Expires
+	}
+	if req.Contact != nil {
+		seen := map[string]bool{}
+		reportURL, email := "", ""
+		hasReportURL, hasEmail := false, false
+		formURL := ""
+		if h.db != nil && cfg.Server.Pages.Contact.Enabled {
+			if id, e := service.CurrentSecurityID(h.db); e == nil {
+				formURL = util.BuildURL(r, "/server/contact?security_id="+url.QueryEscape(id))
+			}
+		}
+		for _, raw := range *req.Contact {
+			entry := strings.TrimSpace(raw)
+			if seen[entry] {
+				ValidationFailed(w, r, "duplicate contact entry", map[string]interface{}{"field": "contact"})
+				return
+			}
+			seen[entry] = true
+			switch {
+			case strings.HasPrefix(entry, "mailto:"):
+				hasEmail = true
+				if email != "" {
+					ValidationFailed(w, r, "duplicate email contact", map[string]interface{}{"field": "contact"})
+					return
+				}
+				email = strings.TrimPrefix(entry, "mailto:")
+				if email != "" {
+					addr, e := mail.ParseAddress(email)
+					if e != nil || addr.Address != email {
+						ValidationFailed(w, r, "invalid contact email", map[string]interface{}{"field": "contact"})
+						return
+					}
+				}
+			case strings.HasPrefix(entry, "https://") && entry == formURL:
+				continue
+			case strings.HasPrefix(entry, "https://"):
+				hasReportURL = true
+				parsed, parseErr := url.Parse(entry)
+				if parseErr != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+					ValidationFailed(w, r, "invalid report URL", map[string]interface{}{"field": "contact"})
+					return
+				}
+				if reportURL != "" {
+					ValidationFailed(w, r, "duplicate report URL", map[string]interface{}{"field": "contact"})
+					return
+				}
+				reportURL = entry
+			default:
+				ValidationFailed(w, r, "invalid contact entry", map[string]interface{}{"field": "contact"})
+				return
+			}
+		}
+		if hasReportURL || len(*req.Contact) == 0 {
+			cfg.Web.Security.ReportURL = reportURL
+		}
+		if hasEmail || len(*req.Contact) == 0 {
+			cfg.Server.Contact.Security.Email = email
+		}
+	}
+	if err := config.SaveConfig(cfg); err != nil {
+		InternalError(w, r, "well-known settings could not be saved")
+		return
+	}
+	config.SetGlobalConfig(cfg)
+	auditConfigUpdated(r, "web.security,server.contact.security.email")
+	h.GetWellKnown(w, r)
+}
+
+func (h *AdminWebHandler) PreviewWellKnown(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "name")
+	if name != "security.txt" && name != "llms.txt" && name != "change-password" && name != "pgp-key.asc" {
+		NotFound(w, r, "well-known entry not found")
+		return
+	}
+	path := filepath.Join(paths.GetDataDir(), "web", ".well-known", name)
+	if name == "security.txt" || name == "llms.txt" {
+		if info, err := os.Lstat(path); err == nil {
+			if !info.Mode().IsRegular() {
+				RespondError(w, r, http.StatusForbidden, "FORBIDDEN", "well-known override is not a regular file")
+				return
+			}
+			file, openErr := os.Open(path)
+			if openErr != nil {
+				InternalError(w, r, "well-known override could not be read")
+				return
+			}
+			defer func() { _ = file.Close() }()
+			data, readErr := io.ReadAll(io.LimitReader(file, 1<<20))
+			if readErr != nil {
+				InternalError(w, r, "well-known override could not be read")
+				return
+			}
+			RespondData(w, r, map[string]interface{}{"name": name, "body": string(data), "source": "operator"})
+			return
+		} else if !os.IsNotExist(err) {
+			InternalError(w, r, "well-known override could not be inspected")
+			return
+		}
+	}
+	if name == "security.txt" {
+		recorder := httptest.NewRecorder()
+		h.ServeSecurityTxt(recorder, r)
+		if recorder.Code != http.StatusOK {
+			InternalError(w, r, "security.txt preview could not be rendered")
+			return
+		}
+		RespondData(w, r, map[string]interface{}{"name": name, "body": recorder.Body.String(), "source": "generated"})
+		return
+	}
+	if name == "llms.txt" {
+		if h.llmsHandler == nil {
+			InternalError(w, r, "llms renderer is unavailable")
+			return
+		}
+		recorder := httptest.NewRecorder()
+		h.llmsHandler.ServeHTTP(recorder, r)
+		RespondData(w, r, map[string]interface{}{"name": name, "body": recorder.Body.String(), "source": "generated"})
+		return
+	}
+	if name == "pgp-key.asc" {
+		recorder := httptest.NewRecorder()
+		ServePGPKey().ServeHTTP(recorder, r)
+		if recorder.Code != http.StatusOK {
+			NotFound(w, r, "well-known entry is unavailable")
+			return
+		}
+		RespondData(w, r, map[string]interface{}{"name": name, "body": recorder.Body.String(), "source": "generated"})
+		return
+	}
+	if name == "change-password" {
+		if h.changePasswordHandler == nil {
+			InternalError(w, r, "change-password renderer is unavailable")
+			return
+		}
+		recorder := httptest.NewRecorder()
+		h.changePasswordHandler.ServeHTTP(recorder, r)
+		RespondData(w, r, map[string]interface{}{"name": name, "status": recorder.Code, "location": recorder.Header().Get("Location"), "body": recorder.Body.String(), "source": "generated"})
+		return
+	}
+	NotFound(w, r, "well-known entry is unavailable")
 }
 
 // NewAdminWebHandler creates a new admin web handler
@@ -437,36 +647,37 @@ func (h *AdminWebHandler) ServeRobotsTxt(w http.ResponseWriter, r *http.Request)
 // ServeSecurityTxt serves security.txt file
 // GET /.well-known/security.txt
 func (h *AdminWebHandler) ServeSecurityTxt(w http.ResponseWriter, r *http.Request) {
-	cfg := config.GetGlobalConfig()
 	securityTxt := ""
-
-	if cfg != nil && cfg.Web.SecurityTxt != "" {
-		securityTxt = cfg.Web.SecurityTxt
+	hasOverride := false
+	path := filepath.Join(paths.GetDataDir(), "web", ".well-known", "security.txt")
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			InternalError(w, r, "security.txt override is not a regular file")
+			return
+		}
+		file, openErr := os.Open(path)
+		if openErr != nil {
+			InternalError(w, r, "security.txt override could not be read")
+			return
+		}
+		data, readErr := io.ReadAll(io.LimitReader(file, 1<<20))
+		_ = file.Close()
+		if readErr != nil {
+			InternalError(w, r, "security.txt override could not be read")
+			return
+		}
+		securityTxt, hasOverride = string(data), true
+	} else if !os.IsNotExist(err) {
+		InternalError(w, r, "security.txt override could not be inspected")
+		return
 	}
-
-	if securityTxt == "" {
-		// Generate default security.txt if not configured
-		securityTxt = fmt.Sprintf(
-			`Contact: mailto:%s
-Expires: %s
-Preferred-Languages: en`,
-			config.DefaultEmailAddress("security", cfg),
-			time.Now().AddDate(1, 0, 0).UTC().Format(time.RFC3339),
-		)
+	if !hasOverride {
+		securityTxt = service.NewSecurityTxtService(&models.SettingsModel{Store: database.GetServerStore()}).Generate(util.BuildURL(r, ""))
 	}
-
-	// Replace template variables
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	appURL := scheme + "://" + r.Host
-
-	securityTxt = strings.ReplaceAll(securityTxt, "{app_url}", appURL)
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	// Cache for 24 hours
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	if _, err := fmt.Fprint(w, securityTxt); err != nil {
 		return

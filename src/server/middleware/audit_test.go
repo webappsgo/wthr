@@ -16,6 +16,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server/reqctx"
 	_ "modernc.org/sqlite"
 )
 
@@ -250,6 +251,23 @@ func TestAuditLogger_WritesRowForMutatingAdminRequest(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("audit_log rows for this request = %d, want 1", count)
+	}
+}
+
+func TestAuditLogger_AttributesClusterAPIKey(t *testing.T) {
+	db := openAuditTestDB(t)
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/server/administration/nodes/api-key", nil)
+	req = req.WithContext(reqctx.SetValue(req.Context(), "actor", "cluster_api_key"))
+	handler := AuditLogger(storeForDB(db))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	var actor string
+	if err := db.QueryRow(`SELECT actor_type FROM audit_log WHERE resource_type = 'nodes'`).Scan(&actor); err != nil {
+		t.Fatalf("query cluster API key audit actor: %v", err)
+	}
+	if actor != "cluster_api_key" {
+		t.Fatalf("actor_type = %q, want cluster_api_key", actor)
 	}
 }
 

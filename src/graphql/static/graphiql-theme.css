@@ -2,10 +2,114 @@
 /* Dark is the default theme; light is opt-in via the `theme` cookie/query. */
 /* `theme-auto` follows the browser's prefers-color-scheme, no JS required. */
 
+html,
+body {
+  block-size: 100%;
+  margin: 0;
+}
+
+html {
+  overflow-x: clip;
+}
+
+.site-main {
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.site-main > .section-card,
+.site-main > .section-card * {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+.site-main > .page-title {
+  flex: none;
+  margin: 0;
+  padding: 0.5rem 1rem;
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.site-main > .graphiql-container {
+  flex: 1;
+  min-block-size: 0;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  inline-size: 100%;
+  overflow-x: clip;
+  block-size: auto;
+}
+
+.graphiql-container,
+.graphiql-main,
+.graphiql-sessions,
+.graphiql-session,
+.graphiql-editors,
+.graphiql-editor,
+.graphiql-query-editor,
+.graphiql-response-editor {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+html.theme-dark,
+body.theme-dark {
+  background: #282a36;
+  color: #f8f8f2;
+}
+
+html.theme-light,
+body.theme-light {
+  background: #ffffff;
+  color: #1a1a1a;
+}
+
+html.theme-auto,
+body.theme-auto {
+  background: Canvas;
+  color: CanvasText;
+}
+
+.graphiql-container a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 44px;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+.graphiql-container button,
+.graphiql-container [role="button"],
+.graphiql-container input:not([type="checkbox"]):not([type="radio"]),
+.graphiql-container select,
+.graphiql-container textarea {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+}
+
 /* GraphiQL - Dark Theme */
 .graphiql-container.theme-dark {
   background: #282a36;
   color: #f8f8f2;
+}
+
+.graphiql-container.theme-dark a {
+  color: #8be9fd;
+}
+
+.graphiql-container.theme-dark .graphiql-logo .graphiql-logo-link {
+  color: #8be9fd;
+}
+
+.graphiql-container.theme-dark .graphiql-logo {
+  background: #282a36;
 }
 
 .graphiql-container.theme-dark .CodeMirror {
@@ -16,6 +120,11 @@
 .graphiql-container.theme-dark .CodeMirror-gutters {
   background: #1e1f29;
   border-right: 1px solid #44475a;
+}
+
+.graphiql-container.theme-dark .CodeMirror-linenumber,
+.graphiql-container.theme-dark .cm-comment {
+  color: #939fcc;
 }
 
 .graphiql-container.theme-dark .result-window {
@@ -38,6 +147,22 @@
   color: #1a1a1a;
 }
 
+.graphiql-container.theme-light a {
+  color: #0969da;
+}
+
+.graphiql-container.theme-light .graphiql-logo .graphiql-logo-link {
+  color: #0969da;
+}
+
+.graphiql-container.theme-light .graphiql-logo {
+  background: #ffffff;
+}
+
+.graphiql-container.theme-auto a {
+  color: #0969da;
+}
+
 .graphiql-container.theme-light .CodeMirror {
   background: #ffffff;
   color: #1a1a1a;
@@ -46,6 +171,11 @@
 .graphiql-container.theme-light .CodeMirror-gutters {
   background: #f5f5f5;
   border-right: 1px solid #e0e0e0;
+}
+
+.graphiql-container.theme-light .CodeMirror-linenumber,
+.graphiql-container.theme-light .cm-comment {
+  color: #59636e;
 }
 
 .graphiql-container.theme-light .result-window {
@@ -70,6 +200,18 @@
     color: #f8f8f2;
   }
 
+  .graphiql-container.theme-auto a {
+    color: #8be9fd;
+  }
+
+  .graphiql-container.theme-auto .graphiql-logo .graphiql-logo-link {
+    color: #8be9fd;
+  }
+
+  .graphiql-container.theme-auto .graphiql-logo {
+    background: #282a36;
+  }
+
   .graphiql-container.theme-auto .CodeMirror {
     background: #282a36;
     color: #f8f8f2;
@@ -78,6 +220,11 @@
   .graphiql-container.theme-auto .CodeMirror-gutters {
     background: #1e1f29;
     border-right: 1px solid #44475a;
+  }
+
+  .graphiql-container.theme-auto .CodeMirror-linenumber,
+  .graphiql-container.theme-auto .cm-comment {
+    color: #939fcc;
   }
 
   .graphiql-container.theme-auto .result-window {
@@ -101,6 +248,18 @@
     color: #1a1a1a;
   }
 
+  .graphiql-container.theme-auto a {
+    color: #0969da;
+  }
+
+  .graphiql-container.theme-auto .graphiql-logo .graphiql-logo-link {
+    color: #0969da;
+  }
+
+  .graphiql-container.theme-auto .graphiql-logo {
+    background: #ffffff;
+  }
+
   .graphiql-container.theme-auto .CodeMirror {
     background: #ffffff;
     color: #1a1a1a;
@@ -109,6 +268,11 @@
   .graphiql-container.theme-auto .CodeMirror-gutters {
     background: #f5f5f5;
     border-right: 1px solid #e0e0e0;
+  }
+
+  .graphiql-container.theme-auto .CodeMirror-linenumber,
+  .graphiql-container.theme-auto .cm-comment {
+    color: #59636e;
   }
 
   .graphiql-container.theme-auto .result-window {

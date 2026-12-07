@@ -1,13 +1,13 @@
 {{template "head" .}}
 
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
 
 
 <div class="profile-container">
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "settings.privacy_title"}}</h1>
-        <p class="text-comment">{{t .server.Lang "settings.privacy_subtitle"}}</p>
+        <p class="text-muted">{{t .server.Lang "settings.privacy_subtitle"}}</p>
     </header>
 
     {{template "flash" .}}
@@ -15,7 +15,7 @@
     <!-- Settings Navigation -->
     <div class="settings-nav">
         <a href="/users/settings" class="settings-nav-item">{{t .server.Lang "settings.nav_account"}}</a>
-        <a href="/users/settings/privacy" class="settings-nav-item active">{{t .server.Lang "settings.nav_privacy"}}</a>
+        <a href="/users/settings/privacy" class="settings-nav-item" aria-current="page">{{t .server.Lang "settings.nav_privacy"}}</a>
         <a href="/users/settings/notifications" class="settings-nav-item">{{t .server.Lang "settings.nav_notifications"}}</a>
         <a href="/users/settings/appearance" class="settings-nav-item">{{t .server.Lang "settings.nav_appearance"}}</a>
         <a href="/users/security" class="settings-nav-item">{{t .server.Lang "settings.nav_security"}}</a>
@@ -32,19 +32,19 @@
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
 
                 <div class="visibility-options">
-                    <label class="visibility-option {{if eq .user.Visibility "public"}}selected{{end}}">
-                        <input type="radio" name="visibility" value="public" {{if eq .user.Visibility "public"}}checked{{end}}>
+                    <label class="visibility-option">
+                        <input class="visibility-radio" type="radio" name="visibility" value="public" {{if eq .user.Visibility "public"}}checked{{end}}>
                         <div class="visibility-content">
-                            <strong>{{t .server.Lang "settings.visibility_public"}}</strong>
-                            <p class="text-comment">{{t .server.Lang "settings.visibility_public_hint"}}</p>
+                            <strong class="visibility-content-title">{{t .server.Lang "settings.visibility_public"}}</strong>
+                            <p class="text-muted visibility-content-description">{{t .server.Lang "settings.visibility_public_hint"}}</p>
                         </div>
                     </label>
 
-                    <label class="visibility-option {{if eq .user.Visibility "private"}}selected{{end}}">
-                        <input type="radio" name="visibility" value="private" {{if eq .user.Visibility "private"}}checked{{end}}>
+                    <label class="visibility-option">
+                        <input class="visibility-radio" type="radio" name="visibility" value="private" {{if eq .user.Visibility "private"}}checked{{end}}>
                         <div class="visibility-content">
-                            <strong>{{t .server.Lang "settings.visibility_private"}}</strong>
-                            <p class="text-comment">{{t .server.Lang "settings.visibility_private_hint"}}</p>
+                            <strong class="visibility-content-title">{{t .server.Lang "settings.visibility_private"}}</strong>
+                            <p class="text-muted visibility-content-description">{{t .server.Lang "settings.visibility_private_hint"}}</p>
                         </div>
                     </label>
                 </div>
@@ -55,29 +55,33 @@
 
                 <div class="toggle-group">
                     <label class="toggle-item">
-                        <input type="checkbox" id="showEmail" name="showEmail">
+                        <input type="checkbox" id="showEmail" name="showEmail" {{if .showEmail}}checked{{end}}>
                         <div class="toggle-content">
-                            <strong>{{t .server.Lang "settings.show_email_label"}}</strong>
-                            <p class="text-comment">{{t .server.Lang "settings.show_email_hint"}}</p>
+                            <strong class="toggle-content-title">{{t .server.Lang "settings.show_email_label"}}</strong>
+                            <p class="text-muted toggle-content-description">{{t .server.Lang "settings.show_email_hint"}}</p>
                         </div>
                     </label>
 
-                    <label class="toggle-item">
-                        <input type="checkbox" id="showActivity" name="showActivity" checked>
-                        <div class="toggle-content">
-                            <strong>{{t .server.Lang "settings.show_activity_label"}}</strong>
-                            <p class="text-comment">{{t .server.Lang "settings.show_activity_hint"}}</p>
-                        </div>
-                    </label>
-
-                    <label class="toggle-item">
-                        <input type="checkbox" id="searchable" name="searchable" checked>
-                        <div class="toggle-content">
-                            <strong>{{t .server.Lang "settings.searchable_label"}}</strong>
-                            <p class="text-comment">{{t .server.Lang "settings.searchable_hint"}}</p>
-                        </div>
-                    </label>
                 </div>
+
+                <hr class="settings-divider">
+
+                <fieldset class="form-group">
+                    <legend class="section-title">{{t .server.Lang "settings.tor_network_heading"}}</legend>
+                    <p class="text-muted">{{t .server.Lang "settings.tor_network_hint"}}</p>
+                    <label class="toggle-item">
+                        <input type="radio" name="use_tor_network" value="default" {{if eq .torPreference "default"}}checked{{end}}>
+                        <span>{{t .server.Lang "settings.tor_network_default"}}</span>
+                    </label>
+                    <label class="toggle-item">
+                        <input type="radio" name="use_tor_network" value="true" {{if eq .torPreference "true"}}checked{{end}}>
+                        <span>{{t .server.Lang "settings.tor_network_always"}}</span>
+                    </label>
+                    <label class="toggle-item">
+                        <input type="radio" name="use_tor_network" value="false" {{if eq .torPreference "false"}}checked{{end}}>
+                        <span>{{t .server.Lang "settings.tor_network_never"}}</span>
+                    </label>
+                </fieldset>
 
                 <div class="profile-form-actions">
                     <button type="submit" class="btn btn-primary">{{t .server.Lang "profile.save_changes"}}</button>
@@ -90,6 +94,6 @@
 
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}
-</body>
-</html>

@@ -2,7 +2,7 @@
 {{template "admin_header" .}}
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "admin.totp.title"}}</h1></header>
     {{if .success}}<div class="alert alert-success" role="status" aria-live="polite">{{.success}}</div>{{end}}
-    {{if .recovery_keys}}
+    {{if and .recovery_keys (not .acknowledgement_id)}}
     <section class="section-card" aria-labelledby="recovery-codes-heading">
         <h2 id="recovery-codes-heading">{{t .server.Lang "admin.totp.recovery_codes_title"}}</h2>
         <p>{{t .server.Lang "admin.totp.recovery_codes_once"}}</p>
@@ -13,7 +13,7 @@
     <section class="section-card" aria-labelledby="totp-enabled-heading">
         <h2 id="totp-enabled-heading">{{t .server.Lang "admin.totp.enabled_heading"}}</h2>
         <p>{{t .server.Lang "admin.totp.recovery_remaining"}}: {{.totp.RecoveryKeysCount}}</p>
-        <form method="post" action="{{.admin_self_path}}/profile/security/totp/recovery/regenerate">
+        <form method="post" action="{{.admin_self_path}}/profile/security/totp/recovery-keys">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <label for="regenerate-code">{{t .server.Lang "admin.totp.current_code"}}</label>
             <input id="regenerate-code" name="code" inputmode="numeric" autocomplete="one-time-code" required>
@@ -33,11 +33,10 @@
         <p>{{t .server.Lang "admin.totp.scan_qr"}}</p>
         <img src="{{.setup.qr_code}}" alt="{{t .server.Lang "admin.totp.qr_alt"}}" width="200" height="200">
         <p>{{t .server.Lang "admin.totp.manual_key"}} <code>{{.setup.secret}}</code></p>
-        <form method="post" action="{{.admin_self_path}}/profile/security/totp/enable">
+        <form method="post" action="{{.admin_self_path}}/profile/security/totp/verify">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <label for="enable-code">{{t .server.Lang "admin.totp.confirm_code"}}</label>
             <input id="enable-code" name="code" inputmode="numeric" autocomplete="one-time-code" required>
-            <label><input type="checkbox" name="recovery_saved" value="true" required> {{t .server.Lang "admin.totp.recovery_ack"}}</label>
             <button type="submit">{{t .server.Lang "admin.totp.enable_button"}}</button>
         </form>
     </section>
@@ -53,4 +52,51 @@
         </form>
     </section>
     {{end}}
+    {{if .acknowledgement_id}}
+    <section class="section-card" aria-labelledby="totp-recovery-ack-heading">
+        <h2 id="totp-recovery-ack-heading">{{t .server.Lang "admin.totp.recovery_codes_title"}}</h2>
+        <p>{{t .server.Lang "admin.totp.recovery_codes_once"}}</p>
+        <ul>{{range .recovery_keys}}<li><code>{{.}}</code></li>{{end}}</ul>
+        <form method="post" action="{{.admin_self_path}}/profile/security/recovery-keys/ack">
+            <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+            <input type="hidden" name="acknowledgement_id" value="{{.acknowledgement_id}}">
+            <label><input type="checkbox" name="acknowledged" value="true" required> {{t .server.Lang "admin.totp.recovery_ack"}}</label>
+            <button type="submit">{{t .server.Lang "admin.totp.enable_button"}}</button>
+        </form>
+    </section>
+    {{end}}
+    <section class="section-card" aria-labelledby="admin-passkeys-heading">
+        <h2 id="admin-passkeys-heading">{{t .server.Lang "admin.passkey.title"}}</h2>
+        <p>{{t .server.Lang "admin.passkey.description"}}</p>
+        {{if .passkeys}}
+        <ul class="admin-passkey-list">
+            {{range .passkeys}}
+            <li class="admin-passkey-item">
+                <div class="admin-passkey-details">
+                    <strong>{{.Name}}</strong>
+                    <span class="admin-passkey-meta">{{t $.server.Lang "admin.passkey.created"}}: {{.CreatedAt}}</span>
+                    {{if .LastUsedAt}}<span class="admin-passkey-meta">{{t $.server.Lang "admin.passkey.last_used"}}: {{.LastUsedAt}}</span>{{end}}
+                </div>
+                <div class="button-group">
+                    <form method="post" action="{{$.admin_self_path}}/profile/security/passkey/{{.ID}}/rename" class="admin-passkey-rename-form">
+                        <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+                        <label for="passkey-name-{{.ID}}">{{t $.server.Lang "admin.passkey.name_label"}}</label>
+                        <input id="passkey-name-{{.ID}}" class="input" name="name" value="{{.Name}}" maxlength="64" required>
+                        <button type="submit">{{t $.server.Lang "admin.passkey.rename"}}</button>
+                    </form>
+                    <form method="post" action="{{$.admin_self_path}}/profile/security/passkey/{{.ID}}/delete" class="admin-passkey-delete-form">
+                        <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+                        <label for="passkey-delete-password-{{.ID}}">{{t $.server.Lang "admin.passkey.current_password"}}</label>
+                        <input id="passkey-delete-password-{{.ID}}" class="input" type="password" name="current_password" autocomplete="current-password" required>
+                        <button type="submit" class="btn btn-danger">{{t $.server.Lang "admin.passkey.delete"}}</button>
+                    </form>
+                </div>
+            </li>
+            {{end}}
+        </ul>
+        {{else}}
+        <p class="alert alert-info" role="status">{{t .server.Lang "admin.passkey.empty"}}</p>
+        {{end}}
+        <a class="btn btn-primary" href="{{.admin_self_path}}/profile/security/passkey/setup">{{t .server.Lang "admin.passkey.add"}}</a>
+    </section>
 {{template "admin_footer" .}}

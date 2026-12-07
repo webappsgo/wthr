@@ -1,20 +1,10 @@
 {{define "page/two_factor.tmpl"}}
-<!DOCTYPE html>
-<html lang="{{if .server.Lang}}{{.server.Lang}}{{else}}en{{end}}" dir="{{if eq (printf "%v" .server.Lang) "ar"}}rtl{{else}}ltr{{end}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{.title}}</title>
-    <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/public.css"}}">
-</head>
-<body>
-<a href="#main-content" class="skip-link">{{t .server.Lang "aria.skip_to_main"}}</a>
-<a href="#navigation" class="skip-link">{{t .server.Lang "aria.skip_to_nav"}}</a>
+{{template "head" .}}
+
+
 {{template "header" .}}
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
     <div class="auth-container">
         <div class="auth-card">
@@ -28,20 +18,22 @@
             <form method="POST" class="auth-form">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="form-group">
-                    <label for="code">{{t .server.Lang "two.factor_code_label"}}</label>
-                    <input type="text" id="code" name="code" required autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000">
+                    <label for="code" class="form-group-label">{{t .server.Lang "two.factor_code_label"}}</label>
+                    <input type="text" id="code" name="code" required autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" class="input">
                 </div>
                 <button type="submit" class="btn btn-primary">{{t .server.Lang "two.factor_verify_button"}}</button>
             </form>
 
             <div class="auth-links">
-                <a href="/server/auth/recovery/use">{{t .server.Lang "two.factor_use_recovery_key"}}</a>
-                <a href="/server/auth/login">{{t .server.Lang "two.factor_back_to_login"}}</a>
+                <a href="/server/auth/recovery/use" class="auth-link">{{t .server.Lang "two.factor_use_recovery_key"}}</a>
+                <a href="/server/auth/login" class="auth-link">{{t .server.Lang "two.factor_back_to_login"}}</a>
             </div>
         </div>
     </div>
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}
 
 {{end}}

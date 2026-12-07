@@ -1,0 +1,22 @@
+{{template "head" .}}
+{{template "admin_header" .}}
+{{- $path := .admin_path -}}
+<div class="page-admin">
+  <header class="page-header"><h1 class="page-title">Compliance</h1><p class="admin-page-intro">Implementation checklist and incident response. Scores describe implemented controls; they are not a certification.</p></header>
+  {{template "flash" .}}
+  <section class="admin-section" aria-labelledby="standards-heading">
+    <h2 id="standards-heading">Enabled standards</h2>
+    <ul class="grid">
+      {{range .standards}}<li class="section-card"><h3>{{.Name}}</h3><p>{{if .Enabled}}Enabled{{else}}Disabled{{end}}</p><form method="post" action="{{$path}}/compliance/standards"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><input type="hidden" name="standard" value="{{.ID}}"><input type="hidden" name="enabled" value="{{if .Enabled}}false{{else}}true{{end}}"><button class="btn btn-secondary" type="submit">{{if .Enabled}}Disable{{else}}Enable{{end}}</button></form></li>{{end}}
+    </ul>
+  </section>
+  <section class="admin-section" aria-labelledby="assessment-heading">
+    <h2 id="assessment-heading">Control assessment</h2>
+    {{range .assessment}}{{if .Enabled}}<section class="section-card"><h3>{{.Standard}} — score {{if .Score}}{{.Score}}%{{else}}not scored{{end}}</h3><ul>{{range .Controls}}<li><strong>{{.Requirement}}</strong>: {{.Status}} <small>Evidence: {{.Evidence}}</small></li>{{end}}</ul>{{if .Findings}}<h4>Findings</h4><ul>{{range .Findings}}<li>{{.Severity}} — {{.ControlID}}: {{.Remediation}}</li>{{end}}</ul>{{end}}</section>{{end}}{{end}}
+  </section>
+  <section class="admin-section" aria-labelledby="report-heading">
+    <h2 id="report-heading">Reports</h2><form method="post" action="{{$path}}/compliance/report"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><label for="report-standard">Standard</label><select id="report-standard" name="standard"><option value="">All enabled standards</option>{{range .standards}}{{if .Enabled}}<option value="{{.ID}}">{{.Name}}</option>{{end}}{{end}}</select><button class="btn btn-primary" type="submit">Generate report</button></form>
+  </section>
+  <section class="admin-section" aria-labelledby="breach-heading"><h2 id="breach-heading">Breach management</h2><p><a class="btn btn-secondary" href="{{$path}}/compliance/breaches">View breach history</a></p><p>{{len .breaches}} recorded breaches</p></section>
+</div>
+{{template "admin_footer" .}}

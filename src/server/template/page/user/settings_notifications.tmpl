@@ -1,13 +1,13 @@
 {{template "head" .}}
 
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
 
 
 <div class="profile-container">
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "settings.notifications_title"}}</h1>
-        <p class="text-comment">{{t .server.Lang "settings.notifications_subtitle"}}</p>
+        <p class="text-muted">{{t .server.Lang "settings.notifications_subtitle"}}</p>
     </header>
 
     {{template "flash" .}}
@@ -16,83 +16,36 @@
     <div class="settings-nav">
         <a href="/users/settings" class="settings-nav-item">{{t .server.Lang "settings.nav_account"}}</a>
         <a href="/users/settings/privacy" class="settings-nav-item">{{t .server.Lang "settings.nav_privacy"}}</a>
-        <a href="/users/settings/notifications" class="settings-nav-item active">{{t .server.Lang "settings.nav_notifications"}}</a>
+        <a href="/users/settings/notifications" class="settings-nav-item" aria-current="page">{{t .server.Lang "settings.nav_notifications"}}</a>
         <a href="/users/settings/appearance" class="settings-nav-item">{{t .server.Lang "settings.nav_appearance"}}</a>
         <a href="/users/security" class="settings-nav-item">{{t .server.Lang "settings.nav_security"}}</a>
         <a href="/users/tokens" class="settings-nav-item">{{t .server.Lang "settings.nav_api_tokens"}}</a>
     </div>
 
-    <!-- Notification Settings Form -->
     <div class="card profile-card">
         <div class="card-header">
-            <h2 class="profile-card-header-title">{{t .server.Lang "settings.email_notifications_heading"}}</h2>
+            <h2 class="profile-card-header-title">{{t .server.Lang "notifications.preferences.heading"}}</h2>
         </div>
         <div class="card-body">
             <form id="notificationSettingsForm" method="post" action="/users/settings/notifications">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-
-                <div class="toggle-group">
-                    <label class="toggle-item disabled">
-                        <input type="checkbox" checked disabled>
-                        <div class="toggle-content">
-                            <strong>{{t .server.Lang "settings.security_alerts_required"}}</strong>
-                            <span class="badge badge-locked">{{t .server.Lang "settings.locked_badge"}}</span>
-                            <p class="text-comment">{{t .server.Lang "settings.security_alerts_hint"}}</p>
-                        </div>
-                    </label>
-
-                    <label class="toggle-item">
-                        <input type="checkbox" id="emailMentions" name="emailMentions" {{if .preferences.EmailNotifications}}checked{{end}}>
-                        <div class="toggle-content">
-                            <strong>{{t .server.Lang "settings.mentions_replies_label"}}</strong>
-                            <p class="text-comment">{{t .server.Lang "settings.mentions_replies_hint"}}</p>
-                        </div>
-                    </label>
-
-                    <label class="toggle-item">
-                        <input type="checkbox" id="emailUpdates" name="emailUpdates">
-                        <div class="toggle-content">
-                            <strong>{{t .server.Lang "settings.product_updates_label"}}</strong>
-                            <p class="text-comment">{{t .server.Lang "settings.product_updates_hint"}}</p>
-                        </div>
-                    </label>
+                <div class="table-scroll">
+                    <div class="table-wrapper"><table class="data-table">
+                        <thead><tr><th scope="col">{{t .server.Lang "notifications.preferences.event_heading"}}</th><th scope="col">{{t .server.Lang "notifications.preferences.webui"}}</th>{{if .show_email_preferences}}<th scope="col">{{t .server.Lang "notifications.preferences.email"}}</th>{{end}}</tr></thead>
+                        <tbody>
+                        {{range .notification_preferences}}
+                            {{if .FirstInGroup}}<tr><th colspan="{{if $.show_email_preferences}}3{{else}}2{{end}}" scope="rowgroup">{{.CategoryName}}</th></tr>{{end}}
+                            <tr>
+                                <th scope="row">{{.Label}}{{if .Required}} <span class="badge badge-locked">{{t $.server.Lang "notifications.preferences.required"}}</span>{{end}}</th>
+                                <td><input type="checkbox" name="webui_{{.Key}}" value="true" aria-label="{{.Label}} — {{t $.server.Lang "notifications.preferences.webui"}}" {{if .WebUI}}checked{{end}} {{if .Required}}disabled{{end}}></td>
+                                {{if $.show_email_preferences}}<td>{{if .HasEmail}}<input type="checkbox" name="email_{{.Key}}" value="true" aria-label="{{.Label}} — {{t $.server.Lang "notifications.preferences.email"}}" {{if .Email}}checked{{end}} {{if .Required}}disabled{{end}}>{{else}}—{{end}}</td>{{end}}
+                            </tr>
+                        {{end}}
+                        </tbody>
+                    </table></div>
                 </div>
-
-                <div class="form-group margin-y-md">
-                    <label for="emailDigest" class="form-label">{{t .server.Lang "settings.activity_digest_label"}}</label>
-                    <select id="emailDigest" name="emailDigest" class="form-input">
-                        <option value="never">{{t .server.Lang "settings.digest_never"}}</option>
-                        <option value="daily">{{t .server.Lang "settings.digest_daily"}}</option>
-                        <option value="weekly" selected>{{t .server.Lang "settings.digest_weekly"}}</option>
-                    </select>
-                    <small class="text-comment">{{t .server.Lang "settings.activity_digest_hint"}}</small>
-                </div>
-
-                <hr class="settings-divider">
-
-                <h3 class="section-title">{{t .server.Lang "settings.push_notifications_heading"}}</h3>
-
-                <div class="toggle-group">
-                    <label class="toggle-item">
-                        <input type="checkbox" id="pushEnabled" name="pushEnabled" {{if .preferences.NotificationsEnabled}}checked{{end}}>
-                        <div class="toggle-content">
-                            <strong>{{t .server.Lang "settings.enable_push_label"}}</strong>
-                            <p class="text-comment">{{t .server.Lang "settings.enable_push_hint"}}</p>
-                            <p class="text-comment text-sm">{{t .server.Lang "settings.requires_browser_permission"}}</p>
-                        </div>
-                    </label>
-
-                    <label class="toggle-item" id="pushMentionsWrapper">
-                        <input type="checkbox" id="pushMentions" name="pushMentions" checked disabled>
-                        <div class="toggle-content">
-                            <strong>{{t .server.Lang "settings.push_for_mentions_label"}}</strong>
-                            <p class="text-comment">{{t .server.Lang "settings.push_for_mentions_hint"}}</p>
-                        </div>
-                    </label>
-                </div>
-
                 <div class="profile-form-actions">
-                    <button type="submit" class="btn btn-primary">{{t .server.Lang "profile.save_preferences"}}</button>
+                    <button type="submit" class="btn btn-primary">{{t .server.Lang "notifications.preferences.save"}}</button>
                 </div>
             </form>
         </div>
@@ -102,6 +55,6 @@
 
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}
-</body>
-</html>

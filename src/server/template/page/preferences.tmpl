@@ -2,129 +2,137 @@
 
 {{template "navbar" .}}
 
-<main id="main-content">
- <div class="container container-md">
-  <header class="page-header">
-    <h1 class="page-title">{{t .lang "preferences.heading"}}</h1>
-    <p class="page-lead">{{t .lang "preferences.description"}}</p>
-  </header>
+<main id="main-content" class="site-main">
+  <div class="container container-md">
+    <header class="page-header">
+      <h1 class="page-title">{{t .lang "preferences.heading"}}</h1>
+      <p class="page-lead">{{t .lang "preferences.description"}}</p>
+    </header>
 
-  {{if .gpc_received}}
-  <p class="notice notice-info" role="status" aria-live="polite">{{t .lang "privacy.gpc_notice"}}</p>
-  {{end}}
-
-  <section class="section-card" aria-labelledby="preferences-card-6">
-    <h2 class="text-cyan" id="preferences-card-6">{{t .lang "preferences.theme_heading"}}</h2>
-    <p class="preferences-current">{{t .lang "preferences.current_theme"}} <strong>{{t .lang (printf "theme.%s" .theme)}}</strong></p>
+    {{if .gpc_received}}
+    <p class="alert alert-info" role="status" aria-live="polite">{{t .lang "privacy.gpc_notice"}}</p>
+    {{end}}
 
     <form action="/server/preferences" method="post" class="preferences-form">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-      <fieldset class="preferences-fieldset">
-        <legend class="sr-only">{{t .lang "preferences.theme_heading"}}</legend>
+      <input type="hidden" name="consent_form" value="1">
 
-        <label class="preferences-option" for="theme-dark">
-          <input type="radio" id="theme-dark" name="theme" value="dark" {{if eq .theme "dark"}}checked{{end}}>
-          <span class="preferences-option-icon" aria-hidden="true">🌙</span>
-          <span class="preferences-option-text">
-            <span class="preferences-option-title">{{t .lang "theme.dark"}}</span>
-            <span class="preferences-option-hint">{{t .lang "preferences.theme_dark_hint"}}</span>
-          </span>
-        </label>
+      <section class="section-card" aria-labelledby="preferences-appearance">
+        <h2 id="preferences-appearance">{{t .lang "preferences.theme_heading"}}</h2>
+        <fieldset class="preferences-fieldset">
+          <legend class="visually-hidden">{{t .lang "preferences.theme_heading"}}</legend>
+          <label class="preferences-option" for="theme-dark">
+            <input type="radio" id="theme-dark" name="theme" value="dark" {{if eq .theme "dark"}}checked{{end}}>
+            <span class="preferences-option-icon" aria-hidden="true">🌙</span>
+            <span class="preferences-option-text">
+              <span class="preferences-option-title">{{t .lang "theme.dark"}}</span>
+              <span class="preferences-option-hint">{{t .lang "preferences.theme_dark_hint"}}</span>
+            </span>
+          </label>
+          <label class="preferences-option" for="theme-light">
+            <input type="radio" id="theme-light" name="theme" value="light" {{if eq .theme "light"}}checked{{end}}>
+            <span class="preferences-option-icon" aria-hidden="true">☀️</span>
+            <span class="preferences-option-text">
+              <span class="preferences-option-title">{{t .lang "theme.light"}}</span>
+              <span class="preferences-option-hint">{{t .lang "preferences.theme_light_hint"}}</span>
+            </span>
+          </label>
+          <label class="preferences-option" for="theme-auto">
+            <input type="radio" id="theme-auto" name="theme" value="auto" {{if eq .theme "auto"}}checked{{end}}>
+            <span class="preferences-option-icon" aria-hidden="true">🔄</span>
+            <span class="preferences-option-text">
+              <span class="preferences-option-title">{{t .lang "theme.auto"}}</span>
+              <span class="preferences-option-hint">{{t .lang "preferences.theme_auto_hint"}}</span>
+            </span>
+          </label>
+        </fieldset>
+      </section>
 
-        <label class="preferences-option" for="theme-light">
-          <input type="radio" id="theme-light" name="theme" value="light" {{if eq .theme "light"}}checked{{end}}>
-          <span class="preferences-option-icon" aria-hidden="true">☀️</span>
-          <span class="preferences-option-text">
-            <span class="preferences-option-title">{{t .lang "theme.light"}}</span>
-            <span class="preferences-option-hint">{{t .lang "preferences.theme_light_hint"}}</span>
-          </span>
-        </label>
+      <section class="section-card" id="language" aria-labelledby="preferences-language">
+        <h2 id="preferences-language">{{t .lang "preferences.language_heading"}}</h2>
+        <div class="form-group">
+          <label class="form-group-label" for="preferences-lang">{{t .lang "common.select_language"}}</label>
+          <select class="input" id="preferences-lang" name="lang">
+            <option value="" {{if not .selected_language}}selected{{end}}>{{t .lang "preferences.language_automatic"}}</option>
+            {{range .available_languages}}
+            <option value="{{.Code}}" {{if eq .Code $.selected_language}}selected{{end}}>{{.NativeName}}</option>
+            {{end}}
+          </select>
+        </div>
+      </section>
 
-        <label class="preferences-option" for="theme-auto">
-          <input type="radio" id="theme-auto" name="theme" value="auto" {{if eq .theme "auto"}}checked{{end}}>
-          <span class="preferences-option-icon" aria-hidden="true">🔄</span>
-          <span class="preferences-option-text">
-            <span class="preferences-option-title">{{t .lang "theme.auto"}}</span>
-            <span class="preferences-option-hint">{{t .lang "preferences.theme_auto_hint"}}</span>
-          </span>
-        </label>
-      </fieldset>
+      <section class="section-card" aria-labelledby="preferences-privacy">
+        <h2 id="preferences-privacy">{{t .lang "preferences.cookie_heading"}}</h2>
+        <p>{{t .lang "preferences.cookie_intro"}}</p>
+        <fieldset class="preferences-fieldset">
+          <legend class="visually-hidden">{{t .lang "preferences.cookie_heading"}}</legend>
+          <label class="preferences-option" for="consent-essential">
+            <input type="checkbox" id="consent-essential" checked disabled>
+            <span class="preferences-option-text"><span class="preferences-option-title">{{t .lang "preferences.cookie_essential"}}</span></span>
+          </label>
+          <label class="preferences-option" for="consent-preferences">
+            <input type="checkbox" id="consent-preferences" name="consent_preferences" {{if .cookie_preferences.Preferences}}checked{{end}}>
+            <span class="preferences-option-text"><span class="preferences-option-title">{{t .lang "preferences.cookie_preferences"}}</span></span>
+          </label>
+          <label class="preferences-option" for="consent-analytics">
+            <input type="checkbox" id="consent-analytics" name="consent_analytics" {{if .cookie_preferences.Analytics}}checked{{end}}>
+            <span class="preferences-option-text"><span class="preferences-option-title">{{t .lang "preferences.cookie_analytics"}}</span></span>
+          </label>
+          {{if .ccpa_enabled}}
+          <label class="preferences-option" for="ccpa-opt-out">
+            <input type="checkbox" id="ccpa-opt-out" name="ccpa_opt_out" value="true" {{if .ccpa_opted_out}}checked{{end}}>
+            <span class="preferences-option-text"><span class="preferences-option-title">{{t .lang "preferences.ccpa_opt_out"}}</span></span>
+          </label>
+          {{end}}
+        </fieldset>
+      </section>
 
-      <div class="form-group">
-        <label class="preferences-label" for="wthr-pref-units">{{t .lang "preferences.units_label"}}</label>
-        <select id="wthr-pref-units" name="wthr_pref_units">
-          <option value="metric" {{if eq .weather_units "metric"}}selected{{end}}>{{t .lang "preferences.units_metric"}}</option>
-          <option value="imperial" {{if eq .weather_units "imperial"}}selected{{end}}>{{t .lang "preferences.units_imperial"}}</option>
-        </select>
+      <section class="section-card" aria-labelledby="preferences-application">
+        <h2 id="preferences-application">{{t .lang "preferences.application_heading"}}</h2>
+        <div class="form-group">
+          <label class="form-group-label" for="wthr-pref-units">{{t .lang "preferences.units_label"}}</label>
+          <select class="input" id="wthr-pref-units" name="wthr_pref_units">
+            <option value="metric" {{if eq .weather_units "metric"}}selected{{end}}>{{t .lang "preferences.units_metric"}}</option>
+            <option value="imperial" {{if eq .weather_units "imperial"}}selected{{end}}>{{t .lang "preferences.units_imperial"}}</option>
+          </select>
+        </div>
+      </section>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">{{t .lang "preferences.save"}}</button>
+        <a class="btn btn-secondary" href="{{.cancel_url}}">{{t .lang "preferences.cancel"}}</a>
+        <div class="button-group">
+          <button type="button" class="btn btn-danger" popovertarget="preferences-reset-popover">{{t .lang "preferences.reset"}}</button>
+          <div id="preferences-reset-popover" class="modal" popover>
+            <div class="modal-body">
+              <h2>{{t .lang "preferences.reset_heading"}}</h2>
+              <p>{{t .lang "preferences.reset_warning"}}</p>
+              <div class="modal-actions">
+                <button type="button" class="btn btn-secondary" popovertarget="preferences-reset-popover" popovertargetaction="hide">{{t .lang "preferences.keep"}}</button>
+                <button type="submit" class="btn btn-danger" name="action" value="reset">{{t .lang "preferences.erase_everything"}}</button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
-
-      <button type="submit" class="btn btn-primary preferences-save">{{t .lang "preferences.save"}}</button>
     </form>
-  </section>
 
-  <section class="section-card" id="language" aria-labelledby="preferences-card-5">
-    <h2 class="text-cyan" id="preferences-card-5">{{t .lang "preferences.language_heading"}}</h2>
-    <form action="/server/preferences" method="post" class="preferences-form">
-      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-      <label class="preferences-label" for="preferences-lang">{{t .lang "common.select_language"}}</label>
-      <select id="preferences-lang" name="lang" class="lang-select">
-        {{range .available_languages}}
-        <option value="{{.Code}}" {{if eq .Code $.lang}}selected{{end}}>{{.NativeName}}</option>
+    <section class="section-card" aria-labelledby="more-preferences">
+      <h2 id="more-preferences">{{t .lang "preferences.more_heading"}}</h2>
+      <ul class="hub-list">
+        {{range .preferences_pages}}
+        <li class="hub-item">
+          <a class="hub-link" href="{{.Path}}">
+            <span class="hub-title">{{t $.lang .TitleKey}}</span>
+            <span class="hub-desc">{{t $.lang .DescKey}}</span>
+          </a>
+        </li>
         {{end}}
-      </select>
-      <button type="submit" class="btn btn-primary preferences-save">{{t .lang "preferences.save"}}</button>
-    </form>
-  </section>
+      </ul>
+    </section>
+  </div>
+</main>
 
-  {{if .preferences_url}}
-  <section class="section-card" aria-labelledby="preferences-card-4">
-    <h2 class="text-cyan" id="preferences-card-4">{{t .lang "preferences.share_heading"}}</h2>
-    <label for="preferences-share-url">{{t .lang "preferences.full_url"}}</label>
-    <input id="preferences-share-url" type="text" value="{{.preferences_url}}" readonly>
-    <button type="button" class="btn btn-secondary" data-action="copy-to-clipboard" data-text="{{.preferences_url}}">{{t .lang "preferences.copy_url"}}</button>
-    <label for="preferences-share-code">{{t .lang "preferences.short_code"}}</label>
-    <input id="preferences-share-code" type="text" value="{{.preferences_code}}" readonly>
-    <button type="button" class="btn btn-secondary" data-action="copy-to-clipboard" data-text="{{.preferences_code}}">{{t .lang "preferences.copy_code"}}</button>
-  </section>
-  {{end}}
-
-  <section class="section-card" aria-labelledby="preferences-card-3">
-    <h2 class="text-cyan" id="preferences-card-3">{{t .lang "preferences.cookie_heading"}}</h2>
-    <p>{{t .lang "preferences.cookie_intro"}}</p>
-    <form action="/server/consent" method="post">
-      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-      <input type="hidden" name="choice" value="save">
-      <label><input type="checkbox" name="preferences" {{if .cookie_preferences.Preferences}}checked{{end}}> {{t .lang "preferences.cookie_preferences"}}</label>
-      <label><input type="checkbox" name="analytics" {{if .cookie_preferences.Analytics}}checked{{end}}> {{t .lang "preferences.cookie_analytics"}}</label>
-      <button type="submit" class="btn btn-primary">{{t .lang "preferences.cookie_save"}}</button>
-    </form>
-  </section>
-
-  {{if .ccpa_enabled}}
-  <section class="section-card" aria-labelledby="preferences-card-2">
-    <h2 class="text-cyan" id="preferences-card-2">{{t .lang "preferences.ccpa_heading"}}</h2>
-    <p>{{t .lang "preferences.ccpa_intro"}}</p>
-    <form action="/server/ccpa" method="post">
-      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-      {{if .ccpa_opted_out}}
-      <input type="hidden" name="choice" value="opt-in">
-      <button type="submit" class="btn btn-secondary">{{t .lang "preferences.ccpa_allow"}}</button>
-      {{else}}
-      <input type="hidden" name="choice" value="opt-out">
-      <button type="submit" class="btn btn-primary">{{t .lang "preferences.ccpa_opt_out"}}</button>
-      {{end}}
-    </form>
-  </section>
-  {{end}}
-
-  <section class="section-card" aria-labelledby="preferences-card-1">
-    <h2 class="text-cyan" id="preferences-card-1">{{t .lang "preferences.import_heading"}}</h2>
-    <form action="/server/preferences/import" method="get">
-      <label for="preferences-import-code">{{t .lang "preferences.import_label"}}</label>
-      <input id="preferences-import-code" name="code" type="text" maxlength="2048" autocomplete="off">
-      <button type="submit" class="btn btn-primary">{{t .lang "preferences.import_button"}}</button>
-    </form>
-  </section>
-</div></main>
+{{template "nav-panel" .}}
 
 {{template "footer" .}}

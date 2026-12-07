@@ -487,7 +487,7 @@ func logCSRFFailure(r *http.Request, reason string) {
 				util.TrustedGetClientIP(r),
 				reason,
 				map[string]interface{}{
-					"endpoint":   r.URL.Path,
+					"endpoint":   RedactOneShotTokenPath(r.URL.Path),
 					"method":     r.Method,
 					"user_agent": r.UserAgent(),
 				},

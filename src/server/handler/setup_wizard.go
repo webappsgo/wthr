@@ -13,7 +13,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/database"
-	"github.com/webappsgo/wthr/src/path"
+	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -140,6 +140,13 @@ func SetupWizardHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if !requiresEmailVerification() {
+		if err := setAdminEmailVerified(database.GetUsersStore(), admin.ID); err != nil {
+			log.Printf("[ERROR] failed to mark initial admin email verified: %v", err)
+		} else {
+			admin.EmailVerified = true
+		}
+	}
 
 	// Update setup state in database
 	if err := markSetupComplete(); err != nil {
@@ -242,7 +249,7 @@ func validateSetupToken(token string) error {
 	token = strings.TrimSpace(token)
 
 	// Get config directory
-	configDir := path.GetConfigDir()
+	configDir := paths.GetConfigDir()
 
 	// Validate against stored hash in file
 	valid, err := util.ValidateSetupToken(configDir, token)
@@ -260,7 +267,7 @@ func validateSetupToken(token string) error {
 // deleteSetupToken removes the setup token file after successful admin creation
 // AI.md: File deleted after successful setup completion
 func deleteSetupToken() error {
-	configDir := path.GetConfigDir()
+	configDir := paths.GetConfigDir()
 	return util.DeleteSetupToken(configDir)
 }
 

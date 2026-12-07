@@ -2,256 +2,143 @@ package handler
 
 import (
 	"net/http"
-	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
 )
 
-var roleNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+var rolePermissionOptions = []string{"read", "write", "delete", "moderate"}
 
-var rolePermissionOptions = []string{"read", "write", "moderate"}
-
-type adminRoleRow struct {
-	Name        string
-	Count       int
-	IsDefault   bool
-	BuiltIn     bool
-	CanRead     bool
-	CanWrite    bool
-	CanModerate bool
-}
-
-func readAdminRoleSettings() (map[string]interface{}, []string, string, map[string][]string, error) {
-	value, exists, err := config.ReadSetting("server.users.roles")
-	if err != nil {
-		return nil, nil, "", nil, err
-	}
-	root := map[string]interface{}{}
-	if exists {
-		if parsed, ok := value.(map[string]interface{}); ok {
-			root = parsed
-		}
-	}
-	available := stringSlice(root["available"])
-	if len(available) == 0 {
-		available = []string{"admin", "user"}
-	}
-	defaultRole, _ := root["default"].(string)
-	if defaultRole == "" {
-		defaultRole = "user"
-	}
-	permissions := map[string][]string{}
-	if values, ok := root["permissions"].(map[string]interface{}); ok {
-		for name, raw := range values {
-			permissions[name] = stringSlice(raw)
-		}
-	}
-	return root, available, defaultRole, permissions, nil
-}
-
-func stringSlice(value interface{}) []string {
-	switch values := value.(type) {
-	case []string:
-		return append([]string(nil), values...)
-	case []interface{}:
-		out := make([]string, 0, len(values))
-		for _, value := range values {
-			if text, ok := value.(string); ok {
-				out = append(out, text)
-			}
-		}
-		return out
-	default:
-		return nil
-	}
-}
-
-// ShowAdminRolesPage renders configured roles and their assigned user counts.
 func ShowAdminRolesPage(w http.ResponseWriter, r *http.Request) {
-	root, available, defaultRole, permissions, err := readAdminRoleSettings()
+	roles, err := adminRoleModelForPage().List()
 	if err != nil {
-		renderRolePageError(w, r)
+		renderRolePageError(w, r, http.StatusInternalServerError)
 		return
 	}
-	users := &model.UserModel{}
-	roles := make([]adminRoleRow, 0, len(available))
-	for _, name := range available {
-		count, err := users.CountByRole(name)
-		if err != nil {
-			renderRolePageError(w, r)
-			return
-		}
-		grants := permissions[name]
-		roles = append(roles, adminRoleRow{
-			Name: name, Count: count, IsDefault: name == defaultRole, BuiltIn: name == "admin" || name == "user",
-			CanRead: containsRolePermission(grants, "read"), CanWrite: containsRolePermission(grants, "write"), CanModerate: containsRolePermission(grants, "moderate"),
-		})
-	}
+	defaultRole, _, _ := config.ReadSetting("server.users.roles.default")
+	defaultName, _ := defaultRole.(string)
 	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_roles.tmpl", AdminTemplateData(r, map[string]interface{}{
 		"title": Translate(r, "admin.roles.title"), "page": "server-roles", "roles": roles,
-		"available_roles": available, "default_role": defaultRole, "permissions": rolePermissionOptions,
-		"flash": TakeFlash(w, r), "role_settings": root,
+		"default_role": defaultName, "permissions": rolePermissionOptions,
+		"flash": TakeFlash(w, r),
 	}))
 }
 
-// CreateAdminRoleForm adds a custom role without replacing unrelated role settings.
+func ShowAdminRoleDetailPage(w http.ResponseWriter, r *http.Request) {
+	id, err := rolePageID(r)
+	if err != nil {
+		renderRolePageError(w, r, http.StatusNotFound)
+		return
+	}
+	model := adminRoleModelForPage()
+	role, err := model.Get(id)
+	if err != nil {
+		renderRolePageError(w, r, http.StatusNotFound)
+		return
+	}
+	roles, err := model.List()
+	if err != nil {
+		renderRolePageError(w, r, http.StatusInternalServerError)
+		return
+	}
+	permissionState := make(map[string]bool, len(role.Permissions))
+	for _, permission := range role.Permissions {
+		permissionState[permission] = true
+	}
+	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_role_detail.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"title": role.Name, "page": "server-roles", "role": role,
+		"roles": roles, "permissions": rolePermissionOptions, "role_permissions": permissionState,
+		"flash": TakeFlash(w, r),
+	}))
+}
+
+func adminRoleModelForPage() *model.RoleModel {
+	if ddb := database.GetGlobalDualDB(); ddb != nil {
+		return &model.RoleModel{Store: ddb.GetUsersStore()}
+	}
+	return &model.RoleModel{}
+}
+
+func rolePageID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, model.ErrInvalidRole
+	}
+	return id, nil
+}
+
 func CreateAdminRoleForm(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		saveRoleFormResult(w, r, err)
+		saveRoleFormResult(w, r, err, "/users/roles")
 		return
 	}
-	name := strings.ToLower(strings.TrimSpace(r.FormValue("name")))
-	if !roleNamePattern.MatchString(name) {
-		saveRoleFormResult(w, r, errInvalidAdminForm)
+	if _, err := adminRoleModelForPage().Create(r.FormValue("name"), r.Form["permissions"]); err != nil {
+		saveRoleFormResult(w, r, err, "/users/roles")
 		return
 	}
-	root, available, _, permissions, err := readAdminRoleSettings()
-	if err != nil {
-		saveRoleFormResult(w, r, err)
-		return
-	}
-	if containsRolePermission(available, name) {
-		saveRoleFormResult(w, r, errInvalidAdminForm)
-		return
-	}
-	grants, ok := submittedRolePermissions(r)
-	if !ok {
-		saveRoleFormResult(w, r, errInvalidAdminForm)
-		return
-	}
-	available = append(available, name)
-	permissions[name] = grants
-	root["available"] = available
-	root["permissions"] = permissions
-	saveRoleFormResult(w, r, config.WriteSetting("server.users.roles", root))
+	redirectAdminForm(w, r, adminPagePath(r, "/users/roles"), "flash.settings_saved", "flash.settings_save_failed", nil)
 }
 
-// UpdateAdminRolePermissionsForm updates permission grants for a custom role.
-func UpdateAdminRolePermissionsForm(w http.ResponseWriter, r *http.Request) {
+func UpdateAdminRoleForm(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		saveRoleFormResult(w, r, err)
+		saveRoleFormResult(w, r, err, "/users/roles")
 		return
 	}
-	name := chi.URLParam(r, "name")
-	root, available, _, permissions, err := readAdminRoleSettings()
+	id, err := rolePageID(r)
+	if err == nil {
+		_, err = adminRoleModelForPage().Update(id, r.FormValue("name"), r.Form["permissions"])
+	}
 	if err != nil {
-		saveRoleFormResult(w, r, err)
+		saveRoleFormResult(w, r, err, "/users/roles/"+chi.URLParam(r, "id"))
 		return
 	}
-	if !roleNamePattern.MatchString(name) || !containsRolePermission(available, name) || name == "admin" || name == "user" {
-		saveRoleFormResult(w, r, errInvalidAdminForm)
-		return
-	}
-	grants, ok := submittedRolePermissions(r)
-	if !ok {
-		saveRoleFormResult(w, r, errInvalidAdminForm)
-		return
-	}
-	permissions[name] = grants
-	root["permissions"] = permissions
-	saveRoleFormResult(w, r, config.WriteSetting("server.users.roles", root))
+	redirectAdminForm(w, r, adminPagePath(r, "/users/roles/"+chi.URLParam(r, "id")), "flash.settings_saved", "flash.settings_save_failed", nil)
 }
 
-// SetDefaultAdminRoleForm selects which role newly created users receive.
-func SetDefaultAdminRoleForm(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		saveRoleFormResult(w, r, err)
-		return
-	}
-	root, available, _, _, err := readAdminRoleSettings()
-	if err != nil {
-		saveRoleFormResult(w, r, err)
-		return
-	}
-	role := r.FormValue("default_role")
-	if !containsRolePermission(available, role) {
-		saveRoleFormResult(w, r, errInvalidAdminForm)
-		return
-	}
-	root["default"] = role
-	saveRoleFormResult(w, r, config.WriteSetting("server.users.roles", root))
-}
-
-// DeleteAdminRoleForm deletes a custom role only when no users use it and it is not default.
 func DeleteAdminRoleForm(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		saveRoleFormResult(w, r, err)
+		saveRoleFormResult(w, r, err, "/users/roles")
 		return
 	}
-	if r.FormValue("confirm_delete") != "yes" {
-		saveRoleFormResult(w, r, errInvalidAdminForm)
-		return
-	}
-	name := chi.URLParam(r, "name")
-	root, available, defaultRole, permissions, err := readAdminRoleSettings()
-	if err != nil {
-		saveRoleFormResult(w, r, err)
-		return
-	}
-	if !roleNamePattern.MatchString(name) || name == "admin" || name == "user" || name == defaultRole || !containsRolePermission(available, name) {
-		saveRoleFormResult(w, r, errInvalidAdminForm)
-		return
-	}
-	count, err := (&model.UserModel{}).CountByRole(name)
-	if err != nil || count != 0 {
-		saveRoleFormResult(w, r, errInvalidAdminForm)
-		return
-	}
-	filtered := make([]string, 0, len(available)-1)
-	for _, role := range available {
-		if role != name {
-			filtered = append(filtered, role)
+	id, err := rolePageID(r)
+	if err == nil {
+		var role *model.ServerRole
+		role, err = adminRoleModelForPage().Get(id)
+		if err == nil && r.FormValue("confirm") != role.Name {
+			err = model.ErrInvalidRole
 		}
-	}
-	delete(permissions, name)
-	root["available"] = filtered
-	root["permissions"] = permissions
-	saveRoleFormResult(w, r, config.WriteSetting("server.users.roles", root))
-}
-
-func submittedRolePermissions(r *http.Request) ([]string, bool) {
-	selected := map[string]bool{}
-	for _, permission := range r.Form["permissions"] {
-		valid := false
-		for _, option := range rolePermissionOptions {
-			if option == permission {
-				valid = true
-				break
+		if err == nil {
+			var replacementID int64
+			replacementID, err = strconv.ParseInt(r.FormValue("replacement_role_id"), 10, 64)
+			if err == nil {
+				err = adminRoleModelForPage().Delete(id, replacementID)
 			}
 		}
-		if !valid {
-			return nil, false
-		}
-		selected[permission] = true
 	}
-	grants := make([]string, 0, len(selected))
-	for _, option := range rolePermissionOptions {
-		if selected[option] {
-			grants = append(grants, option)
-		}
+	if err != nil {
+		saveRoleFormResult(w, r, err, "/users/roles/"+chi.URLParam(r, "id"))
+		return
 	}
-	return grants, true
+	redirectAdminForm(w, r, adminPagePath(r, "/users/roles"), "flash.settings_saved", "flash.settings_save_failed", nil)
 }
 
-func containsRolePermission(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
+func saveRoleFormResult(w http.ResponseWriter, r *http.Request, err error, returnPath string) {
+	if err != nil {
+		redirectAdminForm(w, r, adminPagePath(r, strings.TrimRight(returnPath, "/")), "flash.settings_saved", "flash.settings_save_failed", err)
 	}
-	return false
 }
 
-func saveRoleFormResult(w http.ResponseWriter, r *http.Request, err error) {
-	redirectAdminForm(w, r, adminPagePath(r, "/roles"), "flash.settings_saved", "flash.settings_save_failed", err)
-}
-
-func renderRolePageError(w http.ResponseWriter, r *http.Request) {
-	middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", AdminTemplateData(r, map[string]interface{}{
-		"title": Translate(r, "admin.roles.title"), "message": Translate(r, "errors.admin.core.failed_to_fetch_settings"),
+func renderRolePageError(w http.ResponseWriter, r *http.Request, status int) {
+	message := Translate(r, "errors.admin.core.failed_to_fetch_settings")
+	if status == http.StatusNotFound {
+		message = Translate(r, "admin.roles.role_not_found")
+	}
+	middleware.RenderHTML(w, r, status, "page/error.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"title": Translate(r, "admin.roles.title"), "message": message,
 	}))
 }

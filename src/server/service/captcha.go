@@ -146,7 +146,7 @@ func verifyProviderAt(ctx context.Context, client *http.Client, endpoint, provid
 		return ErrCaptchaFailed
 	}
 	if client == nil {
-		client = &http.Client{Timeout: providerTimeout}
+		client = NewOutboundHTTPClient(ctx, providerTimeout)
 	}
 	form := url.Values{"secret": {secret}, "response": {response}}
 	if provider == config.CaptchaReCaptcha && remoteIP != "" {

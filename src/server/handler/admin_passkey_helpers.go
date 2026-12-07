@@ -15,7 +15,7 @@ import (
 // passkey list endpoint so REST and (eventually) GraphQL clients see the
 // same data. Modelled on PasskeySummary but for the admin side.
 type AdminPasskeySummary struct {
-	ID         int64                `json:"id"`
+	ID         string               `json:"id"`
 	Name       string               `json:"name"`
 	CreatedAt  string               `json:"created_at"`
 	LastUsedAt *string              `json:"last_used_at,omitempty"`
@@ -55,7 +55,7 @@ func ListAdminPasskeys(store *database.Store, adminID int64) ([]*AdminPasskeySum
 }
 
 // DeleteAdminPasskey removes one of the authenticated admin's passkeys.
-func DeleteAdminPasskey(store *database.Store, adminID, passkeyID int64) error {
+func DeleteAdminPasskey(store *database.Store, adminID int64, passkeyID string) error {
 	model := &models.AdminPasskeyModel{Store: store}
 	return model.DeleteByID(adminID, passkeyID)
 }
@@ -169,7 +169,9 @@ func BeginAdminPasskeyRegistrationToken(store *database.Store, admin *models.Adm
 
 // AdminPasskeyRegistrationFinalizeResult is the finish-registration response.
 type AdminPasskeyRegistrationFinalizeResult struct {
-	Passkey *AdminPasskeySummary `json:"passkey"`
+	Passkey           *AdminPasskeySummary `json:"passkey"`
+	RecoveryKeys      []string             `json:"recovery_keys"`
+	AcknowledgementID string               `json:"acknowledgement_id"`
 }
 
 // FinishAdminPasskeyRegistrationToken completes the registration ceremony.
@@ -181,6 +183,7 @@ func FinishAdminPasskeyRegistrationToken(store *database.Store, admin *models.Ad
 	if state.Kind != passkeyKindRegistration || state.UserID != admin.ID {
 		return nil, ErrPasskeyInvalidRegistrationSession
 	}
+	passkeyCeremonyCache.Delete(ceremonyToken)
 
 	waUser, err := loadWebAuthnAdminUser(store, admin)
 	if err != nil {
@@ -202,10 +205,15 @@ func FinishAdminPasskeyRegistrationToken(store *database.Store, admin *models.Ad
 	if err != nil {
 		return nil, err
 	}
+	keys, acknowledgementID, err := models.PrepareAdminPasskeyAcknowledgement(store, admin.ID, passkey.StoredID)
+	if err != nil {
+		return nil, err
+	}
+	passkey.PendingAck = true
 
 	passkeyCeremonyCache.Delete(ceremonyToken)
 
 	return &AdminPasskeyRegistrationFinalizeResult{
-		Passkey: summarizeAdminPasskey(passkey),
+		Passkey: summarizeAdminPasskey(passkey), RecoveryKeys: keys, AcknowledgementID: acknowledgementID,
 	}, nil
 }

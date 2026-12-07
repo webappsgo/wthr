@@ -38,9 +38,9 @@ func GlobalPrivacyControl(store *database.Store) func(http.Handler) http.Handler
 			_, err := database.ExecContext(context.Background(), store, database.TimeoutWrite, `
 				INSERT INTO audit_log (ulid, timestamp, actor_type, actor_id, action, resource_type, resource_id, ip_address, user_agent, source, status)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			`, ulid.MustNew(ulid.Timestamp(now), rand.Reader).String(), dbtime.FormatSQLTimestamp(now), "anonymous", "", "compliance.gpc_honored", "request", r.URL.Path, util.TrustedGetClientIP(r), r.UserAgent(), "web", "success")
+			`, ulid.MustNew(ulid.Timestamp(now), rand.Reader).String(), dbtime.FormatSQLTimestamp(now), "anonymous", "", "compliance.gpc_honored", "request", RedactOneShotTokenPath(r.URL.Path), util.TrustedGetClientIP(r), r.UserAgent(), "web", "success")
 			if err != nil {
-				util.LogError("audit: failed to record Global Privacy Control for %s: %v", r.URL.Path, err)
+				util.LogError("audit: failed to record Global Privacy Control for %s: %v", RedactOneShotTokenPath(r.URL.Path), err)
 			}
 		})
 	}

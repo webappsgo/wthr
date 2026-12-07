@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/config"
 )
 
 // newNotificationsTestConfigFile writes a minimal valid server.yml under
@@ -35,14 +37,19 @@ func TestAdminNotificationsHandler_ShowNotificationSettings(t *testing.T) {
 }
 
 // TestAdminNotificationsHandler_UpdateNotificationSettings_Success verifies
-// a valid JSON body is applied to the on-disk YAML config and a 200 ok
-// response is sent.
+// a valid settings patch is persisted to the canonical application config.
 func TestAdminNotificationsHandler_UpdateNotificationSettings_Success(t *testing.T) {
-	h := &AdminNotificationsHandler{ConfigPath: newNotificationsTestConfigFile(t)}
+	configPath := newNotificationsTestConfigFile(t)
+	t.Setenv("CONFIG_DIR", filepath.Dir(configPath))
+	previous := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+	h := &AdminNotificationsHandler{ConfigPath: configPath}
 
-	body := `{"email_startup":true,"email_shutdown":true,"email_backup_complete":true,"email_backup_failed":true,"email_cert_renewal":true,"webhook_enabled":true,"webhook_url":"https://hooks.example.com/x","webhook_events":["backup_failed"],"webui_position":"top-right","webui_duration":5000,"webui_max_stored":100,"webui_retention_days":30}`
+	body := `{"backup_success":true,"backup_failure":false,"ssl_expiring":true,"ssl_expiring_days":3,"ssl_renewal_failed":true,"security_alerts":false,"update_available":true}`
 
-	c, w := newTestContextJSON(t, http.MethodPost, "/admin/notifications", body)
+	c, w := newTestContextJSON(t, http.MethodPatch, "/admin/notifications", body)
 
 	h.UpdateNotificationSettings(w, c)
 
@@ -50,15 +57,9 @@ func TestAdminNotificationsHandler_UpdateNotificationSettings_Success(t *testing
 		t.Fatalf("expected status 200, got %d: %s", w.Code, w.Body.String())
 	}
 
-	updated, err := os.ReadFile(h.ConfigPath)
-	if err != nil {
-		t.Fatalf("failed to read updated config: %v", err)
-	}
-	if !bytes.Contains(updated, []byte("enabled: true")) {
-		t.Errorf("expected config to contain 'enabled: true', got:\n%s", updated)
-	}
-	if !bytes.Contains(updated, []byte("top-right")) {
-		t.Errorf("expected config to contain webui position 'top-right', got:\n%s", updated)
+	updated := config.GetGlobalConfig().Server.Notifications
+	if !updated.BackupSuccess || updated.BackupFailure || !updated.SSLExpiring || updated.SSLExpiringDays != 3 || !updated.SSLRenewalFailed || updated.SecurityAlerts || !updated.UpdateAvailable {
+		t.Errorf("unexpected notification settings after patch: %+v", updated)
 	}
 }
 
@@ -74,7 +75,7 @@ func TestAdminNotificationsHandler_UpdateNotificationSettings_InvalidJSON(t *tes
 
 	h := &AdminNotificationsHandler{ConfigPath: configPath}
 
-	c, w := newTestContextJSON(t, http.MethodPost, "/admin/notifications", "{not valid json")
+	c, w := newTestContextJSON(t, http.MethodPatch, "/admin/notifications", "{not valid json")
 
 	h.UpdateNotificationSettings(w, c)
 
@@ -94,9 +95,17 @@ func TestAdminNotificationsHandler_UpdateNotificationSettings_InvalidJSON(t *tes
 // TestAdminNotificationsHandler_UpdateNotificationSettings_ConfigWriteError
 // verifies a missing/unreadable config file surfaces as 500, not a panic.
 func TestAdminNotificationsHandler_UpdateNotificationSettings_ConfigWriteError(t *testing.T) {
-	h := &AdminNotificationsHandler{ConfigPath: filepath.Join(t.TempDir(), "does-not-exist", "server.yml")}
+	configDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(configDir, "server.yml"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONFIG_DIR", configDir)
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(config.DefaultAppConfig())
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+	h := &AdminNotificationsHandler{}
 
-	c, w := newTestContextJSON(t, http.MethodPost, "/admin/notifications", `{"email_startup":true}`)
+	c, w := newTestContextJSON(t, http.MethodPatch, "/admin/notifications", `{"backup_success":true}`)
 
 	h.UpdateNotificationSettings(w, c)
 

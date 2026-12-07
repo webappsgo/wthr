@@ -1,0 +1,13 @@
+{{define "user-token-created"}}
+<section class="section-card" aria-labelledby="token-created-title">
+  <h2 id="token-created-title">{{t .server.Lang "settings.tokens_created_title"}}</h2>
+  <div class="alert alert-warning" role="status">
+    <strong>{{t .server.Lang "settings.tokens_important_label"}}</strong>
+    {{t .server.Lang "settings.tokens_created_warning"}}
+  </div>
+  <p>{{t .server.Lang "settings.tokens_your_new_token_label"}}</p>
+  <div class="copy-value" id="created-token">{{.token}}</div>
+  <button class="copy-btn" type="button" data-js-copy data-copy-target="created-token" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "btn.copy"}}</button>
+  <p class="text-muted">{{t .server.Lang "settings.tokens_shown_once"}}</p>
+</section>
+{{end}}

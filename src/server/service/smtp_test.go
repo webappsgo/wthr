@@ -379,6 +379,9 @@ func TestSMTP_LoadConfig(t *testing.T) {
 		wireSMTPGlobalDB(t, db)
 
 		svc := NewSMTPService(serviceStoreForDB(db))
+		if err := svc.saveSetting("smtp.enabled", "yes"); err != nil {
+			t.Fatalf("saveSetting smtp.enabled: %v", err)
+		}
 		if err := svc.saveSetting("smtp.use_tls", "true"); err != nil {
 			t.Fatalf("saveSetting: %v", err)
 		}
@@ -387,6 +390,9 @@ func TestSMTP_LoadConfig(t *testing.T) {
 		}
 		if err := svc.LoadConfig(); err != nil {
 			t.Fatalf("LoadConfig() error = %v", err)
+		}
+		if !svc.config.Enabled {
+			t.Error("Enabled = false, want true for stored value \"yes\"")
 		}
 		if !svc.config.UseTLS {
 			t.Error("UseTLS = false, want true for stored value \"true\"")

@@ -1,7 +1,7 @@
 {{template "head" .}}
 {{template "navbar" .}}
 
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
     <header class="page-header">
       <h1 class="page-title">{{t .server.Lang "contact.heading"}}</h1>
@@ -11,8 +11,7 @@
     {{template "flash" .}}
 
     {{if eq .Mode "review"}}
-    <div class="modal-overlay active">
-        <section class="modal modal-md" role="dialog" aria-modal="true" aria-labelledby="contact-review-title" aria-describedby="contact-review-description">
+        <section class="section-card" aria-labelledby="contact-review-title" aria-describedby="contact-review-description">
             <div class="modal-header">
                 <h2 id="contact-review-title" class="modal-title">{{t .server.Lang "contact.report.review_title"}}</h2>
             </div>
@@ -33,7 +32,7 @@
                     <input type="hidden" name="form_token" value="{{.FormToken}}">
                     {{range .SnapshotFields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
                     <div class="form-group">
-                        <label class="form-label"><input type="checkbox" name="confirmed" value="true" required autofocus> {{t .server.Lang "contact.report.confirm_statement"}} *</label>
+                        <label class="form-label form-group-label"><input type="checkbox" name="confirmed" value="true" required autofocus class="input"> {{t .server.Lang "contact.report.confirm_statement"}} *</label>
                     </div>
                     <div class="modal-footer modal-actions">
                         <button class="btn btn-primary" type="submit">{{t .server.Lang "contact.report.confirm_button"}}</button>
@@ -50,7 +49,6 @@
                 </form>
             </div>
         </section>
-    </div>
     {{else if eq .Mode "form"}}
     <section class="section-card" aria-labelledby="contact-form-title">
         <h2 id="contact-form-title">{{t .server.Lang (printf "contact.report.type.%s" .Type)}}</h2>
@@ -66,51 +64,51 @@
             </div>{{end}}
 
             <div class="form-group">
-                <label for="contact-name" class="form-label">{{t .server.Lang "contact.name_label"}} *</label>
-                <input id="contact-name" type="text" name="name" class="form-input" value="{{index .Values "name"}}" maxlength="100" required aria-required="true" autocomplete="name" aria-describedby="contact-name-help">
-                <small id="contact-name-help" class="form-help">{{t .server.Lang "contact.name_help"}}</small>
+                <label for="contact-name" class="form-label form-group-label">{{t .server.Lang "contact.name_label"}} *</label>
+                <input id="contact-name" type="text" name="name" class="form-input input" value="{{index .Values "name"}}" maxlength="100" required aria-required="true" autocomplete="name" aria-describedby="contact-name-help">
+                <small id="contact-name-help" class="form-help form-group-help">{{t .server.Lang "contact.name_help"}}</small>
             </div>
             <div class="form-group">
-                <label for="contact-email" class="form-label">{{t .server.Lang "contact.email_label"}} *</label>
-                <input id="contact-email" type="email" name="email" class="form-input" value="{{index .Values "email"}}" maxlength="254" required aria-required="true" autocomplete="email" aria-describedby="contact-email-help">
-                <small id="contact-email-help" class="form-help">{{t .server.Lang "contact.email_help"}}</small>
+                <label for="contact-email" class="form-label form-group-label">{{t .server.Lang "contact.email_label"}} *</label>
+                <input id="contact-email" type="email" name="email" class="form-input input" value="{{index .Values "email"}}" maxlength="254" required aria-required="true" autocomplete="email" aria-describedby="contact-email-help">
+                <small id="contact-email-help" class="form-help form-group-help">{{t .server.Lang "contact.email_help"}}</small>
             </div>
 
             {{if or (eq .Type "abuse") (eq .Type "dmca")}}
             <div class="form-group">
-                <label for="contact-reported-url" class="form-label">{{t .server.Lang "contact.report.reported_url"}} *</label>
-                <input id="contact-reported-url" type="url" name="reported_url" class="form-input" value="{{index .Values "reported_url"}}" maxlength="2048" required aria-required="true" aria-describedby="contact-reported-url-help">
-                <small id="contact-reported-url-help" class="form-help">{{tf .server.Lang "contact.report.reported_url_help" "fqdn" .FQDN}}</small>
+                <label for="contact-reported-url" class="form-label form-group-label">{{t .server.Lang "contact.report.reported_url"}} *</label>
+                <input id="contact-reported-url" type="url" name="reported_url" class="form-input input" value="{{index .Values "reported_url"}}" maxlength="2048" required aria-required="true" aria-describedby="contact-reported-url-help">
+                <small id="contact-reported-url-help" class="form-help form-group-help">{{tf .server.Lang "contact.report.reported_url_help" "fqdn" .FQDN}}</small>
             </div>
             {{end}}
 
             {{if eq .Type "abuse"}}
             <div class="form-group">
-                <label for="contact-reason" class="form-label">{{t .server.Lang "contact.report.reason"}} *</label>
-                <select id="contact-reason" name="reason" class="form-input" required aria-required="true">
+                <label for="contact-reason" class="form-label form-group-label">{{t .server.Lang "contact.report.reason"}} *</label>
+                <select id="contact-reason" name="reason" class="form-input input" required aria-required="true">
                     <option value="">{{t .server.Lang "contact.report.reason_select"}}</option>
                     {{range .ReasonOptions}}<option value="{{.Value}}"{{if eq $.Values.reason .Value}} selected{{end}}>{{t $.server.Lang .LabelKey}}</option>{{end}}
                 </select>
             </div>
             {{else if eq .Type "dmca"}}
             <div class="form-group">
-                <label for="contact-copyrighted-work" class="form-label">{{t .server.Lang "contact.report.copyrighted_work"}} *</label>
-                <textarea id="contact-copyrighted-work" name="copyrighted_work" class="form-input" rows="5" maxlength="2000" required aria-required="true">{{index .Values "copyrighted_work"}}</textarea>
+                <label for="contact-copyrighted-work" class="form-label form-group-label">{{t .server.Lang "contact.report.copyrighted_work"}} *</label>
+                <textarea id="contact-copyrighted-work" name="copyrighted_work" class="form-input input" rows="5" maxlength="2000" required aria-required="true">{{index .Values "copyrighted_work"}}</textarea>
             </div>
             <div class="form-group">
-                <label class="form-label"><input type="checkbox" name="good_faith" value="true"{{if eq .Values.good_faith "true"}} checked{{end}} required aria-required="true"> {{t .server.Lang "contact.report.good_faith"}} *</label>
+                <label class="form-label form-group-label"><input type="checkbox" name="good_faith" value="true"{{if eq .Values.good_faith "true"}} checked{{end}} required aria-required="true" class="input"> {{t .server.Lang "contact.report.good_faith"}} *</label>
             </div>
             <div class="form-group">
-                <label class="form-label"><input type="checkbox" name="accuracy" value="true"{{if eq .Values.accuracy "true"}} checked{{end}} required aria-required="true"> {{t .server.Lang "contact.report.accuracy"}} *</label>
+                <label class="form-label form-group-label"><input type="checkbox" name="accuracy" value="true"{{if eq .Values.accuracy "true"}} checked{{end}} required aria-required="true" class="input"> {{t .server.Lang "contact.report.accuracy"}} *</label>
             </div>
             <div class="form-group">
-                <label for="contact-signature" class="form-label">{{t .server.Lang "contact.report.signature"}} *</label>
-                <input id="contact-signature" type="text" name="signature" class="form-input" value="{{index .Values "signature"}}" maxlength="100" required aria-required="true" autocomplete="name">
+                <label for="contact-signature" class="form-label form-group-label">{{t .server.Lang "contact.report.signature"}} *</label>
+                <input id="contact-signature" type="text" name="signature" class="form-input input" value="{{index .Values "signature"}}" maxlength="100" required aria-required="true" autocomplete="name">
             </div>
             {{else if eq .Type "privacy"}}
             <div class="form-group">
-                <label for="contact-request-kind" class="form-label">{{t .server.Lang "contact.report.request_kind"}} *</label>
-                <select id="contact-request-kind" name="request_kind" class="form-input" required aria-required="true">
+                <label for="contact-request-kind" class="form-label form-group-label">{{t .server.Lang "contact.report.request_kind"}} *</label>
+                <select id="contact-request-kind" name="request_kind" class="form-input input" required aria-required="true">
                     <option value="">{{t .server.Lang "contact.report.request_kind_select"}}</option>
                     {{range .RequestKindOptions}}<option value="{{.Value}}"{{if eq $.Values.request_kind .Value}} selected{{end}}>{{t $.server.Lang .LabelKey}}</option>{{end}}
                 </select>
@@ -118,21 +116,21 @@
             {{end}}
 
             <div class="form-group">
-                <label for="contact-subject" class="form-label">{{t .server.Lang "contact.subject_label"}} *</label>
-                <input id="contact-subject" type="text" name="subject" class="form-input" value="{{index .Values "subject"}}" maxlength="200" required aria-required="true" autocomplete="off">
+                <label for="contact-subject" class="form-label form-group-label">{{t .server.Lang "contact.subject_label"}} *</label>
+                <input id="contact-subject" type="text" name="subject" class="form-input input" value="{{index .Values "subject"}}" maxlength="200" required aria-required="true" autocomplete="off">
             </div>
             <div class="form-group">
-                <label for="contact-message-text" class="form-label">{{t .server.Lang "contact.message_label"}} *</label>
-                <textarea id="contact-message-text" name="message" class="form-input" rows="8" maxlength="5000" required aria-required="true" aria-describedby="contact-message-help">{{index .Values "message"}}</textarea>
-                <small id="contact-message-help" class="form-help">{{t .server.Lang "contact.report.message_help"}}</small>
+                <label for="contact-message-text" class="form-label form-group-label">{{t .server.Lang "contact.message_label"}} *</label>
+                <textarea id="contact-message-text" name="message" class="form-input input" rows="8" maxlength="5000" required aria-required="true" aria-describedby="contact-message-help">{{index .Values "message"}}</textarea>
+                <small id="contact-message-help" class="form-help form-group-help">{{t .server.Lang "contact.report.message_help"}}</small>
             </div>
 
             {{if eq .Captcha.Provider "simple"}}
             <div class="form-group">
-                <label for="contact-captcha" class="form-label">{{tf .server.Lang "contact.captcha.question" "a" (printf "%d" .Captcha.A) "b" (printf "%d" .Captcha.B)}} *</label>
+                <label for="contact-captcha" class="form-label form-group-label">{{tf .server.Lang "contact.captcha.question" "a" (printf "%d" .Captcha.A) "b" (printf "%d" .Captcha.B)}} *</label>
                 <input type="hidden" name="captcha_id" value="{{.Captcha.ID}}">
-                <input id="contact-captcha" type="text" name="captcha_answer" class="form-input" required inputmode="numeric" autocomplete="off" aria-describedby="contact-captcha-help">
-                <small id="contact-captcha-help" class="form-help">{{t .server.Lang "contact.captcha.help"}}</small>
+                <input id="contact-captcha" type="text" name="captcha_answer" class="form-input input" required inputmode="numeric" autocomplete="off" aria-describedby="contact-captcha-help">
+                <small id="contact-captcha-help" class="form-help form-group-help">{{t .server.Lang "contact.captcha.help"}}</small>
             </div>
             {{else if eq .Captcha.Provider "recaptcha"}}
             <div class="g-recaptcha" data-sitekey="{{.Captcha.SiteKey}}"></div>
@@ -140,9 +138,9 @@
                 <p>{{t .server.Lang "contact.report.captcha_fallback"}}</p>
                 {{with .Captcha.Fallback}}
                 <div class="form-group">
-                    <label for="contact-captcha-fallback" class="form-label">{{tf $.server.Lang "contact.captcha.question" "a" (printf "%d" .A) "b" (printf "%d" .B)}} *</label>
+                    <label for="contact-captcha-fallback" class="form-label form-group-label">{{tf $.server.Lang "contact.captcha.question" "a" (printf "%d" .A) "b" (printf "%d" .B)}} *</label>
                     <input type="hidden" name="captcha_id" value="{{.ID}}">
-                    <input id="contact-captcha-fallback" type="text" name="captcha_answer" class="form-input" required inputmode="numeric" autocomplete="off">
+                    <input id="contact-captcha-fallback" type="text" name="captcha_answer" class="form-input input" required inputmode="numeric" autocomplete="off">
                 </div>
                 {{end}}
             </noscript>
@@ -153,9 +151,9 @@
                 <p>{{t .server.Lang "contact.report.captcha_fallback"}}</p>
                 {{with .Captcha.Fallback}}
                 <div class="form-group">
-                    <label for="contact-captcha-fallback" class="form-label">{{tf $.server.Lang "contact.captcha.question" "a" (printf "%d" .A) "b" (printf "%d" .B)}} *</label>
+                    <label for="contact-captcha-fallback" class="form-label form-group-label">{{tf $.server.Lang "contact.captcha.question" "a" (printf "%d" .A) "b" (printf "%d" .B)}} *</label>
                     <input type="hidden" name="captcha_id" value="{{.ID}}">
-                    <input id="contact-captcha-fallback" type="text" name="captcha_answer" class="form-input" required inputmode="numeric" autocomplete="off">
+                    <input id="contact-captcha-fallback" type="text" name="captcha_answer" class="form-input input" required inputmode="numeric" autocomplete="off">
                 </div>
                 {{end}}
             </noscript>
@@ -171,7 +169,7 @@
     {{else}}
     <section class="section-card" aria-labelledby="contact-chooser-title">
         <h2 id="contact-chooser-title">{{t .server.Lang "contact.report.chooser_title"}}</h2>
-        <ul class="list-unstyled">
+        <ul class="stack">
             <li><a class="btn btn-primary" href="{{path "/server/contact?type=abuse"}}">{{t .server.Lang "contact.report.choose_abuse"}}</a></li>
             <li><a class="btn btn-primary" href="{{path "/server/contact?type=dmca"}}">{{t .server.Lang "contact.report.choose_dmca"}}</a></li>
             <li><a class="btn btn-primary" href="{{path "/server/contact?type=privacy"}}">{{t .server.Lang "contact.report.choose_privacy"}}</a></li>
@@ -192,4 +190,6 @@
     {{end}}
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}

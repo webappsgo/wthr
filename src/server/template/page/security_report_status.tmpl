@@ -2,11 +2,11 @@
 
 {{template "navbar" .}}
 
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-sm">
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "security.report.status.title"}}</h1></header>
     <section class="section-card" aria-labelledby="report-status-heading">
-        <h2 id="report-status-heading" class="sr-only">{{t .server.Lang "security.report.status.title"}}</h2>
+        <h2 id="report-status-heading" class="visually-hidden">{{t .server.Lang "security.report.status.title"}}</h2>
         <dl>
             <dt>{{t .server.Lang "security.report.received.tracking"}}</dt>
             <dd><code>{{.Report.TrackingID}}</code></dd>
@@ -20,5 +20,7 @@
     </section>
   </div>
 </main>
+
+{{template "nav-panel" .}}
 
 {{template "footer" .}}

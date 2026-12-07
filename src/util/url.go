@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -37,44 +38,45 @@ var defaultHTTPPorts = map[string]string{
 // or rendered links disagree with what the client can reach (AI.md PART 12).
 func GetURLVars(r *http.Request) (proto, fqdn, port string) {
 	proto = "http"
-	if r != nil && TrustedIsHTTPS(r) {
-		proto = "https"
+	cfg := config.GetGlobalConfig()
+	if r == nil {
+		proto = StartupScheme(cfg)
 	}
-
 	fqdn = ""
 	if r != nil {
-		fqdn = TrustedGetHostFromRequest(r)
+		if overlay := OverlayHostFromRequest(r); overlay != "" {
+			return "http", overlay, ""
+		}
+		trusted := IsTrustedProxyPeer(r)
+		if trusted {
+			if scheme := trustedRequestScheme(r); scheme != "" {
+				proto = scheme
+				rememberTrustedProxyScheme(scheme)
+			}
+			for _, header := range []string{"X-Forwarded-Host", "X-Real-Host", "X-Original-Host"} {
+				if host, hostPort, ok := normalizeURLHost(r.Header.Get(header)); ok && proxyURLHostAllowed(host, cfg) {
+					fqdn, port = host, hostPort
+					break
+				}
+			}
+			if forwardedPort := strings.TrimSpace(r.Header.Get("X-Forwarded-Port")); validURLPort(forwardedPort) {
+				port = forwardedPort
+			}
+		}
+		if !trusted || fqdn == "" {
+			if host, hostPort, ok := normalizeURLHost(r.Host); ok && requestURLHostAllowed(host, cfg) {
+				fqdn, port = host, hostPort
+			}
+		}
+		if r.TLS != nil && (!trusted || trustedRequestScheme(r) == "") {
+			proto = "https"
+		}
 	}
 	if fqdn == "" {
-		fqdn = GetFQDN()
+		fqdn = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(GetFQDN())), ".")
 	}
-	fqdn = strings.ToLower(strings.TrimSpace(fqdn))
-
-	// A Host header may carry an explicit port ("example.com:8080"). Split it
-	// off so the hostname and the port are decided separately - an IPv6 literal
-	// has colons of its own and must not be split naively.
-	if h, p, err := net.SplitHostPort(fqdn); err == nil {
-		fqdn, port = strings.ToLower(strings.TrimSpace(h)), p
-	}
-	// Strip the brackets from an IPv6 literal: they belong in URLs, not in the
-	// fqdn a caller may interpolate into other contexts.
-	fqdn = strings.TrimSuffix(strings.TrimSuffix(fqdn, "]"), "[")
-
-	// Never build security-sensitive absolute URLs from an arbitrary Host header.
-	// Even forwarded hosts are accepted only when the peer is trusted, and must
-	// still match a configured canonical hostname exactly.
-	if !isConfiguredURLHost(fqdn) {
-		fqdn = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(GetFQDN()), "."))
-		port = ""
-	}
-
-	// A trusted proxy's X-Forwarded-Port wins over anything derived from Host:
-	// a proxy on :443 forwarding to a listener on :8080 sends Host without a
-	// port, so the listener port would otherwise be reported to the client.
-	if r != nil && isTrustedPeer(r.RemoteAddr) {
-		if p := strings.TrimSpace(r.Header.Get("X-Forwarded-Port")); p != "" {
-			port = p
-		}
+	if port == "" {
+		port = configuredListenerPortPort(cfg, proto)
 	}
 
 	if port == defaultHTTPPorts[proto] {
@@ -91,23 +93,7 @@ func GetURLVars(r *http.Request) (proto, fqdn, port string) {
 // explicitly present in one of those configured values. Arbitrary Host-header
 // IPs are rejected to prevent host-header injection.
 func isConfiguredURLHost(host string) bool {
-	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if host == "" {
-		return false
-	}
-	candidates := []string{os.Getenv("DOMAIN"), os.Getenv("HOSTNAME")}
-	if machine, err := os.Hostname(); err == nil {
-		candidates = append(candidates, machine)
-	}
-	for _, raw := range candidates {
-		for _, candidate := range strings.Split(raw, ",") {
-			candidate = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(candidate), "."))
-			if candidate != "" && candidate == host {
-				return true
-			}
-		}
-	}
-	return false
+	return requestURLHostAllowed(host, config.GetGlobalConfig())
 }
 
 // BuildURL constructs an absolute URL for path using the proto, host, and port
@@ -121,6 +107,10 @@ func isConfiguredURLHost(host string) bool {
 // → "Exception - Internal routing only").
 func BuildURL(r *http.Request, path string) string {
 	proto, fqdn, port := GetURLVars(r)
+	path = OriginRelativePathForRequest(r, path)
+	if fqdn == "" {
+		return normalizedURLPath(path)
+	}
 	if !strings.HasPrefix(path, "/") && path != "" {
 		path = "/" + path
 	}
@@ -128,6 +118,63 @@ func BuildURL(r *http.Request, path string) string {
 		return fmt.Sprintf("%s://%s%s", proto, fqdn, path)
 	}
 	return fmt.Sprintf("%s://%s%s%s", proto, fqdn, portSeparatorFor(fqdn, port), path)
+}
+
+// BuildStartupURL builds an absolute URL without request-only host values.
+func BuildStartupURL(path string) (string, bool) {
+	proto, fqdn, port := GetURLVars(nil)
+	if fqdn == "" {
+		return "", false
+	}
+	path = OriginRelativePath(config.GetGlobalConfig(), path)
+	return buildAbsoluteURL(proto, fqdn, port, path), true
+}
+
+// BuildStartupURLForScheme resolves a startup URL for one configured listener.
+func BuildStartupURLForScheme(path, proto string) (string, bool) {
+	if proto != "http" && proto != "https" {
+		return "", false
+	}
+	if hostname := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(GetFQDN())), "."); hostname != "" {
+		port := configuredListenerPortPort(config.GetGlobalConfig(), proto)
+		if port == defaultHTTPPorts[proto] {
+			port = ""
+		}
+		path = OriginRelativePath(config.GetGlobalConfig(), path)
+		return buildAbsoluteURL(proto, hostname, port, path), true
+	}
+	return "", false
+}
+
+// BuildPublicOriginURL uses the fixed public origin for request-independent links.
+func BuildPublicOriginURL(path string) (string, bool) {
+	cfg := config.GetGlobalConfig()
+	if cfg != nil && config.IsValidPublicOrigin(cfg.Server.PublicOrigin, cfg) {
+		return strings.TrimRight(strings.TrimSpace(cfg.Server.PublicOrigin), "/") + OriginRelativePath(cfg, path), true
+	}
+	domains := NormalizeDomainEntries(os.Getenv("DOMAIN"))
+	if len(domains) == 0 {
+		return "", false
+	}
+	return buildAbsoluteURL(StartupScheme(cfg), domains[0], "", OriginRelativePath(cfg, path)), true
+}
+
+func buildAbsoluteURL(proto, host, port, path string) string {
+	return proto + "://" + host + portSeparatorFor(host, port) + normalizedURLPath(path)
+}
+
+func normalizedURLPath(path string) string {
+	if path != "" && !strings.HasPrefix(path, "/") {
+		return "/" + path
+	}
+	return path
+}
+
+func configuredListenerPortPort(cfg *config.AppConfig, scheme string) string {
+	if cfg == nil {
+		return ""
+	}
+	return configuredListenerPortForScheme(cfg.Server.Port, scheme)
 }
 
 // portSeparatorFor renders the ":port" suffix for a host, bracketing the host
@@ -155,12 +202,71 @@ func OriginRelativePath(cfg *config.AppConfig, p string) string {
 	if cfg != nil {
 		base = cfg.Server.BaseURL
 	}
-	base = strings.Trim(strings.TrimSpace(base), "/")
-	if !strings.HasPrefix(p, "/") {
-		p = "/" + p
+	return joinBaseURLPath(base, p)
+}
+
+// OriginRelativePathForRequest resolves same-origin paths with trusted proxy
+// prefixes ahead of the configured base URL.
+func OriginRelativePathForRequest(r *http.Request, p string) string {
+	base := RequestBaseURL(r)
+	return joinBaseURLPath(base, p)
+}
+
+// RequestBaseURL returns the validated request prefix from a trusted proxy or
+// the configured base URL.
+func RequestBaseURL(r *http.Request) string {
+	if r != nil && IsTrustedProxyPeer(r) {
+		for _, header := range []string{"X-Forwarded-Prefix", "X-Forwarded-Path", "X-Script-Name"} {
+			if base, ok := normalizeBaseURLPrefix(r.Header.Get(header)); ok {
+				return base
+			}
+		}
 	}
-	if base == "" {
-		return p
+	cfg := config.GetGlobalConfig()
+	base := "/"
+	if cfg != nil {
+		base = cfg.Server.BaseURL
 	}
-	return "/" + base + p
+	if normalized, ok := normalizeBaseURLPrefix(base); ok && normalized != "" {
+		return normalized
+	}
+	return "/"
+}
+
+func normalizeBaseURLPrefix(value string) (string, bool) {
+	value = strings.TrimSpace(strings.Split(value, ",")[0])
+	if value == "" || strings.ContainsAny(value, "?#\\\r\n") || strings.HasPrefix(value, "//") || strings.Contains(value[1:], "//") {
+		return "", false
+	}
+	if !strings.HasPrefix(value, "/") {
+		return "", false
+	}
+	for _, part := range strings.Split(strings.Trim(value, "/"), "/") {
+		decoded, err := url.PathUnescape(part)
+		if err != nil || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\") {
+			return "", false
+		}
+	}
+	return strings.TrimRight(value, "/"), true
+}
+
+func joinBaseURLPath(base, value string) string {
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	pathValue := normalizedURLPath(value)
+	if base == "" || base == "/" || pathValue == "/" {
+		if pathValue == "/" && base != "" && base != "/" {
+			return base + "/"
+		}
+		return pathValue
+	}
+	pathPart := pathValue
+	suffix := ""
+	if index := strings.IndexAny(pathPart, "?#"); index >= 0 {
+		suffix = pathPart[index:]
+		pathPart = pathPart[:index]
+	}
+	if pathPart == base || strings.HasPrefix(pathPart, base+"/") {
+		return pathPart + suffix
+	}
+	return base + pathPart + suffix
 }

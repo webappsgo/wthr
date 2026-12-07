@@ -2,6 +2,54 @@ package config
 
 import "testing"
 
+func TestDefaultDatabaseSyncIsDisabledForSingleInstance(t *testing.T) {
+	if DefaultAppConfig().Server.Database.Sync.Enabled {
+		t.Fatal("database sync must be disabled for a local single-instance database")
+	}
+}
+
+func TestDefaultDatabaseMirrorConfig(t *testing.T) {
+	want := DatabaseMirrorConfig{Path: "{data_dir}/db/cache.db", SyncInterval: "30s", MaxAge: "1h"}
+	if got := DefaultDatabaseMirrorConfig(); got != want {
+		t.Fatalf("DefaultDatabaseMirrorConfig() = %+v, want %+v", got, want)
+	}
+	if got := DefaultAppConfig().Server.Database.Cache; got != want {
+		t.Fatalf("default database.cache = %+v, want %+v", got, want)
+	}
+}
+
+func TestValidateDatabaseMirrorConfig(t *testing.T) {
+	t.Run("empty values receive defaults", func(t *testing.T) {
+		cfg := &AppConfig{Server: ServerSettings{Database: DatabaseConfig{Cache: DatabaseMirrorConfig{
+			Path: "  ", SyncInterval: "  ", MaxAge: "  ",
+		}}}}
+		validateServerDatabase(cfg)
+		if got, want := cfg.Server.Database.Cache, DefaultDatabaseMirrorConfig(); got != want {
+			t.Fatalf("validated database.cache = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("invalid durations receive defaults", func(t *testing.T) {
+		cfg := &AppConfig{Server: ServerSettings{Database: DatabaseConfig{Cache: DatabaseMirrorConfig{
+			Path: "/data/custom-cache.db", SyncInterval: "0s", MaxAge: "not-a-duration",
+		}}}}
+		validateServerDatabase(cfg)
+		if got := cfg.Server.Database.Cache; got.Path != "/data/custom-cache.db" || got.SyncInterval != "30s" || got.MaxAge != "1h" {
+			t.Fatalf("validated database.cache = %+v, want valid path and default durations", got)
+		}
+	})
+
+	t.Run("valid values are trimmed and retained", func(t *testing.T) {
+		cfg := &AppConfig{Server: ServerSettings{Database: DatabaseConfig{Cache: DatabaseMirrorConfig{
+			Path: " /data/mirror.db ", SyncInterval: " 45s ", MaxAge: " 2h ",
+		}}}}
+		validateServerDatabase(cfg)
+		if got := cfg.Server.Database.Cache; got.Path != "/data/mirror.db" || got.SyncInterval != "45s" || got.MaxAge != "2h" {
+			t.Fatalf("validated database.cache = %+v, want trimmed valid values", got)
+		}
+	})
+}
+
 func TestDefaultLimitsConfig(t *testing.T) {
 	got := DefaultLimitsConfig()
 	want := LimitsConfig{
@@ -12,6 +60,16 @@ func TestDefaultLimitsConfig(t *testing.T) {
 	}
 	if got != want {
 		t.Errorf("DefaultLimitsConfig() = %+v, want %+v", got, want)
+	}
+}
+
+func TestReplicaDatabasesRequireSharedCache(t *testing.T) {
+	cfg := &AppConfig{Server: ServerSettings{Database: DatabaseConfig{
+		Driver:   "sqlite",
+		Replicas: []DatabaseReplicaConfig{{Name: "remote", Driver: "mysql", URL: "mysql://db.example.com/wthr"}},
+	}}}
+	if !RequiresSharedCache(cfg, false) {
+		t.Fatal("database replicas must require a shared Valkey/Redis cache")
 	}
 }
 
@@ -87,6 +145,8 @@ func TestDefaultRateLimitConfigMatchesSpec(t *testing.T) {
 		{"read", got.Read, RateLimitBucket{Requests: 120, Window: 60}},
 		{"write", got.Write, RateLimitBucket{Requests: 10, Window: 60}},
 		{"health", got.Health, RateLimitBucket{Requests: 120, Window: 60}},
+		{"strict", got.Strict, RateLimitBucket{Requests: 10, Window: 900}},
+		{"auth_failures", got.AuthFailures, RateLimitBucket{Requests: 5, Window: 900}},
 		{"login", got.Auth.Login, RateLimitBucket{Requests: 5, Window: 900}},
 		{"password_reset", got.Auth.PasswordReset, RateLimitBucket{Requests: 3, Window: 3600}},
 		{"registration", got.Auth.Registration, RateLimitBucket{Requests: 5, Window: 3600}},

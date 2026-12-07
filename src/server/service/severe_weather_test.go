@@ -361,26 +361,14 @@ func TestExtractAustraliaArea(t *testing.T) {
 	}{
 		{"abbreviation NSW", "Warning for NSW", "NSW"},
 		{"abbreviation QLD", "Warning for QLD region", "QLD"},
-		// The word "Warning" itself contains the substring "WA", and the
-		// abbreviation-loop check runs before the full-name check and scans
-		// the whole title (not word-boundaries), so any title containing
-		// "Warning" resolves to "WA" before the full-name branch is ever
-		// reached. These subtests avoid that word to actually exercise the
-		// full-name branch; see the New South Wales case below for a title
-		// where the bug is unavoidable.
-		{"full name Queensland", "Alert for Queensland", "QLD"},
-		{"full name Victoria", "Alert for Victoria", "VIC"},
-		{"full name Tasmania", "Alert for Tasmania", "TAS"},
-		{"full name South Australia", "Alert for South Australia", "SA"},
-		{"full name Western Australia", "Alert for Western Australia", "WA"},
-		{"full name Northern Territory", "Alert for Northern Territory", "NT"},
-		// BUG: "New South Wales" contains "Wales", which contains the
-		// substring "WA". Because the abbreviation loop runs first and
-		// matches on substrings anywhere in the title, this always resolves
-		// to "WA" instead of "NSW" — the "New South Wales" full-name branch
-		// is unreachable dead code. Documenting actual behavior, not the
-		// intended behavior.
-		{"full name New South Wales resolves to WA due to substring bug", "Alert for New South Wales", "WA"},
+		{"warning for full name Queensland", "Warning for Queensland", "QLD"},
+		{"full name Victoria", "Warning for Victoria", "VIC"},
+		{"full name Tasmania", "Warning for Tasmania", "TAS"},
+		{"full name South Australia", "Warning for South Australia", "SA"},
+		{"full name Western Australia", "Warning for Western Australia", "WA"},
+		{"full name Northern Territory", "Warning for Northern Territory", "NT"},
+		{"full name New South Wales", "Warning for New South Wales", "NSW"},
+		{"abbreviation NSW", "Warning for NSW region", "NSW"},
 		{"default", "Alert for nowhere", "Australia"},
 	}
 	for _, tt := range tests {

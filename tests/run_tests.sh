@@ -23,8 +23,8 @@
 set -euo pipefail
 
 if ! command -v docker >/dev/null 2>&1; then
-    echo "ERROR: docker not found. Install Docker to run the basic binary-validation suite." >&2
-    exit 69
+  echo "ERROR: docker not found. Install Docker to run the basic binary-validation suite." >&2
+  exit 69
 fi
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)

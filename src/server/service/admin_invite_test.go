@@ -7,6 +7,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	models "github.com/webappsgo/wthr/src/server/model"
 )
@@ -35,6 +36,31 @@ func setupAdminInviteServerDB(t *testing.T) *sql.DB {
 		t.Fatalf("apply UsersSchema: %v", err)
 	}
 	return db
+}
+
+func TestAdminInvite_AcceptAutoVerifiesEmailWhenEmailVerificationIsOff(t *testing.T) {
+	oldConfig := config.GetGlobalConfig()
+	config.SetGlobalConfig(nil)
+	t.Cleanup(func() { config.SetGlobalConfig(oldConfig) })
+	db := setupAdminInviteServerDB(t)
+	wireAdminInviteGlobalDB(t, db)
+	inviterID := seedInviterAdmin(t, db)
+	s := newAdminInviteTestService(db)
+	invite, _, err := s.CreateInvite("newadmin@example.test", int(inviterID), "24h")
+	if err != nil {
+		t.Fatalf("create invite: %v", err)
+	}
+	admin, err := s.AcceptInvite(invite.Token, "newinviteadmin", "correct-horse-battery-staple")
+	if err != nil {
+		t.Fatalf("accept invite: %v", err)
+	}
+	var verified bool
+	if err := db.QueryRow(`SELECT email_verified FROM admins WHERE id = ?`, admin.ID).Scan(&verified); err != nil {
+		t.Fatalf("read created admin verification state: %v", err)
+	}
+	if !verified || !admin.EmailVerified {
+		t.Fatalf("invite-created admin email verified = (%v, %v), want true without SMTP verification", admin.EmailVerified, verified)
+	}
 }
 
 // wireAdminInviteGlobalDB wires database.SetGlobalDualDB since AdminModel

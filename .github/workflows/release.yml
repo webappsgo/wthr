@@ -67,6 +67,8 @@ jobs:
             echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> $GITHUB_ENV
           fi
 
+      - name: Check generated API snapshots
+        run: PROJECT_TMP_DIR=/tmp/webappsgo/wthr go run ./src/swagger/generate --check
       - name: Build server
         env:
           GOOS: ${{ matrix.goos }}

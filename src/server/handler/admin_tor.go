@@ -12,23 +12,21 @@ import (
 	"strings"
 
 	"github.com/webappsgo/wthr/src/common/display"
-	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
 // TorAdminHandler handles Tor administration endpoints
 type TorAdminHandler struct {
 	torService      *service.TorService
-	settingsModel   *model.SettingsModel
 	vanityGenerator *service.VanityGenerator
 	keyManager      *service.TorKeyManager
 }
 
 // NewTorAdminHandler creates a new Tor admin handler
-func NewTorAdminHandler(torService *service.TorService, settingsModel *model.SettingsModel, dataDir string) *TorAdminHandler {
+func NewTorAdminHandler(torService *service.TorService, dataDir string) *TorAdminHandler {
 	return &TorAdminHandler{
 		torService:      torService,
-		settingsModel:   settingsModel,
 		vanityGenerator: service.NewVanityGenerator(),
 		keyManager:      service.NewTorKeyManager(dataDir + "/tor"),
 	}
@@ -40,27 +38,6 @@ func (h *TorAdminHandler) GetServiceStatus() map[string]interface{} {
 
 func (h *TorAdminHandler) GetServiceHealth() map[string]interface{} {
 	return h.torService.GetHealthStatus()
-}
-
-func (h *TorAdminHandler) EnableService(httpPort int) (map[string]interface{}, error) {
-	if err := h.settingsModel.SetBool("tor.enabled", true); err != nil {
-		return nil, fmt.Errorf("failed to update settings: %w", err)
-	}
-	if err := h.torService.StartTorService(httpPort); err != nil {
-		return nil, fmt.Errorf("failed to start Tor: %w", err)
-	}
-	return h.torService.GetStatus(), nil
-}
-
-func (h *TorAdminHandler) DisableService() error {
-	if err := h.settingsModel.SetBool("tor.enabled", false); err != nil {
-		return fmt.Errorf("failed to update settings: %w", err)
-	}
-	if err := h.torService.StopTorService(); err != nil {
-		return fmt.Errorf("failed to stop Tor: %w", err)
-	}
-	h.torService.SetDisabled()
-	return nil
 }
 
 func (h *TorAdminHandler) RegenerateService(httpPort int) (string, error) {
@@ -125,10 +102,39 @@ func (h *TorAdminHandler) ExportTorKeys() ([]byte, []byte, error) {
 // GET /{api_version}/admin/server/tor/status
 func (h *TorAdminHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	status := h.torService.GetStatus()
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
+	cfg := h.torService.Config()
+	RespondSuccess(w, r, "", map[string]interface{}{
 		"status": status,
+		"config": map[string]interface{}{
+			"use_network":                   cfg.UseNetwork,
+			"allow_user_preference":         cfg.AllowUserPreference,
+			"max_circuits":                  cfg.MaxCircuits,
+			"startup_timeout":               cfg.StartupTimeout,
+			"circuit_timeout":               cfg.CircuitTimeout,
+			"bootstrap_timeout":             cfg.BootstrapTimeout,
+			"safe_logging":                  cfg.SafeLogging,
+			"max_streams_per_circuit":       cfg.MaxStreamsPerCircuit,
+			"close_circuit_on_stream_limit": cfg.CloseCircuitOnStreamLimit,
+			"bandwidth_rate":                cfg.BandwidthRate,
+			"bandwidth_burst":               cfg.BandwidthBurst,
+			"max_monthly_bandwidth":         cfg.MaxMonthlyBandwidth,
+			"num_intro_points":              cfg.NumIntroPoints,
+			"virtual_port":                  cfg.VirtualPort,
+		},
 	})
+}
+
+// RestartAPI restarts the managed Tor process and returns its resulting state.
+func (h *TorAdminHandler) RestartAPI(w http.ResponseWriter, r *http.Request) {
+	if h.torService == nil {
+		RespondError(w, r, http.StatusServiceUnavailable, ErrServiceUnavail, "Tor service is unavailable")
+		return
+	}
+	if err := h.torService.Restart(); err != nil {
+		RespondError(w, r, http.StatusBadGateway, ErrExternalService, "Tor could not be restarted")
+		return
+	}
+	RespondSuccess(w, r, "Tor restarted", map[string]interface{}{"status": h.torService.GetStatus()})
 }
 
 // GetHealth returns Tor service health status
@@ -141,102 +147,142 @@ func (h *TorAdminHandler) GetHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Enable enables the Tor service
-// POST /{api_version}/admin/server/tor/enable
-func (h *TorAdminHandler) Enable(w http.ResponseWriter, r *http.Request) {
-	// Get HTTP port from settings or context
-	// Default, should be retrieved from actual server config
-	httpPort := 8080
-
-	// Update setting
-	if err := h.settingsModel.SetBool("tor.enabled", true); err != nil {
-		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/network/tor"), "flash.settings_saved", "flash.settings_save_failed", err)
-			return
-		}
-		log.Printf("tor admin: settings_update_failed: %v", err)
-		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", Translate(r, "errors.tor.settings_update_failed"))
-		return
-	}
-
-	// Start Tor service
-	if err := h.torService.StartTorService(httpPort); err != nil {
-		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/network/tor"), "flash.settings_saved", "flash.settings_save_failed", err)
-			return
-		}
-		log.Printf("tor admin: start_failed: %v", err)
-		RespondError(w, r, http.StatusInternalServerError, "TOR_START_FAILED", Translate(r, "errors.tor.start_failed"))
-		return
-	}
-
-	if wantsFormSubmission(r) {
-		redirectAdminForm(w, r, adminPagePath(r, "/network/tor"), "flash.settings_saved", "flash.settings_save_failed", nil)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":      true,
-		"message": Translate(r, "success.tor.service_started"),
-		"status":  h.torService.GetStatus(),
-	})
+type torSettingsPatch struct {
+	Binary                    *string `json:"binary"`
+	Expose                    *bool   `json:"expose"`
+	ContactEmail              *string `json:"contact_email"`
+	UseNetwork                *bool   `json:"use_network"`
+	AllowUserPreference       *bool   `json:"allow_user_preference"`
+	MaxCircuits               *int    `json:"max_circuits"`
+	StartupTimeout            *int    `json:"startup_timeout"`
+	CircuitTimeout            *int    `json:"circuit_timeout"`
+	BootstrapTimeout          *int    `json:"bootstrap_timeout"`
+	SafeLogging               *bool   `json:"safe_logging"`
+	MaxStreamsPerCircuit      *int    `json:"max_streams_per_circuit"`
+	CloseCircuitOnStreamLimit *bool   `json:"close_circuit_on_stream_limit"`
+	BandwidthRate             *string `json:"bandwidth_rate"`
+	BandwidthBurst            *string `json:"bandwidth_burst"`
+	MaxMonthlyBandwidth       *string `json:"max_monthly_bandwidth"`
+	NumIntroPoints            *int    `json:"num_intro_points"`
+	VirtualPort               *int    `json:"virtual_port"`
 }
 
-// Disable disables the Tor service
-// POST /{api_version}/admin/server/tor/disable
-func (h *TorAdminHandler) Disable(w http.ResponseWriter, r *http.Request) {
-	// Update setting
-	if err := h.settingsModel.SetBool("tor.enabled", false); err != nil {
-		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/network/tor"), "flash.settings_saved", "flash.settings_save_failed", err)
-			return
-		}
-		log.Printf("tor admin: settings_update_failed: %v", err)
-		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", Translate(r, "errors.tor.settings_update_failed"))
-		return
-	}
-
-	// Stop Tor service
-	if err := h.torService.StopTorService(); err != nil {
-		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/network/tor"), "flash.settings_saved", "flash.settings_save_failed", err)
-			return
-		}
-		log.Printf("tor admin: stop_failed: %v", err)
-		RespondError(w, r, http.StatusInternalServerError, "TOR_STOP_FAILED", Translate(r, "errors.tor.stop_failed"))
-		return
-	}
-
-	if wantsFormSubmission(r) {
-		redirectAdminForm(w, r, adminPagePath(r, "/network/tor"), "flash.settings_saved", "flash.settings_save_failed", nil)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":      true,
-		"message": Translate(r, "success.tor.service_stopped"),
-	})
-}
-
-// UpdateSettings handles PATCH /server/tor per AI.md spec
-// Accepts {"enabled": bool} to enable/disable Tor
 func (h *TorAdminHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Enabled *bool `json:"enabled"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		RespondError(w, r, http.StatusBadRequest, "INVALID_REQUEST", Translate(r, "errors.common.invalid_request_body"))
+	patch, ok := decodeTorSettingsPatch(w, r)
+	if !ok {
 		return
 	}
-
-	if req.Enabled != nil {
-		if *req.Enabled {
-			h.Enable(w, r)
-		} else {
-			h.Disable(w, r)
+	if patch == (torSettingsPatch{}) {
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, "at least one Tor setting is required")
+		return
+	}
+	next, ok := mergeTorSettingsPatch(w, r, patch)
+	if !ok {
+		return
+	}
+	if validationErrors := config.ValidateTorConfig(next); len(validationErrors) > 0 {
+		RespondError(w, r, http.StatusUnprocessableEntity, ErrValidationFailed, "Tor settings are invalid", map[string]interface{}{"errors": validationErrors})
+		return
+	}
+	if errors := config.UpdateTorConfig(next); len(errors) > 0 {
+		RespondError(w, r, http.StatusInternalServerError, ErrInternal, "Tor settings could not be saved", map[string]interface{}{"errors": errors})
+		return
+	}
+	h.torService.SetConfig(next)
+	status := h.torService.GetStatus()
+	if h.torService.IsRunning() {
+		if err := h.torService.Restart(); err != nil {
+			RespondError(w, r, http.StatusBadGateway, ErrExternalService, "Tor settings were saved but the process did not restart")
+			return
 		}
+		status = h.torService.GetStatus()
+	}
+	RespondSuccess(w, r, "Configuration saved", map[string]interface{}{"success": true, "status": status})
+}
+
+func (h *TorAdminHandler) ValidateConfig(w http.ResponseWriter, r *http.Request) {
+	patch, ok := decodeTorSettingsPatch(w, r)
+	if !ok {
 		return
 	}
+	next, ok := mergeTorSettingsPatch(w, r, patch)
+	if !ok {
+		return
+	}
+	validationErrors := config.ValidateTorConfig(next)
+	RespondSuccess(w, r, "", map[string]interface{}{"valid": len(validationErrors) == 0, "errors": validationErrors})
+}
 
-	RespondError(w, r, http.StatusBadRequest, "INVALID_REQUEST", Translate(r, "errors.common.no_settings_to_update"))
+func decodeTorSettingsPatch(w http.ResponseWriter, r *http.Request) (torSettingsPatch, bool) {
+	var patch torSettingsPatch
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&patch); err != nil {
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.common.invalid_request_body"))
+		return torSettingsPatch{}, false
+	}
+	return patch, true
+}
+
+func mergeTorSettingsPatch(w http.ResponseWriter, r *http.Request, patch torSettingsPatch) (config.TorConfig, bool) {
+	current := config.GetGlobalConfig()
+	if current == nil {
+		RespondError(w, r, http.StatusInternalServerError, ErrInternal, "Tor configuration is unavailable")
+		return config.TorConfig{}, false
+	}
+	next := current.Server.Tor
+	if patch.Binary != nil {
+		next.Binary = strings.TrimSpace(*patch.Binary)
+	}
+	if patch.Expose != nil {
+		next.Expose = *patch.Expose
+	}
+	if patch.ContactEmail != nil {
+		next.ContactEmail = strings.TrimSpace(*patch.ContactEmail)
+	}
+	if patch.UseNetwork != nil {
+		next.UseNetwork = *patch.UseNetwork
+	}
+	if patch.AllowUserPreference != nil {
+		next.AllowUserPreference = *patch.AllowUserPreference
+	}
+	if patch.MaxCircuits != nil {
+		next.MaxCircuits = *patch.MaxCircuits
+	}
+	if patch.StartupTimeout != nil {
+		next.StartupTimeout = *patch.StartupTimeout
+	}
+	if patch.CircuitTimeout != nil {
+		next.CircuitTimeout = *patch.CircuitTimeout
+	}
+	if patch.BootstrapTimeout != nil {
+		next.BootstrapTimeout = *patch.BootstrapTimeout
+	}
+	if patch.SafeLogging != nil {
+		next.SafeLogging = *patch.SafeLogging
+	}
+	if patch.MaxStreamsPerCircuit != nil {
+		next.MaxStreamsPerCircuit = *patch.MaxStreamsPerCircuit
+	}
+	if patch.CloseCircuitOnStreamLimit != nil {
+		next.CloseCircuitOnStreamLimit = *patch.CloseCircuitOnStreamLimit
+	}
+	if patch.BandwidthRate != nil {
+		next.BandwidthRate = strings.TrimSpace(*patch.BandwidthRate)
+	}
+	if patch.BandwidthBurst != nil {
+		next.BandwidthBurst = strings.TrimSpace(*patch.BandwidthBurst)
+	}
+	if patch.MaxMonthlyBandwidth != nil {
+		next.MaxMonthlyBandwidth = strings.TrimSpace(*patch.MaxMonthlyBandwidth)
+	}
+	if patch.NumIntroPoints != nil {
+		next.NumIntroPoints = *patch.NumIntroPoints
+	}
+	if patch.VirtualPort != nil {
+		next.VirtualPort = *patch.VirtualPort
+	}
+	return next, true
 }
 
 // Regenerate regenerates the .onion address

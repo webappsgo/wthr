@@ -3,13 +3,17 @@ package handler
 import (
 	"context"
 	"fmt"
+	htmltemplate "html/template"
 	"net/http"
 	"net/mail"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/microcosm-cc/bluemonday"
+	"github.com/russross/blackfriday/v2"
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
@@ -34,6 +38,95 @@ func SetBuildInfo(version, buildDate, commitID string) {
 	CommitID = commitID
 }
 
+func renderOperatorPageContent(content config.OperatorPageContentConfig, r *http.Request) htmltemplate.HTML {
+	body := operatorSource(content.Body, r)
+	if strings.TrimSpace(body) == "" {
+		return ""
+	}
+	var rendered []byte
+	switch strings.ToLower(content.Format) {
+	case "html":
+		rendered = []byte(body)
+	case "md", "markdown":
+		rendered = blackfriday.Run([]byte(body))
+	case "txt":
+		rendered = []byte("<pre>" + htmltemplate.HTMLEscapeString(body) + "</pre>")
+	default:
+		return ""
+	}
+	return htmltemplate.HTML(bluemonday.UGCPolicy().SanitizeBytes(rendered))
+}
+
+func operatorSource(body interface{}, r *http.Request) string {
+	switch value := body.(type) {
+	case string:
+		return value
+	case map[string]string:
+		language := reqctx.GetString(r.Context(), "lang")
+		if text := value[language]; text != "" {
+			return text
+		}
+		if cfg := config.GetGlobalConfig(); cfg != nil {
+			if text := value[cfg.Server.I18n.DefaultLanguage]; text != "" {
+				return text
+			}
+		}
+		if text := value["default"]; text != "" {
+			return text
+		}
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		if len(keys) > 0 {
+			return value[keys[0]]
+		}
+	case map[string]interface{}:
+		language := reqctx.GetString(r.Context(), "lang")
+		if text, ok := value[language].(string); ok {
+			return text
+		}
+		if cfg := config.GetGlobalConfig(); cfg != nil {
+			if text, ok := value[cfg.Server.I18n.DefaultLanguage].(string); ok {
+				return text
+			}
+		}
+		if text, ok := value["default"].(string); ok {
+			return text
+		}
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		if len(keys) > 0 {
+			if text, ok := value[keys[0]].(string); ok {
+				return text
+			}
+		}
+	}
+	return ""
+}
+
+func pageContentFormat(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "html":
+		return "html"
+	case "txt", "text":
+		return "text"
+	default:
+		return "markdown"
+	}
+}
+
+func helpContent(cfg *config.AppConfig, r *http.Request) string {
+	if cfg != nil && strings.TrimSpace(cfg.Server.Pages.Help.Content) != "" {
+		return cfg.Server.Pages.Help.Content
+	}
+	return "# " + Translate(r, "help.heading") + "\n\n" + Translate(r, "help.quick_start_intro")
+}
+
 // pageServerData builds the template "server" map for pages that add their own fields.
 // util.TemplateData lets caller keys win outright, so a page-supplied map would drop
 // the shared chrome context (language, theme, SEO) unless it starts from the
@@ -45,40 +138,51 @@ func pageServerData(r *http.Request, extra map[string]interface{}) map[string]in
 		apiPath = cfg.GetAPIPath()
 	}
 	data := map[string]interface{}{
-		"Title":            ctx.Title,
-		"Tagline":          ctx.Tagline,
-		"Description":      ctx.Description,
-		"Version":          ctx.Version,
-		"GitOrg":           ctx.GitOrg,
-		"GitRepo":          ctx.GitRepo,
-		"Lang":             ctx.Lang,
-		"ThemeClass":       ctx.ThemeClass,
-		"Theme":            ctx.Theme,
-		"Keywords":         ctx.Keywords,
-		"Author":           ctx.Author,
-		"OGImage":          ctx.OGImage,
-		"TwitterHandle":    ctx.TwitterHandle,
-		"Logo":             ctx.Logo,
-		"Favicon":          ctx.Favicon,
-		"TitleSeparator":   ctx.TitleSeparator,
-		"Canonical":        ctx.Canonical,
-		"Noindex":          ctx.Noindex,
-		"OGEnabled":        ctx.OGEnabled,
-		"OGType":           ctx.OGType,
-		"OGSiteName":       ctx.OGSiteName,
-		"TwitterEnabled":   ctx.TwitterEnabled,
-		"TwitterCard":      ctx.TwitterCard,
-		"TwitterCreator":   ctx.TwitterCreator,
-		"MetaTags":         ctx.MetaTags,
-		"VerifyGoogle":     ctx.VerifyGoogle,
-		"VerifyBing":       ctx.VerifyBing,
-		"VerifyYandex":     ctx.VerifyYandex,
-		"VerifyBaidu":      ctx.VerifyBaidu,
-		"VerifyPinterest":  ctx.VerifyPinterest,
-		"VerifyFacebook":   ctx.VerifyFacebook,
-		"TrackingHTML":     ctx.TrackingHTML,
-		"TrackingNoscript": ctx.TrackingNoscript,
-		"APIPath":          apiPath,
+		"Title":                  ctx.Title,
+		"Tagline":                ctx.Tagline,
+		"Description":            ctx.Description,
+		"Version":                ctx.Version,
+		"GitOrg":                 ctx.GitOrg,
+		"GitRepo":                ctx.GitRepo,
+		"Lang":                   ctx.Lang,
+		"ThemeClass":             ctx.ThemeClass,
+		"AccentCSS":              ctx.AccentCSS,
+		"Theme":                  ctx.Theme,
+		"Keywords":               ctx.Keywords,
+		"Author":                 ctx.Author,
+		"OGImage":                ctx.OGImage,
+		"TwitterHandle":          ctx.TwitterHandle,
+		"Logo":                   ctx.Logo,
+		"Favicon":                ctx.Favicon,
+		"TitleSeparator":         ctx.TitleSeparator,
+		"Canonical":              ctx.Canonical,
+		"Noindex":                ctx.Noindex,
+		"OGEnabled":              ctx.OGEnabled,
+		"OGType":                 ctx.OGType,
+		"OGSiteName":             ctx.OGSiteName,
+		"TwitterEnabled":         ctx.TwitterEnabled,
+		"TwitterCard":            ctx.TwitterCard,
+		"TwitterCreator":         ctx.TwitterCreator,
+		"MetaTags":               ctx.MetaTags,
+		"VerifyGoogle":           ctx.VerifyGoogle,
+		"VerifyBing":             ctx.VerifyBing,
+		"VerifyYandex":           ctx.VerifyYandex,
+		"VerifyBaidu":            ctx.VerifyBaidu,
+		"VerifyPinterest":        ctx.VerifyPinterest,
+		"VerifyFacebook":         ctx.VerifyFacebook,
+		"TrackingHTML":           ctx.TrackingHTML,
+		"TrackingNoscript":       ctx.TrackingNoscript,
+		"HasConsentCookie":       ctx.HasConsentCookie,
+		"ConsentRequired":        r.URL.Query().Get("consent_required") == "1",
+		"ConsentMessage":         ctx.ConsentMessage,
+		"ConsentPolicyURL":       ctx.ConsentPolicyURL,
+		"ConsentPolicyText":      ctx.ConsentPolicyText,
+		"ConsentDeclineText":     ctx.ConsentDeclineText,
+		"ConsentAcceptText":      ctx.ConsentAcceptText,
+		"ConsentShowPreferences": ctx.ConsentShowPreferences,
+		"ConsentPreferencesText": ctx.ConsentPreferencesText,
+		"ConsentDataSold":        ctx.ConsentDataSold,
+		"APIPath":                apiPath,
 	}
 	for key, value := range extra {
 		data[key] = value
@@ -121,7 +225,8 @@ func ShowAboutPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 		onionAddress := settingsModel.GetString("tor.onion_address", "")
 
 		data := map[string]interface{}{
-			"page": "about",
+			"page":           "about",
+			"operator_about": renderOperatorPageContent(cfg.Server.Branding.Content.About, r),
 			"server": pageServerData(r, map[string]interface{}{
 				"Title":       cfg.Server.Branding.Title,
 				"Description": cfg.Server.Branding.Description,
@@ -168,7 +273,8 @@ func ShowPrivacyPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc
 			ccpaOptedOut = true
 		}
 		data := map[string]interface{}{
-			"page": "privacy",
+			"page":             "privacy",
+			"operator_privacy": renderOperatorPageContent(cfg.Server.Branding.Content.Privacy, r),
 			"server": pageServerData(r, map[string]interface{}{
 				"Title":     brandTitle,
 				"BuildDate": BuildDate,
@@ -278,7 +384,8 @@ func ShowContactPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc
 func ShowHelpPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		data := map[string]interface{}{
-			"page": "help",
+			"page":          "help",
+			"operator_help": renderOperatorPageContent(config.OperatorPageContentConfig{Format: "md", Body: cfg.Server.Pages.Help.Content}, r),
 			"server": pageServerData(r, map[string]interface{}{
 				"Title": cfg.Server.Branding.Title,
 				"I2P":   buildI2PPageData(cfg),
@@ -296,7 +403,8 @@ func ShowHelpPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 func ShowTermsPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		data := map[string]interface{}{
-			"page": "terms",
+			"page":           "terms",
+			"operator_terms": renderOperatorPageContent(cfg.Server.Branding.Content.Terms, r),
 			"server": pageServerData(r, map[string]interface{}{
 				"Title":     cfg.Server.Branding.Title,
 				"BuildDate": BuildDate,
@@ -377,14 +485,13 @@ func dataSourceAttribution(r *http.Request) []map[string]interface{} {
 	}
 }
 
-// geoipAttribution returns the PART 20 DB-IP notice. The link text and the URL
-// are separate fields so the HTML page can wrap the text in an anchor and the
-// API can carry both as plain values.
+// geoipAttribution returns the PART 20 DB-IP notice with its required English
+// link text and a localized heading.
 func geoipAttribution(r *http.Request) map[string]interface{} {
 	return map[string]interface{}{
 		"heading": Translate(r, "about.attribution_heading"),
 		"link":    "https://db-ip.com/",
-		"text":    Translate(r, "about.attribution_geoip_link"),
+		"text":    "IP Geolocation by DB-IP",
 	}
 }
 
@@ -394,6 +501,12 @@ func GetAboutAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 		settingsModel := &model.SettingsModel{Store: database.GetServerStore()}
 		torEnabled := settingsModel.GetBool("tor.enabled", false)
 		onionAddress := settingsModel.GetString("tor.onion_address", "")
+		content := operatorSource(cfg.Server.Branding.Content.About.Body, r)
+		format := pageContentFormat(cfg.Server.Branding.Content.About.Format)
+		if strings.TrimSpace(content) == "" {
+			format = "markdown"
+			content = "# " + cfg.Server.Branding.Title + "\n\n" + strings.TrimSpace(cfg.Server.Branding.Tagline+"\n\n"+cfg.Server.Branding.Description)
+		}
 
 		RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{
 			"title":       cfg.Server.Branding.Title,
@@ -423,6 +536,8 @@ func GetAboutAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 				"enabled":       torEnabled,
 				"onion_address": onionAddress,
 			},
+			"content": content,
+			"format":  format,
 		})
 	}
 }
@@ -445,8 +560,22 @@ func GetPrivacyAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 			dataUsage = privacy.Content.DataUsageIfSold
 		}
 		consentMessage := privacy.Consent.Message
-		if privacy.Data.Sold {
+		if privacy.Data.Sold && strings.TrimSpace(privacy.Consent.MessageIfSold) != "" {
 			consentMessage = privacy.Consent.MessageIfSold
+		}
+		if strings.TrimSpace(consentMessage) == "" {
+			key := "privacy.consent.message"
+			if privacy.Data.Sold {
+				key = "privacy.consent.message_sold"
+			}
+			consentMessage = Translate(r, key)
+			if consentMessage == key {
+				defaultConsent := config.DefaultPrivacyConfig().Consent
+				consentMessage = defaultConsent.Message
+				if privacy.Data.Sold {
+					consentMessage = defaultConsent.MessageIfSold
+				}
+			}
 		}
 		services := make([]map[string]interface{}, 0, len(privacy.ThirdParty.Services))
 		for _, service := range privacy.ThirdParty.Services {
@@ -492,7 +621,9 @@ func GetPrivacyAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 				"data_security":   privacy.Content.DataSecurity,
 				"consent_message": consentMessage,
 			},
-			"contact": util.BuildURL(r, "/server/security"),
+			"contact":          util.BuildURL(r, "/server/security"),
+			"operator_content": operatorSource(cfg.Server.Branding.Content.Privacy.Body, r),
+			"operator_format":  pageContentFormat(cfg.Server.Branding.Content.Privacy.Format),
 		}
 		if privacy.Data.Sold {
 			ccpaOptedOut := false
@@ -553,6 +684,8 @@ func GetHelpAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 				{"question": Translate(r, "help.faq_alerts_question"), "answer": Translate(r, "help.faq_alerts_answer")},
 				{"question": Translate(r, "help.faq_location_question"), "answer": Translate(r, "help.faq_location_answer1")},
 			},
+			"content": helpContent(cfg, r),
+			"format":  "markdown",
 		}
 
 		if torEnabled && onionAddress != "" {
@@ -570,9 +703,17 @@ func GetHelpAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 // The sections mirror the HTML page and come from the locale files.
 func GetTermsAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		content := operatorSource(cfg.Server.Branding.Content.Terms.Body, r)
+		format := pageContentFormat(cfg.Server.Branding.Content.Terms.Format)
+		if strings.TrimSpace(content) == "" {
+			format = "markdown"
+			content = "# " + Translate(r, "terms.page_title") + "\n\n" + Translate(r, "terms.acceptance_text")
+		}
 		RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{
 			"title":        Translate(r, "terms.page_title"),
 			"last_updated": BuildDate,
+			"content":      content,
+			"format":       format,
 			"sections": []map[string]interface{}{
 				{"title": Translate(r, "terms.acceptance_title"), "content": Translate(r, "terms.acceptance_text")},
 				{"title": Translate(r, "terms.description_title"), "content": Translate(r, "terms.description_text")},

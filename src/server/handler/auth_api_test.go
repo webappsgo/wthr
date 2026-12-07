@@ -152,9 +152,7 @@ func TestHandleAPILogin(t *testing.T) {
 		h := newAuthAPITestHandler(t)
 		userID := seedAuthUser(t, h.DB, "apiuser3", "apiuser3@example.com", "correcthorse123")
 		secret := "JBSWY3DPEHPK3PXP"
-		if _, err := h.DB.Exec(`UPDATE users SET two_factor_enabled = 1, two_factor_secret = ? WHERE id = ?`, secret, userID); err != nil {
-			t.Fatalf("enable 2fa: %v", err)
-		}
+		seedActiveUserTOTP(t, h.DB, userID, secret)
 
 		r, w := newAuthAPITestRequest(t, http.MethodPost, "/api/v1/server/auth/login", APILoginRequest{
 			Identifier: "apiuser3",
@@ -286,9 +284,7 @@ func TestHandleAPI2FA(t *testing.T) {
 	setupPending := func(t *testing.T, h *AuthAPIHandler) (userID int64, pendingToken string) {
 		t.Helper()
 		userID = seedAuthUser(t, h.DB, "twofauser", "twofauser@example.com", "correcthorse123")
-		if _, err := h.DB.Exec(`UPDATE users SET two_factor_enabled = 1, two_factor_secret = ? WHERE id = ?`, secret, userID); err != nil {
-			t.Fatalf("enable 2fa: %v", err)
-		}
+		seedActiveUserTOTP(t, h.DB, userID, secret)
 		pending, err := createPendingTwoFactorSession(h.DB, userID)
 		if err != nil {
 			t.Fatalf("create pending session: %v", err)
@@ -349,9 +345,7 @@ func TestHandleAPIRecoveryUse(t *testing.T) {
 	t.Run("valid recovery key completes login", func(t *testing.T) {
 		h := newAuthAPITestHandler(t)
 		userID := seedAuthUser(t, h.DB, "recoveryuser", "recoveryuser@example.com", "correcthorse123")
-		if _, err := h.DB.Exec(`UPDATE users SET two_factor_enabled = 1, two_factor_secret = 'JBSWY3DPEHPK3PXP' WHERE id = ?`, userID); err != nil {
-			t.Fatalf("enable 2fa: %v", err)
-		}
+		seedActiveUserTOTP(t, h.DB, userID, "JBSWY3DPEHPK3PXP")
 		keys, err := (&models.RecoveryKeyModel{Store: storeForDB(h.DB)}).GenerateRecoveryKeys(int(userID))
 		if err != nil || len(keys) == 0 {
 			t.Fatalf("generate recovery keys: %v", err)
@@ -432,11 +426,8 @@ func TestHandleAPIRefresh(t *testing.T) {
 	})
 }
 
-// TestHandleAPIVerifyEmail covers the success path, the invalid-token 400,
-// and documents a real production bug (see BUG note below): a genuine DB
-// failure while marking the account verified is misreported as a 400
-// instead of a 500 because the handler compares against a capitalized
-// error string that the underlying function never produces.
+// TestHandleAPIVerifyEmail covers successful verification, invalid tokens,
+// and internal database failures.
 func TestHandleAPIVerifyEmail(t *testing.T) {
 	t.Run("valid token marks the account verified", func(t *testing.T) {
 		h := newAuthAPITestHandler(t)
@@ -451,8 +442,8 @@ func TestHandleAPIVerifyEmail(t *testing.T) {
 		//
 		// The token column holds the SHA-256 hash, never the raw token, so the
 		// fixture must store what CreateVerification would have stored.
-		if _, err := h.DB.Exec(`INSERT INTO email_verifications (user_id, email, token, expires_at) VALUES (?, ?, ?, datetime('now','+1 hour'))`,
-			userID, "verifyuser@example.com", models.HashAPIToken("good-token")); err != nil {
+		if _, err := h.DB.Exec(`INSERT INTO email_verifications (user_id, email, token_hash, token, expires_at) VALUES (?, ?, ?, ?, datetime('now','+1 hour'))`,
+			userID, "verifyuser@example.com", models.HashAPIToken("good-token"), models.HashAPIToken("good-token")); err != nil {
 			t.Fatalf("seed verification row: %v", err)
 		}
 
@@ -480,19 +471,11 @@ func TestHandleAPIVerifyEmail(t *testing.T) {
 		}
 	})
 
-	// BUG: auth_api.go VerifyAPIUserEmail (~line 491) returns
-	// fmt.Errorf("failed to verify email") (lowercase) on a DB UPDATE
-	// failure, but HandleAPIVerifyEmail (auth_api.go:1001) compares
-	// err.Error() == "Failed to verify email" (capitalized). The
-	// case mismatch means the branch never triggers, so a genuine
-	// database failure is reported as 400 Bad Request instead of the
-	// correct 500 Internal Server Error. This test encodes the CORRECT
-	// expected behavior and is expected to FAIL against current code.
-	t.Run("BUG: DB failure during verification should return 500, not 400", func(t *testing.T) {
+	t.Run("database failure during verification returns 500", func(t *testing.T) {
 		h := newAuthAPITestHandler(t)
 		userID := seedAuthUser(t, h.DB, "verifybuguser", "verifybuguser@example.com", "correcthorse123")
-		if _, err := h.DB.Exec(`INSERT INTO email_verifications (user_id, email, token, expires_at) VALUES (?, ?, ?, datetime('now','+1 hour'))`,
-			userID, "verifybuguser@example.com", models.HashAPIToken("bug-token")); err != nil {
+		if _, err := h.DB.Exec(`INSERT INTO email_verifications (user_id, email, token_hash, token, expires_at) VALUES (?, ?, ?, ?, datetime('now','+1 hour'))`,
+			userID, "verifybuguser@example.com", models.HashAPIToken("bug-token"), models.HashAPIToken("bug-token")); err != nil {
 			t.Fatalf("seed verification row: %v", err)
 		}
 		// Force the subsequent UPDATE users to fail by dropping the
@@ -505,7 +488,7 @@ func TestHandleAPIVerifyEmail(t *testing.T) {
 		h.HandleAPIVerifyEmail(w, r)
 
 		if w.Code != http.StatusInternalServerError {
-			t.Fatalf("KNOWN BUG (auth_api.go:1001): status = %d, want 500 for a DB failure; got body=%s", w.Code, w.Body.String())
+			t.Fatalf("status = %d, want 500 for a DB failure; body=%s", w.Code, w.Body.String())
 		}
 	})
 }
@@ -592,16 +575,7 @@ func TestHandleAPIPasswordReset(t *testing.T) {
 		}
 	})
 
-	// BUG: auth_api.go ResetAPIUserPassword (~line 592) returns
-	// fmt.Errorf("failed to reset password") (lowercase) on a DB UPDATE
-	// failure, but HandleAPIPasswordReset (auth_api.go:1080) compares
-	// against the capitalized "Failed to reset password" /
-	// "Failed to process password". The mismatch means a genuine
-	// database failure during password reset is reported as 400 Bad
-	// Request instead of 500 Internal Server Error. This test encodes
-	// the CORRECT expected behavior and is expected to FAIL against
-	// current code.
-	t.Run("BUG: DB failure during reset should return 500, not 400", func(t *testing.T) {
+	t.Run("database failure during reset returns 500", func(t *testing.T) {
 		h := newAuthAPITestHandler(t)
 		userID := seedAuthUser(t, h.DB, "resetbuguser", "resetbuguser@example.com", "oldpassword1")
 		seedResetRow(t, h, userID, "bug-reset-token")
@@ -616,7 +590,7 @@ func TestHandleAPIPasswordReset(t *testing.T) {
 		h.HandleAPIPasswordReset(w, r)
 
 		if w.Code != http.StatusInternalServerError {
-			t.Fatalf("KNOWN BUG (auth_api.go:1080): status = %d, want 500 for a DB failure; got body=%s", w.Code, w.Body.String())
+			t.Fatalf("status = %d, want 500 for a DB failure; body=%s", w.Code, w.Body.String())
 		}
 	})
 }
@@ -629,6 +603,34 @@ func TestHandleAPIPasswordReset(t *testing.T) {
 // handler's own reset writer stored the token in plaintext, which PART 11
 // forbids outright. Both sides now agree on the hash.
 func TestTokenHashingRoundTrip(t *testing.T) {
+	t.Run("pending notification email applies only after verification", func(t *testing.T) {
+		h := newAuthAPITestHandler(t)
+		userID := seedAuthUser(t, h.DB, "rtpending", "rtpending@example.com", "correcthorse123")
+		if _, err := h.DB.Exec(`UPDATE users SET notification_email = ?, notification_email_verified = 1 WHERE id = ?`, "old-notify@example.com", userID); err != nil {
+			t.Fatalf("seed notification email: %v", err)
+		}
+		verification, err := (&models.UserEmailVerificationModel{Store: storeForDB(h.DB)}).CreateVerificationForPurpose(userID, "new-notify@example.com", "notification")
+		if err != nil {
+			t.Fatalf("create notification email verification: %v", err)
+		}
+		var address string
+		if err := h.DB.QueryRow(`SELECT notification_email FROM users WHERE id = ?`, userID).Scan(&address); err != nil {
+			t.Fatalf("read pending address: %v", err)
+		}
+		if address != "old-notify@example.com" {
+			t.Fatalf("notification address changed before confirmation: %q", address)
+		}
+		if err := VerifyAPIUserEmail(h.DB, &APIVerifyEmailRequest{Token: verification.Token}); err != nil {
+			t.Fatalf("verify pending notification address: %v", err)
+		}
+		if err := h.DB.QueryRow(`SELECT notification_email FROM users WHERE id = ?`, userID).Scan(&address); err != nil {
+			t.Fatalf("read confirmed address: %v", err)
+		}
+		if address != "new-notify@example.com" {
+			t.Fatalf("confirmed notification address = %q, want new address", address)
+		}
+	})
+
 	t.Run("model-issued verification token is redeemable through the API", func(t *testing.T) {
 		h := newAuthAPITestHandler(t)
 		userID := seedAuthUser(t, h.DB, "rtverify", "rtverify@example.com", "correcthorse123")
@@ -665,6 +667,36 @@ func TestTokenHashingRoundTrip(t *testing.T) {
 		}
 		if !verified {
 			t.Fatalf("email_verified is still false after a successful verification")
+		}
+	})
+
+	t.Run("admin verification token updates only its matching admin owner", func(t *testing.T) {
+		h := newAuthAPITestHandler(t)
+		admin, err := (&models.AdminModel{Store: storeForDB(h.DB)}).CreateAdminAccount("rtverifyadmin", "old-admin@example.com", "correcthorse123", false)
+		if err != nil {
+			t.Fatalf("create admin: %v", err)
+		}
+		verification, err := (&models.UserEmailVerificationModel{Store: storeForDB(h.DB)}).CreateVerificationForOwner("admin", admin.ID, "new-admin@example.com", "account")
+		if err != nil {
+			t.Fatalf("create admin verification: %v", err)
+		}
+		if err := VerifyAPIUserEmail(h.DB, &APIVerifyEmailRequest{Token: verification.Token}); err != nil {
+			t.Fatalf("verify admin email: %v", err)
+		}
+		var email string
+		var verified bool
+		if err := h.DB.QueryRow(`SELECT email, email_verified FROM admins WHERE id = ?`, admin.ID).Scan(&email, &verified); err != nil {
+			t.Fatalf("read verified admin: %v", err)
+		}
+		if email != "new-admin@example.com" || !verified {
+			t.Fatalf("admin state = (%q, %v), want confirmed email", email, verified)
+		}
+		var userCount int
+		if err := h.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE email = ?`, "new-admin@example.com").Scan(&userCount); err != nil {
+			t.Fatal(err)
+		}
+		if userCount != 0 {
+			t.Fatalf("admin confirmation changed matching user rows: %d", userCount)
 		}
 	})
 
@@ -834,14 +866,11 @@ func TestVerifyAPIUserEmail_ExpiryComparedAsInstant(t *testing.T) {
 			if _, err := h.DB.Exec(`UPDATE users SET email_verified = 0 WHERE id = ?`, userID); err != nil {
 				t.Fatalf("reset verified flag: %v", err)
 			}
-			// VerifyAPIUserEmail looks the row up by models.HashAPIToken(token), the
-			// same way UserEmailVerificationModel.CreateVerification stores it
-			// (PART 11 forbids keeping a usable token at rest) - seeding the raw
-			// token here would never match and every case would fail closed.
+			// Store only the token hash, matching the production writer.
 			if _, err := h.DB.Exec(`
-				INSERT INTO email_verifications (user_id, email, token, expires_at)
-				VALUES (?, ?, ?, ?)
-			`, userID, "verifyzone@example.com", models.HashAPIToken(tc.token), tc.expiresAt); err != nil {
+				INSERT INTO email_verifications (user_id, email, token_hash, token, expires_at)
+				VALUES (?, ?, ?, ?, ?)
+			`, userID, "verifyzone@example.com", models.HashAPIToken(tc.token), models.HashAPIToken(tc.token), tc.expiresAt); err != nil {
 				t.Fatalf("seed verification row: %v", err)
 			}
 

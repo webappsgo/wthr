@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/webappsgo/wthr/src/common/display"
 )
@@ -77,8 +79,16 @@ func (s *SevereWeatherService) GetSevereWeather(latitude, longitude float64) (*S
 	return s.GetSevereWeatherWithDistance(latitude, longitude, 50)
 }
 
+func (s *SevereWeatherService) GetSevereWeatherContext(ctx context.Context, latitude, longitude float64) (*SevereWeatherData, error) {
+	return s.GetSevereWeatherWithDistanceContext(ctx, latitude, longitude, 50)
+}
+
 // GetSevereWeatherWithDistance fetches all severe weather data with custom distance filter
 func (s *SevereWeatherService) GetSevereWeatherWithDistance(latitude, longitude, maxMiles float64) (*SevereWeatherData, error) {
+	return s.GetSevereWeatherWithDistanceContext(context.Background(), latitude, longitude, maxMiles)
+}
+
+func (s *SevereWeatherService) GetSevereWeatherWithDistanceContext(ctx context.Context, latitude, longitude, maxMiles float64) (*SevereWeatherData, error) {
 	cacheKey := "all"
 	if latitude != 0 && longitude != 0 {
 		cacheKey = fmt.Sprintf("%.4f,%.4f,%.0f", latitude, longitude, maxMiles)
@@ -93,7 +103,7 @@ func (s *SevereWeatherService) GetSevereWeatherWithDistance(latitude, longitude,
 	s.cacheMutex.RUnlock()
 
 	// Fetch hurricanes from NOAA NHC (global)
-	hurricanes, err := s.fetchNOAAStorms("https://www.nhc.noaa.gov/CurrentStorms.json")
+	hurricanes, err := s.fetchNOAAStorms("https://www.nhc.noaa.gov/CurrentStorms.json", ctx)
 	if err != nil {
 		hurricanes = []Storm{}
 	}
@@ -107,43 +117,43 @@ func (s *SevereWeatherService) GetSevereWeatherWithDistance(latitude, longitude,
 	switch countryCode {
 	case "US":
 		// US: National Weather Service
-		nwsAlerts, err := s.fetchNWSAlerts()
+		nwsAlerts, err := s.fetchNWSAlerts(ctx)
 		if err == nil {
 			alerts = append(alerts, nwsAlerts...)
 		}
 	case "CA":
 		// Canada: Environment Canada alerts
-		caAlerts, err := s.fetchEnvironmentCanadaAlerts()
+		caAlerts, err := s.fetchEnvironmentCanadaAlerts(ctx)
 		if err == nil {
 			alerts = append(alerts, caAlerts...)
 		}
 	case "GB", "UK":
 		// UK: Met Office alerts
-		ukAlerts, err := s.fetchMetOfficeAlerts()
+		ukAlerts, err := s.fetchMetOfficeAlerts(ctx)
 		if err == nil {
 			alerts = append(alerts, ukAlerts...)
 		}
 	case "AU":
 		// Australia: Bureau of Meteorology
-		auAlerts, err := s.fetchAustraliaAlerts()
+		auAlerts, err := s.fetchAustraliaAlerts(ctx)
 		if err == nil {
 			alerts = append(alerts, auAlerts...)
 		}
 	case "JP":
 		// Japan: JMA (Japan Meteorological Agency)
-		jpAlerts, err := s.fetchJapanAlerts()
+		jpAlerts, err := s.fetchJapanAlerts(ctx)
 		if err == nil {
 			alerts = append(alerts, jpAlerts...)
 		}
 	case "MX":
 		// Mexico: CONAGUA (National Water Commission)
-		mxAlerts, err := s.fetchMexicoAlerts()
+		mxAlerts, err := s.fetchMexicoAlerts(ctx)
 		if err == nil {
 			alerts = append(alerts, mxAlerts...)
 		}
 	default:
 		// For other countries, fetch from US NWS (might have some global coverage)
-		nwsAlerts, err := s.fetchNWSAlerts()
+		nwsAlerts, err := s.fetchNWSAlerts(ctx)
 		if err == nil {
 			alerts = append(alerts, nwsAlerts...)
 		}
@@ -205,8 +215,12 @@ func (s *SevereWeatherService) GetSevereWeatherWithDistance(latitude, longitude,
 }
 
 // fetchNOAAStorms fetches storm data from NOAA API
-func (s *SevereWeatherService) fetchNOAAStorms(url string) ([]Storm, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
+func (s *SevereWeatherService) fetchNOAAStorms(url string, requestContexts ...context.Context) ([]Storm, error) {
+	ctx := context.Background()
+	if len(requestContexts) > 0 && requestContexts[0] != nil {
+		ctx = requestContexts[0]
+	}
+	client := NewOutboundHTTPClient(ctx, 10*time.Second)
 	resp, err := client.Get(url)
 	if err != nil {
 		return nil, err
@@ -275,11 +289,11 @@ func (s *SevereWeatherService) fetchNOAAStorms(url string) ([]Storm, error) {
 }
 
 // fetchNWSAlerts fetches alerts from National Weather Service API
-func (s *SevereWeatherService) fetchNWSAlerts() ([]Alert, error) {
+func (s *SevereWeatherService) fetchNWSAlerts(ctx context.Context) ([]Alert, error) {
 	// NWS API endpoint for active alerts
 	url := "https://api.weather.gov/alerts/active?status=actual&message_type=alert"
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := NewOutboundHTTPClient(ctx, 10*time.Second)
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, err
@@ -638,7 +652,7 @@ func (s *SevereWeatherService) getCountryFromCoordinates(lat, lon float64) strin
 }
 
 // fetchEnvironmentCanadaAlerts fetches alerts from Environment Canada
-func (s *SevereWeatherService) fetchEnvironmentCanadaAlerts() ([]Alert, error) {
+func (s *SevereWeatherService) fetchEnvironmentCanadaAlerts(ctx context.Context) ([]Alert, error) {
 	// Environment Canada national alert feed
 	// Using multiple provincial feeds for comprehensive coverage
 	// Alberta
@@ -669,7 +683,7 @@ func (s *SevereWeatherService) fetchEnvironmentCanadaAlerts() ([]Alert, error) {
 	for _, province := range provinces {
 		url := fmt.Sprintf("https://weather.gc.ca/rss/warning/%s", province)
 
-		client := &http.Client{Timeout: 10 * time.Second}
+		client := NewOutboundHTTPClient(ctx, 10*time.Second)
 		req, err := http.NewRequest("GET", url, nil)
 		if err != nil {
 			// Skip this province on error
@@ -767,11 +781,11 @@ func extractAreaFromTitle(title string) string {
 }
 
 // fetchMetOfficeAlerts fetches alerts from UK Met Office
-func (s *SevereWeatherService) fetchMetOfficeAlerts() ([]Alert, error) {
+func (s *SevereWeatherService) fetchMetOfficeAlerts(ctx context.Context) ([]Alert, error) {
 	// UK Met Office warnings RSS feed - national warnings
 	url := "https://www.metoffice.gov.uk/public/data/PWSCache/WarningsRSS/Region/UK"
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := NewOutboundHTTPClient(ctx, 10*time.Second)
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		fmt.Printf("%s UK Met Office: Request error: %v\n", display.Emoji("⚠️", "WARNING:"), err)
@@ -886,11 +900,11 @@ func extractUKArea(title string) string {
 }
 
 // fetchAustraliaAlerts fetches alerts from Australian Bureau of Meteorology
-func (s *SevereWeatherService) fetchAustraliaAlerts() ([]Alert, error) {
+func (s *SevereWeatherService) fetchAustraliaAlerts(ctx context.Context) ([]Alert, error) {
 	// Australian BOM national warnings feed
 	url := "http://www.bom.gov.au/fwo/IDZ00059.warnings_national.xml"
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := NewOutboundHTTPClient(ctx, 10*time.Second)
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		fmt.Printf("%s Australia BOM: Request error: %v\n", display.Emoji("⚠️", "WARNING:"), err)
@@ -1001,36 +1015,40 @@ func (s *SevereWeatherService) fetchAustraliaAlerts() ([]Alert, error) {
 
 // extractAustraliaArea extracts state/region from BOM warning title
 func extractAustraliaArea(title string) string {
-	states := []string{"NSW", "QLD", "VIC", "TAS", "SA", "WA", "NT", "ACT"}
-	for _, state := range states {
-		if strings.Contains(strings.ToUpper(title), state) {
-			return state
+	upperTitle := strings.ToUpper(title)
+	fullNames := []struct {
+		name string
+		code string
+	}{
+		{"New South Wales", "NSW"},
+		{"Queensland", "QLD"},
+		{"Victoria", "VIC"},
+		{"Tasmania", "TAS"},
+		{"South Australia", "SA"},
+		{"Western Australia", "WA"},
+		{"Northern Territory", "NT"},
+	}
+	for _, state := range fullNames {
+		if strings.Contains(upperTitle, strings.ToUpper(state.name)) {
+			return state.code
 		}
 	}
-	// Try full state names
-	if strings.Contains(title, "New South Wales") {
-		return "NSW"
-	} else if strings.Contains(title, "Queensland") {
-		return "QLD"
-	} else if strings.Contains(title, "Victoria") {
-		return "VIC"
-	} else if strings.Contains(title, "Tasmania") {
-		return "TAS"
-	} else if strings.Contains(title, "South Australia") {
-		return "SA"
-	} else if strings.Contains(title, "Western Australia") {
-		return "WA"
-	} else if strings.Contains(title, "Northern Territory") {
-		return "NT"
+	for _, token := range strings.FieldsFunc(upperTitle, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		switch token {
+		case "NSW", "QLD", "VIC", "TAS", "SA", "WA", "NT", "ACT":
+			return token
+		}
 	}
 	return "Australia"
 }
 
 // fetchJapanAlerts fetches alerts from Japan Meteorological Agency
-func (s *SevereWeatherService) fetchJapanAlerts() ([]Alert, error) {
+func (s *SevereWeatherService) fetchJapanAlerts(ctx context.Context) ([]Alert, error) {
 	const url = "https://www.jma.go.jp/bosai/warning/data/r8/map.json"
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := NewOutboundHTTPClient(ctx, 10*time.Second)
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create JMA warning request: %w", err)
@@ -1260,11 +1278,11 @@ func mapJapaneseSeverity(warningType, status string) string {
 }
 
 // fetchMexicoAlerts fetches alerts from Mexican weather services
-func (s *SevereWeatherService) fetchMexicoAlerts() ([]Alert, error) {
+func (s *SevereWeatherService) fetchMexicoAlerts(ctx context.Context) ([]Alert, error) {
 	// CONAGUA/SMN alert feed
 	url := "https://smn.conagua.gob.mx/tools/RESOURCES/AlertasTempranasdePronosticos.xml"
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := NewOutboundHTTPClient(ctx, 10*time.Second)
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		fmt.Printf("%s Mexico CONAGUA: Request error: %v\n", display.Emoji("⚠️", "WARNING:"), err)

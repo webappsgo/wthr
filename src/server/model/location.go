@@ -137,8 +137,7 @@ func (m *LocationModel) ToggleAlerts(id int, enabled bool) error {
 
 // DeleteSavedLocation deletes a location
 func (m *LocationModel) DeleteSavedLocation(id int) error {
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, "DELETE FROM user_saved_locations WHERE id = ?", id)
-	return err
+	return database.DeleteSavedLocation(context.Background(), m.getDB(), int64(id))
 }
 
 // Count returns the number of locations for a user

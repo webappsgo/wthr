@@ -19,7 +19,7 @@ func TestLanguageSelectorIsLimitedToPublicPreferencesPage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read public preferences template: %v", err)
 	}
-	if !strings.Contains(string(preferences), "<select id=\"preferences-lang\" name=\"lang\"") {
+	if !strings.Contains(string(preferences), `id="preferences-lang" name="lang"`) {
 		t.Fatal("public preferences page does not contain the language selector")
 	}
 	if !strings.Contains(string(preferences), "id=\"language\"") {

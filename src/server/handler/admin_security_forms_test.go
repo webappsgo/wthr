@@ -22,7 +22,7 @@ func TestSaveSecuritySettingsForm(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"security.csp", "security.cors_enabled", "security.cors_origins", "security.cors_methods", "security.cors_headers", "security.cors_credentials", "security.cors_max_age", "rate_limit.enabled", "rate_limit.global", "rate_limit.per_ip", "rate_limit.api", "rate_limit.admin", "security.session_timeout", "security.max_login_attempts", "security.lockout_duration"} {
+	for _, key := range []string{"security.csp", "security.cors_enabled", "security.cors_origins", "security.cors_methods", "security.cors_headers", "security.cors_credentials", "security.cors_max_age", "security.session_timeout", "security.max_login_attempts", "security.lockout_duration"} {
 		if err := (&model.SettingsModel{}).SetString(key, "old"); err != nil {
 			t.Fatal(err)
 		}

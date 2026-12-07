@@ -24,7 +24,7 @@ pipeline {
         REGISTRY = "ghcr.io/${PROJECT_ORG}/${PROJECT_NAME}"
 
         // ----- GITEA / FORGEJO (self-hosted) -----
-        // GIT_FQDN = 'git.example.com'  // Your Gitea/Forgejo domain
+        // GIT_FQDN = '<git-server-domain>'
         // GIT_TOKEN = credentials('gitea-token')  // Jenkins credentials ID
         // REGISTRY = "${GIT_FQDN}/${PROJECT_ORG}/${PROJECT_NAME}"
 
@@ -47,14 +47,14 @@ pipeline {
             steps {
                 script {
                     // Determine build type and version
-                    if (env.TAG_NAME) {
+                    if (env.TAG_NAME?.endsWith('-beta')) {
+                        // Beta build (tag YYYYMMDDHHMMSS-beta) - matches beta.yml
+                        env.BUILD_TYPE = 'beta'
+                        env.VERSION = env.TAG_NAME
+                    } else if (env.TAG_NAME) {
                         // Release build (tag push) - matches release.yml
                         env.BUILD_TYPE = 'release'
                         env.VERSION = env.TAG_NAME.replaceFirst('^v', '')
-                    } else if (env.BRANCH_NAME == 'beta') {
-                        // Beta build - matches beta.yml
-                        env.BUILD_TYPE = 'beta'
-                        env.VERSION = sh(script: 'date -u +"%Y%m%d%H%M%S"', returnStdout: true).trim() + '-beta'
                     } else if (env.BRANCH_NAME == 'main' || env.BRANCH_NAME == 'master') {
                         // Daily build - matches daily.yml
                         env.BUILD_TYPE = 'daily'
@@ -86,7 +86,7 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
+                            docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
@@ -96,7 +96,7 @@ pipeline {
                                 -e GOOS=linux \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                sh -c "go generate ./src/swagger && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-linux-amd64 ./src"
+                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-linux-amd64 ./src"
                         '''
                     }
                 }
@@ -104,7 +104,7 @@ pipeline {
                     agent { label 'arm64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
+                            docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
@@ -114,7 +114,7 @@ pipeline {
                                 -e GOOS=linux \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                sh -c "go generate ./src/swagger && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-linux-arm64 ./src"
+                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-linux-arm64 ./src"
                         '''
                     }
                 }
@@ -133,7 +133,7 @@ pipeline {
                                 -e GOOS=darwin \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                sh -c "go generate ./src/swagger && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-darwin-amd64 ./src"
+                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-darwin-amd64 ./src"
                         '''
                     }
                 }
@@ -151,7 +151,7 @@ pipeline {
                                 -e GOOS=darwin \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                sh -c "go generate ./src/swagger && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-darwin-arm64 ./src"
+                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-darwin-arm64 ./src"
                         '''
                     }
                 }
@@ -170,7 +170,7 @@ pipeline {
                                 -e GOOS=windows \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                sh -c "go generate ./src/swagger && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-windows-amd64.exe ./src"
+                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-windows-amd64.exe ./src"
                         '''
                     }
                 }
@@ -188,7 +188,7 @@ pipeline {
                                 -e GOOS=windows \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                sh -c "go generate ./src/swagger && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-windows-arm64.exe ./src"
+                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-windows-arm64.exe ./src"
                         '''
                     }
                 }
@@ -207,7 +207,7 @@ pipeline {
                                 -e GOOS=freebsd \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                sh -c "go generate ./src/swagger && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-freebsd-amd64 ./src"
+                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-freebsd-amd64 ./src"
                         '''
                     }
                 }
@@ -225,7 +225,7 @@ pipeline {
                                 -e GOOS=freebsd \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                sh -c "go generate ./src/swagger && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-freebsd-arm64 ./src"
+                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-freebsd-arm64 ./src"
                         '''
                     }
                 }
@@ -542,14 +542,31 @@ pipeline {
             agent { label 'amd64' }
             steps {
                 sh '''
-                    docker run --rm -it \
+                    docker run --rm -i \
                         --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
                         -v ${WORKSPACE}:/app \
                         -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                        -e PROJECT_NAME="${PROJECT_NAME}" \
+                        -e PROJECT_ORG="${PROJECT_ORG}" \
                         -w /app \
-                        casjaysdev/go:latest \
-                        go test -v -cover ./...
+                        casjaysdev/go:latest sh <<'CONTAINER_SCRIPT'
+                        set -eu
+                        export PROJECT_TMP_DIR="${TMPDIR:-/tmp}/${PROJECT_ORG}/${PROJECT_NAME}"
+                        mkdir -p "$PROJECT_TMP_DIR/runs"
+                        COVDIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${PROJECT_NAME}-XXXXXX")
+                        trap 'rm -r -- "$COVDIR"' EXIT
+                        mkdir "$COVDIR/data"
+                        mkdir "$COVDIR/generated-api"
+                        go run ./src/swagger/generate --output-dir "$COVDIR/generated-api"
+                        cmp src/swagger/openapi.json "$COVDIR/generated-api/openapi.json"
+                        cmp src/graphql/schema.graphql "$COVDIR/generated-api/schema.graphql"
+                        go test -timeout 30m -cover ./... -args -test.gocoverdir="$COVDIR/data"
+                        go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
+                        COVERAGE=$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%","",$3); print int($3)}')
+                        echo "Coverage: $COVERAGE%"
+                        test "$COVERAGE" -ge 60
+CONTAINER_SCRIPT
                 '''
             }
         }
@@ -578,7 +595,7 @@ pipeline {
             }
         }
 
-        // Beta Release - matches beta.yml (beta branch only)
+        // Beta Release - matches beta.yml (*-beta tag only)
         stage('Release: Beta') {
             agent { label 'amd64' }
             when {
@@ -616,7 +633,7 @@ pipeline {
             }
         }
 
-        // Docker - matches docker.yml (ALL branches and tags)
+        // Docker - matches docker.yml (main, version and beta tags)
         stage('Docker') {
             agent { label 'amd64' }
             steps {
@@ -630,9 +647,8 @@ pipeline {
                         tags += " -t ${REGISTRY}:latest"
                         tags += " -t ${REGISTRY}:${yymm}"
                     } else if (env.BUILD_TYPE == 'beta') {
-                        // Beta branch - beta, devel
+                        // *-beta tag - beta
                         tags += " -t ${REGISTRY}:beta"
-                        tags += " -t ${REGISTRY}:devel"
                     } else {
                         // All other branches - devel only
                         tags += " -t ${REGISTRY}:devel"
@@ -687,7 +703,7 @@ pipeline {
             }
         }
 
-        // Docker All-in-One - matches docker.yml build-aio (ALL branches and tags)
+        // Docker All-in-One - matches docker-aio.yml (main, version and beta tags)
         // AIO uses same repo with -aio tag suffix: {repo}:{tag}-aio
         stage('Docker AIO') {
             agent { label 'amd64' }
@@ -702,12 +718,10 @@ pipeline {
                         tags += " -t ${REGISTRY}:latest-aio"
                         tags += " -t ${REGISTRY}:${yymm}-aio"
                     } else if (env.BUILD_TYPE == 'beta') {
-                        // Beta branch - beta, devel
+                        // *-beta tag - beta
                         tags += " -t ${REGISTRY}:beta-aio"
-                        tags += " -t ${REGISTRY}:devel-aio"
                     } else {
-                        // All other branches - devel only
-                        tags += " -t ${REGISTRY}:devel-aio"
+                        // Other refs use the commit tag; no Dockerfile.dev.aio exists
                     }
 
                     // Login to container registry

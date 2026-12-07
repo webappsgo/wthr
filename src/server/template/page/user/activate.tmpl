@@ -1,0 +1,27 @@
+{{define "page/user/activate.tmpl"}}
+{{template "head" .}}
+{{template "header" .}}
+{{template "navbar" .}}
+<main id="main-content" class="site-main">
+  <div class="container container-md">
+    <div class="auth-container">
+      <section class="auth-card">
+        <header class="page-header">
+          <h1 class="page-title">{{t .server.Lang "verify.activate_account_title"}}</h1>
+        </header>
+        {{template "flash" .}}
+        <form method="post" action="/server/auth/activate/{{.activationToken}}" class="auth-form">
+          <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+          <div class="form-group">
+            <label class="form-group-label" for="activation-password">{{t .server.Lang "reset.password_new_password_label"}}</label>
+            <input class="input" id="activation-password" type="password" name="password" autocomplete="new-password" minlength="8" required>
+          </div>
+          <button class="btn btn-primary" type="submit">{{t .server.Lang "reset.password_submit_button"}}</button>
+        </form>
+      </section>
+    </div>
+  </div>
+</main>
+{{template "nav-panel" .}}
+{{template "footer" .}}
+{{end}}

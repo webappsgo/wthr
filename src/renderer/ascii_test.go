@@ -359,22 +359,7 @@ func TestRenderFull_QuietAndNoFooter(t *testing.T) {
 }
 
 // TestCapitalizeLocation covers title-casing and multi-part
-// comma-separated names.
-//
-// BUG (documented, not fixed — see final test report): the 2-letter
-// country/state code detection at src/renderer/ascii.go:88 is
-//
-//	if len(part) == 2 && strings.ToUpper(part) == part {
-//
-// which only matches a part that is ALREADY all-uppercase. A lowercase
-// input like "gb" fails this check (ToUpper("gb")=="GB" != "gb"), falls
-// through to the word-title-casing branch, and comes out as "Gb" instead
-// of "GB". The cases below assert the CURRENT (buggy) behavior for
-// lowercase codes, and one already-uppercase case to show the intended
-// behavior does work when the input happens to already be uppercase. If
-// the len==2 branch is ever fixed to be case-insensitive, update the
-// lowercase-input expectations below to "GB"/"NY, US" instead of deleting
-// this test.
+// comma-separated names while preserving common location codes.
 func TestCapitalizeLocation(t *testing.T) {
 	r := NewASCIIRenderer()
 
@@ -382,10 +367,10 @@ func TestCapitalizeLocation(t *testing.T) {
 		input string
 		want  string
 	}{
-		{"london, gb", "London, Gb"},             // BUG: want "London, GB"
-		{"new york, ny, us", "New York, Ny, Us"}, // BUG: want "New York, NY, US"
+		{"london, gb", "London, GB"},
+		{"new york, ny, us", "New York, NY, US"},
 		{"paris", "Paris"},
-		{"london, GB", "London, GB"}, // already-uppercase input is preserved correctly
+		{"london, GB", "London, GB"},
 	}
 
 	for _, tt := range tests {

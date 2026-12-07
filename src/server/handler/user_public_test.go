@@ -5,10 +5,18 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,7 +35,24 @@ func newUserPublicTestHandler(t *testing.T) (*UserPublicHandler, *sql.DB) {
 	t.Helper()
 	usersDB := newTestUsersDB(t)
 	setGlobalTestDualDB(t, newTestServerDB(t), usersDB)
-	return NewUserPublicHandler(storeForDB(usersDB)), usersDB
+	handler := NewUserPublicHandler(storeForDB(usersDB))
+	handler.avatarDir = t.TempDir()
+	return handler, usersDB
+}
+
+func validAvatarPNG(t *testing.T, width, height int) []byte {
+	t.Helper()
+	imageData := image.NewRGBA(image.Rect(0, 0, width, height))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			imageData.Set(x, y, color.RGBA{R: uint8(x), G: uint8(y), B: 180, A: 255})
+		}
+	}
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, imageData); err != nil {
+		t.Fatalf("encode test avatar: %v", err)
+	}
+	return encoded.Bytes()
 }
 
 // seedPublicUser creates a user via UserModel.CreateUserAccount (real Argon2id
@@ -73,7 +98,36 @@ func TestUserPublicHandler_LoadPublicProfile(t *testing.T) {
 		if profile.Avatar.Type != "gravatar" {
 			t.Fatalf("avatar type = %q, want gravatar", profile.Avatar.Type)
 		}
+		if profile.Email != "" {
+			t.Fatalf("email = %q, want hidden by default", profile.Email)
+		}
 		_ = u
+	})
+
+	t.Run("email is public only after explicit opt-in", func(t *testing.T) {
+		h, usersDB := newUserPublicTestHandler(t)
+		u := seedPublicUser(t, usersDB, "email-opt-in", "optin@example.com", "password123")
+		if _, err := usersDB.Exec(`UPDATE user_preferences SET show_email = 1 WHERE user_id = ?`, u.ID); err != nil {
+			t.Fatal(err)
+		}
+		profile, err := h.loadPublicProfile("email-opt-in", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if profile.Email != "optin@example.com" {
+			t.Fatalf("email = %q, want the opted-in address", profile.Email)
+		}
+
+		if _, err := usersDB.Exec(`UPDATE users SET visibility = 'private' WHERE id = ?`, u.ID); err != nil {
+			t.Fatal(err)
+		}
+		profile, err = h.loadPublicProfile("email-opt-in", u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if profile.Email != "" {
+			t.Fatalf("private profile exposed email %q", profile.Email)
+		}
 	})
 
 	t.Run("username case-insensitive and trimmed", func(t *testing.T) {
@@ -260,20 +314,20 @@ func TestBuildAvatarInfo(t *testing.T) {
 		}
 	})
 
-	t.Run("url type with valid url", func(t *testing.T) {
+	t.Run("legacy url type falls back to gravatar", func(t *testing.T) {
 		info := buildAvatarInfo("a@example.com", sql.NullString{String: "url", Valid: true}, sql.NullString{String: "https://example.com/a.png", Valid: true})
-		if info.Type != "url" {
-			t.Fatalf("type = %q, want url", info.Type)
+		if info.Type != "gravatar" {
+			t.Fatalf("type = %q, want gravatar", info.Type)
 		}
-		if info.URLs["original"] != "https://example.com/a.png" {
-			t.Fatalf("original url = %q", info.URLs["original"])
+		if len(info.URLs) != 4 || strings.Contains(fmt.Sprint(info.URLs), "example.com") {
+			t.Fatalf("legacy external avatar was exposed: %#v", info.URLs)
 		}
 	})
 
-	t.Run("url type with missing url produces no entries", func(t *testing.T) {
+	t.Run("legacy url type without url falls back to gravatar", func(t *testing.T) {
 		info := buildAvatarInfo("a@example.com", sql.NullString{String: "url", Valid: true}, sql.NullString{})
-		if len(info.URLs) != 0 {
-			t.Fatalf("urls = %v, want empty", info.URLs)
+		if info.Type != "gravatar" || len(info.URLs) != 4 {
+			t.Fatalf("legacy avatar response = %#v", info)
 		}
 	})
 
@@ -322,28 +376,9 @@ func TestUserPublicHandler_AvatarLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("updateCurrentUserAvatar url type missing url errors", func(t *testing.T) {
-		if err := h.updateCurrentUserAvatar(u.ID, &UpdateAvatarRequest{Type: "url", URL: "  "}); err == nil {
-			t.Fatalf("expected error for missing url")
-		}
-	})
-
-	t.Run("updateCurrentUserAvatar url type requires https", func(t *testing.T) {
-		if err := h.updateCurrentUserAvatar(u.ID, &UpdateAvatarRequest{Type: "url", URL: "http://insecure.example.com/a.png"}); err == nil {
-			t.Fatalf("expected error for non-https url")
-		}
-	})
-
-	t.Run("updateCurrentUserAvatar url type success", func(t *testing.T) {
-		if err := h.updateCurrentUserAvatar(u.ID, &UpdateAvatarRequest{Type: "url", URL: "https://cdn.example.com/a.png"}); err != nil {
-			t.Fatalf("updateCurrentUserAvatar: %v", err)
-		}
-		resp, err := h.loadCurrentUserAvatar(u.ID)
-		if err != nil {
-			t.Fatalf("loadCurrentUserAvatar: %v", err)
-		}
-		if resp.URLs["original"] != "https://cdn.example.com/a.png" {
-			t.Fatalf("original = %q", resp.URLs["original"])
+	t.Run("updateCurrentUserAvatar rejects external URL type", func(t *testing.T) {
+		if err := h.updateCurrentUserAvatar(u.ID, &UpdateAvatarRequest{Type: "url"}); !errors.Is(err, ErrAvatarInvalidType) {
+			t.Fatalf("error = %v, want ErrAvatarInvalidType", err)
 		}
 	})
 
@@ -362,13 +397,9 @@ func TestUserPublicHandler_AvatarLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("UpdateCurrentUserAvatar package wrapper success", func(t *testing.T) {
-		resp, err := UpdateCurrentUserAvatar(storeForDB(usersDB), u.ID, &UpdateAvatarRequest{Type: "url", URL: "https://cdn.example.com/b.png"})
-		if err != nil {
-			t.Fatalf("UpdateCurrentUserAvatar: %v", err)
-		}
-		if resp.URLs["original"] != "https://cdn.example.com/b.png" {
-			t.Fatalf("original = %q", resp.URLs["original"])
+	t.Run("UpdateCurrentUserAvatar package wrapper rejects external URL type", func(t *testing.T) {
+		if _, err := UpdateCurrentUserAvatar(storeForDB(usersDB), u.ID, &UpdateAvatarRequest{Type: "url"}); !errors.Is(err, ErrAvatarInvalidType) {
+			t.Fatalf("UpdateCurrentUserAvatar error = %v, want ErrAvatarInvalidType", err)
 		}
 	})
 
@@ -398,19 +429,20 @@ func TestUserPublicHandler_AvatarLifecycle(t *testing.T) {
 	})
 
 	t.Run("uploadCurrentUserAvatar too large errors", func(t *testing.T) {
-		if err := h.uploadCurrentUserAvatar(u.ID, &AvatarUploadRequest{Size: 3 * 1024 * 1024, ContentType: "image/png"}); err == nil {
+		if err := h.uploadCurrentUserAvatar(u.ID, &AvatarUploadRequest{Size: 3 * 1024 * 1024, ContentType: "image/png", File: bytes.NewReader(nil)}); !errors.Is(err, ErrAvatarTooLarge) {
 			t.Fatalf("expected error for oversized upload")
 		}
 	})
 
 	t.Run("uploadCurrentUserAvatar invalid content type errors", func(t *testing.T) {
-		if err := h.uploadCurrentUserAvatar(u.ID, &AvatarUploadRequest{Size: 100, ContentType: "text/plain"}); err == nil {
+		if err := h.uploadCurrentUserAvatar(u.ID, &AvatarUploadRequest{Size: 100, ContentType: "text/plain", File: strings.NewReader("not an image")}); !errors.Is(err, ErrAvatarInvalidImage) {
 			t.Fatalf("expected error for invalid content type")
 		}
 	})
 
 	t.Run("uploadCurrentUserAvatar success", func(t *testing.T) {
-		if err := h.uploadCurrentUserAvatar(u.ID, &AvatarUploadRequest{Size: 100, ContentType: "image/png"}); err != nil {
+		avatar := validAvatarPNG(t, 64, 64)
+		if err := h.uploadCurrentUserAvatar(u.ID, &AvatarUploadRequest{Size: int64(len(avatar)), ContentType: "image/png", File: bytes.NewReader(avatar)}); err != nil {
 			t.Fatalf("uploadCurrentUserAvatar: %v", err)
 		}
 		resp, err := h.loadCurrentUserAvatar(u.ID)
@@ -420,17 +452,84 @@ func TestUserPublicHandler_AvatarLifecycle(t *testing.T) {
 		if resp.Type != "upload" {
 			t.Fatalf("type = %q, want upload", resp.Type)
 		}
+		for size, path := range resp.URLs {
+			if size == "original" || size == "256" || size == "128" || size == "64" || size == "32" {
+				if !strings.HasSuffix(path, "_"+size+".png") && (size != "original" || !strings.HasSuffix(path, "_original.png")) {
+					t.Errorf("avatar URL for %q = %q", size, path)
+				}
+			}
+		}
 	})
 
-	t.Run("UploadCurrentUserAvatar package wrapper success", func(t *testing.T) {
-		resp, err := UploadCurrentUserAvatar(storeForDB(usersDB), u.ID, &AvatarUploadRequest{Size: 100, ContentType: "image/gif"})
-		if err != nil {
-			t.Fatalf("UploadCurrentUserAvatar: %v", err)
-		}
-		if resp.Type != "upload" {
-			t.Fatalf("type = %q, want upload", resp.Type)
+	t.Run("UploadCurrentUserAvatar package wrapper rejects missing bytes", func(t *testing.T) {
+		if _, err := UploadCurrentUserAvatar(storeForDB(usersDB), u.ID, &AvatarUploadRequest{Size: 100, ContentType: "image/png"}); !errors.Is(err, ErrAvatarNoFile) {
+			t.Fatalf("UploadCurrentUserAvatar error = %v, want ErrAvatarNoFile", err)
 		}
 	})
+}
+
+func TestUserAvatarVariantsAreNormalizedPrivateAndRemovable(t *testing.T) {
+	avatar := validAvatarPNG(t, 128, 80)
+	variants, err := makeUserAvatarVariants(bytes.NewReader(avatar))
+	if err != nil {
+		t.Fatalf("makeUserAvatarVariants: %v", err)
+	}
+	root := filepath.Join(t.TempDir(), "avatars")
+	if err := writeUserAvatarAssets(root, 123, variants); err != nil {
+		t.Fatalf("writeUserAvatarAssets: %v", err)
+	}
+	for name, want := range map[string]int{"original": 80, "256": 256, "128": 128, "64": 64, "32": 32} {
+		path := filepath.Join(root, fmt.Sprintf("user_123_%s.png", name))
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat variant %s: %v", name, err)
+		}
+		if info.Mode().Perm() != 0600 {
+			t.Errorf("variant %s permissions = %o, want 600", name, info.Mode().Perm())
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		configImage, err := png.DecodeConfig(file)
+		_ = file.Close()
+		if err != nil {
+			t.Fatalf("decode variant %s: %v", name, err)
+		}
+		if configImage.Width != want || configImage.Height != want {
+			t.Errorf("variant %s dimensions = %dx%d, want %dx%d", name, configImage.Width, configImage.Height, want, want)
+		}
+	}
+	if err := removeUserAvatarAssets(root, 123); err != nil {
+		t.Fatalf("removeUserAvatarAssets: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "user_123_original.png")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("avatar original remains after cleanup: %v", err)
+	}
+}
+
+func TestResetCurrentUserAvatarRemovesOwnedFiles(t *testing.T) {
+	h, usersDB := newUserPublicTestHandler(t)
+	user := seedPublicUser(t, usersDB, "avatarreset", "avatarreset@example.com", "password123")
+	variants, err := makeUserAvatarVariants(bytes.NewReader(validAvatarPNG(t, 64, 64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUserAvatarAssets(h.avatarStorageDirectory(), user.ID, variants); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := usersDB.Exec(`UPDATE users SET avatar_type='upload',avatar_url=? WHERE id=?`, fmt.Sprintf("/uploads/avatars/user_%d_original.png", user.ID), user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.resetCurrentUserAvatar(user.ID); err != nil {
+		t.Fatalf("resetCurrentUserAvatar: %v", err)
+	}
+	for _, variant := range []string{"original", "256", "128", "64", "32"} {
+		path := filepath.Join(h.avatarStorageDirectory(), fmt.Sprintf("user_%d_%s.png", user.ID, variant))
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("avatar file %q remains after reset: %v", path, err)
+		}
+	}
 }
 
 func TestGetExtension(t *testing.T) {
@@ -520,14 +619,11 @@ func TestUserPublicHandler_UpdateAvatarSettings(t *testing.T) {
 		}
 	})
 
-	// AI.md PART 9: validation failures map to BAD_REQUEST -> 400.
-	// avatarValidationKey compares via errors.Is against the ErrAvatar*
-	// sentinels (see the var block above), not err.Error() text, so an
-	// insecure URL correctly reaches the 400 branch.
-	t.Run("url type without https returns 400", func(t *testing.T) {
+	// External avatar URLs are rejected without fetching or proxying them.
+	t.Run("external URL type returns 400", func(t *testing.T) {
 		h, usersDB := newUserPublicTestHandler(t)
 		u := seedPublicUser(t, usersDB, "updavatar3", "updavatar3@example.com", "password123")
-		r, w := newTestContextJSON(t, http.MethodPatch, "/api/v1/users/avatar", map[string]interface{}{"type": "url", "url": "http://insecure.example.com/a.png"})
+		r, w := newTestContextJSON(t, http.MethodPatch, "/api/v1/users/avatar", map[string]interface{}{"type": "url", "url": "https://example.test/avatar.png"})
 		r = setAdminCurrentUser(r, u.ID)
 		h.UpdateAvatarSettings(w, r)
 		if w.Code != http.StatusBadRequest {
@@ -538,7 +634,7 @@ func TestUserPublicHandler_UpdateAvatarSettings(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		h, usersDB := newUserPublicTestHandler(t)
 		u := seedPublicUser(t, usersDB, "updavatar4", "updavatar4@example.com", "password123")
-		r, w := newTestContextJSON(t, http.MethodPatch, "/api/v1/users/avatar", map[string]interface{}{"type": "url", "url": "https://cdn.example.com/z.png"})
+		r, w := newTestContextJSON(t, http.MethodPatch, "/api/v1/users/avatar", map[string]interface{}{"type": "gravatar"})
 		r = setAdminCurrentUser(r, u.ID)
 		h.UpdateAvatarSettings(w, r)
 		if w.Code != http.StatusOK {
@@ -624,11 +720,21 @@ func TestUserPublicHandler_UploadAvatar(t *testing.T) {
 	t.Run("success with real multipart file", func(t *testing.T) {
 		h, usersDB := newUserPublicTestHandler(t)
 		u := seedPublicUser(t, usersDB, "uploadok", "uploadok@example.com", "password123")
-		r, w := newMultipartAvatarContext(t, "avatar.png", "image/png", []byte("fake-png-bytes"))
+		r, w := newMultipartAvatarContext(t, "avatar.png", "image/png", validAvatarPNG(t, 128, 80))
 		r = setAdminCurrentUser(r, u.ID)
 		h.UploadAvatar(w, r)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		for _, variant := range []string{"original", "256", "128", "64", "32"} {
+			path := filepath.Join(h.avatarStorageDirectory(), fmt.Sprintf("user_%d_%s.png", u.ID, variant))
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("stored avatar variant %q: %v", variant, err)
+			}
+			if info.Mode().Perm() != 0600 {
+				t.Errorf("avatar variant %q permissions = %o, want 600", variant, info.Mode().Perm())
+			}
 		}
 	})
 
@@ -646,6 +752,52 @@ func TestUserPublicHandler_UploadAvatar(t *testing.T) {
 			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
 		}
 	})
+}
+
+func TestUserPublicHandler_ServeUserAvatarEnforcesVisibility(t *testing.T) {
+	h, usersDB := newUserPublicTestHandler(t)
+	user := seedPublicUser(t, usersDB, "avatarowner", "avatarowner@example.com", "password123")
+	if _, err := usersDB.Exec(`UPDATE users SET avatar_type='upload',avatar_url=?,visibility='public' WHERE id=?`, fmt.Sprintf("/uploads/avatars/user_%d_original.png", user.ID), user.ID); err != nil {
+		t.Fatal(err)
+	}
+	variants, err := makeUserAvatarVariants(bytes.NewReader(validAvatarPNG(t, 64, 64)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUserAvatarAssets(h.avatarStorageDirectory(), user.ID, variants); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/uploads/avatars/user_%d_64.png", user.ID)
+	r, w := newTestContext(http.MethodGet, path)
+	h.ServeUserAvatar(w, r)
+	if w.Code != http.StatusOK || w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Cache-Control") != "public, max-age=300" {
+		t.Fatalf("public avatar response = %d headers %#v", w.Code, w.Header())
+	}
+	if w.Header().Get("ETag") == "" || w.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("public avatar headers = %#v", w.Header())
+	}
+	if _, err := usersDB.Exec(`UPDATE users SET visibility='private' WHERE id=?`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	r, w = newTestContext(http.MethodGet, path)
+	h.ServeUserAvatar(w, r)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("private avatar without owner auth status = %d, want 404", w.Code)
+	}
+	r, w = newTestContext(http.MethodGet, path)
+	r = setAdminCurrentUser(r, user.ID)
+	h.ServeUserAvatar(w, r)
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("private owner avatar response = %d headers %#v", w.Code, w.Header())
+	}
+	for _, invalid := range []string{path + ".txt", "/uploads/avatars/user_0_64.png", "/uploads/avatars/user_1_512.png", "/uploads/avatars/../user_1_64.png"} {
+		r, w = newTestContext(http.MethodGet, invalid)
+		r = setAdminCurrentUser(r, user.ID)
+		h.ServeUserAvatar(w, r)
+		if w.Code != http.StatusNotFound {
+			t.Errorf("invalid avatar path %q status = %d, want 404", invalid, w.Code)
+		}
+	}
 }
 
 func TestUserPublicHandler_ChangeCurrentUserPassword(t *testing.T) {
@@ -823,7 +975,7 @@ func TestUserPublicHandler_ChangeEmail(t *testing.T) {
 		}
 	})
 
-	t.Run("success marks email unverified", func(t *testing.T) {
+	t.Run("success applies email when verification is disabled", func(t *testing.T) {
 		h, usersDB := newUserPublicTestHandler(t)
 		u := seedPublicUser(t, usersDB, "ce5", "ce5@example.com", "password123")
 		r, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/email", map[string]interface{}{
@@ -844,8 +996,8 @@ func TestUserPublicHandler_ChangeEmail(t *testing.T) {
 		if email != "ce5-new@example.com" {
 			t.Fatalf("email = %q, want ce5-new@example.com", email)
 		}
-		if verified {
-			t.Fatalf("email_verified = true, want false after email change")
+		if !verified {
+			t.Fatalf("email_verified = false, want true when verification is disabled")
 		}
 	})
 
@@ -907,9 +1059,7 @@ func TestUserPublicHandler_ChangeEmail(t *testing.T) {
 	t.Run("two factor enabled without code returns 401", func(t *testing.T) {
 		h, usersDB := newUserPublicTestHandler(t)
 		u := seedPublicUser(t, usersDB, "ce9", "ce9@example.com", "password123")
-		if _, err := usersDB.Exec(`UPDATE users SET two_factor_enabled = 1 WHERE id = ?`, u.ID); err != nil {
-			t.Fatalf("enable 2fa: %v", err)
-		}
+		seedActiveUserTOTP(t, usersDB, u.ID, "JBSWY3DPEHPK3PXP")
 		r, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/email", map[string]interface{}{
 			"new_email":        "ce9-new@example.com",
 			"current_password": "password123",
@@ -937,9 +1087,6 @@ func TestAvatarValidationKey(t *testing.T) {
 		wantOK bool
 	}{
 		{"invalid type", ErrAvatarInvalidType, true},
-		{"url required", ErrAvatarURLRequired, true},
-		{"url not https", ErrAvatarURLNotHTTPS, true},
-		{"url svg", ErrAvatarURLSVG, true},
 		{"no file", ErrAvatarNoFile, true},
 		{"too large", ErrAvatarTooLarge, true},
 		{"invalid image", ErrAvatarInvalidImage, true},

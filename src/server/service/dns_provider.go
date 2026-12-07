@@ -193,8 +193,8 @@ func MarkDNSValidated(db *database.Store) error {
 		return errors.New("no database")
 	}
 	_, err := database.ExecContext(context.Background(), db, database.TimeoutWrite,
-		`INSERT INTO app_secrets (name, value, created_at, rotated_at) VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-		 ON CONFLICT(name) DO UPDATE SET value = excluded.value, rotated_at = CURRENT_TIMESTAMP`,
+		`INSERT INTO app_secrets (name, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+		 ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
 		dnsValidatedRow, time.Now().UTC().Format(time.RFC3339))
 	return err
 }

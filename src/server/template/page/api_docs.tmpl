@@ -1,46 +1,35 @@
-<!DOCTYPE html>
-<html lang="{{if .server.Lang}}{{.server.Lang}}{{else}}en{{end}}" dir="{{if eq (printf "%v" .server.Lang) "ar"}}rtl{{else}}ltr{{end}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{.Title}}</title>
-    <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/public.css"}}">
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📡</text></svg>">
-</head>
-<body>
-<a href="#main-content" class="skip-link">{{t .server.Lang "aria.skip_to_main"}}</a>
-<a href="#navigation" class="skip-link">{{t .server.Lang "aria.skip_to_nav"}}</a>
+{{template "head" .}}
+
+
 {{template "navbar" .}}
-<main id="main-content">
-  <div class="container container-md">
+<main id="main-content" class="site-main">
+  <div class="container container-md stack">
     <div >
         <header class="page-header"><h1 class="page-title">📡 {{t .server.Lang "api.docs_heading"}}</h1>
-            <p class="page-subtitle">{{t .server.Lang "api.docs_subtitle"}}</p>
+            <p class="page-header-subtitle">{{t .server.Lang "api.docs_subtitle"}}</p>
         </header>
 
         <!-- Interactive API Tools -->
-        <div class="grid-auto-fit-300">
+        <div class="grid">
             <a href="/server/docs/swagger" class="info-box api-docs-link-box">
-                <h3 class="info-box__title info-box__title--swagger">📘 {{t .server.Lang "api.docs_swagger_title"}}</h3>
-                <div class="info-box__content">
+                <h3 class="info-box-title">📘 {{t .server.Lang "api.docs_swagger_title"}}</h3>
+                <div class="info-box-content">
                     <p>{{t .server.Lang "api.docs_swagger_desc"}}</p>
                     <div class="btn btn-primary api-docs-button-inline">{{t .server.Lang "api.docs_swagger_launch"}} →</div>
                 </div>
             </a>
 
             <a href="/server/docs/graphql" class="info-box api-docs-link-box">
-                <h3 class="info-box__title info-box__title--graphql">🔷 {{t .server.Lang "api.docs_graphql_title"}}</h3>
-                <div class="info-box__content">
+                <h3 class="info-box-title">🔷 {{t .server.Lang "api.docs_graphql_title"}}</h3>
+                <div class="info-box-content">
                     <p>{{t .server.Lang "api.docs_graphql_desc"}}</p>
                     <div class="btn btn-primary api-docs-button-inline">{{t .server.Lang "api.docs_graphql_launch"}} →</div>
                 </div>
             </a>
 
             <a href="{{.api_path}}/" class="info-box api-docs-link-box">
-                <h3 class="info-box__title info-box__title--api">🔗 {{t .server.Lang "api.docs_rest_title"}}</h3>
-                <div class="info-box__content">
+                <h3 class="info-box-title">🔗 {{t .server.Lang "api.docs_rest_title"}}</h3>
+                <div class="info-box-content">
                     <p>{{t .server.Lang "api.docs_rest_desc"}}</p>
                     <div class="btn btn-primary api-docs-button-inline">{{t .server.Lang "api.docs_rest_launch"}} →</div>
                 </div>
@@ -49,27 +38,27 @@
 
         <!-- Quick Start -->
         <div class="console-section">
-            <h3 class="console-section__title">{{t .server.Lang "api.docs_quickstart_heading"}}</h3>
+            <h3 class="console-section-title">{{t .server.Lang "api.docs_quickstart_heading"}}</h3>
             <div class="console-commands">
                 <div class="command-item">
-                    <strong class="console-section__label">{{t .server.Lang "api.docs_weather_api_label"}}</strong>
+                    <strong class="console-section-label">{{t .server.Lang "api.docs_weather_api_label"}}</strong>
                     <div class="code-wrapper">
                         <code class="mobile-code">curl -q -LSsf {{.HostInfo.FullHost}}/api/v1/weather?location=London</code>
-                        <button class="copy-btn" data-action="copy-command" data-text="curl -q -LSsf {{.HostInfo.FullHost}}/api/v1/weather?location=London">{{t .server.Lang "admin.tor.copy_action"}}</button>
+                        <button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf {{.HostInfo.FullHost}}/api/v1/weather?location=London" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "admin.tor.copy_action"}}</button>
                     </div>
                 </div>
                 <div class="command-item">
-                    <strong class="console-section__label">{{t .server.Lang "api.docs_graphql_query_label"}}</strong>
+                    <strong class="console-section-label">{{t .server.Lang "api.docs_graphql_query_label"}}</strong>
                     <div class="code-wrapper">
                         <code class="mobile-code">curl -q -LSsf {{.HostInfo.FullHost}}{{.api_path}}/server/graphql -d '{query}'</code>
-                        <button class="copy-btn" data-action="copy-command" data-text="curl -q -LSsf {{.HostInfo.FullHost}}{{.api_path}}/server/graphql">{{t .server.Lang "admin.tor.copy_action"}}</button>
+                        <button type="button" class="copy-btn" data-js-copy data-copy="curl -q -LSsf {{.HostInfo.FullHost}}{{.api_path}}/server/graphql" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "admin.tor.copy_action"}}</button>
                     </div>
                 </div>
             </div>
         </div>
 
         <!-- API Features -->
-        <div class="grid-auto-fit-200">
+        <div class="grid">
             <div class="stat-card">
                 <h4>🌍 {{t .server.Lang "api.docs_global_coverage_title"}}</h4>
                 <p>{{t .server.Lang "api.docs_global_coverage_desc"}}</p>
@@ -90,15 +79,17 @@
 
         <!-- Documentation Links -->
         <div class="console-section">
-            <h3 class="console-section__title">{{t .server.Lang "api.docs_resources_heading"}}</h3>
-            <div class="grid-auto-fit-300">
-                <a href="https://webappsgo-wthr.readthedocs.io" target="_blank" class="btn btn-secondary btn-block">📚 {{t .server.Lang "api.docs_readthedocs"}}</a>
-                <a href="https://github.com/webappsgo/wthr" target="_blank" class="btn btn-secondary btn-block">💻 {{t .server.Lang "about.github_repository"}}</a>
-                <a href="{{.api_path}}/server/swagger" class="btn btn-secondary btn-block">📄 {{t .server.Lang "api.docs_openapi_spec"}}</a>
+            <h3 class="console-section-title">{{t .server.Lang "api.docs_resources_heading"}}</h3>
+            <div class="grid">
+                <a href="https://webappsgo-wthr.readthedocs.io" target="_blank" class="btn btn-secondary btn--block">📚 {{t .server.Lang "api.docs_readthedocs"}}</a>
+                <a href="https://github.com/webappsgo/wthr" target="_blank" class="btn btn-secondary btn--block">💻 {{t .server.Lang "about.github_repository"}}</a>
+                <a href="{{.api_path}}/server/swagger" class="btn btn-secondary btn--block">📄 {{t .server.Lang "api.docs_openapi_spec"}}</a>
             </div>
         </div>
     </div>
 
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}

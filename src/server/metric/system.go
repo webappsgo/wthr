@@ -103,6 +103,58 @@ var (
 	)
 )
 
+var nodeCPUSample struct {
+	sync.Mutex
+	last cpuSample
+	has  bool
+}
+
+// NodeSystemInfo is the safe system summary replicated through cluster heartbeats.
+type NodeSystemInfo struct {
+	CPUUsagePercent    *float64 `json:"cpu_usage_percent,omitempty"`
+	MemoryUsagePercent *float64 `json:"memory_usage_percent,omitempty"`
+	MemoryUsedBytes    *uint64  `json:"memory_used_bytes,omitempty"`
+	MemoryTotalBytes   *uint64  `json:"memory_total_bytes,omitempty"`
+	DiskUsagePercent   *float64 `json:"disk_usage_percent,omitempty"`
+	DiskUsedBytes      *uint64  `json:"disk_used_bytes,omitempty"`
+	DiskTotalBytes     *uint64  `json:"disk_total_bytes,omitempty"`
+}
+
+// CollectNodeSystemInfo returns available host CPU, memory, and data-volume
+// readings for cluster node detail pages. Unsupported platform readings stay absent.
+func CollectNodeSystemInfo(dataDir string) NodeSystemInfo {
+	var info NodeSystemInfo
+	if sample, err := readCPUSample(); err == nil {
+		nodeCPUSample.Lock()
+		if nodeCPUSample.has && sample.total > nodeCPUSample.last.total {
+			totalDelta := float64(sample.total - nodeCPUSample.last.total)
+			idleDelta := float64(sample.idle - nodeCPUSample.last.idle)
+			value := (totalDelta - idleDelta) / totalDelta * 100
+			if value < 0 {
+				value = 0
+			}
+			if value > 100 {
+				value = 100
+			}
+			info.CPUUsagePercent = &value
+		}
+		nodeCPUSample.last = sample
+		nodeCPUSample.has = true
+		nodeCPUSample.Unlock()
+	}
+	if memory, err := readSystemMemory(); err == nil {
+		percent, used, total := memory.usedPercent, memory.used, memory.total
+		info.MemoryUsagePercent, info.MemoryUsedBytes, info.MemoryTotalBytes = &percent, &used, &total
+	}
+	if dataDir != "" {
+		if disk, err := readDiskUsage(dataDir); err == nil {
+			percent, used, total := disk.usedPercent, disk.used, disk.total
+			info.DiskUsagePercent, info.DiskUsedBytes, info.DiskTotalBytes = &percent, &used, &total
+		}
+	}
+	return info
+}
+
 // DefaultCollectInterval is how often system and runtime metrics are refreshed.
 const DefaultCollectInterval = 15 * time.Second
 

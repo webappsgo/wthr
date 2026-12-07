@@ -28,6 +28,15 @@ var serverFileComments = map[string]string{
 	"server.database.username":                "Remote database username, when required.",
 	"server.database.password":                "Remote database credential; stored separately in secrets.yml.",
 	"server.database.sslmode":                 "TLS mode for PostgreSQL connections.",
+	"server.database.replicas":                "Node-local downstream databases synchronized from the primary.",
+	"server.database.replicas.name":           "Unique local name for this downstream database.",
+	"server.database.replicas.driver":         "Database driver used by this downstream database.",
+	"server.database.replicas.url":            "Connection URL for this downstream database.",
+	"server.database.replicas.read_only":      "Marks the downstream database as read-only to application features.",
+	"server.database.replicas.sync":           "Whether primary changes are synchronized to this downstream database.",
+	"server.database.sync":                    "Primary-to-replica synchronization settings.",
+	"server.database.sync.enabled":            "Enable primary-to-replica synchronization.",
+	"server.database.sync.interval":           "Polling interval for synchronization work.",
 	"server.cache":                            "Cache connection used by this node.",
 	"server.cache.type":                       "Cache backend: memory, valkey, or redis.",
 	"server.cache.url":                        "Cache URL; when set it takes precedence over discrete connection fields.",
@@ -53,6 +62,7 @@ var serverFileComments = map[string]string{
 	"server.ssl.letsencrypt":                  "Automatic certificate issuance settings for this node.",
 	"server.ssl.letsencrypt.enabled":          "Enable automatic certificate issuance.",
 	"server.ssl.letsencrypt.email":            "Contact address for certificate registration.",
+	"server.ssl.letsencrypt.domains":          "Certificate host names; empty uses the resolved FQDN and every DOMAIN value.",
 	"server.ssl.letsencrypt.challenge":        "ACME challenge type used to prove domain control.",
 	"server.ssl.letsencrypt.staging":          "Use the ACME staging environment for testing.",
 	"server.ssl.letsencrypt.dns_provider":     "Provider used for DNS-01 challenges.",
@@ -63,6 +73,8 @@ var serverFileComments = map[string]string{
 	"server.cluster":                          "Cluster membership settings for this node.",
 	"server.cluster.enabled":                  "Join this node to the configured shared database cluster.",
 	"server.cluster.id":                       "Cluster identity assigned during authenticated node enrollment.",
+	"server.cluster.node_id":                  "This node's unique cluster identity; defaults to the hostname.",
+	"server.cluster.display_name":             "This node's name in the cluster admin page; defaults to the hostname.",
 }
 
 // GenerateDefaultServerYML creates a node-local server.yml from typed defaults.

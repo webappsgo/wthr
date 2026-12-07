@@ -16,9 +16,10 @@ import (
 
 	"github.com/webappsgo/wthr/src/common/display"
 	"github.com/webappsgo/wthr/src/database"
-	projectpath "github.com/webappsgo/wthr/src/path"
+	projectpath "github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/util"
 	"golang.org/x/crypto/argon2"
+	"golang.org/x/term"
 	_ "modernc.org/sqlite"
 )
 
@@ -66,6 +67,12 @@ func MaintenanceCommand(args []string) error {
 		// AI.md PART 22: Verify system integrity
 		return verifySystem()
 
+	case "setup-token":
+		if len(remainingArgs) != 0 {
+			return fmt.Errorf("setup-token does not accept arguments")
+		}
+		return rotateSetupToken(os.Geteuid() == 0, term.IsTerminal(int(os.Stdout.Fd())))
+
 	case "admin-recovery", "setup":
 		// AI.md PART 8: Setup token authentication for authorized setup operations
 		// AI.md PART 22: sole recovery path for a lost admin password/token
@@ -107,6 +114,7 @@ func printMaintenanceHelp() {
 	fmt.Println("                                        production    - Normal operation (default)")
 	fmt.Println("                                        development   - Relaxed dev defaults (does NOT enable debug; use --debug/DEBUG=true)")
 	fmt.Println("setup                                 - Run interactive setup wizard")
+	fmt.Println("setup-token                           - Rotate pending setup token (root, interactive TTY only)")
 	fmt.Println("                                        Creates primary Server Admin, configures server")
 	fmt.Println("\nExamples:")
 	fmt.Printf("  %s --maintenance backup\n", projectName)
@@ -116,6 +124,31 @@ func printMaintenanceHelp() {
 	fmt.Printf("  %s --maintenance update yes\n", projectName)
 	fmt.Printf("  %s --maintenance mode development\n", projectName)
 	fmt.Printf("  %s --maintenance setup\n", projectName)
+}
+
+func rotateSetupToken(isRoot, isTTY bool) error {
+	if !isRoot {
+		return fmt.Errorf("setup-token requires root")
+	}
+	if !isTTY {
+		return fmt.Errorf("setup-token requires an interactive terminal")
+	}
+	configDir := os.Getenv("CONFIG_DIR")
+	if configDir == "" {
+		configDir = "/etc/webappsgo/wthr"
+	}
+	if !util.SetupTokenExists(configDir) {
+		return fmt.Errorf("no pending setup token; setup may already be complete")
+	}
+	token, err := util.GenerateSetupToken()
+	if err != nil {
+		return fmt.Errorf("generate setup token: %w", err)
+	}
+	if err := util.SaveSetupToken(configDir, token); err != nil {
+		return fmt.Errorf("save setup token: %w", err)
+	}
+	fmt.Printf("Setup token (shown once): %s\n", token)
+	return nil
 }
 
 // splitKey splits "section.sub.key" and returns ["section", "sub", "key"]
@@ -361,13 +394,29 @@ func clearAdminCredentials(usersDB *database.Store, serverDBPath string) error {
 	if usersDB == nil {
 		return errors.New("users database is unavailable")
 	}
+	var adminIDs []int64
+	rows, err := database.QueryContext(ctx, usersDB, database.TimeoutSimpleSelect, `SELECT id FROM admins`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		adminIDs = append(adminIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
 	if err := usersDB.Write(ctx, func(tx *sql.Tx) error {
-		for _, statement := range []string{
-			"DELETE FROM tokens WHERE owner_type = 'admin'",
-			"DELETE FROM passkeys WHERE user_type = 'admin'",
-			"DELETE FROM admins",
-		} {
-			if _, err := tx.ExecContext(ctx, statement); err != nil {
+		for _, id := range adminIDs {
+			if err := database.DeleteAdminRows(ctx, tx, id); err != nil {
 				return err
 			}
 		}
@@ -382,6 +431,9 @@ func clearAdminCredentials(usersDB *database.Store, serverDBPath string) error {
 	}
 	defer func() { _ = serverStore.Close() }()
 	serverDB := serverStore
+	if _, err := database.ExecContext(ctx, serverDB, database.TimeoutWrite, "DELETE FROM admin_saml_sessions"); err != nil {
+		return err
+	}
 	if _, err := database.ExecContext(ctx, serverDB, database.TimeoutWrite, "DELETE FROM admin_sessions"); err != nil {
 		return err
 	}

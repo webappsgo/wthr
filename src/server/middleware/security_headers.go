@@ -69,16 +69,14 @@ type SecurityHeadersConfig struct {
 }
 
 // defaultPermissionsPolicy is the AI.md PART 11 "Permissions-Policy
-// Configuration" default set: sensor/hardware features locked, advertising and
-// tracking proposals always locked, spec-used features scoped to self.
+// Configuration" default set: recognized sensor and hardware features are
+// locked, while spec-used features are scoped to self.
 // geolocation is "(self)" because IDEA.md declares location detection as a
 // product feature, which is exactly the IDEA.md-driven enablement the spec
 // describes.
 func defaultPermissionsPolicy() []permissionsFeature {
 	return []permissionsFeature{
 		{"accelerometer", "()"},
-		{"ambient-light-sensor", "()"},
-		{"battery", "()"},
 		{"camera", "()"},
 		{"display-capture", "()"},
 		{"geolocation", "(self)"},
@@ -92,9 +90,6 @@ func defaultPermissionsPolicy() []permissionsFeature {
 		{"serial", "()"},
 		{"usb", "()"},
 		{"xr-spatial-tracking", "()"},
-		{"attribution-reporting", "()"},
-		{"browsing-topics", "()"},
-		{"interest-cohort", "()"},
 		{"autoplay", "(self)"},
 		{"encrypted-media", "(self)"},
 		{"fullscreen", "(self)"},
@@ -102,13 +97,12 @@ func defaultPermissionsPolicy() []permissionsFeature {
 		{"picture-in-picture", "(self)"},
 		{"publickey-credentials-get", "(self)"},
 		{"storage-access", "(self)"},
-		{"web-share", "(self)"},
 	}
 }
 
 // DefaultSecurityHeadersConfig returns the AI.md PART 11 defaults. The CSP
-// extras carry the origins this project's own templates need (Leaflet assets,
-// OpenStreetMap tiles, same-origin WebSockets) through the per-directive append
+// extras carry the origins this project's own templates need (OpenStreetMap
+// tiles and same-origin WebSockets) through the per-directive append
 // mechanism instead of hardcoding them into the policy itself.
 func DefaultSecurityHeadersConfig() SecurityHeadersConfig {
 	return SecurityHeadersConfig{
@@ -254,7 +248,7 @@ func buildCSP(cfg SecurityHeadersConfig, secure bool) string {
 		{"script-src", appendSources("'self'", c.ScriptSrcExtra)},
 		{"style-src", appendSources("'self' 'unsafe-inline'", c.StyleSrcExtra)},
 		{"img-src", appendSources("'self' data: blob: https:", c.ImgSrcExtra)},
-		{"font-src", appendSources("'self' https:", c.FontSrcExtra)},
+		{"font-src", appendSources("'self' data: https:", c.FontSrcExtra)},
 		{"connect-src", appendSources("'self'", c.ConnectSrcExtra)},
 		{"media-src", "'self' blob:"},
 		{"worker-src", "'self' blob:"},

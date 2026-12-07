@@ -6,16 +6,18 @@ const (
 	ExitSuccess = 0
 	// General error
 	ExitGeneralError = 1
-	// CLIConfig error
-	ExitConfigError = 2
+	// Configuration error
+	ExitConfigError = 78
 	// Connection error
-	ExitConnError = 3
+	ExitConnError = 69
+	// Required capability is unavailable
+	ExitUnavailable = 69
 	// Authentication error
-	ExitAuthError = 4
+	ExitAuthError = 77
 	// Not found
-	ExitNotFound = 5
+	ExitNotFound = 66
 	// Usage error
-	ExitUsageError = 64
+	ExitUsageError = 2
 )
 
 // ExitError represents an error with a specific exit code

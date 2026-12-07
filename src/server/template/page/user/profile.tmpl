@@ -1,13 +1,14 @@
 {{template "head" .}}
 
 {{template "navbar" .}}
-<main id="main-content">
-  <div class="container container-md">
+<main id="main-content" class="site-main">
+  <div class="container container-md stack">
 
 
 <div class="profile-container">
+    {{template "flash" .}}
     <header class="page-header"><h1 class="page-title">👤 {{t .server.Lang "profile.title"}}</h1>
-        <p class="text-comment">{{t .server.Lang "profile.subtitle"}}</p>
+        <p class="text-muted">{{t .server.Lang "profile.subtitle"}}</p>
     </header>
 
     <!-- Profile Information Card -->
@@ -16,35 +17,35 @@
             <h2 class="profile-card-header-title">{{t .server.Lang "profile.account_information"}}</h2>
         </div>
         <div class="card-body">
-            <form id="profileForm">
+            <form id="profileForm" method="post" action="/users/profile">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="form-grid">
                     <!-- Username -->
                     <div class="form-group">
-                        <label for="username" class="form-label">{{t .server.Lang "profile.username_label"}}</label>
-                        <input type="text" id="username" class="form-input" value="{{.user.Username}}" readonly>
-                        <small class="text-comment">{{t .server.Lang "profile.username_hint"}}</small>
+                        <label for="username" class="form-label form-group-label">{{t .server.Lang "profile.username_label"}}</label>
+                        <input type="text" id="username" class="form-input input" value="{{.user.Username}}" readonly>
+                        <small class="text-muted form-group-help">{{t .server.Lang "profile.username_hint"}}</small>
                     </div>
 
                     <!-- Email -->
                     <div class="form-group">
-                        <label for="email" class="form-label">{{t .server.Lang "profile.email_label"}}</label>
-                        <input type="email" id="email" class="form-input" value="{{.user.Email}}" required>
-                        <small class="text-comment">{{t .server.Lang "profile.email_hint"}}</small>
+                        <label for="email" class="form-label form-group-label">{{t .server.Lang "profile.email_label"}}</label>
+                        <input type="email" id="email" class="form-input input" value="{{.user.Email}}" readonly>
+                        <small class="text-muted form-group-help">{{t .server.Lang "profile.email_hint"}}</small>
                     </div>
 
                     <!-- Display Name -->
                     <div class="form-group">
-                        <label for="displayName" class="form-label">{{t .server.Lang "profile.display_name_label"}}</label>
-                        <input type="text" id="displayName" class="form-input" value="{{.user.DisplayName}}" placeholder="{{.user.Username}}">
-                        <small class="text-comment">{{t .server.Lang "profile.display_name_hint"}}</small>
+                        <label for="displayName" class="form-label form-group-label">{{t .server.Lang "profile.display_name_label"}}</label>
+                        <input type="text" id="displayName" name="display_name" class="form-input input" value="{{.user.DisplayName}}" placeholder="{{.user.Username}}">
+                        <small class="text-muted form-group-help">{{t .server.Lang "profile.display_name_hint"}}</small>
                     </div>
 
                     <!-- Phone -->
                     <div class="form-group">
-                        <label for="phone" class="form-label">{{t .server.Lang "profile.phone_label"}}</label>
-                        <input type="tel" id="phone" class="form-input" value="{{.user.Phone}}" placeholder="+1 (555) 123-4567">
-                        <small class="text-comment">{{t .server.Lang "profile.phone_hint"}}</small>
+                        <label for="phone" class="form-label form-group-label">{{t .server.Lang "profile.phone_label"}}</label>
+                        <input type="tel" id="phone" name="phone" class="form-input input" value="{{.user.Phone}}" placeholder="+1 (555) 123-4567">
+                        <small class="text-muted form-group-help">{{t .server.Lang "profile.phone_hint"}}</small>
                     </div>
                 </div>
 
@@ -61,7 +62,7 @@
         <div class="card-header">
             <h2 class="profile-card-header-title">{{t .server.Lang "profile.security"}}</h2>
         </div>
-        <div class="card-body">
+        <div class="card-body stack">
             <div class="info-grid">
                 <div class="info-item">
                     <div class="info-label">{{t .server.Lang "profile.two_factor_authentication"}}</div>
@@ -74,7 +75,7 @@
                     </div>
                 </div>
             </div>
-            <a href="/users/security" class="btn btn-primary margin-y-md">🔒 {{t .server.Lang "profile.manage_security_settings"}}</a>
+            <a href="/users/security" class="btn btn-primary">🔒 {{t .server.Lang "profile.manage_security_settings"}}</a>
         </div>
     </div>
 
@@ -84,24 +85,24 @@
             <h2 class="profile-card-header-title">{{t .server.Lang "profile.change_password"}}</h2>
         </div>
         <div class="card-body">
-            <form id="passwordForm">
+            <form id="passwordForm" method="post" action="/users/profile/password">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="form-group">
-                    <label for="currentPassword" class="form-label">{{t .server.Lang "profile.current_password_label"}}</label>
-                    <input type="password" id="currentPassword" class="form-input" required minlength="8">
+                    <label for="currentPassword" class="form-label form-group-label">{{t .server.Lang "profile.current_password_label"}}</label>
+                    <input type="password" id="currentPassword" name="current_password" class="form-input input" required minlength="8">
                 </div>
 
                 <div class="form-grid">
                     <div class="form-group">
-                        <label for="newPassword" class="form-label">{{t .server.Lang "profile.new_password_label"}}</label>
-                        <input type="password" id="newPassword" class="form-input" required minlength="8">
-                        <small class="text-comment">{{t .server.Lang "profile.minimum_8_characters"}}</small>
+                        <label for="newPassword" class="form-label form-group-label">{{t .server.Lang "profile.new_password_label"}}</label>
+                        <input type="password" id="newPassword" name="new_password" class="form-input input" required minlength="8">
+                        <small class="text-muted form-group-help">{{t .server.Lang "profile.minimum_8_characters"}}</small>
                     </div>
 
                     <div class="form-group">
-                        <label for="confirmPassword" class="form-label">{{t .server.Lang "profile.confirm_new_password_label"}}</label>
-                        <input type="password" id="confirmPassword" class="form-input" required minlength="8">
-                        <small class="text-comment">{{t .server.Lang "profile.must_match_new_password"}}</small>
+                        <label for="confirmPassword" class="form-label form-group-label">{{t .server.Lang "profile.confirm_new_password_label"}}</label>
+                        <input type="password" id="confirmPassword" name="confirm_password" class="form-input input" required minlength="8">
+                        <small class="text-muted form-group-help">{{t .server.Lang "profile.must_match_new_password"}}</small>
                     </div>
                 </div>
 
@@ -110,110 +111,14 @@
         </div>
     </div>
 
-    <!-- Notification Preferences Card -->
-    <div class="card profile-card">
-        <div class="card-header">
-            <h2 class="profile-card-header-title">🔔 {{t .server.Lang "profile.notification_preferences"}}</h2>
-        </div>
-        <div class="card-body">
-            <form id="notificationPreferencesForm">
-    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-                <div class="form-group">
-                    <p class="text-comment mb-3">
-                        {{t .server.Lang "profile.notification_intro"}}
-                    </p>
-
-                    <!-- Display Mode Toggles -->
-                    <div class="mb-4">
-                        <h3 class="section-title">{{t .server.Lang "profile.display_modes"}}</h3>
-
-                        <div class="form-group">
-                            <label class="checkbox-label">
-                                <input type="checkbox" id="enableToast" checked>
-                                <span>{{t .server.Lang "profile.enable_toast_notifications"}}</span>
-                            </label>
-                            <small class="text-comment">{{t .server.Lang "profile.toast_hint"}}</small>
-                        </div>
-
-                        <div class="form-group">
-                            <label class="checkbox-label">
-                                <input type="checkbox" id="enableBanner" checked>
-                                <span>{{t .server.Lang "profile.enable_banner_notifications"}}</span>
-                            </label>
-                            <small class="text-comment">{{t .server.Lang "profile.banner_hint"}}</small>
-                        </div>
-
-                        <div class="form-group">
-                            <label class="checkbox-label">
-                                <input type="checkbox" id="enableCenter" checked>
-                                <span>{{t .server.Lang "profile.enable_notification_center"}}</span>
-                            </label>
-                            <small class="text-comment">{{t .server.Lang "profile.center_hint"}}</small>
-                        </div>
-
-                        <div class="form-group">
-                            <label class="checkbox-label">
-                                <input type="checkbox" id="enableSound">
-                                <span>{{t .server.Lang "profile.enable_notification_sound"}}</span>
-                            </label>
-                            <small class="text-comment">{{t .server.Lang "profile.sound_hint"}}</small>
-                        </div>
-                    </div>
-
-                    <!-- Toast Duration Settings -->
-                    <div class="mb-3">
-                        <h3 class="section-title">{{t .server.Lang "profile.toast_duration_title"}}</h3>
-
-                        <div class="form-grid">
-                            <div class="form-group">
-                                <label for="toastDurationSuccess" class="form-label">{{t .server.Lang "profile.success_notifications"}}</label>
-                                <div class="d-flex align-center gap-2">
-                                    <input type="range" id="toastDurationSuccess" min="1" max="60" value="5"
-                                           class="flex-1">
-                                    <span id="durationLabelSuccess" class="duration-label-success">5s</span>
-                                </div>
-                                <small class="text-comment">{{t .server.Lang "profile.success_duration_hint"}}</small>
-                            </div>
-
-                            <div class="form-group">
-                                <label for="toastDurationInfo" class="form-label">{{t .server.Lang "profile.info_notifications"}}</label>
-                                <div class="d-flex align-center gap-2">
-                                    <input type="range" id="toastDurationInfo" min="1" max="60" value="5"
-                                           class="flex-1">
-                                    <span id="durationLabelInfo" class="duration-label-info">5s</span>
-                                </div>
-                                <small class="text-comment">{{t .server.Lang "profile.info_duration_hint"}}</small>
-                            </div>
-
-                            <div class="form-group">
-                                <label for="toastDurationWarning" class="form-label">{{t .server.Lang "profile.warning_notifications"}}</label>
-                                <div class="d-flex align-center gap-2">
-                                    <input type="range" id="toastDurationWarning" min="1" max="60" value="10"
-                                           class="flex-1">
-                                    <span id="durationLabelWarning" class="duration-label-warning">10s</span>
-                                </div>
-                                <small class="text-comment">{{t .server.Lang "profile.warning_duration_hint"}}</small>
-                            </div>
-                        </div>
-
-                        <div class="info-box-styled">
-                            <p>
-                                <strong>{{t .server.Lang "profile.note_label"}}</strong> {{t .server.Lang "profile.error_notice"}}
-                            </p>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="profile-form-actions">
-                    <button type="submit" class="btn btn-primary">💾 {{t .server.Lang "profile.save_preferences"}}</button>
-                    <button type="button" class="btn btn-secondary" data-action="profile-load-notification-prefs">↻ {{t .server.Lang "profile.reset"}}</button>
-                </div>
-            </form>
-        </div>
-    </div>
+    <section class="section-card" aria-labelledby="profile-notification-settings-title">
+        <h2 class="section-title" id="profile-notification-settings-title">{{t .server.Lang "profile.notification_preferences"}}</h2>
+        <p class="text-muted">{{t .server.Lang "profile.notification_intro"}}</p>
+        <a class="btn btn-secondary" href="/users/settings/notifications">{{t .server.Lang "settings.nav_notifications"}}</a>
+    </section>
 
     <!-- Account Information (Read-only) -->
-    <section class="section-card" aria-labelledby="profile-card-1">
+    <section class="section-card stack" aria-labelledby="profile-card-1">
         <div class="card-header">
             <h2 class="profile-card-header-title" id="profile-card-1">{{t .server.Lang "profile.account_details"}}</h2>
         </div>
@@ -233,11 +138,11 @@
                 </div>
                 <div class="info-item">
                     <div class="info-label">{{t .server.Lang "profile.account_created"}}</div>
-                    <div class="info-value">{{.user.CreatedAt.Format "January 2, 2006 at 3:04 PM"}}</div>
+                    <div class="info-value">{{call $.formatTimestamp .user.CreatedAt "datetime-zone"}}</div>
                 </div>
                 <div class="info-item">
                     <div class="info-label">{{t .server.Lang "profile.last_updated"}}</div>
-                    <div class="info-value">{{.user.UpdatedAt.Format "January 2, 2006 at 3:04 PM"}}</div>
+                    <div class="info-value">{{call $.formatTimestamp .user.UpdatedAt "datetime-zone"}}</div>
                 </div>
             </div>
         </div>
@@ -250,6 +155,6 @@
 
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}
-</body>
-</html>

@@ -164,7 +164,7 @@ func TestValidateServerSEOReturnsDefaultForTooManyMetaTags(t *testing.T) {
 	for i := 0; i < 21; i++ {
 		tags["tag"+string(rune('a'+i))] = "value"
 	}
-	cfg := &AppConfig{Server: ServerConfig{SEO: SEOConfig{MetaTags: tags}}}
+	cfg := &AppConfig{Server: ServerSettings{SEO: SEOConfig{MetaTags: tags}}}
 	validateServerSEO(cfg)
 	if len(cfg.Server.SEO.MetaTags) != 0 {
 		t.Errorf("meta_tags has %d entries after validation, want empty default", len(cfg.Server.SEO.MetaTags))

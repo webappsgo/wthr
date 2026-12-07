@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net"
@@ -19,22 +20,62 @@ import (
 // whether the listen port was replaced, which the caller must persist so the
 // generated port survives the next restart.
 func validateConfig(cfg *AppConfig) bool {
+	validateAuthConfig(cfg)
 	portReplaced := validateServerIdentity(cfg)
+	validateServerPublicOrigin(cfg)
 	validateServerLimits(cfg)
 	validateServerSession(cfg)
 	validateServerRateLimit(cfg)
+	validateServerNotificationWebUI(cfg)
 	validateServerScheduler(cfg)
 	validateWebSecurity(cfg)
+	validateWebReports(cfg)
 	validateServerI18n(cfg)
 	validateServerPages(cfg)
 	validateServerTracking(cfg)
 	validateServerCache(cfg)
+	validateServerDatabase(cfg)
 	validateServerUpdate(cfg)
 	validateServerBranding(cfg)
 	validateServerSEO(cfg)
 	validateServerLogs(cfg)
 	validateWebRobots(cfg)
 	return portReplaced
+}
+
+func validateServerPublicOrigin(cfg *AppConfig) {
+	origin := strings.TrimSpace(cfg.Server.PublicOrigin)
+	if origin != "" && !IsValidPublicOrigin(origin, cfg) {
+		warnConfig("invalid server.public_origin %q, treating it as unset", origin)
+		cfg.Server.PublicOrigin = ""
+		return
+	}
+	cfg.Server.PublicOrigin = origin
+}
+
+func validateAuthConfig(cfg *AppConfig) {
+	value := strings.TrimSpace(cfg.Auth.EmailVerifyTTL)
+	if value == "" {
+		cfg.Auth.EmailVerifyTTL = "48h"
+		return
+	}
+	if ttl, err := time.ParseDuration(value); err != nil || ttl <= 0 {
+		warnConfig("invalid auth.email_verify_ttl %q, using 48h", value)
+		cfg.Auth.EmailVerifyTTL = "48h"
+	}
+}
+
+func validateServerNotificationWebUI(cfg *AppConfig) {
+	webui := &cfg.Server.Notifications.WebUI
+	defaults := DefaultNotificationWebUIConfig()
+	if webui.Duration < 0 || webui.Duration > 60 {
+		warnConfig("invalid server.notifications.webui.duration %d, using default %d", webui.Duration, defaults.Duration)
+		webui.Duration = defaults.Duration
+	}
+	if webui.WarningDuration < 0 || webui.WarningDuration > 60 {
+		warnConfig("invalid server.notifications.webui.warning_duration %d, using default %d", webui.WarningDuration, defaults.WarningDuration)
+		webui.WarningDuration = defaults.WarningDuration
+	}
 }
 
 func validateServerLogs(cfg *AppConfig) {
@@ -143,6 +184,11 @@ var (
 	}
 )
 
+// IsValidAccentColor reports whether an accent can be emitted by the dynamic stylesheet.
+func IsValidAccentColor(value string) bool {
+	return accentColorPattern.MatchString(value)
+}
+
 func validateServerBranding(cfg *AppConfig) {
 	branding := &cfg.Server.Branding
 	branding.Title = strings.TrimSpace(branding.Title)
@@ -173,7 +219,7 @@ func validateServerBranding(cfg *AppConfig) {
 			warnConfig("invalid server.branding.content.%s, using built-in content", name)
 		}
 	}
-	if cfg.Web.UI.Accent != "" && !accentColorPattern.MatchString(cfg.Web.UI.Accent) {
+	if cfg.Web.UI.Accent != "" && !IsValidAccentColor(cfg.Web.UI.Accent) {
 		warnConfig("invalid web.ui.accent %q, using built-in color", cfg.Web.UI.Accent)
 		cfg.Web.UI.Accent = ""
 	}
@@ -559,6 +605,8 @@ func validateServerRateLimit(cfg *AppConfig) {
 	validateRateLimitBucket(&rl.Read, defaults.Read, "rate_limit.read")
 	validateRateLimitBucket(&rl.Write, defaults.Write, "rate_limit.write")
 	validateRateLimitBucket(&rl.Health, defaults.Health, "rate_limit.health")
+	validateRateLimitBucket(&rl.Strict, defaults.Strict, "rate_limit.strict")
+	validateRateLimitBucket(&rl.AuthFailures, defaults.AuthFailures, "rate_limit.auth_failures")
 	validateRateLimitBucket(&rl.Auth.Login, defaults.Auth.Login, "rate_limit.auth.login")
 	validateRateLimitBucket(&rl.Auth.PasswordReset, defaults.Auth.PasswordReset, "rate_limit.auth.password_reset")
 	validateRateLimitBucket(&rl.Auth.Registration, defaults.Auth.Registration, "rate_limit.auth.registration")
@@ -748,6 +796,151 @@ func validateServerCache(cfg *AppConfig) {
 			c.ClusterNodes = defaults.ClusterNodes
 		}
 	}
+}
+
+func validateServerDatabase(cfg *AppConfig) {
+	database := &cfg.Server.Database
+	driver := strings.ToLower(strings.TrimSpace(database.Driver))
+	if driver == "turso" {
+		database.Driver = "libsql"
+		driver = "libsql"
+	}
+	if driver == "" {
+		if parsed, err := url.Parse(strings.TrimSpace(database.URL)); err == nil && (strings.EqualFold(parsed.Scheme, "libsql") || strings.EqualFold(parsed.Scheme, "http") || strings.EqualFold(parsed.Scheme, "https")) {
+			database.Driver = "libsql"
+			driver = "libsql"
+		}
+	}
+	if driver == "libsql" {
+		if database.URL != "" && !validLibSQLURL(database.URL) {
+			warnConfig("invalid server.database.url for libSQL; use libsql://, https://, or private-network http://")
+		}
+		if len(database.Replicas) > 0 {
+			warnConfig("libSQL supports Single Instance mode only; server.database.replicas are ignored")
+			database.Replicas = nil
+		}
+		if database.Sync.Enabled {
+			warnConfig("libSQL supports Single Instance mode only; server.database.sync is disabled")
+			database.Sync.Enabled = false
+		}
+	}
+	if len(database.Replicas) > 0 {
+		cacheType := strings.ToLower(strings.TrimSpace(cfg.Server.Cache.Type))
+		if cacheType != "valkey" && cacheType != "redis" {
+			warnConfig("server.database.replicas require a shared Valkey/Redis cache; using valkey")
+			cfg.Server.Cache.Type = "valkey"
+		}
+		seen := make(map[string]struct{}, len(database.Replicas))
+		valid := database.Replicas[:0]
+		for _, replica := range database.Replicas {
+			name := strings.TrimSpace(replica.Name)
+			driver := strings.ToLower(strings.TrimSpace(replica.Driver))
+			connectionURL := strings.TrimSpace(replica.URL)
+			if name == "" || !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$`).MatchString(name) {
+				warnConfig("invalid server.database.replicas entry name, skipping entry")
+				continue
+			}
+			if _, duplicate := seen[name]; duplicate {
+				warnConfig("duplicate server.database.replicas entry %q, skipping entry", name)
+				continue
+			}
+			if driver != "sqlite" && driver != "postgres" && driver != "postgresql" && driver != "pgsql" && driver != "mysql" && driver != "mariadb" && driver != "mssql" {
+				warnConfig("unsupported driver for server.database.replicas entry %q, skipping entry", name)
+				continue
+			}
+			if connectionURL == "" {
+				warnConfig("missing URL for server.database.replicas entry %q, skipping entry", name)
+				continue
+			}
+			parsed, err := url.Parse(connectionURL)
+			expectedSchemes := map[string]map[string]bool{
+				"postgres":   {"postgres": true, "postgresql": true},
+				"postgresql": {"postgres": true, "postgresql": true},
+				"pgsql":      {"postgres": true, "postgresql": true},
+				"mysql":      {"mysql": true, "mariadb": true},
+				"mariadb":    {"mysql": true, "mariadb": true},
+				"sqlite":     {"sqlite": true},
+				"mssql":      {"sqlserver": true, "mssql": true},
+			}
+			validURL := err == nil && expectedSchemes[driver][strings.ToLower(parsed.Scheme)]
+			if validURL && driver == "sqlite" {
+				validURL = strings.TrimSpace(parsed.Path) != "" || strings.TrimSpace(parsed.Opaque) != ""
+			} else if validURL {
+				validURL = parsed.Hostname() != ""
+			}
+			if !validURL {
+				warnConfig("invalid URL for server.database.replicas entry %q, skipping entry", name)
+				continue
+			}
+			seen[name] = struct{}{}
+			replica.Name = name
+			replica.Driver = driver
+			replica.URL = connectionURL
+			valid = append(valid, replica)
+		}
+		database.Replicas = valid
+	}
+	if strings.TrimSpace(database.Sync.Interval) == "" {
+		database.Sync.Interval = "5s"
+	} else if interval, err := time.ParseDuration(strings.TrimSpace(database.Sync.Interval)); err != nil || interval <= 0 {
+		warnConfig("invalid server.database.sync.interval, using default 5s")
+		database.Sync.Interval = "5s"
+	}
+	mirrorDefaults := DefaultDatabaseMirrorConfig()
+	database.Cache.Path = strings.TrimSpace(database.Cache.Path)
+	if database.Cache.Path == "" {
+		database.Cache.Path = mirrorDefaults.Path
+	}
+	if interval := strings.TrimSpace(database.Cache.SyncInterval); interval == "" {
+		database.Cache.SyncInterval = mirrorDefaults.SyncInterval
+	} else if parsed, err := time.ParseDuration(interval); err != nil || parsed <= 0 {
+		warnConfig("invalid server.database.cache.sync_interval, using default %s", mirrorDefaults.SyncInterval)
+		database.Cache.SyncInterval = mirrorDefaults.SyncInterval
+	} else {
+		database.Cache.SyncInterval = interval
+	}
+	if age := strings.TrimSpace(database.Cache.MaxAge); age == "" {
+		database.Cache.MaxAge = mirrorDefaults.MaxAge
+	} else if parsed, err := time.ParseDuration(age); err != nil || parsed <= 0 {
+		warnConfig("invalid server.database.cache.max_age, using default %s", mirrorDefaults.MaxAge)
+		database.Cache.MaxAge = mirrorDefaults.MaxAge
+	} else {
+		database.Cache.MaxAge = age
+	}
+}
+
+func validLibSQLURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "libsql" && scheme != "https" && scheme != "http" {
+		return false
+	}
+	for key := range u.Query() {
+		if strings.EqualFold(key, "tls") {
+			return false
+		}
+	}
+	if scheme != "http" {
+		return true
+	}
+	if ip := net.ParseIP(u.Hostname()); ip != nil {
+		return ip.IsPrivate() || ip.IsLoopback()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, u.Hostname())
+	if err != nil || len(addresses) == 0 {
+		return false
+	}
+	for _, address := range addresses {
+		if address.IP == nil || (!address.IP.IsPrivate() && !address.IP.IsLoopback()) {
+			return false
+		}
+	}
+	return true
 }
 
 // reservedAdminPaths are route segments an admin_path may never take (AI.md PART 17).

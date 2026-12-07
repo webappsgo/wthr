@@ -1,0 +1,72 @@
+{{define "page/user/data_export.tmpl"}}
+<main id="main-content" class="site-main page-user-data">
+  <div class="container container-md">
+  <h1>Your personal data</h1>
+  {{if .flash}}
+  <div class="alert alert-{{.flash.Type}}" role="status">{{.flash.Message}}</div>
+  {{end}}
+  <section aria-labelledby="export-heading">
+    <h2 id="export-heading">Request a data export</h2>
+    <p>The export is encrypted while stored and is available to download for seven days.</p>
+    <form method="post" action="/users/data/export">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <label for="export-password">Current password</label>
+      <input id="export-password" type="password" name="password" autocomplete="current-password" required>
+      {{if .user.TwoFactorEnabled}}
+      <label for="export-totp">Authenticator code, when enabled</label>
+      <input id="export-totp" inputmode="numeric" name="totp_code" autocomplete="one-time-code">
+      <label for="export-recovery">Or recovery key</label>
+      <input id="export-recovery" name="recovery_key" autocomplete="off">
+      {{end}}
+      <button type="submit">Request export</button>
+    </form>
+  </section>
+  <section aria-labelledby="delete-heading">
+    <h2 id="delete-heading">Request account deletion</h2>
+    <p>Your account remains available during a 24-hour cooling-off period. You may cancel the request during that period.</p>
+    <form method="post" action="/users/data/delete">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <label><input type="checkbox" name="confirm" value="true" required> I confirm that I want to request deletion of this account.</label>
+      <label for="delete-password">Current password</label>
+      <input id="delete-password" type="password" name="password" autocomplete="current-password" required>
+      {{if .user.TwoFactorEnabled}}
+      <label for="delete-totp">Authenticator code, when enabled</label>
+      <input id="delete-totp" inputmode="numeric" name="totp_code" autocomplete="one-time-code">
+      <label for="delete-recovery">Or recovery key</label>
+      <input id="delete-recovery" name="recovery_key" autocomplete="off">
+      {{end}}
+      <button type="submit">Request account deletion</button>
+    </form>
+  </section>
+  <section aria-labelledby="requests-heading">
+    <h2 id="requests-heading">Your requests</h2>
+    {{if .requests}}
+    <ul>
+      {{range .requests}}
+      <li>
+        <strong>{{.Kind}}</strong>: {{.Status}}
+        {{if eq .Kind "export"}}{{if eq .Status "ready"}}<a href="/users/data/export/{{.ID}}">Download export</a>{{end}}{{end}}
+        {{if eq .Kind "delete"}}{{if eq .Status "queued"}}
+        <form method="post" action="/users/data/delete/{{.ID}}/cancel">
+          <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+          <label for="cancel-password-{{.ID}}">Current password</label>
+          <input id="cancel-password-{{.ID}}" type="password" name="password" autocomplete="current-password" required>
+          {{if $.user.TwoFactorEnabled}}
+          <label for="cancel-totp-{{.ID}}">Authenticator code</label>
+          <input id="cancel-totp-{{.ID}}" inputmode="numeric" name="totp_code" autocomplete="one-time-code">
+          <label for="cancel-recovery-{{.ID}}">Or recovery key</label>
+          <input id="cancel-recovery-{{.ID}}" name="recovery_key" autocomplete="off">
+          {{end}}
+          <button type="submit">Cancel deletion</button>
+        </form>
+        {{end}}{{end}}
+      </li>
+      {{end}}
+    </ul>
+    {{else}}
+    <p>No requests have been made.</p>
+    {{end}}
+  </section>
+  </div>
+</main>
+{{end}}

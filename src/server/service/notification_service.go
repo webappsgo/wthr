@@ -241,9 +241,24 @@ func (s *NotificationService) DeleteUserNotification(notifID string, userID int)
 	return s.UserNotif.DeleteUserNotification(notifID, userID)
 }
 
+// DeleteAllUserNotifications clears only the given user's notification center.
+func (s *NotificationService) DeleteAllUserNotifications(userID int) error {
+	if s == nil || s.UserNotif == nil {
+		return errors.New("user notification model is unavailable")
+	}
+	return s.UserNotif.DeleteAllForUser(userID)
+}
+
 // DeleteAdminNotification deletes an admin notification
 func (s *NotificationService) DeleteAdminNotification(notifID string, adminID int) error {
 	return s.AdminNotif.DeleteAdminNotification(notifID, adminID)
+}
+
+func (s *NotificationService) DeleteAllAdminNotifications(adminID int) error {
+	if s == nil || s.AdminNotif == nil {
+		return errors.New("admin notification model is unavailable")
+	}
+	return s.AdminNotif.DeleteAllForAdmin(adminID)
 }
 
 // GetUserStatistics returns notification statistics for a user
@@ -274,6 +289,34 @@ func (s *NotificationService) UpdateUserPreferences(userID int, prefs *model.Not
 // UpdateAdminPreferences updates notification preferences for an admin
 func (s *NotificationService) UpdateAdminPreferences(adminID int, prefs *model.NotificationPreferences) error {
 	return s.Prefs.UpdateAdminPreferences(adminID, prefs)
+}
+
+func (s *NotificationService) GetUserEventPreferences(userID int) (*model.NotificationEventPreferences, error) {
+	if s == nil || s.Prefs == nil {
+		return nil, errors.New("notification preferences model is unavailable")
+	}
+	return s.Prefs.GetUserEventPreferences(userID)
+}
+
+func (s *NotificationService) UpdateUserEventPreferences(userID int, prefs *model.NotificationEventPreferences) error {
+	if s == nil || s.Prefs == nil {
+		return errors.New("notification preferences model is unavailable")
+	}
+	return s.Prefs.UpdateUserEventPreferences(userID, prefs)
+}
+
+func (s *NotificationService) GetAdminEventPreferences(adminID int) (*model.NotificationEventPreferences, error) {
+	if s == nil || s.Prefs == nil {
+		return nil, errors.New("notification preferences model is unavailable")
+	}
+	return s.Prefs.GetAdminEventPreferences(adminID)
+}
+
+func (s *NotificationService) UpdateAdminEventPreferences(adminID int, prefs *model.NotificationEventPreferences) error {
+	if s == nil || s.Prefs == nil {
+		return errors.New("notification preferences model is unavailable")
+	}
+	return s.Prefs.UpdateAdminEventPreferences(adminID, prefs)
 }
 
 // CleanupExpired deletes all expired notifications (called by scheduler)

@@ -8,7 +8,9 @@ import (
 )
 
 func TestRequireOperatorToken(t *testing.T) {
-	SetOperatorToken("tok_secretvalue")
+	clearRateLimitTestCounter(t, rateLimitAuthFailures, "192.0.2.1")
+	const operatorToken = "adm_0123456789ABCDEFGHIJKLMNOPQRSTUV"
+	SetOperatorToken(operatorToken)
 	t.Cleanup(func() { SetOperatorToken("") })
 	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	h := RequireOperatorToken()(ok)
@@ -20,8 +22,8 @@ func TestRequireOperatorToken(t *testing.T) {
 	}{
 		{"missing", "", http.StatusUnauthorized},
 		{"wrong", "Bearer nope", http.StatusUnauthorized},
-		{"basic scheme", "Basic tok_secretvalue", http.StatusUnauthorized},
-		{"correct", "Bearer tok_secretvalue", http.StatusNoContent},
+		{"basic scheme", "Basic " + operatorToken, http.StatusUnauthorized},
+		{"correct", "Bearer " + operatorToken, http.StatusNoContent},
 	}
 	for _, c := range cases {
 		req := httptest.NewRequest(http.MethodGet, "/debug/vars", nil)
@@ -40,6 +42,7 @@ func TestRequireOperatorToken(t *testing.T) {
 }
 
 func TestOperatorTokenNeverAuthenticatesWhenUnset(t *testing.T) {
+	clearRateLimitTestCounter(t, rateLimitAuthFailures, "192.0.2.1")
 	SetOperatorToken("")
 	h := RequireOperatorToken()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	req := httptest.NewRequest(http.MethodGet, "/debug/vars", nil)
@@ -55,14 +58,24 @@ func TestOperatorTokenNeverAuthenticatesWhenUnset(t *testing.T) {
 }
 
 func TestRegeneratedTokenReplacesThePreviousOneAtOnce(t *testing.T) {
-	SetOperatorToken("tok_first")
+	first := "adm_" + strings.Repeat("a", operatorTokenChars)
+	second := "adm_" + strings.Repeat("b", operatorTokenChars)
+	SetOperatorToken(first)
 	t.Cleanup(func() { SetOperatorToken("") })
-	if !IsOperatorToken("tok_first") {
+	if !IsOperatorToken(first) {
 		t.Fatal("the first token must work")
 	}
-	SetOperatorToken("tok_second")
-	if IsOperatorToken("tok_first") || !IsOperatorToken("tok_second") {
+	SetOperatorToken(second)
+	if IsOperatorToken(first) || !IsOperatorToken(second) {
 		t.Error("the previous value must stop working immediately")
+	}
+}
+
+func TestSetOperatorTokenRejectsMalformedToken(t *testing.T) {
+	SetOperatorToken("adm_not-a-valid-token")
+	t.Cleanup(func() { SetOperatorToken("") })
+	if IsOperatorToken("adm_not-a-valid-token") {
+		t.Fatal("a malformed operator token must fail closed")
 	}
 }
 
@@ -71,7 +84,7 @@ func TestNewOperatorTokenFormat(t *testing.T) {
 	if err != nil || !IsOperatorTokenFormat(a) {
 		t.Fatalf("token %q err %v", a, err)
 	}
-	if len(a) != len("tok_")+32 {
+	if len(a) != len("adm_")+32 {
 		t.Errorf("length = %d, want 36", len(a))
 	}
 	b, _ := NewOperatorToken()
@@ -84,7 +97,7 @@ func TestNewOperatorTokenUsesTheWholeAlphabet(t *testing.T) {
 	seen := map[rune]bool{}
 	for i := 0; i < 400; i++ {
 		token, _ := NewOperatorToken()
-		for _, r := range strings.TrimPrefix(token, "tok_") {
+		for _, r := range strings.TrimPrefix(token, "adm_") {
 			seen[r] = true
 		}
 	}
@@ -98,7 +111,7 @@ func TestIsOperatorTokenFormat(t *testing.T) {
 	if !IsOperatorTokenFormat(good) {
 		t.Error("a generated token must have the format")
 	}
-	for _, bad := range []string{"", "tok_", "tok_short", "abc_" + strings.Repeat("a", 32), "tok_" + strings.Repeat("a", 31) + "-", "tok_" + strings.Repeat("a", 33)} {
+	for _, bad := range []string{"", "adm_", "adm_short", "abc_" + strings.Repeat("a", 32), "adm_" + strings.Repeat("a", 31) + "-", "adm_" + strings.Repeat("a", 33)} {
 		if IsOperatorTokenFormat(bad) {
 			t.Errorf("%q must not have the format", bad)
 		}
@@ -108,10 +121,10 @@ func TestIsOperatorTokenFormat(t *testing.T) {
 func TestMaskOperatorTokenNeverShowsTheValue(t *testing.T) {
 	token, _ := NewOperatorToken()
 	masked := MaskOperatorToken(token)
-	if strings.Contains(masked, token[4:len(token)-4]) || !strings.HasPrefix(masked, "tok_") || !strings.HasSuffix(masked, token[len(token)-4:]) {
+	if strings.Contains(masked, token[4:len(token)-4]) || !strings.HasPrefix(masked, "adm_") || !strings.HasSuffix(masked, token[len(token)-4:]) {
 		t.Errorf("masked form = %q", masked)
 	}
-	if strings.Contains(MaskOperatorToken("tok_a"), "tok_a") {
+	if strings.Contains(MaskOperatorToken("adm_a"), "adm_a") {
 		t.Error("a short value must be fully masked")
 	}
 }

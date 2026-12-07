@@ -51,33 +51,19 @@ func TestBuildWeatherPath(t *testing.T) {
 			want:   "/api/v1/weather?location=Boston",
 		},
 		{
-			name:   "env MYLOCATION_NAME used when config empty",
-			config: &CLIConfig{},
-			env:    map[string]string{"MYLOCATION_NAME": "Chicago"},
-			want:   "/api/v1/weather?location=Chicago",
-		},
-		{
-			name:   "env MYLOCATION_ZIP used after name",
-			config: &CLIConfig{},
-			env:    map[string]string{"MYLOCATION_ZIP": "60601"},
-			want:   "/api/v1/weather?zip=60601",
-		},
-		{
-			name:   "env MYLOCATION_CITY_ID used last, must be numeric",
-			config: &CLIConfig{},
-			env:    map[string]string{"MYLOCATION_CITY_ID": "4887398"},
-			want:   "/api/v1/weather?city_id=4887398",
-		},
-		{
-			name:   "non-numeric city id is rejected",
-			config: &CLIConfig{},
-			env:    map[string]string{"MYLOCATION_CITY_ID": "not-a-number"},
-			want:   "",
-		},
-		{
 			name:   "nothing specified returns empty",
 			config: &CLIConfig{},
 			want:   "",
+		},
+		{
+			name:   "unlisted location environment variables are ignored",
+			config: &CLIConfig{},
+			env: map[string]string{
+				"MYLOCATION_NAME":    "Chicago",
+				"MYLOCATION_ZIP":     "60601",
+				"MYLOCATION_CITY_ID": "4887398",
+			},
+			want: "",
 		},
 		{
 			name: "zero zero lat lon treated as unset",
@@ -99,22 +85,6 @@ func TestBuildWeatherPath(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestGetEnv(t *testing.T) {
-	t.Run("returns trimmed value", func(t *testing.T) {
-		t.Setenv("WTHR_TEST_GETENV", "  value  ")
-		if got := getEnv("WTHR_TEST_GETENV"); got != "value" {
-			t.Errorf("getEnv() = %q, want %q", got, "value")
-		}
-	})
-
-	t.Run("returns empty for unset", func(t *testing.T) {
-		t.Setenv("WTHR_TEST_GETENV_UNSET", "")
-		if got := getEnv("WTHR_TEST_GETENV_UNSET"); got != "" {
-			t.Errorf("getEnv() = %q, want empty", got)
-		}
-	})
 }
 
 func newTestConfig(serverURL string) *CLIConfig {

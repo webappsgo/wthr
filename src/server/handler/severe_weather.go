@@ -89,7 +89,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherRequest(w http.ResponseWriter,
 		} else {
 			// Geocode the location using weather service (proper resolution)
 			clientIP := util.TrustedGetClientIP(r)
-			coords, err := h.weatherService.ParseAndResolveLocation(locationParam, clientIP)
+			coords, err := h.weatherService.ParseAndResolveLocation(locationParam, clientIP, r.Context())
 			if err == nil {
 				locationCoords = coords
 				latitude = coords.Latitude
@@ -116,7 +116,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherRequest(w http.ResponseWriter,
 			locationName = nameCookie.Value
 			// Re-resolve the location to get full data
 			clientIP := util.TrustedGetClientIP(r)
-			coords, err := h.weatherService.ParseAndResolveLocation(locationName, clientIP)
+			coords, err := h.weatherService.ParseAndResolveLocation(locationName, clientIP, r.Context())
 			if err == nil {
 				locationCoords = coords
 			}
@@ -126,7 +126,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherRequest(w http.ResponseWriter,
 	// If still no location, use IP-based geolocation as fallback
 	if latitude == 0 && longitude == 0 {
 		clientIP := util.TrustedGetClientIP(r)
-		coords, err := h.weatherService.GetCoordinatesFromIP(clientIP)
+		coords, err := h.weatherService.GetCoordinatesFromIP(clientIP, r.Context())
 		if err == nil {
 			locationCoords = coords
 			enhanced := h.locationEnhancer.EnhanceLocation(coords)
@@ -140,7 +140,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherRequest(w http.ResponseWriter,
 	}
 
 	// Fetch severe weather data with distance filter
-	data, err := h.severeWeatherService.GetSevereWeatherWithDistance(latitude, longitude, distance)
+	data, err := h.severeWeatherService.GetSevereWeatherWithDistanceContext(r.Context(), latitude, longitude, distance)
 	if err != nil {
 		// AI.md PART 9/11: log the internal error but never return err.Error()
 		// to the client; the negotiation helpers pick the right format.
@@ -235,7 +235,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherRequest(w http.ResponseWriter,
 
 	// AI.md PART 14: hand the assembled page data to the shared negotiation
 	// helper so HTML, text, and JSON clients each get their own format.
-	NegotiateResponse(w, r, "page/severe_weather.tmpl", util.TemplateData(r, map[string]interface{}{
+	NegotiateResponse(w, r, "page/severe_weather.tmpl", map[string]interface{}{
 		"Title":          Translate(r, "severe.weather_heading"),
 		"page":           "severe-weather",
 		"Data":           data,
@@ -250,7 +250,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherRequest(w http.ResponseWriter,
 		"TypeFilter":     typeFilter,
 		"HasLocation":    latitude != 0 && longitude != 0,
 		"HostInfo":       hostInfo,
-	}))
+	})
 }
 
 // HandleSevereWeatherByType handles severe weather requests filtered by type
@@ -282,7 +282,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherByType(w http.ResponseWriter, 
 		} else {
 			// Geocode the location using weather service (proper resolution)
 			clientIP := util.TrustedGetClientIP(r)
-			coords, err := h.weatherService.ParseAndResolveLocation(locationParam, clientIP)
+			coords, err := h.weatherService.ParseAndResolveLocation(locationParam, clientIP, r.Context())
 			if err == nil {
 				locationCoords = coords
 				latitude = coords.Latitude
@@ -309,7 +309,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherByType(w http.ResponseWriter, 
 			locationName = nameCookie.Value
 			// Re-resolve the location to get full data
 			clientIP := util.TrustedGetClientIP(r)
-			coords, err := h.weatherService.ParseAndResolveLocation(locationName, clientIP)
+			coords, err := h.weatherService.ParseAndResolveLocation(locationName, clientIP, r.Context())
 			if err == nil {
 				locationCoords = coords
 			}
@@ -319,7 +319,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherByType(w http.ResponseWriter, 
 	// If still no location, use IP-based fallback
 	if latitude == 0 && longitude == 0 {
 		clientIP := util.TrustedGetClientIP(r)
-		coords, err := h.weatherService.GetCoordinatesFromIP(clientIP)
+		coords, err := h.weatherService.GetCoordinatesFromIP(clientIP, r.Context())
 		if err == nil {
 			locationCoords = coords
 			enhanced := h.locationEnhancer.EnhanceLocation(coords)
@@ -333,7 +333,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherByType(w http.ResponseWriter, 
 	}
 
 	// Fetch severe weather data with distance filter
-	data, err := h.severeWeatherService.GetSevereWeatherWithDistance(latitude, longitude, distance)
+	data, err := h.severeWeatherService.GetSevereWeatherWithDistanceContext(r.Context(), latitude, longitude, distance)
 	if err != nil {
 		accept := r.Header.Get("Accept")
 		wantsJSON := strings.Contains(accept, "application/json")
@@ -489,7 +489,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherAPI(w http.ResponseWriter, r *
 		} else {
 			// Geocode using proper resolution
 			clientIP := util.TrustedGetClientIP(r)
-			coords, err := h.weatherService.ParseAndResolveLocation(locationParam, clientIP)
+			coords, err := h.weatherService.ParseAndResolveLocation(locationParam, clientIP, r.Context())
 			if err == nil {
 				latitude = coords.Latitude
 				longitude = coords.Longitude
@@ -497,7 +497,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherAPI(w http.ResponseWriter, r *
 		}
 	}
 
-	data, err := h.severeWeatherService.GetSevereWeather(latitude, longitude)
+	data, err := h.severeWeatherService.GetSevereWeatherContext(r.Context(), latitude, longitude)
 	if err != nil {
 		RespondError(w, r, http.StatusInternalServerError, ErrInternal, "Failed to fetch severe weather data")
 		return
@@ -526,7 +526,7 @@ func (h *SevereWeatherHandler) HandleAlertByIDAPI(w http.ResponseWriter, r *http
 	}
 
 	// Get all severe weather data
-	data, err := h.severeWeatherService.GetSevereWeather(0, 0)
+	data, err := h.severeWeatherService.GetSevereWeatherContext(r.Context(), 0, 0)
 	if err != nil {
 		RespondError(w, r, http.StatusInternalServerError, ErrInternal, "Failed to fetch severe weather data")
 		return

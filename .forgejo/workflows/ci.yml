@@ -41,12 +41,16 @@ jobs:
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Check generated API snapshots
+        run: PROJECT_TMP_DIR=/tmp/webappsgo/wthr go run ./src/swagger/generate --check
       - name: Run tests with coverage
         run: |
           mkdir -p "/tmp/${{ forgejo.repository_owner }}"
           COVDIR=$(mktemp -d "/tmp/${{ forgejo.repository_owner }}/$(basename "${{ forgejo.repository }}")-XXXXXX")
           echo "COVDIR=$COVDIR" >> "$FORGEJO_ENV"
-          go test -timeout 30m -cover -coverprofile="$COVDIR/coverage.out" ./...
+          mkdir "$COVDIR/data"
+          go test -timeout 30m -cover ./... -args -test.gocoverdir="$COVDIR/data"
+          go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
       - name: Enforce coverage threshold
         run: |
           THRESHOLD=60
@@ -68,6 +72,8 @@ jobs:
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Check generated API snapshots
+        run: PROJECT_TMP_DIR=/tmp/webappsgo/wthr go run ./src/swagger/generate --check
       - name: Build server
         run: go build -buildvcs=false -trimpath -o binaries/${{ env.PROJECT_NAME }} ./src
       - name: Build CLI

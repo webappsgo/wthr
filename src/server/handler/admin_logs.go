@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/server/lifecycle"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/service"
@@ -164,6 +165,30 @@ func (h *LogsHandler) ClearLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"message": Translate(r, "success.admin.logs.logs_cleared_successfully"),
 	})
+}
+
+// DeleteLogType truncates one named log file; audit logs are append-only.
+func (h *LogsHandler) DeleteLogType(w http.ResponseWriter, r *http.Request) {
+	typ := strings.TrimSpace(chi.URLParam(r, "type"))
+	if strings.EqualFold(typ, "audit") || strings.HasPrefix(strings.ToLower(typ), "audit-") {
+		RespondError(w, r, http.StatusForbidden, "FORBIDDEN", "audit logs are append-only")
+		return
+	}
+	if typ == "" || filepath.Base(typ) != typ || strings.ContainsAny(typ, `/\\`) {
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "log type not found")
+		return
+	}
+	path := filepath.Join(h.logsDir, typ)
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "log type not found")
+		return
+	}
+	if err := os.Truncate(path, 0); err != nil {
+		InternalError(w, r, Translate(r, "errors.admin.core.failed_to_clear_logs"))
+		return
+	}
+	RespondSuccess(w, r, "Log file cleared")
 }
 
 // GetLogStats returns statistics about the logs

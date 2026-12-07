@@ -1,16 +1,24 @@
 package middleware
 
 import (
+	"context"
+	"fmt"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/rs/cors"
 
+	"github.com/webappsgo/wthr/src/cluster"
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -32,9 +40,14 @@ var (
 )
 
 var (
-	learnedCORSMutex sync.Mutex
-	learnedCORSHosts = map[string]bool{}
+	learnedCORSMutex     sync.Mutex
+	learnedCORSHosts     = map[string]bool{}
+	learnedCORSLastWrite = map[string]time.Time{}
 )
+
+func init() {
+	cluster.SetLearnedCORSHostsLoader(LoadLearnedCORSHosts)
+}
 
 // CORSPolicy is the resolved allow-list for one request (AI.md PART 16 "CORS Allow-list
 // Resolution Order"): either every origin without credentials, or an explicit list.
@@ -56,8 +69,8 @@ func normalizeCORSOrigin(origin string) string {
 // LearnCORSHost records a hostname seen in X-Forwarded-Host from a trusted proxy as an
 // https origin (resolution step 3). Untrusted peers never reach this function.
 func LearnCORSHost(host string) {
-	host = strings.ToLower(strings.TrimSpace(host))
-	if host == "" || strings.ContainsAny(host, " /\\@") {
+	host, ok := normalizeLearnedCORSHost(host)
+	if !ok {
 		return
 	}
 	learnedCORSMutex.Lock()
@@ -65,10 +78,133 @@ func LearnCORSHost(host string) {
 	learnedCORSMutex.Unlock()
 }
 
+func normalizeLearnedCORSHost(value string) (string, bool) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" || strings.ContainsAny(value, " /\\@,\t\r\n") {
+		return "", false
+	}
+	host := value
+	port := ""
+	if strings.Contains(value, ":") {
+		var err error
+		host, port, err = net.SplitHostPort(value)
+		if err != nil || host == "" {
+			return "", false
+		}
+		portNumber, err := strconv.Atoi(port)
+		if err != nil || portNumber < 1 || portNumber > 65535 {
+			return "", false
+		}
+		if portNumber == 443 {
+			port = ""
+		}
+	}
+	if len(host) > 253 || net.ParseIP(host) != nil {
+		return "", false
+	}
+	if !strings.Contains(host, ".") {
+		return "", true
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return "", false
+		}
+		for _, char := range label {
+			if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '-' {
+				return "", false
+			}
+		}
+	}
+	if port != "" {
+		return host + ":" + port, true
+	}
+	return host, true
+}
+
+// PersistLearnedCORSHost records a trusted proxy host durably and updates the
+// local allow-list only after the database write succeeds.
+func PersistLearnedCORSHost(ctx context.Context, store *database.Store, value, scheme string) error {
+	host, ok := normalizeLearnedCORSHost(value)
+	if !ok {
+		return nil
+	}
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("learned-origin scheme must be http or https")
+	}
+	if store == nil {
+		return fmt.Errorf("learned-origin database is unavailable")
+	}
+	now := time.Now().UTC()
+	learnedCORSMutex.Lock()
+	defer learnedCORSMutex.Unlock()
+	writeObservation := true
+	if previous, ok := learnedCORSLastWrite[host]; ok && now.Sub(previous) < time.Minute {
+		writeObservation = false
+	}
+	_, err := database.ExecContext(ctx, store, database.TimeoutWrite, `INSERT INTO learned_origins (host, scheme, first_seen, observed_at, source) VALUES (?, ?, ?, ?, 'trusted_proxy') ON CONFLICT(host) DO UPDATE SET scheme = excluded.scheme, observed_at = CASE WHEN learned_origins.observed_at <= excluded.observed_at - 60 THEN excluded.observed_at ELSE learned_origins.observed_at END`, host, scheme, now.Unix(), now.Unix())
+	if err != nil {
+		return fmt.Errorf("persist learned origin: %w", err)
+	}
+	if writeObservation {
+		learnedCORSLastWrite[host] = now
+	}
+	learnedCORSHosts["https://"+host] = true
+	return nil
+}
+
+// LoadLearnedCORSHosts hydrates the process-local CORS policy from durable observations.
+func LoadLearnedCORSHosts(ctx context.Context, store *database.Store) error {
+	if store == nil {
+		return fmt.Errorf("learned-origin database is unavailable")
+	}
+	rows, err := database.QueryContext(ctx, store, database.TimeoutSimpleSelect, `SELECT host, scheme, observed_at FROM learned_origins ORDER BY host`)
+	if err != nil {
+		return fmt.Errorf("load learned origins: %w", err)
+	}
+	hosts := make(map[string]bool)
+	lastWrites := make(map[string]time.Time)
+	learnedURLHosts := make([]string, 0)
+	latestScheme := ""
+	var latestObserved int64
+	for rows.Next() {
+		var host string
+		var scheme string
+		var observedAt int64
+		if err := rows.Scan(&host, &scheme, &observedAt); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan learned origin: %w", err)
+		}
+		if normalized, ok := normalizeLearnedCORSHost(host); ok {
+			hosts["https://"+normalized] = true
+			lastWrites[normalized] = time.Unix(observedAt, 0).UTC()
+			learnedURLHosts = append(learnedURLHosts, normalized)
+			if observedAt > latestObserved && (scheme == "http" || scheme == "https") {
+				latestObserved = observedAt
+				latestScheme = scheme
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate learned origins: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close learned origin query: %w", err)
+	}
+	learnedCORSMutex.Lock()
+	learnedCORSHosts = hosts
+	learnedCORSLastWrite = lastWrites
+	learnedCORSMutex.Unlock()
+	util.SetLearnedURLHosts(learnedURLHosts)
+	util.SetLearnedURLScheme(latestScheme)
+	return nil
+}
+
 // ResetLearnedCORSHosts forgets every learned host; tests use it for isolation.
 func ResetLearnedCORSHosts() {
 	learnedCORSMutex.Lock()
 	learnedCORSHosts = map[string]bool{}
+	learnedCORSLastWrite = map[string]time.Time{}
 	learnedCORSMutex.Unlock()
 }
 
@@ -110,11 +246,8 @@ func ResolveCORSPolicy(webCORS string) CORSPolicy {
 			add(entry)
 		}
 	}
-	for _, domain := range strings.Split(os.Getenv("DOMAIN"), ",") {
-		domain = strings.TrimSpace(domain)
-		if domain != "" {
-			add("https://" + domain)
-		}
+	for _, domain := range util.NormalizeDomainEntries(os.Getenv("DOMAIN")) {
+		add("https://" + domain)
 	}
 	for _, learned := range LearnedCORSOrigins() {
 		add(learned)
@@ -192,8 +325,17 @@ func CORS() func(http.Handler) http.Handler {
 				webCORS = cfg.Web.CORS
 			}
 
-			if host := r.Header.Get("X-Forwarded-Host"); host != "" && util.IsTrustedProxyPeer(r) {
-				LearnCORSHost(host)
+			if util.IsTrustedProxyPeer(r) {
+				scheme, _, _ := util.GetURLVars(r)
+				for _, header := range []string{"X-Forwarded-Host", "X-Real-Host", "X-Original-Host"} {
+					if host := r.Header.Get(header); host != "" {
+						util.ObserveTrustedURLHost(host)
+						if err := PersistLearnedCORSHost(r.Context(), database.GetServerStore(), host, scheme); err != nil {
+							log.Printf("WARN: failed to persist learned origin: %v", err)
+						}
+						break
+					}
+				}
 			}
 
 			policy := ResolveCORSPolicy(webCORS)

@@ -79,11 +79,25 @@ func TestServiceWorkerFollowsLifecycleRules(t *testing.T) {
 	if strings.Contains(install, "self.skipWaiting()") {
 		t.Error("install must not call skipWaiting: an updated worker waits for the update prompt")
 	}
-	if !strings.Contains(body, "NAV_TIMEOUT_MS = 8000") || !strings.Contains(body, "withTimeout(fetch(request), NAV_TIMEOUT_MS)") {
-		t.Error("navigations must race an 8 second timer")
+	if !strings.Contains(body, "NAV_TIMEOUT_MS = 8000") || !strings.Contains(body, "async function fetchNavigation(request)") {
+		t.Error("navigations must use the bounded retry helper")
 	}
-	if got := strings.Count(body, "response.ok && !response.redirected"); got != 2 {
-		t.Errorf("navigation and static caching must both skip redirects and errors, found %d guards", got)
+	if !strings.Contains(body, "const remaining = deadline - Date.now()") || !strings.Contains(body, "if (remaining <= 0) throw error") || !strings.Contains(body, "return withTimeout(fetch(request), remaining)") {
+		t.Error("navigation retries must use only the remaining time and must not retry after timeout")
+	}
+	if !strings.Contains(body, "fetchNavigation(request)") {
+		t.Error("navigation fetch must use the retry helper")
+	}
+	if got := strings.Count(body, "response.ok && !response.redirected"); got != 3 {
+		t.Errorf("navigation, static, and generated CSS caching must skip redirects and errors, found %d guards", got)
+	}
+	runtimeCSS := strings.Index(body, "url.pathname === '/static/css/runtime.css'")
+	if runtimeCSS < 0 {
+		t.Fatal("runtime CSS must have its own network-first cache rule")
+	}
+	runtimeRule := body[runtimeCSS:]
+	if fetch := strings.Index(runtimeRule, "fetch(request)"); fetch < 0 || strings.Index(runtimeRule, "caches.match(request)") < fetch {
+		t.Error("runtime CSS must try the network before reading its cached copy")
 	}
 	if !strings.Contains(body, "type === 'SKIP_WAITING'") {
 		t.Error("the worker must still honor SKIP_WAITING from the update prompt")

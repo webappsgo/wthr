@@ -1,24 +1,22 @@
 {{define "head"}}
+{{$lang := "en"}}
+{{if .lang}}{{$lang = .lang}}{{else if .server.Lang}}{{$lang = .server.Lang}}{{end}}
 <!DOCTYPE html>
-<html lang="{{if .server.Lang}}{{.server.Lang}}{{else}}en{{end}}" dir="{{if eq (printf "%v" .server.Lang) "ar"}}rtl{{else}}ltr{{end}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}" data-gpc-opt-out="{{.gpc_opt_out}}">
+<html lang="{{$lang}}" dir="{{t $lang "meta.direction"}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}" data-gpc-opt-out="{{.gpc_opt_out}}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="wthr-boot-error" content="{{t .server.Lang "boot.error"}}">
-    <meta id="offline-strings-data"
-          data-lang="{{if .server.Lang}}{{.server.Lang}}{{else}}en{{end}}"
-          data-dir="{{if eq (printf "%v" .server.Lang) "ar"}}rtl{{else}}ltr{{end}}"
-          data-title="{{t .server.Lang "offline.title"}}"
-          data-heading="{{t .server.Lang "offline.heading"}}"
-          data-message="{{t .server.Lang "offline.message"}}">
+    <meta name="wthr-boot-error" content="{{t $lang "boot.error"}}">
     {{if .server.Favicon16}}<link rel="icon" type="image/png" sizes="16x16" href="{{.server.Favicon16}}">{{end}}
     {{if .server.Favicon32}}<link rel="icon" type="image/png" sizes="32x32" href="{{.server.Favicon32}}">{{end}}
     {{if .server.Favicon48}}<link rel="icon" type="image/png" sizes="48x48" href="{{.server.Favicon48}}">{{end}}
-    {{if .server.Favicon180}}<link rel="apple-touch-icon" sizes="180x180" href="{{.server.Favicon180}}">{{end}}
+    {{if .server.Favicon180}}<link rel="apple-touch-icon" sizes="180x180" href="{{.server.Favicon180}}">{{else if .server.Favicon192}}<link rel="apple-touch-icon" sizes="180x180" href="{{.server.Favicon192}}">{{end}}
     {{if .server.Favicon192}}<link rel="icon" type="image/png" sizes="192x192" href="{{.server.Favicon192}}">{{end}}
     {{if .server.Favicon512}}<link rel="icon" type="image/png" sizes="512x512" href="{{.server.Favicon512}}">{{end}}
     {{if not .server.Favicon16}}{{if .server.Favicon}}<link rel="icon" href="{{.server.Favicon}}">{{end}}{{end}}
-    <title>{{.server.Title}}{{if .server.Tagline}}{{if .server.TitleSeparator}}{{.server.TitleSeparator}}{{else}} - {{end}}{{.server.Tagline}}{{end}}</title>
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="{{.server.Title}}">
+    <title>{{if .Title}}{{.Title}} · {{end}}{{.server.Title}}{{if .server.Tagline}}{{if .server.TitleSeparator}}{{.server.TitleSeparator}}{{else}} - {{end}}{{.server.Tagline}}{{end}}</title>
     <meta name="description" content="{{.server.Description}}">
     {{if .server.Keywords}}<meta name="keywords" content="{{.server.Keywords}}">{{end}}
     {{if .server.Author}}<meta name="author" content="{{.server.Author}}">{{end}}
@@ -71,31 +69,30 @@
 
     <!-- AI.md PART 16: theme class is rendered server-side on <html> above from -->
     <!-- the theme cookie/DB preference - zero JS required, no flash of wrong theme -->
-    <!-- Global API paths for JavaScript (AI.md PART 13) -->
-    <!-- Data island, not executable JS: CSP forbids inline <script> without a nonce -->
-    <textarea hidden id="api-paths-data">
-    {
-      "base": "{{.api_path}}",
-      "admin": "{{.admin_api_path}}",
-      "notifications": "{{.api_path}}/users/notifications",
-      "adminNotifications": "{{if .admin_self_api_path}}{{.admin_self_api_path}}{{else}}{{.admin_api_path}}{{end}}/notifications"
-    }
-    </textarea>
-
     <link rel="stylesheet" href="{{asset "/static/css/common.css"}}">
+    <link rel="stylesheet" href="{{runtimeCSSAsset}}">
     <link rel="stylesheet" href="{{asset "/static/css/components.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/public.css"}}">
-    <link rel="stylesheet" href="{{asset "/static/css/admin.css"}}">
-    <link rel="stylesheet" href="/static/css/accent.css">
+    {{if .admin_page_css}}<link rel="stylesheet" href="{{asset "/static/css/admin.css"}}">{{else}}<link rel="stylesheet" href="{{asset "/static/css/public.css"}}">{{end}}
     <!-- AI.md PART 16: All JavaScript in ONE file -->
     <script src="{{asset "/static/js/app.js"}}" defer></script>
     <link rel="manifest" href="/manifest.json">
-    <meta name="theme-color" content="#282a36">
+    {{if eq .server.ThemeClass "theme-light"}}<meta name="theme-color" content="#ffffff">{{else if eq .server.ThemeClass "theme-auto"}}<meta name="theme-color" content="#282a36" media="(prefers-color-scheme: dark)"><meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">{{else}}<meta name="theme-color" content="#282a36">{{end}}
     {{if .server.TrackingHTML}}{{.server.TrackingHTML}}{{end}}
 </head>
-<body>
-{{if .server.TrackingNoscript}}{{.server.TrackingNoscript}}{{end}}
+<body data-submit-post-text="{{t $lang "action.submitting"}}" data-submit-get-text="{{t $lang "action.loading"}}">
 <!-- Accessibility: skip link must be the first focusable element inside <body> -->
-<a href="#main-content" class="skip-link">{{t .server.Lang "aria.skip_to_main"}}</a>
-<a href="#navigation" class="skip-link">{{t .server.Lang "aria.skip_to_nav"}}</a>
+<a href="#main-content" class="skip-link">{{t $lang "aria.skip_to_main"}}</a>
+<div hidden id="offline-strings-data"
+     data-lang="{{$lang}}"
+     data-dir="{{t $lang "meta.direction"}}"
+     data-title="{{t $lang "offline.title"}}"
+     data-heading="{{t $lang "offline.heading"}}"
+     data-message="{{t $lang "offline.message"}}"></div>
+<textarea hidden id="api-paths-data">{
+  "base": "{{.api_path}}",
+  "admin": "{{.admin_api_path}}",
+  "notifications": "{{.api_path}}/users/notifications",
+  "adminNotifications": "{{if .admin_self_api_path}}{{.admin_self_api_path}}{{else}}{{.admin_api_path}}{{end}}/notifications"
+}</textarea>
+{{if .server.TrackingNoscript}}{{.server.TrackingNoscript}}{{end}}
 {{end}}

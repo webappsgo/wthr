@@ -9,43 +9,68 @@
     <p class="admin-page-intro">{{t $lang "admin.cluster_add.intro"}}</p>
   </div>
 
+  {{if .restart_required}}<p class="alert alert-info" role="status">{{t $lang "admin.cluster_add.restart_required"}}</p>{{end}}
+  {{if .join_complete}}<p class="alert alert-success" role="status">{{t $lang "admin.cluster_add.join_complete"}}</p>{{end}}
   <section class="admin-section" aria-labelledby="cluster-add-join-heading">
     <div class="section-header">
-      <h2 id="cluster-add-join-heading">{{t $lang "admin.cluster_add.join_heading"}}</h2>
+      <h2 id="cluster-add-join-heading" class="section-header-title">{{t $lang "admin.cluster_add.join_heading"}}</h2>
     </div>
-    {{if .error}}<p class="alert alert-danger" role="alert">{{.error}}</p>{{end}}
+    {{if .error}}<p class="alert alert-error" role="alert">{{.error}}</p>{{end}}
     {{if .join_token}}
     <div class="alert alert-warning" role="status">
-      <p><strong>Copy this one-time token now.</strong> It expires at {{.expires_at}} and will not be shown again.</p>
+      <p><strong>{{t $lang "admin.cluster_add.token_copy_warning"}}</strong> {{t $lang "admin.cluster_add.token_expiry"}} {{.expires_at}} {{t $lang "admin.cluster_add.token_not_shown_again"}}</p>
       <code>{{.join_token}}</code>
-      <p>On the new node, set <code>CLUSTER_JOIN_URL</code> to this server's versioned <code>/nodes/join</code> API URL and <code>CLUSTER_JOIN_TOKEN</code> to this token, then start the service.</p>
+      <p>{{t $lang "admin.cluster_add.join_instructions"}} <code>primary_url={{.primary_url}}</code> <code>primary_admin_path={{.primary_admin_path}}</code> <code>join_token={{.join_token}}</code> {{t $lang "admin.cluster_add.token_not_shown_again"}}</p>
     </div>
     {{else if .needs_conversion}}
     <div class="empty-state">
-      <h3 class="empty-state__title">Enable cluster mode</h3>
-      <p class="empty-state__message">The wizard migrates this instance's local data to shared PostgreSQL or MySQL and configures a shared Valkey or Redis cache.</p>
-      <form method="post" action="{{$ap}}/cluster/add/enable">
+      <h3 class="empty-state-title">{{t $lang "admin.cluster_add.enable_heading"}}</h3>
+      <p class="empty-state-message">{{t $lang "admin.cluster_add.enable_intro"}}</p>
+      <form method="post" action="{{$ap}}/nodes/add/enable">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <label for="cluster-join-hostname">{{t $lang "admin.cluster_add.join_hostname"}}</label>
+        <input id="cluster-join-hostname" name="hostname" type="text" maxlength="253" required autocomplete="off" placeholder="node2.example.com">
+        <label for="cluster-join-label">{{t $lang "admin.cluster_add.join_label"}}</label>
+        <input id="cluster-join-label" name="label" type="text" maxlength="80" autocomplete="off">
         {{if not .remote_database}}
-        <label for="cluster-database-url">PostgreSQL or MySQL connection URL</label>
+        <label for="cluster-database-url">{{t $lang "admin.cluster_add.database_url"}}</label>
         <input id="cluster-database-url" name="database_url" type="password" required autocomplete="new-password" placeholder="postgres://db.example.test:5432/database">
         {{end}}
-        <label for="cluster-cache-url">Valkey or Redis connection URL</label>
+        <label for="cluster-cache-url">{{t $lang "admin.cluster_add.cache_url"}}</label>
         <input id="cluster-cache-url" name="cache_url" type="password" required autocomplete="new-password" placeholder="valkey://cache.example.test:6379/0">
-        <button class="btn btn-primary" type="submit">Enable Cluster and Generate Token</button>
+        <button class="btn btn-primary" type="submit">{{t $lang "admin.cluster_add.enable_and_generate"}}</button>
       </form>
     </div>
     {{else}}
-    {{if .restart_required}}<p class="alert alert-info" role="status">Cluster mode is configured. Restart this node before serving traffic so it switches to the shared database and cache.</p>{{end}}
     <div class="empty-state">
-      <p class="empty-state__icon" aria-hidden="true">&#10133;</p>
-      <h3 class="empty-state__title">Create a one-time join token</h3>
-      <p class="empty-state__message">The new node receives this node's shared database, cache, TLS files, and generated secrets.</p>
-      <form method="post" action="{{$ap}}/cluster/add/token">
+      <p class="empty-state-icon" aria-hidden="true">&#10133;</p>
+      <h3 class="empty-state-title">{{t $lang "admin.cluster_add.token_heading"}}</h3>
+      <p class="empty-state-message">{{t $lang "admin.cluster_add.token_intro"}}</p>
+      <form method="post" action="{{$ap}}/nodes/add">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-        <button class="btn btn-primary" type="submit">Generate Join Token</button>
+        <label for="cluster-join-hostname">{{t $lang "admin.cluster_add.join_hostname"}}</label>
+        <input id="cluster-join-hostname" name="hostname" type="text" maxlength="253" required autocomplete="off" placeholder="node2.example.com">
+        <label for="cluster-join-label">{{t $lang "admin.cluster_add.join_label"}}</label>
+        <input id="cluster-join-label" name="label" type="text" maxlength="80" autocomplete="off">
+        <button class="btn btn-primary" type="submit">{{t $lang "admin.cluster_add.generate_token"}}</button>
       </form>
     </div>
     {{end}}
   </section>
+  {{if not .join_token}}
+  <section class="admin-section" aria-labelledby="cluster-add-existing-heading">
+    <div class="section-header"><h2 id="cluster-add-existing-heading" class="section-header-title">{{t $lang "admin.cluster_add.join_existing_heading"}}</h2></div>
+    <p>{{t $lang "admin.cluster_add.join_existing_intro"}}</p>
+    <form method="post" action="{{$ap}}/nodes/add/join">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <label for="cluster-primary-url">{{t $lang "admin.cluster_add.primary_url"}}</label>
+      <input id="cluster-primary-url" name="primary_url" type="url" required autocomplete="url" placeholder="https://primary.example.com">
+      <label for="cluster-primary-admin-path">{{t $lang "admin.cluster_add.primary_admin_path"}}</label>
+      <input id="cluster-primary-admin-path" name="primary_admin_path" type="text" maxlength="32" value="administration" autocomplete="off">
+      <label for="cluster-join-token">{{t $lang "admin.cluster_add.join_token"}}</label>
+      <input id="cluster-join-token" name="join_token" type="password" required autocomplete="off">
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.cluster_add.join_existing_submit"}}</button>
+    </form>
+  </section>
+  {{end}}
 {{template "admin_footer" .}}

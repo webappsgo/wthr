@@ -36,8 +36,6 @@ models:
     model: github.com/99designs/gqlgen/graphql.Time
   Any:
     model: github.com/99designs/gqlgen/graphql.Any
-  Upload:
-    model: github.com/99designs/gqlgen/graphql.Upload
 
   # Bind GraphQL types to the project's existing model structs so REST and
   # GraphQL share storage shapes and the custom resolvers (sql.NullTime →

@@ -1,0 +1,50 @@
+{{template "head" .}}
+
+{{template "navbar" .}}
+
+<main id="main-content" class="site-main">
+  <div class="container container-md">
+    <header class="page-header">
+      <nav class="breadcrumb" aria-label="Breadcrumb">
+        <a href="/server/preferences">← {{t .lang "preferences.heading"}}</a>
+      </nav>
+      <h1 class="page-title">{{t .lang "preferences.sync.title"}}</h1>
+      <p class="page-lead">{{t .lang "preferences.sync.description"}}</p>
+    </header>
+
+    {{if .error}}<p class="alert alert-error" role="alert">{{.error}}</p>{{end}}
+    {{if .message}}<p class="alert alert-info" role="status">{{.message}}</p>{{end}}
+
+    <section class="section-card" aria-labelledby="preferences-sync-export">
+      <h2 class="text-muted" id="preferences-sync-export">{{t .lang "preferences.share_heading"}}</h2>
+
+      <div class="form-group" role="group" aria-labelledby="preferences-sync-url-label">
+        <p id="preferences-sync-url-label"><strong>{{t .lang "preferences.full_url"}}</strong></p>
+        <code class="copy-value select-all" id="preferences-sync-url">{{.preferences_url}}</code>
+        <button type="button" class="copy-btn" data-js-copy data-copy="{{.preferences_url}}" data-copied-label="{{t .lang "copied"}}" aria-live="polite">{{t .lang "preferences.copy_url"}}</button>
+      </div>
+
+      <div class="form-group" role="group" aria-labelledby="preferences-sync-code-label">
+        <p id="preferences-sync-code-label"><strong>{{t .lang "preferences.short_code"}}</strong></p>
+        <code class="copy-value select-all" id="preferences-sync-code">{{.preferences_code}}</code>
+        <button type="button" class="copy-btn" data-js-copy data-copy="{{.preferences_code}}" data-copied-label="{{t .lang "copied"}}" aria-live="polite">{{t .lang "preferences.copy_code"}}</button>
+      </div>
+    </section>
+
+    <section class="section-card" aria-labelledby="preferences-sync-import">
+      <h2 class="text-muted" id="preferences-sync-import">{{t .lang "preferences.import_heading"}}</h2>
+      <form action="/server/preferences/sync" method="post">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <div class="form-group">
+          <label for="preferences-sync-import-code">{{t .lang "preferences.import_label"}}</label>
+          <textarea id="preferences-sync-import-code" class="input" name="code" maxlength="2048" autocomplete="off" spellcheck="false"></textarea>
+        </div>
+        <button type="submit" class="btn btn-primary">{{t .lang "preferences.import_button"}}</button>
+      </form>
+    </section>
+  </div>
+</main>
+
+{{template "nav-panel" .}}
+
+{{template "footer" .}}

@@ -91,12 +91,36 @@ func TestAdminWeatherHandler_UpdateWeatherSettings_InvalidJSON(t *testing.T) {
 	}
 }
 
+func TestAdminWeatherHandler_UpdateWeatherSettings_RejectsInvalidValues(t *testing.T) {
+	configPath := newWeatherTestConfigFile(t)
+	before, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &AdminWeatherHandler{ConfigPath: configPath}
+	c, w := newTestContextJSON(t, http.MethodPost, "/admin/settings/weather", `{"alerts_severity_threshold":"urgent"}`)
+
+	h.UpdateWeatherSettings(w, c)
+
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected status 422, got %d: %s", w.Code, w.Body.String())
+	}
+	after, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("invalid values modified config: before %q, after %q", before, after)
+	}
+}
+
 // TestAdminWeatherHandler_UpdateWeatherSettings_ConfigWriteError verifies a
 // missing/unreadable config file surfaces as 500, not a panic.
 func TestAdminWeatherHandler_UpdateWeatherSettings_ConfigWriteError(t *testing.T) {
 	h := &AdminWeatherHandler{ConfigPath: filepath.Join(t.TempDir(), "does-not-exist", "server.yml")}
 
-	c, w := newTestContextJSON(t, http.MethodPost, "/admin/settings/weather", `{"openmeteo_enabled":true}`)
+	body := `{"openmeteo_enabled":true,"openmeteo_base_url":"https://api.open-meteo.com","openmeteo_timeout":10,"openmeteo_retry_attempts":3,"usgs_earthquake_enabled":true,"nhc_hurricane_enabled":true,"cache_enabled":true,"cache_ttl":300,"cache_max_size":1000,"forecast_enabled":true,"current_weather_enabled":true,"historical_data_enabled":false,"alerts_enabled":true,"alerts_check_interval":60,"alerts_severity_threshold":"moderate","api_rate_limit":120,"api_max_forecast_days":14,"api_max_historical_days":30}`
+	c, w := newTestContextJSON(t, http.MethodPost, "/admin/settings/weather", body)
 
 	h.UpdateWeatherSettings(w, c)
 

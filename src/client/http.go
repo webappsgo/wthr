@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -23,10 +25,16 @@ const DefaultTimeout = 30 * time.Second
 
 // NewHTTPClient creates a new HTTP client
 func NewHTTPClient(config *CLIConfig) *HTTPClient {
+	timeout := DefaultTimeout
+	if config.Server.Timeout != "" {
+		if configured, err := time.ParseDuration(config.Server.Timeout); err == nil && configured > 0 {
+			timeout = configured
+		}
+	}
 	return &HTTPClient{
 		CLIConfig: config,
 		HTTPClient: &http.Client{
-			Timeout: DefaultTimeout,
+			Timeout: timeout,
 		},
 		currentServer: config.GetPrimaryServer(),
 		failedServers: make(map[string]bool),
@@ -108,7 +116,63 @@ func (c *HTTPClient) Post(path string, body interface{}) (*http.Response, error)
 		return nil, NewAPIError(fmt.Sprintf("failed to encode request: %v", err))
 	}
 
-	return c.doWithFailover("POST", path, jsonBody)
+	resp, err := c.doWithFailover("POST", path, jsonBody)
+	if err != nil {
+		return nil, err
+	}
+	if c.CLIConfig.Auth.Token != "" {
+		return resp, nil
+	}
+	responseBody, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, NewAPIError("failed to read response")
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(responseBody))
+	issuedToken := responseOwnerToken(responseBody)
+	if issuedToken == "" {
+		return resp, nil
+	}
+	storedToken, err := readStoredAuthToken(c.CLIConfig.configProfile)
+	if err != nil {
+		return nil, err
+	}
+	if storedToken != "" {
+		return resp, nil
+	}
+	configPath, err := ConfigPath()
+	if err != nil {
+		return nil, NewConfigError("failed to locate CLI configuration")
+	}
+	if c.CLIConfig.configProfile != "" {
+		configPath, err = configProfilePath(filepath.Dir(configPath), c.CLIConfig.configProfile)
+		if err != nil {
+			return nil, err
+		}
+	}
+	c.CLIConfig.Auth.Token = issuedToken
+	if err := SaveConfigToProfile(c.CLIConfig, c.CLIConfig.configProfile); err != nil {
+		c.CLIConfig.Auth.Token = ""
+		return nil, err
+	}
+	fmt.Fprintf(os.Stderr, "Saved your owner token to %s\n", configPath)
+	return resp, nil
+}
+
+func responseOwnerToken(body []byte) string {
+	var payload struct {
+		OwnerToken string `json:"owner_token"`
+		Data       struct {
+			OwnerToken string `json:"owner_token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return ""
+	}
+	if payload.Data.OwnerToken != "" {
+		return payload.Data.OwnerToken
+	}
+	return payload.OwnerToken
 }
 
 // setHeaders sets common headers on requests

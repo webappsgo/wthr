@@ -3,8 +3,38 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 )
+
+func TestPreferencesConsentGiven(t *testing.T) {
+	consent := url.QueryEscape(`{"preferences":true}`)
+	tests := []struct {
+		name   string
+		cookie string
+		gpc    string
+		want   bool
+	}{
+		{name: "accepted", cookie: consent, want: true},
+		{name: "no consent", want: false},
+		{name: "malformed", cookie: "invalid", want: false},
+		{name: "GPC overrides consent", cookie: consent, gpc: "1", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tt.cookie != "" {
+				r.AddCookie(&http.Cookie{Name: "cookie_consent", Value: tt.cookie})
+			}
+			if tt.gpc != "" {
+				r.Header.Set("Sec-GPC", tt.gpc)
+			}
+			if got := PreferencesConsentGiven(r); got != tt.want {
+				t.Errorf("PreferencesConsentGiven() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestGlobalPrivacyControlExposesRequestFlag(t *testing.T) {
 	handler := GlobalPrivacyControl(nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

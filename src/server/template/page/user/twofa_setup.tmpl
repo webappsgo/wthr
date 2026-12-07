@@ -1,0 +1,62 @@
+{{template "head" .}}
+
+{{template "navbar" .}}
+<main id="main-content" class="site-main">
+    <div class="container container-md stack">
+        <section class="section-card" aria-labelledby="twofa-setup-title">
+            <header class="page-header">
+                <h1 id="twofa-setup-title" class="page-title">{{t .server.Lang "security.enable_2fa"}}</h1>
+            </header>
+            {{if .error}}
+            <div class="alert alert-error" role="alert">{{.error}}</div>
+            {{end}}
+            {{if .recovery_keys}}
+            <div class="alert alert-warning" role="status">
+                <strong>{{t .server.Lang "security.important_save_keys"}}</strong>
+                <p>{{t .server.Lang "security.save_keys_message"}}</p>
+                <p>{{t .server.Lang "security.recovery_keys_required_to_activate"}}</p>
+            </div>
+            <ul class="recovery-keys-container">
+                {{range .recovery_keys}}
+                <li><code class="api-token">{{.}}</code></li>
+                {{end}}
+            </ul>
+            <form method="post" action="/users/security/recovery-keys/ack" class="stack">
+                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                <input type="hidden" name="acknowledgement_id" value="{{.acknowledgement_id}}">
+                <label class="form-label"><input type="checkbox" name="acknowledged" value="true" required> {{t .server.Lang "security.saved_my_keys"}}</label>
+                <button class="btn btn-primary" type="submit">{{t .server.Lang "security.verify_and_enable"}}</button>
+            </form>
+            {{else if .setup}}
+            <p>{{t .server.Lang "security.step1_scan_qr_message"}}</p>
+            {{if .setup.QRCode}}
+            <img  src="{{.setup.QRCode}}" alt="{{t .server.Lang "security.step1_scan_qr"}}">
+            {{end}}
+            <details>
+                <summary>{{t .server.Lang "security.cant_scan_enter_manually"}}</summary>
+                <p><code class="api-token">{{.setup.Secret}}</code></p>
+                <p class="text-muted">{{t .server.Lang "security.secret_key_hint"}}</p>
+            </details>
+            <form method="post" action="/users/security/2fa/verify" class="stack">
+                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                <div class="form-group">
+                    <label class="form-label form-group-label" for="twofa-code">{{t .server.Lang "security.verification_code_label"}}</label>
+                    <input id="twofa-code" name="code" type="text" class="form-input input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required>
+                </div>
+                <button type="submit" class="btn btn-primary">{{t .server.Lang "security.verify_and_enable"}}</button>
+            </form>
+            {{else}}
+            <p>{{t .server.Lang "security.2fa_explanation"}}</p>
+            <form method="post" action="/users/security/2fa/start" class="stack">
+                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                <label class="form-label" for="twofa-current-password">{{t .server.Lang "security.confirm_password_label"}}</label>
+                <input id="twofa-current-password" name="current_password" type="password" class="form-input input" autocomplete="current-password" required>
+                <button type="submit" class="btn btn-primary">{{t .server.Lang "security.enable_2fa"}}</button>
+            </form>
+            {{end}}
+            <a class="btn btn-secondary" href="/users/security">{{t .server.Lang "security.cancel"}}</a>
+        </section>
+    </div>
+</main>
+{{template "nav-panel" .}}
+{{template "footer" .}}

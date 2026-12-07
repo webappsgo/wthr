@@ -2,12 +2,69 @@ package util
 
 import (
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 )
+
+var normalizedDomainEntries sync.Map
+
+// NormalizeDomainEntry returns a lowercase bare host from one DOMAIN entry.
+// Unsupported schemes and userinfo are rejected with an empty result.
+func NormalizeDomainEntry(entry string) string {
+	trimmed := strings.TrimSpace(entry)
+	value := trimmed
+	if schemeEnd := strings.Index(value, "://"); schemeEnd >= 0 {
+		scheme := strings.ToLower(value[:schemeEnd])
+		if scheme != "http" && scheme != "https" {
+			logNormalizedDomainEntry(trimmed, "")
+			return ""
+		}
+		value = value[schemeEnd+3:]
+	}
+	if boundary := strings.IndexAny(value, "/?#"); boundary >= 0 {
+		value = value[:boundary]
+	}
+	if strings.Contains(value, "@") {
+		logNormalizedDomainEntry(trimmed, "")
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(value); err == nil {
+		value = host
+	}
+	value = strings.TrimSuffix(strings.ToLower(value), ".")
+	logNormalizedDomainEntry(trimmed, value)
+	return value
+}
+
+// NormalizeDomainEntries normalizes, removes invalid entries, and collapses
+// duplicates while preserving the configured order.
+func NormalizeDomainEntries(entries string) []string {
+	seen := make(map[string]bool)
+	var normalized []string
+	for _, entry := range strings.Split(entries, ",") {
+		host := NormalizeDomainEntry(entry)
+		if host == "" || seen[host] {
+			continue
+		}
+		seen[host] = true
+		normalized = append(normalized, host)
+	}
+	return normalized
+}
+
+func logNormalizedDomainEntry(original, normalized string) {
+	if original == normalized {
+		return
+	}
+	if _, logged := normalizedDomainEntries.LoadOrStore(original, struct{}{}); !logged {
+		log.Printf("INFO: normalized DOMAIN entry %q to %q", original, normalized)
+	}
+}
 
 // OverlayHostFromRequest returns the overlay-network host when the request's
 // Host header is a Tor `.onion` or I2P `.b32.i2p` address, else an empty string.
@@ -30,37 +87,22 @@ func OverlayHostFromRequest(r *http.Request) string {
 
 // GetHostInfo detects the host information from request headers
 func GetHostInfo(r *http.Request) *HostInfo {
-	// AI.md PART 32: overlay requests are always plain http - the anonymity
-	// network provides the transport encryption, so no TLS and no HSTS
-	if overlay := OverlayHostFromRequest(r); overlay != "" {
-		fullHost := fmt.Sprintf("http://%s", overlay)
-		return &HostInfo{
-			Protocol:   "http",
-			Hostname:   overlay,
-			Port:       "",
-			FullHost:   fullHost,
-			ExampleURL: fmt.Sprintf("%s/London", fullHost),
-		}
+	protocol, hostname, port := GetURLVars(r)
+	fullHost := ""
+	if hostname != "" {
+		fullHost = buildAbsoluteURL(protocol, hostname, port, "")
 	}
-
-	// Detect protocol from headers (gated on trusted_proxies) or TLS
-	protocol := "http"
-	if TrustedIsHTTPS(r) {
-		protocol = "https"
+	exampleURL := ""
+	if fullHost != "" {
+		exampleURL = fullHost + "/London"
 	}
-
-	// Get hostname from request (reverse proxy headers gated on trusted_proxies)
-	hostname := TrustedGetHostFromRequest(r)
-
-	// Build full host URL
-	fullHost := fmt.Sprintf("%s://%s", protocol, hostname)
 
 	return &HostInfo{
 		Protocol:   protocol,
 		Hostname:   hostname,
-		Port:       os.Getenv("PORT"),
+		Port:       port,
 		FullHost:   fullHost,
-		ExampleURL: fmt.Sprintf("%s/London", fullHost),
+		ExampleURL: exampleURL,
 	}
 }
 
@@ -87,43 +129,23 @@ func GetHostFromRequest(r *http.Request) string {
 	return GetFQDN()
 }
 
-// GetFQDN resolves the fully qualified domain name (TEMPLATE.md compliant)
-// Priority: DOMAIN env > os.Hostname() > HOSTNAME env > IPv6 > IPv4
+// GetFQDN resolves the host name used for absolute URLs and certificates.
+// An unresolved host remains empty so callers cannot publish a false localhost URL.
 func GetFQDN() string {
-	// 1. DOMAIN env var (explicit user override, comma-separated list supported)
-	if domain := os.Getenv("DOMAIN"); domain != "" {
-		if idx := strings.Index(domain, ","); idx > 0 {
-			return strings.TrimSpace(domain[:idx])
-		}
-		return domain
-	}
+	hostname, _ := os.Hostname()
+	return resolveFQDN(os.Getenv("DOMAIN"), hostname, os.Getenv("HOSTNAME"), getGlobalIPv6(), getGlobalIPv4())
+}
 
-	// 2. os.Hostname() - cross-platform
-	if hostname, err := os.Hostname(); err == nil && hostname != "" {
-		if !isLoopback(hostname) {
-			return hostname
-		}
-	}
-
-	// 3. HOSTNAME env var
-	if hostname := os.Getenv("HOSTNAME"); hostname != "" {
-		if !isLoopback(hostname) {
-			return hostname
+func resolveFQDN(domain, hostname, envHostname, ipv6, ipv4 string) string {
+	for _, candidate := range append(NormalizeDomainEntries(domain), hostname, envHostname, ipv6, ipv4) {
+		for _, host := range strings.Split(candidate, ",") {
+			host = strings.TrimSpace(host)
+			if host != "" && !isLoopback(host) {
+				return host
+			}
 		}
 	}
-
-	// 4. Global IPv6 (preferred for modern networks)
-	if ipv6 := getGlobalIPv6(); ipv6 != "" {
-		return ipv6
-	}
-
-	// 5. Global IPv4
-	if ipv4 := getGlobalIPv4(); ipv4 != "" {
-		return ipv4
-	}
-
-	// Last resort
-	return "localhost"
+	return ""
 }
 
 // isLoopback checks if host is a loopback address
@@ -146,7 +168,7 @@ func getGlobalIPv6() string {
 	}
 	for _, addr := range addrs {
 		if ipnet, ok := addr.(*net.IPNet); ok {
-			if ipnet.IP.To4() == nil && ipnet.IP.IsGlobalUnicast() {
+			if ipnet.IP.To4() == nil && isPublicIP(ipnet.IP) {
 				return ipnet.IP.String()
 			}
 		}
@@ -162,12 +184,16 @@ func getGlobalIPv4() string {
 	}
 	for _, addr := range addrs {
 		if ipnet, ok := addr.(*net.IPNet); ok {
-			if ip4 := ipnet.IP.To4(); ip4 != nil && ipnet.IP.IsGlobalUnicast() {
+			if ip4 := ipnet.IP.To4(); ip4 != nil && isPublicIP(ip4) {
 				return ip4.String()
 			}
 		}
 	}
 	return ""
+}
+
+func isPublicIP(ip net.IP) bool {
+	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast()
 }
 
 // IsLocalhost checks if an IP is localhost or private

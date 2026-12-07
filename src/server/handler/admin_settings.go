@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/webappsgo/wthr/src/database"
@@ -31,6 +32,9 @@ func (h *AdminSettingsHandler) GetAllSettings(w http.ResponseWriter, r *http.Req
 	settings := make(map[string]interface{})
 	categories := make(map[string][]map[string]interface{})
 	for _, setting := range listed {
+		if isRemovedGeoIPSetting(setting.Key) {
+			continue
+		}
 		parsedValue := adminSettingValue(setting)
 		settings[setting.Key] = parsedValue
 		category := setting.Category
@@ -69,6 +73,10 @@ func (h *AdminSettingsHandler) UpdateSettings(w http.ResponseWriter, r *http.Req
 	failed := make(map[string]string)
 
 	for key, value := range req.Settings {
+		if isRemovedGeoIPSetting(key) {
+			failed[key] = "setting is not supported"
+			continue
+		}
 		// A blank secret means "keep the stored value"; secrets are never echoed to the form
 		if value == "" && config.CanonicalConfigOwner(key) == "secrets.yml" {
 			continue
@@ -151,6 +159,9 @@ func (h *AdminSettingsHandler) ExportSettings(w http.ResponseWriter, r *http.Req
 	}
 	settings := make(map[string]interface{}, len(listed))
 	for _, setting := range listed {
+		if isRemovedGeoIPSetting(setting.Key) {
+			continue
+		}
 		settings[setting.Key] = adminSettingValue(setting)
 	}
 
@@ -176,6 +187,9 @@ func (h *AdminSettingsHandler) ImportSettings(w http.ResponseWriter, r *http.Req
 	imported := 0
 	model := &models.SettingsModel{}
 	for key, value := range req.Settings {
+		if isRemovedGeoIPSetting(key) {
+			continue
+		}
 		var setErr error
 		if textValue, ok := value.(string); ok {
 			setErr = model.SetString(key, textValue)
@@ -202,6 +216,16 @@ func (h *AdminSettingsHandler) ImportSettings(w http.ResponseWriter, r *http.Req
 		"imported": imported,
 		"total":    len(req.Settings),
 	})
+}
+
+func isRemovedGeoIPSetting(key string) bool {
+	key = strings.TrimPrefix(strings.TrimSpace(key), "server.")
+	switch key {
+	case "geoip.enabled", "geoip.update_interval":
+		return true
+	default:
+		return false
+	}
 }
 
 // ReloadConfig triggers a server configuration reload (similar to SIGHUP)

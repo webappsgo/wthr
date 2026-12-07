@@ -66,9 +66,14 @@ func TestNewEmailTemplateHandler(t *testing.T) {
 // path traversal through the name parameter.
 func TestIsValidTemplateName(t *testing.T) {
 	valid := []string{
-		"welcome", "password_reset", "backup_complete", "backup_failed",
-		"ssl_expiring", "ssl_renewed", "login_alert", "security_alert",
-		"scheduler_error", "test",
+		"user_welcome", "admin_welcome", "password_reset", "password_reset_admin",
+		"email_verify", "login_alert", "security_alert", "mfa_reminder",
+		"2fa_enabled", "2fa_disabled", "recovery_key_used", "recovery_keys_low",
+		"password_changed", "token_regenerated", "backup_complete", "backup_failed",
+		"ssl_expiring", "ssl_renewed", "ssl_renewal_failed", "scheduler_error",
+		"disk_low", "database_error", "startup", "shutdown", "update_available",
+		"update_installed", "update_failed", "update_staged", "breach_notification",
+		"breach_admin_alert", "maintenance_recovered", "test",
 	}
 	for _, name := range valid {
 		if !isValidTemplateName(name) {
@@ -182,6 +187,104 @@ func TestEmailTemplateHandler_ListTemplates(t *testing.T) {
 	}
 	if strings.Contains(body, "readme.txt") {
 		t.Errorf("expected non-.tmpl file to be excluded, got: %s", body)
+	}
+}
+
+type emailTemplateTestSender struct {
+	enabled bool
+	err     error
+	to      string
+	subject string
+	body    string
+}
+
+func (s *emailTemplateTestSender) IsEnabled() bool { return s.enabled }
+func (s *emailTemplateTestSender) SendEmail(to, subject, body string) error {
+	s.to, s.subject, s.body = to, subject, body
+	return s.err
+}
+
+func TestEmailTemplateHandler_TestTemplateSendsRenderedSample(t *testing.T) {
+	sender := &emailTemplateTestSender{enabled: true}
+	h := &EmailTemplateHandler{
+		smtp: sender,
+		render: func(name, lang string, data map[string]any) (string, string, error) {
+			if name != "welcome" || lang != "en" || data["recipient_email"] != "person@example.com" {
+				t.Fatalf("render inputs name=%q lang=%q data=%v", name, lang, data)
+			}
+			return "Welcome {recipient_username}", "To: {recipient_email}", nil
+		},
+	}
+	r, w := newEmailTemplateTestRequest(t, http.MethodPost, "/api/v1/server/admin/email/templates/welcome/test", map[string]string{
+		"to": "person@example.com", "subject": "Custom {app_name}", "body": "Hello {recipient_username}",
+	}, map[string]string{"name": "welcome"})
+	h.TestTemplate(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if sender.to != "person@example.com" || sender.subject != "[TEST] Custom wthr" || sender.body != "Hello sampleuser" {
+		t.Fatalf("sent to=%q subject=%q body=%q", sender.to, sender.subject, sender.body)
+	}
+	var response map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response["sent_to"] != sender.to || response["template"] != "welcome" || response["subject"] != sender.subject {
+		t.Fatalf("response = %v", response)
+	}
+}
+
+func TestEmailTemplateHandler_PreviewTemplateRendersWithoutSending(t *testing.T) {
+	sender := &emailTemplateTestSender{}
+	h := &EmailTemplateHandler{
+		smtp: sender,
+		render: func(name, lang string, data map[string]any) (string, string, error) {
+			if name != "welcome" || data["recipient_email"] != "user@example.com" {
+				t.Fatalf("render inputs name=%q data=%v", name, data)
+			}
+			return "Saved subject", "Saved body", nil
+		},
+	}
+	r, w := newEmailTemplateTestRequest(t, http.MethodPost, "/api/v1/server/admin/email/templates/welcome/preview", map[string]string{
+		"subject": "Unsaved {app_name}", "body": "Hello {recipient_username}",
+	}, map[string]string{"name": "welcome"})
+	h.PreviewTemplate(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if sender.to != "" || sender.subject != "" || sender.body != "" {
+		t.Fatalf("preview unexpectedly sent email: %+v", sender)
+	}
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", w.Header().Get("Cache-Control"))
+	}
+	var response map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response["template"] != "welcome" || response["subject"] != "Unsaved wthr" || response["body"] != "Hello sampleuser" {
+		t.Fatalf("response = %v", response)
+	}
+}
+
+func TestEmailTemplateHandler_TestTemplateRejectsInvalidRecipientAndUnavailableSMTP(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		to         string
+		sender     *emailTemplateTestSender
+		wantStatus int
+	}{
+		{name: "invalid recipient", to: "not-an-address", sender: &emailTemplateTestSender{enabled: true}, wantStatus: http.StatusUnprocessableEntity},
+		{name: "SMTP unavailable", to: "person@example.com", sender: &emailTemplateTestSender{}, wantStatus: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &EmailTemplateHandler{smtp: tc.sender, render: func(string, string, map[string]any) (string, string, error) { return "Subject", "Body", nil }}
+			r, w := newEmailTemplateTestRequest(t, http.MethodPost, "/api/v1/server/admin/email/templates/welcome/test", map[string]string{"to": tc.to}, map[string]string{"name": "welcome"})
+			h.TestTemplate(w, r)
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", w.Code, tc.wantStatus, w.Body.String())
+			}
+		})
 	}
 }
 
@@ -475,10 +578,15 @@ func TestEmailTemplateHandler_UpdateTemplate_FormWriteFail(t *testing.T) {
 // TestEmailTemplateHandler_TestTemplate_FormPRG verifies a form-encoded test
 // submission redirects (303) with the test-sent success flash.
 func TestEmailTemplateHandler_TestTemplate_FormPRG(t *testing.T) {
-	h := &EmailTemplateHandler{templatesDir: t.TempDir()}
+	sender := &emailTemplateTestSender{enabled: true}
+	h := &EmailTemplateHandler{
+		templatesDir: t.TempDir(),
+		smtp:         sender,
+		render:       func(string, string, map[string]any) (string, string, error) { return "Test subject", "Test body", nil },
+	}
 
-	form := url.Values{"template": {"welcome"}}
-	r, w := newEmailTemplateFormRequest(t, "/server/administration/email/templates/test", form, nil)
+	form := url.Values{"to": {"admin@example.test"}}
+	r, w := newEmailTemplateFormRequest(t, "/server/administration/email/templates/user_welcome/test", form, map[string]string{"name": "user_welcome"})
 
 	h.TestTemplate(w, r)
 
@@ -488,6 +596,9 @@ func TestEmailTemplateHandler_TestTemplate_FormPRG(t *testing.T) {
 	val, ok := emailTemplateFlashValue(t, w)
 	if !ok || val != "success:flash.test_email_sent" {
 		t.Fatalf("flash = %q (ok=%v), want success:flash.test_email_sent", val, ok)
+	}
+	if sender.to != "admin@example.test" || sender.subject != "[TEST] Test subject" || sender.body != "Test body" {
+		t.Fatalf("sent to=%q subject=%q body=%q", sender.to, sender.subject, sender.body)
 	}
 }
 

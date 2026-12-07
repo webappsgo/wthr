@@ -1,0 +1,28 @@
+{{template "head" .}}
+{{template "admin_header" .}}
+{{- $lang := "en" -}}
+{{- if .lang}}{{$lang = .lang}}{{end -}}
+{{- $ap := "/server/administration" -}}
+{{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
+<div class="admin-header">
+  <header class="page-header"><h1 class="page-title">{{.title}}</h1></header>
+  <p class="admin-page-intro">Manage named {{.kind}} identity providers. Provider secrets are write-only.</p>
+</div>
+{{if .flash}}<div class="alert alert-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</div>{{end}}
+<section class="admin-section" aria-labelledby="identity-providers-heading">
+  <div class="section-header"><h2 id="identity-providers-heading" class="section-header-title">Configured providers</h2><a class="btn btn-primary" href="{{$ap}}/security/auth/{{.kind}}/new">Add provider</a></div>
+  {{if .providers}}
+  <div class="table-wrapper"><div class="table-wrapper"><table class="admin-table data-table">
+    <thead><tr><th scope="col">Name</th><th scope="col">Display name</th><th scope="col">Enabled</th><th scope="col">Actions</th></tr></thead>
+    <tbody>{{range .providers}}<tr>
+      <th scope="row"><a class="admin-table-link" href="{{$ap}}/security/auth/{{$.kind}}/{{.Name}}">{{.Name}}</a></th>
+      <td>{{.DisplayName}}</td><td>{{if .Enabled}}Yes{{else}}No{{end}}</td>
+      <td><a class="btn btn-secondary" href="{{$ap}}/security/auth/{{$.kind}}/{{.Name}}">Edit</a>
+        <form method="post" action="{{$ap}}/security/auth/{{$.kind}}/{{.Name}}/enabled"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><input type="hidden" name="enabled" value="{{if .Enabled}}0{{else}}1{{end}}"><button class="btn btn-secondary" type="submit">{{if .Enabled}}Disable{{else}}Enable{{end}}</button></form>
+        <form method="post" action="{{$ap}}/security/auth/{{$.kind}}/{{.Name}}/test"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><button class="btn btn-secondary" type="submit">Test</button></form>
+      </td>
+    </tr>{{end}}</tbody>
+  </table></div></div>
+  {{else}}<p>No {{.kind}} providers are configured.</p>{{end}}
+</section>
+{{template "admin_footer" .}}

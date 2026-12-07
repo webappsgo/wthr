@@ -34,16 +34,24 @@ func BearerChallenge(code string) string {
 // status, so it is never duplicated in the body, and operational metadata
 // belongs in headers (Retry-After) rather than ad-hoc top-level fields.
 func writeAPIError(w http.ResponseWriter, status int, code, message string) {
+	writeAPIErrorDetails(w, status, code, message, nil)
+}
+
+func writeAPIErrorDetails(w http.ResponseWriter, status int, code, message string, details map[string]any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", bearerChallenge(code))
 	}
 	w.WriteHeader(status)
-	data, err := json.MarshalIndent(map[string]interface{}{
+	body := map[string]any{
 		"ok":      false,
 		"error":   code,
 		"message": message,
-	}, "", "  ")
+	}
+	if len(details) > 0 {
+		body["details"] = details
+	}
+	data, err := json.MarshalIndent(body, "", "  ")
 	if err != nil {
 		return
 	}

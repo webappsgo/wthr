@@ -2,17 +2,24 @@ package handler
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"gopkg.in/yaml.v3"
 )
 
 // AdminBrandingHandler manages the branding and SEO area file.
@@ -46,11 +53,16 @@ func (h *AdminBrandingHandler) Show(w http.ResponseWriter, r *http.Request) {
 // Get returns the current branding and SEO configuration.
 func (h *AdminBrandingHandler) Get(w http.ResponseWriter, r *http.Request) {
 	branding, seo, accent := currentBrandingSettings()
-	RespondData(w, r, map[string]interface{}{
-		"branding": branding,
-		"seo":      seo,
-		"accent":   accent,
-	})
+	ui := config.UIConfig{Theme: "dark", Accent: accent}
+	if cfg := config.GetGlobalConfig(); cfg != nil {
+		ui = cfg.Web.UI
+	}
+	settings, err := brandingSettingsResponse(branding, seo, ui)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.admin.settings.failed_to_load_settings"))
+		return
+	}
+	RespondData(w, r, settings)
 }
 
 // Update accepts a no-JavaScript admin form submission or an API patch and
@@ -92,18 +104,46 @@ func (h *AdminBrandingHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 	config.ValidateBrandingConfig(cfg)
 	if err := config.SaveBrandingArea(cfg); err != nil {
-		respondBrandingUpdateError(w, r, fmt.Errorf("save branding settings: %w", err))
+		respondBrandingUpdateError(w, r, &brandingAPIError{status: http.StatusInternalServerError, err: fmt.Errorf("save branding settings: %w", err)})
 		return
 	}
 	if wantsFormSubmission(r) {
 		redirectAdminForm(w, r, adminPagePath(r, "/branding"), "flash.settings_saved", "flash.settings_save_failed", nil)
 		return
 	}
-	RespondSuccess(w, r, Translate(r, "admin.web.branding_updated_message"), map[string]interface{}{
-		"branding": cfg.Server.Branding,
-		"seo":      cfg.Server.SEO,
-		"accent":   cfg.Web.UI.Accent,
-	})
+	settings, err := brandingSettingsResponse(cfg.Server.Branding, cfg.Server.SEO, cfg.Web.UI)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.admin.settings.failed_to_load_settings"))
+		return
+	}
+	RespondSuccess(w, r, Translate(r, "admin.web.branding_updated_message"), settings)
+}
+
+func brandingSettingsResponse(branding config.BrandingConfig, seo config.SEOConfig, ui config.UIConfig) (map[string]interface{}, error) {
+	encode := func(value interface{}) (map[string]interface{}, error) {
+		data, err := yaml.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		var result map[string]interface{}
+		if err := yaml.Unmarshal(data, &result); err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
+	brandingJSON, err := encode(branding)
+	if err != nil {
+		return nil, fmt.Errorf("encode branding response: %w", err)
+	}
+	seoJSON, err := encode(seo)
+	if err != nil {
+		return nil, fmt.Errorf("encode SEO response: %w", err)
+	}
+	uiJSON, err := encode(ui)
+	if err != nil {
+		return nil, fmt.Errorf("encode UI response: %w", err)
+	}
+	return map[string]interface{}{"branding": brandingJSON, "seo": seoJSON, "web": map[string]interface{}{"ui": uiJSON}}, nil
 }
 
 func saveBrandingUploads(cfg *config.AppConfig, r *http.Request) error {
@@ -114,9 +154,9 @@ func saveBrandingUploads(cfg *config.AppConfig, r *http.Request) error {
 		field  string
 		target *string
 	}{
-		{field: "logo_upload", target: &cfg.Server.Branding.Logo},
-		{field: "favicon_upload", target: &cfg.Server.Branding.Favicon},
-		{field: "og_image_upload", target: &cfg.Server.SEO.OGImage},
+		{field: "logo_file", target: &cfg.Server.Branding.Logo},
+		{field: "favicon_file", target: &cfg.Server.Branding.Favicon},
+		{field: "og_image_file", target: &cfg.Server.SEO.OGImage},
 	} {
 		files := r.MultipartForm.File[upload.field]
 		if len(files) == 0 {
@@ -135,7 +175,7 @@ func saveBrandingUploads(cfg *config.AppConfig, r *http.Request) error {
 			return fmt.Errorf("close uploaded branding image: %w", closeErr)
 		}
 		if int64(len(data)) > config.BrandingAssetMaxSize() {
-			return fmt.Errorf("uploaded branding image exceeds the 2 MiB limit")
+			return fmt.Errorf("uploaded branding image exceeds the 256 KiB limit")
 		}
 		extension := strings.ToLower(filepath.Ext(files[0].Filename))
 		digest := sha256.Sum256(data)
@@ -229,30 +269,205 @@ func operatorBodyForDisplay(body interface{}) string {
 }
 
 func updateBrandingFromJSON(cfg *config.AppConfig, w http.ResponseWriter, r *http.Request) error {
-	var update struct {
-		Branding *config.BrandingConfig `json:"branding"`
-		SEO      *config.SEOConfig      `json:"seo"`
-		Accent   *string                `json:"accent"`
-	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err := decoder.Decode(&update); err != nil {
-		return fmt.Errorf("decode branding JSON request: %w", err)
+	var patch map[string]json.RawMessage
+	if err := decoder.Decode(&patch); err != nil {
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			return &brandingAPIError{status: http.StatusRequestEntityTooLarge, err: err}
+		}
+		return &brandingAPIError{status: http.StatusBadRequest, err: fmt.Errorf("decode branding JSON request: %w", err)}
 	}
 	var trailing interface{}
 	if err := decoder.Decode(&trailing); err != io.EOF {
-		return fmt.Errorf("decode branding JSON request: trailing data")
+		return &brandingAPIError{status: http.StatusBadRequest, err: fmt.Errorf("decode branding JSON request: trailing data")}
 	}
-	if update.Branding == nil && update.SEO == nil && update.Accent == nil {
-		return fmt.Errorf("branding update contains no supported fields")
+	if len(patch) == 0 {
+		return &brandingAPIError{status: http.StatusBadRequest, err: fmt.Errorf("branding update contains no supported fields")}
 	}
-	if update.Branding != nil {
-		cfg.Server.Branding = *update.Branding
+	candidate := *cfg
+	updated := false
+	for key, raw := range patch {
+		switch key {
+		case "branding":
+			fields, err := patchObject(raw)
+			if err != nil {
+				return &brandingAPIError{status: http.StatusUnprocessableEntity, err: err}
+			}
+			if err := validateImagePatchFields(fields, "favicon", "logo"); err != nil {
+				return err
+			}
+			applied, err := applyYAMLFieldPatch(fields, reflect.ValueOf(&candidate.Server.Branding).Elem())
+			if err != nil {
+				return err
+			}
+			updated = updated || applied
+		case "seo":
+			fields, err := patchObject(raw)
+			if err != nil {
+				return &brandingAPIError{status: http.StatusUnprocessableEntity, err: err}
+			}
+			if err := validateImagePatchFields(fields, "og_image"); err != nil {
+				return err
+			}
+			applied, err := applyYAMLFieldPatch(fields, reflect.ValueOf(&candidate.Server.SEO).Elem())
+			if err != nil {
+				return err
+			}
+			updated = updated || applied
+		case "web":
+			fields, err := patchObject(raw)
+			if err != nil {
+				return &brandingAPIError{status: http.StatusUnprocessableEntity, err: err}
+			}
+			for field, value := range fields {
+				if field != "ui" {
+					return &brandingAPIError{status: http.StatusBadRequest, err: fmt.Errorf("unknown branding field web.%s", field)}
+				}
+				uiFields, err := patchObject(value)
+				if err != nil {
+					return &brandingAPIError{status: http.StatusUnprocessableEntity, err: err}
+				}
+				applied, err := applyYAMLFieldPatch(uiFields, reflect.ValueOf(&candidate.Web.UI).Elem())
+				if err != nil {
+					return err
+				}
+				updated = updated || applied
+			}
+		default:
+			return &brandingAPIError{status: http.StatusBadRequest, err: fmt.Errorf("unknown branding field %s", key)}
+		}
 	}
-	if update.SEO != nil {
-		cfg.Server.SEO = *update.SEO
+	if !updated {
+		return &brandingAPIError{status: http.StatusBadRequest, err: fmt.Errorf("branding update contains no supported fields")}
 	}
-	if update.Accent != nil {
-		cfg.Web.UI.Accent = *update.Accent
+	if err := validateAdminBrandingValues(&candidate); err != nil {
+		return &brandingAPIError{status: http.StatusUnprocessableEntity, err: err}
+	}
+	beforeBranding := candidate.Server.Branding
+	beforeSEO := candidate.Server.SEO
+	beforeSEO.Verification.Custom = append([]config.VerificationMetaTag(nil), candidate.Server.SEO.Verification.Custom...)
+	beforeUI := candidate.Web.UI
+	config.ValidateBrandingConfig(&candidate)
+	if !reflect.DeepEqual(beforeBranding, candidate.Server.Branding) || !reflect.DeepEqual(beforeSEO, candidate.Server.SEO) || !reflect.DeepEqual(beforeUI, candidate.Web.UI) {
+		return &brandingAPIError{status: http.StatusUnprocessableEntity, err: fmt.Errorf("branding settings contain an invalid value")}
+	}
+	*cfg = candidate
+	return nil
+}
+
+type brandingAPIError struct {
+	status int
+	err    error
+}
+
+func (e *brandingAPIError) Error() string { return e.err.Error() }
+
+func patchObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return nil, fmt.Errorf("branding patch values must be objects")
+	}
+	return fields, nil
+}
+
+func applyYAMLFieldPatch(fields map[string]json.RawMessage, target reflect.Value) (bool, error) {
+	updated := false
+	typeOf := target.Type()
+	for name, raw := range fields {
+		fieldIndex := -1
+		for i := 0; i < typeOf.NumField(); i++ {
+			tag := strings.Split(typeOf.Field(i).Tag.Get("yaml"), ",")[0]
+			if tag == name {
+				fieldIndex = i
+				break
+			}
+		}
+		if fieldIndex < 0 {
+			return false, &brandingAPIError{status: http.StatusBadRequest, err: fmt.Errorf("unknown branding field %s", name)}
+		}
+		field := target.Field(fieldIndex)
+		if field.Kind() == reflect.Struct {
+			nested, err := patchObject(raw)
+			if err != nil {
+				return false, &brandingAPIError{status: http.StatusUnprocessableEntity, err: err}
+			}
+			applied, err := applyYAMLFieldPatch(nested, field)
+			if err != nil {
+				return false, err
+			}
+			updated = updated || applied
+			continue
+		}
+		if err := json.Unmarshal(raw, field.Addr().Interface()); err != nil {
+			return false, &brandingAPIError{status: http.StatusUnprocessableEntity, err: fmt.Errorf("invalid branding field %s", name)}
+		}
+		updated = true
+	}
+	return updated, nil
+}
+
+func validateImagePatchFields(fields map[string]json.RawMessage, names ...string) error {
+	for _, name := range names {
+		raw, ok := fields[name]
+		if !ok {
+			continue
+		}
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return &brandingAPIError{status: http.StatusUnprocessableEntity, err: fmt.Errorf("invalid branding image field %s", name)}
+		}
+		if !strings.HasPrefix(value, "data:") {
+			continue
+		}
+		_, payload, found := strings.Cut(value, ",")
+		if !found {
+			continue
+		}
+		var data []byte
+		var err error
+		if strings.HasSuffix(strings.SplitN(value, ",", 2)[0], ";base64") {
+			data, err = base64.StdEncoding.DecodeString(payload)
+		} else {
+			var decoded string
+			decoded, err = url.PathUnescape(payload)
+			data = []byte(decoded)
+		}
+		if err == nil && int64(len(data)) > config.BrandingAssetMaxSize() {
+			return &brandingAPIError{status: http.StatusRequestEntityTooLarge, err: fmt.Errorf("branding image exceeds the 256 KiB limit")}
+		}
+	}
+	return nil
+}
+
+func validateAdminBrandingValues(cfg *config.AppConfig) error {
+	if cfg.Web.UI.Accent != "" && !config.IsValidAccentColor(cfg.Web.UI.Accent) {
+		return fmt.Errorf("web.ui.accent must be a six-digit hex color")
+	}
+	if utf8.RuneCountInString(cfg.Server.SEO.TitleSeparator) > 8 {
+		return fmt.Errorf("seo.title_separator must be at most 8 characters")
+	}
+	if cfg.Server.SEO.Canonical != "" {
+		parsed, err := url.Parse(cfg.Server.SEO.Canonical)
+		if err != nil || !parsed.IsAbs() || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return fmt.Errorf("seo.canonical must be an https base URL without credentials, query or fragment")
+		}
+	}
+	for name, handle := range map[string]string{"twitter_handle": cfg.Server.SEO.TwitterHandle, "twitter.creator": cfg.Server.SEO.Twitter.Creator} {
+		if handle != "" && !regexp.MustCompile(`^@[A-Za-z0-9_]{1,15}$`).MatchString(handle) {
+			return fmt.Errorf("seo.%s is invalid", name)
+		}
+	}
+	if card := cfg.Server.SEO.Twitter.Card; card != "" && card != "summary" && card != "summary_large_image" {
+		return fmt.Errorf("seo.twitter.card is invalid")
+	}
+	for name := range cfg.Server.SEO.MetaTags {
+		if !regexp.MustCompile(`^[a-z0-9:_.-]+$`).MatchString(name) {
+			return fmt.Errorf("seo.meta_tags contains an invalid name")
+		}
+	}
+	if len(cfg.Server.SEO.MetaTags) > 20 {
+		return fmt.Errorf("seo.meta_tags may contain at most 20 entries")
 	}
 	return nil
 }
@@ -311,5 +526,18 @@ func respondBrandingUpdateError(w http.ResponseWriter, r *http.Request, err erro
 		redirectAdminForm(w, r, adminPagePath(r, "/branding"), "flash.settings_saved", "flash.settings_save_failed", err)
 		return
 	}
-	RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.invalid_request"))
+	status := http.StatusBadRequest
+	code := ErrBadRequest
+	var apiError *brandingAPIError
+	if errors.As(err, &apiError) {
+		status = apiError.status
+		if status == http.StatusUnprocessableEntity {
+			code = ErrValidationFailed
+		} else if status == http.StatusRequestEntityTooLarge {
+			code = "PAYLOAD_TOO_LARGE"
+		} else if status >= http.StatusInternalServerError {
+			code = ErrInternal
+		}
+	}
+	RespondError(w, r, status, code, Translate(r, "errors.invalid_request"))
 }

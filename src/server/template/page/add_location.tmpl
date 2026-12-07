@@ -1,7 +1,7 @@
 {{template "head" .}}
 
 {{template "navbar" .}}
-<main id="main-content">
+<main id="main-content" class="site-main">
   <div class="container container-md">
 
 
@@ -12,7 +12,7 @@
         </div>
 
         <section class="section-card" aria-labelledby="add-location-methods">
-            <h2 id="add-location-methods">{{t .server.Lang "add.location_tabs_aria"}}</h2>
+            <h2 id="add-location-methods" class="section-header-title">{{t .server.Lang "add.location_tabs_aria"}}</h2>
             <div class="card-body">
                 <div id="message"></div>
 
@@ -26,21 +26,21 @@
 
                 <!-- Tabs -->
                 <div class="tabs" id="add-location-tabs" role="tablist" aria-label="{{t .server.Lang "add.location_tabs_aria"}}">
-                    <button class="tab active"
+                    <button id="search-tab-button" class="tab"
                             data-action="add-location-switch-tab"
                             data-tab="search"
                             role="tab"
                             aria-label="{{t .server.Lang "add.location_tab_search_aria"}}"
                             aria-selected="true"
                             title="{{t .server.Lang "add.location_tab_search_title"}}">🔍 {{t .server.Lang "btn.search"}}</button>
-                    <button class="tab"
+                    <button id="zip-tab-button" class="tab"
                             data-action="add-location-switch-tab"
                             data-tab="zip"
                             role="tab"
                             aria-label="{{t .server.Lang "add.location_tab_zip_aria"}}"
                             aria-selected="false"
                             title="{{t .server.Lang "add.location_tab_zip_title"}}">📮 {{t .server.Lang "add.location_tab_zip_label"}}</button>
-                    <button class="tab"
+                    <button id="coords-tab-button" class="tab"
                             data-action="add-location-switch-tab"
                             data-tab="coords"
                             role="tab"
@@ -50,12 +50,12 @@
                 </div>
 
                 <!-- Search Tab -->
-                <div id="search-tab" class="tab-content active" role="tabpanel" aria-labelledby="search-tab-button">
+                <div id="search-tab" class="tab-content" role="tabpanel" aria-labelledby="search-tab-button">
                     <div class="form-group">
-                        <label class="form-label" for="citySearch">{{t .server.Lang "add.location_search_city_label"}}</label>
+                        <label class="form-label form-group-label" for="citySearch">{{t .server.Lang "add.location_search_city_label"}}</label>
                         <input type="text"
                                id="citySearch"
-                               class="form-input"
+                               class="form-input input"
                                placeholder="{{t .server.Lang "add.location_search_city_placeholder"}}"
                                aria-label="{{t .server.Lang "add.location_search_city_aria"}}"
                                aria-describedby="citySearch-help"
@@ -66,17 +66,17 @@
                     </div>
 
                     <div class="search-results">
-                        <div id="searchResults" class="results-dropdown" role="listbox" aria-label="{{t .server.Lang "add.location_search_results_aria"}}"></div>
+                        <div id="searchResults" class="results-dropdown" role="listbox" aria-label="{{t .server.Lang "add.location_search_results_aria"}}" hidden></div>
                     </div>
                 </div>
 
                 <!-- ZIP Code Tab -->
-                <div id="zip-tab" class="tab-content" role="tabpanel" aria-labelledby="zip-tab-button">
+                <div id="zip-tab" class="tab-content" hidden role="tabpanel" aria-labelledby="zip-tab-button">
                     <div class="form-group">
-                        <label class="form-label" for="zipCode">{{t .server.Lang "add.location_zip_label"}}</label>
+                        <label class="form-label form-group-label" for="zipCode">{{t .server.Lang "add.location_zip_label"}}</label>
                         <input type="text"
                                id="zipCode"
-                               class="form-input"
+                               class="form-input input"
                                placeholder="{{t .server.Lang "add.location_zip_placeholder"}}"
                                aria-label="{{t .server.Lang "add.location_zip_aria"}}"
                                aria-describedby="zipCode-help"
@@ -90,12 +90,12 @@
                 </div>
 
                 <!-- Coordinates Tab -->
-                <div id="coords-tab" class="tab-content" role="tabpanel" aria-labelledby="coords-tab-button">
+                <div id="coords-tab" class="tab-content" hidden role="tabpanel" aria-labelledby="coords-tab-button">
                     <div class="form-group">
-                        <label class="form-label" for="manualLat">{{t .server.Lang "add.location_latitude_label"}}</label>
+                        <label class="form-label form-group-label" for="manualLat">{{t .server.Lang "add.location_latitude_label"}}</label>
                         <input type="number"
                                id="manualLat"
-                               class="form-input"
+                               class="form-input input"
                                step="0.000001"
                                min="-90"
                                max="90"
@@ -107,10 +107,10 @@
                     </div>
 
                     <div class="form-group">
-                        <label class="form-label" for="manualLon">{{t .server.Lang "add.location_longitude_label"}}</label>
+                        <label class="form-label form-group-label" for="manualLon">{{t .server.Lang "add.location_longitude_label"}}</label>
                         <input type="number"
                                id="manualLon"
-                               class="form-input"
+                               class="form-input input"
                                step="0.000001"
                                min="-180"
                                max="180"
@@ -127,15 +127,15 @@
                 </div>
 
                 <!-- Location Form (shown after selection) -->
-                <form id="locationForm" class="add-location-form-hidden" role="form" aria-label="{{t .server.Lang "add.location_confirm_form_aria"}}">
+                <form id="locationForm" class="add-location-form" role="form" aria-label="{{t .server.Lang "add.location_confirm_form_aria"}}" hidden>
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-                    <h3 class="text-cyan add-location-form-title">{{t .server.Lang "add.location_confirm_heading"}}</h3>
+                    <h3 class="text-muted add-location-form-title">{{t .server.Lang "add.location_confirm_heading"}}</h3>
 
                     <div class="form-group">
-                        <label class="form-label" for="name">{{t .server.Lang "add.location_name_label"}}</label>
+                        <label class="form-label form-group-label" for="name">{{t .server.Lang "add.location_name_label"}}</label>
                         <input type="text"
                                id="name"
-                               class="form-input"
+                               class="form-input input"
                                required
                                placeholder="{{t .server.Lang "add.location_name_placeholder"}}"
                                aria-label="{{t .server.Lang "add.location_name_aria"}}"
@@ -146,10 +146,10 @@
                     </div>
 
                     <div class="form-group">
-                        <label class="form-label" for="displayCity">{{t .server.Lang "add.location_city_label"}}</label>
+                        <label class="form-label form-group-label" for="displayCity">{{t .server.Lang "add.location_city_label"}}</label>
                         <input type="text"
                                id="displayCity"
-                               class="form-input"
+                               class="form-input input"
                                readonly
                                aria-label="{{t .server.Lang "add.location_city_aria"}}"
                                aria-readonly="true"
@@ -157,10 +157,10 @@
                     </div>
 
                     <div class="form-group">
-                        <label class="form-label" for="displayCoords">{{t .server.Lang "add.location_coordinates_label"}}</label>
+                        <label class="form-label form-group-label" for="displayCoords">{{t .server.Lang "add.location_coordinates_label"}}</label>
                         <input type="text"
                                id="displayCoords"
-                               class="form-input"
+                               class="form-input input"
                                readonly
                                aria-label="{{t .server.Lang "add.location_coordinates_aria"}}"
                                aria-readonly="true"
@@ -171,7 +171,7 @@
                     <input type="hidden" id="longitude" name="longitude" aria-hidden="true">
                     <input type="hidden" id="timezone" name="timezone" aria-hidden="true">
 
-                    <div class="flex gap-md add-location-form-actions">
+                    <div class="cluster gap-3 add-location-form-actions">
                         <button type="submit"
                                 class="btn btn-primary"
                                 aria-label="{{t .server.Lang "add.location_save_aria"}}"
@@ -199,4 +199,6 @@
 
   </div>
 </main>
+
+{{template "nav-panel" .}}
 {{template "footer" .}}

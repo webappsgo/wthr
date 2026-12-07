@@ -12,6 +12,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/config"
 )
 
 // TestNewCLI_RegisterCommand covers basic construction and that a
@@ -165,6 +167,24 @@ func TestCLI_Parse_ShellDispatch(t *testing.T) {
 	}
 }
 
+func TestCLIParseI2PFlagIsPerStartAndDoesNotSeedEnvironment(t *testing.T) {
+	t.Setenv("I2P_ENABLED", "")
+	config.SetI2PCommandLineFlag(false)
+	t.Cleanup(func() { config.SetI2PCommandLineFlag(false) })
+
+	if err := NewCLI().Parse([]string{"--i2p"}); err != nil {
+		t.Fatalf("Parse(--i2p): %v", err)
+	}
+	if os.Getenv("I2P_ENABLED") != "" {
+		t.Fatal("--i2p wrote the init-only I2P_ENABLED environment variable")
+	}
+	cfg := &config.AppConfig{}
+	config.ApplyCommandLineOverrides(cfg)
+	if !cfg.Server.I2P.Enabled || !cfg.Server.Features.I2P {
+		t.Fatal("--i2p did not enable I2P for this process")
+	}
+}
+
 // TestCLI_Parse_StatusFlag covers the --status short-circuit, which sets an
 // env var for main.go to observe rather than dispatching to a command.
 func TestCLI_Parse_StatusFlag(t *testing.T) {
@@ -315,25 +335,16 @@ func TestParseRejectsUnsafeDirectoryFlags(t *testing.T) {
 	}
 }
 
-// TestCommandHelp covers both "--shell --help" and "--shell help" forms (AI.md PART 8).
-func TestCommandHelp(t *testing.T) {
-	cmds := []string{"shell", "service", "maintenance", "update"}
-	cases := []struct {
-		args []string
-		want string
-		ok   bool
-	}{
-		{[]string{"--shell", "--help"}, "shell", true},
-		{[]string{"--service", "-h"}, "service", true},
-		{[]string{"--maintenance", "help"}, "maintenance", true},
-		{[]string{"--port", "80", "--update", "help"}, "update", true},
-		{[]string{"--help"}, "", false},
-		{[]string{"--shell", "completions"}, "", false},
-	}
-	for _, tc := range cases {
-		got, ok := commandHelp(tc.args, cmds...)
-		if got != tc.want || ok != tc.ok {
-			t.Errorf("commandHelp(%v) = %q,%v want %q,%v", tc.args, got, ok, tc.want, tc.ok)
+func TestPrintCommandHelpDispatchesEveryCommand(t *testing.T) {
+	c := NewCLI()
+	for _, name := range []string{"shell", "service", "maintenance", "update", "unknown"} {
+		name := name
+		out := captureStdout(t, func() { c.printCommandHelp(name) })
+		if name == "unknown" && out != "" {
+			t.Errorf("printCommandHelp(%q) output = %q, want empty", name, out)
+		}
+		if name != "unknown" && strings.TrimSpace(out) == "" {
+			t.Errorf("printCommandHelp(%q) output is empty", name)
 		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	clusterpkg "github.com/webappsgo/wthr/src/cluster"
 	"github.com/webappsgo/wthr/src/server/middleware"
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
@@ -46,7 +47,66 @@ var (
 	// cacheStatusGetter reports reachability of an external cache backend
 	cacheStatusGetter CacheStatusProvider
 	cacheMutex        sync.RWMutex
+	coreHealthMu      sync.RWMutex
+	coreHealthCache   cachedCoreHealthChecks
 )
+
+type cachedCoreHealthChecks struct {
+	database    string
+	cache       string
+	disk        string
+	scheduler   string
+	cluster     string
+	nodeCount   int
+	refreshedAt time.Time
+}
+
+const coreHealthRefreshInterval = 30 * time.Second
+
+// RefreshCoreHealthChecks runs the probes that are exposed through the public
+// health endpoint. It is called at startup and by the 30-second health_probe
+// scheduler task; request handlers only read this snapshot.
+func RefreshCoreHealthChecks(db *database.Store) {
+	checks := cachedCoreHealthChecks{
+		database:  "ok",
+		cache:     getPublicCacheCheck(),
+		disk:      getPublicDiskCheck(),
+		scheduler: getPublicSchedulerCheck(),
+		cluster:   "",
+	}
+	if probeHealthDatabase(db) != nil {
+		checks.database = "error"
+	}
+	if config.IsTruthy(settingString("server.cluster.enabled")) {
+		checks.cluster = "ok"
+		if db == nil || database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM server_nodes WHERE status IN ('online', 'active')").Scan(&checks.nodeCount) != nil || checks.nodeCount < 1 {
+			checks.cluster = "error"
+			checks.nodeCount = 1
+		}
+	}
+	if dual := database.GetGlobalDualDB(); dual != nil && dual.Mirror != nil {
+		status := dual.Mirror.Status(context.Background())
+		if status.State == "degraded" {
+			checks.database = "degraded"
+		} else if status.State == "maintenance" && !status.Synced {
+			checks.database = "error"
+		}
+	}
+	checks.refreshedAt = time.Now()
+	coreHealthMu.Lock()
+	coreHealthCache = checks
+	coreHealthMu.Unlock()
+}
+
+func currentCoreHealthChecks() cachedCoreHealthChecks {
+	coreHealthMu.RLock()
+	checks := coreHealthCache
+	coreHealthMu.RUnlock()
+	if checks.refreshedAt.IsZero() || time.Since(checks.refreshedAt) > coreHealthRefreshInterval {
+		return cachedCoreHealthChecks{database: "error", cache: "error", disk: "error", scheduler: "error", cluster: "error"}
+	}
+	return checks
+}
 
 // CacheStatusProvider is an interface for getting cache backend health.
 // When no provider is registered the built-in memory cache is in use, which
@@ -73,6 +133,14 @@ func getPublicCacheCheck() string {
 		return "ok"
 	}
 	return "error"
+}
+
+func settingString(key string) string {
+	value, exists, err := config.ReadSetting(key)
+	if err != nil || !exists {
+		return ""
+	}
+	return fmt.Sprint(value)
 }
 
 // TorStatusProvider is an interface for getting Tor service status
@@ -168,6 +236,28 @@ type publicHealthBuild struct {
 	Date   string `json:"date"`
 }
 
+type publicHealthIPs struct {
+	IPv4        string `json:"ipv4,omitempty"`
+	IPv6        string `json:"ipv6,omitempty"`
+	LastChecked string `json:"last_checked"`
+}
+
+func publicHealthIPSnapshot() *publicHealthIPs {
+	snapshot, ok := service.GetPublicIPSnapshot()
+	if !ok {
+		return nil
+	}
+	return publicHealthIPsFromSnapshot(snapshot)
+}
+
+func publicHealthIPsFromSnapshot(snapshot service.PublicIPSnapshot) *publicHealthIPs {
+	return &publicHealthIPs{
+		IPv4:        snapshot.IPv4,
+		IPv6:        snapshot.IPv6,
+		LastChecked: snapshot.LastChecked.UTC().Format(time.RFC3339),
+	}
+}
+
 type publicHealthCluster struct {
 	Enabled   bool     `json:"enabled"`
 	Status    string   `json:"status,omitempty"`
@@ -198,10 +288,22 @@ type publicHealthI2P struct {
 // non-negotiable features first (Tor, I2P, GeoIP), then the project-specific
 // optional-PART features this project adopted.
 type publicHealthFeatures struct {
-	Tor       publicHealthTor `json:"tor"`
-	I2P       publicHealthI2P `json:"i2p"`
-	GeoIP     bool            `json:"geoip"`
-	MultiUser bool            `json:"multi_user"`
+	Tor       publicHealthTor       `json:"tor"`
+	I2P       publicHealthI2P       `json:"i2p"`
+	GeoIP     string                `json:"geoip"`
+	MultiUser bool                  `json:"multi_user"`
+	Database  *publicHealthDatabase `json:"database,omitempty"`
+}
+
+type publicHealthDatabase struct {
+	Fallback bool `json:"fallback"`
+}
+
+func publicHealthDatabaseFeature(remotePrimary, degraded bool) *publicHealthDatabase {
+	if !remotePrimary {
+		return nil
+	}
+	return &publicHealthDatabase{Fallback: degraded}
 }
 
 type publicHealthChecks struct {
@@ -311,10 +413,11 @@ type publicHealthMaintenance struct {
 }
 
 type publicHealthResponse struct {
-	Project        publicHealthProject `json:"project"`
-	Status         string              `json:"status"`
-	PendingRestart bool                `json:"pending_restart,omitempty"`
-	RestartReason  []string            `json:"restart_reason,omitempty"`
+	Project         publicHealthProject `json:"project"`
+	Status          string              `json:"status"`
+	PendingRestart  bool                `json:"pending_restart,omitempty"`
+	RestartReason   []string            `json:"restart_reason,omitempty"`
+	DegradedReasons []string            `json:"degraded_reasons,omitempty"`
 
 	Version     string                   `json:"version"`
 	GoVersion   string                   `json:"go_version"`
@@ -322,6 +425,7 @@ type publicHealthResponse struct {
 	Uptime      string                   `json:"uptime"`
 	Mode        string                   `json:"mode"`
 	Timestamp   string                   `json:"timestamp"`
+	PublicIPs   *publicHealthIPs         `json:"public_ips,omitempty"`
 	Cluster     publicHealthCluster      `json:"cluster"`
 	Features    publicHealthFeatures     `json:"features"`
 	Checks      publicHealthChecks       `json:"checks"`
@@ -570,15 +674,14 @@ func buildPublicHealthResponse(db *database.Store, startTime time.Time, r *http.
 		buildCommit = "unknown"
 	}
 
-	dbCheck := "ok"
-	if err := probeHealthDatabase(db); err != nil {
-		dbCheck = "error"
+	coreChecks := currentCoreHealthChecks()
+	dbCheck := coreChecks.database
+	mirrorStatus := database.MirrorStatus{}
+	if dual := database.GetGlobalDualDB(); dual != nil && dual.Mirror != nil {
+		mirrorStatus = dual.Mirror.Status(context.Background())
 	}
 
-	diskCheck := getPublicDiskCheck()
-	schedulerCheck := getPublicSchedulerCheck()
-	cluster := getPublicClusterInfo(db, r)
-	geoIPEnabled := getPublicGeoIPStatus(db)
+	cluster := getPublicClusterInfo(r, coreChecks)
 	torFeature, torCheck := getPublicTorStatus(cfg)
 	i2pFeature, i2pCheck := getPublicI2PStatus(cfg)
 	stats := getPublicStats(db)
@@ -600,23 +703,31 @@ func buildPublicHealthResponse(db *database.Store, startTime time.Time, r *http.
 		Uptime:    formatUptime(time.Since(startTime)),
 		Mode:      modeName,
 		Timestamp: util.Now(),
+		PublicIPs: publicHealthIPSnapshot(),
 		Cluster:   cluster,
 		Features: publicHealthFeatures{
 			MultiUser: config.IsMultiUserEnabled(),
 			Tor:       torFeature,
 			I2P:       i2pFeature,
-			GeoIP:     geoIPEnabled,
+			GeoIP:     "active",
+			Database:  publicHealthDatabaseFeature(database.RemoteDatabaseConfigured(), mirrorStatus.State == "degraded"),
 		},
 		Checks: publicHealthChecks{
 			Database:  dbCheck,
-			Cache:     getPublicCacheCheck(),
-			Disk:      diskCheck,
-			Scheduler: schedulerCheck,
+			Cache:     coreChecks.cache,
+			Disk:      coreChecks.disk,
+			Scheduler: coreChecks.scheduler,
 			Cluster:   "",
 			Tor:       torCheck,
 			I2P:       i2pCheck,
 		},
 		Stats: stats,
+	}
+	if cfg != nil && cfg.Server.Token != "" && !middleware.IsOperatorTokenFormat(cfg.Server.Token) {
+		response.DegradedReasons = append(response.DegradedReasons, "server_token_invalid")
+	}
+	if config.SecretsFileUnreadable() {
+		response.DegradedReasons = append(response.DegradedReasons, "secrets_unreadable")
 	}
 
 	if !cluster.Enabled {
@@ -637,6 +748,12 @@ func buildPublicHealthResponse(db *database.Store, startTime time.Time, r *http.
 	case lifecycle.IsShuttingDown():
 		response.Status = "shutting_down"
 		statusCode = http.StatusServiceUnavailable
+	case clusterpkg.AutomatedJoinPending():
+		response.Mode = "maintenance"
+		response.Maintenance = &publicHealthMaintenance{
+			Reason:  "cluster_join",
+			Message: "Waiting for this node to join the cluster",
+		}
 	case maintenanceMode:
 		response.Status = "maintenance"
 		response.Mode = "maintenance"
@@ -645,10 +762,16 @@ func buildPublicHealthResponse(db *database.Store, startTime time.Time, r *http.
 			Message: "Server is in maintenance mode",
 		}
 		statusCode = http.StatusServiceUnavailable
+	case mirrorStatus.State == "maintenance" && !mirrorStatus.Synced:
+		response.Status = "maintenance"
+		response.Mode = "maintenance"
+		response.Maintenance = &publicHealthMaintenance{Reason: "database_sync", Message: "Waiting for the remote database and a complete local mirror"}
+		statusCode = http.StatusServiceUnavailable
 	case !IsInitialized() || dbCheck == "error" || response.Checks.Disk == "error" || datasetUnhealthy:
 		response.Status = "unhealthy"
 		statusCode = http.StatusServiceUnavailable
-	case datasetDegraded ||
+	case mirrorStatus.State == "degraded" || datasetDegraded ||
+		len(response.DegradedReasons) > 0 ||
 		response.Checks.Scheduler == "error" ||
 		response.Checks.Cluster == "error" ||
 		response.Checks.Cache == "error" ||
@@ -657,6 +780,9 @@ func buildPublicHealthResponse(db *database.Store, startTime time.Time, r *http.
 		response.Status = "degraded"
 	case pendingRestart:
 		response.Status = "restart_required"
+	}
+	if response.Status != "degraded" {
+		response.DegradedReasons = nil
 	}
 
 	return statusCode, response
@@ -674,18 +800,19 @@ func probeHealthDatabase(db *database.Store) error {
 }
 
 func getPublicDiskCheck() string {
-	dataUsage := getDiskUsage(getDataDir())
-	logUsage := getDiskUsage(getLogDir())
-	if dataUsage.TotalBytes == 0 || logUsage.TotalBytes == 0 {
+	dataDir := getDataDir()
+	probe, err := os.CreateTemp(dataDir, ".healthz-probe-*")
+	if err != nil {
 		return "error"
 	}
-
-	maxUsed := dataUsage.UsedPercent
-	if logUsage.UsedPercent > maxUsed {
-		maxUsed = logUsage.UsedPercent
+	_, writeErr := probe.Write([]byte("healthz"))
+	closeErr := probe.Close()
+	removeErr := os.Remove(probe.Name())
+	if writeErr != nil || closeErr != nil || removeErr != nil {
+		return "error"
 	}
-
-	if maxUsed > 95 {
+	usage := getDiskUsage(dataDir)
+	if usage.TotalBytes <= 0 || usage.FreeBytes < 64*1024*1024 {
 		return "error"
 	}
 	return "ok"
@@ -700,7 +827,7 @@ func getPublicSchedulerCheck() string {
 	return "error"
 }
 
-func getPublicClusterInfo(db *database.Store, r *http.Request) publicHealthCluster {
+func getPublicClusterInfo(r *http.Request, checks cachedCoreHealthChecks) publicHealthCluster {
 	cluster := publicHealthCluster{
 		Enabled: false,
 		Primary: "",
@@ -718,26 +845,13 @@ func getPublicClusterInfo(db *database.Store, r *http.Request) publicHealthClust
 	cluster.Nodes = []string{hostInfo.FullHost}
 	cluster.Role = "member"
 
-	var nodeCount int
-	if err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM server_nodes WHERE status IN ('online', 'active')").Scan(&nodeCount); err != nil || nodeCount < 1 {
-		nodeCount = 1
-	}
-	cluster.NodeCount = nodeCount
-	if nodeCount > 0 {
+	cluster.NodeCount = checks.nodeCount
+	cluster.Status = "disconnected"
+	if checks.cluster == "ok" {
 		cluster.Status = "connected"
-	} else {
-		cluster.Status = "disconnected"
 	}
 
 	return cluster
-}
-
-func getPublicGeoIPStatus(db *database.Store) bool {
-	if db == nil {
-		return false
-	}
-	settingsModel := &models.SettingsModel{Store: db}
-	return settingsModel.GetBool("geoip.enabled", true)
 }
 
 // overlayHealth applies the PART 13 "Overlay Network Health" contract: status is
@@ -806,6 +920,9 @@ func getMaintenanceMode(db *database.Store) bool {
 	if db == nil {
 		return false
 	}
+	if db.InMaintenance() {
+		return true
+	}
 	settingsModel := &models.SettingsModel{Store: db}
 	return settingsModel.GetBool("maintenance.mode", false)
 }
@@ -861,6 +978,9 @@ func formatPublicHealthText(health publicHealthResponse) string {
 	if len(health.RestartReason) > 0 {
 		fmt.Fprintf(&out, "restart_reason: %s\n", strings.Join(health.RestartReason, ", "))
 	}
+	if len(health.DegradedReasons) > 0 {
+		fmt.Fprintf(&out, "degraded_reasons: %s\n", strings.Join(health.DegradedReasons, ", "))
+	}
 	fmt.Fprintf(&out, "\n")
 
 	fmt.Fprintf(&out, "# 3. Version & Build\n")
@@ -873,6 +993,11 @@ func formatPublicHealthText(health publicHealthResponse) string {
 	fmt.Fprintf(&out, "uptime: %s\n", health.Uptime)
 	fmt.Fprintf(&out, "mode: %s\n", health.Mode)
 	fmt.Fprintf(&out, "timestamp: %s\n", health.Timestamp)
+	if health.PublicIPs != nil {
+		fmt.Fprintf(&out, "public_ips.ipv4: %s\n", health.PublicIPs.IPv4)
+		fmt.Fprintf(&out, "public_ips.ipv6: %s\n", health.PublicIPs.IPv6)
+		fmt.Fprintf(&out, "public_ips.last_checked: %s\n", health.PublicIPs.LastChecked)
+	}
 	if health.Maintenance != nil {
 		fmt.Fprintf(&out, "maintenance.reason: %s\n", health.Maintenance.Reason)
 		fmt.Fprintf(&out, "maintenance.message: %s\n", health.Maintenance.Message)
@@ -898,7 +1023,7 @@ func formatPublicHealthText(health publicHealthResponse) string {
 	fmt.Fprintf(&out, "features.i2p.status: %s\n", health.Features.I2P.Status)
 	fmt.Fprintf(&out, "features.i2p.hostname: %s\n", health.Features.I2P.Hostname)
 	fmt.Fprintf(&out, "features.i2p.provider: %s\n", health.Features.I2P.Provider)
-	fmt.Fprintf(&out, "features.geoip: %t\n", health.Features.GeoIP)
+	fmt.Fprintf(&out, "features.geoip: %s\n", health.Features.GeoIP)
 	fmt.Fprintf(&out, "features.multi_user: %t\n\n", health.Features.MultiUser)
 
 	fmt.Fprintf(&out, "# 7. Checks\n")

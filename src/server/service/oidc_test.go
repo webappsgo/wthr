@@ -228,7 +228,7 @@ func TestOIDC_GetProviderConfigs(t *testing.T) {
 
 	t.Run("decodes valid provider list", func(t *testing.T) {
 		db := setupOIDCTestDB(t)
-		raw := `[{"name":"google","display_name":"Google","issuer":"https://accounts.google.com","client_id":"cid","client_secret":"secret","scopes":["openid","email"]}]`
+		raw := `[{"name":"google","display_name":"Google","issuer_url":"https://accounts.google.com","client_id":"cid","client_secret":"secret","scopes":["openid","email"]}]`
 		setConfig(t, db, "server.auth.oidc.providers", raw, "json")
 		setOIDCTestSecret(t, "google", "secret-file-value")
 		s := NewOIDCService()
@@ -246,7 +246,7 @@ func TestOIDC_GetProviderConfigs(t *testing.T) {
 
 	t.Run("does not use a database-stored client secret", func(t *testing.T) {
 		db := setupOIDCTestDB(t)
-		raw := `[{"name":"google","issuer":"https://accounts.google.com","client_id":"cid","client_secret":"legacy-plaintext"}]`
+		raw := `[{"name":"google","issuer_url":"https://accounts.google.com","client_id":"cid","client_secret":"legacy-plaintext"}]`
 		setConfig(t, db, "server.auth.oidc.providers", raw, "json")
 		if got := NewOIDCService().GetProviderConfigs(); len(got) != 0 {
 			t.Errorf("GetProviderConfigs() returned %d providers without secrets.yml secrets, want 0", len(got))
@@ -277,7 +277,7 @@ func TestOIDC_GetProviderConfig(t *testing.T) {
 
 	t.Run("found by name", func(t *testing.T) {
 		db := setupOIDCTestDB(t)
-		raw := `[{"name":"google","issuer":"https://accounts.google.com"},{"name":"github","issuer":"https://github.com"}]`
+		raw := `[{"name":"google","issuer_url":"https://accounts.google.com"},{"name":"github","issuer_url":"https://github.com"}]`
 		setConfig(t, db, "server.auth.oidc.providers", raw, "json")
 		setOIDCTestSecret(t, "github", "github-secret")
 		s := NewOIDCService()
@@ -293,7 +293,7 @@ func TestOIDC_GetProviderConfig(t *testing.T) {
 
 	t.Run("not found among configured providers", func(t *testing.T) {
 		db := setupOIDCTestDB(t)
-		raw := `[{"name":"google","issuer":"https://accounts.google.com"}]`
+		raw := `[{"name":"google","issuer_url":"https://accounts.google.com"}]`
 		setConfig(t, db, "server.auth.oidc.providers", raw, "json")
 		s := NewOIDCService()
 
@@ -309,7 +309,7 @@ func TestOIDC_AuthURL_UnknownProvider(t *testing.T) {
 	_ = setupOIDCTestDB(t)
 	s := NewOIDCService()
 
-	_, err := s.AuthURL(context.Background(), "nonexistent", "https://example.com/callback", "state", "verifier")
+	_, err := s.AuthURL(context.Background(), "nonexistent", "https://example.com/callback", "state", "verifier", "nonce")
 	if err == nil {
 		t.Fatal("expected error for unknown provider, got nil")
 	}
@@ -322,7 +322,7 @@ func TestOIDC_ExchangeAndVerify_UnknownProvider(t *testing.T) {
 	_ = setupOIDCTestDB(t)
 	s := NewOIDCService()
 
-	_, err := s.ExchangeAndVerify(context.Background(), "nonexistent", "https://example.com/callback", "code", "verifier")
+	_, err := s.ExchangeAndVerify(context.Background(), "nonexistent", "https://example.com/callback", "code", "verifier", "nonce")
 	if err == nil {
 		t.Fatal("expected error for unknown provider, got nil")
 	}

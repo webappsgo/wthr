@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/common/display"
 )
 
 // captureStdout redirects os.Stdout for the duration of fn and returns what
@@ -43,27 +45,44 @@ func withTempHome(t *testing.T) string {
 }
 
 func TestDetectMode(t *testing.T) {
-	// In the go test sandbox, os.Stdout is never a real TTY, so
-	// term.IsTerminal(os.Stdout.Fd()) is always false and detectMode always
-	// returns "plain" regardless of args. This test documents that
-	// constraint rather than exercising the TUI branch, which cannot be
-	// reached without a real terminal attached to stdout.
+	// The test process has no terminal, so commands use plain output while an
+	// interactive launch is rejected as headless.
 	tests := []struct {
 		name string
 		args []string
+		want string
 	}{
-		{"no args", nil},
-		{"config-only flag", []string{"--server=http://example.com"}},
-		{"command arg", []string{"current"}},
-		{"unknown flag", []string{"--bogus"}},
+		{"no command", nil, "headless"},
+		{"command arg", []string{"current"}, "plain"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := detectMode(tt.args); got != "plain" {
-				t.Errorf("detectMode(%v) = %q, want %q (no real TTY in test env)", tt.args, got, "plain")
+			if got := detectMode(tt.args); got != tt.want {
+				t.Errorf("detectMode(%v) = %q, want %q (no real TTY in test env)", tt.args, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestResolveDisplayMode(t *testing.T) {
+	terminal := display.DisplayEnv{IsTerminal: true, TerminalType: "xterm"}
+	pipe := display.DisplayEnv{TerminalType: "dumb"}
+	forcedGUI, err := resolveDisplayMode(nil, "gui", terminal)
+	if forcedGUI != "" || err == nil || !strings.Contains(err.Error(), "gui_unavailable") {
+		t.Fatalf("forced GUI = %q, %v; want gui_unavailable", forcedGUI, err)
+	}
+	if got, err := resolveDisplayMode(nil, "tui", terminal); err != nil || got != "tui" {
+		t.Fatalf("forced TUI = %q, %v; want tui", got, err)
+	}
+	if got, err := resolveDisplayMode([]string{"current"}, "gui", pipe); err != nil || got != "plain" {
+		t.Fatalf("command with GUI preference = %q, %v; want plain", got, err)
+	}
+	if _, err := resolveDisplayMode(nil, "tui", pipe); err == nil {
+		t.Fatal("forced TUI without a terminal unexpectedly succeeded")
+	}
+	if _, err := resolveDisplayMode(nil, "invalid", terminal); err == nil {
+		t.Fatal("invalid display mode unexpectedly succeeded")
 	}
 }
 
@@ -132,7 +151,7 @@ func TestPrintUsage(t *testing.T) {
 	out := captureStdout(t, func() {
 		printUsage("wthr-cli")
 	})
-	for _, want := range []string{"wthr-cli", "current", "forecast", "--server URL", "Environment Variables:"} {
+	for _, want := range []string{"wthr-cli", "current", "forecast", "--server URL", "Environment Variables:", "display.mode: tui", "plain text in order"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected usage output to contain %q", want)
 		}

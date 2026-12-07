@@ -34,9 +34,11 @@ NC='\033[0m'
 PROJECTNAME=$(basename "$(cd -- "$(dirname -- "$0")/.." && pwd)")
 PROJECTORG=$(basename "$(cd -- "$(dirname -- "$0")/../.." && pwd)")
 
-# AI.md PART 29: runtime/test data always lives under {TMPDIR}/{project_org}/{internal_name}-XXXXXX
-mkdir -p "${TMPDIR:-/tmp}/${PROJECTORG}"
-TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/${PROJECTORG}/${PROJECTNAME}-XXXXXX")
+INTERNAL_NAME=$(awk '/^[[:space:]]*internal_name:/ {print $2; exit}' "$(cd -- "$(dirname -- "$0")/.." && pwd)/IDEA.md")
+INTERNAL_NAME="${INTERNAL_NAME:-$PROJECTNAME}"
+PROJECT_TMP_DIR="${PROJECT_TMP_DIR:-${TMPDIR:-$HOME/.local/tmp}/${PROJECTORG}/${INTERNAL_NAME}}"
+mkdir -p "$PROJECT_TMP_DIR/runs" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build"
+TEST_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
 
 echo -e "${BLUE}🧪 Weather Service Test Server${NC}"
 echo -e "${BLUE}================================${NC}"
@@ -45,65 +47,67 @@ echo ""
 
 # Cleanup function
 __cleanup() {
-    echo ""
-    echo -e "${YELLOW}🧹 Cleaning up...${NC}"
-    if [ -n "${SERVER_PID:-}" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
-        kill "$SERVER_PID" 2>/dev/null || true
-        wait "$SERVER_PID" 2>/dev/null || true
-    fi
-    if [ "$KEEP_TEMP" != "1" ]; then
-        rm -rf "$TEST_DIR"
-        echo -e "${GREEN}✅ Temp directory removed${NC}"
-    else
-        echo -e "${YELLOW}📁 Temp directory kept: $TEST_DIR${NC}"
-    fi
+  echo ""
+  echo -e "${YELLOW}🧹 Cleaning up...${NC}"
+  if [ -n "${SERVER_PID:-}" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  if [ "$KEEP_TEMP" != "1" ]; then
+    rm -rf "$TEST_DIR"
+    echo -e "${GREEN}✅ Temp directory removed${NC}"
+  else
+    echo -e "${YELLOW}📁 Temp directory kept: $TEST_DIR${NC}"
+  fi
 }
 
 trap __cleanup EXIT INT TERM
 
 PROJECT_ROOT=$(cd -- "$(dirname -- "$0")/.." && pwd)
-BINARY="$PROJECT_ROOT/binaries/$PROJECTNAME"
+BINARY="$PROJECT_TMP_DIR/go/bin/$PROJECTNAME"
 
 # AI.md PART 29: the host has no Go toolchain, every build runs in casjaysdev/go:latest
 if [ ! -x "$BINARY" ]; then
-    echo -e "${BLUE}🔨 Building binary in Docker...${NC}"
-    GO_CACHE="${GO_CACHE:-$HOME/go/pkg/mod}"
-    GO_BUILD="${GO_BUILD:-$HOME/.cache/go-build/$PROJECTNAME}"
-    mkdir -p "$GO_CACHE" "$GO_BUILD" "$PROJECT_ROOT/binaries"
-    docker run --rm \
-        --name "${PROJECTNAME}-testserver-$$" \
-        -v "$PROJECT_ROOT:/build" \
-        -v "$GO_CACHE:/usr/local/share/go/pkg/mod" \
-        -v "$GO_BUILD:/usr/local/share/go/cache" \
-        -w /build \
-        -e CGO_ENABLED=0 \
-        -e GOFLAGS=-buildvcs=false \
-        casjaysdev/go:latest \
-        go build -trimpath -ldflags '-s -w' -o "binaries/$PROJECTNAME" ./src || {
-        echo -e "${YELLOW}❌ Build failed${NC}"
-        exit 1
-    }
+  echo -e "${BLUE}🔨 Building binary in Docker...${NC}"
+  GO_CACHE="${GO_CACHE:-$PROJECT_TMP_DIR/go/mod}"
+  GO_BUILD="${GO_BUILD:-$PROJECT_TMP_DIR/go/build}"
+  mkdir -p "$GO_CACHE" "$GO_BUILD" "$(dirname -- "$BINARY")"
+  docker run --rm \
+    --name "${PROJECTNAME}-testserver-$$" \
+    -v "$PROJECT_ROOT:/build:ro" \
+    -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" \
+    -v "$GO_CACHE:/usr/local/share/go/pkg/mod" \
+    -v "$GO_BUILD:/usr/local/share/go/cache" \
+    -w /build \
+    -e CGO_ENABLED=0 \
+    -e GOFLAGS=-buildvcs=false \
+    -e PROJECT_TMP_DIR="$PROJECT_TMP_DIR" \
+    casjaysdev/go:latest \
+    go build -mod=readonly -trimpath -ldflags '-s -w' -o "$BINARY" ./src || {
+    echo -e "${YELLOW}❌ Build failed${NC}"
+    exit 1
+  }
 fi
 
 # Start server with temp directory
 echo -e "${BLUE}🚀 Starting server...${NC}"
 PORT="${PORT:-3053}"
 "$BINARY" \
-    --port "$PORT" \
-    --data "$TEST_DIR" \
-    > "$TEST_DIR/server.log" 2>&1 &
+  --port "$PORT" \
+  --data "$TEST_DIR" \
+  >"$TEST_DIR/server.log" 2>&1 &
 
 SERVER_PID=$!
 echo -e "Server PID: ${YELLOW}$SERVER_PID${NC}"
 
 # Wait for server to start
 echo -e "${BLUE}⏳ Waiting for server...${NC}"
-for i in {1..30}; do
-    if curl -s "http://localhost:$PORT/server/healthz" > /dev/null 2>&1; then
-        echo -e "${GREEN}✅ Server is ready!${NC}"
-        break
-    fi
-    sleep 0.5
+for ((attempt = 1; attempt <= 30; attempt++)); do
+  if curl -s "http://localhost:$PORT/server/healthz" >/dev/null 2>&1; then
+    echo -e "${GREEN}✅ Server is ready!${NC}"
+    break
+  fi
+  sleep 0.5
 done
 
 # Display information

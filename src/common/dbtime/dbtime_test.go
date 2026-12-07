@@ -148,8 +148,14 @@ func TestParseStoredTimestamp(t *testing.T) {
 			wantOK: false,
 		},
 		{
+			name:   "unix seconds",
+			stored: reference.Unix(),
+			want:   reference,
+			wantOK: true,
+		},
+		{
 			name:   "unsupported type",
-			stored: 12345,
+			stored: float64(12345),
 			wantOK: false,
 		},
 	}

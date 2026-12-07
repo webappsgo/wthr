@@ -1,0 +1,14 @@
+{{define "page/user/data_request_status.tmpl"}}
+<main id="main-content" class="site-main page-user-data">
+  <div class="container container-md">
+  <h1>Check deletion request status</h1>
+  <p>Enter the status capability you saved when you submitted the request. The capability is consumed after one successful check.</p>
+  <form method="post" action="/users/data/requests/{{.request_id}}/status">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <label for="status-capability">Status capability</label>
+    <input id="status-capability" name="capability" autocomplete="off" required>
+    <button type="submit">Check status</button>
+  </form>
+  </div>
+</main>
+{{end}}

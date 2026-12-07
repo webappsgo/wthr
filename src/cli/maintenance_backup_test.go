@@ -171,6 +171,9 @@ func TestMaintenanceBackupCommand(t *testing.T) {
 		if err := os.MkdirAll(dataDir, 0755); err != nil {
 			t.Fatalf("setup: %v", err)
 		}
+		if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0600); err != nil {
+			t.Fatalf("setup server.yml: %v", err)
+		}
 		t.Setenv("CONFIG_DIR", configDir)
 		t.Setenv("DATA_DIR", dataDir)
 
@@ -207,7 +210,14 @@ func TestMaintenanceBackupCommand(t *testing.T) {
 	// server writes an unencrypted archive without prompting.
 	t.Run("unconfigured_encryption_skips_prompt", func(t *testing.T) {
 		dir := t.TempDir()
-		t.Setenv("CONFIG_DIR", filepath.Join(dir, "config"))
+		configDir := filepath.Join(dir, "config")
+		if err := os.MkdirAll(configDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CONFIG_DIR", configDir)
 		t.Setenv("DATA_DIR", filepath.Join(dir, "data"))
 
 		previous := config.GetGlobalConfig()
@@ -239,7 +249,14 @@ func TestMaintenanceBackupCommand(t *testing.T) {
 
 	t.Run("explicit_output_path_argument_is_honored", func(t *testing.T) {
 		dir := t.TempDir()
-		t.Setenv("CONFIG_DIR", filepath.Join(dir, "config"))
+		configDir := filepath.Join(dir, "config")
+		if err := os.MkdirAll(configDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CONFIG_DIR", configDir)
 		t.Setenv("DATA_DIR", filepath.Join(dir, "data"))
 
 		outputPath := filepath.Join(dir, "custom-name.tar.gz.enc")
@@ -257,7 +274,14 @@ func TestMaintenanceBackupCommand(t *testing.T) {
 
 	t.Run("undoable_backup_directory_errors", func(t *testing.T) {
 		dir := t.TempDir()
-		t.Setenv("CONFIG_DIR", filepath.Join(dir, "config"))
+		configDir := filepath.Join(dir, "config")
+		if err := os.MkdirAll(configDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CONFIG_DIR", configDir)
 		t.Setenv("DATA_DIR", filepath.Join(dir, "data"))
 
 		// blocker is a regular file; using it as a path component forces

@@ -34,10 +34,7 @@ var ThemePaletteDark = ThemePalette{
 	Surface:    "#2b2d3a",
 	SurfaceAlt: "#21222c",
 	Border:     "#44475a",
-	// Muted is lightened from the stock Dracula comment color (#6272a4,
-	// 3.03:1 on Background) to #8591b8 (4.57:1) so normal-size muted/
-	// secondary text meets WCAG 2.1 AA's 4.5:1 minimum (AI.md PART 31).
-	Muted: "#8591b8",
+	Muted:      "#939fcc",
 }
 
 // ThemePaletteLight is the light palette per AI.md PART 16.
@@ -51,8 +48,8 @@ var ThemePaletteLight = ThemePalette{
 	Warning:    "#9a6700",
 	Error:      "#d1242f",
 	Info:       "#0969da",
-	Surface:    "#f6f8fa",
-	SurfaceAlt: "#eff2f5",
+	Surface:    "#ffffff",
+	SurfaceAlt: "#f6f8fa",
 	Border:     "#d1d9e0",
 	Muted:      "#59636e",
 }

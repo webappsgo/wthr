@@ -59,12 +59,12 @@ func TestTemplateData_Defaults(t *testing.T) {
 
 	got := TemplateData(r, map[string]interface{}{})
 
-	server, ok := got["server"].(map[string]string)
+	server, ok := got["server"].(map[string]interface{})
 	if !ok {
-		t.Fatalf("server = %T, want map[string]string", got["server"])
+		t.Fatalf("server = %T, want map[string]interface{}", got["server"])
 	}
 	if server["Title"] != "wthr" {
-		t.Errorf("server[Title] = %q, want wthr", server["Title"])
+		t.Errorf("server[Title] = %v, want wthr", server["Title"])
 	}
 
 	user, ok := got["user"].(map[string]string)

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/webappsgo/wthr/src/database"
 
@@ -24,13 +25,52 @@ type PasskeyEnvelope struct {
 	HTTPS bool
 }
 
+var passkeyRegistrationTokens = struct {
+	sync.Mutex
+	byUser map[int64]string
+}{byUser: make(map[int64]string)}
+
+func registerUserPasskeyCeremony(userID int64, token string) {
+	passkeyRegistrationTokens.Lock()
+	defer passkeyRegistrationTokens.Unlock()
+	if previous := passkeyRegistrationTokens.byUser[userID]; previous != "" {
+		passkeyCeremonyCache.Delete(previous)
+	}
+	passkeyRegistrationTokens.byUser[userID] = token
+}
+
+func clearUserPasskeyCeremony(userID int64, token string) {
+	passkeyRegistrationTokens.Lock()
+	defer passkeyRegistrationTokens.Unlock()
+	if passkeyRegistrationTokens.byUser[userID] == token {
+		delete(passkeyRegistrationTokens.byUser, userID)
+	}
+}
+
+func invalidateUserPasskeyRegistration(userID int64) {
+	passkeyRegistrationTokens.Lock()
+	defer passkeyRegistrationTokens.Unlock()
+	if token := passkeyRegistrationTokens.byUser[userID]; token != "" {
+		passkeyCeremonyCache.Delete(token)
+		delete(passkeyRegistrationTokens.byUser, userID)
+	}
+}
+
+func consumePasskeyCeremonyToken(token string, state *passkeyCeremonyState) {
+	passkeyCeremonyCache.Delete(token)
+	if state != nil && state.Kind == passkeyKindRegistration {
+		clearUserPasskeyCeremony(state.UserID, token)
+	}
+}
+
 // PasskeySummary mirrors the JSON shape returned by the REST passkey list
 // endpoint so REST and GraphQL clients see identical data.
 type PasskeySummary struct {
-	ID         int64               `json:"id"`
+	ID         string              `json:"id"`
 	Name       string              `json:"name"`
 	CreatedAt  string              `json:"created_at"`
 	LastUsedAt *string             `json:"last_used_at,omitempty"`
+	PendingAck bool                `json:"pending_ack,omitempty"`
 	Raw        *models.UserPasskey `json:"-"`
 }
 
@@ -81,7 +121,14 @@ func issuePasskeyCeremonyToken(state *passkeyCeremonyState) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to generate passkey session: %w", err)
 	}
-	passkeyCeremonyCache.Set(token, state, passkeyCeremonyTTL)
+	ttl := passkeyCeremonyTTL
+	if state.Kind == passkeyKindRegistration {
+		ttl = passkeyChallengeTTL
+	}
+	passkeyCeremonyCache.Set(token, state, ttl)
+	if state.Kind == passkeyKindRegistration {
+		registerUserPasskeyCeremony(state.UserID, token)
+	}
 	return token, nil
 }
 
@@ -106,10 +153,11 @@ func summarizePasskey(passkey *models.UserPasskey) *PasskeySummary {
 		return nil
 	}
 	summary := &PasskeySummary{
-		ID:        passkey.ID,
-		Name:      passkey.Name,
-		CreatedAt: passkey.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
-		Raw:       passkey,
+		ID:         passkey.ID,
+		Name:       passkey.Name,
+		CreatedAt:  passkey.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
+		PendingAck: passkey.PendingAck,
+		Raw:        passkey,
 	}
 	if passkey.LastUsedAt != nil {
 		v := passkey.LastUsedAt.UTC().Format("2006-01-02T15:04:05Z")
@@ -136,7 +184,7 @@ func ListUserPasskeys(db *database.Store, userID int64) ([]*PasskeySummary, erro
 
 // DeleteUserPasskey removes one of the authenticated user's passkeys.
 // Mirrors DELETE /api/v1/users/security/passkeys/:passkey_id.
-func DeleteUserPasskey(db *database.Store, userID, passkeyID int64) error {
+func DeleteUserPasskey(db *database.Store, userID int64, passkeyID string) error {
 	model := &models.UserPasskeyModel{Store: db}
 	return model.DeleteByID(userID, passkeyID)
 }
@@ -223,8 +271,10 @@ func BeginPasskeyRegistrationToken(db *database.Store, user *models.User, env Pa
 // by REST and GraphQL callers. RecoveryKeys is non-nil only when this is the
 // user's first passkey AND no recovery keys exist yet.
 type PasskeyRegistrationFinalizeResult struct {
-	Passkey      *PasskeySummary `json:"passkey"`
-	RecoveryKeys []string        `json:"recovery_keys,omitempty"`
+	Passkey           *PasskeySummary `json:"passkey"`
+	RecoveryKeys      []string        `json:"recovery_keys"`
+	AcknowledgementID string          `json:"acknowledgement_id"`
+	Status            string          `json:"status"`
 }
 
 // FinishPasskeyRegistrationToken completes the registration ceremony begun by
@@ -235,6 +285,7 @@ func FinishPasskeyRegistrationToken(db *database.Store, user *models.User, env P
 	if err != nil {
 		return nil, err
 	}
+	consumePasskeyCeremonyToken(ceremonyToken, state)
 	if state.Kind != passkeyKindRegistration || state.UserID != user.ID {
 		return nil, ErrPasskeyInvalidRegistrationSession
 	}
@@ -255,28 +306,16 @@ func FinishPasskeyRegistrationToken(db *database.Store, user *models.User, env P
 	}
 
 	passkeyModel := &models.UserPasskeyModel{Store: db}
-	passkey, err := passkeyModel.CreateUserPasskey(user.ID, state.Name, credential)
+	passkey, recoveryKeys, acknowledgementID, err := passkeyModel.CreatePendingUserPasskey(user.ID, state.Name, credential)
 	if err != nil {
 		return nil, err
 	}
-
-	passkeyCeremonyCache.Delete(ceremonyToken)
-
-	result := &PasskeyRegistrationFinalizeResult{Passkey: summarizePasskey(passkey)}
-
-	count, err := passkeyModel.CountByUserID(user.ID)
-	if err == nil && count == 1 {
-		recoveryKeyModel := &models.RecoveryKeyModel{Store: db}
-		existingKeys, countErr := recoveryKeyModel.GetUnusedKeysCount(int(user.ID))
-		if countErr == nil && existingKeys == 0 {
-			recoveryKeys, generateErr := recoveryKeyModel.GenerateRecoveryKeys(int(user.ID))
-			if generateErr == nil {
-				result.RecoveryKeys = recoveryKeys
-			}
-		}
-	}
-
-	return result, nil
+	return &PasskeyRegistrationFinalizeResult{
+		Passkey:           summarizePasskey(passkey),
+		RecoveryKeys:      recoveryKeys,
+		AcknowledgementID: acknowledgementID,
+		Status:            "pending_ack",
+	}, nil
 }
 
 // PasskeyChallengeOptionsResult is the begin-login-challenge response shared
