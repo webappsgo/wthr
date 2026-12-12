@@ -26,13 +26,6 @@
    `/server/**` pages and documentation pages.
 4. The runtime image has not been rebuilt and verified after recent GeoIP and
    admin changes.
-5. PART 8 / PART 10 mirror runtime integration is incomplete. Although
-   `ReplayJournal` now implements ordered replay and conflict detection in
-   `src/database/mirror.go:365`, it has no production caller. The only
-   production `Snapshot` call is startup initialization at
-   `src/database/dual_db.go:400`; no background sync/recovery loop was found.
-   AI.md `:13278-13287` requires live outage switching, reconnect and journal
-   replay, audit/notifications, full resynchronization, and degraded UI.
 
 ## Validation status
 
@@ -60,3 +53,7 @@
 - [x] PART 5 `PUBLIC_ORIGIN` is no longer read as an environment override; current AI.md `:14879` says `server.public_origin` has no environment variable. The documented `DOMAIN` fallback remains.
 - [x] PART 30 ReadTheDocs Python version was updated to 3.14. Strict docs verification after this change remains an open verification item in TODO.AI.md.
 - [x] DOMAIN normalization now removes supported scheme, path/query/fragment, port, trailing dot, and case, and rejects other schemes/userinfo as required by AI.md `:14918`; shared resolver consumers use the normalized entries.
+
+## Resolved during current review
+
+- PART 8 / PART 10 mirror recovery was already implemented in the current source: the `database_mirror_sync` scheduler calls `DualDB.SyncMirror`, which invokes journal replay, full snapshot recovery, and connected-mirror reconciliation. Mirror transitions and conflicts emit audit events and notifications; `/server/healthz`, the admin banner, and maintenance middleware expose degraded/sync state. Tests cover replay, conflict handling, and maintenance writes. AI.md `:13930-14008`.
