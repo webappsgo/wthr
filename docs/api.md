@@ -305,10 +305,28 @@ GET /api/v1/weather/:location
     "wind_direction": 180,
     "description": "Partly cloudy",
     "icon": "partly_cloudy",
-    "timestamp": "2025-01-15T14:30:00Z"
+    "timestamp": "2025-01-15T14:30:00Z",
+    "timezone": "America/New_York"
+  },
+  "airQuality": {
+    "time": "2025-01-15T14:00",
+    "aqi": 32,
+    "category": "Good",
+    "pm2_5": 5.1,
+    "pm10": 8.3,
+    "ozone": 62,
+    "nitrogenDioxide": 14,
+    "sulphurDioxide": 1.2,
+    "carbonMonoxide": 210,
+    "hourly": [],
+    "timezone": "America/New_York"
   }
 }
 ```
+
+Air quality is optional when its provider is unavailable. Forecast responses also include
+`airQuality` when available, with hourly AQI and pollutant readings. Each forecast day includes
+an `hourly` array with timestamped weather conditions for its local date.
 
 #### Get Weather Forecast
 
