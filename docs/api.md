@@ -324,9 +324,10 @@ GET /api/v1/weather/:location
 }
 ```
 
-Air quality is optional when its provider is unavailable. Forecast responses also include
-`airQuality` when available, with hourly AQI and pollutant readings. Each forecast day includes
-an `hourly` array with timestamped weather conditions for its local date.
+The current-weather response omits `airQuality` when its provider is unavailable. Forecast
+responses include `airQuality` as `null` in that case; otherwise it contains hourly AQI and
+pollutant readings. Each forecast day includes an `hourly` array with timestamped weather
+conditions for its local date.
 
 #### Get Weather Forecast
 
