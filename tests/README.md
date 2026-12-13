@@ -230,7 +230,9 @@ After `make docker`, the Makefile checks the built image with `tests/image.sh`.
 The check verifies the required runtime commands and waits up to 180 seconds for
 the JSON health route to report healthy Tor status. Without outbound networking,
 `starting` or `unavailable` is reported as `SKIP`; set `REQUIRE_OVERLAY=1` to
-require a healthy Tor bootstrap. CI runs the same check on its locally built image.
+require a healthy Tor bootstrap. CI checks the standard, devel, and All-in-One
+images. `tests/Dockerfile.image` supplies the pinned Docker CLI and check tools,
+so CI does not install packages during a job.
 
 Run the check directly with an image reference:
 
