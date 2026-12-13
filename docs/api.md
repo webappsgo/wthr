@@ -35,7 +35,7 @@ Browser sessions use a cookie; the API never needs or checks a CSRF token.
 These routes are available only while `user.enabled` is `true`. Admin-created
 accounts do not receive an administrator-set password. `POST
 /api/v1/server/{admin_path}/users` accepts `username`, `email`, and optional
-`role`, creates a pending account, and sends a one-time activation link when
+`role` (`admin`, `moderator`, or `user`; default `user`), creates a pending account, and sends a one-time activation link when
 SMTP is available. Its `201` response includes a masked email, `pending_activation`
 status, delivery status, and the copyable `activation_url` when email delivery
 is unavailable. `GET /api/v1/server/auth/activate/{token}` validates without
