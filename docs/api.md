@@ -53,6 +53,18 @@ it and returns its fixed username and expiry. `POST` accepts `{ "email": "…",
 When email verification is required and SMTP is available, the new account
 remains pending until the verification link is used. Otherwise it becomes active.
 
+### Server Admin invitations
+
+`GET /api/v1/server/auth/invite/server/{token}` validates a one-time invite and
+returns only `valid` and `expires_at`; it does not expose the invited email.
+Invalid, expired, consumed, and revoked tokens share the same `404
+INVALID_INVITE` response. `POST` accepts `{ "username": "…", "email": "…",
+"password": "…" }`. The submitted email must match the invitation, and a
+successful response is `201` with the created admin's username, masked email,
+and `active` status. Both routes use `Cache-Control: no-store`,
+`Referrer-Policy: no-referrer`, and the auth response-time floor. The token is
+never returned in a response or written to logs.
+
 ### GraphQL API
 
 GraphQL is query-only at `POST /api/v1/server/graphql`; `GET` accepts a `query` and optional

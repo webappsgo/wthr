@@ -1,39 +1,86 @@
 # Configuration
 
-wthr generates its configuration at runtime with sane defaults and keeps the live configuration in OS-specific directories, not in the repository.
+wthr loads configuration from a base file, optional operator drop-ins, and a
+separate credentials file. Runtime files live outside the repository.
 
-## Configuration Files
+## Files
 
 | File | Location | Purpose |
 |------|----------|---------|
-| `server.yml` | `{config_dir}/server.yml` | Server configuration |
-| `yaml.d/*.yml`, `yaml.d/*.yaml` | `{config_dir}/yaml.d/` | Optional drop-in files that override `server.yml` |
-| `secrets.yml` | `{config_dir}/secrets.yml` | Owner-only secret values, including the encrypted scheduled-backup password |
+| `server.yml` | `{config_dir}/server.yml` | Base configuration, created on first run |
+| `server.d/*.yml`, `server.d/*.yaml` | `{config_dir}/server.d/` | Optional operator drop-ins, merged in byte-wise filename order |
+| `secrets.yml` | `{config_dir}/secrets.yml` | Credentials only, mode `0600` |
 | `cli.yml` | `~/.config/webappsgo/wthr/cli.yml` | CLI client configuration |
+
+System configuration defaults to `/etc/webappsgo/wthr/`; user configuration
+defaults to `~/.config/webappsgo/wthr/`. A container uses the configured
+`CONFIG_DIR`, or `/config` when supplied by its image. `--config` or
+`CONFIG_DIR` selects another directory.
 
 Use the admin panel for routine changes:
 
 - Server settings: `https://wthr.top/server/administration`
 - User settings: `https://wthr.top/users/settings`
 
-## Precedence
+## Precedence (lowest to highest)
 
-Configuration is applied in this order:
+Built-in defaults → `server.yml` → `server.d/` drop-ins in byte-wise filename
+order → generated `server.d/cluster.yml` in Cluster Mode → `secrets.yml` for
+credentials → every-start environment variables → command-line flags.
 
-1. Command-line flags
-2. Environment variables
-3. Config files: `yaml.d/*` drop-ins override `server.yml`; `secrets.yml` supplies secret keys last
-4. Embedded defaults
+For example, `server.port: 8080` in `server.yml`, `server.port: 8090` in
+`server.d/20-network.yml`, and `PORT=9000` resolve to `9000`; without `PORT`,
+the drop-in value `8090` wins.
 
-## Important Rules
+## Missing, empty and invalid values
 
-- `server.yml` is generated on first run
-- Do not keep runtime config files in the repository
-- Do not store plaintext passwords or tokens in `server.yml`
-- Single-instance settings are owned by `server.yml` or the canonical area file in `yaml.d/`; `secrets.yml` stores credentials with mode `0600`
-- Cluster mode on PostgreSQL, MySQL/MariaDB, or Microsoft SQL Server shares settings through `srv_config` and `srv_config_meta`; each node keeps synced area-file copies and local `server.yml`/`secrets.yml`
-- libSQL/Turso is a remote database for a single instance; it is not a cluster or Mixed Mode database
-- Most changes apply live without restarting the service
+Missing, `null`, empty, or invalid values fall through to the next lower layer.
+Invalid values produce one warning naming the file, line, and key. Empty is a
+real value only where a key explicitly defines its meaning: `web.cors: ""`
+disables CORS, an empty keyserver list publishes nowhere, `ssl.key: ""` means
+the key is in the certificate file, and empty `i2p.binary` requests detection.
+
+## Where changes are saved
+
+The admin panel, CLI, and setup write a changed key to the file that currently
+supplies it. A key supplied only by a built-in default is written to
+`server.yml`; credentials are written to `secrets.yml`; in Cluster Mode, shared
+keys are written to the database. A save changes only the key and preserves
+the rest of its source file, including comments. Writes to read-only sources
+are refused. The server does not move settings between files, except that a
+credential found outside `secrets.yml` is moved into `secrets.yml` with a
+redacted `.bak` copy of the source.
+
+## Environment variables
+
+Every-start variables override files and are never persisted. Init-only
+variables seed configuration on first run and are ignored after that; secrets
+seed `secrets.yml`.
+
+### Every-start values
+
+| Variable | Purpose |
+|----------|---------|
+| `DOMAIN`, `HOSTNAME` | Hostname resolution inputs |
+| `PORT`, `LISTEN`, `MODE`, `BASE_URL` | Listener, mode, and base URL |
+| `CONFIG_DIR`, `DATA_DIR`, `CACHE_DIR`, `LOG_DIR`, `BACKUP_DIR` | Runtime paths; flags take precedence |
+| `NO_COLOR`, `TERM`, `WTHR_OUTPUT_COLOR`, `WTHR_OUTPUT_EMOJI` | Terminal output behavior |
+| `DEBUG`, `PID_FILE`, `TZ` | Per-start debugging, PID file, and timezone behavior |
+
+### First-run values
+
+| Variable | Purpose |
+|----------|---------|
+| `APPLICATION_NAME`, `APPLICATION_TAGLINE` | Seed branding |
+| `DATABASE_URL`, `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_TOKEN` | Seed the database connection; credentials go to `secrets.yml` |
+| `CACHE_URL`, `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Seed the cache connection |
+| `I2P_ENABLED` | Seed I2P enablement |
+| `SMTP_*` | Seed email settings; `SMTP_PASSWORD` goes to `secrets.yml` |
+| `CLUSTER_API_KEY`, `CLUSTER_API_SERVER` | Used on each start until the node joins a cluster |
+
+No undeclared environment variable is read as a configuration override.
+
+### Command-scoped values
 
 ### URL detection and public origin
 
@@ -74,40 +121,38 @@ TCP peer is listed in `server.trusted_proxies`.
 The same trusted-peer rule applies to forwarded host, scheme, and port headers. Configure the
 proxy's address or CIDR in `server.trusted_proxies` before relying on those headers.
 
-## Drop-in Config Directory (`yaml.d`)
+## Drop-in Config Directory (`server.d`)
 
-A large configuration may be split into files in `{config_dir}/yaml.d/`, next to `server.yml`. The directory is optional; `server.yml` alone is always valid.
+The optional `{config_dir}/server.d/` directory contains operator-owned
+configuration drop-ins. The server reads regular `*.yml` and `*.yaml` files in
+byte-wise filename order; hidden files, backups, other extensions, and
+subdirectories are ignored. Maps merge recursively; lists and scalars replace
+the lower value. A missing or `null` key does not override a lower layer.
 
-| Rule | Behavior |
-|------|----------|
-| Files | `*.yml` and `*.yaml`, regular files only. Hidden files, backups (`*.bak`, `*~`, `*.orig`), other extensions and subdirectories are ignored. A symlink is followed only when its target stays inside `yaml.d/` |
-| Order | Built-in defaults, then `server.yml`, then every drop-in in byte-wise filename order (`10-tls.yml`, then `20-mail.yml`), then `secrets.yml` for secret keys |
-| Merge | Maps merge key by key and recursively. A scalar or a list in a later file replaces the earlier value whole; lists are never appended. A missing or `null` value leaves the lower layer unchanged |
-| Keys | The same dotted paths as `server.yml`; any section may live in any file |
-| Validation | The merged result is validated like any config. An error names the file, line and key; a duplicate key inside one file is an error |
-| Reload | `server.yml` and `yaml.d/` are watched. A change, add or remove re-merges everything. If the merged result is invalid, the last good configuration stays active and the error is logged |
-| Generated values | The saved random port is written to `server.yml`; the operator token `server.token` is stored in `secrets.yml`. Secrets take precedence over `yaml.d/` values |
-| Permissions | A drop-in that is group or world writable is refused. Use `0600` for files that hold secrets |
-| Backup | `{config_dir}/yaml.d/` is included in backups whenever it exists |
+The server watches `server.yml` and `server.d/`. A valid edit reloads the
+merged configuration; an invalid edit leaves the last good configuration
+active. The startup log lists loaded drop-ins and overridden keys. The admin
+panel shows each key's source. Drop-ins are operator-owned and are included in
+backups. The server creates no drop-in file except generated
+`server.d/cluster.yml` in Cluster Mode.
 
-The admin panel writes core server settings to `server.yml` and stores the scheduled-backup password encrypted in `secrets.yml`. A setting that a drop-in file sets is owned by that file (`set by yaml.d/20-mail.yml`); edit the drop-in instead. The startup log lists each loaded drop-in in order at info level and, with debug enabled, names the file that won for every overridden key. Secret values are never logged.
+When only a default supplies a key, saving it creates that key in
+`server.yml`. When an operator drop-in supplies it, the save updates that same
+file and preserves other values and comments. Credentials always belong in
+`secrets.yml`.
 
-If `secrets.yml` cannot be read or parsed, startup keeps the file untouched and
-continues with the last valid secrets loaded by this process. On a first start
-with no valid copy, secrets are unavailable and the server does not generate or
-write replacements. Health reports `degraded_reasons: [secrets_unreadable]`,
-and one error log names the file and parser line. Fix the file and reload the
-configuration or restart the server to restore secret access.
+### Upgrading from `server.d/`
 
-Contact webhook endpoints are configured as `server.contact.<role>.webhooks.<transport>`.
-Both each endpoint and its 32-byte signing key are stored in `secrets.yml` under those
-dotted paths, with the key named `<transport>_secret`; the file is mode `0600`. Keys are
-never shown in the admin UI or returned by an API. Webhook endpoints are never public.
-Read each signing key directly from `secrets.yml` to configure the receiver.
+On startup, when only legacy `server.d/` exists and the config directory is
+writable, the server renames it to `server.d/`. If both exist, `server.d/`
+wins, a warning is logged, and `server.d/` is left untouched. On a read-only
+config directory, the legacy directory is read in place with a warning. Legacy
+configuration keys are renamed in the file where they occur, with a `.bak`
+copy; the server does not split settings into area files.
 
 ### Compliance standards
 
-Compliance standards are configured in `yaml.d/privacy.yml` under `server.compliance`.
+Compliance standards are configured in `server.d/ drop-in` under `server.compliance`.
 All are disabled by default; enabling any standard activates compliance mode for backup
 encryption. The server blocks unencrypted manual backups and skips scheduled backups with
 an audit warning until an encryption password is set in **Admin Panel → Backup**.
@@ -131,8 +176,9 @@ server:
 ## Branding and SEO
 
 Branding, SEO, accent color, and operator-authored page content are stored in
-`{config_dir}/yaml.d/branding.yml`. The admin UI writes this area file atomically. Existing
-branding values found in older `server.yml` files are migrated into the area file. Uploaded images
+the file that currently supplies each key. The admin UI updates only changed
+keys in that file, preserving its other values and comments. Existing branding
+values remain where the operator placed them. Uploaded images
 are stored in the private `{config_dir}/assets/` directory; remote image URLs are fetched through
 the same size, type, and image validation pipeline.
 
@@ -304,9 +350,10 @@ the journal is replayed before the full table sync; mutating requests receive
 `503 MAINTENANCE`, `Retry-After: 5`, and `details.reason: database_sync` while
 that full sync runs. `/server/healthz` reports mirror state and pending writes.
 
-Cluster settings are stored in `srv_config`/`srv_config_meta` and
-written to each node's `yaml.d/` area files. Nodes poll shared changes every
-five seconds and reconcile hand-edited area files every five minutes. Uploaded
+Shared cluster settings are stored in `srv_config`/`srv_config_meta` and
+written to each node's generated `server.d/cluster.yml`. Nodes poll shared
+changes every five seconds. Local edits of shared values in `server.yml` or a
+hand-written drop-in are shadowed by the generated cluster file. Uploaded
 files in `assets/` are mirrored as validated, size-limited `assets.*` entries
 with deletion tombstones; remotely fetched image caches stay local. `server.yml`
 and `secrets.yml` remain node-local. Remote SQL databases use `srv_` and
@@ -387,7 +434,8 @@ server:
     presets: {}
 ```
 
-These controls belong in `{config_dir}/yaml.d/security.yml` and are also available at
+These controls use their documented configuration keys in the file that
+currently supplies each key and are also available at
 `/server/{admin_path}/network/geoip`. GeoIP database paths and weekly updates are managed by the
 built-in scheduler; they are not configuration keys.
 
@@ -524,8 +572,8 @@ request returns after scheduling, and the task runs `VACUUM` outside a request a
 
 ### Audit log rotation and retention
 
-Audit settings live in `yaml.d/logs.yml` and take effect on startup or when configuration is
-reloaded. The default policy deletes each rotated audit archive immediately. A small `.chain`
+Audit settings live in the file that currently supplies each key and take
+effect on startup or when configuration is reloaded. The default policy deletes each rotated audit archive immediately. A small `.chain`
 checkpoint retains only the predecessor hash needed to verify the next active file; it contains
 no audit entries.
 

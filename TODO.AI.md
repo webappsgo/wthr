@@ -13,3 +13,10 @@ Alignment work order (dependencies first):
 - Bring README.md, IDEA.md, API descriptions, ReadTheDocs pages, release/deployment files, and project governance/configuration into sync with AI.md and the final implementation.
 - Align all provider CI workflows and Jenkins with AI.md's project-scoped temporary paths, external build artifacts, cache policy, and required validation gates.
 - Run the AI.md-required verification and CI workflow checks, fix every failure, and remove task-created artifacts from the checkout.
+- Finish auth alignment: verify invite revocation retention, generic invalid-token responses, token redaction/no-store/no-referrer, email-delivery fallback, and duplicate-email non-disclosure across web and API flows.
+- Replace the legacy recipient-bound Server Admin invite flow with the anonymous, configurable-expiry/use-count flow, including owner-scoped list/revoke UI and API behavior from PART 17.
+- Implement and enforce the configured password length, complexity, compliance minimums, and history policy in every password creation/reset/activation/invite path.
+- Remove legacy admin user update/delete routes under `/users/{id}` and synchronize their OpenAPI, IDEA, docs, and tests with the moderation route hierarchy.
+- Move one-time admin secret reveal state to atomic cluster-shared cache when distributed, keep single-node behavior, and test cross-node consumption.
+- Validate `PROJECT_TMP_DIR` as a project-scoped location and never change permissions on an arbitrary supplied directory.
+- Review compliance-generated page values for translation coverage and add missing locale entries.
