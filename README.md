@@ -149,9 +149,10 @@ Key settings:
 - `server.port` - Listen port (auto-selected in the 64000-64999 range on first run, then persisted; set explicitly to override)
 - `server.address` - Listen address (default: `[::]`)
 - `server.mode` - production or development
-- `users.registration.mode` - controls public self-registration. AI.md PART 34
-  defines exactly two modes: `open` (default — public self-registration, plus
-  admin invite and admin direct-create) and `private` (no public form; admin
+- `user.enabled` - enables regular user accounts (default: `false`, admin-only)
+- `user.registration.mode` - controls public self-registration when user accounts
+  are enabled. AI.md PART 34 defines `open` (default — public self-registration,
+  plus admin invite and admin direct-create) and `private` (no public form; admin
   invite and admin direct-create still work). Any other value is rejected and
   falls back to `open`.
 
@@ -168,6 +169,10 @@ server:
   mode: production
   admin_path: administration
   api_version: v1
+user:
+  enabled: false
+  registration:
+    mode: open
 ```
 
 The administrator's **Branding** page edits the application title, theme,

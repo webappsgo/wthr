@@ -227,7 +227,7 @@ setup token in a hidden field.
 | `POST /api/v1/server/{admin_path}/setup/totp/setup` | Empty JSON object | Pending TOTP secret and QR payload |
 | `POST /api/v1/server/{admin_path}/setup/totp/verify` | `code` with the six-digit authenticator code | One-time `recovery_keys` and an opaque `acknowledgement_id`; TOTP remains pending |
 | `POST /api/v1/server/{admin_path}/setup/totp/recovery-keys/ack` | `acknowledgement_id` and `acknowledged: true` | Confirmation that TOTP is active |
-| `POST /api/v1/server/{admin_path}/setup/services` | Optional `enable_ssl`, `ssl_domain`, `ssl_email`, `registration_mode`, and `skip` | Saved service settings and completion route |
+| `POST /api/v1/server/{admin_path}/setup/services` | Optional `enable_ssl`, `ssl_domain`, `ssl_email`, `enable_multiuser`, `registration_mode`, and `skip` | Saved service settings and completion route; multi-user remains disabled unless `enable_multiuser=true` |
 | `POST /api/v1/server/{admin_path}/setup/complete` | No body | Setup completion status; the setup token is invalidated |
 
 The contact form checks the signed, single-use `form_token` and CAPTCHA on the first call only.
@@ -829,6 +829,10 @@ one of `totp_code` or `recovery_key`; a recovery key is consumed atomically and 
 Regenerating recovery keys at `POST /api/v1/users/security/recovery/regenerate` requires
 `current_password` and also `totp_code` when TOTP is enabled. A passkey-only account can regenerate
 keys with its password. The replacement keys are returned once; all previous keys stop working.
+
+### User sessions
+
+`GET /api/v1/users/security/sessions` lists only the signed-in user’s active sessions. `DELETE /api/v1/users/security/sessions/{session_id}` revokes one active session after checking ownership. The browser page at `/users/security/sessions` provides a CSRF-protected POST form for each session; revoking the current session clears its cookie and redirects to login.
 
 ### User settings
 

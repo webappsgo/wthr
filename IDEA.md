@@ -353,7 +353,10 @@ All external API responses are validated before use. Network calls have 30-secon
 
 ### User account rules (Multi-User — PART 34 REQUIRED)
 
-- Registration: configurable (open/private); default open. Per AI.md PART 34 the
+- Regular user accounts: controlled by `user.enabled`, default `false` (admin-only).
+  The setup wizard can enable them; they remain fully implemented when disabled.
+- Registration: configurable (open/private); defaults to open when `user.enabled`
+  is true. Per AI.md PART 34 the
   mode controls only whether the public self-registration form is reachable —
   admin invite and direct admin create work in both modes
 - Email verification required before account activation
@@ -821,9 +824,8 @@ Route-specific request fields and response examples are documented in `docs/api.
 | DELETE | `/api/{api_version}/users/security/passkeys/{passkey_id}` | User session or user Bearer token required | Revoke an owned passkey | Current password | `204` with no response body, or a documented API error | — |
 | POST | `/api/{api_version}/users/security/password` | User session or user Bearer token required | Submit or execute password | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | POST | `/api/{api_version}/users/security/recovery/regenerate` | User session or user Bearer token required | Replace recovery keys after fresh password confirmation and TOTP proof when enabled | `current_password` and `totp_code` when TOTP is enabled | New recovery keys shown once; previous keys stop working | — |
-| DELETE | `/api/{api_version}/users/sessions` | User session or user Bearer token required | Delete sessions data | Path/query parameters shown in route; no body | JSON success data or a documented API error | — |
-| GET | `/api/{api_version}/users/sessions` | User session or user Bearer token required | Read sessions data | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
-| DELETE | `/api/{api_version}/users/sessions/{id}` | User session or user Bearer token required | Delete sessions data | Path/query parameters shown in route; no body | JSON success data or a documented API error | — |
+| GET | `/api/{api_version}/users/security/sessions` | User session or user Bearer token required | List the caller’s active sessions only | No body | Active session metadata; never expose stored token hashes | - (Authenticated) |
+| DELETE | `/api/{api_version}/users/security/sessions/{session_id}` | User session or user Bearer token required | Revoke one active session owned by the caller | No body | Revoked status or a documented API error | — |
 | GET | `/api/{api_version}/users/settings` | User session or user Bearer token required | Read settings data | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | PATCH | `/api/{api_version}/users/settings` | User session or user Bearer token required | Update settings data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/users/settings/appearance` | User session or user Bearer token required | Read appearance settings | Path/query parameters shown in route; no body | Flat appearance settings or a documented API error | - (Authenticated) |
@@ -1034,17 +1036,19 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/static/css/runtime.css` | GET | Public static or downloadable resource at static/css/runtime.css |
 | `/sw.js` | GET | Public page or resource for sw.js |
 | `/theme` | POST | Public form or protocol action for theme |
-| `/users` | GET | Public page or resource for users |
+| `/users` | GET | Signed-in user's profile |
 | `/users/dashboard` | GET | Signed-in user page or resource for users/dashboard |
 | `/users/locations/new` | GET | Signed-in user page or resource for users/locations/new |
 | `/users/locations/new` | POST | Signed-in user form action for users/locations/new |
 | `/users/locations/{id}/edit` | GET | Signed-in user page or resource for users/locations/resource/edit |
 | `/users/locations/{id}/edit` | POST | Signed-in user form action for users/locations/resource/edit |
-| `/users/profile` | GET | Signed-in user page or resource for users/profile |
+| `/users/profile` | GET | Permanent redirect to the canonical profile page at `/users` |
 | `/users/profile` | POST | Signed-in user form action for users/profile |
 | `/users/profile/notifications` | POST | Signed-in user form action for users/profile/notifications |
 | `/users/profile/password` | POST | Signed-in user form action for users/profile/password |
 | `/users/security` | GET | Signed-in user page or resource for users/security |
+| `/users/security/sessions` | GET | Signed-in user page listing only the signed-in user’s active sessions |
+| `/users/security/sessions/{session_id}/revoke` | POST | CSRF-protected form action; revokes one owned session and redirects with a result message |
 | `/users/security/2fa` | GET | Signed-in user page or resource for users/security/2fa |
 | `/users/security/2fa/disable` | POST | Signed-in user form action for users/security/2fa/disable |
 | `/users/security/2fa/start` | POST | Signed-in user form action for users/security/2fa/start |
