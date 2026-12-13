@@ -3,23 +3,29 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Never modify `AI.md`; it is the implementation source of truth.
-- Never guess about requirements, behavior, or paths; search the project and ask when the spec is unclear.
-- Never claim completion without checking the actual output and required verification.
-- Never leave partial work, silent fixes, or unreported spec gaps.
-- Never erase user-owned TODO content or replace project memory with spec text.
+- Never modify `AI.md`; it is the read-only implementation source of truth.
+- Never guess about product behavior, paths, or requirements. Search first and ask when the specification is silent or ambiguous.
+- Never claim completion without running and checking the required verification.
+- Never skip a requirement, leave partial work, or silently fix a defect.
+- Never use `IDEA.md` to waive a mandatory requirement or put implementation rules there.
+- Never put project implementation work in `TODO.SERVER.md`; it is only the shared SERVER-template issue inbox.
 
 ## CRITICAL - ALWAYS DO
-- Read the relevant AI.md section and project idea before implementation; recheck after context compaction.
-- Read a file before editing and search for reusable code before creating new code.
-- Finish each scoped task and verify it before moving on; keep documentation synchronized with code.
-- Keep `TODO.AI.md` for project work and reserve `TODO.SERVER.md` for contradictions inside AI.md.
+- Read the relevant AI.md PART and scoped rule before each task; follow cross-references and return to the original section.
+- Read files before editing and search for existing implementations before adding new ones.
+- Keep AI.md, IDEA.md, SPEC.md, TODO files and PLAN files current; use the newest on-disk versions and check their fingerprints before work and before commit.
+- Use `TODO.AI.md` for unfinished project implementation work. A committed task list must not claim completed work remains open.
+- If an explicit audit has more than five findings, use temporary `AUDIT.AI.md`; remove it after all findings are resolved.
+- Report AI.md defects under the project heading in the parent template inbox: `TODO.SERVER.md` for SERVER projects. Do not edit AI.md.
+- Keep README, docs, OpenAPI, GraphQL, and IDEA synchronized with actual behavior.
+- Verify every changed area; run project validation only from the primary session.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| Which file defines implementation rules? | AI.md; read-only and authoritative. | PART 0 |
-| Which file defines product behavior? | IDEA.md. | PART 0 |
-| How are unresolved implementation gaps tracked? | TODO.AI.md. | PART 0 |
+| Which file defines implementation rules? | AI.md, read-only and authoritative. | PART 0 |
+| Which file defines product behavior? | IDEA.md. SPEC.md alone records project-specific technical overrides. | PART 0 |
+| Where does implementation work go? | TODO.AI.md; template defects go to the parent TODO.SERVER.md inbox. | PART 0 |
+| When may optional PARTS 34–36 be implemented? | Only when activated by SPEC.md; once activated, every rule in that PART is mandatory. | PART 0, 34–36 |
 
 For complete details, see AI.md PART 0, 1.

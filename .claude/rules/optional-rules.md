@@ -3,19 +3,23 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Never implement or activate optional multi-user, organization, or custom-domain behavior unless the project declares it.
-- Never weaken tenant isolation or infer a tenant from untrusted request data.
-- Never present an optional feature as active when its declaration or configuration is absent.
+- Never implement or activate PART 34, 35, or 36 unless that exact PART is activated in `SPEC.md`.
+- Never use an IDEA.md non-goal to waive mandatory baseline requirements.
+- Never infer organization, tenant, user, or custom-domain context from untrusted request data.
+- Never present an optional feature as enabled when activation/configuration is absent.
 
 ## CRITICAL - ALWAYS DO
-- When a PART is implemented or declared, follow every requirement in that PART; “optional” does not relax implementation rules.
-- Enforce ownership and authorization on every data access and route.
-- Keep optional feature declarations and documentation synchronized with IDEA.md and runtime behavior.
+- When activated, implement every requirement in that PART; “optional” means optional to select, never optional quality.
+- Enforce ownership and authorization on every user/org/domain object, route, API, page, background task, and data access.
+- Keep activation in SPEC.md and product behavior in IDEA.md; synchronize API, docs, configuration, and tests.
+- Preserve the server-admin versus regular-user distinction and avoid cross-tenant data disclosure.
+- Apply required invitation/registration, verification, session, deletion/export, and domain verification safeguards.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| Does optional mean loosely implemented? | No; it means the feature is only activated when declared, and then all rules are mandatory. | PART 34-36 |
-| How is tenant context trusted? | Only from the validated authenticated context defined by the relevant PART. | PART 34-36 |
+| Where is optional PART activation declared? | SPEC.md only. | PART 0, 34–36 |
+| Does “optional” relax requirements after activation? | No; the whole PART is mandatory once activated. | PART 34–36 |
+| How is tenant context trusted? | Only from the validated authenticated context defined by the relevant PART. | PART 35, 36 |
 
-For complete details, see AI.md PART 34-36.
+For complete details, see AI.md PART 34, 35, 36.

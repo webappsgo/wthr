@@ -4,19 +4,24 @@
 
 ## CRITICAL - NEVER DO
 - Never let email, notifications, scheduler, GeoIP, metrics, backup, or update failures crash the server.
-- Never expose secrets, personal data, or unvalidated remote content through feature output.
-- Never claim a backup or update succeeded before verifying the resulting artifact/state.
+- Never expose credentials, personal data, or unsanitized external content through feature output.
+- Never claim backup, restore, or update success before verifying the resulting artifact and state.
+- Never run scheduled work without bounded timeouts, observable outcomes, safe retries, and specified permissions.
+- Never emit high-cardinality or sensitive metric labels.
 
 ## CRITICAL - ALWAYS DO
-- Follow each feature’s configured enablement, provider, retention, retry, and permission rules.
-- Make scheduled work bounded, observable, and safe to retry.
-- Keep backup/restore atomic and validate integrity before replacing data.
-- Keep metrics low-cardinality and avoid sensitive labels.
+- Follow each feature's enablement, provider, retention, retry, encryption, and access-control contract.
+- Keep scheduler execution bounded, idempotent, and visible to operators.
+- Download external security data to its prescribed data directory; keep it out of the binary.
+- Validate backup integrity before restore and use the specified safe/atomic replacement flow.
+- Keep update checks, downloads, signature/integrity validation, and installation separate and verifiable.
+- Ensure optional failures degrade only the relevant feature and preserve server availability.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| May optional feature failures stop the server? | No; report degraded state and keep available services running. | PART 18-23 |
-| How is a restore accepted? | Only after validation and the documented safe replacement flow. | PART 22 |
+| May optional-feature failures stop the server? | No; report degraded state and keep available services running. | PART 18–23 |
+| How is a restore accepted? | Only after integrity validation and the documented safe replacement flow. | PART 22 |
+| How are external security databases handled? | Downloaded and updated outside the binary at the prescribed location. | PART 20, 23 |
 
-For complete details, see AI.md PART 18-23.
+For complete details, see AI.md PART 18, 19, 20, 21, 22, 23.

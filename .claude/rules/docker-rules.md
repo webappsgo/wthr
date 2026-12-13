@@ -3,19 +3,23 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Never bake secrets or mutable runtime data into an image.
-- Never run the production service as root or expose undeclared host ports/paths.
-- Never replace the required toolchain/base image without a spec-approved reason.
+- Never bake secrets, mutable runtime data, or host-specific values into an image.
+- Never run the production service as root, publish undeclared ports, or bind undeclared host paths.
+- Never replace the specified base/toolchain image or change ENTRYPOINT/CMD without an explicit spec rule.
+- Never use the human-only compose files for automated AI tests or run compose against the checkout when the test rule requires a temp copy.
 
 ## CRITICAL - ALWAYS DO
-- Build reproducibly with the prescribed multi-stage pattern, minimal runtime image, non-root user, health check, and signal-safe entrypoint.
-- Keep image ports, volumes, environment variables, and config paths in sync with the application.
-- Test container build and runtime behavior using the documented isolated workflow.
+- Use the prescribed multi-stage Dockerfile, minimal runtime, non-root identity, `tini`/signal handling, health check, labels, and rootfs layout.
+- Keep container ports, volumes, environment, paths, timezone, and entrypoint aligned with server configuration.
+- Bind production HTTP ports as specified; keep raw protocol listeners on their standard ports and outside HTTP middleware/proxies.
+- Use the designated production, dev, test, and deployment compose patterns and project-scoped networks/volumes.
+- Build and smoke-test images in the documented isolated workflow.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| Where does persistent application data live? | In declared runtime volumes, never in the image layer. | PART 27 |
-| Which user runs the service? | The least-privileged configured service user. | PART 27 |
+| Where does persistent data live? | In declared runtime volumes, outside image layers. | PART 27 |
+| Which user runs the service? | The configured least-privileged service account. | PART 27 |
+| How are HTTP and raw ports exposed? | HTTP follows the configured bridge/reverse-proxy rules; raw protocols use their standard 1:1 ports. | PART 27 |
 
 For complete details, see AI.md PART 27.

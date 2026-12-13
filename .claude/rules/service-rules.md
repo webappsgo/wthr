@@ -3,18 +3,22 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Never run the application with elevated privileges as a substitute for correct service permissions.
-- Never make service installation or support commands silently change host configuration.
+- Never run the long-lived application as root or use elevation as a substitute for correct service permissions.
+- Never let install, uninstall, repair, or service-support commands silently mutate host configuration.
+- Never broaden privileged work beyond the narrowly authorized operation or expose secret values in errors.
 
 ## CRITICAL - ALWAYS DO
-- Follow least privilege and the prescribed privilege-escalation boundary for narrowly scoped operations.
-- Keep service manager files, service commands, paths, and support behavior consistent with the supported platforms.
-- Make service failures actionable without exposing secrets.
+- Use the prescribed least-privilege service account and bind privileged ports before dropping privileges.
+- Detect the active service manager on the target host; do not infer it from the OS name alone.
+- Keep service files, account/group, paths, permissions, signals, logs, and restart behavior aligned across supported platforms.
+- Make support and lifecycle commands explicit, scoped, reversible where possible, and actionable on failure.
+- Keep elevated operations isolated behind the specified privilege boundary and validate every path/argument.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| Should the server run as root? | No; use the prescribed service account and narrowly scoped operations. | PART 24 |
-| Where is service behavior defined? | In the platform support rules and generated service files. | PART 25 |
+| Should the server run as root? | No; use a dedicated least-privileged service identity. | PART 24 |
+| When are privileged ports bound? | Before the process drops privileges. | PART 24 |
+| How is service behavior chosen? | From the live platform/service-manager environment and prescribed support rules. | PART 25 |
 
 For complete details, see AI.md PART 24, 25.

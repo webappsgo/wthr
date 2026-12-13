@@ -3,18 +3,24 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Never use the Makefile as CI/CD orchestration or bypass the prescribed project toolchain.
-- Never leave build artifacts in source-controlled paths or run destructive broad cleanup.
+- Never add Makefile targets beyond `build`, `test`, `release`, `docker`, `clean`, and `help`.
+- Never use Makefile as CI/CD orchestration, build Go on the host, or bypass the prescribed Docker toolchain.
+- Never put build outputs or caches in the checkout or use broad cleanup paths.
+- Never let the Makefile tag, publish, or push release artifacts.
 
 ## CRITICAL - ALWAYS DO
-- Keep local build, test, dev, release, and cleanup targets aligned with the documented project variables and Docker toolchain.
-- Use bounded commands, named ephemeral containers, and persistent project-scoped module/build caches.
-- Keep target behavior and documentation accurate; test the target after changing it.
+- Use IDEA.md/remote/path fallback for project identity and stable `internal_name` for the project-scoped temp root.
+- Build all eight server/CLI targets in a single bounded toolchain container per target.
+- Keep caches and outputs under the project-scoped temp root, outside the checkout.
+- Make `test` run the prescribed lint, security, unit/coverage, and binary checks; maintain its coverage gate.
+- Keep local build/version behavior aligned with `release.txt` and PART 13; CI owns tags and publishing.
+- Use a unique ephemeral container name, resource limits, timeout, and cache mounts.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| Does Makefile define CI? | No; CI belongs in provider workflows. | PART 26, 28 |
-| Where do build/test artifacts go? | In designated ignored or project-scoped temporary directories. | PART 26 |
+| Which targets are allowed? | Exactly `build`, `test`, `release`, `docker`, `clean`, `help`; `help` is default. | PART 26 |
+| Where do outputs go? | `$PROJECT_TMP_DIR/go/bin` and `release`; caches are also project-scoped and external to checkout. | PART 26 |
+| Does the Makefile publish? | No; CI/CD handles tags and publication. | PART 26, 28 |
 
 For complete details, see AI.md PART 26.

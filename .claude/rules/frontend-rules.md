@@ -3,24 +3,26 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Never alter AI.md’s shared shell, stylesheet order, breakpoints, component catalog, or accessibility behavior by local convention.
-- Never use unlayered CSS, magic z-index values, ID selectors, `!important` outside print, physical directional properties, or unlisted utility classes.
-- Never let a fixed drawer live inside a transformed/clipping ancestor or extend the page’s scroll width.
-- Never ship a visible missing translation, broken asset, browser console error, overflow, or unlabeled control.
+- Never let JavaScript be required for a page or form to work; never use `innerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, or `new Function` in `app.js`.
+- Never exceed the closed JavaScript allowlist or its 1,500 nonblank/noncomment-line budget; declare each additional product feature and rationale in IDEA.md.
+- Never use unlayered CSS, undeclared colors/tokens/classes, framework utility classes, ID selectors, magic z-index values, physical directional properties, or `!important` outside the allowed print/reduced-motion blocks.
+- Never ship inline style/script/handlers, broken links or assets, visible missing translations, browser errors, unlabeled controls, or horizontal overflow.
+- Never put the fixed navigation drawer under clipping/transformed ancestors or keep it inside the header.
 
 ## CRITICAL - ALWAYS DO
-- Use Go templates, vanilla JavaScript, and the prescribed shared header, page shell, and admin shell.
-- Keep CSS in the four prescribed files and cascade layers: reset/tokens/base/utilities in common.css, shared components in components.css, and page placement in public.css or admin.css.
-- Use mobile-first named breakpoints, logical properties, semantic tokens, both themes, RTL, reduced motion, visible focus, and AA contrast.
-- Keep the navigation checkbox baseline functional without JavaScript; render the panel and overlay after `<main>` and verify keyboard focus behavior.
-- Review all pages across the required viewport, theme, direction, state, and stress-content matrix; verify no horizontal overflow with the backstop disabled.
-- Keep server/admin page links, forms, CSRF behavior, docs, and responsive navigation consistent with their routes.
+- Use server-rendered Go templates and the shared public/account/admin layouts and prescribed partials.
+- Keep project CSS in `common.css`, `components.css`, `public.css`, and `admin.css`, with the prescribed layers, tokens, named breakpoints, and semantic classes.
+- Make every route and form work as a normal server-rendered request without JavaScript; JavaScript may only enhance the same request.
+- Provide both themes, RTL logical layout, reduced motion, visible focus, WCAG AA contrast, keyboard and screen-reader support, and 44px touch targets.
+- Render the checkbox-based navigation panel and scrim after `<main>` as body-level siblings; verify focus and no-overflow behavior.
+- Review every page across the viewport, theme, direction, content-stress, and state matrix; keep links, forms, CSRF, and translations aligned with routes.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| Which CSS breakpoints are standard? | Base, 640, 768, 1024, and 1280 CSS pixels. | PART 16 |
-| Where does the mobile drawer render? | As body-level siblings after `<main>`, outside the header. | PART 16 |
-| What is the source for admin behavior? | AI.md PART 17; retain shared page shell and defined admin shell. | PART 17 |
+| Which CSS breakpoints are standard? | Base plus 640, 768, 1024, and 1280 CSS pixels. | PART 16 |
+| Where does the mobile drawer render? | After `<main>`, outside the header and clipping ancestors. | PART 16 |
+| How much JavaScript is allowed? | Only the closed shared list plus declared project features; `app.js` is capped at 1,500 lines. | PART 16 |
+| What defines admin behavior? | The isolated admin shell, routes, and authentication contract in PART 17. | PART 17 |
 
 For complete details, see AI.md PART 16, 17.

@@ -3,19 +3,24 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Never hardcode runtime configuration or secrets in source, images, or docs.
-- Never log secret values or silently accept invalid configuration.
-- Never make an optional dependency failure prevent the server from starting.
+- Never hardcode runtime configuration or secrets in source, images, or documentation.
+- Never log secret values or accept invalid values silently.
+- Never read undeclared environment variables as configuration overrides.
+- Never let an optional dependency failure prevent the server from starting.
 
 ## CRITICAL - ALWAYS DO
-- Use the canonical configuration schema, defaults, validation, and documented precedence.
-- Redact secret values in generated examples and diagnostics; preserve operator-owned settings.
-- Keep application mode and server configuration behavior consistent across CLI, config, and deployment docs.
+- Apply the specified precedence across CLI, environment, config, and built-in defaults.
+- Distinguish every-start variables from init-only variables; never persist every-start values.
+- Validate paths and merged configuration; warn once and use the next valid layer/default.
+- Store credentials in the prescribed secrets file, redact them in views and diagnostics, and preserve operator-owned settings.
+- Keep production/development/debug mode and debug-flag behavior separate and consistent.
+- Keep the source of truth for shared and node-local configuration aligned with single-instance/cluster mode.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| How is configuration validated? | At startup against the typed schema; report actionable errors without exposing secrets. | PART 5 |
-| What happens when an optional dependency is unavailable? | The server stays available and reports degraded status. | PART 6, 12 |
+| What happens to an invalid config value? | Warn once and use the next lower valid layer or built-in default; a rejected DB URL enters maintenance mode while the server remains up. | PART 5, 12 |
+| Which sources configure mode? | `--mode`, then `MODE`, then `server.mode`, then production; debug is a separate opt-in. | PART 6 |
+| What is the cluster config source? | Shared settings come from the primary database; node-local files remain node-local. | PART 12 |
 
 For complete details, see AI.md PART 5, 6, 12.

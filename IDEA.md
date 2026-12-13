@@ -172,6 +172,17 @@ All weather data sources are free/public APIs and require no operator API keys o
 | Admin setting rows | `.setting-description`, `.setting-info`, `.setting-item`, `.setting-key`, `.setting-name`, `.setting-value`, `.update-banner`, `.update-banner-action` | Editable configuration rows and available-update notices | Default, changed, available, error |
 | Welcome and empty conditions | `.welcome-section`, `.welcome-section-title`, `.empty-state-text`, `.result-city`, `.result-details`, `.result-item` | First visit, no results, and location selection feedback | Welcome, empty, ready |
 
+### JavaScript features
+
+| Feature | User action | Why HTML and CSS cannot do it |
+|---------|-------------|--------------------------------|
+| Browser geolocation for weather lookup | Choose the location button to use the device's current coordinates for a weather lookup. | Only browser JavaScript can request permission and read coordinates through the Geolocation API; the page retains manual search and server-side IP location when unavailable. |
+| Live subscribed weather alerts | Keep the notifications page current when a subscribed severe weather alert arrives. | HTML and CSS cannot open or receive data from the project's WebSocket notification stream; the page also renders existing notifications without JavaScript. |
+| Passkey ceremonies | Choose passkey sign-in, registration, or reauthentication. | The browser WebAuthn API must create or retrieve a credential and return its cryptographic assertion; password and TOTP alternatives remain available where specified. |
+| Password strength feedback | Type a password on account setup or password-change forms to see its strength. | HTML constraint validation cannot calculate the project's multi-level password strength result; server-side password policy remains authoritative. |
+| Location autocomplete | Type a location query and select a matching suggestion. | Suggestions depend on asynchronous geocoding results for the current query; static HTML cannot request and update those results as the user types. |
+| Earthquake map interaction | Inspect event markers, choose an event, pan or zoom the map, and open its event details. | The map must transform geographic coordinates and respond to pointer and keyboard input; server-rendered HTML cannot update that view after interaction. |
+
 ### Roles & permissions
 
 | Role | Description | Auth method |

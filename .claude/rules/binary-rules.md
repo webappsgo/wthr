@@ -3,19 +3,24 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Never make the server binary depend on a working directory, shell wrapper, or host-installed runtime.
-- Never print secrets in CLI output or accept ambiguous/undocumented flags.
-- Never build a client or agent that bypasses the documented server API contract.
+- Never make the server depend on a working directory, shell wrapper, CGO, or host-installed runtime.
+- Never print credentials or place bearer tokens in URLs, logs, or output.
+- Never confuse server CLI flags with client flags or accept undocumented flag behavior.
+- Never let the CLI or optional agent bypass the documented API contract.
 
 ## CRITICAL - ALWAYS DO
-- Keep the server binary self-contained and implement the documented CLI flags, exit codes, and help.
-- Use the project’s standard build metadata and platform naming.
-- Keep client and agent behavior within the defined feature scope and API rules.
+- Build the static Go binaries with `CGO_ENABLED=0` and embedded assets for all eight required OS/architecture targets.
+- Provide the required CLI client; include the agent only when the project enables it.
+- Implement documented flags, help, exit codes, NO_COLOR/color, display-mode, and output-stream behavior.
+- Use canonical binary names and build metadata while displaying a user-renamed executable's actual name where required.
+- Resolve client/server URLs through the documented validation and autodiscovery flow; send each binary's prescribed User-Agent.
+- Keep system-only commands API/CLI-only where AI.md says no browser credential exists.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| How are server commands exposed? | Through the documented binary CLI with consistent help and errors. | PART 8 |
-| When is a client included? | Follow the universal client requirements and the client/agent PART. | PART 7, 33 |
+| Which binary is required? | Static server plus the required CLI; agent is project-optional. | PART 7, 33 |
+| How are binaries built? | Container-only, pure Go, embedded assets, eight platform targets. | PART 7, 26 |
+| Where are server commands defined? | In the server CLI contract; client behavior has its own PART 33 contract. | PART 8, 33 |
 
 For complete details, see AI.md PART 7, 8, 33.
