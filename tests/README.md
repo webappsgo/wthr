@@ -56,20 +56,25 @@ via `make test`, not through this script.
 
 ### `lib/matrix.sh` - Shared Container Matrix
 
-Both `incus.sh` and `docker.sh` build through the Makefile's `build` target in
-`casjaysdev/go:latest`, push this one script into the test container, and run it with
-`matrix.sh {project_name} {project_org}`. Keeping the matrix in a single file is
-what stops the Incus and Docker suites from drifting apart. It covers version
-and `--help` output, binary-rename behaviour for the server and the CLI, the
+Both `incus.sh` and `docker.sh` build the host-platform server, client (if
+present), and agent (if present) directly in `casjaysdev/go:latest`, using the
+debug build flags and writing binaries to `$PROJECT_TMP_DIR/go/bin/` (or the
+`BINDIR` override). Neither script runs `make build`. Each puts this shared
+matrix script in its temporary test run and runs it inside the test container
+with `matrix.sh {project_name} {project_org}`. Keeping the matrix in a single
+file is what stops the Incus and Docker suites from drifting apart. It covers
+version and `--help` output, binary-rename behaviour for the server and the CLI, the
 setup-token → verify-token → create-admin → API-token flow, unauthenticated
 rejection, invalid-credential rejection, the public/user/admin frontend and API
 route matrices with every applicable `Accept` header, the `.txt` extension
 endpoints, and CLI commands run against the live server. It counts failures and
 exits non-zero if any check fails.
 
-The Docker basic suite uses the platform-suffixed Linux amd64 server and CLI
-artifacts from the Makefile build, then gives the CLI the unsuffixed name the
-matrix expects inside Alpine.
+The Docker basic suite uses the unsuffixed host-platform server and CLI binaries
+from `BINDIR` (defaulting to `$PROJECT_TMP_DIR/go/bin/`), then copies them into
+Alpine under the names the matrix expects. It installs `curl`, `bash`, `file`,
+`jq`, `util-linux`, `tor`, `i2pd`, `tzdata`, and `ca-certificates` in the Alpine
+test container.
 
 The in-container matrix uses `/tmp` as `TMPDIR` by default so the dropped
 service account can traverse its test run directory. Its run directory is
