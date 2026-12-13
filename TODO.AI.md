@@ -9,6 +9,8 @@ Alignment work order (dependencies first):
 ## Unfinished work
 
 - Review and implement all applicable AI.md requirements across the server, CLI/client, API, configuration, security, persistence, services, and optional PART 34; update associated tests.
+- Fix CSS architecture gate failures for long copyable values and the `.illustration` catalog, then rerun the complete test gate.
+- Remove the now-unused E2E run ID and rerun the full gate after ShellCheck rejected it.
 - Review and implement all AI.md PART 16–17 requirements across every public and admin server-rendered page, shared template, stylesheet, and client-side script.
 - Bring README.md, IDEA.md, API descriptions, ReadTheDocs pages, release/deployment files, and project governance/configuration into sync with AI.md and the final implementation.
 - Align all provider CI workflows and Jenkins with AI.md's project-scoped temporary paths, external build artifacts, cache policy, and required validation gates.

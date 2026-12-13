@@ -43,7 +43,7 @@ tests/              # Test runners and test support
 
 ## Build
 
-Use the six existing Makefile targets. `make build` creates debug binaries for the supported platforms in `$PROJECT_TMP_DIR/go/bin/`; `make release` creates optimized production binaries, a source archive, and checksums in `$PROJECT_TMP_DIR/go/release/`. The default project temp path is `${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr`; set `PROJECT_TMP_DIR` to override it. Build, release, and test commands generate OpenAPI and GraphQL candidates under a unique `$PROJECT_TMP_DIR/runs/{run-id}/generated-api/` directory and compare both with the committed snapshots using `cmp`. Candidate generation never writes into the checkout.
+Use the six existing Makefile targets. `make build` first removes prior build artifacts, then creates debug binaries for the supported platforms in `$PROJECT_TMP_DIR/go/bin/`; `make release` creates optimized production binaries, a source archive, and checksums in `$PROJECT_TMP_DIR/go/release/`. The default project temp path is `${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr`; set `PROJECT_TMP_DIR` to override it. Build, release, and test commands generate OpenAPI and GraphQL candidates under a unique `$PROJECT_TMP_DIR/runs/{run-id}/generated-api/` directory and compare both with the committed snapshots using `cmp`. Candidate generation never writes into the checkout.
 
 ```bash
 make build

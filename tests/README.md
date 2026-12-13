@@ -5,8 +5,8 @@ Comprehensive test suite for the Weather Service including unit tests, integrati
 ## Quick Start
 
 ```bash
-# Run all tests
-./tests/run_tests.sh
+# Run the routine lint, coverage, and binary-check gate
+make test
 
 # Start test server for manual testing
 ./tests/test-server.sh
@@ -21,7 +21,7 @@ tests/
 ├── incus.sh                            # Incus containers ([systemd|openrc|all]: Debian trixie + latest stable Alpine, service lifecycle, Tor, I2P)
 ├── docker.sh                           # Phase 2 in Docker (alpine:latest)
 ├── e2e.sh                              # On-demand Docker-run chromedp E2E suite
-├── test-server.sh                      # Isolated manual dev server
+├── test-server.sh                      # Isolated manual dev server in Docker
 ├── lib/
 │   └── matrix.sh                       # Shared in-container route/header/auth/CLI matrix
 ├── unit/                               # Unit tests
@@ -61,7 +61,7 @@ present), and agent (if present) directly in `casjaysdev/go:latest`, using the
 debug build flags and writing binaries to `$PROJECT_TMP_DIR/go/bin/` (or the
 `BINDIR` override). Neither script runs `make build`. Each puts this shared
 matrix script in its temporary test run and runs it inside the test container
-with `matrix.sh {project_name} {project_org}`. Keeping the matrix in a single
+with `matrix.sh {project_name} {project_org} {internal_name}`. Keeping the matrix in a single
 file is what stops the Incus and Docker suites from drifting apart. It covers
 version and `--help` output, binary-rename behaviour for the server and the CLI, the
 setup-token → verify-token → create-admin → API-token flow, unauthenticated
@@ -76,10 +76,10 @@ Alpine under the names the matrix expects. It installs `curl`, `bash`, `file`,
 `jq`, `util-linux`, `tor`, `i2pd`, `tzdata`, and `ca-certificates` in the Alpine
 test container.
 
-The in-container matrix uses `/tmp` as `TMPDIR` by default so the dropped
-service account can traverse its test run directory. Its run directory is
-traversable but not listable; the process umask keeps cookies, setup tokens,
-and other test files private.
+The in-container matrix uses its disposable `/matrix-logs` directory as
+`TMPDIR` (a bind mount in Docker) so the dropped service account can traverse its test run directory. The run
+directory is traversable but not listable; the process umask keeps cookies,
+setup tokens, and other test files private.
 
 The API route matrix follows the endpoints listed in `IDEA.md`, including
 `/api/v1/severe-weather`; it does not add a standalone hurricanes API or a
@@ -109,15 +109,17 @@ It also runs the two PART 31 matrices:
 
 ### `test-server.sh` - Isolated Test Server
 
-Runs the weather service in an isolated temporary directory.
+Runs the weather service in a resource-limited Alpine container with an
+isolated temporary data directory. Docker is required; the server binary runs
+only inside the container.
 
 **Features:**
 - Isolated runtime data in `$PROJECT_TMP_DIR/runs/`; the default project temp root is
   `${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr`
-- Builds the server binary into `$PROJECT_TMP_DIR/go/bin/`, outside the checkout
+- Builds the server binary into `$PROJECT_TMP_DIR/go/bin/` inside Docker, outside the checkout
 - Auto-cleanup on exit (Ctrl+C)
 - No repo pollution
-- Real-time log following
+- Real-time container log following
 
 **Usage:**
 ```bash
@@ -133,7 +135,7 @@ KEEP_TEMP=1 PORT=3053 ./tests/test-server.sh
 
 **Environment Variables:**
 - `PORT` - Server port (default: 3053)
-- `KEEP_TEMP` - Set to `1` to keep temp directory
+- `KEEP_TEMP` - Set to `1` to keep the run directory after stopping the container
 
 ## Running Specific Tests
 
@@ -149,7 +151,7 @@ make test
 ### Integration Tests
 
 ```bash
-# All integration tests
+# Docker basic binary-validation suite
 ./tests/run_tests.sh
 
 # Docker integration matrix
@@ -180,11 +182,17 @@ responsive layout run, set `WTHR_E2E_LAYOUT_PATH` to one page route, such as
 can be adjusted with `WTHR_E2E_TIMEOUT`, and registered admin pages can be
 selected with `WTHR_E2E_ADMIN_PATHS`.
 
-`tests/incus.sh` accepts `systemd`, `openrc`, or `all` (the default). It runs
+`make test` runs the routine lint, vulnerability, unit coverage, and Docker
+basic binary-validation gate. `tests/run_tests.sh` runs only that binary suite.
+`tests/docker.sh`, `tests/incus.sh`, and `tests/e2e.sh` are separate suites.
+
+`tests/incus.sh` requires Incus and Docker, and accepts `systemd`, `openrc`, or
+`all` (the default). It runs
 the selected modes one at a time in Debian trixie and/or the latest stable
-Alpine release. It builds through the Makefile under
-`$PROJECT_TMP_DIR/runs/` and removes its Incus containers and build artifacts
-on exit.
+Alpine release. It builds the host-platform binaries directly in
+`casjaysdev/go:latest` into `$PROJECT_TMP_DIR/go/bin/` and removes its exact
+Incus containers on exit. Those binaries remain in the canonical bin directory
+for reuse.
 
 Resource and timeout defaults can be overridden with `INCUS_CPUS` (2),
 `INCUS_MEM` (`4GiB`), `INCUS_CPU_PRIORITY` (2), `INCUS_OP_TIMEOUT` (60
@@ -214,6 +222,20 @@ curl -q -LSsf "http://localhost:3053/api/v1/weather?city_id=5128581"
 curl -q -LSsf "http://localhost:3053/api/v1/weather?lat=40.7128&lon=-74.0060&nearest=true"
 
 # Stop server (Ctrl+C in first terminal)
+```
+
+## Built Image Contract
+
+After `make docker`, the Makefile checks the built image with `tests/image.sh`.
+The check verifies the required runtime commands and waits up to 180 seconds for
+the JSON health route to report healthy Tor status. Without outbound networking,
+`starting` or `unavailable` is reported as `SKIP`; set `REQUIRE_OVERLAY=1` to
+require a healthy Tor bootstrap. CI runs the same check on its locally built image.
+
+Run the check directly with an image reference:
+
+```bash
+./tests/image.sh ghcr.io/webappsgo/wthr:latest
 ```
 
 ## Coverage Reports
@@ -283,8 +305,8 @@ func TestMyFunction(t *testing.T) {
 ## Test Data
 
 - Test data uses `${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr/runs/wthr-XXXXXX/`
-- Temporary artifacts are removed on success; `tests/docker.sh` retains its
-  build output and diagnostic logs there on failure and prints the directory
+- Temporary run artifacts are removed on success; `tests/docker.sh` retains its
+  diagnostic logs there on failure and prints the directory
   path to stderr
 - `KEEP_TEMP=1` is for `tests/test-server.sh`; the Docker suite retains artifacts
   automatically after failure
