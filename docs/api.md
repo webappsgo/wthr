@@ -30,6 +30,29 @@ Browser sessions use a cookie; the API never needs or checks a CSRF token.
 2. **Access Protected Endpoints** - `Authorization: Bearer {token}` (API) or the session cookie (browser)
 3. **Logout** - `POST /api/v1/server/auth/logout`
 
+### Regular-user invitations and activation
+
+These routes are available only while `user.enabled` is `true`. Admin-created
+accounts do not receive an administrator-set password. `POST
+/api/v1/server/{admin_path}/users` accepts `username`, `email`, and optional
+`role`, creates a pending account, and sends a one-time activation link when
+SMTP is available. Its `201` response includes a masked email, `pending_activation`
+status, delivery status, and the copyable `activation_url` when email delivery
+is unavailable. `GET /api/v1/server/auth/activate/{token}` validates without
+consuming the link; `POST` accepts `{ "password": "…" }` and atomically sets
+the password and consumes the activation token.
+
+Admins can also issue single-use links bound to an administrator-selected
+username with `POST /api/v1/server/{admin_path}/users/invites`. The JSON body
+accepts `username`, optional `role` (default `user`), and optional future RFC3339
+`expires_at`; the response returns the invite code and URL once. The list and
+detail responses never reveal token hashes. `GET
+/api/v1/server/auth/invite/user/{token}` validates the invite without consuming
+it and returns its fixed username and expiry. `POST` accepts `{ "email": "…",
+"password": "…" }`; it atomically consumes the invite and creates the account.
+When email verification is required and SMTP is available, the new account
+remains pending until the verification link is used. Otherwise it becomes active.
+
 ### GraphQL API
 
 GraphQL is query-only at `POST /api/v1/server/graphql`; `GET` accepts a `query` and optional

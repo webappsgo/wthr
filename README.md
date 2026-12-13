@@ -155,6 +155,9 @@ Key settings:
   plus admin invite and admin direct-create) and `private` (no public form; admin
   invite and admin direct-create still work). Any other value is rejected and
   falls back to `open`.
+- Admin direct-create never sets a user's password. It sends a single-use
+  24-hour password-setup link through SMTP or returns a copyable link for
+  manual delivery; the user sets the password and activates the account.
 
 The configuration directory is selected from `CONFIG_DIR` or the operating
 system user's standard configuration path. `server.yml` contains this node's

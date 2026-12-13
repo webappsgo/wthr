@@ -366,6 +366,12 @@ All external API responses are validated before use. Network calls have 30-secon
   sent when configured SMTP is enabled; those accounts remain pending until
   the verification link is used. Invite validation reveals only validity,
   fixed username, and expiry; list/detail responses never expose token hashes.
+- Direct admin creation accepts username, account email, and a regular-user
+  role, creates a passwordless `pending_activation` account, and issues a
+  single-use 24-hour activation link. SMTP delivery hides the URL after a
+  successful send; otherwise the API returns a copyable URL for manual delivery.
+  The user sets their own password, and successful activation marks the
+  delivered account email verified.
 - Email verification required before account activation
 - Save up to 10 locations per user
 - Subscribe to alerts for saved locations
@@ -463,7 +469,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | POST | `/api/{api_version}/server/auth/refresh` | Public authentication flow | Refresh the session | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | POST | `/api/{api_version}/server/auth/register` | Public authentication flow | Submit or execute register | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/auth/activate/{token}` | Public one-time activation token | Validate pending account activation | Path token; no body | Activation readiness and expiry status, or a documented API error | - (Token-Gated) |
-| POST | `/api/{api_version}/server/auth/activate/{token}` | Public one-time activation token | Activate a pending account | Path token and password JSON body | Activated account status or a documented API error | — |
+| POST | `/api/{api_version}/server/auth/activate/{token}` | Public one-time activation token | Atomically consume the token, set the user's own password, activate the account, and verify the delivered account email | Path token and `{ "password": "…" }` | `200` active status; invalid, expired, or replayed token is generic `404 INVALID_ACTIVATION` | — |
 | POST | `/api/{api_version}/server/auth/verify` | Public authentication flow | Verify the supplied credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/contact` | Public; optional Bearer identity | Read contact data | Arguments: `apiVersion: String!`; no body | JSON success data or a documented API error | serverContact |
 | POST | `/api/{api_version}/server/contact` | Public; optional Bearer identity | Create or submit contact data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
@@ -718,7 +724,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | GET | `/api/{api_version}/server/{admin_path}/status` | Administrator Bearer token required | Read status data | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | GET | `/api/{api_version}/server/{admin_path}/status/health` | Administrator Bearer token required | Read health | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | GET | `/api/{api_version}/server/{admin_path}/users` | Administrator Bearer token required | Read users data | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
-| POST | `/api/{api_version}/server/{admin_path}/users` | Administrator Bearer token required | Create a passwordless pending user account and send its activation link | Username, email, and optional profile fields | Pending activation status and delivery result | — |
+| POST | `/api/{api_version}/server/{admin_path}/users` | Administrator Bearer token required | Create a passwordless pending user account and issue a one-use 24-hour activation link; send it through SMTP or return it for manual delivery | Username, email, and optional regular-user role; no password | `201` with pending-activation status, masked email, and either delivery status or one-time activation URL | — |
 | GET | `/api/{api_version}/server/{admin_path}/{admin_username}/notifications/ws` | Administrator session required; same-origin WebSocket upgrade | Open an administrator notification stream | Same-origin WebSocket upgrade; no body | Live notification events | - (Authenticated) |
 | GET | `/api/{api_version}/server/{admin_path}/users/invites` | Administrator Bearer token required | List invite metadata; never expose raw invite codes or hashes | No body | Invite ID, fixed username, role, expiry, use count, and status | - (Authenticated) |
 | POST | `/api/{api_version}/server/{admin_path}/users/invites` | Administrator Bearer token required | Create a single-use invite bound to the administrator-selected username and role | `{ "username", "expires_at": "RFC3339 timestamp or null", "role": "user" }` | `201`; ID, one-time code, username, role, expiry, and `max_uses: 1` | — |

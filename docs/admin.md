@@ -217,15 +217,10 @@ revoke, or rotate a token; rotation keeps the same token row, name, scope and
 expiry while immediately invalidating its old value. Token values are shown
 once, and later reads return metadata only.
 
-**Features:**
-- List all registered users
-- Create new users
-- Edit user profiles
-- Reset user passwords
-- Enable/disable user accounts
-- Delete users
-- View user activity logs
-- Manage user locations
+The admin user page supports moderation and two account-creation flows when
+multi-user mode is enabled. Admins can issue a single-use invitation bound to
+the username they choose, or create a pending account and issue its one-time
+activation link. Neither flow lets an administrator set the user's password.
 
 **User Table Columns:**
 - Username/Email
@@ -236,16 +231,22 @@ once, and later reads return metadata only.
 - Saved locations count
 - Actions (edit, disable, delete)
 
-**Creating a User:**
+**Inviting a User:**
 
-1. Click **Add User**
-2. Enter user details:
-   - Username
-   - Email address
-   - Password (auto-generated or manual)
-3. Set user status (active/disabled)
-4. Click **Create User**
-5. Send credentials to user (manually or via email)
+1. Open `/server/{admin_path}/users/invites` and choose **Invite New User**.
+2. Enter the username and role, then choose an expiry (1, 6, 24, or 48 hours,
+   or seven days by default).
+3. Copy and share the one-time invite link. Its plaintext is shown only once.
+4. The invited person supplies a unique email address and chooses their password;
+   the username is fixed by the invitation.
+
+**Creating a User Directly:**
+
+1. Create the account from the admin user page without setting a password.
+2. Share the one-time activation link shown by the page, or let the server email it
+   when SMTP is configured.
+3. The new user opens the link and chooses a password. If email verification is
+   required and SMTP is available, sign-in remains pending until verification.
 
 ### Settings
 
@@ -305,7 +306,9 @@ hours), or permanent. Changes apply immediately.
 - **Session Duration** - How long sessions last
 - **Password Requirements** - Enforce password complexity
 - **Login Rate Limit** - Max login attempts
-- **Registration** - Enable/disable user registration
+- **Multi-user Mode** - Enable regular user accounts; disabled by default
+- **Registration Mode** - Choose open self-registration or private admin-only account creation
+- **Email Verification** - Require account email verification when SMTP delivery is available
 
 #### Notification Settings
 
