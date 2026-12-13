@@ -755,7 +755,8 @@ Route-specific request fields and response examples are documented in `docs/api.
 | DELETE | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkey/{id}` | Administrator Bearer token required | Revoke an owned passkey | Current password | Success status or a documented API error | — |
 | GET | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp` | Administrator Bearer token required | Read totp | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/disable` | Administrator Bearer token required | Disable the feature | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/recovery-keys` | Administrator Bearer token required | Replace the recovery-key set; old keys stop working | Current TOTP code or recovery key | New recovery keys returned once, or a documented API error | — |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/reauthenticate/passkey/challenge` | Administrator Bearer token required | Start passkey reauthentication for this admin token | No body | Five-minute challenge ID and WebAuthn request options, or a documented API error | — |
+| POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/recovery-keys` | Administrator Bearer token required | Replace the recovery-key set; old keys stop working | Current password plus TOTP code or a passkey assertion | New recovery keys returned once, or a documented API error | — |
 | POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/recovery-keys/ack` | Administrator Bearer token required | Acknowledge saving the one-time recovery keys and activate the pending credential | Acknowledgement ID and `acknowledged: true` JSON body | Activation status or a documented API error | — |
 | POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/setup` | Administrator Bearer token required | Start credential enrollment | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | POST | `/api/{api_version}/server/{admin_path}/{admin_username}/profile/security/totp/verify` | Administrator Bearer token required | Verify the TOTP code and return recovery keys once while leaving TOTP pending acknowledgement | Six-digit TOTP code | Recovery keys and acknowledgement ID, or a documented API error | — |
@@ -963,6 +964,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/{admin_path}/security/auth/ldap/{provider}/test` | POST | URL-encoded, CSRF-protected live bind and sample lookup; pairs with the LDAP provider test API |
 | `/server/{admin_path}/security/auth/ldap/{provider}/remove` | POST | URL-encoded, CSRF-protected removal with typed provider name; pairs with the LDAP provider delete API |
 | `/server/{admin_path}/{admin_username}/profile/security/totp/setup` | GET | TOTP enrollment page with a password-gated setup form, QR/manual secret display, and verification form |
+| `/server/{admin_path}/{admin_username}/profile/security/reauthenticate/passkey/challenge` | POST | CSRF-protected WebAuthn reauthentication challenge for the signed-in admin profile |
 
 | `/.well-known/acme-challenge/{token}` | GET | Public discovery or site metadata resource at .well-known/acme-challenge/one-time token |
 | `/.well-known/change-password` | GET | Public discovery or site metadata resource at .well-known/change-password |
@@ -1035,7 +1037,9 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/users` | GET | Public page or resource for users |
 | `/users/dashboard` | GET | Signed-in user page or resource for users/dashboard |
 | `/users/locations/new` | GET | Signed-in user page or resource for users/locations/new |
+| `/users/locations/new` | POST | Signed-in user form action for users/locations/new |
 | `/users/locations/{id}/edit` | GET | Signed-in user page or resource for users/locations/resource/edit |
+| `/users/locations/{id}/edit` | POST | Signed-in user form action for users/locations/resource/edit |
 | `/users/profile` | GET | Signed-in user page or resource for users/profile |
 | `/users/profile` | POST | Signed-in user form action for users/profile |
 | `/users/profile/notifications` | POST | Signed-in user form action for users/profile/notifications |

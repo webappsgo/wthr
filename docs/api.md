@@ -274,9 +274,16 @@ the registering admin.
 `GET /api/v1/server/{admin_path}/{admin_username}/profile/token` returns metadata for that
 admin's named `profile` token, with the value masked; it returns `404` until the token exists.
 `POST` creates the token or rotates that same row in place. It requires `current_password` and,
-when TOTP is enabled, `totp_code`. The new value is returned once with `Cache-Control: no-store`
+when a second factor is enrolled, either `totp_code` or a passkey assertion. A passkey assertion
+starts with `POST /api/v1/server/{admin_path}/{admin_username}/profile/security/reauthenticate/passkey/challenge`,
+which returns a five-minute `challenge_id` and WebAuthn `public_key` options bound to the current
+admin token. The web profile uses the matching CSRF-protected form route. The new value is returned once with `Cache-Control: no-store`
 and `Referrer-Policy: no-referrer`; the previous value stops working immediately and other admin
 tokens are unchanged.
+
+The passkey challenge requires an authenticated admin, is bound to that exact API token or web
+session, and is consumed by the profile-token or recovery-key operation. The request credential is
+verified against its stored session data, origin, RP ID, and registered passkeys.
 
 ### SSL/TLS settings
 
