@@ -17,7 +17,7 @@ https://wthr.top
 
 ## Features
 
-- Global weather forecasts (16-day) via Open-Meteo
+- Global weather forecasts (16-day), hourly weather and air quality via Open-Meteo, available through typed GraphQL weather queries
 - Severe weather alerts from 6 countries (NOAA, Environment Canada, UK Met Office, BOM, JMA, CONAGUA)
 - Real-time earthquake monitoring via USGS
 - Hurricane/tropical storm tracking via NOAA NHC
@@ -178,6 +178,8 @@ migrated automatically to `yaml.d/branding.yml`.
 ## API
 
 Full API documentation is available at `https://wthr.top/server/docs/swagger`, with OpenAPI JSON at `https://wthr.top/api/v1/server/swagger`. GraphQL (queries only) is at `https://wthr.top/api/v1/server/graphql`, with an interactive playground at `https://wthr.top/server/docs/graphql`.
+The GraphQL `weather` and `weatherForecast` fields expose typed current weather, today's hourly
+forecast, multi-day hourly forecasts, and air quality when available, matching the REST data.
 The versioned API root, `https://wthr.top/api/v1/`, returns the current API version and links to its documentation.
 
 ### Health Endpoints
@@ -192,8 +194,8 @@ The versioned API root, `https://wthr.top/api/v1/`, returns the current API vers
 | Endpoint | Description |
 |----------|-------------|
 | `GET /api/v1/weather` | Current weather (auto-detect location) |
-| `GET /api/v1/weather/:location` | Weather for specific location |
-| `GET /api/v1/weather/forecast` | Multi-day forecast (up to 16 days) |
+| `GET /api/v1/weather/:location` | Current weather, today's hourly forecast, and air quality when available for a location |
+| `GET /api/v1/weather/forecast` | Multi-day forecast (up to 16 days), hourly conditions, and air quality when available |
 | `GET /api/v1/ip` | Client IP and geolocation info |
 | `GET /api/v1/weather/locations` | Auto-detect location from IP |
 

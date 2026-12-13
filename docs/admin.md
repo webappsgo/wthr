@@ -253,14 +253,16 @@ Configure server-wide settings through the web UI.
 
 Admin settings and operational changes use session-authenticated HTML POST forms with CSRF
 tokens and redirect-after-save feedback, so those controls remain usable with JavaScript disabled.
-JavaScript adds live dashboards, previews, and other optional enhancements.
+Read-only status pages explain current state and recovery guidance. JavaScript adds live dashboards,
+previews, and other optional enhancements.
 
 #### General Settings
 
 - **Server Name** - Display name for the service
 - **Server Mode** - Production or development
 - **Debug Mode** - Enable verbose logging
-- **Maintenance Mode** - Put server in maintenance mode
+- **Maintenance Status** - Read-only status and recovery guidance; self-healing or the local CLI
+  exits maintenance after a critical failure, and this page has no toggle or mutating action
 
 #### Weather Settings
 
@@ -328,7 +330,7 @@ hours), or permanent. Changes apply immediately.
 - **CSRF Protection** - Enable CSRF tokens
 - **Rate Limiting** - Always-on limits by request class, editable at `/server/{admin_path}/security/ratelimit`; there is no enable/disable switch.
 - **IP Blocking** - Block specific IPs or countries
-- **CORS** - Cross-origin settings on the **Web** page: allow all origins or list origins, with a preview of the headers sent
+- **CORS** - Configure the origin policy on the **Web** page; resolved DOMAIN and trusted-proxy origins are used when present, with the wildcard as the final fallback, and the page previews the resulting headers
 
 #### SSL/TLS Settings
 
@@ -351,6 +353,27 @@ uploads are validated and saved under the private config `assets/` directory; th
 responsive logo sizes, favicon sizes, an Apple touch icon, and an Open Graph image variant. Remote
 image URLs are also supported and are fetched through the validated image pipeline. See
 [Configuration](configuration.md#branding-and-seo) for the supported settings and generated sizes.
+
+### URL Detection
+
+The `/server/{admin_path}/url` page shows learned domains and controls trusted-proxy host
+learning. Proxy headers are considered only when the TCP peer is in `server.trusted_proxies`.
+`server.public_origin` sets a fixed origin for links that cannot depend on an incoming request;
+it must be an origin without a path, query, fragment or userinfo. Public clearnet origins require
+HTTPS. HTTP is accepted only for loopback, private or overlay hosts. These settings apply without
+a restart and have no environment-variable override.
+
+### Public Content and Announcements
+
+- `/server/{admin_path}/pages` edits About, Privacy, Contact, Help and Terms content. About and
+  Privacy append to built-in sections, Help adds project documentation, Contact controls the
+  reporting form, and Terms replaces the built-in terms. The built-in About and Privacy content
+  remains in place.
+- `/server/{admin_path}/footer` previews sanitized operator HTML inside the shared footer. It adds
+  a block above the built-in footer rows, which remain visible.
+- `/server/{admin_path}/announcements` manages enabled state and messages with a type, title,
+  message, optional start/end times, and dismissible setting. Messages apply immediately; a
+  dismissal remains in effect while the announcement ID is unchanged.
 
 ### Web (robots.txt, security.txt, feeds)
 
@@ -596,8 +619,11 @@ Most settings can be updated without restarting the service:
 
 Settings requiring restart:
 - Listen address/port
-- Database paths
-- SSL certificates
+- TLS listener settings (`ssl.enabled`, certificate, key, minimum version). Let's Encrypt settings
+  and renewal configuration apply at the next issuance or renewal without restarting the server.
+- Daemonization and PID-file settings
+- Database driver and connection-pool settings (`db.*`)
+- Audit log group and file settings, which are prepared before privilege drop
 
 ### Audit Trail
 
@@ -707,7 +733,7 @@ after setup completes; the plaintext token is never written to logs or files.
 - Check file permissions on config directory
 - Verify database is writable
 - Check server logs for errors
-- Ensure maintenance mode is off
+- Check the maintenance page for a reported failure and follow its recovery guidance or use the CLI
 
 ## Next Steps
 

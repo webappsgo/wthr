@@ -14,7 +14,7 @@ A unified weather information platform that aggregates global meteorological dat
 
 | Feature | Description |
 |---------|-------------|
-| Weather Forecasts | 16-day global forecasts with hourly/daily breakdown |
+| Weather Forecasts | 16-day global forecasts with hourly/daily breakdown and current/hourly air quality; current weather and forecast GraphQL fields expose the same typed data as REST |
 | Severe Weather Alerts | Real-time alerts from 6 countries (US, Canada, UK, Australia, Japan, Mexico) |
 | Hurricane Tracking | Active tropical storm monitoring from NOAA NHC |
 | Earthquake Data | Real-time seismic activity from USGS |
@@ -91,7 +91,7 @@ All weather data sources are free/public APIs and require no operator API keys o
 | Name | Block and elements | Variants | States |
 |------|--------------------|----------|--------|
 | Current weather | `.current-weather`, `.weather-container`, `.weather-header`, `.weather-details`, `.weather-icon`, `.weather-stats` | Current conditions and unavailable data | Loading, ready, unavailable |
-| Weather lookup | `.weather-form`, `.weather-form-wrapper`, `.weather-form-row`, `.weather-form-input-wrapper`, `.weather-form-input`, `.weather-form-button-row`, `.weather-form-button`, `.weather-form-button--location`, `.weather-form-units` | Search and geolocation | Empty, valid, invalid, submitting |
+| Weather lookup | `.search-form--lead`, `.weather-form`, `.weather-form-wrapper`, `.weather-form-row`, `.weather-form-input-wrapper`, `.weather-form-input`, `.weather-form-button-row`, `.weather-form-button`, `.weather-form-button--location`, `.weather-form-units` | Search and geolocation | Empty, valid, invalid, submitting |
 | Forecast | `.forecast-card`, `.forecast-card-header`, `.forecast-card-content`, `.forecast-icon`, `.forecast-temp`, `.forecast-temp-high`, `.forecast-temp-low`, `.forecast-feels-like`, `.forecast-condition`, `.forecast-details`, `.forecast-details-mobile`, `.forecast-main`, `.forecast-section`, `.forecast-table`, `.day-header`, `.wind-info`, `.precipitation`, `.mobile-forecast` | Daily and hourly forecasts | Ready, empty, unavailable |
 | Severe weather alert | `.alert-card`, `.alert-header`, `.alert-title`, `.alert-description`, `.alert-details`, `.alert-instruction` | Severity and alert type | Active, expanded, dismissed |
 | Earthquake result and map | `.earthquake-item`, `.earthquake-item-content`, `.earthquake-item--minor`, `.earthquake-item--light`, `.earthquake-item--moderate`, `.earthquake-item--strong`, `.earthquake-item--tsunami`, `.earthquake-map-attribution`, `.earthquake-map-control`, `.earthquake-map-controls`, `.earthquake-map-error`, `.earthquake-map-marker`, `.earthquake-map-marker-hit`, `.earthquake-map-marker-major`, `.earthquake-map-marker-minor`, `.earthquake-map-marker-moderate`, `.earthquake-map-marker-strong`, `.earthquake-map-surface`, `.eq-details`, `.map-fallback` | Magnitude, map focus and expandable event details; native SVG markers and map controls | Default, hover, focused, details expanded, loading, failed |
@@ -359,7 +359,8 @@ All external API responses are validated before use. Network calls have 30-secon
 
 | Data Type | Source | Update Frequency |
 |-----------|--------|------------------|
-| Weather Forecasts | Open-Meteo API | 15 minutes |
+| Weather Forecasts | Open-Meteo Forecast API | 15 minutes |
+| Air Quality | Open-Meteo Air Quality API | 15 minutes |
 | US Severe Weather | NOAA Weather API | 5 minutes |
 | Canada Alerts | Environment Canada | 5 minutes |
 | UK Alerts | UK Met Office | 5 minutes |
@@ -403,8 +404,8 @@ Route-specific request fields and response examples are documented in `docs/api.
 | GET | `/api/{api_version}/docs` | Public; optional Bearer identity | Read docs | Arguments: `apiVersion: String!`; no body | JSON success data or a documented API error | docs |
 | GET | `/api/{api_version}/earthquakes` | Public; optional Bearer identity | Read earthquakes data | Arguments: `apiVersion: String!`, `feed: String`; no body | JSON success data; upstream failure returns `503` with `Retry-After` | earthquakes |
 | GET | `/api/{api_version}/earthquakes/{id}` | Public; optional Bearer identity | Read earthquakes data | Arguments: `apiVersion: String!`, `id: String!`; no body | JSON success data or a documented API error | earthquakesId |
-| GET | `/api/{api_version}/forecasts` | Public; optional Bearer identity | Read forecasts data | Arguments: `apiVersion: String!`, `location: String`, `lat: Float`, `lon: Float`, `days: Int`, `units: String`; no body | JSON success data or a documented API error | forecasts |
-| GET | `/api/{api_version}/forecasts/{location}` | Public; optional Bearer identity | Read forecasts data | Arguments: `apiVersion: String!`, `location: String!`, `days: Int`, `units: String`; no body | JSON success data or a documented API error | forecastsLocation |
+| GET | `/api/{api_version}/forecasts` | Public; optional Bearer identity | Read daily and hourly forecasts with air quality when available | Arguments: `apiVersion: String!`, `location: String`, `lat: Float`, `lon: Float`, `days: Int`, `units: String`; no body | JSON success data or a documented API error | forecasts |
+| GET | `/api/{api_version}/forecasts/{location}` | Public; optional Bearer identity | Read daily and hourly forecasts with air quality when available | Arguments: `apiVersion: String!`, `location: String!`, `days: Int`, `units: String`; no body | JSON success data or a documented API error | forecastsLocation |
 | GET | `/api/{api_version}/history` | Public; optional Bearer identity | Read history data | Arguments: `apiVersion: String!`, `location: String`, `lat: Float`, `lon: Float`, `date: String`, `years: Int`; no body | JSON success data or a documented API error | history |
 | GET | `/api/{api_version}/ip` | Public; optional Bearer identity | Read ip | Arguments: `apiVersion: String!`; no body | JSON success data or a documented API error | ip |
 | GET | `/api/{api_version}/locations/lookup/coords` | Public; optional Bearer identity | Read coords | Arguments: `apiVersion: String!`, `lat: Float!`, `lon: Float!`; no body | JSON success data or a documented API error | locationsLookupCoords |
@@ -825,13 +826,13 @@ Route-specific request fields and response examples are documented in `docs/api.
 | GET | `/api/{api_version}/users/tokens/{token_id}` | User session or user Bearer token required | Read owned token metadata | Path/query parameters shown in route; no body | Metadata only; never the token value | - (Authenticated) |
 | DELETE | `/api/{api_version}/users/tokens/{token_id}` | User session or user Bearer token required | Revoke an owned token | Path/query parameters shown in route; no body | JSON success data or a documented API error | — |
 | POST | `/api/{api_version}/users/tokens/{token_id}/rotate` | User session or user Bearer token required | Rotate an owned token in place | No request body | The same token row and metadata with its new value returned once | — |
-| GET | `/api/{api_version}/weather` | Public; optional Bearer identity | Read weather data | Arguments: `apiVersion: String!`, `location: String`, `lat: Float`, `lon: Float`, `cityId: Int`, `nearest: Boolean`, `units: String`; no body | JSON success data or a documented API error | weather |
+| GET | `/api/{api_version}/weather` | Public; optional Bearer identity | Read current weather, today's hourly forecast and air quality when available | Arguments: `apiVersion: String!`, `location: String`, `lat: Float`, `lon: Float`, `cityId: Int`, `nearest: Boolean`, `units: String`; no body | JSON success data or a documented API error | weather |
 | GET | `/api/{api_version}/weather/alerts` | Public; optional Bearer identity | Read alerts | Arguments: `apiVersion: String!`, `location: String`; no body | JSON success data or a documented API error | weatherAlerts |
-| GET | `/api/{api_version}/weather/forecast` | Public; optional Bearer identity | Read forecast | Arguments: `apiVersion: String!`, `location: String`, `lat: Float`, `lon: Float`, `days: Int`, `units: String`; no body | JSON success data or a documented API error | weatherForecast |
+| GET | `/api/{api_version}/weather/forecast` | Public; optional Bearer identity | Read daily and hourly forecasts with air quality when available | Arguments: `apiVersion: String!`, `location: String`, `lat: Float`, `lon: Float`, `days: Int`, `units: String`; no body | JSON success data or a documented API error | weatherForecast |
 | GET | `/api/{api_version}/weather/history` | Public; optional Bearer identity | Read history data | Arguments: `apiVersion: String!`, `location: String`, `lat: Float`, `lon: Float`, `date: String`, `years: Int`; no body | JSON success data or a documented API error | weatherHistory |
 | GET | `/api/{api_version}/weather/locations` | Public; optional Bearer identity | Read locations data | Arguments: `apiVersion: String!`; no body | JSON success data or a documented API error | weatherLocations |
 | GET | `/api/{api_version}/weather/moon` | Public; optional Bearer identity | Read moon data | Arguments: `apiVersion: String!`, `location: String`, `lat: Float`, `lon: Float`; no body | JSON success data or a documented API error | weatherMoon |
-| GET | `/api/{api_version}/weather/{location}` | Public; optional Bearer identity | Read weather data | Arguments: `apiVersion: String!`, `location: String!`, `units: String`; no body | JSON success data or a documented API error | weatherLocation |
+| GET | `/api/{api_version}/weather/{location}` | Public; optional Bearer identity | Read current weather, today's hourly forecast and air quality when available | Arguments: `apiVersion: String!`, `location: String!`, `units: String`; no body | JSON success data or a documented API error | weatherLocation |
 | POST | `/mcp` | Bearer token required | Handle an MCP JSON-RPC request | JSON-RPC request and MCP protocol headers | JSON-RPC result or protocol error | — |
 
 | DELETE | `/api/{api_version}/server/{admin_path}/logs/{type}` | Administrator Bearer token required | Delete type data | Path/query parameters shown in route; no body | JSON success data or a documented API error | — |
@@ -1051,7 +1052,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/ws/notifications` | GET | Public page or resource for ws/notifications |
 ### Weather capabilities
 
-- **Current weather and forecast** for a city name, ZIP/postal code, coordinates or the visitor's detected location; hourly and daily breakdown; saved locations for signed-in users
+- **Current weather, forecast and air quality** for a city name, ZIP/postal code, coordinates or the visitor's detected location; hourly and daily weather breakdown, hourly AQI and pollutant readings when available; saved locations for signed-in users
 - **Severe weather** — active alerts for the resolved location or by event type, single event detail
 - **Earthquakes** — recent events, single event detail
 - **Hurricanes** — active tropical storms with forecast tracks, single storm detail

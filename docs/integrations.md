@@ -6,7 +6,8 @@ All weather data sources used by wthr are free and public — no API keys are re
 
 | Source | Data | Endpoint |
 |--------|------|----------|
-| [Open-Meteo](https://open-meteo.com/) | Current conditions, 16-day forecasts, hourly data | `https://api.open-meteo.com/v1/forecast` |
+| [Open-Meteo](https://open-meteo.com/) | Current conditions and local time/timezone, 16-day forecasts, hourly weather, feels-like temperatures, wind and solar radiation | `https://api.open-meteo.com/v1/forecast` |
+| [Open-Meteo Air Quality](https://open-meteo.com/en/docs/air-quality-api) | Current AQI/category and pollutant readings with an hourly AQI and pollutant outlook | `https://air-quality-api.open-meteo.com/v1/air-quality` |
 | [NOAA/NWS](https://www.weather.gov/documentation/services-web-api) | US severe weather alerts | `https://api.weather.gov/alerts/active` |
 | [NOAA NHC](https://www.nhc.noaa.gov/data/) | Hurricane/tropical storm tracking | `https://www.nhc.noaa.gov/CurrentStorms.json` |
 | [Environment Canada](https://weather.gc.ca/warnings/index_e.html) | Canadian weather alerts | `https://weather.gc.ca/warnings/` (Atom feed) |
@@ -164,6 +165,9 @@ curl -q -LSsf -H "Authorization: Bearer YOUR_API_TOKEN" \
 
 GraphQL is read-only (queries only). Send queries with `POST /api/v1/server/graphql`
 (unversioned alias: `/api/graphql`). The interactive playground is at `/server/docs/graphql`.
+The `weather` and `weatherForecast` fields expose the same typed current, today/hourly forecast,
+and available air quality data as REST. Air quality fields include AQI, category, PM2.5, PM10,
+ozone, nitrogen dioxide, sulphur dioxide, carbon monoxide, timestamps, timezone, and hourly samples.
 Every write operation (sign-in, settings, saved locations, passkeys) uses the REST API, which is
 described in the OpenAPI document at `/api/v1/server/swagger` (Swagger UI: `/server/docs/swagger`).
 

@@ -54,6 +54,15 @@
 - [x] PART 30 ReadTheDocs Python version was updated to 3.14. Strict docs verification after this change remains an open verification item in TODO.AI.md.
 - [x] DOMAIN normalization now removes supported scheme, path/query/fragment, port, trailing dot, and case, and rejects other schemes/userinfo as required by AI.md `:14918`; shared resolver consumers use the normalized entries.
 
-## Resolved during current review
+## Current review findings
 
-- PART 8 / PART 10 mirror recovery was already implemented in the current source: the `database_mirror_sync` scheduler calls `DualDB.SyncMirror`, which invokes journal replay, full snapshot recovery, and connected-mirror reconciliation. Mirror transitions and conflicts emit audit events and notifications; `/server/healthz`, the admin banner, and maintenance middleware expose degraded/sync state. Tests cover replay, conflict handling, and maintenance writes. AI.md `:13930-14008`.
+- [ ] PART 8 / PART 10 mirror recovery implementation is present: the `database_mirror_sync` scheduler calls `DualDB.SyncMirror`, which invokes journal replay, full snapshot recovery, and connected-mirror reconciliation. Mirror transitions and conflicts emit audit events and notifications; `/server/healthz`, the admin banner, and maintenance middleware expose degraded/sync state. Tests cover replay, conflict handling, and maintenance writes. Primary validation is pending. AI.md `:13930-14008`.
+- [ ] PART 8 startup ordering and PART 5/12 FQDN validation were updated in this worktree; primary validation is pending.
+- [ ] PART 6 requires `IsAppModeDev()` to be true in development and debug modes; the helper and regression assertion were updated. Primary validation is pending.
+- [ ] PART 5's closed environment-variable contract and `docs/configuration.md` reject `TEMP_DIR`, but `Paths.Override` applied it. Removed the unsupported override and changed path tests to isolate the OS temp root with `TMPDIR`; primary path tests are pending.
+- [ ] PART 17 login rules forbid a link from the login card to the public site; login and registration templates had “Back to Weather” links. Removed those links and their unused translation keys from all locales; primary page/i18n tests are pending.
+- [ ] `docs/admin.md` described a maintenance-mode toggle despite PART 5 requiring the page to be read-only with recovery via self-healing or CLI. Updated the description and troubleshooting guidance; primary docs verification is pending.
+- [ ] The admin guide omitted current URL Detection, public content/footer editors, and announcements, and its CORS summary said “allow all” without the required fallback order. Updated these sections; primary docs verification is pending.
+- [ ] `docs/admin.md` listed “database paths” and all SSL certificates as restart-required. PART 5/SSL rules specify `db.*`, the TLS listener keys, daemon/PID settings, and audit log setup; Let's Encrypt settings reload. Updated the list accordingly; primary docs verification is pending.
+- [ ] Public server pages had external links using `target="_blank"` without `rel="noopener noreferrer"`. Added isolation attributes to hurricane, about, help, earthquake, and API documentation pages; primary template/security checks are pending.
+- [ ] PART 16 operator-authored about/privacy/terms/help markup rendered outside labeled cards and headings were not re-leveled. Added labeled cards, translated headings, h3+ heading releveling and sanitization support; the page-shell test now renders these branches. Primary template/i18n tests are pending.

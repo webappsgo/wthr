@@ -561,10 +561,12 @@ web:
     exempt_paths: []
 ```
 
-`cors` is `*` (unset: the `DOMAIN` hostnames and trusted-proxy hosts are used when present), an empty
-string (CORS off) or a comma-separated list of origins such as `https://app.internal`. `csrf`
-applies to the frontend only; `secure` is `auto`, `true` or `false`, and `exempt_paths` lists
-frontend paths that skip the check. An invalid value is replaced by its default with a warning.
+`cors` defaults to `*`: configured `DOMAIN` origins and hosts learned from trusted reverse proxies
+are used when present, with `*` allowing all origins only when no origins resolve. Set `fqdn` to
+use the resolved FQDN and configured `DOMAIN` entries, `remote` to use trusted-proxy hosts, or a
+comma-separated mix with explicit origins. An empty string disables CORS. `csrf` applies to the
+frontend only; `secure` is `auto`, `true` or `false`, and `exempt_paths` lists frontend paths that
+skip the check. An invalid value is replaced by its default with a warning.
 
 ## HTTPS and Certificates
 
