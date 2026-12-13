@@ -823,6 +823,8 @@ mounted only when `server.healthz.root.enabled` is true (default: false).
 
 The overall `status` is `healthy`, `degraded`, `restart_required`, `maintenance`, `shutting_down` or `unhealthy`. It is `unhealthy` (HTTP 503) only when the database or disk fails or the server is still initializing. `degraded_reasons` appears only with `degraded` when no component check explains it; values include `server_token_invalid` and `secrets_unreadable`.
 
+When the legacy `rate_limit` and `limits` sections conflict without a canonical `limit`, or the two legacy DNS-provider aliases conflict without canonical `ssl.letsencrypt.dns_provider`, health remains available with HTTP 200 and reports `checks.configuration: "degraded"` until the operator resolves the aliases.
+
 **Tor and I2P status.** `features.tor.status` and `features.i2p.status` are always exactly one of four words, never free text. No error message, path or exit code appears in a health response; the detail goes to the server log.
 
 | `status` | `enabled` | `running` | `hostname` | `checks.tor` / `checks.i2p` | Meaning |

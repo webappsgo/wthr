@@ -150,6 +150,18 @@ config directory, the legacy directory is read in place with a warning. Legacy
 configuration keys are renamed in the file where they occur, with a `.bak`
 copy; the server does not split settings into area files.
 
+Legacy DNS provider aliases migrate to `ssl.letsencrypt.dns_provider`. If
+both aliases disagree and there is no canonical value, both remain in the
+source file and configuration health reports degraded status. Legacy
+`credentials_encrypted` values are decrypted with the existing
+`security.encryption_key`, validated as a JSON map of lego environment names
+to strings, and stored individually as encrypted values under
+`ssl.letsencrypt.dns_credentials` in `secrets.yml`. The provider stays in
+`dns_provider`. Invalid ciphertext, an unsupported provider, malformed JSON,
+or a credential-name collision leaves the legacy value in its source file
+and `.bak`, logs an error without including credential data, and marks
+configuration health degraded.
+
 ### Compliance standards
 
 Compliance standards are configured in `server.d/ drop-in` under `server.compliance`.

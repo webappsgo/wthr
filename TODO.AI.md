@@ -20,3 +20,5 @@ Alignment work order (dependencies first):
 - Move one-time admin secret reveal state to atomic cluster-shared cache when distributed, keep single-node behavior, and test cross-node consumption.
 - Validate `PROJECT_TMP_DIR` as a project-scoped location and never change permissions on an arbitrary supplied directory.
 - Review compliance-generated page values for translation coverage and add missing locale entries.
+- Replace AST-derived route extraction with the AI.md PART 14 RouteRegistry so router mounting, OpenAPI, llms.txt, text serialization, and route drift checks consume one route definition.
+- Complete and verify PART 5 migration of legacy encrypted DNS credentials into encrypted `secrets.yml` entries, including retry safety and all malformed, unsupported-provider, collision, backup, and health-degraded cases.
