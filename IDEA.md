@@ -400,7 +400,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 
 | Method | Route | Authentication | Purpose | Request summary | Response summary | GraphQL field |
 |--------|-------|----------------|---------|-----------------|------------------|---------------|
-| GET | `/api/autodiscover` | Public; optional Bearer identity | Discover server capabilities | Arguments: none; no body | JSON success data or a documented API error | autodiscover |
+| GET | `/api/autodiscover` | Public; optional Bearer identity | Discover server capabilities | Arguments: none; no body | Standard envelope containing `data.name`, `data.version`, `data.api.current_version`, public-origin `data.urls`, and available `data.cli_versions` plus `data.cli_min_version`; exposed `data.onion` / `data.i2p` only when enabled and explicitly exposed; no configuration schema or settings | autodiscover |
 | GET | `/api/{api_version}/cli/binaries/{filename}` | Public, or Bearer when `cli.binary_download.require_auth` is enabled | Download a verified CLI release binary | Filename path parameter; no body | Binary data or a documented API error | - (Binary) |
 | POST | `/api/graphql` | Optional Bearer token; authorization is enforced per GraphQL field | Execute a GraphQL operation | GraphQL query or mutation; field-specific inputs | GraphQL data and errors | - (Transport) |
 | GET | `/api/graphql` | Public; optional Bearer identity | Execute a GraphQL query | Query string (`query`, optional `variables`, and optional `operationName`); query operations only | GraphQL data and errors | - (Transport) |
@@ -410,7 +410,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | GET | `/api/metrics` | Per-service metrics Bearer token (unless unauthenticated metrics are enabled) | Read service metrics | Path/query parameters shown in route; no body | Prometheus text or an authentication error | - (Internal) |
 | GET | `/api/metrics/{service}` | Per-service metrics Bearer token (unless unauthenticated metrics are enabled) | Read service metrics | Path/query parameters shown in route; no body | Prometheus text or an authentication error | - (Internal) |
 | GET | `/api/swagger` | Public; optional Bearer identity | Read the OpenAPI document | Arguments: none; no body | OpenAPI JSON document | swagger |
-| GET | `/api/{api_version}/` | Public; optional Bearer identity | Read api | Arguments: `apiVersion: String!`; no body | JSON success data or a documented API error | api |
+| GET | `/api/{api_version}` | Public; optional Bearer identity | Discover the versioned API root | Arguments: `apiVersion: String!`; no body | Same discovery envelope and data as `/api/autodiscover`; `/api/{api_version}/` redirects `301` to this path | api |
 | GET | `/api/{api_version}/blocklist` | Public; optional Bearer identity | Read blocklist data | Arguments: `apiVersion: String!`; no body | JSON success data or a documented API error | blocklist |
 | GET | `/api/{api_version}/docs` | Public; optional Bearer identity | Read docs | Arguments: `apiVersion: String!`; no body | JSON success data or a documented API error | docs |
 | GET | `/api/{api_version}/earthquakes` | Public; optional Bearer identity | Read earthquakes data | Arguments: `apiVersion: String!`, `feed: String`; no body | JSON success data; upstream failure returns `503` with `Retry-After` | earthquakes |
