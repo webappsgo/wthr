@@ -292,13 +292,35 @@ func TestResolveFQDNUsesConfiguredFallbackOrderAndAllowsEmpty(t *testing.T) {
 		{name: "loopback domain is skipped", domain: "localhost", hostname: "host.example.com", want: "host.example.com"},
 		{name: "hostname precedes environment", hostname: "host.example.com", env: "env.example.com", want: "host.example.com"},
 		{name: "environment precedes global IP", env: "env.example.com", ipv6: "2001:db8::1", want: "env.example.com"},
-		{name: "global IPv6 precedes IPv4", ipv6: "2001:db8::1", ipv4: "203.0.113.4", want: "2001:db8::1"},
+		{name: "global IPv6 precedes IPv4", ipv6: "2001:4860:4860::8888", ipv4: "8.8.8.8", want: "2001:4860:4860::8888"},
 		{name: "no source remains empty", domain: "localhost", hostname: "127.0.0.1", env: "::1", want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := resolveFQDN(tt.domain, tt.hostname, tt.env, tt.ipv6, tt.ipv4); got != tt.want {
 				t.Errorf("resolveFQDN() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestResolveFQDNValidatesConfiguredHostsForMode(t *testing.T) {
+	tests := []struct {
+		name, domain, hostname, env string
+		ipv4                       string
+		devMode                    bool
+		want                       string
+	}{
+		{name: "production skips dev domain", domain: "dev.local", hostname: "valid.example.com", want: "valid.example.com"},
+		{name: "development accepts dev domain", domain: "dev.local", devMode: true, want: "dev.local"},
+		{name: "production skips invalid hostname and environment", hostname: "singlelabel", env: "also-single", want: ""},
+		{name: "overlay env host is rejected", env: "hidden.onion", want: ""},
+		{name: "private address is not a global fallback", ipv4: "10.0.0.4", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := resolveFQDNForMode(tt.domain, tt.hostname, tt.env, "", tt.ipv4, tt.devMode); got != tt.want {
+				t.Errorf("resolveFQDNForMode() = %q, want %q", got, tt.want)
 			}
 		})
 	}

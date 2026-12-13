@@ -29,12 +29,6 @@ func (r *ASCIIRenderer) RenderFull(weather *util.WeatherData, params util.Render
 
 	var lines []string
 
-	// Header (skip if quiet mode)
-	if !params.Quiet {
-		lines = append(lines, r.renderHeader(weather.Location))
-		lines = append(lines, "")
-	}
-
 	// Current weather with ASCII art
 	lines = append(lines, r.renderCurrentWeatherArt(weather.Current, params)...)
 
@@ -60,21 +54,14 @@ func (r *ASCIIRenderer) RenderFull(weather *util.WeatherData, params util.Render
 		lines = append(lines, r.renderForecastTable(weather.Forecast, params)...)
 	}
 
-	if !params.NoFooter {
-		lines = append(lines, "")
-		lines = append(lines, r.renderFooter(weather.Location))
+	lines = append(lines, "")
+	lines = append(lines, r.renderLocation(weather.Location, params.SuperQuiet))
+
+	output := strings.Join(lines, "\n") + "\n"
+	if params.StandardFont {
+		output = standardFontText(output)
 	}
-
-	// Add two newlines at the end for proper terminal spacing
-	return strings.Join(lines, "\n") + "\n\n"
-}
-
-// renderHeader renders the weather report header
-func (r *ASCIIRenderer) renderHeader(location util.LocationData) string {
-	fullLocation := r.getFullLocationName(location)
-	header := fmt.Sprintf("Weather report: %s", r.capitalizeLocation(fullLocation))
-	// Yellow, bold
-	return r.colorize(header, "#f1fa8c", true)
+	return output
 }
 
 // capitalizeLocation capitalizes first letter of each location part
@@ -178,6 +165,12 @@ func (r *ASCIIRenderer) renderForecastTable(forecast []util.ForecastData, params
 	// For 120 cols: 4 periods × 30 cols = 120 total
 	colWidth := 30
 	periodsPerDay := 4
+	periodNames := []string{"Morning", "Noon", "Evening", "Night"}
+	if params.Narrow {
+		colWidth = 60
+		periodsPerDay = 2
+		periodNames = []string{"Day", "Night"}
+	}
 
 	// Render each day as a separate table
 	for dayIndex, day := range days {
@@ -202,7 +195,6 @@ func (r *ASCIIRenderer) renderForecastTable(forecast []util.ForecastData, params
 		lines = append(lines, border)
 
 		// Time period headers
-		periodNames := []string{"Morning", "Noon", "Evening", "Night"}
 		headerLine := r.colorize("│", "#bd93f9", false)
 		for _, name := range periodNames {
 			headerLine += centerInWidth(r.colorize(name, "#ffb86c", false), colWidth)
@@ -224,6 +216,9 @@ func (r *ASCIIRenderer) renderForecastTable(forecast []util.ForecastData, params
 		// Generate period data
 		periods := r.generateDayPeriods(day, params)
 		allPeriods := [][]string{periods.morning, periods.noon, periods.evening, periods.night}
+		if params.Narrow {
+			allPeriods = [][]string{periods.morning, periods.night}
+		}
 
 		// Render data rows (all periods have same height)
 		numLines := len(periods.morning)
@@ -292,6 +287,10 @@ func (r *ASCIIRenderer) generateDayPeriods(day util.ForecastData, params util.Re
 	tempUnit := getTemperatureUnit(params.Units)
 	speedUnit := getSpeedUnit(params.Units)
 	precipUnit := getPrecipitationUnit(params.Units)
+	periodWidth := 30
+	if params.Narrow {
+		periodWidth = 60
+	}
 
 	// Generate temperatures for different periods
 	tempLow := int(math.Round(day.TempMin))
@@ -318,19 +317,19 @@ func (r *ASCIIRenderer) generateDayPeriods(day util.ForecastData, params util.Re
 		// EXACTLY 7 lines - NEVER change this count or alignment will break!
 		return []string{
 			// Line 1: blank for spacing
-			centerInWidth("", 30),
+			centerInWidth("", periodWidth),
 			// Line 2: condition
-			centerInWidth(r.colorize(description, "#8be9fd", false), 30),
+			centerInWidth(r.colorize(description, "#8be9fd", false), periodWidth),
 			// Line 3: temperature
-			centerInWidth(r.colorize(tempLine, "#f1fa8c", false), 30),
+			centerInWidth(r.colorize(tempLine, "#f1fa8c", false), periodWidth),
 			// Line 4: wind
-			centerInWidth(r.colorize(windLine, "#50fa7b", false), 30),
+			centerInWidth(r.colorize(windLine, "#50fa7b", false), periodWidth),
 			// Line 5: visibility
-			centerInWidth(r.colorize("6 mi", "#bd93f9", false), 30),
+			centerInWidth(r.colorize("6 mi", "#bd93f9", false), periodWidth),
 			// Line 6: precipitation
-			centerInWidth(r.colorize(precipLine, "#ff79c6", false), 30),
+			centerInWidth(r.colorize(precipLine, "#ff79c6", false), periodWidth),
 			// Line 7: blank for spacing
-			centerInWidth("", 30),
+			centerInWidth("", periodWidth),
 		}
 	}
 
@@ -465,10 +464,23 @@ func (r *ASCIIRenderer) getWeatherArt(weatherCode int, isDay bool) []string {
 	}
 }
 
-// renderFooter renders the footer with attribution
-func (r *ASCIIRenderer) renderFooter(location util.LocationData) string {
-	footer := r.colorize("Weather • Free weather data from Open-Meteo.com", "#6272a4", false)
-	return footer
+// renderLocation renders the final location line used by wttr-compatible output.
+func (r *ASCIIRenderer) renderLocation(location util.LocationData, hideName bool) string {
+	locationName := r.getFullLocationName(location)
+	if hideName {
+		locationName = fmt.Sprintf("[%.7f,%.7f]", location.Latitude, location.Longitude)
+	}
+	return r.colorize("Location: "+locationName, "#6272a4", false)
+}
+
+func standardFontText(text string) string {
+	replacer := strings.NewReplacer(
+		"┌", "+", "┐", "+", "└", "+", "┘", "+", "├", "+", "┤", "+",
+		"┬", "+", "┼", "+", "┴", "+", "─", "-", "│", "|",
+		"↗", "/", "↖", "\\", "↘", "\\", "↙", "/", "↑", "^", "↓", "v", "←", "<", "→", ">",
+		"°", " deg", "☀", "sun", "☁", "cloud", "🌧", "rain", "🌨", "snow",
+	)
+	return replacer.Replace(text)
 }
 
 // Helper functions

@@ -60,6 +60,11 @@ func (h *WeatherHandler) HandleRoot(w http.ResponseWriter, r *http.Request) {
 		}, locationQuery)
 		if locationQuery != "" {
 			target := "/" + urlpkg.PathEscape(strings.ReplaceAll(locationQuery, " ", "+"))
+			query := r.URL.Query()
+			query.Del("location")
+			if encoded := query.Encode(); encoded != "" {
+				target += "?" + encoded
+			}
 			if parsed, err := urlpkg.Parse(target); err == nil && parsed.Scheme == "" && parsed.Host == "" && strings.HasPrefix(parsed.Path, "/") && !strings.HasPrefix(parsed.Path, "//") {
 				http.Redirect(w, r, parsed.String(), http.StatusMovedPermanently)
 				return
@@ -294,6 +299,10 @@ func (h *WeatherHandler) serveHTMLWeather(w http.ResponseWriter, r *http.Request
 		// Non-fatal, continue without forecast
 		forecast = &service.Forecast{Days: []service.ForecastDay{}}
 	}
+	airQuality, airQualityErr := h.weatherService.GetAirQualityContext(r.Context(), location.Latitude, location.Longitude)
+	if airQualityErr != nil {
+		airQuality = nil
+	}
 
 	// Enrich current weather with icon and description
 	currentData := map[string]interface{}{
@@ -304,6 +313,9 @@ func (h *WeatherHandler) serveHTMLWeather(w http.ResponseWriter, r *http.Request
 		"WindSpeed":     current.WindSpeed,
 		"WindDirection": current.WindDirection,
 		"Precipitation": current.Precipitation,
+		"WindGusts":     current.WindGusts,
+		"CloudCover":    current.CloudCover,
+		"Time":          current.Time,
 		"WeatherCode":   current.WeatherCode,
 		"Icon":          h.weatherService.GetWeatherIcon(current.WeatherCode, current.IsDay == 1),
 		"Description":   h.weatherService.GetWeatherDescription(current.WeatherCode),
@@ -351,6 +363,8 @@ func (h *WeatherHandler) serveHTMLWeather(w http.ResponseWriter, r *http.Request
 			"WindGustsMax":             day.WindGustsMax,
 			"WindDirection":            day.WindDirection,
 			"SolarRadiation":           day.SolarRadiation,
+			"Hourly":                   day.Hourly,
+			"AirQualityHourly":         airQualityHoursForDate(airQuality, day.Date),
 		}
 	}
 
@@ -373,10 +387,11 @@ func (h *WeatherHandler) serveHTMLWeather(w http.ResponseWriter, r *http.Request
 	middleware.RenderHTML(w, r, http.StatusOK, templateName, util.TemplateData(r, map[string]interface{}{
 		"Title": title,
 		"WeatherData": map[string]interface{}{
-			"Location": locationData,
-			"Current":  currentData,
-			"Forecast": enrichedForecast,
-			"Units":    units,
+			"Location":   locationData,
+			"Current":    currentData,
+			"Forecast":   enrichedForecast,
+			"AirQuality": airQuality,
+			"Units":      units,
 		},
 		"HostInfo":          util.GetHostInfo(r),
 		"Location":          displayLocation,
@@ -385,6 +400,19 @@ func (h *WeatherHandler) serveHTMLWeather(w http.ResponseWriter, r *http.Request
 		"HideFooter":        false,
 		"page":              "weather",
 	}))
+}
+
+func airQualityHoursForDate(quality *service.AirQuality, date string) []service.AirQualityHour {
+	if quality == nil {
+		return nil
+	}
+	hours := make([]service.AirQualityHour, 0, 24)
+	for _, hour := range quality.Hourly {
+		if strings.HasPrefix(hour.Time, date+"T") {
+			hours = append(hours, hour)
+		}
+	}
+	return hours
 }
 
 // serveASCIIWeather renders ASCII weather for console clients

@@ -35,7 +35,7 @@ func TestParseQueryParams_Defaults(t *testing.T) {
 	if p.Width != 0 {
 		t.Errorf("Width = %d, want 0", p.Width)
 	}
-	if p.NoColors || p.NoFooter || p.Quiet || p.SuperQuiet || p.Narrow || p.ForceANSI {
+	if p.NoColors || p.NoFooter || p.Quiet || p.SuperQuiet || p.Narrow || p.ForceANSI || p.StandardFont {
 		t.Error("all boolean flags should default to false")
 	}
 }
@@ -50,7 +50,7 @@ func TestParseQueryParams_UnitFlags(t *testing.T) {
 	}{
 		{"imperial_flag", "u", "imperial"},
 		{"metric_flag_m", "m", "metric"},
-		{"metric_flag_M", "M", "metric"},
+		{"metric_flag_M_wind_meters_per_second", "M", "M"},
 		{"units_param", "units=metric", "metric"},
 		{"u_beats_m", "u&m", "imperial"},
 	}
@@ -78,6 +78,7 @@ func TestParseQueryParams_StyleFlags(t *testing.T) {
 		{"super_quiet", "Q", func(p *RenderParams) bool { return p.SuperQuiet }},
 		{"no_colors", "T", func(p *RenderParams) bool { return p.NoColors }},
 		{"force_ansi", "A", func(p *RenderParams) bool { return p.ForceANSI }},
+		{"standard_font", "d", func(p *RenderParams) bool { return p.StandardFont }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -85,6 +86,25 @@ func TestParseQueryParams_StyleFlags(t *testing.T) {
 			p := ParseQueryParams(r)
 			if !tt.check(p) {
 				t.Errorf("flag from query %q not set", tt.query)
+			}
+		})
+	}
+}
+
+func TestParseQueryParams_WttrViewFlags(t *testing.T) {
+	for _, test := range []struct {
+		query string
+		want  int
+	}{
+		{"0", 0},
+		{"1", 1},
+		{"2", 2},
+		{"2mA", 2},
+	} {
+		t.Run(test.query, func(t *testing.T) {
+			params := ParseQueryParams(newParamsTestRequest(test.query, nil))
+			if params.Days != test.want {
+				t.Fatalf("Days = %d, want %d", params.Days, test.want)
 			}
 		})
 	}

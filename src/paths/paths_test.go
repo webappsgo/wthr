@@ -174,9 +174,9 @@ func TestResolveConfigPath(t *testing.T) {
 	})
 }
 
-// setTempDirEnv points every path override env var at a fresh temp dir so
-// Initialize() never touches real system or user directories during tests,
-// per testing-rules.md (test output must never land in real/project paths).
+	// setTempDirEnv points every supported path override at a fresh temp dir and
+	// uses TMPDIR for the OS temp base, so tests never touch real system or
+	// project paths (testing-rules.md).
 func setTempDirEnv(t *testing.T) {
 	t.Helper()
 	base := t.TempDir()
@@ -185,7 +185,7 @@ func setTempDirEnv(t *testing.T) {
 		"CONFIG_DIR": filepath.Join(base, "config"),
 		"LOG_DIR":    filepath.Join(base, "log"),
 		"CACHE_DIR":  filepath.Join(base, "cache"),
-		"TEMP_DIR":   filepath.Join(base, "tmp"),
+	"TMPDIR":     filepath.Join(base, "tmp"),
 	}
 	for k, v := range vars {
 		old, had := os.LookupEnv(k)

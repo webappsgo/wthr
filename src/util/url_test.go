@@ -134,14 +134,14 @@ func TestBuildStartupURLsResolveDualListeners(t *testing.T) {
 	cfg.Server.Port = "8080,8443"
 	config.SetGlobalConfig(cfg)
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
-	t.Setenv("DOMAIN", "weather.example")
+	t.Setenv("DOMAIN", "weather.example.com")
 	SetLearnedURLHosts(nil)
 	t.Cleanup(func() { SetLearnedURLHosts(nil) })
 
-	if got, ok := BuildStartupURL("/base/"); !ok || got != "https://weather.example:8443/base/" {
+	if got, ok := BuildStartupURL("/base/"); !ok || got != "https://weather.example.com:8443/base/" {
 		t.Fatalf("BuildStartupURL() = (%q, %v), want configured HTTPS listener", got, ok)
 	}
-	if got, ok := BuildStartupURLForScheme("/base/", "http"); !ok || got != "http://weather.example:8080/base/" {
+	if got, ok := BuildStartupURLForScheme("/base/", "http"); !ok || got != "http://weather.example.com:8080/base/" {
 		t.Fatalf("BuildStartupURLForScheme() = (%q, %v), want configured HTTP listener", got, ok)
 	}
 }

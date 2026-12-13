@@ -211,6 +211,9 @@ func TestTorrcContentUsesDedicatedBackend(t *testing.T) {
 	if strings.Contains(strings.ToUpper(content), "ADD_ONION") {
 		t.Error("torrc must not configure ADD_ONION")
 	}
+	if strings.Index(content, "HiddenServiceDir ") > strings.Index(content, "HiddenServiceMaxStreams ") || strings.Index(content, "HiddenServiceDir ") > strings.Index(content, "HiddenServiceMaxStreamsCloseCircuit ") {
+		t.Error("hidden-service-specific Tor directives must follow HiddenServiceDir")
+	}
 	if !strings.Contains(content, "__OwningControllerProcess "+strconv.Itoa(os.Getpid())) {
 		t.Error("torrc must bind the Tor child lifetime to this server process")
 	}

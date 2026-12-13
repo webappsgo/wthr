@@ -137,9 +137,19 @@ func TestOverride(t *testing.T) {
 			}
 		}(k, old, had))
 	}
-	// Make sure LOG_DIR/CACHE_DIR/TEMP_DIR are unset so we can verify the
-	// no-override path leaves the original value intact.
-	for _, k := range []string{"LOG_DIR", "CACHE_DIR", "TEMP_DIR"} {
+	// TEMP_DIR is intentionally unsupported and must not override the runtime path.
+	oldTempDir, hadTempDir := os.LookupEnv("TEMP_DIR")
+	_ = os.Setenv("TEMP_DIR", filepath.Join(base, "ignored-temp"))
+	t.Cleanup(func() {
+		if hadTempDir {
+			_ = os.Setenv("TEMP_DIR", oldTempDir)
+		} else {
+			_ = os.Unsetenv("TEMP_DIR")
+		}
+	})
+	// LOG_DIR/CACHE_DIR are unset so we can verify the no-override path leaves
+	// their original values intact.
+	for _, k := range []string{"LOG_DIR", "CACHE_DIR"} {
 		old, had := os.LookupEnv(k)
 		_ = os.Unsetenv(k)
 		t.Cleanup(func(k, old string, had bool) func() {

@@ -45,7 +45,7 @@ func TestValidateContactFormCountsCharactersNotBytes(t *testing.T) {
 }
 
 func TestGetContactFormAPIDescribesTheForm(t *testing.T) {
-	t.Setenv("DOMAIN", "wthr.example")
+	t.Setenv("DOMAIN", "wthr.example.com")
 	db := newServerPagesTestDB(t)
 	cfg := newServerPagesTestConfig()
 	cfg.Server.Pages = config.DefaultPagesConfig()
@@ -90,7 +90,7 @@ func TestGetContactFormAPIDescribesTheForm(t *testing.T) {
 	if body.FormToken == "" {
 		t.Error("form_token is required")
 	}
-	if body.AbuseEmail != "abuse@example.com" || !strings.HasPrefix(body.SecurityURL, "http://wthr.example") || !strings.HasSuffix(body.SecurityURL, "/server/security") {
+	if body.AbuseEmail != "abuse@example.com" || !strings.HasPrefix(body.SecurityURL, "http://wthr.example.com") || !strings.HasSuffix(body.SecurityURL, "/server/security") {
 		t.Errorf("security_url=%q abuse_email=%q", body.SecurityURL, body.AbuseEmail)
 	}
 }

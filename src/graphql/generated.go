@@ -115,6 +115,7 @@ type ComplexityRoot struct {
 		Date           func(childComplexity int) int
 		Description    func(childComplexity int) int
 		FeelsLike      func(childComplexity int) int
+		Hourly         func(childComplexity int) int
 		Icon           func(childComplexity int) int
 		Precipitation  func(childComplexity int) int
 		SolarRadiation func(childComplexity int) int
@@ -177,6 +178,31 @@ type ComplexityRoot struct {
 	APIWeatherTemperatureRange struct {
 		Max func(childComplexity int) int
 		Min func(childComplexity int) int
+	}
+
+	AirQualityData struct {
+		Aqi             func(childComplexity int) int
+		CarbonMonoxide  func(childComplexity int) int
+		Category        func(childComplexity int) int
+		Hourly          func(childComplexity int) int
+		NitrogenDioxide func(childComplexity int) int
+		Ozone           func(childComplexity int) int
+		Pm10            func(childComplexity int) int
+		Pm2_5           func(childComplexity int) int
+		SulphurDioxide  func(childComplexity int) int
+		Time            func(childComplexity int) int
+		Timezone        func(childComplexity int) int
+	}
+
+	AirQualityHour struct {
+		Aqi             func(childComplexity int) int
+		CarbonMonoxide  func(childComplexity int) int
+		NitrogenDioxide func(childComplexity int) int
+		Ozone           func(childComplexity int) int
+		Pm10            func(childComplexity int) int
+		Pm2_5           func(childComplexity int) int
+		SulphurDioxide  func(childComplexity int) int
+		Time            func(childComplexity int) int
 	}
 
 	BlocklistData struct {
@@ -246,6 +272,8 @@ type ComplexityRoot struct {
 		Precipitation func(childComplexity int) int
 		Pressure      func(childComplexity int) int
 		Temperature   func(childComplexity int) int
+		Time          func(childComplexity int) int
+		Timezone      func(childComplexity int) int
 		WeatherCode   func(childComplexity int) int
 		WindDirection func(childComplexity int) int
 		WindGusts     func(childComplexity int) int
@@ -295,9 +323,10 @@ type ComplexityRoot struct {
 	}
 
 	ForecastData struct {
-		Forecast func(childComplexity int) int
-		Location func(childComplexity int) int
-		Meta     func(childComplexity int) int
+		AirQuality func(childComplexity int) int
+		Forecast   func(childComplexity int) int
+		Location   func(childComplexity int) int
+		Meta       func(childComplexity int) int
 	}
 
 	ForecastPayload struct {
@@ -888,19 +917,30 @@ type ComplexityRoot struct {
 	}
 
 	TodayWeatherData struct {
-		Date          func(childComplexity int) int
-		Description   func(childComplexity int) int
-		Icon          func(childComplexity int) int
-		Precipitation func(childComplexity int) int
-		Temperature   func(childComplexity int) int
-		WeatherCode   func(childComplexity int) int
+		Date           func(childComplexity int) int
+		Description    func(childComplexity int) int
+		FeelsLike      func(childComplexity int) int
+		Hourly         func(childComplexity int) int
+		Icon           func(childComplexity int) int
+		Precipitation  func(childComplexity int) int
+		SolarRadiation func(childComplexity int) int
+		Temperature    func(childComplexity int) int
+		WeatherCode    func(childComplexity int) int
+		Wind           func(childComplexity int) int
+	}
+
+	TodayWeatherWind struct {
+		Direction func(childComplexity int) int
+		GustsMax  func(childComplexity int) int
+		SpeedMax  func(childComplexity int) int
 	}
 
 	WeatherAPIData struct {
-		Current  func(childComplexity int) int
-		Location func(childComplexity int) int
-		Meta     func(childComplexity int) int
-		Today    func(childComplexity int) int
+		AirQuality func(childComplexity int) int
+		Current    func(childComplexity int) int
+		Location   func(childComplexity int) int
+		Meta       func(childComplexity int) int
+		Today      func(childComplexity int) int
 	}
 
 	WeatherAlertsAPIData struct {
@@ -911,6 +951,24 @@ type ComplexityRoot struct {
 		SevereStorms    func(childComplexity int) int
 		TornadoWarnings func(childComplexity int) int
 		WinterStorms    func(childComplexity int) int
+	}
+
+	WeatherForecastHour struct {
+		CloudCover               func(childComplexity int) int
+		Description              func(childComplexity int) int
+		FeelsLike                func(childComplexity int) int
+		Humidity                 func(childComplexity int) int
+		Icon                     func(childComplexity int) int
+		Precipitation            func(childComplexity int) int
+		PrecipitationProbability func(childComplexity int) int
+		Temperature              func(childComplexity int) int
+		Time                     func(childComplexity int) int
+		UvIndex                  func(childComplexity int) int
+		Visibility               func(childComplexity int) int
+		WeatherCode              func(childComplexity int) int
+		WindDirection            func(childComplexity int) int
+		WindGusts                func(childComplexity int) int
+		WindSpeed                func(childComplexity int) int
 	}
 
 	WeatherHistoryAPIData struct {
@@ -924,9 +982,11 @@ type ComplexityRoot struct {
 	}
 
 	WeatherLocationAPIData struct {
-		Current  func(childComplexity int) int
-		Location func(childComplexity int) int
-		Meta     func(childComplexity int) int
+		AirQuality func(childComplexity int) int
+		Current    func(childComplexity int) int
+		Location   func(childComplexity int) int
+		Meta       func(childComplexity int) int
+		Today      func(childComplexity int) int
 	}
 
 	WeatherLocationsAPIData struct {
@@ -1303,6 +1363,13 @@ func (e *executableSchema) Complexity(typeName, field string, childComplexity in
 
 		return e.complexity.APIForecastDay.FeelsLike(childComplexity), true
 
+	case "APIForecastDay.hourly":
+		if e.complexity.APIForecastDay.Hourly == nil {
+			break
+		}
+
+		return e.complexity.APIForecastDay.Hourly(childComplexity), true
+
 	case "APIForecastDay.icon":
 		if e.complexity.APIForecastDay.Icon == nil {
 			break
@@ -1547,6 +1614,139 @@ func (e *executableSchema) Complexity(typeName, field string, childComplexity in
 		}
 
 		return e.complexity.APIWeatherTemperatureRange.Min(childComplexity), true
+
+	case "AirQualityData.aqi":
+		if e.complexity.AirQualityData.Aqi == nil {
+			break
+		}
+
+		return e.complexity.AirQualityData.Aqi(childComplexity), true
+
+	case "AirQualityData.carbonMonoxide":
+		if e.complexity.AirQualityData.CarbonMonoxide == nil {
+			break
+		}
+
+		return e.complexity.AirQualityData.CarbonMonoxide(childComplexity), true
+
+	case "AirQualityData.category":
+		if e.complexity.AirQualityData.Category == nil {
+			break
+		}
+
+		return e.complexity.AirQualityData.Category(childComplexity), true
+
+	case "AirQualityData.hourly":
+		if e.complexity.AirQualityData.Hourly == nil {
+			break
+		}
+
+		return e.complexity.AirQualityData.Hourly(childComplexity), true
+
+	case "AirQualityData.nitrogenDioxide":
+		if e.complexity.AirQualityData.NitrogenDioxide == nil {
+			break
+		}
+
+		return e.complexity.AirQualityData.NitrogenDioxide(childComplexity), true
+
+	case "AirQualityData.ozone":
+		if e.complexity.AirQualityData.Ozone == nil {
+			break
+		}
+
+		return e.complexity.AirQualityData.Ozone(childComplexity), true
+
+	case "AirQualityData.pm10":
+		if e.complexity.AirQualityData.Pm10 == nil {
+			break
+		}
+
+		return e.complexity.AirQualityData.Pm10(childComplexity), true
+
+	case "AirQualityData.pm2_5":
+		if e.complexity.AirQualityData.Pm2_5 == nil {
+			break
+		}
+
+		return e.complexity.AirQualityData.Pm2_5(childComplexity), true
+
+	case "AirQualityData.sulphurDioxide":
+		if e.complexity.AirQualityData.SulphurDioxide == nil {
+			break
+		}
+
+		return e.complexity.AirQualityData.SulphurDioxide(childComplexity), true
+
+	case "AirQualityData.time":
+		if e.complexity.AirQualityData.Time == nil {
+			break
+		}
+
+		return e.complexity.AirQualityData.Time(childComplexity), true
+
+	case "AirQualityData.timezone":
+		if e.complexity.AirQualityData.Timezone == nil {
+			break
+		}
+
+		return e.complexity.AirQualityData.Timezone(childComplexity), true
+
+	case "AirQualityHour.aqi":
+		if e.complexity.AirQualityHour.Aqi == nil {
+			break
+		}
+
+		return e.complexity.AirQualityHour.Aqi(childComplexity), true
+
+	case "AirQualityHour.carbonMonoxide":
+		if e.complexity.AirQualityHour.CarbonMonoxide == nil {
+			break
+		}
+
+		return e.complexity.AirQualityHour.CarbonMonoxide(childComplexity), true
+
+	case "AirQualityHour.nitrogenDioxide":
+		if e.complexity.AirQualityHour.NitrogenDioxide == nil {
+			break
+		}
+
+		return e.complexity.AirQualityHour.NitrogenDioxide(childComplexity), true
+
+	case "AirQualityHour.ozone":
+		if e.complexity.AirQualityHour.Ozone == nil {
+			break
+		}
+
+		return e.complexity.AirQualityHour.Ozone(childComplexity), true
+
+	case "AirQualityHour.pm10":
+		if e.complexity.AirQualityHour.Pm10 == nil {
+			break
+		}
+
+		return e.complexity.AirQualityHour.Pm10(childComplexity), true
+
+	case "AirQualityHour.pm2_5":
+		if e.complexity.AirQualityHour.Pm2_5 == nil {
+			break
+		}
+
+		return e.complexity.AirQualityHour.Pm2_5(childComplexity), true
+
+	case "AirQualityHour.sulphurDioxide":
+		if e.complexity.AirQualityHour.SulphurDioxide == nil {
+			break
+		}
+
+		return e.complexity.AirQualityHour.SulphurDioxide(childComplexity), true
+
+	case "AirQualityHour.time":
+		if e.complexity.AirQualityHour.Time == nil {
+			break
+		}
+
+		return e.complexity.AirQualityHour.Time(childComplexity), true
 
 	case "BlocklistData.blocklist":
 		if e.complexity.BlocklistData.Blocklist == nil {
@@ -1842,6 +2042,20 @@ func (e *executableSchema) Complexity(typeName, field string, childComplexity in
 
 		return e.complexity.CurrentWeatherAPIData.Temperature(childComplexity), true
 
+	case "CurrentWeatherAPIData.time":
+		if e.complexity.CurrentWeatherAPIData.Time == nil {
+			break
+		}
+
+		return e.complexity.CurrentWeatherAPIData.Time(childComplexity), true
+
+	case "CurrentWeatherAPIData.timezone":
+		if e.complexity.CurrentWeatherAPIData.Timezone == nil {
+			break
+		}
+
+		return e.complexity.CurrentWeatherAPIData.Timezone(childComplexity), true
+
 	case "CurrentWeatherAPIData.weatherCode":
 		if e.complexity.CurrentWeatherAPIData.WeatherCode == nil {
 			break
@@ -2079,6 +2293,13 @@ func (e *executableSchema) Complexity(typeName, field string, childComplexity in
 		}
 
 		return e.complexity.EarthquakeMetadata.URL(childComplexity), true
+
+	case "ForecastData.airQuality":
+		if e.complexity.ForecastData.AirQuality == nil {
+			break
+		}
+
+		return e.complexity.ForecastData.AirQuality(childComplexity), true
 
 	case "ForecastData.forecast":
 		if e.complexity.ForecastData.Forecast == nil {
@@ -4918,6 +5139,20 @@ func (e *executableSchema) Complexity(typeName, field string, childComplexity in
 
 		return e.complexity.TodayWeatherData.Description(childComplexity), true
 
+	case "TodayWeatherData.feelsLike":
+		if e.complexity.TodayWeatherData.FeelsLike == nil {
+			break
+		}
+
+		return e.complexity.TodayWeatherData.FeelsLike(childComplexity), true
+
+	case "TodayWeatherData.hourly":
+		if e.complexity.TodayWeatherData.Hourly == nil {
+			break
+		}
+
+		return e.complexity.TodayWeatherData.Hourly(childComplexity), true
+
 	case "TodayWeatherData.icon":
 		if e.complexity.TodayWeatherData.Icon == nil {
 			break
@@ -4932,6 +5167,13 @@ func (e *executableSchema) Complexity(typeName, field string, childComplexity in
 
 		return e.complexity.TodayWeatherData.Precipitation(childComplexity), true
 
+	case "TodayWeatherData.solarRadiation":
+		if e.complexity.TodayWeatherData.SolarRadiation == nil {
+			break
+		}
+
+		return e.complexity.TodayWeatherData.SolarRadiation(childComplexity), true
+
 	case "TodayWeatherData.temperature":
 		if e.complexity.TodayWeatherData.Temperature == nil {
 			break
@@ -4945,6 +5187,41 @@ func (e *executableSchema) Complexity(typeName, field string, childComplexity in
 		}
 
 		return e.complexity.TodayWeatherData.WeatherCode(childComplexity), true
+
+	case "TodayWeatherData.wind":
+		if e.complexity.TodayWeatherData.Wind == nil {
+			break
+		}
+
+		return e.complexity.TodayWeatherData.Wind(childComplexity), true
+
+	case "TodayWeatherWind.direction":
+		if e.complexity.TodayWeatherWind.Direction == nil {
+			break
+		}
+
+		return e.complexity.TodayWeatherWind.Direction(childComplexity), true
+
+	case "TodayWeatherWind.gustsMax":
+		if e.complexity.TodayWeatherWind.GustsMax == nil {
+			break
+		}
+
+		return e.complexity.TodayWeatherWind.GustsMax(childComplexity), true
+
+	case "TodayWeatherWind.speedMax":
+		if e.complexity.TodayWeatherWind.SpeedMax == nil {
+			break
+		}
+
+		return e.complexity.TodayWeatherWind.SpeedMax(childComplexity), true
+
+	case "WeatherAPIData.airQuality":
+		if e.complexity.WeatherAPIData.AirQuality == nil {
+			break
+		}
+
+		return e.complexity.WeatherAPIData.AirQuality(childComplexity), true
 
 	case "WeatherAPIData.current":
 		if e.complexity.WeatherAPIData.Current == nil {
@@ -5023,6 +5300,111 @@ func (e *executableSchema) Complexity(typeName, field string, childComplexity in
 
 		return e.complexity.WeatherAlertsAPIData.WinterStorms(childComplexity), true
 
+	case "WeatherForecastHour.cloudCover":
+		if e.complexity.WeatherForecastHour.CloudCover == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.CloudCover(childComplexity), true
+
+	case "WeatherForecastHour.description":
+		if e.complexity.WeatherForecastHour.Description == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.Description(childComplexity), true
+
+	case "WeatherForecastHour.feelsLike":
+		if e.complexity.WeatherForecastHour.FeelsLike == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.FeelsLike(childComplexity), true
+
+	case "WeatherForecastHour.humidity":
+		if e.complexity.WeatherForecastHour.Humidity == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.Humidity(childComplexity), true
+
+	case "WeatherForecastHour.icon":
+		if e.complexity.WeatherForecastHour.Icon == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.Icon(childComplexity), true
+
+	case "WeatherForecastHour.precipitation":
+		if e.complexity.WeatherForecastHour.Precipitation == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.Precipitation(childComplexity), true
+
+	case "WeatherForecastHour.precipitationProbability":
+		if e.complexity.WeatherForecastHour.PrecipitationProbability == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.PrecipitationProbability(childComplexity), true
+
+	case "WeatherForecastHour.temperature":
+		if e.complexity.WeatherForecastHour.Temperature == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.Temperature(childComplexity), true
+
+	case "WeatherForecastHour.time":
+		if e.complexity.WeatherForecastHour.Time == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.Time(childComplexity), true
+
+	case "WeatherForecastHour.uvIndex":
+		if e.complexity.WeatherForecastHour.UvIndex == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.UvIndex(childComplexity), true
+
+	case "WeatherForecastHour.visibility":
+		if e.complexity.WeatherForecastHour.Visibility == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.Visibility(childComplexity), true
+
+	case "WeatherForecastHour.weatherCode":
+		if e.complexity.WeatherForecastHour.WeatherCode == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.WeatherCode(childComplexity), true
+
+	case "WeatherForecastHour.windDirection":
+		if e.complexity.WeatherForecastHour.WindDirection == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.WindDirection(childComplexity), true
+
+	case "WeatherForecastHour.windGusts":
+		if e.complexity.WeatherForecastHour.WindGusts == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.WindGusts(childComplexity), true
+
+	case "WeatherForecastHour.windSpeed":
+		if e.complexity.WeatherForecastHour.WindSpeed == nil {
+			break
+		}
+
+		return e.complexity.WeatherForecastHour.WindSpeed(childComplexity), true
+
 	case "WeatherHistoryAPIData.historical":
 		if e.complexity.WeatherHistoryAPIData.Historical == nil {
 			break
@@ -5051,6 +5433,13 @@ func (e *executableSchema) Complexity(typeName, field string, childComplexity in
 
 		return e.complexity.WeatherHistoryLocation.Longitude(childComplexity), true
 
+	case "WeatherLocationAPIData.airQuality":
+		if e.complexity.WeatherLocationAPIData.AirQuality == nil {
+			break
+		}
+
+		return e.complexity.WeatherLocationAPIData.AirQuality(childComplexity), true
+
 	case "WeatherLocationAPIData.current":
 		if e.complexity.WeatherLocationAPIData.Current == nil {
 			break
@@ -5071,6 +5460,13 @@ func (e *executableSchema) Complexity(typeName, field string, childComplexity in
 		}
 
 		return e.complexity.WeatherLocationAPIData.Meta(childComplexity), true
+
+	case "WeatherLocationAPIData.today":
+		if e.complexity.WeatherLocationAPIData.Today == nil {
+			break
+		}
+
+		return e.complexity.WeatherLocationAPIData.Today(childComplexity), true
 
 	case "WeatherLocationsAPIData.ip":
 		if e.complexity.WeatherLocationsAPIData.IP == nil {
@@ -10235,6 +10631,79 @@ func (ec *executionContext) fieldContext_APIForecastDay_solarRadiation(_ context
 	return fc, nil
 }
 
+func (ec *executionContext) _APIForecastDay_hourly(ctx context.Context, field graphql.CollectedField, obj *APIForecastDay) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_APIForecastDay_hourly(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Hourly, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		return graphql.Null
+	}
+	res := resTmp.([]*WeatherForecastHour)
+	fc.Result = res
+	return ec.marshalOWeatherForecastHour2ᚕᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐWeatherForecastHourᚄ(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_APIForecastDay_hourly(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "APIForecastDay",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "time":
+				return ec.fieldContext_WeatherForecastHour_time(ctx, field)
+			case "temperature":
+				return ec.fieldContext_WeatherForecastHour_temperature(ctx, field)
+			case "feelsLike":
+				return ec.fieldContext_WeatherForecastHour_feelsLike(ctx, field)
+			case "humidity":
+				return ec.fieldContext_WeatherForecastHour_humidity(ctx, field)
+			case "precipitation":
+				return ec.fieldContext_WeatherForecastHour_precipitation(ctx, field)
+			case "precipitationProbability":
+				return ec.fieldContext_WeatherForecastHour_precipitationProbability(ctx, field)
+			case "weatherCode":
+				return ec.fieldContext_WeatherForecastHour_weatherCode(ctx, field)
+			case "cloudCover":
+				return ec.fieldContext_WeatherForecastHour_cloudCover(ctx, field)
+			case "windSpeed":
+				return ec.fieldContext_WeatherForecastHour_windSpeed(ctx, field)
+			case "windDirection":
+				return ec.fieldContext_WeatherForecastHour_windDirection(ctx, field)
+			case "windGusts":
+				return ec.fieldContext_WeatherForecastHour_windGusts(ctx, field)
+			case "visibility":
+				return ec.fieldContext_WeatherForecastHour_visibility(ctx, field)
+			case "uvIndex":
+				return ec.fieldContext_WeatherForecastHour_uvIndex(ctx, field)
+			case "description":
+				return ec.fieldContext_WeatherForecastHour_description(ctx, field)
+			case "icon":
+				return ec.fieldContext_WeatherForecastHour_icon(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type WeatherForecastHour", field.Name)
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _APIForecastFeelsLike_min(ctx context.Context, field graphql.CollectedField, obj *APIForecastFeelsLike) (ret graphql.Marshaler) {
 	fc, err := ec.fieldContext_APIForecastFeelsLike_min(ctx, field)
 	if err != nil {
@@ -11498,6 +11967,860 @@ func (ec *executionContext) _APIWeatherTemperatureRange_max(ctx context.Context,
 func (ec *executionContext) fieldContext_APIWeatherTemperatureRange_max(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
 	fc = &graphql.FieldContext{
 		Object:     "APIWeatherTemperatureRange",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityData_time(ctx context.Context, field graphql.CollectedField, obj *AirQualityData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityData_time(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Time, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(string)
+	fc.Result = res
+	return ec.marshalNString2string(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityData_time(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityData_aqi(ctx context.Context, field graphql.CollectedField, obj *AirQualityData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityData_aqi(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Aqi, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityData_aqi(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityData_category(ctx context.Context, field graphql.CollectedField, obj *AirQualityData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityData_category(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Category, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(string)
+	fc.Result = res
+	return ec.marshalNString2string(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityData_category(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityData_pm2_5(ctx context.Context, field graphql.CollectedField, obj *AirQualityData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityData_pm2_5(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Pm2_5, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityData_pm2_5(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityData_pm10(ctx context.Context, field graphql.CollectedField, obj *AirQualityData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityData_pm10(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Pm10, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityData_pm10(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityData_ozone(ctx context.Context, field graphql.CollectedField, obj *AirQualityData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityData_ozone(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Ozone, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityData_ozone(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityData_nitrogenDioxide(ctx context.Context, field graphql.CollectedField, obj *AirQualityData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityData_nitrogenDioxide(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.NitrogenDioxide, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityData_nitrogenDioxide(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityData_sulphurDioxide(ctx context.Context, field graphql.CollectedField, obj *AirQualityData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityData_sulphurDioxide(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.SulphurDioxide, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityData_sulphurDioxide(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityData_carbonMonoxide(ctx context.Context, field graphql.CollectedField, obj *AirQualityData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityData_carbonMonoxide(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.CarbonMonoxide, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityData_carbonMonoxide(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityData_hourly(ctx context.Context, field graphql.CollectedField, obj *AirQualityData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityData_hourly(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Hourly, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.([]*AirQualityHour)
+	fc.Result = res
+	return ec.marshalNAirQualityHour2ᚕᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐAirQualityHourᚄ(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityData_hourly(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "time":
+				return ec.fieldContext_AirQualityHour_time(ctx, field)
+			case "aqi":
+				return ec.fieldContext_AirQualityHour_aqi(ctx, field)
+			case "pm2_5":
+				return ec.fieldContext_AirQualityHour_pm2_5(ctx, field)
+			case "pm10":
+				return ec.fieldContext_AirQualityHour_pm10(ctx, field)
+			case "ozone":
+				return ec.fieldContext_AirQualityHour_ozone(ctx, field)
+			case "nitrogenDioxide":
+				return ec.fieldContext_AirQualityHour_nitrogenDioxide(ctx, field)
+			case "sulphurDioxide":
+				return ec.fieldContext_AirQualityHour_sulphurDioxide(ctx, field)
+			case "carbonMonoxide":
+				return ec.fieldContext_AirQualityHour_carbonMonoxide(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type AirQualityHour", field.Name)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityData_timezone(ctx context.Context, field graphql.CollectedField, obj *AirQualityData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityData_timezone(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Timezone, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(string)
+	fc.Result = res
+	return ec.marshalNString2string(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityData_timezone(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityHour_time(ctx context.Context, field graphql.CollectedField, obj *AirQualityHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityHour_time(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Time, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(string)
+	fc.Result = res
+	return ec.marshalNString2string(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityHour_time(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityHour_aqi(ctx context.Context, field graphql.CollectedField, obj *AirQualityHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityHour_aqi(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Aqi, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityHour_aqi(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityHour_pm2_5(ctx context.Context, field graphql.CollectedField, obj *AirQualityHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityHour_pm2_5(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Pm2_5, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityHour_pm2_5(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityHour_pm10(ctx context.Context, field graphql.CollectedField, obj *AirQualityHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityHour_pm10(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Pm10, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityHour_pm10(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityHour_ozone(ctx context.Context, field graphql.CollectedField, obj *AirQualityHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityHour_ozone(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Ozone, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityHour_ozone(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityHour_nitrogenDioxide(ctx context.Context, field graphql.CollectedField, obj *AirQualityHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityHour_nitrogenDioxide(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.NitrogenDioxide, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityHour_nitrogenDioxide(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityHour_sulphurDioxide(ctx context.Context, field graphql.CollectedField, obj *AirQualityHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityHour_sulphurDioxide(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.SulphurDioxide, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityHour_sulphurDioxide(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _AirQualityHour_carbonMonoxide(ctx context.Context, field graphql.CollectedField, obj *AirQualityHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_AirQualityHour_carbonMonoxide(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.CarbonMonoxide, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_AirQualityHour_carbonMonoxide(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "AirQualityHour",
 		Field:      field,
 		IsMethod:   false,
 		IsResolver: false,
@@ -13530,6 +14853,94 @@ func (ec *executionContext) fieldContext_CurrentWeatherAPIData_isDay(_ context.C
 	return fc, nil
 }
 
+func (ec *executionContext) _CurrentWeatherAPIData_time(ctx context.Context, field graphql.CollectedField, obj *CurrentWeatherAPIData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_CurrentWeatherAPIData_time(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Time, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(string)
+	fc.Result = res
+	return ec.marshalNString2string(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_CurrentWeatherAPIData_time(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "CurrentWeatherAPIData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _CurrentWeatherAPIData_timezone(ctx context.Context, field graphql.CollectedField, obj *CurrentWeatherAPIData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_CurrentWeatherAPIData_timezone(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Timezone, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(string)
+	fc.Result = res
+	return ec.marshalNString2string(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_CurrentWeatherAPIData_timezone(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "CurrentWeatherAPIData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _Earthquake_id(ctx context.Context, field graphql.CollectedField, obj *Earthquake) (ret graphql.Marshaler) {
 	fc, err := ec.fieldContext_Earthquake_id(ctx, field)
 	if err != nil {
@@ -15040,6 +16451,71 @@ func (ec *executionContext) fieldContext_ForecastData_forecast(_ context.Context
 	return fc, nil
 }
 
+func (ec *executionContext) _ForecastData_airQuality(ctx context.Context, field graphql.CollectedField, obj *ForecastData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_ForecastData_airQuality(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.AirQuality, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		return graphql.Null
+	}
+	res := resTmp.(*AirQualityData)
+	fc.Result = res
+	return ec.marshalOAirQualityData2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐAirQualityData(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_ForecastData_airQuality(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "ForecastData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "time":
+				return ec.fieldContext_AirQualityData_time(ctx, field)
+			case "aqi":
+				return ec.fieldContext_AirQualityData_aqi(ctx, field)
+			case "category":
+				return ec.fieldContext_AirQualityData_category(ctx, field)
+			case "pm2_5":
+				return ec.fieldContext_AirQualityData_pm2_5(ctx, field)
+			case "pm10":
+				return ec.fieldContext_AirQualityData_pm10(ctx, field)
+			case "ozone":
+				return ec.fieldContext_AirQualityData_ozone(ctx, field)
+			case "nitrogenDioxide":
+				return ec.fieldContext_AirQualityData_nitrogenDioxide(ctx, field)
+			case "sulphurDioxide":
+				return ec.fieldContext_AirQualityData_sulphurDioxide(ctx, field)
+			case "carbonMonoxide":
+				return ec.fieldContext_AirQualityData_carbonMonoxide(ctx, field)
+			case "hourly":
+				return ec.fieldContext_AirQualityData_hourly(ctx, field)
+			case "timezone":
+				return ec.fieldContext_AirQualityData_timezone(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type AirQualityData", field.Name)
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _ForecastData_meta(ctx context.Context, field graphql.CollectedField, obj *ForecastData) (ret graphql.Marshaler) {
 	fc, err := ec.fieldContext_ForecastData_meta(ctx, field)
 	if err != nil {
@@ -15151,6 +16627,8 @@ func (ec *executionContext) fieldContext_ForecastPayload_days(_ context.Context,
 				return ec.fieldContext_APIForecastDay_wind(ctx, field)
 			case "solarRadiation":
 				return ec.fieldContext_APIForecastDay_solarRadiation(ctx, field)
+			case "hourly":
+				return ec.fieldContext_APIForecastDay_hourly(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type APIForecastDay", field.Name)
 		},
@@ -24792,6 +26270,8 @@ func (ec *executionContext) fieldContext_Query_forecasts(ctx context.Context, fi
 				return ec.fieldContext_ForecastData_location(ctx, field)
 			case "forecast":
 				return ec.fieldContext_ForecastData_forecast(ctx, field)
+			case "airQuality":
+				return ec.fieldContext_ForecastData_airQuality(ctx, field)
 			case "meta":
 				return ec.fieldContext_ForecastData_meta(ctx, field)
 			}
@@ -24855,6 +26335,8 @@ func (ec *executionContext) fieldContext_Query_forecastsLocation(ctx context.Con
 				return ec.fieldContext_ForecastData_location(ctx, field)
 			case "forecast":
 				return ec.fieldContext_ForecastData_forecast(ctx, field)
+			case "airQuality":
+				return ec.fieldContext_ForecastData_airQuality(ctx, field)
 			case "meta":
 				return ec.fieldContext_ForecastData_meta(ctx, field)
 			}
@@ -26472,6 +27954,8 @@ func (ec *executionContext) fieldContext_Query_weather(ctx context.Context, fiel
 				return ec.fieldContext_WeatherAPIData_location(ctx, field)
 			case "current":
 				return ec.fieldContext_WeatherAPIData_current(ctx, field)
+			case "airQuality":
+				return ec.fieldContext_WeatherAPIData_airQuality(ctx, field)
 			case "meta":
 				return ec.fieldContext_WeatherAPIData_meta(ctx, field)
 			case "today":
@@ -26608,6 +28092,8 @@ func (ec *executionContext) fieldContext_Query_weatherForecast(ctx context.Conte
 				return ec.fieldContext_ForecastData_location(ctx, field)
 			case "forecast":
 				return ec.fieldContext_ForecastData_forecast(ctx, field)
+			case "airQuality":
+				return ec.fieldContext_ForecastData_airQuality(ctx, field)
 			case "meta":
 				return ec.fieldContext_ForecastData_meta(ctx, field)
 			}
@@ -26860,6 +28346,10 @@ func (ec *executionContext) fieldContext_Query_weatherLocation(ctx context.Conte
 				return ec.fieldContext_WeatherLocationAPIData_location(ctx, field)
 			case "current":
 				return ec.fieldContext_WeatherLocationAPIData_current(ctx, field)
+			case "today":
+				return ec.fieldContext_WeatherLocationAPIData_today(ctx, field)
+			case "airQuality":
+				return ec.fieldContext_WeatherLocationAPIData_airQuality(ctx, field)
 			case "meta":
 				return ec.fieldContext_WeatherLocationAPIData_meta(ctx, field)
 			}
@@ -33589,6 +35079,56 @@ func (ec *executionContext) fieldContext_TodayWeatherData_temperature(_ context.
 	return fc, nil
 }
 
+func (ec *executionContext) _TodayWeatherData_feelsLike(ctx context.Context, field graphql.CollectedField, obj *TodayWeatherData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_TodayWeatherData_feelsLike(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.FeelsLike, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(*APIForecastFeelsLike)
+	fc.Result = res
+	return ec.marshalNAPIForecastFeelsLike2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐAPIForecastFeelsLike(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_TodayWeatherData_feelsLike(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TodayWeatherData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "min":
+				return ec.fieldContext_APIForecastFeelsLike_min(ctx, field)
+			case "max":
+				return ec.fieldContext_APIForecastFeelsLike_max(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type APIForecastFeelsLike", field.Name)
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _TodayWeatherData_precipitation(ctx context.Context, field graphql.CollectedField, obj *TodayWeatherData) (ret graphql.Marshaler) {
 	fc, err := ec.fieldContext_TodayWeatherData_precipitation(ctx, field)
 	if err != nil {
@@ -33615,9 +35155,9 @@ func (ec *executionContext) _TodayWeatherData_precipitation(ctx context.Context,
 		}
 		return graphql.Null
 	}
-	res := resTmp.(*APIWeatherPrecipitation)
+	res := resTmp.(*APIForecastPrecipitation)
 	fc.Result = res
-	return ec.marshalNAPIWeatherPrecipitation2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐAPIWeatherPrecipitation(ctx, field.Selections, res)
+	return ec.marshalNAPIForecastPrecipitation2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐAPIForecastPrecipitation(ctx, field.Selections, res)
 }
 
 func (ec *executionContext) fieldContext_TodayWeatherData_precipitation(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
@@ -33629,11 +35169,314 @@ func (ec *executionContext) fieldContext_TodayWeatherData_precipitation(_ contex
 		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
 			switch field.Name {
 			case "sum":
-				return ec.fieldContext_APIWeatherPrecipitation_sum(ctx, field)
+				return ec.fieldContext_APIForecastPrecipitation_sum(ctx, field)
+			case "hours":
+				return ec.fieldContext_APIForecastPrecipitation_hours(ctx, field)
 			case "probability":
-				return ec.fieldContext_APIWeatherPrecipitation_probability(ctx, field)
+				return ec.fieldContext_APIForecastPrecipitation_probability(ctx, field)
 			}
-			return nil, fmt.Errorf("no field named %q was found under type APIWeatherPrecipitation", field.Name)
+			return nil, fmt.Errorf("no field named %q was found under type APIForecastPrecipitation", field.Name)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TodayWeatherData_wind(ctx context.Context, field graphql.CollectedField, obj *TodayWeatherData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_TodayWeatherData_wind(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Wind, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(*TodayWeatherWind)
+	fc.Result = res
+	return ec.marshalNTodayWeatherWind2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐTodayWeatherWind(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_TodayWeatherData_wind(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TodayWeatherData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "speedMax":
+				return ec.fieldContext_TodayWeatherWind_speedMax(ctx, field)
+			case "gustsMax":
+				return ec.fieldContext_TodayWeatherWind_gustsMax(ctx, field)
+			case "direction":
+				return ec.fieldContext_TodayWeatherWind_direction(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type TodayWeatherWind", field.Name)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TodayWeatherData_solarRadiation(ctx context.Context, field graphql.CollectedField, obj *TodayWeatherData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_TodayWeatherData_solarRadiation(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.SolarRadiation, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_TodayWeatherData_solarRadiation(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TodayWeatherData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TodayWeatherData_hourly(ctx context.Context, field graphql.CollectedField, obj *TodayWeatherData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_TodayWeatherData_hourly(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Hourly, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		return graphql.Null
+	}
+	res := resTmp.([]*WeatherForecastHour)
+	fc.Result = res
+	return ec.marshalOWeatherForecastHour2ᚕᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐWeatherForecastHourᚄ(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_TodayWeatherData_hourly(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TodayWeatherData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "time":
+				return ec.fieldContext_WeatherForecastHour_time(ctx, field)
+			case "temperature":
+				return ec.fieldContext_WeatherForecastHour_temperature(ctx, field)
+			case "feelsLike":
+				return ec.fieldContext_WeatherForecastHour_feelsLike(ctx, field)
+			case "humidity":
+				return ec.fieldContext_WeatherForecastHour_humidity(ctx, field)
+			case "precipitation":
+				return ec.fieldContext_WeatherForecastHour_precipitation(ctx, field)
+			case "precipitationProbability":
+				return ec.fieldContext_WeatherForecastHour_precipitationProbability(ctx, field)
+			case "weatherCode":
+				return ec.fieldContext_WeatherForecastHour_weatherCode(ctx, field)
+			case "cloudCover":
+				return ec.fieldContext_WeatherForecastHour_cloudCover(ctx, field)
+			case "windSpeed":
+				return ec.fieldContext_WeatherForecastHour_windSpeed(ctx, field)
+			case "windDirection":
+				return ec.fieldContext_WeatherForecastHour_windDirection(ctx, field)
+			case "windGusts":
+				return ec.fieldContext_WeatherForecastHour_windGusts(ctx, field)
+			case "visibility":
+				return ec.fieldContext_WeatherForecastHour_visibility(ctx, field)
+			case "uvIndex":
+				return ec.fieldContext_WeatherForecastHour_uvIndex(ctx, field)
+			case "description":
+				return ec.fieldContext_WeatherForecastHour_description(ctx, field)
+			case "icon":
+				return ec.fieldContext_WeatherForecastHour_icon(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type WeatherForecastHour", field.Name)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TodayWeatherWind_speedMax(ctx context.Context, field graphql.CollectedField, obj *TodayWeatherWind) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_TodayWeatherWind_speedMax(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.SpeedMax, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_TodayWeatherWind_speedMax(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TodayWeatherWind",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TodayWeatherWind_gustsMax(ctx context.Context, field graphql.CollectedField, obj *TodayWeatherWind) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_TodayWeatherWind_gustsMax(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.GustsMax, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_TodayWeatherWind_gustsMax(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TodayWeatherWind",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _TodayWeatherWind_direction(ctx context.Context, field graphql.CollectedField, obj *TodayWeatherWind) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_TodayWeatherWind_direction(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Direction, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(int)
+	fc.Result = res
+	return ec.marshalNInt2int(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_TodayWeatherWind_direction(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "TodayWeatherWind",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
 		},
 	}
 	return fc, nil
@@ -33766,8 +35609,77 @@ func (ec *executionContext) fieldContext_WeatherAPIData_current(_ context.Contex
 				return ec.fieldContext_CurrentWeatherAPIData_icon(ctx, field)
 			case "isDay":
 				return ec.fieldContext_CurrentWeatherAPIData_isDay(ctx, field)
+			case "time":
+				return ec.fieldContext_CurrentWeatherAPIData_time(ctx, field)
+			case "timezone":
+				return ec.fieldContext_CurrentWeatherAPIData_timezone(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type CurrentWeatherAPIData", field.Name)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherAPIData_airQuality(ctx context.Context, field graphql.CollectedField, obj *WeatherAPIData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherAPIData_airQuality(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.AirQuality, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		return graphql.Null
+	}
+	res := resTmp.(*AirQualityData)
+	fc.Result = res
+	return ec.marshalOAirQualityData2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐAirQualityData(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherAPIData_airQuality(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherAPIData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "time":
+				return ec.fieldContext_AirQualityData_time(ctx, field)
+			case "aqi":
+				return ec.fieldContext_AirQualityData_aqi(ctx, field)
+			case "category":
+				return ec.fieldContext_AirQualityData_category(ctx, field)
+			case "pm2_5":
+				return ec.fieldContext_AirQualityData_pm2_5(ctx, field)
+			case "pm10":
+				return ec.fieldContext_AirQualityData_pm10(ctx, field)
+			case "ozone":
+				return ec.fieldContext_AirQualityData_ozone(ctx, field)
+			case "nitrogenDioxide":
+				return ec.fieldContext_AirQualityData_nitrogenDioxide(ctx, field)
+			case "sulphurDioxide":
+				return ec.fieldContext_AirQualityData_sulphurDioxide(ctx, field)
+			case "carbonMonoxide":
+				return ec.fieldContext_AirQualityData_carbonMonoxide(ctx, field)
+			case "hourly":
+				return ec.fieldContext_AirQualityData_hourly(ctx, field)
+			case "timezone":
+				return ec.fieldContext_AirQualityData_timezone(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type AirQualityData", field.Name)
 		},
 	}
 	return fc, nil
@@ -33873,8 +35785,16 @@ func (ec *executionContext) fieldContext_WeatherAPIData_today(_ context.Context,
 				return ec.fieldContext_TodayWeatherData_icon(ctx, field)
 			case "temperature":
 				return ec.fieldContext_TodayWeatherData_temperature(ctx, field)
+			case "feelsLike":
+				return ec.fieldContext_TodayWeatherData_feelsLike(ctx, field)
 			case "precipitation":
 				return ec.fieldContext_TodayWeatherData_precipitation(ctx, field)
+			case "wind":
+				return ec.fieldContext_TodayWeatherData_wind(ctx, field)
+			case "solarRadiation":
+				return ec.fieldContext_TodayWeatherData_solarRadiation(ctx, field)
+			case "hourly":
+				return ec.fieldContext_TodayWeatherData_hourly(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type TodayWeatherData", field.Name)
 		},
@@ -34486,6 +36406,660 @@ func (ec *executionContext) fieldContext_WeatherAlertsAPIData_lastUpdate(_ conte
 	return fc, nil
 }
 
+func (ec *executionContext) _WeatherForecastHour_time(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_time(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Time, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(string)
+	fc.Result = res
+	return ec.marshalNString2string(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_time(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_temperature(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_temperature(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Temperature, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_temperature(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_feelsLike(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_feelsLike(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.FeelsLike, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_feelsLike(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_humidity(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_humidity(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Humidity, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(int)
+	fc.Result = res
+	return ec.marshalNInt2int(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_humidity(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_precipitation(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_precipitation(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Precipitation, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_precipitation(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_precipitationProbability(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_precipitationProbability(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.PrecipitationProbability, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(int)
+	fc.Result = res
+	return ec.marshalNInt2int(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_precipitationProbability(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_weatherCode(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_weatherCode(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.WeatherCode, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(int)
+	fc.Result = res
+	return ec.marshalNInt2int(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_weatherCode(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_cloudCover(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_cloudCover(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.CloudCover, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(int)
+	fc.Result = res
+	return ec.marshalNInt2int(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_cloudCover(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_windSpeed(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_windSpeed(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.WindSpeed, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_windSpeed(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_windDirection(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_windDirection(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.WindDirection, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(int)
+	fc.Result = res
+	return ec.marshalNInt2int(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_windDirection(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Int does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_windGusts(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_windGusts(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.WindGusts, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_windGusts(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_visibility(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_visibility(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Visibility, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_visibility(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_uvIndex(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_uvIndex(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.UvIndex, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		if !graphql.HasFieldError(ctx, fc) {
+			ec.Errorf(ctx, "must not be null")
+		}
+		return graphql.Null
+	}
+	res := resTmp.(float64)
+	fc.Result = res
+	return ec.marshalNFloat2float64(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_uvIndex(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type Float does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_description(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_description(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Description, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		return graphql.Null
+	}
+	res := resTmp.(*string)
+	fc.Result = res
+	return ec.marshalOString2ᚖstring(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_description(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherForecastHour_icon(ctx context.Context, field graphql.CollectedField, obj *WeatherForecastHour) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherForecastHour_icon(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Icon, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		return graphql.Null
+	}
+	res := resTmp.(*string)
+	fc.Result = res
+	return ec.marshalOString2ᚖstring(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherForecastHour_icon(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherForecastHour",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			return nil, errors.New("field of type String does not have child fields")
+		},
+	}
+	return fc, nil
+}
+
 func (ec *executionContext) _WeatherHistoryAPIData_historical(ctx context.Context, field graphql.CollectedField, obj *WeatherHistoryAPIData) (ret graphql.Marshaler) {
 	fc, err := ec.fieldContext_WeatherHistoryAPIData_historical(ctx, field)
 	if err != nil {
@@ -34811,8 +37385,140 @@ func (ec *executionContext) fieldContext_WeatherLocationAPIData_current(_ contex
 				return ec.fieldContext_CurrentWeatherAPIData_icon(ctx, field)
 			case "isDay":
 				return ec.fieldContext_CurrentWeatherAPIData_isDay(ctx, field)
+			case "time":
+				return ec.fieldContext_CurrentWeatherAPIData_time(ctx, field)
+			case "timezone":
+				return ec.fieldContext_CurrentWeatherAPIData_timezone(ctx, field)
 			}
 			return nil, fmt.Errorf("no field named %q was found under type CurrentWeatherAPIData", field.Name)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherLocationAPIData_today(ctx context.Context, field graphql.CollectedField, obj *WeatherLocationAPIData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherLocationAPIData_today(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.Today, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		return graphql.Null
+	}
+	res := resTmp.(*TodayWeatherData)
+	fc.Result = res
+	return ec.marshalOTodayWeatherData2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐTodayWeatherData(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherLocationAPIData_today(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherLocationAPIData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "date":
+				return ec.fieldContext_TodayWeatherData_date(ctx, field)
+			case "weatherCode":
+				return ec.fieldContext_TodayWeatherData_weatherCode(ctx, field)
+			case "description":
+				return ec.fieldContext_TodayWeatherData_description(ctx, field)
+			case "icon":
+				return ec.fieldContext_TodayWeatherData_icon(ctx, field)
+			case "temperature":
+				return ec.fieldContext_TodayWeatherData_temperature(ctx, field)
+			case "feelsLike":
+				return ec.fieldContext_TodayWeatherData_feelsLike(ctx, field)
+			case "precipitation":
+				return ec.fieldContext_TodayWeatherData_precipitation(ctx, field)
+			case "wind":
+				return ec.fieldContext_TodayWeatherData_wind(ctx, field)
+			case "solarRadiation":
+				return ec.fieldContext_TodayWeatherData_solarRadiation(ctx, field)
+			case "hourly":
+				return ec.fieldContext_TodayWeatherData_hourly(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type TodayWeatherData", field.Name)
+		},
+	}
+	return fc, nil
+}
+
+func (ec *executionContext) _WeatherLocationAPIData_airQuality(ctx context.Context, field graphql.CollectedField, obj *WeatherLocationAPIData) (ret graphql.Marshaler) {
+	fc, err := ec.fieldContext_WeatherLocationAPIData_airQuality(ctx, field)
+	if err != nil {
+		return graphql.Null
+	}
+	ctx = graphql.WithFieldContext(ctx, fc)
+	defer func() {
+		if r := recover(); r != nil {
+			ec.Error(ctx, ec.Recover(ctx, r))
+			ret = graphql.Null
+		}
+	}()
+	resTmp, err := ec.ResolverMiddleware(ctx, func(rctx context.Context) (interface{}, error) {
+		ctx = rctx // use context from middleware stack in children
+		return obj.AirQuality, nil
+	})
+	if err != nil {
+		ec.Error(ctx, err)
+		return graphql.Null
+	}
+	if resTmp == nil {
+		return graphql.Null
+	}
+	res := resTmp.(*AirQualityData)
+	fc.Result = res
+	return ec.marshalOAirQualityData2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐAirQualityData(ctx, field.Selections, res)
+}
+
+func (ec *executionContext) fieldContext_WeatherLocationAPIData_airQuality(_ context.Context, field graphql.CollectedField) (fc *graphql.FieldContext, err error) {
+	fc = &graphql.FieldContext{
+		Object:     "WeatherLocationAPIData",
+		Field:      field,
+		IsMethod:   false,
+		IsResolver: false,
+		Child: func(ctx context.Context, field graphql.CollectedField) (*graphql.FieldContext, error) {
+			switch field.Name {
+			case "time":
+				return ec.fieldContext_AirQualityData_time(ctx, field)
+			case "aqi":
+				return ec.fieldContext_AirQualityData_aqi(ctx, field)
+			case "category":
+				return ec.fieldContext_AirQualityData_category(ctx, field)
+			case "pm2_5":
+				return ec.fieldContext_AirQualityData_pm2_5(ctx, field)
+			case "pm10":
+				return ec.fieldContext_AirQualityData_pm10(ctx, field)
+			case "ozone":
+				return ec.fieldContext_AirQualityData_ozone(ctx, field)
+			case "nitrogenDioxide":
+				return ec.fieldContext_AirQualityData_nitrogenDioxide(ctx, field)
+			case "sulphurDioxide":
+				return ec.fieldContext_AirQualityData_sulphurDioxide(ctx, field)
+			case "carbonMonoxide":
+				return ec.fieldContext_AirQualityData_carbonMonoxide(ctx, field)
+			case "hourly":
+				return ec.fieldContext_AirQualityData_hourly(ctx, field)
+			case "timezone":
+				return ec.fieldContext_AirQualityData_timezone(ctx, field)
+			}
+			return nil, fmt.Errorf("no field named %q was found under type AirQualityData", field.Name)
 		},
 	}
 	return fc, nil
@@ -38289,6 +40995,8 @@ func (ec *executionContext) _APIForecastDay(ctx context.Context, sel ast.Selecti
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "hourly":
+			out.Values[i] = ec._APIForecastDay_hourly(ctx, field, obj)
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -38734,6 +41442,169 @@ func (ec *executionContext) _APIWeatherTemperatureRange(ctx context.Context, sel
 			}
 		case "max":
 			out.Values[i] = ec._APIWeatherTemperatureRange_max(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var airQualityDataImplementors = []string{"AirQualityData"}
+
+func (ec *executionContext) _AirQualityData(ctx context.Context, sel ast.SelectionSet, obj *AirQualityData) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, airQualityDataImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("AirQualityData")
+		case "time":
+			out.Values[i] = ec._AirQualityData_time(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "aqi":
+			out.Values[i] = ec._AirQualityData_aqi(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "category":
+			out.Values[i] = ec._AirQualityData_category(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "pm2_5":
+			out.Values[i] = ec._AirQualityData_pm2_5(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "pm10":
+			out.Values[i] = ec._AirQualityData_pm10(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "ozone":
+			out.Values[i] = ec._AirQualityData_ozone(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "nitrogenDioxide":
+			out.Values[i] = ec._AirQualityData_nitrogenDioxide(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "sulphurDioxide":
+			out.Values[i] = ec._AirQualityData_sulphurDioxide(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "carbonMonoxide":
+			out.Values[i] = ec._AirQualityData_carbonMonoxide(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "hourly":
+			out.Values[i] = ec._AirQualityData_hourly(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "timezone":
+			out.Values[i] = ec._AirQualityData_timezone(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var airQualityHourImplementors = []string{"AirQualityHour"}
+
+func (ec *executionContext) _AirQualityHour(ctx context.Context, sel ast.SelectionSet, obj *AirQualityHour) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, airQualityHourImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("AirQualityHour")
+		case "time":
+			out.Values[i] = ec._AirQualityHour_time(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "aqi":
+			out.Values[i] = ec._AirQualityHour_aqi(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "pm2_5":
+			out.Values[i] = ec._AirQualityHour_pm2_5(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "pm10":
+			out.Values[i] = ec._AirQualityHour_pm10(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "ozone":
+			out.Values[i] = ec._AirQualityHour_ozone(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "nitrogenDioxide":
+			out.Values[i] = ec._AirQualityHour_nitrogenDioxide(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "sulphurDioxide":
+			out.Values[i] = ec._AirQualityHour_sulphurDioxide(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "carbonMonoxide":
+			out.Values[i] = ec._AirQualityHour_carbonMonoxide(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -39237,6 +42108,16 @@ func (ec *executionContext) _CurrentWeatherAPIData(ctx context.Context, sel ast.
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "time":
+			out.Values[i] = ec._CurrentWeatherAPIData_time(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "timezone":
+			out.Values[i] = ec._CurrentWeatherAPIData_timezone(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -39549,6 +42430,8 @@ func (ec *executionContext) _ForecastData(ctx context.Context, sel ast.Selection
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "airQuality":
+			out.Values[i] = ec._ForecastData_airQuality(ctx, field, obj)
 		case "meta":
 			out.Values[i] = ec._ForecastData_meta(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -44452,8 +47335,74 @@ func (ec *executionContext) _TodayWeatherData(ctx context.Context, sel ast.Selec
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "feelsLike":
+			out.Values[i] = ec._TodayWeatherData_feelsLike(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
 		case "precipitation":
 			out.Values[i] = ec._TodayWeatherData_precipitation(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "wind":
+			out.Values[i] = ec._TodayWeatherData_wind(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "solarRadiation":
+			out.Values[i] = ec._TodayWeatherData_solarRadiation(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "hourly":
+			out.Values[i] = ec._TodayWeatherData_hourly(ctx, field, obj)
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var todayWeatherWindImplementors = []string{"TodayWeatherWind"}
+
+func (ec *executionContext) _TodayWeatherWind(ctx context.Context, sel ast.SelectionSet, obj *TodayWeatherWind) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, todayWeatherWindImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("TodayWeatherWind")
+		case "speedMax":
+			out.Values[i] = ec._TodayWeatherWind_speedMax(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "gustsMax":
+			out.Values[i] = ec._TodayWeatherWind_gustsMax(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "direction":
+			out.Values[i] = ec._TodayWeatherWind_direction(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
@@ -44501,6 +47450,8 @@ func (ec *executionContext) _WeatherAPIData(ctx context.Context, sel ast.Selecti
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "airQuality":
+			out.Values[i] = ec._WeatherAPIData_airQuality(ctx, field, obj)
 		case "meta":
 			out.Values[i] = ec._WeatherAPIData_meta(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -44577,6 +47528,109 @@ func (ec *executionContext) _WeatherAlertsAPIData(ctx context.Context, sel ast.S
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		default:
+			panic("unknown field " + strconv.Quote(field.Name))
+		}
+	}
+	out.Dispatch(ctx)
+	if out.Invalids > 0 {
+		return graphql.Null
+	}
+
+	atomic.AddInt32(&ec.deferred, int32(len(deferred)))
+
+	for label, dfs := range deferred {
+		ec.processDeferredGroup(graphql.DeferredGroup{
+			Label:    label,
+			Path:     graphql.GetPath(ctx),
+			FieldSet: dfs,
+			Context:  ctx,
+		})
+	}
+
+	return out
+}
+
+var weatherForecastHourImplementors = []string{"WeatherForecastHour"}
+
+func (ec *executionContext) _WeatherForecastHour(ctx context.Context, sel ast.SelectionSet, obj *WeatherForecastHour) graphql.Marshaler {
+	fields := graphql.CollectFields(ec.OperationContext, sel, weatherForecastHourImplementors)
+
+	out := graphql.NewFieldSet(fields)
+	deferred := make(map[string]*graphql.FieldSet)
+	for i, field := range fields {
+		switch field.Name {
+		case "__typename":
+			out.Values[i] = graphql.MarshalString("WeatherForecastHour")
+		case "time":
+			out.Values[i] = ec._WeatherForecastHour_time(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "temperature":
+			out.Values[i] = ec._WeatherForecastHour_temperature(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "feelsLike":
+			out.Values[i] = ec._WeatherForecastHour_feelsLike(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "humidity":
+			out.Values[i] = ec._WeatherForecastHour_humidity(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "precipitation":
+			out.Values[i] = ec._WeatherForecastHour_precipitation(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "precipitationProbability":
+			out.Values[i] = ec._WeatherForecastHour_precipitationProbability(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "weatherCode":
+			out.Values[i] = ec._WeatherForecastHour_weatherCode(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "cloudCover":
+			out.Values[i] = ec._WeatherForecastHour_cloudCover(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "windSpeed":
+			out.Values[i] = ec._WeatherForecastHour_windSpeed(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "windDirection":
+			out.Values[i] = ec._WeatherForecastHour_windDirection(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "windGusts":
+			out.Values[i] = ec._WeatherForecastHour_windGusts(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "visibility":
+			out.Values[i] = ec._WeatherForecastHour_visibility(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "uvIndex":
+			out.Values[i] = ec._WeatherForecastHour_uvIndex(ctx, field, obj)
+			if out.Values[i] == graphql.Null {
+				out.Invalids++
+			}
+		case "description":
+			out.Values[i] = ec._WeatherForecastHour_description(ctx, field, obj)
+		case "icon":
+			out.Values[i] = ec._WeatherForecastHour_icon(ctx, field, obj)
 		default:
 			panic("unknown field " + strconv.Quote(field.Name))
 		}
@@ -44709,6 +47763,10 @@ func (ec *executionContext) _WeatherLocationAPIData(ctx context.Context, sel ast
 			if out.Values[i] == graphql.Null {
 				out.Invalids++
 			}
+		case "today":
+			out.Values[i] = ec._WeatherLocationAPIData_today(ctx, field, obj)
+		case "airQuality":
+			out.Values[i] = ec._WeatherLocationAPIData_airQuality(ctx, field, obj)
 		case "meta":
 			out.Values[i] = ec._WeatherLocationAPIData_meta(ctx, field, obj)
 			if out.Values[i] == graphql.Null {
@@ -45622,16 +48680,6 @@ func (ec *executionContext) marshalNAPIWeatherMeta2ᚖgithubᚗcomᚋwebappsgo�
 	return ec._APIWeatherMeta(ctx, sel, v)
 }
 
-func (ec *executionContext) marshalNAPIWeatherPrecipitation2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐAPIWeatherPrecipitation(ctx context.Context, sel ast.SelectionSet, v *APIWeatherPrecipitation) graphql.Marshaler {
-	if v == nil {
-		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
-			ec.Errorf(ctx, "the requested element is null which the schema does not allow")
-		}
-		return graphql.Null
-	}
-	return ec._APIWeatherPrecipitation(ctx, sel, v)
-}
-
 func (ec *executionContext) marshalNAPIWeatherTemperatureRange2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐAPIWeatherTemperatureRange(ctx context.Context, sel ast.SelectionSet, v *APIWeatherTemperatureRange) graphql.Marshaler {
 	if v == nil {
 		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
@@ -45640,6 +48688,60 @@ func (ec *executionContext) marshalNAPIWeatherTemperatureRange2ᚖgithubᚗcom�
 		return graphql.Null
 	}
 	return ec._APIWeatherTemperatureRange(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalNAirQualityHour2ᚕᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐAirQualityHourᚄ(ctx context.Context, sel ast.SelectionSet, v []*AirQualityHour) graphql.Marshaler {
+	ret := make(graphql.Array, len(v))
+	var wg sync.WaitGroup
+	isLen1 := len(v) == 1
+	if !isLen1 {
+		wg.Add(len(v))
+	}
+	for i := range v {
+		i := i
+		fc := &graphql.FieldContext{
+			Index:  &i,
+			Result: &v[i],
+		}
+		ctx := graphql.WithFieldContext(ctx, fc)
+		f := func(i int) {
+			defer func() {
+				if r := recover(); r != nil {
+					ec.Error(ctx, ec.Recover(ctx, r))
+					ret = nil
+				}
+			}()
+			if !isLen1 {
+				defer wg.Done()
+			}
+			ret[i] = ec.marshalNAirQualityHour2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐAirQualityHour(ctx, sel, v[i])
+		}
+		if isLen1 {
+			f(i)
+		} else {
+			go f(i)
+		}
+
+	}
+	wg.Wait()
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
+}
+
+func (ec *executionContext) marshalNAirQualityHour2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐAirQualityHour(ctx context.Context, sel ast.SelectionSet, v *AirQualityHour) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			ec.Errorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._AirQualityHour(ctx, sel, v)
 }
 
 func (ec *executionContext) unmarshalNAny2interface(ctx context.Context, v interface{}) (interface{}, error) {
@@ -47404,6 +50506,16 @@ func (ec *executionContext) marshalNTime2timeᚐTime(ctx context.Context, sel as
 	return res
 }
 
+func (ec *executionContext) marshalNTodayWeatherWind2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐTodayWeatherWind(ctx context.Context, sel ast.SelectionSet, v *TodayWeatherWind) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			ec.Errorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._TodayWeatherWind(ctx, sel, v)
+}
+
 func (ec *executionContext) marshalNWeatherAPIData2githubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐWeatherAPIData(ctx context.Context, sel ast.SelectionSet, v WeatherAPIData) graphql.Marshaler {
 	return ec._WeatherAPIData(ctx, sel, &v)
 }
@@ -47430,6 +50542,16 @@ func (ec *executionContext) marshalNWeatherAlertsAPIData2ᚖgithubᚗcomᚋwebap
 		return graphql.Null
 	}
 	return ec._WeatherAlertsAPIData(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalNWeatherForecastHour2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐWeatherForecastHour(ctx context.Context, sel ast.SelectionSet, v *WeatherForecastHour) graphql.Marshaler {
+	if v == nil {
+		if !graphql.HasFieldError(ctx, graphql.GetFieldContext(ctx)) {
+			ec.Errorf(ctx, "the requested element is null which the schema does not allow")
+		}
+		return graphql.Null
+	}
+	return ec._WeatherForecastHour(ctx, sel, v)
 }
 
 func (ec *executionContext) marshalNWeatherHistoryAPIData2githubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐWeatherHistoryAPIData(ctx context.Context, sel ast.SelectionSet, v WeatherHistoryAPIData) graphql.Marshaler {
@@ -47771,6 +50893,13 @@ func (ec *executionContext) marshalN__TypeKind2string(ctx context.Context, sel a
 	return res
 }
 
+func (ec *executionContext) marshalOAirQualityData2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐAirQualityData(ctx context.Context, sel ast.SelectionSet, v *AirQualityData) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	return ec._AirQualityData(ctx, sel, v)
+}
+
 func (ec *executionContext) unmarshalOAny2interface(ctx context.Context, v interface{}) (interface{}, error) {
 	if v == nil {
 		return nil, nil
@@ -48056,6 +51185,53 @@ func (ec *executionContext) marshalOTodayWeatherData2ᚖgithubᚗcomᚋwebappsgo
 		return graphql.Null
 	}
 	return ec._TodayWeatherData(ctx, sel, v)
+}
+
+func (ec *executionContext) marshalOWeatherForecastHour2ᚕᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐWeatherForecastHourᚄ(ctx context.Context, sel ast.SelectionSet, v []*WeatherForecastHour) graphql.Marshaler {
+	if v == nil {
+		return graphql.Null
+	}
+	ret := make(graphql.Array, len(v))
+	var wg sync.WaitGroup
+	isLen1 := len(v) == 1
+	if !isLen1 {
+		wg.Add(len(v))
+	}
+	for i := range v {
+		i := i
+		fc := &graphql.FieldContext{
+			Index:  &i,
+			Result: &v[i],
+		}
+		ctx := graphql.WithFieldContext(ctx, fc)
+		f := func(i int) {
+			defer func() {
+				if r := recover(); r != nil {
+					ec.Error(ctx, ec.Recover(ctx, r))
+					ret = nil
+				}
+			}()
+			if !isLen1 {
+				defer wg.Done()
+			}
+			ret[i] = ec.marshalNWeatherForecastHour2ᚖgithubᚗcomᚋwebappsgoᚋwthrᚋsrcᚋgraphqlᚐWeatherForecastHour(ctx, sel, v[i])
+		}
+		if isLen1 {
+			f(i)
+		} else {
+			go f(i)
+		}
+
+	}
+	wg.Wait()
+
+	for _, e := range ret {
+		if e == graphql.Null {
+			return graphql.Null
+		}
+	}
+
+	return ret
 }
 
 func (ec *executionContext) marshalO__EnumValue2ᚕgithubᚗcomᚋ99designsᚋgqlgenᚋgraphqlᚋintrospectionᚐEnumValueᚄ(ctx context.Context, sel ast.SelectionSet, v []introspection.EnumValue) graphql.Marshaler {

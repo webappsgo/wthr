@@ -423,6 +423,39 @@ func TestMarshalOpenAPIDescribesEarthquakeFeedUnavailable(t *testing.T) {
 	}
 }
 
+func TestMarshalOpenAPIDescribesClusterJoinVersionConflict(t *testing.T) {
+	data, err := marshalOpenAPI([]Route{{Method: "POST", Path: "/api/{api_version}/server/{admin_path}/nodes/join"}})
+	if err != nil {
+		t.Fatalf("marshalOpenAPI: %v", err)
+	}
+	var document struct {
+		Paths map[string]map[string]map[string]interface{} `json:"paths"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatalf("decode OpenAPI document: %v", err)
+	}
+	operation := document.Paths["/api/{api_version}/server/{admin_path}/nodes/join"]["post"]
+	responses, ok := operation["responses"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("responses = %#v", operation["responses"])
+	}
+	response, ok := responses["409"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("409 response = %#v, want documented version conflict", responses["409"])
+	}
+	if response["description"] != "Joining node version does not match this cluster node" {
+		t.Fatalf("409 description = %#v", response["description"])
+	}
+	requestBody := operation["requestBody"].(map[string]interface{})
+	content := requestBody["content"].(map[string]interface{})
+	jsonContent := content["application/json"].(map[string]interface{})
+	schema := jsonContent["schema"].(map[string]interface{})
+	required, ok := schema["required"].([]interface{})
+	if !ok || !reflect.DeepEqual(required, []interface{}{"version", "hostname"}) {
+		t.Fatalf("cluster join required fields = %#v", required)
+	}
+}
+
 func TestMarshalOpenAPIRequiresSetupBearerToken(t *testing.T) {
 	data, err := marshalOpenAPI([]Route{{Method: "POST", Path: "/api/{api_version}/server/{admin_path}/setup/totp/setup"}})
 	if err != nil {

@@ -884,7 +884,10 @@ Create a join token with `{"hostname":"node2.example.com","label":"optional oper
 The hostname is required and bound to the token. The response includes the token, hostname, label,
 and expiry; the token value is returned once and only its hash is stored in `cluster_join_tokens`.
 The join request itself contains only `token`, `version`, and `hostname`; identity is read from
-the joining node's local Node Identity settings after bootstrap.
+the joining node's local Node Identity settings after bootstrap. A cluster API key can instead be
+sent as a Bearer token for unattended enrollment.
+The joining node's version must exactly match the version of the node receiving the request. A
+mismatch returns `409 CONFLICT` with `VERSION_MISMATCH` before the one-time token is consumed.
 
 ## Content Negotiation
 

@@ -20,6 +20,9 @@ import (
 )
 
 func TestJoinHandlerRejectsInvalidRequests(t *testing.T) {
+	previousVersion := joinClientVersion
+	SetJoinClientVersion("1.0.0")
+	t.Cleanup(func() { SetJoinClientVersion(previousVersion) })
 	handler := JoinHandler(nil)
 	tests := []struct {
 		name       string
@@ -27,12 +30,14 @@ func TestJoinHandlerRejectsInvalidRequests(t *testing.T) {
 		remoteAddr string
 		body       string
 		wantStatus int
+		wantCode   string
 	}{
 		{name: "method", method: http.MethodGet, remoteAddr: "127.0.0.1:1234", wantStatus: http.StatusMethodNotAllowed},
 		{name: "requires tls", method: http.MethodPost, remoteAddr: "192.0.2.1:1234", body: `{}`, wantStatus: http.StatusUpgradeRequired},
 		{name: "malformed json", method: http.MethodPost, remoteAddr: "127.0.0.1:1234", body: `{`, wantStatus: http.StatusBadRequest},
 		{name: "identity is not accepted", method: http.MethodPost, remoteAddr: "127.0.0.1:1234", body: `{"token":"bad","node_id":"node-1"}`, wantStatus: http.StatusBadRequest},
 		{name: "invalid token", method: http.MethodPost, remoteAddr: "127.0.0.1:1234", body: `{"token":"bad","version":"1.0.0","hostname":"node.example.test"}`, wantStatus: http.StatusUnauthorized},
+		{name: "version mismatch", method: http.MethodPost, remoteAddr: "127.0.0.1:1234", body: `{"token":"bad","version":"2.0.0","hostname":"node.example.test"}`, wantStatus: http.StatusConflict, wantCode: "VERSION_MISMATCH"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -42,6 +47,9 @@ func TestJoinHandlerRejectsInvalidRequests(t *testing.T) {
 			handler(response, req)
 			if response.Code != test.wantStatus {
 				t.Fatalf("JoinHandler status = %d, want %d; body=%s", response.Code, test.wantStatus, response.Body.String())
+			}
+			if test.wantCode != "" && !strings.Contains(response.Body.String(), `"error":"`+test.wantCode+`"`) {
+				t.Fatalf("JoinHandler error = %s, want code %q", response.Body.String(), test.wantCode)
 			}
 		})
 	}

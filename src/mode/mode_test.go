@@ -47,6 +47,12 @@ func TestIsAppModeDev(t *testing.T) {
 	if IsAppModeProd() {
 		t.Error("IsAppModeProd() should return false when mode is development")
 	}
+	SetAppMode("debug")
+	if !IsAppModeDev() {
+		t.Error("IsAppModeDev() should return true when mode is debug")
+	}
+	SetAppMode("production")
+	SetDebugEnabled(false)
 }
 
 func TestIsAppModeProd(t *testing.T) {

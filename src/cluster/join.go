@@ -625,6 +625,10 @@ func JoinHandler(db *database.Store) http.HandlerFunc {
 			writeJoinError(w, http.StatusBadRequest, "BAD_REQUEST", "version and a valid hostname are required")
 			return
 		}
+		if request.Version != joinClientVersion {
+			writeJoinError(w, http.StatusConflict, "VERSION_MISMATCH", "joining node must run the version of this cluster node")
+			return
+		}
 		request.Hostname = hostname
 		apiKey := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		automated := request.Token == "" && ClusterAPIKeyMatches(r.Context(), db, apiKey)

@@ -79,9 +79,9 @@ func GetCurrentAppMode() AppMode {
 	return currentMode
 }
 
-// IsAppModeDev returns true if in development mode
+// IsAppModeDev returns true in development and debug modes.
 func IsAppModeDev() bool {
-	return currentMode == Development
+	return currentMode == Development || currentMode == Debug
 }
 
 // IsAppModeProd returns true if in production mode

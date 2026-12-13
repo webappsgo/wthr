@@ -7,7 +7,10 @@
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "terms.page_title"}}</h1></header>
 
     {{if .operator_terms}}
-    <section >{{.operator_terms}}</section>
+    <section class="section-card" aria-labelledby="terms-operator-content">
+        <h2 id="terms-operator-content">{{t .server.Lang "terms.operator_content_heading"}}</h2>
+        {{.operator_terms}}
+    </section>
     {{else}}
     <section class="section-card" aria-labelledby="terms-card-8">
         <h2 class="text-muted" id="terms-card-8">{{t .server.Lang "terms.acceptance_title"}}</h2>

@@ -209,6 +209,7 @@ func (h *APIHandler) GetWeather(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		forecast = &service.Forecast{Days: []service.ForecastDay{}}
 	}
+	airQuality, _ := h.weatherService.GetAirQualityContext(r.Context(), enhanced.Latitude, enhanced.Longitude)
 
 	// Build response
 	response := map[string]interface{}{
@@ -236,6 +237,8 @@ func (h *APIHandler) GetWeather(w http.ResponseWriter, r *http.Request) {
 			"description":   h.weatherService.GetWeatherDescription(current.WeatherCode),
 			"icon":          h.weatherService.GetWeatherIcon(current.WeatherCode, current.IsDay == 1),
 			"isDay":         current.IsDay,
+			"time":          current.Time,
+			"timezone":      current.Timezone,
 		},
 		"meta": map[string]interface{}{
 			"source":      "Open-Meteo",
@@ -243,6 +246,9 @@ func (h *APIHandler) GetWeather(w http.ResponseWriter, r *http.Request) {
 			"api_version": "1.0",
 			"units":       units,
 		},
+	}
+	if airQuality != nil {
+		response["airQuality"] = airQuality
 	}
 
 	// Add today forecast if available
@@ -261,6 +267,10 @@ func (h *APIHandler) GetWeather(w http.ResponseWriter, r *http.Request) {
 				"sum":         day.Precipitation,
 				"probability": day.PrecipitationProbability,
 			},
+			"feelsLike":      map[string]interface{}{"min": day.FeelsLikeMin, "max": day.FeelsLikeMax},
+			"wind":           map[string]interface{}{"speedMax": day.WindSpeedMax, "gustsMax": day.WindGustsMax, "direction": day.WindDirection},
+			"solarRadiation": day.SolarRadiation,
+			"hourly":         day.Hourly,
 		}
 	}
 
@@ -297,8 +307,13 @@ func (h *APIHandler) GetWeatherByLocation(w http.ResponseWriter, r *http.Request
 		RespondError(w, r, http.StatusInternalServerError, "WEATHER_ERROR", err.Error())
 		return
 	}
+	forecast, forecastErr := h.weatherService.GetForecastContext(r.Context(), enhanced.Latitude, enhanced.Longitude, 1, units)
+	if forecastErr != nil {
+		forecast = &service.Forecast{Days: []service.ForecastDay{}}
+	}
+	airQuality, _ := h.weatherService.GetAirQualityContext(r.Context(), enhanced.Latitude, enhanced.Longitude)
 
-	RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{
+	response := map[string]interface{}{
 		"location": map[string]interface{}{
 			"name":        enhanced.Name,
 			"shortName":   enhanced.ShortName,
@@ -323,6 +338,8 @@ func (h *APIHandler) GetWeatherByLocation(w http.ResponseWriter, r *http.Request
 			"description":   h.weatherService.GetWeatherDescription(current.WeatherCode),
 			"icon":          h.weatherService.GetWeatherIcon(current.WeatherCode, current.IsDay == 1),
 			"isDay":         current.IsDay,
+			"time":          current.Time,
+			"timezone":      current.Timezone,
 		},
 		"meta": map[string]interface{}{
 			"source":      "Open-Meteo",
@@ -330,7 +347,26 @@ func (h *APIHandler) GetWeatherByLocation(w http.ResponseWriter, r *http.Request
 			"api_version": "1.0",
 			"units":       units,
 		},
-	})
+	}
+	if len(forecast.Days) > 0 {
+		day := forecast.Days[0]
+		response["today"] = map[string]interface{}{
+			"date":           day.Date,
+			"weatherCode":    day.WeatherCode,
+			"description":    h.weatherService.GetWeatherDescription(day.WeatherCode),
+			"icon":           h.weatherService.GetWeatherIcon(day.WeatherCode, true),
+			"temperature":    map[string]interface{}{"min": day.TempMin, "max": day.TempMax},
+			"feelsLike":      map[string]interface{}{"min": day.FeelsLikeMin, "max": day.FeelsLikeMax},
+			"precipitation":  map[string]interface{}{"sum": day.Precipitation, "hours": day.PrecipitationHours, "probability": day.PrecipitationProbability},
+			"wind":           map[string]interface{}{"speedMax": day.WindSpeedMax, "gustsMax": day.WindGustsMax, "direction": day.WindDirection},
+			"solarRadiation": day.SolarRadiation,
+			"hourly":         day.Hourly,
+		}
+	}
+	if airQuality != nil {
+		response["airQuality"] = airQuality
+	}
+	RespondNegotiatedData(w, r, http.StatusOK, response)
 }
 
 // GetForecast returns multi-day forecast (GET /api/v1/forecast)
@@ -430,6 +466,7 @@ func (h *APIHandler) GetForecast(w http.ResponseWriter, r *http.Request) {
 		RespondError(w, r, http.StatusInternalServerError, "FORECAST_ERROR", err.Error())
 		return
 	}
+	airQuality, _ := h.weatherService.GetAirQualityContext(r.Context(), enhanced.Latitude, enhanced.Longitude)
 
 	// Build forecast response
 	forecastDays := make([]map[string]interface{}, len(forecast.Days))
@@ -458,6 +495,7 @@ func (h *APIHandler) GetForecast(w http.ResponseWriter, r *http.Request) {
 				"direction": day.WindDirection,
 			},
 			"solarRadiation": day.SolarRadiation,
+			"hourly":         day.Hourly,
 		}
 	}
 
@@ -475,6 +513,7 @@ func (h *APIHandler) GetForecast(w http.ResponseWriter, r *http.Request) {
 		"forecast": map[string]interface{}{
 			"days": forecastDays,
 		},
+		"airQuality": airQuality,
 		"meta": map[string]interface{}{
 			"source":      "Open-Meteo",
 			"timestamp":   util.Now(),
@@ -523,6 +562,7 @@ func (h *APIHandler) GetForecastByLocation(w http.ResponseWriter, r *http.Reques
 		RespondError(w, r, http.StatusInternalServerError, "FORECAST_ERROR", err.Error())
 		return
 	}
+	airQuality, _ := h.weatherService.GetAirQualityContext(r.Context(), enhanced.Latitude, enhanced.Longitude)
 
 	// Build forecast response
 	forecastDays := make([]map[string]interface{}, len(forecast.Days))
@@ -551,6 +591,7 @@ func (h *APIHandler) GetForecastByLocation(w http.ResponseWriter, r *http.Reques
 				"direction": day.WindDirection,
 			},
 			"solarRadiation": day.SolarRadiation,
+			"hourly":         day.Hourly,
 		}
 	}
 
@@ -568,6 +609,7 @@ func (h *APIHandler) GetForecastByLocation(w http.ResponseWriter, r *http.Reques
 		"forecast": map[string]interface{}{
 			"days": forecastDays,
 		},
+		"airQuality": airQuality,
 		"meta": map[string]interface{}{
 			"source":      "Open-Meteo",
 			"timestamp":   util.Now(),

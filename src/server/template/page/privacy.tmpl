@@ -100,7 +100,12 @@
         </section>
         {{end}}
 
-        {{if .operator_privacy}}<section  aria-label="{{t .server.Lang "privacy.page_heading"}}">{{.operator_privacy}}</section>{{end}}
+        {{if .operator_privacy}}
+        <section class="section-card" aria-labelledby="privacy-operator-content">
+            <h2 id="privacy-operator-content">{{t .server.Lang "privacy.operator_content_heading"}}</h2>
+            {{.operator_privacy}}
+        </section>
+        {{end}}
 
         <section class="section-card" id="contact" aria-labelledby="privacy-section-1">
             <h2 class="text-muted" id="privacy-section-1">{{t .server.Lang "privacy.contact_heading"}}</h2>

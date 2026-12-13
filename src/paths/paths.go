@@ -175,9 +175,6 @@ func (p *Paths) Override() {
 	if cacheDir := os.Getenv("CACHE_DIR"); cacheDir != "" {
 		p.CacheDir = cacheDir
 	}
-	if tempDir := os.Getenv("TEMP_DIR"); tempDir != "" {
-		p.TempDir = tempDir
-	}
 	// BACKUP_DIR overrides the derived {data_dir}/backups default set by
 	// initializeSubdirectories, so it must be applied after that call -
 	// see Initialize, which runs initializeSubdirectories() before Override().

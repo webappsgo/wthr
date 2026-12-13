@@ -476,6 +476,10 @@ func marshalOpenAPIWithGraphQL(routes []Route, graphSchema *gqlast.Schema, inven
 			responses := operation["responses"].(map[string]interface{})
 			responses["503"] = map[string]interface{}{"description": "Earthquake feed is temporarily unavailable", "content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{"$ref": "#/components/schemas/APIError"}}}}
 		}
+		if route.Method == "POST" && strings.HasSuffix(route.Path, "/nodes/join") {
+			responses := operation["responses"].(map[string]interface{})
+			responses["409"] = map[string]interface{}{"description": "Joining node version does not match this cluster node", "content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{"$ref": "#/components/schemas/APIError"}}}}
+		}
 		if graphField != nil {
 			parameters, err := graphqlFieldParameters(route, graphField)
 			if err != nil {
@@ -525,7 +529,19 @@ func marshalOpenAPIWithGraphQL(routes []Route, graphSchema *gqlast.Schema, inven
 			}
 		}
 		if (route.Method == "POST" || route.Method == "PUT" || route.Method == "PATCH") && !maintenanceVacuum {
-			operation["requestBody"] = map[string]interface{}{"required": false, "content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{"type": "object", "additionalProperties": true}}}}
+			requestBody := map[string]interface{}{"required": false, "content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{"type": "object", "additionalProperties": true}}}}
+			if route.Method == "POST" && strings.HasSuffix(route.Path, "/nodes/join") {
+				requestBody = map[string]interface{}{"required": true, "content": map[string]interface{}{"application/json": map[string]interface{}{"schema": map[string]interface{}{
+					"type":     "object",
+					"required": []string{"version", "hostname"},
+					"properties": map[string]interface{}{
+						"token":    map[string]string{"type": "string", "description": "One-time join token; omit when authenticating with a cluster API key"},
+						"version":  map[string]string{"type": "string", "description": "Must match the version of the node receiving the request"},
+						"hostname": map[string]string{"type": "string", "description": "Hostname bound to the one-time join token"},
+					},
+				}}}}
+			}
+			operation["requestBody"] = requestBody
 		}
 		pathItem[strings.ToLower(route.Method)] = operation
 	}

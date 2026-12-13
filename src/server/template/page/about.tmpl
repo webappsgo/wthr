@@ -57,10 +57,10 @@
             <li>🌙 <strong>{{t .server.Lang "about.datasource_moon_title"}}</strong> {{t .server.Lang "about.datasource_moon_desc"}}</li>
             <li>📍 <strong>{{t .server.Lang "about.datasource_geo_title"}}</strong> {{t .server.Lang "about.datasource_geo_desc"}}</li>
         </ul>
-        <section class="text-muted">
-            <h2>{{t .server.Lang "about.attribution_heading"}}</h2>
+        <div class="text-muted">
+            <h3>{{t .server.Lang "about.attribution_heading"}}</h3>
             <p><a href="https://db-ip.com/">IP Geolocation by DB-IP</a></p>
-        </section>
+        </div>
     </section>
 
     <section class="section-card stack" aria-labelledby="about-card-4">
@@ -103,7 +103,7 @@
     <section class="section-card stack" aria-labelledby="about-card-1">
         <h2 class="text-muted" id="about-card-1">{{t .server.Lang "about.links_heading"}}</h2>
         <div class="cluster gap-4">
-            <a href="https://github.com/{{.server.GitOrg}}/{{.server.GitRepo}}" target="_blank" class="btn btn-primary">
+            <a href="https://github.com/{{.server.GitOrg}}/{{.server.GitRepo}}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">
                 {{t .server.Lang "about.github_repository"}}
             </a>
             <a href="/docs" class="btn btn-secondary">
@@ -114,7 +114,12 @@
             </a>
         </div>
     </section>
-    {{if .operator_about}}<section  aria-label="{{t .server.Lang "about.heading"}}">{{.operator_about}}</section>{{end}}
+    {{if .operator_about}}
+    <section class="section-card" aria-labelledby="about-operator-content">
+        <h2 id="about-operator-content">{{t .server.Lang "about.operator_content_heading"}}</h2>
+        {{.operator_about}}
+    </section>
+    {{end}}
   </div>
 </main>
 

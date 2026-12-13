@@ -960,11 +960,6 @@ func runServerWithHooks(hooks serverRunHooks) {
 	log.SetOutput(appLogger.StandardLogWriter())
 	handler.SetSecurityLogger(appLogger)
 	middleware.SetGeoIPSecurityLogger(appLogger)
-	resolvedFQDN := util.GetFQDN()
-	if resolvedFQDN == "" {
-		appLogger.Printf("WARNING: no server FQDN could be resolved; the default email sender is unavailable and email sending requires an explicitly configured sender")
-	}
-
 	// AI.md PART 8 steps 11-12: PID configuration comes from the early merged
 	// view; the CLI/environment path still takes precedence in StartPIDFile.
 	if runtime.GOOS != "windows" && !util.IsContainer() && pidFileEnabled(startupSettings.PIDFile) {
@@ -1240,6 +1235,10 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 	// AI.md PART 6: --mode flag > MODE env > server.mode in server.yml > production
 	mode.FromConfig(cfg.Server.Mode)
+	resolvedFQDN := util.GetFQDN()
+	if resolvedFQDN == "" {
+		appLogger.Printf("WARNING: no server FQDN could be resolved; the default email sender is unavailable and email sending requires an explicitly configured sender")
+	}
 	debugLogging := mode.IsAppModeDev() || mode.GetCurrentAppMode() == mode.Debug || mode.IsDebugEnabled()
 	if err := appLogger.ConfigureDebug(debugLogging); err != nil {
 		appLogger.Warn("Debug logging is unavailable: %v", err)
@@ -1251,9 +1250,6 @@ func runServerWithHooks(hooks serverRunHooks) {
 	if mode.IsDebugEnabled() {
 		appLogger.Warn("DEBUG MODE ENABLED; this mode should never be used in production")
 	}
-
-	// Log the current mode
-	appLogger.Printf("Running in mode: %s", mode.ModeString())
 
 	// AI.md PART 12: all rate limits are configurable under server.rate_limit.*;
 	// log the effective values so an admin can confirm the loaded config is the
@@ -1679,15 +1675,16 @@ func runServerWithHooks(hooks serverRunHooks) {
 		"upper": strings.ToUpper,
 		// path builds an origin-relative same-origin URL: the configured {baseurl} prefix plus the
 		// given path (AI.md PART 1 "Auto-config for clients")
-		"path":             func(p string) string { return util.OriginRelativePath(config.GetGlobalConfig(), p) },
-		"asset":            buildstamp.Asset,
-		"runtimeCSSAsset":  server.RuntimeCSSAsset,
-		"timestampRFC3339": func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
-		"formatTimestamp":  func(value time.Time, _ string) string { return value.UTC().Format(time.RFC3339) },
-		"lower":            strings.ToLower,
-		"nextTheme":        server.NextTheme,
-		"dict":             server.TemplateDict,
-		"title":            func(s string) string { return cases.Title(language.English).String(s) },
+		"path":                  func(p string) string { return util.OriginRelativePath(config.GetGlobalConfig(), p) },
+		"asset":                 buildstamp.Asset,
+		"runtimeCSSAsset":       server.RuntimeCSSAsset,
+		"weatherAQICategoryKey": server.WeatherAQICategoryKey,
+		"timestampRFC3339":      func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
+		"formatTimestamp":       func(value time.Time, _ string) string { return value.UTC().Format(time.RFC3339) },
+		"lower":                 strings.ToLower,
+		"nextTheme":             server.NextTheme,
+		"dict":                  server.TemplateDict,
+		"title":                 func(s string) string { return cases.Title(language.English).String(s) },
 		"add": func(a, b int) int {
 			return a + b
 		},
@@ -2848,7 +2845,6 @@ func runServerWithHooks(hooks serverRunHooks) {
 	if listenAddress == "::" {
 		displayAddr = "[::]"
 	}
-	appLogger.Printf("Listening on %s:%s%s", displayAddr, port, networkMode)
 	appLogger.Info("Data directory: %s", dirPaths.Data)
 	appLogger.Info("Config directory: %s", dirPaths.Config)
 	appLogger.Info("Log directory: %s", dirPaths.Log)
@@ -6330,6 +6326,14 @@ func runServerWithHooks(hooks serverRunHooks) {
 		SetupURL:        setupURL,
 		Lang:            cfg.Server.Lang,
 	})
+	appLogger.Printf("Listening on %s:%s%s", displayAddr, port, networkMode)
+	appLogger.Printf("Mode: %s", mode.ModeString())
+	if torOnionAddr != "" {
+		appLogger.Printf("Tor: %s", torOnionAddr)
+	}
+	if i2pEepsiteAddr != "" {
+		appLogger.Printf("I2P: %s", i2pEepsiteAddr)
+	}
 	if isFirstRun && setupToken != "" && term.IsTerminal(int(os.Stdout.Fd())) {
 		util.WriteConsole([]byte(fmt.Sprintf("Setup token (shown once): %s\n", setupToken)))
 	}

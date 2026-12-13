@@ -82,6 +82,8 @@ type RenderParams struct {
 	Narrow bool `json:"narrow"`
 	// A: force ANSI/terminal
 	ForceANSI bool `json:"forceANSI"`
+	// d: restrict rendered output to standard ASCII glyphs
+	StandardFont bool `json:"standardFont"`
 	// Terminal width in columns (for adaptive layout)
 	Width int `json:"width"`
 }

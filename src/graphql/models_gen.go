@@ -79,6 +79,7 @@ type APIForecastDay struct {
 	Precipitation  *APIForecastPrecipitation `json:"precipitation"`
 	Wind           *APIForecastWind          `json:"wind"`
 	SolarRadiation float64                   `json:"solarRadiation"`
+	Hourly         []*WeatherForecastHour    `json:"hourly,omitempty"`
 }
 
 type APIForecastFeelsLike struct {
@@ -135,6 +136,31 @@ type APIWeatherPrecipitation struct {
 type APIWeatherTemperatureRange struct {
 	Min float64 `json:"min"`
 	Max float64 `json:"max"`
+}
+
+type AirQualityData struct {
+	Time            string            `json:"time"`
+	Aqi             float64           `json:"aqi"`
+	Category        string            `json:"category"`
+	Pm2_5           float64           `json:"pm2_5"`
+	Pm10            float64           `json:"pm10"`
+	Ozone           float64           `json:"ozone"`
+	NitrogenDioxide float64           `json:"nitrogenDioxide"`
+	SulphurDioxide  float64           `json:"sulphurDioxide"`
+	CarbonMonoxide  float64           `json:"carbonMonoxide"`
+	Hourly          []*AirQualityHour `json:"hourly"`
+	Timezone        string            `json:"timezone"`
+}
+
+type AirQualityHour struct {
+	Time            string  `json:"time"`
+	Aqi             float64 `json:"aqi"`
+	Pm2_5           float64 `json:"pm2_5"`
+	Pm10            float64 `json:"pm10"`
+	Ozone           float64 `json:"ozone"`
+	NitrogenDioxide float64 `json:"nitrogenDioxide"`
+	SulphurDioxide  float64 `json:"sulphurDioxide"`
+	CarbonMonoxide  float64 `json:"carbonMonoxide"`
 }
 
 type BlocklistData struct {
@@ -208,6 +234,8 @@ type CurrentWeatherAPIData struct {
 	Description   string  `json:"description"`
 	Icon          string  `json:"icon"`
 	IsDay         int     `json:"isDay"`
+	Time          string  `json:"time"`
+	Timezone      string  `json:"timezone"`
 }
 
 type Earthquake struct {
@@ -253,9 +281,10 @@ type EarthquakeMetadata struct {
 }
 
 type ForecastData struct {
-	Location *APIWeatherLocation `json:"location"`
-	Forecast *ForecastPayload    `json:"forecast"`
-	Meta     *APIWeatherMeta     `json:"meta"`
+	Location   *APIWeatherLocation `json:"location"`
+	Forecast   *ForecastPayload    `json:"forecast"`
+	AirQuality *AirQualityData     `json:"airQuality,omitempty"`
+	Meta       *APIWeatherMeta     `json:"meta"`
 }
 
 type ForecastPayload struct {
@@ -806,19 +835,30 @@ type TermsSection struct {
 }
 
 type TodayWeatherData struct {
-	Date          string                      `json:"date"`
-	WeatherCode   int                         `json:"weatherCode"`
-	Description   string                      `json:"description"`
-	Icon          string                      `json:"icon"`
-	Temperature   *APIWeatherTemperatureRange `json:"temperature"`
-	Precipitation *APIWeatherPrecipitation    `json:"precipitation"`
+	Date           string                      `json:"date"`
+	WeatherCode    int                         `json:"weatherCode"`
+	Description    string                      `json:"description"`
+	Icon           string                      `json:"icon"`
+	Temperature    *APIWeatherTemperatureRange `json:"temperature"`
+	FeelsLike      *APIForecastFeelsLike       `json:"feelsLike"`
+	Precipitation  *APIForecastPrecipitation   `json:"precipitation"`
+	Wind           *TodayWeatherWind           `json:"wind"`
+	SolarRadiation float64                     `json:"solarRadiation"`
+	Hourly         []*WeatherForecastHour      `json:"hourly,omitempty"`
+}
+
+type TodayWeatherWind struct {
+	SpeedMax  float64 `json:"speedMax"`
+	GustsMax  float64 `json:"gustsMax"`
+	Direction int     `json:"direction"`
 }
 
 type WeatherAPIData struct {
-	Location *APIWeatherLocation    `json:"location"`
-	Current  *CurrentWeatherAPIData `json:"current"`
-	Meta     *APIWeatherMeta        `json:"meta"`
-	Today    *TodayWeatherData      `json:"today,omitempty"`
+	Location   *APIWeatherLocation    `json:"location"`
+	Current    *CurrentWeatherAPIData `json:"current"`
+	AirQuality *AirQualityData        `json:"airQuality,omitempty"`
+	Meta       *APIWeatherMeta        `json:"meta"`
+	Today      *TodayWeatherData      `json:"today,omitempty"`
 }
 
 type WeatherAlertsAPIData struct {
@@ -829,6 +869,24 @@ type WeatherAlertsAPIData struct {
 	FloodWarnings   []*SevereAlertData `json:"floodWarnings"`
 	OtherAlerts     []*SevereAlertData `json:"otherAlerts"`
 	LastUpdate      string             `json:"lastUpdate"`
+}
+
+type WeatherForecastHour struct {
+	Time                     string  `json:"time"`
+	Temperature              float64 `json:"temperature"`
+	FeelsLike                float64 `json:"feelsLike"`
+	Humidity                 int     `json:"humidity"`
+	Precipitation            float64 `json:"precipitation"`
+	PrecipitationProbability int     `json:"precipitationProbability"`
+	WeatherCode              int     `json:"weatherCode"`
+	CloudCover               int     `json:"cloudCover"`
+	WindSpeed                float64 `json:"windSpeed"`
+	WindDirection            int     `json:"windDirection"`
+	WindGusts                float64 `json:"windGusts"`
+	Visibility               float64 `json:"visibility"`
+	UvIndex                  float64 `json:"uvIndex"`
+	Description              *string `json:"description,omitempty"`
+	Icon                     *string `json:"icon,omitempty"`
 }
 
 type WeatherHistoryAPIData struct {
@@ -842,9 +900,11 @@ type WeatherHistoryLocation struct {
 }
 
 type WeatherLocationAPIData struct {
-	Location *APIWeatherLocation    `json:"location"`
-	Current  *CurrentWeatherAPIData `json:"current"`
-	Meta     *APIWeatherMeta        `json:"meta"`
+	Location   *APIWeatherLocation    `json:"location"`
+	Current    *CurrentWeatherAPIData `json:"current"`
+	Today      *TodayWeatherData      `json:"today,omitempty"`
+	AirQuality *AirQualityData        `json:"airQuality,omitempty"`
+	Meta       *APIWeatherMeta        `json:"meta"`
 }
 
 type WeatherLocationsAPIData struct {

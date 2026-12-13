@@ -61,9 +61,13 @@ func TestWebHandlerServeMoonInterface_NotInitialized(t *testing.T) {
 
 func TestFormatForecastForWeb(t *testing.T) {
 	weatherService := service.NewWeatherService(nil, nil)
-	day := service.ForecastDay{Date: "2026-11-22", WeatherCode: 1, TempMax: 12, TempMin: 4}
+	day := service.ForecastDay{
+		Date: "2026-11-22", WeatherCode: 1, TempMax: 12, TempMin: 4,
+		Hourly: []service.ForecastHour{{Time: "2026-11-22T12:00", Temperature: 10, Description: "Mainly clear"}},
+	}
+	airQuality := &service.AirQuality{Hourly: []service.AirQualityHour{{Time: "2026-11-22T12:00", AQI: 28}, {Time: "2026-11-23T12:00", AQI: 31}}}
 
-	formatted := formatForecastForWeb(weatherService, &service.Forecast{Days: []service.ForecastDay{day}, Timezone: "UTC"})
+	formatted := formatForecastForWeb(weatherService, &service.Forecast{Days: []service.ForecastDay{day}, Timezone: "UTC"}, airQuality)
 	days, ok := formatted["Days"].([]map[string]interface{})
 	if !ok || len(days) != 1 {
 		t.Fatalf("formatted forecast days = %#v, want one day", formatted["Days"])
@@ -74,14 +78,28 @@ func TestFormatForecastForWeb(t *testing.T) {
 	if days[0]["Icon"] == "" || days[0]["Description"] == "" {
 		t.Errorf("forecast icon and description should be populated: %#v", days[0])
 	}
+	if len(days[0]["Hourly"].([]service.ForecastHour)) != 1 || days[0]["AirQualityHourly"].([]service.AirQualityHour)[0].AQI != 28 {
+		t.Errorf("hourly forecast or air quality missing: %#v", days[0])
+	}
 	if formatted["Timezone"] != "UTC" {
 		t.Errorf("forecast timezone = %v, want UTC", formatted["Timezone"])
 	}
 
-	empty := formatForecastForWeb(weatherService, nil)
+	empty := formatForecastForWeb(weatherService, nil, nil)
 	emptyDays, ok := empty["Days"].([]map[string]interface{})
 	if !ok || len(emptyDays) != 0 {
 		t.Errorf("nil forecast days = %#v, want an empty slice", empty["Days"])
+	}
+}
+
+func TestAirQualityHoursForDate(t *testing.T) {
+	quality := &service.AirQuality{Hourly: []service.AirQualityHour{
+		{Time: "2026-11-22T12:00", AQI: 28},
+		{Time: "2026-11-23T12:00", AQI: 31},
+	}}
+	hours := airQualityHoursForDate(quality, "2026-11-23")
+	if len(hours) != 1 || hours[0].AQI != 31 {
+		t.Fatalf("air quality hours for date = %+v, want only November 23", hours)
 	}
 }
 

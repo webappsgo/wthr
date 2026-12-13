@@ -7,7 +7,12 @@
     <article class="page-help">
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "help.heading"}}</h1></header>
 
-    {{if .operator_help}}<section class="section-card">{{.operator_help}}</section>{{end}}
+    {{if .operator_help}}
+    <section class="section-card" aria-labelledby="help-project-content">
+        <h2 id="help-project-content">{{t .server.Lang "help.project_content_heading"}}</h2>
+        {{.operator_help}}
+    </section>
+    {{end}}
 
     <section class="section-card stack" aria-labelledby="help-card-8">
         <h2 id="help-card-8">{{t .server.Lang "help.quick_start_heading"}}</h2>
@@ -84,7 +89,7 @@
                     <li class="help-list-item">{{t .server.Lang "help.feature_forecasts_precip"}}</li>
                     <li class="help-list-item">{{t .server.Lang "help.feature_forecasts_uv"}}</li>
                 </ul>
-                <p>{{t .server.Lang "help.feature_forecasts_data_from"}} <a href="https://open-meteo.com" target="_blank">Open-Meteo</a>{{t .server.Lang "help.feature_forecasts_updated_suffix"}}</p>
+                <p>{{t .server.Lang "help.feature_forecasts_data_from"}} <a href="https://open-meteo.com" target="_blank" rel="noopener noreferrer">Open-Meteo</a>{{t .server.Lang "help.feature_forecasts_updated_suffix"}}</p>
             </div>
         </details>
 

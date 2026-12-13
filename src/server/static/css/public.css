@@ -1,4 +1,8 @@
 @layer pages {
+  .page-home {
+    --stack-gap: var(--space-6);
+  }
+
   @media (display-mode: standalone) {
     .page-install {
       display: none;

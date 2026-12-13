@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+
+	"github.com/webappsgo/wthr/src/mode"
 )
 
 var normalizedDomainEntries sync.Map
@@ -133,19 +135,48 @@ func GetHostFromRequest(r *http.Request) string {
 // An unresolved host remains empty so callers cannot publish a false localhost URL.
 func GetFQDN() string {
 	hostname, _ := os.Hostname()
-	return resolveFQDN(os.Getenv("DOMAIN"), hostname, os.Getenv("HOSTNAME"), getGlobalIPv6(), getGlobalIPv4())
+	return resolveFQDNForMode(os.Getenv("DOMAIN"), hostname, os.Getenv("HOSTNAME"), getGlobalIPv6(), getGlobalIPv4(), mode.IsAppModeDev())
 }
 
 func resolveFQDN(domain, hostname, envHostname, ipv6, ipv4 string) string {
-	for _, candidate := range append(NormalizeDomainEntries(domain), hostname, envHostname, ipv6, ipv4) {
-		for _, host := range strings.Split(candidate, ",") {
-			host = strings.TrimSpace(host)
-			if host != "" && !isLoopback(host) {
-				return host
-			}
+	return resolveFQDNForMode(domain, hostname, envHostname, ipv6, ipv4, false)
+}
+
+func resolveFQDNForMode(domain, hostname, envHostname, ipv6, ipv4 string, devMode bool) string {
+	for _, candidate := range NormalizeDomainEntries(domain) {
+		if validConfiguredFQDN(candidate, devMode, "DOMAIN") {
+			return candidate
+		}
+	}
+	for _, source := range []struct{ name, value string }{{"os.Hostname", hostname}, {"HOSTNAME", envHostname}} {
+		host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(source.value)), ".")
+		if validConfiguredFQDN(host, devMode, source.name) {
+			return host
+		}
+	}
+	for _, candidate := range []string{ipv6, ipv4} {
+		if ip := net.ParseIP(strings.TrimSpace(candidate)); ip != nil && isPublicIP(ip) {
+			return ip.String()
 		}
 	}
 	return ""
+}
+
+var invalidFQDNWarnings sync.Map
+
+func validConfiguredFQDN(host string, devMode bool, source string) bool {
+	lower := strings.ToLower(host)
+	isOverlayHost := strings.HasSuffix(lower, ".onion") || strings.HasSuffix(lower, ".i2p") || strings.HasSuffix(lower, ".exit")
+	if host != "" && !isLoopback(host) && !isOverlayHost && IsValidHost(host, devMode, ProjectName) {
+		return true
+	}
+	if host != "" {
+		key := source + ":" + host
+		if _, logged := invalidFQDNWarnings.LoadOrStore(key, struct{}{}); !logged {
+			log.Printf("WARNING: ignoring invalid %s hostname %q", source, host)
+		}
+	}
+	return false
 }
 
 // isLoopback checks if host is a loopback address

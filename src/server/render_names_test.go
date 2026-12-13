@@ -37,21 +37,22 @@ func buildProductionLikeTemplate(t *testing.T) map[string]bool {
 		t.Fatalf("walk templates: %v", err)
 	}
 	funcs := template.FuncMap{
-		"upper":            strings.ToUpper,
-		"lower":            strings.ToLower,
-		"nextTheme":        NextTheme,
-		"dict":             TemplateDict,
-		"path":             func(p string) string { return p },
-		"asset":            func(p string) string { return p },
-		"runtimeCSSAsset":  func() string { return "/static/css/runtime.css" },
-		"timestampRFC3339": func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
-		"formatTimestamp":  func(value time.Time, _ string) string { return value.UTC().Format(time.RFC3339) },
-		"title":            func(s string) string { return s },
-		"add":              func(a, b int) int { return a + b },
-		"sub":              func(a, b int) int { return a - b },
-		"t":                func(_, key string) string { return key },
-		"tp":               func(_, key string, _ int) string { return key },
-		"tf":               func(_, key string, _ ...string) string { return key },
+		"upper":                 strings.ToUpper,
+		"lower":                 strings.ToLower,
+		"nextTheme":             NextTheme,
+		"dict":                  TemplateDict,
+		"path":                  func(p string) string { return p },
+		"asset":                 func(p string) string { return p },
+		"runtimeCSSAsset":       func() string { return "/static/css/runtime.css" },
+		"timestampRFC3339":      func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
+		"formatTimestamp":       func(value time.Time, _ string) string { return value.UTC().Format(time.RFC3339) },
+		"weatherAQICategoryKey": WeatherAQICategoryKey,
+		"title":                 func(s string) string { return s },
+		"add":                   func(a, b int) int { return a + b },
+		"sub":                   func(a, b int) int { return a - b },
+		"t":                     func(_, key string) string { return key },
+		"tp":                    func(_, key string, _ int) string { return key },
+		"tf":                    func(_, key string, _ ...string) string { return key },
 	}
 	tmpl := template.New("").Funcs(funcs)
 	for _, path := range paths {
@@ -186,14 +187,12 @@ func TestHomepageUsesDeclaredSharedComponents(t *testing.T) {
 	markup := string(page)
 	for _, fragment := range []string{
 		`<main id="main-content" class="site-main page-home">`,
-		`<header class="page-header text-center">`,
+		`<header id="homepage-section-weather_lookup" class="page-header page-header--hero text-center stack">`,
 		`<h1 class="page-title">`,
 		`<p class="page-lead">`,
-		`id="homepage-section-weather_lookup"`,
 		`id="homepage-section-current_weather"`,
 		`id="homepage-section-forecast"`,
-		`class="section-card stack"`,
-		`class="weather-form"`,
+		`class="search-form search-form--lead weather-form"`,
 	} {
 		if !strings.Contains(markup, fragment) {
 			t.Errorf("homepage is missing AI.md/IDEA.md contract element %q", fragment)

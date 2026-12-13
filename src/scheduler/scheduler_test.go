@@ -1231,6 +1231,7 @@ func TestClusterHeartbeat(t *testing.T) {
 	})
 
 	t.Run("enabled records/updates the node heartbeat", func(t *testing.T) {
+		t.Setenv("DOMAIN", "node.example.com")
 		serverDB, _ := newSchedulerTestDBs(t)
 		if err := config.WriteSetting("server.cluster.enabled", true); err != nil {
 			t.Fatalf("seed config: %v", err)

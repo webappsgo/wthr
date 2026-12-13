@@ -3,10 +3,12 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,15 +62,16 @@ func TestRunServerWithHooksStartsAndShutsDown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stdout, err := os.Open(os.DevNull)
+	stdoutReader, stdoutWriter, err := os.Pipe()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("create stdout capture pipe: %v", err)
 	}
 	previousStdout := os.Stdout
-	os.Stdout = stdout
+	os.Stdout = stdoutWriter
 	t.Cleanup(func() {
 		os.Stdout = previousStdout
-		_ = stdout.Close()
+		_ = stdoutReader.Close()
+		_ = stdoutWriter.Close()
 	})
 
 	for key, value := range map[string]string{
@@ -146,6 +149,23 @@ func TestRunServerWithHooksStartsAndShutsDown(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("server did not stop after context cancellation")
+	}
+	if err := stdoutWriter.Close(); err != nil {
+		t.Fatalf("close stdout capture: %v", err)
+	}
+	startupOutput, err := io.ReadAll(stdoutReader)
+	if err != nil {
+		t.Fatalf("read startup output: %v", err)
+	}
+	output := string(startupOutput)
+	bannerAt := strings.Index(output, "Server started on ")
+	listeningAt := strings.Index(output, "Listening on 127.0.0.1:")
+	modeAt := strings.Index(output, "Mode: production")
+	if bannerAt < 0 || listeningAt <= bannerAt || modeAt <= bannerAt {
+		t.Fatalf("startup output order is wrong (banner=%d listening=%d mode=%d):\n%s", bannerAt, listeningAt, modeAt, output)
+	}
+	if strings.Count(output, "Running in mode: production") != 1 || strings.Count(output, "Mode: production") != 1 {
+		t.Fatalf("expected the banner and post-banner mode lines exactly once:\n%s", output)
 	}
 	if !lifecycle.IsShuttingDown() {
 		t.Fatal("graceful stop did not enter the shutdown state")

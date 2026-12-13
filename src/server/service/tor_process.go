@@ -355,10 +355,9 @@ func torrcContent(cfg config.TorConfig, dataDir, hiddenServiceDir string, backen
 	if strings.ToLower(strings.TrimSpace(cfg.MaxMonthlyBandwidth)) != "unlimited" {
 		accounting = fmt.Sprintf("AccountingStart month 1 00:00\nAccountingMax %s\n", cfg.MaxMonthlyBandwidth)
 	}
-	return fmt.Sprintf("DataDirectory %s\nPidFile %s\nControlPort 127.0.0.1:auto\nControlPortWriteToFile %s\nCookieAuthentication 1\nDisableNetwork 1\n__OwningControllerProcess %d\nSocksPort %s\nSocksPolicy accept 127.0.0.1\nSafeLogging %d\nMaxClientCircuitsPending %d\nLearnCircuitBuildTimeout 0\nCircuitBuildTimeout %d\nHiddenServiceMaxStreams %d\nHiddenServiceMaxStreamsCloseCircuit %d\nBandwidthRate %s\nBandwidthBurst %s\n%sExitRelay 0\nExitPolicy reject *:*\nORPort 0\nPublishServerDescriptor 0\nDirPort 0\nVanguardsLiteEnabled 1\nHiddenServiceDir %s\nHiddenServiceVersion 3\nHiddenServicePort %d 127.0.0.1:%d\nHiddenServiceExportCircuitID haproxy\nHiddenServiceNumIntroductionPoints %d\n",
+	return fmt.Sprintf("DataDirectory %s\nPidFile %s\nControlPort 127.0.0.1:auto\nControlPortWriteToFile %s\nCookieAuthentication 1\nDisableNetwork 1\n__OwningControllerProcess %d\nSocksPort %s\nSocksPolicy accept 127.0.0.1\nSafeLogging %d\nMaxClientCircuitsPending %d\nLearnCircuitBuildTimeout 0\nCircuitBuildTimeout %d\nBandwidthRate %s\nBandwidthBurst %s\n%sExitRelay 0\nExitPolicy reject *:*\nORPort 0\nPublishServerDescriptor 0\nDirPort 0\nVanguardsLiteEnabled 1\nHiddenServiceDir %s\nHiddenServiceMaxStreams %d\nHiddenServiceMaxStreamsCloseCircuit %d\nHiddenServiceVersion 3\nHiddenServicePort %d 127.0.0.1:%d\nHiddenServiceExportCircuitID haproxy\nHiddenServiceNumIntroductionPoints %d\n",
 		quoteTorConfigValue(dataDir), quoteTorConfigValue(filepath.Join(dataDir, "tor.pid")), quoteTorConfigValue(filepath.Join(dataDir, "control_port")), os.Getpid(), socksPort, boolDigit(cfg.SafeLogging), cfg.MaxCircuits, cfg.CircuitTimeout,
-		cfg.MaxStreamsPerCircuit, boolDigit(cfg.CloseCircuitOnStreamLimit), cfg.BandwidthRate, cfg.BandwidthBurst, accounting,
-		quoteTorConfigValue(hiddenServiceDir), cfg.VirtualPort, backendPort, cfg.NumIntroPoints)
+		cfg.BandwidthRate, cfg.BandwidthBurst, accounting, quoteTorConfigValue(hiddenServiceDir), cfg.MaxStreamsPerCircuit, boolDigit(cfg.CloseCircuitOnStreamLimit), cfg.VirtualPort, backendPort, cfg.NumIntroPoints)
 }
 
 func quoteTorConfigValue(value string) string {

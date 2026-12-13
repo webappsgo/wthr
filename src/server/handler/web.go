@@ -97,6 +97,7 @@ func (h *WebHandler) ServeWebInterface(w http.ResponseWriter, r *http.Request) {
 						errorMsg = forecastErr.Error()
 					}
 				}
+				airQuality, _ := h.weatherService.GetAirQualityContext(r.Context(), enhanced.Latitude, enhanced.Longitude)
 
 				// Enrich current weather with icon and description
 				currentData := map[string]interface{}{
@@ -107,6 +108,9 @@ func (h *WebHandler) ServeWebInterface(w http.ResponseWriter, r *http.Request) {
 					"WindSpeed":     current.WindSpeed,
 					"WindDirection": current.WindDirection,
 					"Precipitation": current.Precipitation,
+					"WindGusts":     current.WindGusts,
+					"CloudCover":    current.CloudCover,
+					"Time":          current.Time,
 					"WeatherCode":   current.WeatherCode,
 					"Icon":          h.weatherService.GetWeatherIcon(current.WeatherCode, current.IsDay == 1),
 					"Description":   h.weatherService.GetWeatherDescription(current.WeatherCode),
@@ -127,10 +131,11 @@ func (h *WebHandler) ServeWebInterface(w http.ResponseWriter, r *http.Request) {
 				}
 
 				weatherData = map[string]interface{}{
-					"Location": locationData,
-					"Current":  currentData,
-					"Forecast": formatForecastForWeb(h.weatherService, forecast),
-					"Units":    units,
+					"Location":   locationData,
+					"Current":    currentData,
+					"Forecast":   formatForecastForWeb(h.weatherService, forecast, airQuality),
+					"AirQuality": airQuality,
+					"Units":      units,
 				}
 			}
 		}
@@ -153,7 +158,7 @@ func (h *WebHandler) ServeWebInterface(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func formatForecastForWeb(weatherService *service.WeatherService, forecast *service.Forecast) map[string]interface{} {
+func formatForecastForWeb(weatherService *service.WeatherService, forecast *service.Forecast, airQuality *service.AirQuality) map[string]interface{} {
 	days := make([]map[string]interface{}, 0)
 	if forecast != nil {
 		days = make([]map[string]interface{}, len(forecast.Days))
@@ -179,6 +184,8 @@ func formatForecastForWeb(weatherService *service.WeatherService, forecast *serv
 				"WindGustsMax":             day.WindGustsMax,
 				"WindDirection":            day.WindDirection,
 				"SolarRadiation":           day.SolarRadiation,
+				"Hourly":                   day.Hourly,
+				"AirQualityHourly":         airQualityHoursForDate(airQuality, day.Date),
 			}
 		}
 	}

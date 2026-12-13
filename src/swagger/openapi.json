@@ -265,6 +265,12 @@
           "feelsLike": {
             "$ref": "#/components/schemas/APIForecastFeelsLike"
           },
+          "hourly": {
+            "items": {
+              "$ref": "#/components/schemas/WeatherForecastHour"
+            },
+            "type": "array"
+          },
           "icon": {
             "type": "string"
           },
@@ -509,6 +515,113 @@
         ],
         "type": "object"
       },
+      "AirQualityData": {
+        "properties": {
+          "aqi": {
+            "format": "double",
+            "type": "number"
+          },
+          "carbonMonoxide": {
+            "format": "double",
+            "type": "number"
+          },
+          "category": {
+            "type": "string"
+          },
+          "hourly": {
+            "items": {
+              "$ref": "#/components/schemas/AirQualityHour"
+            },
+            "type": "array"
+          },
+          "nitrogenDioxide": {
+            "format": "double",
+            "type": "number"
+          },
+          "ozone": {
+            "format": "double",
+            "type": "number"
+          },
+          "pm10": {
+            "format": "double",
+            "type": "number"
+          },
+          "pm2_5": {
+            "format": "double",
+            "type": "number"
+          },
+          "sulphurDioxide": {
+            "format": "double",
+            "type": "number"
+          },
+          "time": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "aqi",
+          "carbonMonoxide",
+          "category",
+          "hourly",
+          "nitrogenDioxide",
+          "ozone",
+          "pm10",
+          "pm2_5",
+          "sulphurDioxide",
+          "time",
+          "timezone"
+        ],
+        "type": "object"
+      },
+      "AirQualityHour": {
+        "properties": {
+          "aqi": {
+            "format": "double",
+            "type": "number"
+          },
+          "carbonMonoxide": {
+            "format": "double",
+            "type": "number"
+          },
+          "nitrogenDioxide": {
+            "format": "double",
+            "type": "number"
+          },
+          "ozone": {
+            "format": "double",
+            "type": "number"
+          },
+          "pm10": {
+            "format": "double",
+            "type": "number"
+          },
+          "pm2_5": {
+            "format": "double",
+            "type": "number"
+          },
+          "sulphurDioxide": {
+            "format": "double",
+            "type": "number"
+          },
+          "time": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "aqi",
+          "carbonMonoxide",
+          "nitrogenDioxide",
+          "ozone",
+          "pm10",
+          "pm2_5",
+          "sulphurDioxide",
+          "time"
+        ],
+        "type": "object"
+      },
       "Any": {},
       "BlocklistData": {
         "properties": {
@@ -740,6 +853,12 @@
             "format": "double",
             "type": "number"
           },
+          "time": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
           "weatherCode": {
             "format": "int32",
             "type": "integer"
@@ -767,6 +886,8 @@
           "precipitation",
           "pressure",
           "temperature",
+          "time",
+          "timezone",
           "weatherCode",
           "windDirection",
           "windGusts",
@@ -935,6 +1056,9 @@
       },
       "ForecastData": {
         "properties": {
+          "airQuality": {
+            "$ref": "#/components/schemas/AirQualityData"
+          },
           "forecast": {
             "$ref": "#/components/schemas/ForecastPayload"
           },
@@ -2884,11 +3008,24 @@
           "description": {
             "type": "string"
           },
+          "feelsLike": {
+            "$ref": "#/components/schemas/APIForecastFeelsLike"
+          },
+          "hourly": {
+            "items": {
+              "$ref": "#/components/schemas/WeatherForecastHour"
+            },
+            "type": "array"
+          },
           "icon": {
             "type": "string"
           },
           "precipitation": {
-            "$ref": "#/components/schemas/APIWeatherPrecipitation"
+            "$ref": "#/components/schemas/APIForecastPrecipitation"
+          },
+          "solarRadiation": {
+            "format": "double",
+            "type": "number"
           },
           "temperature": {
             "$ref": "#/components/schemas/APIWeatherTemperatureRange"
@@ -2896,20 +3033,51 @@
           "weatherCode": {
             "format": "int32",
             "type": "integer"
+          },
+          "wind": {
+            "$ref": "#/components/schemas/TodayWeatherWind"
           }
         },
         "required": [
           "date",
           "description",
+          "feelsLike",
           "icon",
           "precipitation",
+          "solarRadiation",
           "temperature",
-          "weatherCode"
+          "weatherCode",
+          "wind"
+        ],
+        "type": "object"
+      },
+      "TodayWeatherWind": {
+        "properties": {
+          "direction": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "gustsMax": {
+            "format": "double",
+            "type": "number"
+          },
+          "speedMax": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "direction",
+          "gustsMax",
+          "speedMax"
         ],
         "type": "object"
       },
       "WeatherAPIData": {
         "properties": {
+          "airQuality": {
+            "$ref": "#/components/schemas/AirQualityData"
+          },
           "current": {
             "$ref": "#/components/schemas/CurrentWeatherAPIData"
           },
@@ -2983,6 +3151,83 @@
         ],
         "type": "object"
       },
+      "WeatherForecastHour": {
+        "properties": {
+          "cloudCover": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "description": {
+            "type": "string"
+          },
+          "feelsLike": {
+            "format": "double",
+            "type": "number"
+          },
+          "humidity": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "precipitation": {
+            "format": "double",
+            "type": "number"
+          },
+          "precipitationProbability": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "temperature": {
+            "format": "double",
+            "type": "number"
+          },
+          "time": {
+            "type": "string"
+          },
+          "uvIndex": {
+            "format": "double",
+            "type": "number"
+          },
+          "visibility": {
+            "format": "double",
+            "type": "number"
+          },
+          "weatherCode": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "windDirection": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "windGusts": {
+            "format": "double",
+            "type": "number"
+          },
+          "windSpeed": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "cloudCover",
+          "feelsLike",
+          "humidity",
+          "precipitation",
+          "precipitationProbability",
+          "temperature",
+          "time",
+          "uvIndex",
+          "visibility",
+          "weatherCode",
+          "windDirection",
+          "windGusts",
+          "windSpeed"
+        ],
+        "type": "object"
+      },
       "WeatherHistoryAPIData": {
         "properties": {
           "historical": {
@@ -3017,6 +3262,9 @@
       },
       "WeatherLocationAPIData": {
         "properties": {
+          "airQuality": {
+            "$ref": "#/components/schemas/AirQualityData"
+          },
           "current": {
             "$ref": "#/components/schemas/CurrentWeatherAPIData"
           },
@@ -3025,6 +3273,9 @@
           },
           "meta": {
             "$ref": "#/components/schemas/APIWeatherMeta"
+          },
+          "today": {
+            "$ref": "#/components/schemas/TodayWeatherData"
           }
         },
         "required": [
@@ -18771,12 +19022,29 @@
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": true,
+                "properties": {
+                  "hostname": {
+                    "description": "Hostname bound to the one-time join token",
+                    "type": "string"
+                  },
+                  "token": {
+                    "description": "One-time join token; omit when authenticating with a cluster API key",
+                    "type": "string"
+                  },
+                  "version": {
+                    "description": "Must match the version of the node receiving the request",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "version",
+                  "hostname"
+                ],
                 "type": "object"
               }
             }
           },
-          "required": false
+          "required": true
         },
         "responses": {
           "200": {
@@ -18809,6 +19077,16 @@
             },
             "description": "Authentication required"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Joining node version does not match this cluster node"
+          },
           "500": {
             "content": {
               "application/json": {
@@ -18821,6 +19099,7 @@
           }
         },
         "security": [
+          {},
           {
             "BearerAuth": []
           }

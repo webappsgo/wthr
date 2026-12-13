@@ -114,9 +114,12 @@ type APIForecastTemperature { min: Float!, max: Float! }
 type APIForecastPrecipitation { sum: Float!, hours: Float, probability: Int! }
 type APIForecastFeelsLike { min: Float!, max: Float! }
 type APIForecastWind { speedMax: Float!, gustsMax: Float!, direction: Int! }
-type APIForecastDay { date: String!, weatherCode: Int!, description: String!, icon: String!, temperature: APIForecastTemperature!, feelsLike: APIForecastFeelsLike!, precipitation: APIForecastPrecipitation!, wind: APIForecastWind!, solarRadiation: Float! }
+type WeatherForecastHour { time: String!, temperature: Float!, feelsLike: Float!, humidity: Int!, precipitation: Float!, precipitationProbability: Int!, weatherCode: Int!, cloudCover: Int!, windSpeed: Float!, windDirection: Int!, windGusts: Float!, visibility: Float!, uvIndex: Float!, description: String, icon: String }
+type AirQualityHour { time: String!, aqi: Float!, pm2_5: Float!, pm10: Float!, ozone: Float!, nitrogenDioxide: Float!, sulphurDioxide: Float!, carbonMonoxide: Float! }
+type AirQualityData { time: String!, aqi: Float!, category: String!, pm2_5: Float!, pm10: Float!, ozone: Float!, nitrogenDioxide: Float!, sulphurDioxide: Float!, carbonMonoxide: Float!, hourly: [AirQualityHour!]!, timezone: String! }
+type APIForecastDay { date: String!, weatherCode: Int!, description: String!, icon: String!, temperature: APIForecastTemperature!, feelsLike: APIForecastFeelsLike!, precipitation: APIForecastPrecipitation!, wind: APIForecastWind!, solarRadiation: Float!, hourly: [WeatherForecastHour!] }
 type ForecastPayload { days: [APIForecastDay!]! }
-type ForecastData { location: APIWeatherLocation!, forecast: ForecastPayload!, meta: APIWeatherMeta! }
+type ForecastData { location: APIWeatherLocation!, forecast: ForecastPayload!, airQuality: AirQualityData, meta: APIWeatherMeta! }
 type HistoricalCoordinates { latitude: Float!, longitude: Float!, name: String!, country: String!, countryCode: String!, timezone: String!, admin1: String, admin2: String, population: Int, fullName: String!, shortName: String! }
 type HistoricalDayData { date: String!, year: Int!, month: Int!, day: Int!, weatherCode: Int!, tempMax: Float!, tempMin: Float!, tempAvg: Float!, apparentTempMax: Float!, apparentTempMin: Float!, precipitation: Float!, rain: Float!, snowfall: Float!, snowDepth: Float!, precipitationHours: Float!, windSpeedMax: Float!, windGustsMax: Float!, windDirection: Int!, sunshineDuration: Float!, daylightDuration: Float!, pressureMean: Float!, humidityMean: Int!, cloudCoverMean: Int!, solarRadiation: Float!, et0Evapotranspiration: Float! }
 type HistoricalStatsData { warmestYear: Int!, coldestYear: Int!, wettestYear: Int!, driestYear: Int!, avgTempMax: Float!, avgTempMin: Float!, avgPrecipitation: Float!, maxTempEver: Float!, minTempEver: Float!, maxPrecipitation: Float!, totalYears: Int! }
@@ -180,11 +183,12 @@ type SevereAlertData { id: String!, country: String, event: String!, headline: S
 type SevereWeatherAPIData { hurricanes: [SevereStormData!]!, tornadoWarnings: [SevereAlertData!]!, severeStorms: [SevereAlertData!]!, winterStorms: [SevereAlertData!]!, floodWarnings: [SevereAlertData!]!, otherAlerts: [SevereAlertData!]!, lastUpdate: String! }
 type SevereWeatherDetailData { ok: Boolean!, alert: SevereAlertData! }
 type SunAPIData { ok: Boolean!, location: APIWeatherLocation!, date: String!, sun: SunPayload! }
-type CurrentWeatherAPIData { temperature: Float!, feelsLike: Float!, humidity: Int!, pressure: Float!, windSpeed: Float!, windDirection: Int!, windGusts: Float!, precipitation: Float!, cloudCover: Int!, weatherCode: Int!, description: String!, icon: String!, isDay: Int! }
+type CurrentWeatherAPIData { temperature: Float!, feelsLike: Float!, humidity: Int!, pressure: Float!, windSpeed: Float!, windDirection: Int!, windGusts: Float!, precipitation: Float!, cloudCover: Int!, weatherCode: Int!, description: String!, icon: String!, isDay: Int!, time: String!, timezone: String! }
 type APIWeatherTemperatureRange { min: Float!, max: Float! }
 type APIWeatherPrecipitation { sum: Float!, probability: Int! }
-type TodayWeatherData { date: String!, weatherCode: Int!, description: String!, icon: String!, temperature: APIWeatherTemperatureRange!, precipitation: APIWeatherPrecipitation! }
-type WeatherAPIData { location: APIWeatherLocation!, current: CurrentWeatherAPIData!, meta: APIWeatherMeta!, today: TodayWeatherData }
+type TodayWeatherWind { speedMax: Float!, gustsMax: Float!, direction: Int! }
+type TodayWeatherData { date: String!, weatherCode: Int!, description: String!, icon: String!, temperature: APIWeatherTemperatureRange!, feelsLike: APIForecastFeelsLike!, precipitation: APIForecastPrecipitation!, wind: TodayWeatherWind!, solarRadiation: Float!, hourly: [WeatherForecastHour!] }
+type WeatherAPIData { location: APIWeatherLocation!, current: CurrentWeatherAPIData!, airQuality: AirQualityData, meta: APIWeatherMeta!, today: TodayWeatherData }
 type WeatherAlertsAPIData { hurricanes: [SevereStormData!]!, tornadoWarnings: [SevereAlertData!]!, severeStorms: [SevereAlertData!]!, winterStorms: [SevereAlertData!]!, floodWarnings: [SevereAlertData!]!, otherAlerts: [SevereAlertData!]!, lastUpdate: String! }
 type WeatherHistoryAPIData { historical: HistoricalWeatherData!, location: WeatherHistoryLocation! }
 type WeatherHistoryLocation { latitude: Float!, longitude: Float! }
@@ -192,7 +196,7 @@ type WeatherLocationsCoordinates { latitude: Float!, longitude: Float! }
 type WeatherLocationsLocation { city: String!, shortName: String!, fullName: String!, country: String!, countryCode: String!, state: String!, units: String!, coordinates: WeatherLocationsCoordinates!, population: Int!, timezone: String! }
 type WeatherLocationsAPIData { ip: String!, location: WeatherLocationsLocation!, timestamp: Time!, source: String! }
 type WeatherMoonAPIData { location: APIWeatherLocation!, moon: MoonPayload!, sun: SunPayload! }
-type WeatherLocationAPIData { location: APIWeatherLocation!, current: CurrentWeatherAPIData!, meta: APIWeatherMeta! }
+type WeatherLocationAPIData { location: APIWeatherLocation!, current: CurrentWeatherAPIData!, today: TodayWeatherData, airQuality: AirQualityData, meta: APIWeatherMeta! }
 
 # ============================================================================
 # QUERY TYPE

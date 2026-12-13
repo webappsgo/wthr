@@ -145,7 +145,7 @@ func TestLoadTemplatesFuncMap(t *testing.T) {
 	}
 
 	helperTmpl, err := tmpl.New("helpers").Parse(
-		`{{upper "abc"}}|{{lower "XYZ"}}|{{title "hello world"}}|{{add 2 3}}|{{sub 5 2}}|{{t "" "greeting.hello"}}`,
+		`{{upper "abc"}}|{{lower "XYZ"}}|{{title "hello world"}}|{{add 2 3}}|{{sub 5 2}}|{{t "" "greeting.hello"}}|{{t "en" (weatherAQICategoryKey "Unhealthy for Sensitive Groups")}}`,
 	)
 	if err != nil {
 		t.Fatalf("failed to parse helper template: %v", err)
@@ -157,7 +157,7 @@ func TestLoadTemplatesFuncMap(t *testing.T) {
 	}
 
 	got := buf.String()
-	want := "ABC|xyz|Hello World|5|3|greeting.hello"
+	want := "ABC|xyz|Hello World|5|3|greeting.hello|weather.aqi_category.sensitive_groups"
 	if got != want {
 		t.Fatalf("helper template output = %q, want %q", got, want)
 	}

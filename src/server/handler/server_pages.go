@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	htmltemplate "html/template"
@@ -22,6 +23,8 @@ import (
 	"github.com/webappsgo/wthr/src/server/reqctx"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
+	xhtml "golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 // Build info variables - set from main via SetBuildInfo()
@@ -54,7 +57,67 @@ func renderOperatorPageContent(content config.OperatorPageContentConfig, r *http
 	default:
 		return ""
 	}
-	return htmltemplate.HTML(bluemonday.UGCPolicy().SanitizeBytes(rendered))
+	releveled, err := relevelOperatorHeadings(rendered)
+	if err != nil {
+		return ""
+	}
+	return htmltemplate.HTML(operatorPagePolicy().SanitizeBytes(releveled))
+}
+
+func operatorPagePolicy() *bluemonday.Policy {
+	policy := bluemonday.UGCPolicy()
+	policy.AllowElements("table", "thead", "tbody", "tr", "th", "td", "pre", "code", "blockquote", "hr", "dl", "dt", "dd", "sup", "sub")
+	return policy
+}
+
+func relevelOperatorHeadings(fragment []byte) ([]byte, error) {
+	contextNode := &xhtml.Node{Type: xhtml.ElementNode, Data: "div", DataAtom: atom.Div}
+	nodes, err := xhtml.ParseFragment(bytes.NewReader(fragment), contextNode)
+	if err != nil {
+		return nil, err
+	}
+	var headings []*xhtml.Node
+	var collect func(*xhtml.Node)
+	collect = func(node *xhtml.Node) {
+		if node.Type == xhtml.ElementNode && len(node.Data) == 2 && node.Data[0] == 'h' && node.Data[1] >= '1' && node.Data[1] <= '6' {
+			headings = append(headings, node)
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			collect(child)
+		}
+	}
+	for _, node := range nodes {
+		collect(node)
+	}
+	if len(headings) == 0 {
+		return fragment, nil
+	}
+	minimum := 6
+	for _, heading := range headings {
+		if level := int(heading.Data[1] - '0'); level < minimum {
+			minimum = level
+		}
+	}
+	previous := 0
+	for _, heading := range headings {
+		level := int(heading.Data[1]-'0') + 3 - minimum
+		if level > 6 {
+			level = 6
+		}
+		if previous != 0 && level > previous+1 {
+			level = previous + 1
+		}
+		heading.Data = "h" + string(rune('0'+level))
+		heading.DataAtom = 0
+		previous = level
+	}
+	var output bytes.Buffer
+	for _, node := range nodes {
+		if err := xhtml.Render(&output, node); err != nil {
+			return nil, err
+		}
+	}
+	return output.Bytes(), nil
 }
 
 func operatorSource(body interface{}, r *http.Request) string {

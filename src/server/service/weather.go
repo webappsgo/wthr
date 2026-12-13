@@ -20,13 +20,14 @@ import (
 
 // WeatherService handles all weather-related operations
 type WeatherService struct {
-	client           *http.Client
-	cache            *cache.Cache
-	openMeteoBaseURL string
-	geocodingURL     string
-	locationEnhancer *LocationEnhancer
-	zipcodeService   *ZipcodeService
-	geoipService     *GeoIPService
+	client            *http.Client
+	cache             *cache.Cache
+	openMeteoBaseURL  string
+	airQualityBaseURL string
+	geocodingURL      string
+	locationEnhancer  *LocationEnhancer
+	zipcodeService    *ZipcodeService
+	geoipService      *GeoIPService
 }
 
 // GeocodeResult represents raw geocoding API response
@@ -75,6 +76,7 @@ type CurrentWeather struct {
 	CloudCover    int     `json:"cloudCover"`
 	WeatherCode   int     `json:"weatherCode"`
 	IsDay         int     `json:"isDay"`
+	Time          string  `json:"time"`
 	Timezone      string  `json:"timezone"`
 }
 
@@ -111,12 +113,42 @@ type ForecastHour struct {
 	WindGusts                float64 `json:"windGusts"`
 	Visibility               float64 `json:"visibility"`
 	UVIndex                  float64 `json:"uvIndex"`
+	Description              string  `json:"description,omitempty"`
+	Icon                     string  `json:"icon,omitempty"`
 }
 
 // Forecast represents multi-day weather forecast
 type Forecast struct {
 	Days     []ForecastDay `json:"days"`
 	Timezone string        `json:"timezone"`
+}
+
+// AirQuality contains current particulate and pollutant readings and the
+// available hourly outlook from Open-Meteo's Air Quality API.
+type AirQuality struct {
+	Time     string           `json:"time"`
+	AQI      float64          `json:"aqi"`
+	Category string           `json:"category"`
+	PM2_5    float64          `json:"pm2_5"`
+	PM10     float64          `json:"pm10"`
+	Ozone    float64          `json:"ozone"`
+	NO2      float64          `json:"nitrogenDioxide"`
+	SO2      float64          `json:"sulphurDioxide"`
+	CO       float64          `json:"carbonMonoxide"`
+	Hourly   []AirQualityHour `json:"hourly"`
+	Timezone string           `json:"timezone"`
+}
+
+// AirQualityHour contains one hourly AQI and pollutant sample.
+type AirQualityHour struct {
+	Time  string  `json:"time"`
+	AQI   float64 `json:"aqi"`
+	PM2_5 float64 `json:"pm2_5"`
+	PM10  float64 `json:"pm10"`
+	Ozone float64 `json:"ozone"`
+	NO2   float64 `json:"nitrogenDioxide"`
+	SO2   float64 `json:"sulphurDioxide"`
+	CO    float64 `json:"carbonMonoxide"`
 }
 
 // LocationParts represents parsed location string
@@ -290,13 +322,142 @@ func NewWeatherService(locationEnhancer *LocationEnhancer, geoipService *GeoIPSe
 	}
 
 	return &WeatherService{
-		client:           client,
-		cache:            cache.New(15*time.Minute, 30*time.Minute),
-		openMeteoBaseURL: "https://api.open-meteo.com/v1",
-		geocodingURL:     "https://geocoding-api.open-meteo.com/v1",
-		locationEnhancer: locationEnhancer,
-		zipcodeService:   NewZipcodeService(),
-		geoipService:     geoipService,
+		client:            client,
+		cache:             cache.New(15*time.Minute, 30*time.Minute),
+		openMeteoBaseURL:  "https://api.open-meteo.com/v1",
+		airQualityBaseURL: "https://air-quality-api.open-meteo.com/v1",
+		geocodingURL:      "https://geocoding-api.open-meteo.com/v1",
+		locationEnhancer:  locationEnhancer,
+		zipcodeService:    NewZipcodeService(),
+		geoipService:      geoipService,
+	}
+}
+
+// GetAirQualityContext returns current air quality and a two-day hourly outlook.
+func (ws *WeatherService) GetAirQualityContext(ctx context.Context, latitude, longitude float64) (*AirQuality, error) {
+	cacheKey := fmt.Sprintf("air_quality_%.4f_%.4f", latitude, longitude)
+	if cached, found := ws.cache.Get(cacheKey); found {
+		return cached.(*AirQuality), nil
+	}
+	if ws.airQualityBaseURL == "" {
+		return nil, fmt.Errorf("air quality API URL is not configured")
+	}
+
+	params := url.Values{}
+	params.Set("latitude", fmt.Sprintf("%.4f", latitude))
+	params.Set("longitude", fmt.Sprintf("%.4f", longitude))
+	params.Set("current", "us_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,sulphur_dioxide,carbon_monoxide")
+	params.Set("hourly", "us_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,sulphur_dioxide,carbon_monoxide")
+	params.Set("forecast_days", "2")
+	params.Set("timezone", "auto")
+	apiURL := fmt.Sprintf("%s/air-quality?%s", ws.airQualityBaseURL, params.Encode())
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("create air quality request: %w", err)
+	}
+	resp, err := outboundHTTPClient(ctx, ws.client.Timeout, ws.client).Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch air quality data: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Open-Meteo air quality API returned status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read air quality data: %w", err)
+	}
+	if len(body) > 2<<20 {
+		return nil, fmt.Errorf("Open-Meteo air quality response exceeds 2097152 bytes")
+	}
+
+	var data openMeteoAirQualityResponse
+	if err := json.Unmarshal(body, &data); err != nil {
+		return nil, fmt.Errorf("failed to parse air quality data: %w", err)
+	}
+	if data.Timezone == "" || data.Current.Time == "" {
+		return nil, fmt.Errorf("Open-Meteo air quality response is missing current data or timezone")
+	}
+	hourlyCount := len(data.Hourly.Time)
+	for _, field := range []struct {
+		name  string
+		count int
+	}{
+		{"us_aqi", len(data.Hourly.US_AQI)},
+		{"pm2_5", len(data.Hourly.PM2_5)},
+		{"pm10", len(data.Hourly.PM10)},
+		{"ozone", len(data.Hourly.Ozone)},
+		{"nitrogen_dioxide", len(data.Hourly.NitrogenDioxide)},
+		{"sulphur_dioxide", len(data.Hourly.SulphurDioxide)},
+		{"carbon_monoxide", len(data.Hourly.CarbonMonoxide)},
+	} {
+		if field.count != hourlyCount {
+			return nil, fmt.Errorf("Open-Meteo air quality hourly %s count %d does not match timestamp count %d", field.name, field.count, hourlyCount)
+		}
+	}
+	quality := &AirQuality{
+		Time: data.Current.Time, AQI: data.Current.US_AQI,
+		Category: airQualityCategory(data.Current.US_AQI),
+		PM2_5:    data.Current.PM2_5, PM10: data.Current.PM10,
+		Ozone: data.Current.Ozone, NO2: data.Current.NitrogenDioxide,
+		SO2: data.Current.SulphurDioxide, CO: data.Current.CarbonMonoxide,
+		Hourly: make([]AirQualityHour, hourlyCount), Timezone: data.Timezone,
+	}
+	for i, hour := range data.Hourly.Time {
+		if len(hour) < len("2006-01-02T15:04") {
+			return nil, fmt.Errorf("Open-Meteo returned invalid air quality timestamp %q", hour)
+		}
+		quality.Hourly[i] = AirQualityHour{
+			Time: hour, AQI: data.Hourly.US_AQI[i], PM2_5: data.Hourly.PM2_5[i],
+			PM10: data.Hourly.PM10[i], Ozone: data.Hourly.Ozone[i],
+			NO2: data.Hourly.NitrogenDioxide[i], SO2: data.Hourly.SulphurDioxide[i],
+			CO: data.Hourly.CarbonMonoxide[i],
+		}
+	}
+	ws.cache.Set(cacheKey, quality, 30*time.Minute)
+	return quality, nil
+}
+
+// openMeteoAirQualityResponse is the bounded data shape requested from the provider.
+type openMeteoAirQualityResponse struct {
+	Current struct {
+		Time            string  `json:"time"`
+		US_AQI          float64 `json:"us_aqi"`
+		PM2_5           float64 `json:"pm2_5"`
+		PM10            float64 `json:"pm10"`
+		Ozone           float64 `json:"ozone"`
+		NitrogenDioxide float64 `json:"nitrogen_dioxide"`
+		SulphurDioxide  float64 `json:"sulphur_dioxide"`
+		CarbonMonoxide  float64 `json:"carbon_monoxide"`
+	} `json:"current"`
+	Hourly struct {
+		Time            []string  `json:"time"`
+		US_AQI          []float64 `json:"us_aqi"`
+		PM2_5           []float64 `json:"pm2_5"`
+		PM10            []float64 `json:"pm10"`
+		Ozone           []float64 `json:"ozone"`
+		NitrogenDioxide []float64 `json:"nitrogen_dioxide"`
+		SulphurDioxide  []float64 `json:"sulphur_dioxide"`
+		CarbonMonoxide  []float64 `json:"carbon_monoxide"`
+	} `json:"hourly"`
+	Timezone string `json:"timezone"`
+}
+
+func airQualityCategory(aqi float64) string {
+	switch {
+	case aqi <= 50:
+		return "Good"
+	case aqi <= 100:
+		return "Moderate"
+	case aqi <= 150:
+		return "Unhealthy for Sensitive Groups"
+	case aqi <= 200:
+		return "Unhealthy"
+	case aqi <= 300:
+		return "Very Unhealthy"
+	default:
+		return "Hazardous"
 	}
 }
 
@@ -457,6 +618,7 @@ func (ws *WeatherService) GetCurrentWeatherContext(ctx context.Context, latitude
 		CloudCover:    data.Current.CloudCover,
 		WeatherCode:   data.Current.WeatherCode,
 		IsDay:         data.Current.IsDay,
+		Time:          data.Current.Time,
 		Timezone:      data.Timezone,
 	}
 
@@ -615,6 +777,8 @@ func (ws *WeatherService) GetForecastContext(ctx context.Context, latitude, long
 						WindGusts:                data.Hourly.WindGusts10m[i],
 						Visibility:               data.Hourly.Visibility[i],
 						UVIndex:                  data.Hourly.UVIndex[i],
+						Description:              ws.GetWeatherDescription(data.Hourly.WeatherCode[i]),
+						Icon:                     ws.GetWeatherIcon(data.Hourly.WeatherCode[i], true),
 					}
 					forecast.Days[j].Hourly = append(forecast.Days[j].Hourly, hour)
 					break
@@ -1259,6 +1423,9 @@ func (ws *WeatherService) convertWeatherUnits(weather *CurrentWeather, units str
 		converted.WindSpeed = ws.kmhToMph(weather.WindSpeed)
 		converted.WindGusts = ws.kmhToMph(weather.WindGusts)
 		converted.Precipitation = ws.mmToInches(weather.Precipitation)
+	} else if units == "M" {
+		converted.WindSpeed = weather.WindSpeed / 3.6
+		converted.WindGusts = weather.WindGusts / 3.6
 	}
 
 	return &converted
@@ -1294,6 +1461,16 @@ func (ws *WeatherService) convertForecastUnits(forecast *Forecast, units string)
 				convertedHour.WindSpeed = ws.kmhToMph(hour.WindSpeed)
 				convertedHour.WindGusts = ws.kmhToMph(hour.WindGusts)
 				convertedHour.Visibility = ws.metersToMiles(hour.Visibility)
+				convertedDay.Hourly[j] = convertedHour
+			}
+		} else if units == "M" {
+			convertedDay.WindSpeedMax = day.WindSpeedMax / 3.6
+			convertedDay.WindGustsMax = day.WindGustsMax / 3.6
+			convertedDay.Hourly = make([]ForecastHour, len(day.Hourly))
+			for j, hour := range day.Hourly {
+				convertedHour := hour
+				convertedHour.WindSpeed = hour.WindSpeed / 3.6
+				convertedHour.WindGusts = hour.WindGusts / 3.6
 				convertedDay.Hourly[j] = convertedHour
 			}
 		}

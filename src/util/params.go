@@ -25,13 +25,17 @@ func ParseQueryParams(r *http.Request) *RenderParams {
 
 	query := r.URL.Query()
 
-	// Check for combined parameter flags (e.g., ?TFm or ?qn)
-	// Look for any query key that might be a combination of flags
+	// Parse wttr-compatible short flags, including combinations such as ?2mA.
 	for key := range query {
-		if len(key) > 1 && query.Get(key) == "" {
-			// This might be a combined flag parameter
+		if query.Get(key) == "" {
 			for _, char := range key {
 				switch char {
+				case '0':
+					params.Days = 0
+				case '1':
+					params.Days = 1
+				case '2':
+					params.Days = 2
 				case 'T':
 					params.NoColors = true
 				case 'F':
@@ -41,7 +45,7 @@ func ParseQueryParams(r *http.Request) *RenderParams {
 				case 'u':
 					params.Units = "imperial"
 				case 'M':
-					params.Units = "metric"
+					params.Units = "M"
 				case 'q':
 					params.Quiet = true
 				case 'Q':
@@ -50,6 +54,8 @@ func ParseQueryParams(r *http.Request) *RenderParams {
 					params.Narrow = true
 				case 'A':
 					params.ForceANSI = true
+				case 'd':
+					params.StandardFont = true
 				}
 			}
 		}
@@ -88,7 +94,7 @@ func ParseQueryParams(r *http.Request) *RenderParams {
 		params.Units = "metric"
 	} else if _, exists := query["M"]; exists {
 		// SI (metric with m/s for wind)
-		params.Units = "metric"
+		params.Units = "M"
 	} else if units := query.Get("units"); units != "" {
 		params.Units = units
 	}

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,10 +17,57 @@ import (
 // network-touching dependencies, suitable for pure-logic tests.
 func newTestWeatherService() *WeatherService {
 	return &WeatherService{
-		client:           http.DefaultClient,
-		cache:            cache.New(5*time.Minute, 10*time.Minute),
-		openMeteoBaseURL: "https://api.open-meteo.com/v1",
-		geocodingURL:     "https://geocoding-api.open-meteo.com/v1",
+		client:            http.DefaultClient,
+		cache:             cache.New(5*time.Minute, 10*time.Minute),
+		openMeteoBaseURL:  "https://api.open-meteo.com/v1",
+		airQualityBaseURL: "https://air-quality-api.open-meteo.com/v1",
+		geocodingURL:      "https://geocoding-api.open-meteo.com/v1",
+	}
+}
+
+func TestGetAirQualityContextReturnsCurrentAndHourlyReadings(t *testing.T) {
+	requestCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestCount++
+		if r.URL.Path != "/air-quality" {
+			t.Errorf("request path = %q, want /air-quality", r.URL.Path)
+		}
+		if r.URL.Query().Get("current") == "" || r.URL.Query().Get("hourly") == "" {
+			t.Errorf("air quality request omitted current or hourly variables: %s", r.URL.RawQuery)
+		}
+		_, _ = io.WriteString(w, `{"timezone":"Europe/London","current":{"time":"2026-12-12T20:00","us_aqi":63,"pm2_5":7.1,"pm10":9.1,"ozone":29,"nitrogen_dioxide":31.5,"sulphur_dioxide":1.6,"carbon_monoxide":191},"hourly":{"time":["2026-12-12T20:00","2026-12-12T21:00"],"us_aqi":[63,62],"pm2_5":[7.1,6.5],"pm10":[9.1,7.9],"ozone":[29,36],"nitrogen_dioxide":[31.5,30],"sulphur_dioxide":[1.6,1.5],"carbon_monoxide":[191,180]}}`)
+	}))
+	defer server.Close()
+
+	ws := newTestWeatherService()
+	ws.airQualityBaseURL = server.URL
+	quality, err := ws.GetAirQualityContext(context.Background(), 51.5073, -0.1276)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quality.AQI != 63 || quality.Category != "Moderate" || quality.PM2_5 != 7.1 || quality.Timezone != "Europe/London" {
+		t.Fatalf("current air quality = %+v", quality)
+	}
+	if len(quality.Hourly) != 2 || quality.Hourly[1].AQI != 62 || quality.Hourly[1].NO2 != 30 {
+		t.Fatalf("hourly air quality = %+v", quality.Hourly)
+	}
+	if _, err := ws.GetAirQualityContext(context.Background(), 51.5073, -0.1276); err != nil {
+		t.Fatal(err)
+	}
+	if requestCount != 1 {
+		t.Fatalf("provider request count = %d, want cached single request", requestCount)
+	}
+}
+
+func TestGetAirQualityContextRejectsMismatchedHourlySeries(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"timezone":"UTC","current":{"time":"2026-12-12T20:00"},"hourly":{"time":["2026-12-12T20:00"],"us_aqi":[],"pm2_5":[],"pm10":[],"ozone":[],"nitrogen_dioxide":[],"sulphur_dioxide":[],"carbon_monoxide":[]}}`)
+	}))
+	defer server.Close()
+	ws := newTestWeatherService()
+	ws.airQualityBaseURL = server.URL
+	if _, err := ws.GetAirQualityContext(context.Background(), 0, 0); err == nil || !strings.Contains(err.Error(), "us_aqi count") {
+		t.Fatalf("mismatched hourly response error = %v", err)
 	}
 }
 

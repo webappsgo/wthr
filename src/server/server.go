@@ -61,6 +61,26 @@ func RuntimeCSSAsset() string {
 // so parsing succeeds standalone; callers that need real i18n translation
 // output should call Funcs() on the returned template to override "t"/"tf"
 // with a translation-service-backed implementation before Execute.
+// WeatherAQICategoryKey returns the localized message key for an API AQI category.
+func WeatherAQICategoryKey(category string) string {
+	switch category {
+	case "Good":
+		return "weather.aqi_category.good"
+	case "Moderate":
+		return "weather.aqi_category.moderate"
+	case "Unhealthy for Sensitive Groups":
+		return "weather.aqi_category.sensitive_groups"
+	case "Unhealthy":
+		return "weather.aqi_category.unhealthy"
+	case "Very Unhealthy":
+		return "weather.aqi_category.very_unhealthy"
+	case "Hazardous":
+		return "weather.aqi_category.hazardous"
+	default:
+		return "weather.aqi_category.unknown"
+	}
+}
+
 func LoadTemplates() (*template.Template, error) {
 	funcMap := template.FuncMap{
 		"upper":     strings.ToUpper,
@@ -68,12 +88,13 @@ func LoadTemplates() (*template.Template, error) {
 		"nextTheme": NextTheme,
 		"dict":      TemplateDict,
 		// Placeholder: main registers the real {baseurl}-aware path helper
-		"path":             func(p string) string { return p },
-		"asset":            buildstamp.Asset,
-		"runtimeCSSAsset":  RuntimeCSSAsset,
-		"timestampRFC3339": func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
-		"formatTimestamp":  func(value time.Time, _ string) string { return value.UTC().Format(time.RFC3339) },
-		"title":            func(s string) string { return cases.Title(language.English).String(s) },
+		"path":                  func(p string) string { return p },
+		"asset":                 buildstamp.Asset,
+		"runtimeCSSAsset":       RuntimeCSSAsset,
+		"timestampRFC3339":      func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
+		"weatherAQICategoryKey": WeatherAQICategoryKey,
+		"formatTimestamp":       func(value time.Time, _ string) string { return value.UTC().Format(time.RFC3339) },
+		"title":                 func(s string) string { return cases.Title(language.English).String(s) },
 		"add": func(a, b int) int {
 			return a + b
 		},

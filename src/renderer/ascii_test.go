@@ -321,8 +321,8 @@ func TestRenderFull_EmptyForecast(t *testing.T) {
 	}
 }
 
-// TestRenderFull_QuietAndNoFooter verifies the Quiet and NoFooter flags
-// actually suppress the header and footer sections respectively.
+// TestRenderFull_QuietAndNoFooter verifies wttr-compatible output has no report
+// heading and always ends with its location line.
 func TestRenderFull_QuietAndNoFooter(t *testing.T) {
 	weather := &utils.WeatherData{
 		Location: utils.LocationData{Name: "Testville", Country: "TL"},
@@ -334,26 +334,26 @@ func TestRenderFull_QuietAndNoFooter(t *testing.T) {
 		r := NewASCIIRenderer()
 		out := r.RenderFull(weather, utils.RenderParams{Units: "metric", Quiet: true, NoColors: true})
 		if strings.Contains(out, "Weather report:") {
-			t.Errorf("Quiet=true but header present: %q", out)
+			t.Errorf("report heading must be omitted: %q", out)
 		}
 	})
 
 	t.Run("noFooter_omits_footer", func(t *testing.T) {
 		r := NewASCIIRenderer()
 		out := r.RenderFull(weather, utils.RenderParams{Units: "metric", NoFooter: true, NoColors: true})
-		if strings.Contains(out, "Open-Meteo") {
-			t.Errorf("NoFooter=true but footer present: %q", out)
+		if !strings.Contains(out, "Location: Testville") {
+			t.Errorf("NoFooter=true must retain the final location line: %q", out)
 		}
 	})
 
-	t.Run("default_shows_both", func(t *testing.T) {
+	t.Run("ends_at_location", func(t *testing.T) {
 		r := NewASCIIRenderer()
 		out := r.RenderFull(weather, utils.RenderParams{Units: "metric", NoColors: true})
-		if !strings.Contains(out, "Weather report:") {
-			t.Errorf("expected header present: %q", out)
+		if strings.Contains(out, "Weather report:") {
+			t.Errorf("report heading must be omitted: %q", out)
 		}
-		if !strings.Contains(out, "Open-Meteo") {
-			t.Errorf("expected footer present: %q", out)
+		if !strings.HasSuffix(out, "Location: Testville, TL [0.0000000,0.0000000]\n") {
+			t.Errorf("output must end at the location line: %q", out)
 		}
 	})
 }
