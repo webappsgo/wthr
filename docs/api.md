@@ -8,8 +8,9 @@ Weather Service provides a RESTful JSON API for accessing weather data, managing
 https://wthr.top/api/v1
 ```
 
-The versioned API root is `GET /api/v1/`. It returns the service and current API
-version plus links to the API documentation and server endpoints.
+The versioned API root is `GET /api/v1/` (the no-trailing-slash route is
+`/api/v1`). It returns the same discovery envelope and schema as
+`GET /api/autodiscover`.
 
 ## Authentication
 
@@ -58,6 +59,38 @@ email address. Previewing is separate and never sends mail: `POST
 `body` values and returns the rendered `template`, `subject`, and `body`; the session-authenticated
 form route `POST /server/{admin_path}/email/templates/{name}/preview` answers with the editor and
 rendered preview at status `200`, without saving either value.
+
+### Server discovery
+
+`GET /api/autodiscover` is the unversioned discovery endpoint used by clients
+before they know the API version. It returns the standard JSON envelope:
+
+```json
+{
+  "ok": true,
+  "data": {
+    "name": "wthr",
+    "version": "1.2.3",
+    "api": { "current_version": "v1" },
+    "urls": ["https://weather.example"],
+    "cli_versions": {},
+    "cli_min_version": ""
+  }
+}
+```
+
+`urls` lists public origins, with the request origin first and duplicates
+removed. Tor and I2P addresses never appear in that list. The `onion` and `i2p`
+fields are included only when the corresponding overlay is enabled and its
+operator exposure setting is on. A Tor or I2P request receives no clearnet
+origins in `urls`. `cli_versions` contains available CLI platform versions and
+their SHA-256 checksums; an empty map means no downloadable CLI versions are
+available. `cli_min_version` is empty when the server enforces no minimum.
+Discovery publishes no settings or configuration schema. The CLI carries its
+own configuration.
+
+The versioned API root has the same envelope and discovery data. API clients
+can read `data.api.current_version` before constructing versioned request URLs.
 
 ### Server information endpoints
 
