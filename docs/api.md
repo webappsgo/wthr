@@ -57,15 +57,16 @@ remains pending until the verification link is used. Otherwise it becomes active
 
 ### Server Admin invitations
 
-`GET /api/v1/server/auth/invite/server/{token}` validates a one-time invite and
-returns only `valid` and `expires_at`; it does not expose the invited email.
-Invalid, expired, consumed, and revoked tokens share the same `404
-INVALID_INVITE` response. `POST` accepts `{ "username": "…", "email": "…",
-"password": "…" }`. The submitted email must match the invitation, and a
-successful response is `201` with the created admin's username, masked email,
-and `active` status. Both routes use `Cache-Control: no-store`,
-`Referrer-Policy: no-referrer`, and the auth response-time floor. The token is
-never returned in a response or written to logs.
+`GET /api/v1/server/auth/invite/server/{token}` validates an anonymous admin
+invite and returns `{ "valid": true, "expires_at": "…" }` when valid. Invalid,
+expired, exhausted, and revoked tokens share the same `404 INVALID_INVITE`
+response. `POST` accepts `{ "username": "…", "email": "…", "password": "…" }`;
+the invite has no recipient identity, and each successful use creates an admin
+with the submitted identity while atomically consuming one use. Creation uses
+`POST /api/v1/server/{admin_path}/admins/invite` with optional `expires_at` and
+`max_uses` (`1` by default, `0` for unlimited use); it returns the invite URL
+once. The URL is never logged, and invite listing never returns the URL or its
+token hash. Each administrator can list and revoke only invites they created.
 
 ### GraphQL API
 

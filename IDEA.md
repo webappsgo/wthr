@@ -77,6 +77,31 @@ All weather data sources are free/public APIs and require no operator API keys o
 - Organization/multi-tenant features (PART 35 not adopted)
 - Custom domain features (PART 36 not adopted)
 
+### Weather configuration
+
+The Weather settings page persists these project-specific keys in `server.yml` and applies changes without a server restart. Integer durations use the units shown.
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `weather.sources.openmeteo.enabled` | `true` | Enable the Open-Meteo source. |
+| `weather.sources.openmeteo.base_url` | `https://api.open-meteo.com` | Open-Meteo API base URL. |
+| `weather.sources.openmeteo.timeout` | `30` seconds | Open-Meteo request timeout; non-negative. |
+| `weather.sources.openmeteo.retry_attempts` | `3` | Open-Meteo retry attempts; non-negative. |
+| `weather.sources.usgs_earthquake.enabled` | `false` | Enable USGS earthquake data. |
+| `weather.sources.nhc_hurricane.enabled` | `false` | Enable NOAA NHC hurricane data. |
+| `weather.cache.enabled` | `true` | Enable the weather response cache. |
+| `weather.cache.ttl` | `900` seconds | Weather cache lifetime; non-negative. |
+| `weather.cache.max_size` | `100` MB | Maximum cache size; non-negative. |
+| `weather.features.forecast` | `true` | Enable forecast responses. |
+| `weather.features.current_weather` | `true` | Enable current-weather responses. |
+| `weather.features.historical_data` | `false` | Enable historical weather responses. |
+| `weather.alerts.enabled` | `true` | Enable severe-weather alerts. |
+| `weather.alerts.check_interval` | `15` minutes | Alert refresh interval; non-negative. |
+| `weather.alerts.severity_threshold` | `moderate` | Minimum severity: `minor`, `moderate`, `severe`, or `extreme`. |
+| `weather.api.rate_limit` | `60` requests/minute | Weather API request limit; non-negative. |
+| `weather.api.max_forecast_days` | `16` days | Maximum forecast horizon; non-negative. |
+| `weather.api.max_historical_days` | `365` days | Maximum history horizon; non-negative. |
+
 ### Homepage
 
 - **Title:** `Weather Forecast` (`index.page_heading`)
@@ -448,6 +473,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | GET | `/api/{api_version}/server/auth/invite/user/{token}` | One-time invitation token | Read user | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | POST | `/api/{api_version}/server/auth/invite/user/{token}` | One-time invitation token | Submit or execute user | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | POST | `/api/{api_version}/server/auth/login` | Public authentication flow | Sign in | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
+| POST | `/api/{api_version}/server/auth/password/change-required` | Restricted Bearer token for a must-change account | Change the expired password | `{ "new_password": "…" }` | `200 { "changed": true }`; `422` policy/history failure; `401` missing or unrestricted token | — |
 | POST | `/api/{api_version}/server/auth/logout` | Authenticated session or Bearer token | Sign out | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/auth/oidc/{provider}` | Federated identity flow state | Read oidc | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | POST | `/api/{api_version}/server/auth/oidc/{provider}/callback` | Federated identity flow state | Complete the identity-provider callback | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
@@ -1010,6 +1036,8 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/auth/login` | GET | Authentication page or protocol resource for server/auth/login |
 | `/server/auth/login` | POST | Authentication form or protocol action for server/auth/login |
 | `/server/auth/logout` | POST | Authentication form or protocol action for server/auth/logout |
+| `/server/auth/password/change-required` | GET | Forced password change form available only to a restricted must-change session |
+| `/server/auth/password/change-required` | POST | CSRF-protected action with `new_password`; paired API: `POST /api/{api_version}/server/auth/password/change-required` |
 | `/server/auth/oidc/{provider}` | GET | Authentication page or protocol resource for server/auth/oidc/identity provider |
 | `/server/auth/oidc/{provider}/callback` | GET | Authentication page or protocol resource for server/auth/oidc/identity provider/callback |
 | `/server/auth/passkey` | GET | Authentication page or protocol resource for server/auth/passkey |
