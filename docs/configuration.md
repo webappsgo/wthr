@@ -51,54 +51,23 @@ are refused. The server does not move settings between files, except that a
 credential found outside `secrets.yml` is moved into `secrets.yml` with a
 redacted `.bak` copy of the source.
 
-## Environment variables
+## URL detection and public origin
 
-Every-start variables override files and are never persisted. Init-only
-variables seed configuration on first run and are ignored after that; secrets
-seed `secrets.yml`.
-
-### Every-start values
-
-| Variable | Purpose |
-|----------|---------|
-| `DOMAIN`, `HOSTNAME` | Hostname resolution inputs |
-| `PORT`, `LISTEN`, `MODE`, `BASE_URL` | Listener, mode, and base URL |
-| `CONFIG_DIR`, `DATA_DIR`, `CACHE_DIR`, `LOG_DIR`, `BACKUP_DIR` | Runtime paths; flags take precedence |
-| `NO_COLOR`, `TERM`, `WTHR_OUTPUT_COLOR`, `WTHR_OUTPUT_EMOJI` | Terminal output behavior |
-| `DEBUG`, `PID_FILE`, `TZ` | Per-start debugging, PID file, and timezone behavior |
-
-### First-run values
-
-| Variable | Purpose |
-|----------|---------|
-| `APPLICATION_NAME`, `APPLICATION_TAGLINE` | Seed branding |
-| `DATABASE_URL`, `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_TOKEN` | Seed the database connection; credentials go to `secrets.yml` |
-| `CACHE_URL`, `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Seed the cache connection |
-| `I2P_ENABLED` | Seed I2P enablement |
-| `SMTP_*` | Seed email settings; `SMTP_PASSWORD` goes to `secrets.yml` |
-| `CLUSTER_API_KEY`, `CLUSTER_API_SERVER` | Used on each start until the node joins a cluster |
-
-No undeclared environment variable is read as a configuration override.
-
-### Command-scoped values
-
-### URL detection and public origin
-
-`server.url_detection` controls host learning from trusted reverse proxies. Learning is enabled
+`url_detection` controls host learning from trusted reverse proxies. Learning is enabled
 by default, requires three observations of a host within five minutes before it contributes to
 wildcard inference, and logs newly learned hosts. With one `DOMAIN` entry, only strict
 subdomains of that domain are learned; two or more explicit entries skip learning. Proxy
-headers are considered only when the immediate TCP peer is in `server.trusted_proxies`.
+headers are considered only when the immediate TCP peer is in `proxy`.
 
 ```yaml
 server:
-  url_detection:
-    learning: true
-    min_samples: 3
-    sample_window: 5m
-    log_changes: true
-    live_reload: true
   public_origin: "https://weather.example.com"
+url_detection:
+  learning: true
+  min_samples: 3
+  sample_window: 5m
+  log_changes: true
+  live_reload: true
 ```
 
 `server.public_origin` is an optional absolute origin for links that must not depend on the
@@ -116,10 +85,10 @@ as `/weather`. The server accepts both prefixed and unprefixed backend paths and
 assets, redirects, and generated URLs with the resolved prefix. A trusted proxy may supply the
 prefix per request with `X-Forwarded-Prefix`, `X-Forwarded-Path`, or `X-Script-Name`, in that order;
 otherwise the configured `server.baseurl` is used. These headers are ignored unless the immediate
-TCP peer is listed in `server.trusted_proxies`.
+TCP peer is listed in `proxy`.
 
 The same trusted-peer rule applies to forwarded host, scheme, and port headers. Configure the
-proxy's address or CIDR in `server.trusted_proxies` before relying on those headers.
+proxy's address or CIDR in `proxy` before relying on those headers.
 
 ## Drop-in Config Directory (`server.d`)
 
@@ -141,14 +110,16 @@ When only a default supplies a key, saving it creates that key in
 file and preserves other values and comments. Credentials always belong in
 `secrets.yml`.
 
-### Upgrading from `server.d/`
+## Upgrading
 
-On startup, when only legacy `server.d/` exists and the config directory is
-writable, the server renames it to `server.d/`. If both exist, `server.d/`
-wins, a warning is logged, and `server.d/` is left untouched. On a read-only
-config directory, the legacy directory is read in place with a warning. Legacy
-configuration keys are renamed in the file where they occur, with a `.bak`
-copy; the server does not split settings into area files.
+### `yaml.d/` migration
+
+Earlier versions used `{config_dir}/yaml.d/`. When `server.d/` does not exist,
+the server renames `yaml.d/` to `server.d/` once; it does not rewrite the files
+or move individual settings. If both directories exist, `server.d/` is used and
+`yaml.d/` is left untouched with one warning. On a read-only config directory,
+the server reads `yaml.d/` in place with one warning. Legacy configuration keys
+are renamed in the file where they occur, with a `.bak` copy.
 
 Legacy DNS provider aliases migrate to `ssl.letsencrypt.dns_provider`. If
 both aliases disagree and there is no canonical value, both remain in the
@@ -164,25 +135,25 @@ configuration health degraded.
 
 ### Compliance standards
 
-Compliance standards are configured in `server.d/ drop-in` under `server.compliance`.
+Compliance standards are configured in `compliance.*` in `server.yml` or a
+`server.d/` drop-in.
 All are disabled by default; enabling any standard activates compliance mode for backup
 encryption. The server blocks unencrypted manual backups and skips scheduled backups with
 an audit warning until an encryption password is set in **Admin Panel → Backup**.
 
 ```yaml
-server:
-  compliance:
-    gdpr: false
-    ccpa: false
-    hipaa: false
-    soc2: false
-    pci_dss: false
-    iso27001: false
-    fedramp: false
-    lgpd: false
-    pipeda: false
-    appi: false
-    pdpa: false
+compliance:
+  gdpr: false
+  ccpa: false
+  hipaa: false
+  soc2: false
+  pci_dss: false
+  iso27001: false
+  fedramp: false
+  lgpd: false
+  pipeda: false
+  appi: false
+  pdpa: false
 ```
 
 ## Branding and SEO
@@ -251,13 +222,13 @@ These values seed configuration only on the first run. Credentials go to
 
 | Variable | Setting |
 |----------|---------|
-| `APPLICATION_NAME` | `server.branding.title` |
-| `APPLICATION_TAGLINE` | `server.branding.tagline` |
+| `APPLICATION_NAME` | `branding.title` |
+| `APPLICATION_TAGLINE` | `branding.tagline` |
 | `DATABASE_URL` | Database connection URL; credentials are stored in `secrets.yml` |
 | `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_TOKEN` | Separate database settings when `DATABASE_URL` is unset; `DB_TYPE` replaces deprecated `DATABASE_DRIVER` |
 | `CACHE_URL` | Cache connection URL |
 | `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate cache settings when `CACHE_URL` is unset |
-| `I2P_ENABLED` | Seeds `server.i2p.enabled`; ignored after first run. The `--i2p` flag applies at each start |
+| `I2P_ENABLED` | Seeds `i2p.enabled`; ignored after first run. The `--i2p` flag applies at each start |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS` | Email SMTP settings; an unset host leaves autodetection enabled |
 | `SMTP_PASSWORD` | SMTP password in `secrets.yml` |
 | `SMTP_FROM_NAME`, `SMTP_FROM_EMAIL` | Sender name and address |
@@ -282,7 +253,25 @@ No other variable is read as a configuration override. In particular,
 `TEMP_DIR`, and `CLUSTER_JOIN_URL`/`CLUSTER_JOIN_TOKEN` are not supported
 configuration variables.
 
-## Common Settings
+## Cluster Mode
+
+A shared remote SQL primary selects Cluster Mode; SQLite is single-instance.
+Shared settings come from the database and are rendered into the generated
+`server.d/cluster.yml`. A local edit of a shared key in `server.yml` or another
+drop-in has no effect while the database is available. Node-local settings are
+the listener and process identity (`server.port`, `server.address`,
+`server.fqdn`, `server.mode`, `server.api_version`, `server.baseurl`,
+`server.pid`, `server.daemonize`), `debug.*`, database/cache/TLS/proxy settings,
+and the node's `cluster.node_id`, `cluster.display_name` and
+`cluster.public_url`. `cluster.prune_after` and other non-secret settings are
+shared. Credentials remain in `secrets.yml` and use the separate encrypted
+cluster secrets synchronization. There is no configurable `cluster.enabled`
+switch; cluster status follows the selected database topology.
+
+## Reference
+
+The following sections cover commonly used settings and defaults. AI.md PART 5
+defines the complete configuration key reference.
 
 ### Server
 
@@ -292,7 +281,36 @@ server:
   address: 0.0.0.0
   # Port is chosen on first run from the configured/default range
   port: 64580
+output:
+  color: auto
 ```
+
+Terminal output preferences are read from `server.yml` or a drop-in. `output.color`
+defaults to `auto`; `output.emoji` is automatic when unset. The matching
+`WTHR_OUTPUT_COLOR` and `WTHR_OUTPUT_EMOJI` variables apply at startup. A
+non-empty `NO_COLOR`, non-TTY stdout, and `TERM=dumb` keep output plain according
+to the terminal rules in AI.md PART 8.
+
+### Request limits
+
+The `limit.*` settings apply to the HTTP server and reload without a restart.
+`max_active_requests` counts executing handlers; when full, new requests receive
+`503 Service Unavailable` with `Retry-After: 1` and are not queued.
+
+```yaml
+limit:
+  max_body_size: 10MB
+  # Omit this key to use max(32, min(4096, logical CPUs × 64)).
+  max_active_requests: 128
+  read_timeout: 30s
+  write_timeout: 30s
+  idle_timeout: 120s
+```
+
+`max_active_requests` accepts integers from 1 through 65,536. An omitted value
+uses the CPU-scaled default without a warning; a malformed or out-of-range
+override uses that default and emits one warning. The other values are size or
+duration settings and follow the normal invalid-value fallback rules.
 
 ### Database
 
@@ -301,56 +319,52 @@ SQLite is the single-instance default and uses `{data_dir}/db/server.db` plus
 or Microsoft SQL Server database. Configure it with a URL or individual fields:
 
 ```yaml
-server:
-  database:
-    driver: postgres
-    url: postgres://database:5432/wthr?sslmode=require
+db:
+  driver: postgres
+  url: postgres://database:5432/wthr?sslmode=require
 ```
 
 For Microsoft SQL Server, use the `sqlserver://` scheme and set the database name in the query:
 
 ```yaml
-server:
-  database:
-    driver: mssql
-    url: sqlserver://{user}:{password}@database:1433?database=wthr&encrypt=true
+db:
+  driver: mssql
+  url: sqlserver://{user}:{password}@database:1433?database=wthr&encrypt=true
 ```
 
 libSQL/Turso is supported as a remote database for a **single instance only**.
 It does not use embedded or local libSQL mode and cannot be shared by a cluster
-or used as a Mixed Mode primary. Set the URL on `server.database.url` and the
-authentication token on `server.database.token` in `secrets.yml`:
+or used as a Mixed Mode primary. Set the URL on `db.url` and the
+authentication token on `db.token` in `secrets.yml`:
 
 ```yaml
-server:
-  database:
-    driver: libsql
-    url: libsql://your-db-name.turso.io
-    token: ${TURSO_AUTH_TOKEN} # Stored in secrets.yml, not server.yml
+db:
+  driver: libsql
+  url: libsql://your-db-name.turso.io
+  token: ${TURSO_AUTH_TOKEN} # Stored in secrets.yml, not server.yml
 ```
 
 `https://` is also accepted for a TLS-protected sqld endpoint. Plain `http://`
 is accepted only when the host resolves entirely to loopback or private
 addresses. Never put `authToken`, `auth_token`, or `jwt` in the URL query; an
-older URL containing one is moved to `server.database.token` and removed from
+older URL containing one is moved to `db.token` and removed from
 the saved URL. A `tls` query parameter is rejected. The `ssl_ca` setting does
 not configure libSQL TLS; install a private CA in the host system trust store.
 
 `DATABASE_URL` seeds the URL on first run. A saved URL takes precedence over
 the separate `host`, `port`, `name`, `username`, `password`, and `sslmode`
 fields for SQL databases. libSQL authentication is always supplied separately
-through `server.database.token` in `secrets.yml`.
+through `db.token` in `secrets.yml`.
 
 When the primary is remote, the local SQLite mirror is always enabled. Its
-configuration is under `server.database.cache`:
+configuration is under `db.cache`:
 
 ```yaml
-server:
-  database:
-    cache:
-      path: /var/lib/wthr/db/cache.db
-      sync_interval: 30s
-      max_age: 1h
+db:
+  cache:
+    path: /var/lib/wthr/db/cache.db
+    sync_interval: 30s
+    max_age: 1h
 ```
 
 The default mirror path is `{data_dir}/db/cache.db`; the mirror file is mode
@@ -388,8 +402,10 @@ detail pages are under `/server/{admin_path}/nodes`.
 The first node enters cluster mode from the admin **Nodes → Add Node** wizard. It supplies a
 shared PostgreSQL, MySQL/MariaDB, or Microsoft SQL Server URL and Valkey/Redis URL; the wizard tests the cache, migrates local
 database data, and creates the first one-time join token. Restart that first node to activate the
-saved shared connections. On a joining node, set `CLUSTER_JOIN_URL` and `CLUSTER_JOIN_TOKEN`
-before its first start. The endpoint requires HTTPS except for loopback development. Bootstrap
+saved shared connections. Automated joining uses `CLUSTER_API_KEY` and
+`CLUSTER_API_SERVER` until the node has joined; otherwise use the one-time join
+token from the primary. The endpoint requires HTTPS except for loopback and
+private addresses or a single-label container service name. Bootstrap
 credentials and connection TLS files are authenticated-encrypted with the token; the node then
 replaces the supplied shared secrets and writes private TLS files before opening databases.
 Environment connection values do not override the cluster values received by a joiner.
@@ -401,7 +417,7 @@ and Microsoft SQL Server (`mssql`). Replicas are initialized with the standard s
 schemas. A consistent initial snapshot seeds each replica, then database triggers capture changes
 in a durable outbox which publishes to Valkey/Redis streams. Valkey/Redis is required when replicas
 are configured. Consumers retry transient failures and apply only schema-whitelisted changes;
-replicas recover missed events from their persisted stream positions. `server.database.sync.enabled`
+replicas recover missed events from their persisted stream positions. `db.sync.enabled`
 defaults to `false`; set it to `true` to start synchronization. The interval defaults to `5s`.
 Each replica's `sync` setting can disable synchronization for a manual copy; `read_only: true`
 means application code does not write to that replica, while the synchronizer still requires write
@@ -417,7 +433,7 @@ running, then stop the service. An offline node cannot be removed by another nod
 listed until it returns and removes itself or the cluster is rebuilt. On the next standalone
 startup, fresh local databases are created; the archived files remain available for forensic
 review. Other nodes and their shared database are left intact. After removing a compromised node,
-use another live node to rotate `installation_secret` and `server.security.encryption_key` with
+use another live node to rotate `installation_secret` and `security.encryption_key` with
 `--maintenance secret rotate {name}`, change the admin password (which rotates `csrf_token_secret`),
 and rotate the project PGP keypair from the security page. `cookie_signing_key` rotates on its
 90-day schedule.
@@ -441,14 +457,13 @@ hurricanes:
 ### GeoIP
 
 ```yaml
-server:
-  geoip:
-    deny_countries: []
-    allow_countries: []
-    unknown_behavior: allow
-    tor_behavior: allow
-    content_restrictions: {}
-    presets: {}
+geoip:
+  deny_countries: []
+  allow_countries: []
+  unknown_behavior: allow
+  tor_behavior: allow
+  content_restrictions: {}
+  presets: {}
 ```
 
 These controls use their documented configuration keys in the file that
@@ -464,10 +479,9 @@ versioned API. Empty restrictions leave public earthquake details available ever
 ### Trusted Proxies
 
 ```yaml
-server:
-  trusted_proxies:
-    additional: []
-    client_ip_header: auto
+proxy:
+  trusted: []
+  ip_header: auto
 ```
 
 Private ranges, link-local addresses and the same /24 as the listen address are always trusted. `additional` adds public upstream proxies (IP, CIDR or DNS name). Proxy headers are read only when the TCP peer is trusted. The client IP is found by walking the forwarded chain from the right: the first hop that is not a trusted proxy is the client. `client_ip_header` is `auto` (first present of `X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`, `True-Client-IP`, `X-Real-IP`, `X-Client-IP`) or one header name that is the only header read. Pin it to the header your front proxy sets or appends to.
@@ -475,23 +489,18 @@ Private ranges, link-local addresses and the same /24 as the listen address are 
 ### Notifications
 
 ```yaml
-server:
-  notifications:
+notify:
+  webui:
+    duration: 3
+    warning_duration: 5
+  database_error:
     enabled: true
-    email_enabled: true
-    webui:
-      duration: 3
-      warning_duration: 5
-    database_error:
-      enabled: true
-      failures: 3
-      check_interval: 1m
-      repeat: 24h
-    disk_low:
-      enabled: true
-      threshold_percent: 85
-      check_interval: 5m
-      repeat: 24h
+    failures: 3
+    repeat: 24h
+  disk_low:
+    enabled: true
+    threshold_percent: 85
+    repeat: 24h
 ```
 
 `webui.duration` sets the success/info toast time in seconds and
@@ -516,28 +525,23 @@ every 30 seconds; health requests do not run those probes themselves.
 
 The metrics endpoint is internal only and every service is gated by its own bearer token. Tokens
 are `mtr_` secrets stored in `{config_dir}/secrets.yml` under
-`server.metrics.auth.tokens.{service}`; they are compared in constant time and are not API token
-rows. Missing service tokens are generated and saved at startup, so each service has its own
-credential. Each token grants access only to its metrics service. See
+`metrics.prometheus.token`, `metrics.grafana.token`, or
+`metrics.loki.token.pull`; they are compared in constant time and are not API
+token rows. Missing service tokens are generated and saved at startup, so each
+service has its own credential. Each token grants access only to its metrics
+service. See
 [Integrations](integrations.md) for the full route list and a Prometheus scrape example.
 
 ```yaml
-server:
-  metrics:
+metrics:
+  enabled: true
+  root:
     enabled: true
-    root:
-      enabled: true
-    auth:
-      allow_unauthenticated: false
-      tokens:
-        prometheus: ""
-        grafana: ""
-        loki: ""
-    include_system: true
-    include_runtime: true
-    loki:
-      max_entries: 1000
-      max_age: 1h
+  allow_unauthenticated: false
+  include_system: true
+  include_runtime: true
+  loki:
+    enabled: false
 ```
 
 ### Scheduler
@@ -547,37 +551,31 @@ task that the file omits uses its built-in default; a critical task is always en
 accept `s`, `m`, `h`, `d` and `w`.
 
 ```yaml
-server:
-  scheduler:
-    timezone: America/New_York
-    catch_up_window: 1h
-    tasks:
-      geoip_update:
-        enabled: true
-        schedule: "0 3 * * 0"
-      blocklist_update:
-        enabled: true
-        schedule: "0 4 * * *"
-        retry_on_fail: true
-        retry_delay: 1h
-      log_rotation:
-        enabled: true
-        schedule: "0 0 * * *"
-        max_age: 30d
-        max_size: 100MB
-        compress: true
-      backup_daily:
-        enabled: true
-        schedule: "0 2 * * *"
-      backup_hourly:
-        enabled: false
-        schedule: "@hourly"
-      database_vacuum:
-        enabled: false
-        schedule: "@yearly"
-      tor_health:
-        enabled: true
-        schedule: "@every 10m"
+scheduler:
+  timezone: America/New_York
+  catch_up_window: 1h
+  geoip_update:
+    enabled: true
+    schedule: "0 3 * * 0"
+    retry_on_fail: true
+    retry_delay: 1h
+  blocklist_update:
+    enabled: true
+    schedule: "0 4 * * *"
+    retry_on_fail: true
+    retry_delay: 1h
+  log_rotation:
+    enabled: true
+    schedule: "0 0 * * *"
+  backup_daily:
+    enabled: true
+    schedule: "0 2 * * *"
+  backup_hourly:
+    enabled: false
+    schedule: "@hourly"
+  tor_health:
+    enabled: true
+    schedule: "@every 10m"
 ```
 
 Scheduler state is stored in `server.db`. `scheduler_tasks` uses `id` and `name`, with `last_run`,
@@ -595,18 +593,17 @@ checkpoint retains only the predecessor hash needed to verify the next active fi
 no audit entries.
 
 ```yaml
-server:
-  logs:
-    audit:
-      enabled: true
-      filename: audit.log
-      format: json
-      rotate: daily
-      keep: none
-      compress: false
+log:
+  audit:
+    enabled: true
+    file: audit.log
+    type: json
+    rotate: daily
+    keep: none
+    compress: false
 ```
 
-`format` must be `json`. `keep` accepts `none`, a count (`5`), a duration in days/weeks/months
+`type` must be `json`. `keep` accepts `none`, a count (`5`), a duration in days/weeks/months
 (`30d`, `4w`, `12m`), or `forever`. Compression applies to retained archives. The active file
 remains uncompressed and hash chained in every mode.
 
@@ -684,7 +681,7 @@ ssl:
 ```
 
 A plaintext value is accepted at load and rewritten in `server.yml` as `enc:v1:...`
-(AES-256-GCM under `server.security.encryption_key`, file mode `0600`). Values are never logged,
+(AES-256-GCM under `security.encryption_key`, file mode `0600`). Values are never logged,
 returned by the API, or shown in the admin SSL page. The provider is built
 at startup and before every certificate request without touching DNS; a missing or invalid
 variable fails the request and the error names the variable only. `dns_validated_at` is stored
@@ -714,37 +711,31 @@ Docker deployments typically mount:
 ```yaml
 server:
   admin_path: administration
+contact:
+  dpo:
+    name: ""
+    email: ""
+page:
+  help:
+    mcp: ""
   contact:
-    # Shown on /server/dpo; empty values are never invented
-    dpo:
-      name: ""
-      email: ""
-  pages:
-    help:
-      # Markdown shown as the project section of /server/help/mcp
-      mcp: ""
-    contact:
-      # simple (built-in, default), recaptcha, hcaptcha
-      captcha: simple
-      captcha_site_key: ""
-      captcha_secret_key: ""
-  tracking:
-    # google, matomo, piwik, owa, fathom, plausible, umami, simple, cloudflare, or empty
-    type: ""
-    id: ""
-    url: ""
-  mcp:
-    enabled: true
-  i18n:
-    default_language: en
-    available_languages: [en, es, fr, de, it, ar, zh, ja]
+    captcha: simple
+    captcha_site_key: ""
+    captcha_secret_key: ""
+tracking:
+  type: ""
+  id: ""
+  url: ""
+i18n:
+  default_language: en
+  available_languages: [en, es, fr, de, it, ar, zh, ja]
 ```
 
 - `admin_path` is one segment (`[a-z0-9-]`, 2-32 characters). An invalid value reverts to `administration`.
 - `/server/dpo` shows `contact.dpo.email`, then `contact.general.email`, and never the admin address.
-- Contact reports are configured under `server.pages.contact`: `enabled`, `captcha`, provider keys, `success_message`, and `antispam`. Antispam defaults include a three-second minimum fill time, a 12-hour token lifetime, per-IP/email/global rate limits, same-site links, markup rejection, a three-strike ban, and 24-hour duplicate suppression. Set an individual numeric limit to `0` (or its string setting to empty) to disable that rule. `recaptcha` and `hcaptcha` need both keys; without them the built-in challenge is used, and requests through Tor or I2P always use the built-in challenge.
+- Contact reports are configured under `page.contact`: `enabled`, `captcha`, provider keys, `success_message`, and `antispam`. Antispam defaults include a three-second minimum fill time, a 12-hour token lifetime, per-IP/email/global rate limits, same-site links, markup rejection, a three-strike ban, and 24-hour duplicate suppression. Set an individual numeric limit to `0` (or its string setting to empty) to disable that rule. `recaptcha` and `hcaptcha` need both keys; without them the built-in challenge is used, and requests through Tor or I2P always use the built-in challenge.
 - Contact reports use a no-JavaScript two-step review. The first submission verifies the single-use form token and CAPTCHA, then returns a signed review; delivery occurs only after explicit confirmation.
-- The cookie-consent banner stays visible until the visitor chooses an option. Configure its copy under `server.privacy.consent`; blank message, policy-label, button-label, or preferences-link text uses the visitor's localized built-in text. Non-empty configured text is shown verbatim in every language.
+- The cookie-consent banner stays visible until the visitor chooses an option. Configure its copy under `privacy.consent`; blank message, policy-label, button-label, or preferences-link text uses the visitor's localized built-in text. Non-empty configured text is shown verbatim in every language.
 - Analytics run only after the visitor opts in, never over Tor or I2P, and never inline: the page loads `/server/tracking.js`. Only the configured provider's hosts are added to the Content-Security-Policy.
 - `available_languages` may be narrowed but always keeps `en`, `es`, `fr`, `de`, `it`, `ar`.
 
@@ -756,8 +747,8 @@ Editable in the admin panel (Settings and Security sections); stored with the ot
 |---------|---------|---------|
 | `web.security.report_url` | empty | Primary `Contact` line of security.txt, usually the repository's private vulnerability reporting URL |
 | `web.security.keyservers` | `https://keys.openpgp.org` | Comma-separated keyservers the project public key is published to |
-| `server.security.reports.retention_days` | `365` | Days after closing before a closed security report is deleted; open reports are never deleted |
-| `server.security.encryption_key` | generated on first run | Base64 32-byte AES-256-GCM key; encrypts report bodies when no PGP keypair exists |
+| `security.reports.retention_days` | `365` | Days after closing before a closed security report is deleted; open reports are never deleted |
+| `security.encryption_key` | generated on first run | Base64 32-byte AES-256-GCM key; encrypts report bodies when no PGP keypair exists |
 
 ## Language and Theme
 

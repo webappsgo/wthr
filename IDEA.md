@@ -351,12 +351,10 @@ All external API responses are validated before use. Network calls have 30-secon
 
 ### User account rules (Multi-User — PART 34 REQUIRED)
 
-- Regular user accounts: controlled by `user.enabled`, default `false` (admin-only).
-  The setup wizard can enable them; they remain fully implemented when disabled.
-- Registration: configurable (open/private); defaults to open when `user.enabled`
-  is true. Per AI.md PART 34 the
-  mode controls only whether the public self-registration form is reachable —
-  admin invite and direct admin create work in both modes
+- Regular user accounts: included by this project's required PART 34 implementation.
+- Registration: configurable as `open` (default) or `private`; private mode
+  disables public registration while admin invitations and direct creation remain
+  available.
 - Admin-issued user invites bind a fixed username and role, are single-use, and
   store only a token hash; the invitee supplies a normalized unique email and
   password. Invite consumption, account creation, default preferences, and any

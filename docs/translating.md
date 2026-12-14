@@ -93,7 +93,7 @@ Right-to-left languages are also checked mirrored.
 
 1. Copy `src/common/i18n/locales/en.json` to `src/common/i18n/locales/{lang}.json`
 2. Translate every value and fill the `meta` block
-3. Add the language to the registry and to `server.i18n.available_languages`
+3. Add the language to the registry and to `i18n.available_languages`
 4. Add the row to the table above and update the language list in `README.md`
 5. Run `make test` (`TestKeyConsistency` and `TestLocalesFS` check every language against `en.json`)
 

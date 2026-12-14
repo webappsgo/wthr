@@ -32,8 +32,10 @@ Browser sessions use a cookie; the API never needs or checks a CSRF token.
 
 ### Regular-user invitations and activation
 
-These routes are available only while `user.enabled` is `true`. Admin-created
-accounts do not receive an administrator-set password. `POST
+These routes are part of the project's required PART 34 implementation. The
+`user.registration.mode` setting controls public self-registration; admin
+invitations and direct account creation remain available in either mode.
+Admin-created accounts do not receive an administrator-set password. `POST
 /api/v1/server/{admin_path}/users` accepts `username`, `email`, and optional
 `role` (`admin`, `moderator`, or `user`; default `user`), creates a pending account, and sends a one-time activation link when
 SMTP is available. Its `201` response includes a masked email, `pending_activation`

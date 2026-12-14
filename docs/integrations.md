@@ -54,7 +54,7 @@ and operator-authored country-list presets. Content rules use stable IDs such as
 policy is one risk signal: it never grants access or replaces authentication or authorization.
 Missing databases and lookup failures fail open for GeoIP, while the rest of the security pipeline
 continues. Private and internal addresses are not looked up, and configured
-`server.security.allowlist` addresses bypass country blocking. Settings are available at
+`security.allowlist` addresses bypass country blocking. Settings are available at
 `/server/{admin_path}/network/geoip`.
 
 ---
@@ -214,7 +214,7 @@ The same handler is mounted at every one of these paths (no redirects):
 
 | Path | Notes |
 |------|-------|
-| `/metrics` | Root alias, gated by `server.metrics.root.enabled` (default `true`) |
+| `/metrics` | Root alias, gated by `metrics.root.enabled` (default `true`) |
 | `/server/metrics` | Frontend route tree |
 | `/api/v1/server/metrics` | Versioned API route |
 | `/api/metrics` | Unversioned API alias |
@@ -227,30 +227,28 @@ Access is gated by a **per-service bearer token**, sent in the `Authorization` h
 with an empty body. Tokens are compared in constant time, never logged, and always displayed
 masked as `xxxxx` in the admin panel and API responses.
 
-Configure the tokens under `server.metrics.auth.tokens` in `{config_dir}/yaml.d/metrics.yml`, or in the admin panel at
-`/server/{admin_path}/metrics`:
+Configure metrics behavior under `metrics.*` in `server.yml` or a `server.d/`
+drop-in. Per-service tokens live in `secrets.yml` as `metrics.prometheus.token`,
+`metrics.grafana.token`, and `metrics.loki.token.pull`; they can also be managed
+from `/server/{admin_path}/metrics`:
 
 SQLite write contention is exposed through `wthr_db_busy_total` (busy or locked writes retried) and
 `wthr_db_write_wait_seconds` (write wait duration histogram). Writes waiting more than one second
 also emit a `WARN db.busy` log with the wait duration and caller, without SQL parameters.
 
 ```yaml
-server:
-  metrics:
+metrics:
+  enabled: true
+  root:
     enabled: true
-    root:
-      enabled: true
-    auth:
-      allow_unauthenticated: false
-      tokens:
-        prometheus: your-prometheus-token
-        grafana: your-grafana-token
-        loki: your-loki-token
-    include_system: true
-    include_runtime: true
-    loki:
-      max_entries: 1000
-      max_age: 1h
+  allow_unauthenticated: false
+  include_system: true
+  include_runtime: true
+  loki:
+    enabled: true
+    url: https://logs.example.com/loki/api/v1/push
+    max_entries: 1000
+    max_age: 1h
 ```
 
 `allow_unauthenticated: true` turns off the token check for every service. It exists only for
@@ -302,7 +300,7 @@ never returned by public endpoints or configuration responses.
 
 Each URL receives a separate random 32-byte HMAC key. The key is generated when the URL
 is configured and no key exists, then stored at
-`server.contact.<role>.webhooks.<transport>_secret` in `secrets.yml` (mode `0600`). It is
+`contact.<role>.webhooks.<transport>_secret` in `secrets.yml` (mode `0600`). It is
 never shown in the admin UI or returned by an API. The operator reads it from that file
 to configure a receiver. Requests include `X-Webhook-Signature` (HMAC-SHA256 over the
 exact request body), `X-Webhook-Timestamp`, `X-Webhook-ID` (UUID v7), `X-Webhook-Event`,

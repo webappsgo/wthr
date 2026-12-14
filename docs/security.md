@@ -25,7 +25,7 @@ Passkey registration requires JavaScript for the browser's WebAuthn ceremony. TO
 available as the no-JavaScript alternative. A passkey stays unusable until its one-time recovery
 keys are acknowledged and is discarded if acknowledgement does not happen within 15 minutes.
 
-Admin TOTP secrets are encrypted at rest with `server.security.encryption_key`; recovery codes are
+Admin TOTP secrets are encrypted at rest with `security.encryption_key`; recovery codes are
 stored only as hashes. Enabling, disabling, or regenerating recovery codes requires a fresh
 authenticator or recovery code where applicable.
 
@@ -76,7 +76,9 @@ user-facing flows.
 All endpoints are rate-limited with a sliding window: per IP for anonymous requests, and per token
 for requests carrying a valid Bearer token, so clients behind a shared IP never throttle one another.
 Failed authentication is always counted per IP. The defaults below live under
-`server.rate_limit` in `{config_dir}/yaml.d/security.yml` and are editable at `/server/{admin_path}/security/ratelimit`. Rate limiting is always on; the admin page changes thresholds and windows only.
+`limit.*` in `server.yml` or a `server.d/` drop-in and are editable at
+`/server/{admin_path}/security/ratelimit`. Rate limiting is always on; the admin
+page changes thresholds and windows only.
 
 | Bucket | Default limit |
 |--------|---------------|
@@ -95,7 +97,8 @@ Counters use Redis/Valkey when configured and are persisted to `server.db` every
 ### Trusted IP allowlist
 
 Administrators manage trusted IP addresses and CIDRs at `/server/{admin_path}/security/firewall`.
-Entries are stored in `server.security.allowlist` in `{config_dir}/yaml.d/security.yml`. They bypass
+Entries are stored in `security.allowlist` in `server.yml` or a
+`server.d/` drop-in. They bypass
 IP blocklists, rate limits, and GeoIP country blocking. They never bypass admin authentication, API
 token validation, CSRF protection, path security, or TLS requirements.
 
@@ -115,7 +118,7 @@ runs as a dedicated account:
    well-known IDs.
 2. It gives that account ownership of the config, data, cache, log, database and backup directories
    and of the per-service PID directory `/var/run/webappsgo/wthr/`.
-3. It makes every private path owner-only on every start: `server.yml`, `yaml.d/`, `ssl/`, `tor/`
+3. It makes every private path owner-only on every start: `server.yml`, `server.d/`, `ssl/`, `tor/`
    and `i2p/` below the config directory, and `security/` and `tor/` below the data directory,
    with everything inside them (directories `0700`, files `0600`).
 4. It binds any port below 1024 while still root, so a service can listen on port 80 without
@@ -201,14 +204,14 @@ so a crash loses nothing. The upkeep task deletes previous values once their gra
 passed.
 
 For a potentially compromised cluster node, remove it from its own page while its service is still running. Then,
-from another live node, rotate `installation_secret` and `server.security.encryption_key` with
+from another live node, rotate `installation_secret` and `security.encryption_key` with
 `--maintenance secret rotate {name}`, change the admin password (which rotates
 `csrf_token_secret`), and rotate the project PGP keypair from the security page.
 `cookie_signing_key` rotates on its 90-day schedule. Cluster secret rotations require a healthy-node
 quorum.
 
 The optional scheduled-backup password is separate from these three application secrets. It is
-AES-256-GCM encrypted with `server.security.encryption_key` and stored in `{config_dir}/secrets.yml`.
+AES-256-GCM encrypted with `security.encryption_key` and stored in `{config_dir}/secrets.yml`.
 It is included in backups, never returned by an API, and re-encrypted when the server encryption key
 rotates.
 
@@ -218,7 +221,7 @@ rotates.
   `security.installation_secret_rotated`): the PGP private key is re-encrypted under the new secret
   and security report links issued before the rotation keep working for 7 days.
 - **Encryption key** (Security > Encryption, event `security.encryption_key_rotated`): the key
-  `server.security.encryption_key` is replaced and its `encryption_key_version` incremented. Two-factor
+  `security.encryption_key` is replaced and its `encryption_key_version` incremented. Two-factor
   secrets, security report bodies and contacts, and the scheduled-backup password are re-encrypted immediately. The previous key is
   stored wrapped under the new one and stays valid for 30 days. A second rotation is refused while any
   row is still readable only with the previous key, and a re-encryption that a crash interrupted is
@@ -361,9 +364,9 @@ The HTML form follows the same review flow without requiring JavaScript. A honey
 same review and success responses while storing and sending nothing.
 
 **Storage.** A report body and the researcher's contact are encrypted before they are stored: with
-the project PGP key when one exists, otherwise AES-256-GCM with `server.security.encryption_key`.
+the project PGP key when one exists, otherwise AES-256-GCM with `security.encryption_key`.
 Plaintext is never written to disk or to a log. The status link works once per day and stops working
-30 days after the report is closed; closed reports are deleted `server.security.reports.retention_days`
+30 days after the report is closed; closed reports are deleted `security.reports.retention_days`
 (default 365) after closing. Maintainer notifications contain the report only when PGP-encrypted to
 each active admin who registered a personal public key in their profile. If no active admin has
 registered a key, each active admin with an email address receives an AES-256-GCM-encrypted

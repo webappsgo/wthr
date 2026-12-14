@@ -159,20 +159,20 @@ The global key never expires and grants unlimited admin authentication; remove i
 Settings** when automation no longer needs it.
 
 Mixed Mode configures additional node-local replicas in `server.yml` under
-`server.database.replicas`. Supported replicas include SQLite, PostgreSQL, MySQL, MariaDB, and
+`db.replicas`. Supported replicas include SQLite, PostgreSQL, MySQL, MariaDB, and
 Microsoft SQL Server. The shared cluster database stays authoritative; replicas receive a
 consistent snapshot and then durable, commit-ordered change events through Valkey/Redis. The
 primary must be a shared remote database; the local SQLite server and users files are separate
 databases and cannot provide one cluster-wide commit sequence. A single lease holder publishes the
 primary outbox, and each replica applies the shared stream in sequence before acknowledging it.
-Set `server.database.sync.enabled: true` to start replication; it defaults to `false`. Replicas
+Set `db.sync.enabled: true` to start replication; it defaults to `false`. Replicas
 are never promoted automatically, and every node must use the same application schema version.
 Remove a node
 from that node's own **Nodes → Remove This Node** page while it is running, then stop its service.
 
 ### Roles
 
-The Roles page reads and updates `server.users.roles`. It lists configured roles
+The Roles page reads and updates `user.roles`. It lists configured roles
 and assigned user counts, sets the default role for new accounts, and lets
 admins create custom roles with `read`, `write`, and `moderate` permissions.
 Custom permissions can be updated in place. Built-in `admin` and `user` roles
@@ -289,14 +289,14 @@ same path and is paired with the administrator API at
 
 The controls are available at `/server/{admin_path}/network/geoip`. Database paths and update
 schedules are built in and are not configurable there. Missing databases and lookup failures fail
-open for GeoIP while the remaining security checks still run. IPs in `server.security.allowlist`
+open for GeoIP while the remaining security checks still run. IPs in `security.allowlist`
 bypass country blocking.
 
 #### Firewall and Trusted IPs
 
 Use `/server/{admin_path}/security/firewall` for trusted entries, or
 `/server/{admin_path}/security/blocked-ips` for the same page focused on IP blocks. Trusted entries
-need a description and are stored in `{config_dir}/yaml.d/security.yml`;
+need a description and are stored in `server.yml` or a `server.d/` drop-in;
 they bypass IP blocks, rate limits, and country blocking while still requiring admin
 authentication. Manual blocks require a reason and can be temporary (one hour), extended (24
 hours), or permanent. Changes apply immediately.
@@ -306,8 +306,7 @@ hours), or permanent. Changes apply immediately.
 - **Session Duration** - How long sessions last
 - **Password Requirements** - Enforce password complexity
 - **Login Rate Limit** - Max login attempts
-- **Multi-user Mode** - Enable regular user accounts; disabled by default
-- **Registration Mode** - Choose open self-registration or private admin-only account creation
+- **Registration Mode** - Choose open public self-registration or private mode; invitations and direct account creation remain available in both modes
 - **Email Verification** - Require account email verification when SMTP delivery is available
 
 #### Notification Settings
@@ -351,7 +350,8 @@ hours), or permanent. Changes apply immediately.
 ### Branding and SEO
 
 The `/server/{admin_path}/branding` page manages site identity, SEO metadata, accent color,
-and operator-authored page content. Changes are stored in `yaml.d/branding.yml`. Logo and favicon
+and operator-authored page content. Changes are saved to the file supplying
+each setting. Logo and favicon
 uploads are validated and saved under the private config `assets/` directory; the server generates
 responsive logo sizes, favicon sizes, an Apple touch icon, and an Open Graph image variant. Remote
 image URLs are also supported and are fetched through the validated image pipeline. See
@@ -360,7 +360,7 @@ image URLs are also supported and are fetched through the validated image pipeli
 ### URL Detection
 
 The `/server/{admin_path}/url` page shows learned domains and controls trusted-proxy host
-learning. Proxy headers are considered only when the TCP peer is in `server.trusted_proxies`.
+learning. Proxy headers are considered only when the TCP peer is in `proxy`.
 `server.public_origin` sets a fixed origin for links that cannot depend on an incoming request;
 it must be an origin without a path, query, fragment or userinfo. Public clearnet origins require
 HTTPS. HTTP is accepted only for loopback, private or overlay hosts. These settings apply without
@@ -402,7 +402,7 @@ reason and is limited to once per hour. See [Security](security.md#security-repo
 
 ### Settings owned by drop-in files
 
-Settings that a file in `yaml.d/` sets are listed at the top of the Settings page with the file
+Settings supplied by a `server.d/` drop-in are listed at the top of the Settings page with the file
 that owns them. The panel never writes them into `server.yml`; edit the drop-in file instead.
 
 ### Logs
@@ -495,7 +495,7 @@ Create and restore backups.
 - Manual backup creation
 - Automated scheduled backups
 - Optional backup encryption; set or change the password during setup or from the Backup page
-- Enabling any `server.compliance` standard makes encryption mandatory; the Backup page requires
+- Enabling any `compliance.*` standard makes encryption mandatory; the Backup page requires
   a password before creating backups, and scheduled jobs skip with an audit warning until one is saved
 - Backup to local filesystem
 - Download backups
@@ -541,7 +541,7 @@ reauthentication; the existing password and settings remain in the restored data
 Open **Admin Panel** → **Compliance** to review implementation checks, enable or disable supported
 standards, queue a report, and review recorded incidents. The assessment describes configured
 controls; it is not a certification. Standards are disabled by default and are saved to
-`yaml.d/privacy.yml`. Enabling any standard also requires encrypted backups; configure the backup
+`server.yml` or a `server.d/` drop-in. Enabling any standard also requires encrypted backups; configure the backup
 password on the Backup page before creating manual backups or allowing scheduled backups to run.
 
 The breach history lists incidents and notification deadlines. From a breach record, Server Admins

@@ -149,21 +149,19 @@ Key settings:
 - `server.port` - Listen port (auto-selected in the 64000-64999 range on first run, then persisted; set explicitly to override)
 - `server.address` - Listen address (default: `[::]`)
 - `server.mode` - production or development
-- `user.enabled` - enables regular user accounts (default: `false`, admin-only)
-- `user.registration.mode` - controls public self-registration when user accounts
-  are enabled. AI.md PART 34 defines `open` (default — public self-registration,
-  plus admin invite and admin direct-create) and `private` (no public form; admin
-  invite and admin direct-create still work). Any other value is rejected and
-  falls back to `open`.
+- `user.registration.mode` - controls public self-registration. `open` is the
+  default; `private` disables public registration while admin invitations and
+  direct account creation remain available. Existing users can still sign in.
 - Admin direct-create never sets a user's password. It sends a single-use
   24-hour password-setup link through SMTP or returns a copyable link for
   manual delivery; the user sets the password and activates the account.
 
 The configuration directory is selected from `CONFIG_DIR` or the operating
 system user's standard configuration path. `server.yml` contains this node's
-listener and database settings. Shared sections are stored in private drop-in
-files under `yaml.d/`; branding and SEO live in `yaml.d/branding.yml`, while
-credentials live in `secrets.yml`. Area files are reloaded when changed.
+listener and database settings. Operator drop-ins live in `server.d/`; shared
+settings in Cluster Mode come from the database and are written to the generated
+`server.d/cluster.yml`. Credentials live in `secrets.yml`. Configuration files
+are reloaded when changed.
 
 ```yaml
 server:
@@ -173,15 +171,15 @@ server:
   admin_path: administration
   api_version: v1
 user:
-  enabled: false
   registration:
     mode: open
 ```
 
 The administrator's **Branding** page edits the application title, theme,
 custom page content and SEO metadata. Uploaded branding images are stored in
-the private `assets/` directory. Existing branding keys in `server.yml` are
-migrated automatically to `yaml.d/branding.yml`.
+the private assets directory. Existing branding keys remain in their source
+file; configuration upgrades rename the legacy `yaml.d/` directory to
+`server.d/` when appropriate.
 
 ## API
 

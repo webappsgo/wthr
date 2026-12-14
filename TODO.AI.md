@@ -22,3 +22,5 @@ Alignment work order (dependencies first):
 - Review compliance-generated page values for translation coverage and add missing locale entries.
 - Replace AST-derived route extraction with the AI.md PART 14 RouteRegistry so router mounting, OpenAPI, llms.txt, text serialization, and route drift checks consume one route definition.
 - Complete and verify PART 5 migration of legacy encrypted DNS credentials into encrypted `secrets.yml` entries, including retry safety and all malformed, unsupported-provider, collision, backup, and health-degraded cases.
+- Align cluster topology state with AI.md PARTS 5 and 10: derive membership from the primary database, remove persisted `cluster.enabled`, and keep node identity (`cluster.node_id`, `cluster.display_name`, `cluster.public_url`) local while cluster identity remains database state.
+- Align cluster admin, health, config sync, enrollment, and documentation with the node-local identity contract; verify `cluster.prune_after` is the only shared `cluster.*` configuration key and `cluster.enabled` is read-only derived health output.

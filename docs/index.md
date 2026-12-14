@@ -16,7 +16,7 @@ Weather Service is a production-grade weather API providing global weather forec
 - **Real-Time Notifications** - WebSocket-powered notification system
 - **Signed Contact Webhooks** - Role-based notifications for contact and security events, with durable retries
 - **Mobile Responsive** - Optimized for desktop, tablet, and mobile
-- **Single Static Binary** - No external dependencies, all assets embedded
+- **Single Static Binary** - Templates and static assets are embedded; live weather and optional identity integrations use their configured network services
 
 ## Quick Start
 
