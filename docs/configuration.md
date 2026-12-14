@@ -368,17 +368,22 @@ changes every five seconds. Local edits of shared values in `server.yml` or a
 hand-written drop-in are shadowed by the generated cluster file. Uploaded
 files in `assets/` are mirrored as validated, size-limited `assets.*` entries
 with deletion tombstones; remotely fetched image caches stay local. `server.yml`
-and `secrets.yml` remain node-local. Remote SQL databases use `srv_` and
-`usr_` prefixes; SQLite retains the split local database files.
+and connection TLS files remain node-local. Cluster secrets are synchronized
+encrypted through `srv_secrets`; the encryption key travels in the authenticated
+join payload. Remote SQL databases use `srv_` and `usr_` prefixes; SQLite
+retains the split local database files. The topology comes from the primary
+database: local SQLite is single-instance, and a shared remote SQL primary
+selects cluster mode. There is no `cluster.enabled` setting.
 
-Open **Nodes → Settings** to set this node's `server.cluster.id`,
+Open **Nodes → Settings** to set this node's `server.cluster.node_id`,
 `server.cluster.display_name`, and `server.cluster.public_url` in its node-local
-`server.yml`. The ID defaults to the normalized hostname label or a random
-`node-` identifier; it becomes immutable after joining. The display name defaults
-to the hostname. The public URL defaults to `https://{fqdn}` and is validated
-against this node's healthy `/server/healthz` endpoint. Identity changes apply
-before the next heartbeat without a restart. The node list and detail pages are
-under `/server/{admin_path}/nodes`.
+`server.yml`. The node ID defaults to the normalized hostname label or a random
+`node-` identifier; it becomes immutable after joining. The cluster ID is
+created in the shared database and is not a node setting. The display name
+defaults to the hostname. The public URL defaults to `https://{fqdn}` and is
+validated against this node's healthy `/server/healthz` endpoint. Identity
+changes apply before the next heartbeat without a restart. The node list and
+detail pages are under `/server/{admin_path}/nodes`.
 
 The first node enters cluster mode from the admin **Nodes → Add Node** wizard. It supplies a
 shared PostgreSQL, MySQL/MariaDB, or Microsoft SQL Server URL and Valkey/Redis URL; the wizard tests the cache, migrates local
