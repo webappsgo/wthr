@@ -8,6 +8,7 @@
 - Never use tests dependent on live production state or leave test data/build output in the checkout.
 - Never skip the strict documentation build or the required page/accessibility review.
 - Never ship missing translations, invalid locale metadata, inaccessible controls, or undocumented behavior.
+- Never leave run data, coverage, compose volumes, logs, or generated binaries in the checkout; run artifacts belong under `$PROJECT_TMP_DIR/runs/{run-id}/` and exact run dirs are removed afterward.
 
 ## CRITICAL - ALWAYS DO
 - Run Phase 1 (`make test`) as the toolchain gate; it includes lint/security scans, unit tests, coverage, and basic binary validation as specified.
@@ -16,6 +17,8 @@
 - Build ReadTheDocs strictly and verify internal links, routes, config examples, and commands.
 - Check translations for key parity, placeholders, plurals, fallback, RTL, and layout; check keyboard, focus, labels, contrast, reduced motion, and screen-reader behavior.
 - Run required browser/page matrices and report the actual environment and result.
+- Test admin routes through setup-token account creation and prove unauthenticated, valid-session, and invalid-credential behavior; debug never bypasses auth.
+- Keep capacity and soak checks explicitly started and separate from routine `make test`; reports are outside the project tree.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

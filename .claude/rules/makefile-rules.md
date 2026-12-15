@@ -15,6 +15,8 @@
 - Make `test` run the prescribed lint, security, unit/coverage, and binary checks; maintain its coverage gate.
 - Keep local build/version behavior aligned with `release.txt` and PART 13; CI owns tags and publishing.
 - Use a unique ephemeral container name, resource limits, timeout, and cache mounts.
+- Set `CGO_ENABLED=0` and `GOFLAGS=-buildvcs=false`; pass project-scoped Go caches and binary output paths into the toolchain container.
+- Keep `test` within its specified Phase 1 gate; CI, release publication, and provider workflows stay outside Makefile targets.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

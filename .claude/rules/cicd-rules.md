@@ -10,11 +10,13 @@
 
 ## CRITICAL - ALWAYS DO
 - Maintain provider-appropriate workflows and equivalent gates for the active hosting provider; keep the root Jenkinsfile current.
+- Keep every present provider (GitHub, GitLab, Gitea, Forgejo, Jenkins) aligned; use explicit CI commands and run only checks/builds for files and features present.
 - Use the prescribed Go toolchain container, least privilege, concurrency/cancellation, SHA/digest pinning, Renovate, and blocking secret/vulnerability scans.
 - Build/test directly in the CI container; do not require a runner-host Docker daemon except where the provider-specific rules explicitly require it.
 - Validate staged workflow changes with the prescribed local workflow listing/checks before commit.
 - After every push, inspect the actual triggered provider run and fix failures before completion.
 - Keep releases reproducible and verify artifacts, checksums, and attestations as specified.
+- Expand release names, descriptions, links, and artifact paths before publishing; generate checksums/SBOM/provenance from the verified staged asset set.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

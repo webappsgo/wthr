@@ -14,6 +14,8 @@
 - Bind production HTTP ports as specified; keep raw protocol listeners on their standard ports and outside HTTP middleware/proxies.
 - Use the designated production, dev, test, and deployment compose patterns and project-scoped networks/volumes.
 - Build and smoke-test images in the documented isolated workflow.
+- Keep build contexts free of runtime state and credentials; preserve required labels, non-root runtime identity, and signal-forwarding init behavior.
+- Keep raw TCP/UDP services on their standard ports outside HTTP proxies and HTTP middleware.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

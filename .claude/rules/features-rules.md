@@ -8,6 +8,7 @@
 - Never claim backup, restore, or update success before verifying the resulting artifact and state.
 - Never run scheduled work without bounded timeouts, observable outcomes, safe retries, and specified permissions.
 - Never emit high-cardinality or sensitive metric labels.
+- Never treat backup passwords as login credentials: scheduled backup key material is encrypted at rest and never returned or logged; restore separately asks for the future scheduled password.
 
 ## CRITICAL - ALWAYS DO
 - Follow each feature's enablement, provider, retention, retry, encryption, and access-control contract.
@@ -16,6 +17,8 @@
 - Validate backup integrity before restore and use the specified safe/atomic replacement flow.
 - Keep update checks, downloads, signature/integrity validation, and installation separate and verifiable.
 - Ensure optional failures degrade only the relevant feature and preserve server availability.
+- Keep metric labels bounded and non-sensitive; health exposes stable dependency status rather than detailed provider errors.
+- Authenticate/decrypt and validate archive structure, manifest, and checksums before restore can replace live data; preserve backup-pair and retention rules.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

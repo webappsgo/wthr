@@ -14,6 +14,8 @@
 - Keep activation in SPEC.md and product behavior in IDEA.md; synchronize API, docs, configuration, and tests.
 - Preserve the server-admin versus regular-user distinction and avoid cross-tenant data disclosure.
 - Apply required invitation/registration, verification, session, deletion/export, and domain verification safeguards.
+- When PART 34 is active, registration modes are only `open` or `private`; admins may invite/create users but never set or view user passwords or private credentials.
+- User invites are single-use, expiring, hash-only tokens; invitees supply their own unique email/password, and invalid tokens disclose no state or token.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
@@ -21,5 +23,6 @@
 | Where is optional PART activation declared? | SPEC.md only. | PART 0, 34–36 |
 | Does “optional” relax requirements after activation? | No; the whole PART is mandatory once activated. | PART 34–36 |
 | How is tenant context trusted? | Only from the validated authenticated context defined by the relevant PART. | PART 35, 36 |
+| Which optional PART is active here? | PART 34 is activated by this project's SPEC.md; PARTS 35–36 remain inactive unless SPEC.md enables them. | SPEC.md, PART 34–36 |
 
 For complete details, see AI.md PART 34, 35, 36.

@@ -88,23 +88,27 @@ Typical runtime locations follow AI.md PART 4:
 
 ## Setup
 
-The server is functional immediately on first run. Admin setup is completed through:
+The server is functional immediately on first run. Replace `YOUR_SERVER` with
+the URL of your deployed instance. Open the configured admin base path, then
+submit the setup token at its `/setup` path. For example, when the admin path
+is `administration`, use these URLs:
 
-- `https://wthr.top/server/administration/setup`
+- `/server/administration`
+- `/server/administration/setup`
 
 After setup, use:
 
-- Admin panel: `https://wthr.top/server/administration`
-- Health: `https://wthr.top/server/healthz`
-- Swagger UI: `https://wthr.top/server/docs/swagger`
-- OpenAPI JSON: `https://wthr.top/api/v1/server/swagger`
+- Admin panel: `/server/{admin_path}`
+- Health: `/server/healthz`
+- Swagger UI: `/server/docs/swagger`
+- OpenAPI JSON: `/api/v1/server/swagger`
 
 ## Verification
 
 ```bash
 wthr --version
 wthr --status
-curl -q -LSsf https://wthr.top/server/healthz
+curl -q -LSsf https://YOUR_SERVER/server/healthz
 ```
 
 ## Building From Source

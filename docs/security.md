@@ -10,7 +10,8 @@ Hello or any FIDO2 device) must complete the passkey prompt before the session i
 passkey is registered and TOTP is enabled, the admin must enter a current authenticator code or an
 unused recovery code before the session is created.
 Passkeys are stored in the `passkeys` table of `users.db`; the authenticator private key never
-leaves the device. An unauthenticated request to `/server/administration` redirects to the login page.
+leaves the device. An unauthenticated request to `/server/{admin_path}` redirects to the login page
+(`administration` is the default admin path).
 
 | Flow | Description |
 |------|-------------|
@@ -96,15 +97,22 @@ Counters use Redis/Valkey when configured and are persisted to `server.db` every
 
 ### Trusted IP allowlist
 
-Administrators manage trusted IP addresses and CIDRs at `/server/{admin_path}/security/firewall`.
-Entries are stored in `security.allowlist` in `server.yml` or a
-`server.d/` drop-in. They bypass
-IP blocklists, rate limits, and GeoIP country blocking. They never bypass admin authentication, API
-token validation, CSRF protection, path security, or TLS requirements.
+The read-only Firewall overview at `/server/{admin_path}/security/firewall` summarizes active rate
+limits, blocklists, and GeoIP protections, with links to the pages that manage each list.
 
-Administrators can add manual IP/CIDR blocks from the same page. Temporary blocks expire after one
-hour, extended blocks after 24 hours, and permanent blocks have no expiry. Expired records remain
-visible for review until purged.
+Trusted IP addresses and CIDRs are managed at `/server/{admin_path}/security/allowlist` and stored
+in `security.allowlist` in `server.yml` or a `server.d/` drop-in. They bypass IP blocklists, rate
+limits, and GeoIP country blocking, but never bypass administrator authentication, API token
+validation, CSRF protection, path security, or TLS requirements.
+
+Runtime IP blocks are reviewed and managed at `/server/{admin_path}/security/blocked-ips`.
+Manual blocks accept an optional duration from one minute through 365 days; omitting it creates a
+permanent block. Released and expired blocks remain in history for 90 days by default, configured
+with `security.ip_block.history_retention_days` (range 1–3650); the daily `security_cleanup` task
+removes only history past that retention period. Active and permanent blocks are never removed by
+retention. The explicit expired-block purge removes only unreleased temporary blocks whose expiry
+has passed; manually released history is retained. Locked user and administrator accounts are
+reviewed separately at `/server/{admin_path}/security/locked-accounts`.
 
 ---
 
@@ -322,10 +330,19 @@ hashes. Forward logs to a separate machine when that threat is in scope.
 | Path | Purpose |
 |------|---------|
 | `/.well-known/acme-challenge/` | Let's Encrypt HTTP-01 ACME challenge (automatic TLS) |
+| `/.well-known/security.txt` | RFC 9116 security contact and disclosure policy; see [Security Reporting](#security-reporting) |
+| `/.well-known/llms.txt` | Generated AI-agent discovery document; also available at `/llms.txt` |
+| `/.well-known/change-password` | Redirects signed-in users to password settings and other visitors to password recovery; sends `Cache-Control: no-store` |
+| `/.well-known/pgp-key.asc` | Project PGP public key; returns `404` until a keypair exists |
 | `/server/healthz` | Health status — content-negotiated (HTML for browsers, JSON for `Accept: application/json`, text for curl and wget) |
 | `/api/{api_version}/server/healthz` | API health status — JSON by default, text via standard API text rules |
 | `/api/healthz` | Unversioned alias for machine-friendly versionless probing |
 | `/metrics` | Prometheus-compatible metrics (configurable auth) |
+
+The well-known namespace contains only implemented standards and protocol entries. Optional
+entries such as OAuth protected-resource metadata are present only when the corresponding feature
+is configured; unsupported or unknown `/.well-known/*` paths return `404` and never expose a
+directory listing.
 
 Metrics authentication uses separate `mtr_` bearer secrets for Prometheus, Grafana and Loki.
 The values live in `{config_dir}/secrets.yml`, are compared in constant time, and never
@@ -346,7 +363,6 @@ Everything is derived from live configuration; there is nothing to edit.
 | `/server/security` | Human-readable version of the same information with reporting instructions |
 | `/server/security/policy` | Disclosure policy (editable in the admin panel, default text with safe-harbor language) |
 | `/server/security/thanks` | Hall of fame; each credit follows the researcher's own preference (real name, handle, anonymous or none) |
-| `/.well-known/pgp-key.asc` | Project PGP public key; `404` until a keypair is generated |
 | `/server/security/report/{tracking_id}?token=...` | Researcher status page behind a one-shot token emailed to the researcher |
 
 **The report form.** `/server/contact?security_id={id}` switches the contact form to security mode
@@ -374,7 +390,7 @@ attachment and a warning that it must be decrypted with the configured server en
 researcher email carries only the tracking id and status link, encrypted to the researcher's key
 when one was given.
 
-**Admin panel.** `/server/administration/security/reports` lists and updates reports (status moves
+**Admin panel.** `/server/{admin_path}/security/reports` lists and updates reports (status moves
 forward only), `/security/policy` edits the policy, `/security/thanks` manages the hall of fame and
 `/security/keypair` generates, rotates, publishes, exports, imports and deletes the keypair. Viewing a
 report, exporting the private key and the other sensitive actions are written to the audit log; the

@@ -87,8 +87,24 @@ bearer token. If the account requires two-factor authentication, `data` instead 
 when a deep link captures it; it does not replace the request ID. Transactions expire after five
 minutes and are single-use.
 
-LDAP login is a separate username/password endpoint and does not use this confirmation page; its
-current handler can create a regular-user account directly from the submitted username.
+### LDAP authentication
+
+LDAP login uses a selected, enabled provider and verifies the submitted username and password
+against that directory. The family switch `auth.ldap.enabled` and the provider's `enabled` field
+must both be on. `auto_register` controls whether an unmatched identity may create a local account;
+when it does, the first-login username confirmation page is required just as it is for OIDC and
+SAML. The page uses the mapped username attribute as its candidate and applies the provider's
+`username_resolution` policy when the name is already taken. With `auto_register: false`, an
+unmatched identity is denied.
+
+LDAP `attributes` maps the directory's username, email, display name, group membership and stable
+unique ID fields. `admin_groups` independently grants Server Admin access; `role_mapping` maps
+groups to the regular-user role. These mappings are evaluated at login, so directory group changes
+take effect on the next successful sign-in. LDAP supports both browser login and the native API
+handoff: `POST /api/{api_version}/server/auth/ldap/{provider}` verifies credentials, and a new
+account requiring username confirmation returns `202` with a `request_id` and `redirect_url`.
+Complete that page in a system browser, then exchange the request with
+`POST /api/{api_version}/server/auth/ldap/{provider}/exchange`; the password is not stored.
 
 ### SAML authentication
 
@@ -114,7 +130,7 @@ local fallback password, which allows password login if the identity provider be
 the mapping uses provider name plus stable external ID and never links by email alone.
 `role_mapping` assigns regular-user roles.
 IdP-initiated login is accepted only when enabled for that provider. The admin page supports provider
-testing, metadata download, key regeneration, and provider removal. A daily cluster task rotates
+testing, metadata download, key regeneration or upload, and provider removal. A daily cluster task rotates
 generated certificates when they have 30 days or less remaining, or when 10% of their configured
 validity is shorter. SP metadata publishes both certificates for seven days; rotation failures are
 logged and retried at the next daily run. Provider removal revokes sessions associated with that
@@ -130,7 +146,11 @@ Browser-initiated requests and first-login confirmation remain process-local, so
 deployment requires sticky routing through completion. Existing administrators with TOTP must verify
 it after SAML; passkey-only administrators are directed to the local login flow. Operators may use
 external SP certificate/key paths; private key files must be regular files with mode 0400 or 0600, and
-certificate/key match and validity are checked. File upload is not implemented. MFA remains optional for newly provisioned administrators,
+certificate/key match and validity are checked. For generated certificates, an administrator can
+upload a PEM X.509 certificate and an unencrypted PKCS#8 or PKCS#1 PEM private key using
+`POST /server/{admin_path}/security/auth/saml/{provider}/certificate` with `mode=upload` and
+multipart fields `certificate` and `private_key`. A mismatched key and certificate are rejected
+with `422`; uploaded private keys are stored encrypted at rest. MFA remains optional for newly provisioned administrators,
 matching the admin policy in AI.md.
 
 ---
@@ -170,6 +190,20 @@ and available air quality data as REST. Air quality fields include AQI, category
 ozone, nitrogen dioxide, sulphur dioxide, carbon monoxide, timestamps, timezone, and hourly samples.
 Every write operation (sign-in, settings, saved locations, passkeys) uses the REST API, which is
 described in the OpenAPI document at `/api/v1/server/swagger` (Swagger UI: `/server/docs/swagger`).
+
+### Discovery and protocol endpoints
+
+`GET /api/autodiscover` provides the current API version, public origins and available client
+versions without exposing configuration or a settings schema. The versioned API root returns the
+same discovery data. `GET /server/docs/swagger` and `/server/docs/graphql` serve the browser API
+explorers; `/api/swagger` and `/api/graphql` are their machine-facing aliases, and `/api/healthz`
+is the unversioned health alias. The generated agent-discovery document is available at
+`/.well-known/llms.txt` and `/llms.txt`. MCP is always enabled and requires a Bearer token at
+`/api/{api_version}/server/mcp`; `/api/mcp` and `/mcp` are aliases, and `/server/help/mcp` explains
+how to connect a client. Autodiscovery lists clearnet public origins; its `onion` and `i2p` fields
+are included only when the corresponding operator exposure is enabled, and a Tor or I2P request
+receives no clearnet origins. The implemented well-known entries and their conditional behavior
+are listed in [Security](security.md); unknown or unimplemented well-known paths return `404`.
 
 ### Terminal / curl-friendly Output
 
@@ -270,11 +304,12 @@ scrape_configs:
 
 ## Tor Hidden Service
 
-If `tor` is present in `$PATH`, wthr automatically starts a Tor hidden service and displays the
-`.onion` address in the admin panel and at the `/server/status` endpoint. No manual configuration
-is needed. The hidden service runs alongside the clearnet service.
-
-To disable: set `tor.enabled: false` in `server.yml`.
+When `tor.enabled` is true (the default) and the Tor binary is available, wthr starts its own
+app-scoped Tor hidden service alongside the clearnet service. The address is private by default:
+set `tor.expose: true` to publish it in `/api/autodiscover`, the shared footer, the Help page, and
+the `/server/healthz` technical status view. The admin **Network → Tor** page shows the address
+and service status. With exposure disabled, public pages and discovery responses do not reveal the
+address. Set `tor.enabled: false` to stop the hidden service; it does not disable clearnet service.
 
 ---
 

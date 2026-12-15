@@ -6,12 +6,15 @@
 - Never make the server depend on a working directory, shell wrapper, CGO, or host-installed runtime.
 - Never print credentials or place bearer tokens in URLs, logs, or output.
 - Never confuse server CLI flags with client flags or accept undocumented flag behavior.
+- Never hand-roll the server's primary argument parser or let command-help flags be consumed as another option's value.
 - Never let the CLI or optional agent bypass the documented API contract.
 
 ## CRITICAL - ALWAYS DO
 - Build the static Go binaries with `CGO_ENABLED=0` and embedded assets for all eight required OS/architecture targets.
 - Provide the required CLI client; include the agent only when the project enables it.
 - Implement documented flags, help, exit codes, NO_COLOR/color, display-mode, and output-stream behavior.
+- Pre-scan `--shell`, `--service`, `--maintenance`, and `--update` help requests before parsing; `<flag> --help` and `<flag> help` both print help and exit 0.
+- Keep command output/error streams, sysexits, path flags, and system-only operations exactly within the relevant binary's contract.
 - Use canonical binary names and build metadata while displaying a user-renamed executable's actual name where required.
 - Resolve client/server URLs through the documented validation and autodiscovery flow; send each binary's prescribed User-Agent.
 - Keep system-only commands API/CLI-only where AI.md says no browser credential exists.

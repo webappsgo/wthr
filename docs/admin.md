@@ -14,50 +14,54 @@ prints the token to service-manager output, logs, or another non-interactive
 stream. If no terminal is available, root can rotate the pending token later
 with `wthr --maintenance setup-token` from an interactive terminal.
 
-1. Navigate to `/server/administration` in your browser
-2. Enter the setup token shown on the operator terminal
-3. Create the primary admin account:
-   - Admin username (default: `steward`; changeable)
-   - Strong password (min 12 characters)
-4. Configure basic server settings
-5. Complete setup
-6. Complete the setup steps, then register a passkey from the admin profile to require a second authentication factor at sign-in
+1. Open `/server/{admin_path}` using the configured admin path.
+2. Submit the setup token at `/server/{admin_path}/setup`.
+3. Create the primary admin with a username, email address, and password.
+4. Generate and acknowledge the one-time API token.
+5. Configure the app name, domain, and mode; the displayed timezone is read-only.
+6. Set backup encryption and choose whether to enroll TOTP.
+7. Review HTTPS/TLS settings, then complete setup. The final action activates the account and sends the browser to `/server/auth/login`.
 
-The setup wizard is a one-time process. After completion, access the admin panel at `/server/administration`.
+The setup wizard is resumable until completion. After completion, access the admin panel at `/server/{admin_path}`.
 
 ### Setup API
 
-Every setup API request uses `Authorization: Bearer <setup-token>`. The token is
-checked on each call and is deleted only when setup completes. The setup API is
-available at `/api/v1/server/{admin_path}/setup`:
+Every setup API request uses `Authorization: Bearer <setup-token>`. Setup has
+no session or token-delivery cookie. The token is checked on each call and is
+invalidated only after all required steps are complete. Progress is durable
+across restarts; the primary-admin row and API token remain inactive until the
+completion transaction:
 
 | Method and route | Purpose |
 |------------------|---------|
-| `GET ...` | Get setup status (`is_complete`, `current_step`) |
-| `POST .../verify` | Verify the setup token |
-| `POST .../account` | Create the primary admin (`username`, `email`, `password`, `confirm_password`; or `use_random: true`) |
-| `POST .../token` | Reveal the generated API token once |
-| `POST .../config` | Save `app_name`, `domain`, `mode`, and `timezone` |
-| `POST .../security` | Save a backup password and the TOTP choice; when enabled, continue to `.../setup/totp/setup` |
-| `POST .../totp/setup` | Send no body; return the secret and QR payload. The setup Bearer token authorizes enrollment, so no current password is required |
-| `POST .../totp/verify` | Send `code`; return `recovery_keys` once and an `acknowledgement_id`; TOTP stays pending |
-| `POST .../totp/recovery-keys/ack` | Send `acknowledgement_id` and `acknowledged: true` to activate the pending TOTP credential |
-| `POST .../services` | Configure HTTPS; Multi-User is enabled because PART34 is required by this project |
-| `POST .../complete` | Complete setup and invalidate the setup token |
+| `GET /api/{api_version}/server/{admin_path}/setup` | Return durable per-step `done`/`pending` status |
+| `POST /api/{api_version}/server/{admin_path}/setup/verify` | Verify the setup token |
+| `POST /api/{api_version}/server/{admin_path}/setup/account` | Create the pending primary admin (`username`, `email`, `password`, `confirm_password`) |
+| `POST /api/{api_version}/server/{admin_path}/setup/token` | Generate and disclose the API token once; this acknowledges the API token step |
+| `POST /api/{api_version}/server/{admin_path}/setup/config` | Save `app_name`, `domain`, and `mode`; the web form also requires `token_ack=1`; timezone is read-only |
+| `POST /api/{api_version}/server/{admin_path}/setup/security` | Save `backup_password`, `confirm_password`, and `two_factor` |
+| `POST /api/{api_version}/server/{admin_path}/setup/totp/setup` | Send no body; return the secret and QR payload. The setup Bearer token authorizes enrollment, so no current password is required |
+| `POST /api/{api_version}/server/{admin_path}/setup/totp/verify` | Send `code`; return `recovery_keys` once and an `acknowledgement_id`; TOTP stays pending |
+| `POST /api/{api_version}/server/{admin_path}/setup/totp/recovery-keys/ack` | Send `acknowledgement_id` and `acknowledged: true` to activate the pending TOTP credential |
+| `POST /api/{api_version}/server/{admin_path}/setup/services` | Review or change HTTPS/TLS settings only |
+| `POST /api/{api_version}/server/{admin_path}/setup/complete` | Complete setup and invalidate the setup token |
 
-The account response sets a short-lived, HTTP-only delivery cookie so the
-one-time API token can be retrieved by the following `/token` call. This cookie
-does not authorize setup requests; every request still needs the Bearer header.
-The no-JavaScript setup wizard posts TOTP enrollment to the corresponding
-server-rendered `/server/{admin_path}/setup/totp/*` routes with CSRF and hidden
-setup-token fields. API clients use the same stages under the versioned setup
-prefix and send the setup token only as a Bearer credential.
+Steps run in order. Repeating the token step rotates an unacknowledged token;
+its previous plaintext is never returned again. A missing web acknowledgement
+shows a replacement token, never the previous value. The no-JavaScript setup
+wizard posts TOTP enrollment to the corresponding server-rendered
+`/server/{admin_path}/setup/totp/*` routes with CSRF and hidden setup-token
+fields. The initial token-entry form is the exception: the typed token itself
+is the credential and the form has no CSRF field. API clients use the same
+stages under the versioned setup prefix and send the setup token only as a
+Bearer credential. Setup creates no session; after completion the admin signs
+in normally.
 
 ## Authentication
 
 ### Login
 
-1. Go to `/server/administration`
+1. Go to `/server/auth/login`
 2. Enter admin username and password
 3. If the account has a passkey registered, complete the passkey prompt. Otherwise, enter the authenticator code or an unused recovery code when TOTP is enabled.
 4. Click **Login**
@@ -85,12 +89,13 @@ them offline; they are shown only when created or regenerated. To regenerate the
 authenticator code. Disabling TOTP requires an authenticator code or an unused recovery code.
 
 The profile API uses Bearer authentication under
-`/api/v1/server/{admin_path}/{admin_username}/profile/security`: `GET` reports the current
-security status; `POST .../passkey/setup` starts registration; `POST .../passkey/register`
-completes it and returns recovery keys once; `POST .../recovery-keys/ack` activates the pending
-passkey after acknowledgement; and `PATCH` or `DELETE .../passkey/{id}` renames or removes an
-owned passkey. TOTP setup, verification, disable, and recovery-key rotation use the corresponding
-`.../totp/*` routes.
+`/api/{api_version}/server/{admin_path}/{admin_username}/profile/security`: `GET` reports the
+current security status; `POST /passkey/setup` starts registration; `POST /passkey/register`
+completes it and returns recovery keys once; `POST /recovery-keys/ack` activates the pending
+passkey after acknowledgement; and `PATCH` or `DELETE /passkey/{id}` renames or removes an
+owned passkey. TOTP setup, verification, disable, and recovery-key rotation use
+`POST /totp/setup`, `POST /totp/verify`, `POST /totp/disable`, and
+`POST /totp/recovery-keys` under that profile security path.
 
 Admins may also register or remove an armored OpenPGP public key from the profile Security page.
 This personal key receives encrypted security-report maintainer notifications; it is not the
@@ -98,13 +103,13 @@ project key shown on the public security page.
 
 ### Password Requirements
 
-Admin passwords must meet these criteria:
-
-- Minimum 12 characters
-- At least one uppercase letter
-- At least one lowercase letter
-- At least one number
-- At least one special character (!@#$%^&*)
+By default, passwords need at least 8 characters. Uppercase, lowercase, number,
+and special-character requirements are disabled unless an administrator enables
+them. When HIPAA, SOC 2, or PCI-DSS compliance is enabled, the minimum rises to
+12 characters and uppercase, number, and special-character requirements become
+mandatory. Compliance mode also requires 90-day password expiry and prevents
+reuse of the previous 12 passwords. Administrators may set stricter policies,
+but cannot weaken these compliance minimums.
 
 ## Admin Panel Sections
 
@@ -180,7 +185,7 @@ are locked. A custom role cannot be deleted while assigned to users or while it
 is the default role.
 
 **Quick Actions:**
-- Restart server (graceful shutdown; a service manager or container restart policy starts the new process, a manually started server re-executes itself)
+- Restart server (type `RESTART`; requires a service supervisor and shuts down gracefully)
 - Clear cache
 - Download logs
 - Run backup
@@ -188,24 +193,20 @@ is the default role.
 ### Users
 
 Open `/server/{admin_path}/moderation/users` to search and filter accounts. The
-user detail page shows the selected account's profile, two-factor status, active
-session metadata, and recent activity. Session-authenticated forms can disable
-or enable the account, revoke all of its sessions, and delete it. Delete requires
-an explicit confirmation checkbox. These forms use CSRF protection and
-POST-redirect-GET feedback, so the moderation pages remain usable without
-JavaScript.
-
-The **Impersonate user** action creates a separate 15-minute user session and
-keeps the admin session in its own cookie. The user session does not contain
-admin privileges. A notice with a **Stop impersonating and return to admin**
-form appears in the user navigation; submitting it revokes the impersonation
-session and returns to the admin panel. Start and stop are recorded in the
-audit log with the acting admin and target user. The Bearer-token API remains
-separate from these browser forms.
+user detail page shows the selected account's masked email and read-only name,
+avatar, and bio, plus role, two-factor status, the 20 most recent successful or
+failed login timestamps, and daily API request totals for the last 30 days. It
+does not expose private account data, session identifiers, or client IP
+addresses. Server Admins never act as users or see a user's private data.
+Session-authenticated forms can disable or enable the account, change its role,
+send a password-reset link, disable its authenticator app, revoke all sessions,
+or delete it. Sensitive changes require the confirmations and audit reasons
+defined by AI.md. These forms use CSRF protection and POST-redirect-GET
+feedback, so the moderation pages remain usable without JavaScript.
 
 ### API token registry
 
-The API token page lists user-token names, owner email addresses, token prefixes,
+The API token page lists user-token names, masked owner email addresses, token prefixes,
 creation and use times, and expiry. Admins can revoke a token through a
 CSRF-protected form, or rotate it in place while preserving its scope and expiry.
 Creating or rotating a token displays its plaintext once through a no-store
@@ -222,14 +223,9 @@ multi-user mode is enabled. Admins can issue a single-use invitation bound to
 the username they choose, or create a pending account and issue its one-time
 activation link. Neither flow lets an administrator set the user's password.
 
-**User Table Columns:**
-- Username/Email
-- Registration date
-- Last login
-- Status (active/disabled)
-- 2FA enabled
-- Saved locations count
-- Actions (edit, disable, delete)
+The moderation list supports server-side search and status filtering. It shows
+the display name or username, masked email, account status, and a link to the
+read-only detail view. Administrators cannot edit user profile fields.
 
 **Inviting a User:**
 
@@ -294,12 +290,13 @@ bypass country blocking.
 
 #### Firewall and Trusted IPs
 
-Use `/server/{admin_path}/security/firewall` for trusted entries, or
-`/server/{admin_path}/security/blocked-ips` for the same page focused on IP blocks. Trusted entries
-need a description and are stored in `server.yml` or a `server.d/` drop-in;
-they bypass IP blocks, rate limits, and country blocking while still requiring admin
-authentication. Manual blocks require a reason and can be temporary (one hour), extended (24
-hours), or permanent. Changes apply immediately.
+`/server/{admin_path}/security/firewall` is a read-only overview linking to the rate-limit,
+blocklist, GeoIP, blocked-IP, allowlist, and locked-account pages. Trusted addresses are managed at
+`/server/{admin_path}/security/allowlist`; they bypass IP blocks, rate limits, and country blocking
+while still requiring authentication. Runtime IP blocks are managed at
+`/server/{admin_path}/security/blocked-ips`, where an optional duration uses `m`, `h`, or `d` from
+one minute through 365 days; an empty duration creates a permanent block. Released and expired
+blocks remain in history for the configured retention period.
 
 #### Authentication Settings
 
@@ -352,7 +349,7 @@ hours), or permanent. Changes apply immediately.
 The `/server/{admin_path}/branding` page manages site identity, SEO metadata, accent color,
 and operator-authored page content. Changes are saved to the file supplying
 each setting. Logo and favicon
-uploads are validated and saved under the private config `assets/` directory; the server generates
+uploads are validated and saved under the private `{data_dir}/assets/` directory; the server generates
 responsive logo sizes, favicon sizes, an Apple touch icon, and an Open Graph image variant. Remote
 image URLs are also supported and are fetched through the validated image pipeline. See
 [Configuration](configuration.md#branding-and-seo) for the supported settings and generated sizes.
@@ -380,7 +377,7 @@ a restart and have no environment-variable override.
 
 ### Web (robots.txt, security.txt, feeds)
 
-`/server/administration/web` manages:
+`/server/{admin_path}/web` manages:
 
 - **robots.txt** - one allowed path and one denied path per line; `{admin_path}` stands for the
   configured admin path. A read-only preview shows the generated file. The sitemap never lists a
@@ -393,7 +390,7 @@ a restart and have no environment-variable override.
 
 ### Security reports
 
-`/server/administration/security/` holds the coordinated-disclosure tools: `reports` (list, filter,
+`/server/{admin_path}/security/` holds the coordinated-disclosure tools: `reports` (list, filter,
 decrypted view, status, comment and disclosure date), `policy` (edit the public policy page),
 `thanks` (hall of fame entries) and `keypair` (the project PGP key: generate, rotate, publish to
 keyservers, download the public key, export or import the private key, delete). Exporting or
@@ -419,6 +416,8 @@ View and manage server logs.
 - Real-time log streaming
 - Filter by log level (debug, info, warn, error)
 - Search logs by keyword
+- Search audit events by actor, IP, event, category, severity, or result; an IP
+  query without a date filter searches retained audit history.
 - Review sanitized browser CSP, NEL, deprecation, intervention, crash, and frontend error reports; search by report type or source address
 - Download logs as files
 - Clear old logs
@@ -564,8 +563,9 @@ UUID v7 delivery ID, event type, and project User-Agent. If delivery fails, it r
 ID, then drops the event. Webhook URLs and signing keys are never displayed; read the
 signing key from `{config_dir}/secrets.yml` (mode `0600`).
 
-The admin preferences page links to `/server/preferences#language`; language changes are
-made only in that public preferences page.
+The admin preferences page saves the signed-in administrator's theme (`dark`, `light`, or
+`auto`), font size, reduced-motion setting, date format, and time format. Language is managed
+separately at `/server/preferences#language`.
 
 **Notification Types:**
 - **Success** - Operation completed successfully
@@ -588,27 +588,18 @@ made only in that public preferences page.
 
 ### Tor Hidden Service
 
-Configure Tor hidden service (if enabled).
+The Tor settings page is `/server/{admin_path}/network/tor` (**Network → Tor**). When
+`tor.enabled` is true (the default) and the Tor binary is available, the server starts its own
+hidden service and retains its generated v3 onion address across restarts. The page shows the
+service status and address, lets an administrator enable or disable Tor, and can regenerate the
+address. The hidden-service backend port is managed by the server; it is not an operator setting.
 
-**Features:**
-- Enable/disable Tor hidden service
-- View .onion address
-- Configure hidden service port
-- Monitor Tor connection status
-- Regenerate .onion address
-
-**Enabling Tor:**
-
-1. Ensure Tor is installed (included in Docker image)
-2. Go to **Admin Panel** → **Tor**
-3. Click **Enable Tor Hidden Service**
-4. Wait for .onion address generation (may take 1-2 minutes)
-5. Copy .onion address for use
-
-Your weather service will be accessible at:
-```
-http://abc123def456.onion
-```
+Public address publication is a separate choice. `tor.expose` defaults to `false`, so the address
+is visible only to authenticated administrators. Set it to `true` to publish the address in
+autodiscovery, the shared footer, the Help page, and the health response. Turn exposure off to hide
+the address from public surfaces without stopping the hidden service. Tor requests stay on plain
+HTTP: the onion address is the cryptographic identity, so the server does not redirect overlay
+requests to HTTPS or add HSTS.
 
 ## Admin Panel Features
 
@@ -686,7 +677,7 @@ The admin panel is fully responsive and works on:
 
 ### Access Control
 
-- Only server admins can access `/server/administration`
+- Only server admins can access `/server/{admin_path}`
 - Regular users cannot access admin panel
 - Failed login attempts are rate-limited
 - Suspicious activity triggers security notifications

@@ -10,6 +10,9 @@ This guide describes the current Go project layout, containerized build and test
 
 The Makefile mounts the repository and the Go module/build caches into named, resource-limited containers. Do not run Go build or test commands directly on the local machine.
 
+Do not run project binaries on the host during development, including `--help` and
+`--version`. Run them in a project container or use the Incus-based test scripts.
+
 ## Project Layout
 
 ```text
@@ -43,7 +46,7 @@ tests/              # Test runners and test support
 
 ## Build
 
-Use the six existing Makefile targets. `make build` first removes prior build artifacts, then creates debug binaries for the supported platforms in `$PROJECT_TMP_DIR/go/bin/`; `make release` creates optimized production binaries, a source archive, and checksums in `$PROJECT_TMP_DIR/go/release/`. The default project temp path is `${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr`; set `PROJECT_TMP_DIR` to override it. Build, release, and test commands generate OpenAPI and GraphQL candidates under a unique `$PROJECT_TMP_DIR/runs/{run-id}/generated-api/` directory and compare both with the committed snapshots using `cmp`. Candidate generation never writes into the checkout.
+Use the six existing Makefile targets. `make build` first removes prior build artifacts, then creates debug binaries for the supported platforms in `$PROJECT_TMP_DIR/go/bin/`; `make release` creates optimized production binaries, a source archive, and checksums in `$PROJECT_TMP_DIR/go/release/`. The default project temp path is `${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr`. Set `TMPDIR` to change its root, or set `PROJECT_TMP_DIR` to another external directory ending in `/webappsgo/wthr`; the Makefile rejects paths inside the checkout or outside that project namespace. Build, release, and test commands generate OpenAPI and GraphQL candidates under a unique `$PROJECT_TMP_DIR/runs/{run-id}/generated-api/` directory and compare both with the committed snapshots using `cmp`. Candidate generation never writes into the checkout.
 
 ```bash
 make build

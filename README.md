@@ -114,8 +114,9 @@ sudo mv wthr-cli-linux-amd64 /usr/local/bin/wthr-cli
 ### Configure
 
 ```bash
-# Connect to official server (creates ~/.config/webappsgo/wthr/cli.yml)
-wthr-cli --server https://wthr.top --token YOUR_API_TOKEN
+# Replace YOUR_SERVER with your deployed instance URL.
+# Connect to your server (creates ~/.config/webappsgo/wthr/cli.yml)
+wthr-cli --server https://YOUR_SERVER --token YOUR_API_TOKEN
 ```
 
 ### Usage
@@ -132,9 +133,11 @@ wthr-cli moon
 ```
 
 The client checks for a newer version on each invocation. It offers an update
-in an interactive terminal; `--update check` reports availability and bare
-`--update` installs the verified build and restarts the client. Updates
-use the connected server's HTTPS autodiscovery endpoint and SHA-256 checksum.
+in an interactive terminal; `--update check` reports availability. Explicit
+`--update yes` installs without prompting. A non-interactive `--update` or
+`--update yes` installs only when `update.auto` is enabled in `cli.yml`; otherwise
+the command reports an error. Updates use the connected server's HTTPS
+autodiscovery endpoint and SHA-256 checksum.
 Use `--lang CODE` to choose the output language; `auto` detects the locale.
 See the [CLI reference](docs/cli.md) for configuration and details.
 
@@ -143,7 +146,7 @@ which print plain text in order.
 
 ## Configuration
 
-Configuration is auto-generated on first run. Edit via the admin panel at `https://wthr.top/server/administration`.
+Configuration is auto-generated on first run. Edit it through the configured admin panel at `/server/{admin_path}` (`/server/administration` by default).
 
 Key settings:
 - `server.port` - Listen port (auto-selected in the 64000-64999 range on first run, then persisted; set explicitly to override)
@@ -183,17 +186,17 @@ file; configuration upgrades rename the legacy `yaml.d/` directory to
 
 ## API
 
-Full API documentation is available at `https://wthr.top/server/docs/swagger`, with OpenAPI JSON at `https://wthr.top/api/v1/server/swagger`. GraphQL (queries only) is at `https://wthr.top/api/v1/server/graphql`, with an interactive playground at `https://wthr.top/server/docs/graphql`.
+Full API documentation is available at `/server/docs/swagger`, with OpenAPI JSON at `/api/v1/server/swagger`. GraphQL (queries only) is at `/api/v1/server/graphql`, with an interactive playground at `/server/docs/graphql`.
 The GraphQL `weather` and `weatherForecast` fields expose typed current weather, today's hourly
 forecast, multi-day hourly forecasts, and air quality when available, matching the REST data.
-The versioned API root, `https://wthr.top/api/v1/`, returns the current API version and links to its documentation.
+The versioned API root, `/api/v1/`, returns the current API version and links to its documentation.
 
 ### Health Endpoints
 
 | Endpoint | Description |
 |----------|-------------|
-| `GET https://wthr.top/server/healthz` | Frontend health/status route |
-| `GET https://wthr.top/api/v1/server/healthz` | API health route (unversioned alias: `/api/healthz`) |
+| `GET /server/healthz` | Frontend health/status route |
+| `GET /api/v1/server/healthz` | API health route (unversioned alias: `/api/healthz`) |
 
 ### Weather Endpoints
 
@@ -232,15 +235,17 @@ The versioned API root, `https://wthr.top/api/v1/`, returns the current API vers
 
 ### Examples
 
+Replace `YOUR_SERVER` with the base URL of your deployed instance.
+
 ```bash
 # Weather for location
-curl -q -LSsf https://wthr.top/api/v1/weather/Brooklyn,NY
+curl -q -LSsf https://YOUR_SERVER/api/v1/weather/Brooklyn,NY
 
 # Severe weather
-curl -q -LSsf https://wthr.top/api/v1/severe-weather
+curl -q -LSsf https://YOUR_SERVER/api/v1/severe-weather
 
 # Moon phase
-curl -q -LSsf https://wthr.top/api/v1/moon
+curl -q -LSsf https://YOUR_SERVER/api/v1/moon
 ```
 
 ## Other
@@ -257,7 +262,7 @@ curl -q -LSsf https://wthr.top/api/v1/moon
 ### Troubleshooting
 
 - Check logs: `docker logs wthr`
-- Health check: `curl -q -LSsf https://wthr.top/server/healthz`
+- Health check: `curl -q -LSsf https://YOUR_SERVER/server/healthz` (replace `YOUR_SERVER` with your deployed instance URL)
 - Port in use: `netstat -tulpn | grep :80`
 
 ### Support

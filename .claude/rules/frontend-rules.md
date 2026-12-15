@@ -8,6 +8,7 @@
 - Never use unlayered CSS, undeclared colors/tokens/classes, framework utility classes, ID selectors, magic z-index values, physical directional properties, or `!important` outside the allowed print/reduced-motion blocks.
 - Never ship inline style/script/handlers, broken links or assets, visible missing translations, browser errors, unlabeled controls, or horizontal overflow.
 - Never put the fixed navigation drawer under clipping/transformed ancestors or keep it inside the header.
+- Never render untrusted SVG from a same-origin URL or `data:` URI; active SVG is attachment-only unless represented by a safe raster derivative.
 
 ## CRITICAL - ALWAYS DO
 - Use server-rendered Go templates and the shared public/account/admin layouts and prescribed partials.
@@ -16,6 +17,8 @@
 - Provide both themes, RTL logical layout, reduced motion, visible focus, WCAG AA contrast, keyboard and screen-reader support, and 44px touch targets.
 - Render the checkbox-based navigation panel and scrim after `<main>` as body-level siblings; verify focus and no-overflow behavior.
 - Review every page across the viewport, theme, direction, content-stress, and state matrix; keep links, forms, CSRF, and translations aligned with routes.
+- Give each page one `.container` within `<main>` and choose layout by page kind across base/sm/md/lg/xl; tables scroll in `.table-wrapper` and banners reserve footer space.
+- Use native input semantics and autocomplete values from PART 16; never block password paste, and make JS an enhancement to a working POST/redirect flow.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

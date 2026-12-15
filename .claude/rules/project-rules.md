@@ -7,6 +7,7 @@
 - Never add generated-by or AI attribution to project files.
 - Never put source outside the prescribed source tree or hardcode host-specific paths.
 - Never omit required third-party license notices or ship unverified embedded datasets.
+- Never add forbidden project files such as `CHANGELOG.md`, `AUDIT.md`, or `REPORT.md`; only the temporary `AUDIT.AI.md` workflow is allowed for audit findings.
 
 ## CRITICAL - ALWAYS DO
 - Use the required MIT license and keep `LICENSE.md` dependency attributions current.
@@ -14,6 +15,8 @@
 - Keep Go sources under `src/`; resolve project values from IDEA.md, then remote, then path.
 - Resolve runtime paths through OS-aware helpers using stable internal identifiers.
 - Keep committed team AI configuration synchronized with AI.md and preserve personal settings.
+- Record provenance and license compatibility before embedding datasets; regenerate license attribution when dependency lockfiles change.
+- Keep Go source directories singular and match the exact allowed layout and root-file rules in PART 3.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

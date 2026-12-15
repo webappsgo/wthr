@@ -1,125 +1,65 @@
-# GitHub Repository Setup for CI/CD
+# GitHub Repository Setup
 
-## Required Repository Settings
+## Actions and Package Permissions
 
-To enable automatic Docker builds and releases, configure these repository settings:
+Enable GitHub Actions for the repository and allow the workflows used by this
+project. Keep the repository-wide workflow token at **read-only**. The Docker
+jobs request `packages: write` only for image publication, and release jobs
+request `contents: write` only when publishing release artifacts. Do not grant
+workflows permission to create or approve pull requests.
 
-### 1. Enable GitHub Actions
+For `ghcr.io/webappsgo/wthr`, set package visibility to **Public** if the images
+are intended for public use. Package visibility is managed from the package's
+GitHub settings.
 
-Go to: **Settings** → **Actions** → **General**
+## Workflows
 
-- ✅ Allow all actions and reusable workflows
-- ✅ Read and write permissions for workflows
-- ✅ Allow GitHub Actions to create and approve pull requests
+The repository has these workflows under `.github/workflows/`:
 
-### 2. Configure Package Permissions
+| Workflow | Purpose |
+|----------|---------|
+| `ci.yml` | Build, test, lint, coverage, secret scanning, dependency/security checks, and workflow policy checks for eligible pushes and pull requests; weekly security scan; manual dispatch |
+| `docker.yml` | Standard image builds for eligible pushes to `main`, version or beta tags, scheduled runs, and manual dispatch |
+| `docker-aio.yml` | All-in-one image builds for eligible pushes, tags, and manual dispatch |
+| `devel.yml` | Development builds on eligible `main` pushes, daily schedule, and manual dispatch |
+| `beta.yml` | Beta artifacts for `*-beta` tags and manual dispatch |
+| `release.yml` | Stable release artifacts for `v*` tags and manual dispatch |
 
-Go to: **Settings** → **Actions** → **General** → **Workflow permissions**
+The standard Docker workflow publishes images with the commit identifier and,
+for stable version tags, the version, `latest`, and year-month tags. Beta tags
+produce beta images. The release workflow builds the eight platform targets,
+checksums, and source archive and publishes the release; it never deletes an
+existing tag or release.
 
-- ✅ Select: **Read and write permissions**
-- ✅ Check: **Allow GitHub Actions to create and approve pull requests**
+## Local Build Commands
 
-### 3. Package Visibility (Optional)
-
-The workflow automatically sets packages to public, but you can also:
-
-Go to: **Packages** → Click on `wthr` → **Package settings**
-
-- Set visibility to **Public**
-
-### 4. Enable Workflow Permissions (REQUIRED)
-
-**This is required to fix the `permission_denied: write_package` error.**
-
-Go to: **Repository Settings** → **Actions** → **General** → **Workflow permissions**
-
-1. Select: ✅ **Read and write permissions**
-2. Check: ✅ **Allow GitHub Actions to create and approve pull requests**
-3. Click **Save**
-
-**Additional for Organization Repositories:**
-
-If the repository is under an organization (webappsgo), also check:
-
-Go to: **Organization Settings** → **Actions** → **General**
-
-1. Under **Policies**:
-   - Allow actions and reusable workflows
-2. Under **Workflow permissions**:
-   - Select: **Read and write permissions**
-
-This allows workflows to push Docker images to ghcr.io without needing a personal access token.
-
----
-
-## Workflow Overview
-
-### `docker-build.yml` - Docker Image Builds
-- **Trigger**: Every push to main/develop, or any tag
-- **Output**: Multi-platform Docker images (amd64, arm64)
-- **Tags**:
-  - Regular push: `:latest`, `:YYMM`
-  - Tag push: `:latest`, `:version`, `:YYMM`
-
-### `release.yml` - GitHub Releases
-- **Trigger**: Tag pushes only
-- **Output**: 8 platform binaries
-- **Behavior**: Deletes existing release/tag before creating new one
-
----
-
-## Troubleshooting
-
-### "permission_denied: write_package"
-
-**Solution**: Enable workflow write permissions:
-1. Go to **Settings** → **Actions** → **General**
-2. Scroll to **Workflow permissions**
-3. Select **Read and write permissions**
-4. Click **Save**
-
-### "Package already exists"
-
-**Solution**: The workflow automatically deletes existing releases/tags.
-If manual intervention is needed:
-```bash
-# Delete release
-gh release delete v1.0.0 -y
-
-# Delete tag locally and remotely
-git tag -d v1.0.0
-git push origin :refs/tags/v1.0.0
-```
-
-### Testing Workflows Locally
-
-Use [act](https://github.com/nektos/act) to test workflows locally:
-```bash
-# Install act
-brew install act  # macOS
-# or
-curl https://raw.githubusercontent.com/nektos/act/master/install.sh | sudo bash
-
-# Test docker build workflow
-act push -W .github/workflows/docker-build.yml
-
-# Test release workflow
-act push -W .github/workflows/release.yml
-```
-
----
-
-## Manual Builds
-
-If you need to build/push manually:
+Run project builds through the Docker-backed Makefile:
 
 ```bash
-# Build and push Docker (make target)
-make docker
+# Build debug binaries for all supported platforms
+make build
 
-# Create GitHub release (make target)
+# Build production binaries, a source archive, and checksums; this does not publish
 make release
 
-# Build all binaries
-make build
+# Build and exercise the local host-platform image; this does not push
+make docker
+
+# Run the project's test, lint, security, and coverage gates
+make test
 ```
+
+`make release` does not create a GitHub Release. CI publishes tagged releases.
+The Makefile has no `lint`, `dev`, or `release-check` target. MkDocs can be
+built after installing `docs/requirements.txt`:
+
+```bash
+python -m mkdocs build --strict
+```
+
+## Workflow Validation
+
+Use `actionlint` for GitHub workflow syntax and policy checks. `act` may help
+with local job-level experiments, but a successful local run does not replace
+the actual GitHub Actions result. Do not run publishing workflows locally with
+production credentials.

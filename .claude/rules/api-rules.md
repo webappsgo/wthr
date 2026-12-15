@@ -7,6 +7,7 @@
 - Never put native bearer credentials in query parameters or accept them from noncanonical locations.
 - Never change public routes, response/error shapes, or content negotiation without updating OpenAPI/docs and compatibility tests.
 - Never disable certificate verification or let a page/API pair diverge from its specified contract.
+- Never derive API contracts from route/source AST; the typed route registry drives mounting, OpenAPI, GraphQL, llms.txt, and drift checks.
 
 ## CRITICAL - ALWAYS DO
 - Use versioned, lowercase, plural-noun API routes and documented unversioned aliases only; aliases mount the same handler.
@@ -15,6 +16,8 @@
 - Pair user-facing pages and APIs; machine-only and privileged exceptions follow PART 1/PART 14.
 - Implement Let's Encrypt HTTP-01, TLS-ALPN-01, and DNS-01 through the prescribed listeners/provider flow; validate TLS.
 - Keep API schemas, GraphQL, Swagger, docs, examples, and routes in IDEA.md synchronized.
+- Give operations unique IDs and explicit request/response/error contracts; disabled conditional routes are absent from both mounting and served schemas.
+- Preserve method, path, auth class, media type, status, and required cache/security headers across route metadata and handlers.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
@@ -23,5 +26,6 @@
 | How are legacy routes handled? | Remove them; compatibility APIs are a separate explicitly defined case. | PART 14 |
 | Where are health/docs served? | At the canonical PART 13/14 routes and documented aliases. | PART 13, 14 |
 | How is HTTPS provisioned? | Through built-in ACME support and verified certificate handling. | PART 15 |
+| What defines an API operation? | The route registry entry, including its typed request/response and mount condition. | PART 14 |
 
 For complete details, see AI.md PART 13, 14, 15.

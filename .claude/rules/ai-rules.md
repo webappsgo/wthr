@@ -12,6 +12,7 @@
 
 ## CRITICAL - ALWAYS DO
 - Read the relevant AI.md PART and scoped rule before each task; follow cross-references and return to the original section.
+- Regenerate all 14 topic rules whenever AI.md is newer; preserve their mandatory sections and summarize current requirements rather than copying stale text.
 - Read files before editing and search for existing implementations before adding new ones.
 - Keep AI.md, IDEA.md, SPEC.md, TODO files and PLAN files current; use the newest on-disk versions and check their fingerprints before work and before commit.
 - Use `TODO.AI.md` for unfinished project implementation work. A committed task list must not claim completed work remains open.
@@ -19,6 +20,7 @@
 - Report AI.md defects under the project heading in the parent template inbox: `TODO.SERVER.md` for SERVER projects. Do not edit AI.md.
 - Keep README, docs, OpenAPI, GraphQL, and IDEA synchronized with actual behavior.
 - Verify every changed area; run project validation only from the primary session.
+- Treat subagent edits as hand-back only; the main session owns gates, commits, push, and post-push CI.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
@@ -27,5 +29,6 @@
 | Which file defines product behavior? | IDEA.md. SPEC.md alone records project-specific technical overrides. | PART 0 |
 | Where does implementation work go? | TODO.AI.md; template defects go to the parent TODO.SERVER.md inbox. | PART 0 |
 | When may optional PARTS 34–36 be implemented? | Only when activated by SPEC.md; once activated, every rule in that PART is mandatory. | PART 0, 34–36 |
+| What does an explicit audit require? | Walk all applicable PART requirements before generic checks; use AUDIT.AI.md only when more than five findings exist. | PART 0 |
 
 For complete details, see AI.md PART 0, 1.

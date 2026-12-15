@@ -6,6 +6,7 @@
 - Never run the long-lived application as root or use elevation as a substitute for correct service permissions.
 - Never let install, uninstall, repair, or service-support commands silently mutate host configuration.
 - Never broaden privileged work beyond the narrowly authorized operation or expose secret values in errors.
+- Never infer the service manager from OS name alone or silently overwrite operator-owned unit/configuration files.
 
 ## CRITICAL - ALWAYS DO
 - Use the prescribed least-privilege service account and bind privileged ports before dropping privileges.
@@ -13,6 +14,8 @@
 - Keep service files, account/group, paths, permissions, signals, logs, and restart behavior aligned across supported platforms.
 - Make support and lifecycle commands explicit, scoped, reversible where possible, and actionable on failure.
 - Keep elevated operations isolated behind the specified privilege boundary and validate every path/argument.
+- Bind privileged sockets before dropping identity/capabilities, then retain only the capabilities required by the selected server mode.
+- Keep install, upgrade, repair, uninstall, and control operations explicit and report refused or unsupported operations.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

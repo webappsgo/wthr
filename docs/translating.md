@@ -25,12 +25,11 @@ the project chose to keep. The count above always equals the number of files in
 
 ## Who translates
 
-AI first, humans refine. An AI assistant writes the translation for every
-language it is fluent in, and a human translator corrects anything that reads
-wrong. Anyone can also translate or fix a language by hand: open a pull request
+Every new string is translated for all supported languages before it ships.
+Human translators can correct any language at any time: open a pull request
 with ONE locale file `{lang}.json`. Updating an existing language is the same:
-edit that language's file only. Human corrections win over AI wording on every
-later sync.
+edit that language's file only. Human corrections are preserved in later
+translation updates.
 
 ## File format
 
@@ -106,7 +105,5 @@ merge.
 
 ## Credits
 
-Translators are credited here and in the `meta.translators` field of their
-locale file (their choice of name or handle).
-
-- Initial translations: AI-assisted, awaiting native-speaker review
+Translator credits are maintained in each locale file's `meta.translators`
+field, using the contributor's chosen name or handle.

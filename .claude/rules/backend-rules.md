@@ -8,12 +8,15 @@
 - Never perform destructive schema changes or use versioned migration files instead of idempotent startup updates.
 - Never fail startup or restart the service because an optional integration or overlay-network provider is unavailable.
 - Never expose private data, account-existence signals, internal addresses, or untrusted remote content publicly.
+- Never inline or preview untrusted HTML/SVG/XML; active MIME types including `image/svg+xml` must be attachments or safe raster/text derivatives.
 
 ## CRITICAL - ALWAYS DO
 - Use parameterized queries, bounded connections/retries/timeouts, transactions, and idempotent schema creation/updates.
 - Keep the configured primary authoritative; replicas never promote themselves, and cluster writes obey the specified ordering and ownership rules.
 - Hash credentials with the prescribed algorithms, compare secrets safely, and enforce auth, authorization, CSRF, rate limits, and path validation at the required boundaries.
 - Log structured, privacy-safe events; redact credentials and sensitive data.
+- Return translated safe errors to callers; log operation/request context without credentials when an internal cause cannot safely be logged.
+- Keep cache TTL, invalidation, and atomic one-time operations aligned with their declared local or cluster-shared scope.
 - Degrade optional features safely and expose only public-safe health information.
 - Include Tor and I2P support as specified; runtime enablement and provider absence follow their separate rules.
 

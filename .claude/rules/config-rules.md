@@ -7,6 +7,7 @@
 - Never log secret values or accept invalid values silently.
 - Never read undeclared environment variables as configuration overrides.
 - Never let an optional dependency failure prevent the server from starting.
+- Never persist `cluster.enabled` or another node's `cluster.node_id`, `cluster.display_name`, or `cluster.public_url`; `cluster.enabled` is derived health output and `cluster.prune_after` is shared.
 
 ## CRITICAL - ALWAYS DO
 - Apply the specified precedence across CLI, environment, config, and built-in defaults.
@@ -15,6 +16,7 @@
 - Store credentials in the prescribed secrets file, redact them in views and diagnostics, and preserve operator-owned settings.
 - Keep production/development/debug mode and debug-flag behavior separate and consistent.
 - Keep the source of truth for shared and node-local configuration aligned with single-instance/cluster mode.
+- Load YAML, drop-ins, database settings, and encrypted secrets in their specified precedence; persist only declared persistent settings and retain each setting's owning source.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
@@ -22,5 +24,6 @@
 | What happens to an invalid config value? | Warn once and use the next lower valid layer or built-in default; a rejected DB URL enters maintenance mode while the server remains up. | PART 5, 12 |
 | Which sources configure mode? | `--mode`, then `MODE`, then `server.mode`, then production; debug is a separate opt-in. | PART 6 |
 | What is the cluster config source? | Shared settings come from the primary database; node-local files remain node-local. | PART 12 |
+| Which cluster values are local? | Node ID, display name, and public URL; enablement is derived and prune_after is shared. | PART 5, 10, 12 |
 
 For complete details, see AI.md PART 5, 6, 12.

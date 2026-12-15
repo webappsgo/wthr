@@ -4,13 +4,14 @@ Weather Service provides a RESTful JSON API for accessing weather data, managing
 
 ## Base URL
 
-```
-https://wthr.top/api/v1
-```
+`/api/v1`
 
-The versioned API root is `GET /api/v1/` (the no-trailing-slash route is
-`/api/v1`). It returns the same discovery envelope and schema as
-`GET /api/autodiscover`.
+For runnable examples, replace `YOUR_SERVER` with the base URL of your deployed
+instance. These examples do not use the project's official website as a server.
+
+The canonical versioned API root is `GET /api/v1`. It returns the same discovery
+envelope and schema as `GET /api/autodiscover`. The trailing-slash path
+`/api/v1/` is not a route; it redirects with `301` to `/api/v1`.
 
 ## Authentication
 
@@ -43,6 +44,12 @@ status, delivery status, and the copyable `activation_url` when email delivery
 is unavailable. `GET /api/v1/server/auth/activate/{token}` validates without
 consuming the link; `POST` accepts `{ "password": "…" }` and atomically sets
 the password and consumes the activation token.
+
+Administrator user-list and moderation responses expose only the documented
+privacy-safe fields. User email addresses are masked, and responses omit
+notification email, phone, private profile settings, and client IP addresses.
+The moderation detail endpoint returns up to 20 successful or failed login
+timestamps and daily API request totals for the previous 30 days.
 
 Admins can also issue single-use links bound to an administrator-selected
 username with `POST /api/v1/server/{admin_path}/users/invites`. The JSON body
@@ -135,7 +142,7 @@ can read `data.api.current_version` before constructing versioned request URLs.
 | Route | Description |
 |-------|-------------|
 | `GET /api/v1/server/about`, `/privacy`, `/terms`, `/help` | Page content as JSON |
-| `GET /api/v1/server/help/mcp` | How to connect an MCP client (404 when MCP is disabled) |
+| `GET /api/v1/server/help/mcp` | How to connect an MCP client; this help endpoint is always available |
 | `GET /api/v1/server/dpo` | Data protection officer contact: `name`, `email`, `privacy_url` |
 | `GET /api/v1/server/security` | Security contacts, expiry, PGP state, policy and thanks links |
 | `GET /api/v1/server/security/policy` | Disclosure policy (`policy`, Markdown) |
@@ -247,26 +254,41 @@ an enabled standard selected with `authority`.
 
 ### First-run setup API
 
-Every setup endpoint requires `Authorization: Bearer <setup-token>`. The token
-is checked on each request and is invalidated only after setup completes. The
-three TOTP routes below are setup-scoped and do not require a current admin
-password because the primary admin is still completing first-run enrollment.
-The web wizard posts to matching CSRF-protected HTML routes and carries its
-setup token in a hidden field.
+Every setup API request requires `Authorization: Bearer <setup-token>`; the
+token is checked on every call and remains valid until setup completes. Setup
+has no session. The pending primary-admin row, token hash, and durable step
+progress are stored before completion. The pending admin cannot sign in and
+its API token cannot authenticate until the final transaction activates the
+account. API token disclosure acknowledges the token step; the web wizard
+requires the `token_ack` checkbox on the configuration form and issues a
+replacement token if the acknowledgement is missing. A repeated token step
+rotates an unacknowledged token and never returns the previous plaintext.
+
+The three TOTP routes are setup-scoped and use the setup Bearer credential in
+place of a current-password check. The web wizard posts to matching
+CSRF-protected HTML routes and carries the setup token in a hidden field,
+except for the initial token-entry POST, which uses the entered token as its
+credential and has no CSRF field.
 
 | Method and route | Request | Response |
 |------------------|---------|----------|
-| `GET /api/v1/server/{admin_path}/setup` | No body | Current setup status and required Bearer authentication |
-| `POST /api/v1/server/{admin_path}/setup/verify` | No body; setup token in `Authorization` | Verified setup status and the setup route |
-| `POST /api/v1/server/{admin_path}/setup/account` | `username`, optional `email`, and password fields | Created primary admin and next route; the API token is withheld for its one-time step |
-| `POST /api/v1/server/{admin_path}/setup/token` | No body; one-time setup token cookie from account creation | Generated API token once and next route |
-| `POST /api/v1/server/{admin_path}/setup/config` | Optional `app_name`, `domain`, `mode`, `timezone`, and `skip` | Saved configuration and next setup route |
-| `POST /api/v1/server/{admin_path}/setup/security` | Backup password fields and `enable_2fa` choice | Saved security step and the next setup route; TOTP enrollment begins at `/setup/totp/setup` when selected |
-| `POST /api/v1/server/{admin_path}/setup/totp/setup` | Empty JSON object | Pending TOTP secret and QR payload |
-| `POST /api/v1/server/{admin_path}/setup/totp/verify` | `code` with the six-digit authenticator code | One-time `recovery_keys` and an opaque `acknowledgement_id`; TOTP remains pending |
-| `POST /api/v1/server/{admin_path}/setup/totp/recovery-keys/ack` | `acknowledgement_id` and `acknowledged: true` | Confirmation that TOTP is active |
-| `POST /api/v1/server/{admin_path}/setup/services` | Optional `enable_ssl`, `ssl_domain`, `ssl_email`, `enable_multiuser`, `registration_mode`, and `skip` | Saved service settings and completion route; multi-user remains disabled unless `enable_multiuser=true` |
-| `POST /api/v1/server/{admin_path}/setup/complete` | No body | Setup completion status; the setup token is invalidated |
+| `GET /api/v1/server/{admin_path}/setup` | No body; setup Bearer token | Durable per-step `done`/`pending` status |
+| `POST /api/v1/server/{admin_path}/setup/verify` | No body; setup token in `Authorization` | Verified setup status |
+| `POST /api/v1/server/{admin_path}/setup/account` | `username`, `email`, `password`, `confirm_password` | Pending primary admin; no session is created |
+| `POST /api/v1/server/{admin_path}/setup/token` | No body | One-time API token disclosure; API response acknowledges the step |
+| `POST /api/v1/server/{admin_path}/setup/config` | Server-config fields: `app_name`, `domain`, `mode`; no timezone or skip field | Saved configuration and step status |
+| `POST /api/v1/server/{admin_path}/setup/security` | `backup_password`, `confirm_password`, `two_factor` | Saved security choice; enrollment remains pending until TOTP recovery-key acknowledgement when enabled |
+| `POST /api/v1/server/{admin_path}/setup/totp/setup` | No body | Pending TOTP secret and QR payload |
+| `POST /api/v1/server/{admin_path}/setup/totp/verify` | Six-digit `code` | One-time recovery keys and opaque `acknowledgement_id`; TOTP remains pending |
+| `POST /api/v1/server/{admin_path}/setup/totp/recovery-keys/ack` | `acknowledgement_id`, `acknowledged: true` | Confirmation that TOTP is active |
+| `POST /api/v1/server/{admin_path}/setup/services` | HTTPS/TLS fields only | Saved TLS configuration and step status |
+| `POST /api/v1/server/{admin_path}/setup/complete` | No body | Completes setup only when all steps and acknowledgements are done; otherwise `409 SETUP_STEP_ORDER` with pending steps |
+
+A step whose prerequisites are incomplete returns `409 SETUP_STEP_ORDER`.
+Configuration, security, and services may be saved again until completion;
+the account step cannot be repeated. Completion activates the primary admin
+atomically, then removes the setup-token file. The web completion action
+returns `303` to `/server/auth/login` and creates no session.
 
 The contact form checks the signed, single-use `form_token` and CAPTCHA on the first call only.
 The built-in challenge is the default (`captcha_id` plus `captcha_answer`); with `recaptcha` or
@@ -323,6 +345,19 @@ The passkey challenge requires an authenticated admin, is bound to that exact AP
 session, and is consumed by the profile-token or recovery-key operation. The request credential is
 verified against its stored session data, origin, RP ID, and registered passkeys.
 
+### Admin appearance preferences and restart
+
+The signed-in admin can read or patch only `theme`, `font_size`, `reduce_motion`,
+`date_format`, and `time_format` at `/api/v1/server/{admin_path}/{admin_username}/preferences`.
+The matching CSRF-protected form posts those fields to
+`/server/{admin_path}/{admin_username}/preferences`. Date and time formats accept `auto`
+alongside the explicit formats; `auto` follows the selected interface language.
+
+`POST /api/v1/server/{admin_path}/restart` requires JSON `{ "confirm": "RESTART" }`.
+It returns `202` with `{ "restarting": true }` when a service supervisor can restart the
+process, and `409 NO_SUPERVISOR` when it cannot. The admin Updates page has the matching
+CSRF-protected form at `POST /server/{admin_path}/restart`.
+
 ### SSL/TLS settings
 
 The administrator SSL resource is available at `/api/v1/server/{admin_path}/ssl`. `GET` returns
@@ -342,9 +377,9 @@ provider without making a DNS change. Responses include configured variable name
 never values.
 
 The SSL settings `GET` response includes the certificate source, expiry, last attempt, and
-sanitized last error. `GET /api/v1/server/{admin_path}/ssl/status` returns the active certificate's
-subject, issuer, expiry, and renewal status. `GET /api/v1/server/{admin_path}/ssl/dns-records`
-returns the DNS records needed by the DNS-01 challenge.
+sanitized last error. The project inventory also includes `/ssl/status` and `/ssl/dns-records`,
+but their response contracts are not defined; clients should use the documented `/ssl` settings
+and `/ssl/dns-credentials` resources instead.
 
 ### Weather Endpoints
 
@@ -459,7 +494,7 @@ GET /api/v1/history
 **Example:**
 
 ```bash
-curl -q -LSsf "https://wthr.top/api/v1/history?lat=40.7128&lon=-74.0060&start_date=2025-01-01&end_date=2025-01-07"
+curl -q -LSsf "https://YOUR_SERVER/api/v1/history?lat=40.7128&lon=-74.0060&start_date=2025-01-01&end_date=2025-01-07"
 ```
 
 ### Natural Events
@@ -629,7 +664,7 @@ GET /api/v1/locations/lookup/zip/:code
 **Example:**
 
 ```bash
-curl -q -LSsf https://wthr.top/api/v1/locations/lookup/zip/10001
+curl -q -LSsf https://YOUR_SERVER/api/v1/locations/lookup/zip/10001
 ```
 
 #### Lookup by Coordinates
@@ -919,25 +954,33 @@ The update body accepts `global_burst`, `strict_requests`, `strict_window`,
 
 ### Firewall and IP blocks
 
-These routes are under `/api/v1/server/{admin_path}/security/` and require an authenticated server
-admin session or an authorized server admin API token. Manual IP/CIDR blocks support `temporary` (one hour by default), `extended` (24
-hours), and `permanent` durations. A future RFC 3339 `expires_at` may replace a temporary or
-extended default.
+These routes are under `/api/v1/server/{admin_path}/security/` and require an administrator Bearer
+token. Manual blocks accept a valid normalized `ip` or CIDR in `ip`, an optional `reason` of at
+most 500 characters (default `manual`), and an optional `duration` from one minute through 365
+days written with `m`, `h`, or `d`. A duration creates a temporary block expiring after that
+interval; omitting it creates a permanent block. An already active block returns `409`; invalid
+input returns `422`.
 
 | Method and route | Description |
 |------------------|-------------|
-| `GET /blocked-ips` | List IP and CIDR blocks, including expired records |
-| `POST /blocked-ips` | Add a block with `ip` or `cidr`, `type`, and `reason` |
-| `GET /blocked-ips/{ip}` | Get one block record |
-| `DELETE /blocked-ips/{ip}` | Remove one block |
-| `DELETE /blocked-ips/expired` | Purge expired block records |
+| `GET /blocked-ips` | List active and expired runtime IP/CIDR block records |
+| `POST /blocked-ips` | Add `{ "ip": "203.0.113.9", "reason": "manual", "duration": "24h" }`; omit `duration` for a permanent block |
+| `GET /blocked-ips/{ip}` | Get one block record; encode `/` in a CIDR as `_` in the path |
+| `PATCH /blocked-ips/{ip}` | Extend with `{ "extend": "24h" }` or make permanent with `{ "permanent": true }` |
+| `DELETE /blocked-ips/{ip}` | Release a block; the released record remains in history |
+| `POST /blocked-ips/bulk` | Unblock 1–500 addresses with `{ "action": "unblock", "ips": ["203.0.113.9"] }` |
+| `GET /blocked-ips/export?format=csv` | Download current blocks as CSV (default) or JSON |
+| `DELETE /blocked-ips/expired` | Purge only unreleased temporary blocks whose non-null expiry has passed |
 | `GET /allowlist` | List trusted IP/CIDR entries |
 | `POST /allowlist` | Add `{ "cidr": "203.0.113.0/24", "description": "office" }` |
 | `DELETE /allowlist/{id}` | Remove an entry by its stable identifier |
 | `GET /allowlist/check/{ip}` | Check whether an IP matches a trusted entry |
 
 Trusted entries bypass IP blocks, rate limits, and GeoIP country blocking. They do not bypass
-authentication, API token validation, or CSRF protection.
+authentication or API token validation. Released and expired blocks remain in history for 90 days
+by default (`security.ip_block.history_retention_days`, range 1–3650); the daily
+`security_cleanup` task removes history past that period but never removes active or permanent
+blocks. The detail route displays related block, unblock, and extension audit events.
 
 ### Cluster nodes
 
@@ -988,7 +1031,8 @@ Frontend routes (`/`, `/server/*`) follow a similar order: `Accept: application/
 Text responses on API routes use one mapping. A scalar is the bare value. An object is `OK: {message}` followed by `key: value` lines in field order (nested keys joined with dots, a list of scalars on one line). A list is `OK: {n} items found` followed by one item per line, or one block of `key: value` lines per object separated by a blank line. An error is `ERROR: {code}: {message}` with the same HTTP status as the JSON error.
 
 ```bash
-# Set WTHR_URL to the base URL of your wthr instance before running these commands.
+WTHR_URL=https://YOUR_SERVER
+# Replace YOUR_SERVER with the base URL of your deployed instance.
 curl -q -LSsf -H 'Accept: application/json' "$WTHR_URL/server/healthz"
 curl -q -LSsf "$WTHR_URL/server/healthz"
 curl -q -LSsf "$WTHR_URL/api/v1/server/healthz.txt"
@@ -1069,43 +1113,44 @@ HTTP status codes:
 
 ```bash
 # Get current weather
-curl -q -LSsf https://wthr.top/api/v1/weather
+curl -q -LSsf https://YOUR_SERVER/api/v1/weather
 
 # Get weather for New York
-curl -q -LSsf https://wthr.top/api/v1/weather/New%20York
+curl -q -LSsf https://YOUR_SERVER/api/v1/weather/New%20York
 
 # Get forecast
-curl -q -LSsf "https://wthr.top/api/v1/forecasts?lat=40.7128&lon=-74.0060"
+curl -q -LSsf "https://YOUR_SERVER/api/v1/forecasts?lat=40.7128&lon=-74.0060"
 
 # Get earthquakes
-curl -q -LSsf "https://wthr.top/api/v1/earthquakes?feed=4.5_day"
+curl -q -LSsf "https://YOUR_SERVER/api/v1/earthquakes?feed=4.5_day"
 
 # Login
-curl -q -LSsf -X POST https://wthr.top/api/v1/server/auth/login \
+curl -q -LSsf -X POST https://YOUR_SERVER/api/v1/server/auth/login \
   -H "Content-Type: application/json" \
   -d '{"username":"user","password":"pass"}' \
   -c cookies.txt
 
 # Use authenticated endpoint
-curl -q -LSsf https://wthr.top/api/v1/users/locations \
+curl -q -LSsf https://YOUR_SERVER/api/v1/users/locations \
   -b cookies.txt
 ```
 
 ### Using JavaScript
 
 ```javascript
+// Replace YOUR_SERVER with the base URL of your deployed instance.
 // Get current weather
-fetch('https://wthr.top/api/v1/weather')
+fetch('https://YOUR_SERVER/api/v1/weather')
   .then(res => res.json())
   .then(data => console.log(data));
 
 // Get forecast
-fetch('https://wthr.top/api/v1/forecasts/New%20York')
+fetch('https://YOUR_SERVER/api/v1/forecasts/New%20York')
   .then(res => res.json())
   .then(data => console.log(data.forecast));
 
 // Login
-fetch('https://wthr.top/api/v1/server/auth/login', {
+fetch('https://YOUR_SERVER/api/v1/server/auth/login', {
   method: 'POST',
   headers: {'Content-Type': 'application/json'},
   body: JSON.stringify({username: 'user', password: 'pass'})
@@ -1119,25 +1164,26 @@ fetch('https://wthr.top/api/v1/server/auth/login', {
 ```python
 import requests
 
+# Replace YOUR_SERVER with the base URL of your deployed instance.
 # Get current weather
-response = requests.get('https://wthr.top/api/v1/weather')
+response = requests.get('https://YOUR_SERVER/api/v1/weather')
 weather = response.json()
 print(weather)
 
 # Get forecast
-response = requests.get('https://wthr.top/api/v1/forecasts',
+response = requests.get('https://YOUR_SERVER/api/v1/forecasts',
                        params={'lat': 40.7128, 'lon': -74.0060})
 forecast = response.json()
 print(forecast)
 
 # Login
 session = requests.Session()
-response = session.post('https://wthr.top/api/v1/server/auth/login',
+response = session.post('https://YOUR_SERVER/api/v1/server/auth/login',
                        json={'username': 'user', 'password': 'pass'})
 print(response.json())
 
 # Use authenticated endpoint
-response = session.get('https://wthr.top/api/v1/users/locations')
+response = session.get('https://YOUR_SERVER/api/v1/users/locations')
 locations = response.json()
 print(locations)
 ```

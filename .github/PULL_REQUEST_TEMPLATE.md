@@ -33,7 +33,7 @@
 ## Checklist
 
 - [ ] Tests pass: `make test`
-- [ ] Lint clean: `make lint`
+- [ ] Test, lint, security, and coverage gates pass: `make test`
 - [ ] No placeholder/stub/TODO behavior introduced
 - [ ] No hardcoded credentials, tokens, or machine-specific values
 - [ ] CGO_ENABLED=0 maintained (pure Go, no C)

@@ -19,8 +19,8 @@ defaults to `~/.config/webappsgo/wthr/`. A container uses the configured
 
 Use the admin panel for routine changes:
 
-- Server settings: `https://wthr.top/server/administration`
-- User settings: `https://wthr.top/users/settings`
+- Server settings: `/server/{admin_path}` (`/server/administration` by default)
+- User settings: `/users/settings`
 
 ## Precedence (lowest to highest)
 
@@ -43,7 +43,7 @@ the key is in the certificate file, and empty `i2p.binary` requests detection.
 Empty has a defined meaning for these settings:
 
 | Key | Empty means |
-|---|---|---|
+|---|---|
 | `server.port` | Listen port; empty picks a free port in the 64xxx range at first run, then keeps it |
 | `server.public_origin` | Fixed origin for links that must not follow the request host; empty uses the first `DOMAIN` host |
 | `server.baseurl` | Path prefix when served below a sub-path; empty or `/` serves from the root |
@@ -741,8 +741,8 @@ This reference lists all keys in AI.md PART 5, followed by project-specific weat
 | `scheduler.privacy_request_cleanup.schedule` | String | `"45 3 * * *"` | No | Cron expression or `@every {duration}` |
 | `scheduler.cluster_heartbeat.enabled` | Boolean | `true` | No | Run the cluster heartbeat task (cluster mode only) |
 | `scheduler.cluster_heartbeat.schedule` | String | `"@every 30s"` | No | Cron expression or `@every {duration}` |
-| `scheduler.cluster_prune.enabled` | Boolean | `true` | No | Run the cluster prune task (cluster mode only) |
-| `scheduler.cluster_prune.schedule` | String | `"@every 1m"` | No | Cron expression or `@every {duration}` |
+| `scheduler.cluster_prune.enabled` | Boolean | `true` | No | Required cluster maintenance task; always enabled in cluster mode |
+| `scheduler.cluster_prune.schedule` | String | `"@every 1m"` | No | Required cluster maintenance cadence; cannot be changed |
 | `scheduler.saml_cert_rotation.enabled` | Boolean | `true` | No | Run the saml cert rotation task (only with a SAML provider) |
 | `scheduler.saml_cert_rotation.schedule` | String | `"30 3 * * *"` | No | Cron expression or `@every {duration}` |
 
@@ -977,7 +977,7 @@ This reference lists all keys in AI.md PART 5, followed by project-specific weat
 
 | Dotted key | Type | Default | Restart | Meaning |
 |---|---|---|:---:|---|
-| `cluster.prune_after` | Duration | `1h` | No | Remove a node with no heartbeat for this long; 0 = never |
+| `cluster.prune_after` | Duration | `1h` | No | Shared by all cluster nodes; the primary removes members with no heartbeat after this duration (minutes, hours or days; bare numbers mean hours; minimum `1m`; `0` disables automatic removal) |
 
 ### `weather.*`: Weather service settings
 
@@ -1569,7 +1569,7 @@ Branding, SEO, accent color, and operator-authored page content are stored in
 the file that currently supplies each key. The admin UI updates only changed
 keys in that file, preserving its other values and comments. Existing branding
 values remain where the operator placed them. Uploaded images
-are stored in the private `{config_dir}/assets/` directory; remote image URLs are fetched through
+are stored in the private `{data_dir}/assets/` directory; remote image URLs are fetched through
 the same size, type, and image validation pipeline.
 
 Raster uploads and remote images produce responsive logo variants (200px and 50px wide), favicon
