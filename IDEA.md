@@ -232,7 +232,7 @@ authenticator verification, and creates ten one-time recovery codes.
 | Manage admins | ❌ | ❌ | ✅ |
 | Manage regular users | ❌ | ❌ | ✅ |
 
-Rate limiting is always on. General read/write/health limits use the AI.md PART 12 defaults per IP for anonymous callers and per token for authenticated callers; the global ceiling is 240 requests/minute. Login is limited per IP and identifier, password reset and registration are per IP, invalid/revoked/expired Bearer tokens trigger a per-IP 5-attempt lockout, and operator-token reveal/rotation and backup restore use the strict per-IP limit. Counters use Redis/Valkey when configured and persist through `server.db` otherwise. Thresholds and windows are editable in the admin panel.
+Rate limiting is always on. General read/write/health limits use the AI.md PART 12 defaults per IP for anonymous callers and per token for authenticated callers; the global ceiling is 240 requests/minute. Login is limited per IP and identifier, password reset and registration are per IP, invalid/revoked/expired Bearer tokens trigger a per-IP 5-attempt lockout, and operator-token rotation and backup restore use the strict per-IP limit. Counters use Redis/Valkey when configured and persist through `server.db` otherwise. Thresholds and windows are editable in the admin panel.
 
 ### Cluster administration
 
@@ -703,9 +703,6 @@ Route-specific request fields and response examples are documented in `docs/api.
 | DELETE | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | Administrator Bearer token required | Delete blocked ips | Path/query parameters shown in route; no body | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | Administrator Bearer token required | Read blocked ips | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | GET | `/api/{api_version}/server/{admin_path}/security/encryption` | Administrator Bearer token required | Read encryption | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
-| POST | `/api/{api_version}/server/{admin_path}/security/encryption` | Administrator Bearer token required | Submit or execute encryption | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| GET | `/api/{api_version}/server/{admin_path}/security/operator-token` | Administrator Bearer token required | Read operator token | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
-| POST | `/api/{api_version}/server/{admin_path}/security/operator-token` | Administrator Bearer token required | Submit or execute operator token | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/{admin_path}/security/tokens` | Administrator Bearer token required | Read tokens data | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | DELETE | `/api/{api_version}/server/{admin_path}/security/tokens/{id}` | Administrator Bearer token required | Delete tokens data | Path/query parameters shown in route; no body | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/{admin_path}/settings` | Administrator Bearer token required | Read settings data | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
@@ -1080,7 +1077,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/{admin_path}/security/tokens` | POST | CSRF-protected form with `user_id` and `name`; creates one token and shows its plaintext once |
 | `/server/{admin_path}/security/tokens/{id}/revoke` | POST | CSRF-protected form with no fields; revokes the selected user API token |
 | `/server/{admin_path}/security/encryption` | GET | Security-report encryption settings and key status page |
-| `/server/{admin_path}/security/encryption` | POST | CSRF-protected encryption settings form for security-report encryption configuration |
+| `/server/{admin_path}/security/secrets/{name}/rotate` | POST | CSRF-protected sensitive operation for `installation_secret` or `encryption_key`; requires `password`, typed `ROTATE`, and a 10–500 character `reason` |
 | `/server/{admin_path}/security/keypair` | GET | Manage the security-report PGP keypair and protected key operations |
 | `/server/{admin_path}/security/keypair/public` | GET | Download the public security-report PGP key as `pgp.pub.asc` |
 | `/server/{admin_path}/security/keypair/generate` | POST | Generate the first security-report keypair; unavailable once a keypair exists |
@@ -1089,7 +1086,6 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/{admin_path}/security/keypair/export` | POST | Sensitive private-key download requiring password, `EXPORT PGP KEY`, and a reason |
 | `/server/{admin_path}/security/keypair/import` | POST | Sensitive multipart private-key import requiring password, `IMPORT PGP KEY`, and a reason |
 | `/server/{admin_path}/security/keypair/delete` | POST | Sensitive deletion requiring password, `DELETE PGP KEY`, and a reason |
-| `/server/{admin_path}/security/keypair/installation-secret/rotate` | POST | Rotate the installation secret with password, typed confirmation and reason |
 | `/server/{admin_path}/email` | GET | SMTP configuration page and delivery controls |
 | `/server/{admin_path}/email` | POST | CSRF-protected SMTP settings form; SMTP password is stored in the secrets file |
 | `/server/{admin_path}/email/test` | POST | CSRF-protected SMTP test email with `recipient` |
@@ -1150,7 +1146,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/{admin_path}/security/blocked-ips/{ip}/permanent` | POST | CSRF-protected conversion to a permanent IP block |
 | `/server/{admin_path}/security/blocked-ips/bulk` | POST | CSRF-protected bulk unblock action |
 | `/server/{admin_path}/security/blocked-ips/expired/delete` | POST | CSRF-protected purge of expired runtime blocks |
-| `/server/{admin_path}/security/operator-token` | POST | CSRF-protected rotation with current administrator password; displays the replacement token once |
+| `/server/{admin_path}/security/token/regenerate` | POST | CSRF-protected rotation reauthenticated with `current_password` for password sessions or `server_token` for operator-token sessions, plus `totp_code` when enabled; shows the replacement once and revokes operator-token sessions |
 | `/server/{admin_path}/notify` | GET | Four-tab administrator, security, abuse, and general contact-notification settings |
 | `/server/{admin_path}/notify` | POST | CSRF-protected contact email and webhook settings form |
 | `/server/{admin_path}/notify/test` | POST | Send a sample notification through configured transports for the selected role |
@@ -1193,8 +1189,8 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/auth/ldap` | POST | Authentication form or protocol action for server/auth/ldap |
 | `/server/auth/ldap/{provider}` | GET | Authentication page or protocol resource for server/auth/ldap/provider |
 | `/server/auth/ldap/{provider}` | POST | Authentication form or protocol action for server/auth/ldap/provider |
-| `/server/auth/login` | GET | Authentication page or protocol resource for server/auth/login |
-| `/server/auth/login` | POST | Authentication form or protocol action for server/auth/login |
+| `/server/auth/login` | GET | Shared sign-in page for account credentials and the operator token |
+| `/server/auth/login` | POST | Validate either account credentials or the `server_token` field (mutually exclusive); operator-token sign-in applies primary-admin TOTP and creates a persistent admin session |
 | `/server/auth/logout` | POST | Authentication form or protocol action for server/auth/logout |
 | `/server/auth/password/change-required` | GET | Forced password change form available only to a restricted must-change session |
 | `/server/auth/password/change-required` | POST | CSRF-protected action with `new_password`; paired API: `POST /api/{api_version}/server/auth/password/change-required` |

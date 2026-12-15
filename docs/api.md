@@ -230,7 +230,8 @@ These routes are mounted at `/api/v1/server/{admin_path}/compliance` and require
 Bearer token. The configured `admin_path` replaces the placeholder. Compliance standards are
 disabled by default. Report generation is queued and returns `202 Accepted`; poll its report route
 until it returns the completed JSON report. Breach reports support `format=json` or `format=md` and
-an enabled standard selected with `authority`.
+an enabled standard selected with `authority`. Human-readable assessment text follows the active
+request language; standard IDs, control IDs, and status codes remain stable.
 
 | Method and route | Description |
 |------------------|-------------|
@@ -931,8 +932,6 @@ Admin session or admin token required. The value is never returned by a read.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/v1/server/{admin_path}/security/operator-token` | The masked operator token and whether one is configured |
-| `POST` | `/api/v1/server/{admin_path}/security/operator-token` | Regenerate it. Body `{"current_password": "..."}`; the new value is returned once in `data.token` and the previous value stops working at once |
 
 The operator token itself is presented as `Authorization: Bearer adm_...` on the `/debug/*` endpoints.
 

@@ -15,7 +15,7 @@ leaves the device. An unauthenticated request to `/server/{admin_path}` redirect
 
 | Flow | Description |
 |------|-------------|
-| **Sign in** | `/server/auth/login` → password → passkey prompt or TOTP/recovery challenge → session (30-day cookie) |
+| **Sign in** | `/server/auth/login` → account credentials or the operator token; admin MFA is required when enabled → persistent admin session |
 | **Register a passkey** | Admin profile → Security → Add a passkey → confirm the current password → follow the browser prompt → save and acknowledge the one-time recovery keys |
 | **Enable TOTP** | Admin profile → Security → confirm password → scan QR/manual key → verify code and save ten one-time recovery codes |
 | **Recovery codes** | Admin profile → Security; regenerate with a current TOTP code. Each code is stored hashed and consumed once |
@@ -223,7 +223,10 @@ AES-256-GCM encrypted with `security.encryption_key` and stored in `{config_dir}
 It is included in backups, never returned by an API, and re-encrypted when the server encryption key
 rotates.
 
-**Rotating from the admin panel** always asks for your password and writes an audit event:
+**Rotating from the admin panel** always asks for your password, the typed word `ROTATE`, and a
+10–500 character reason. Both forms submit to
+`POST /server/{admin_path}/security/secrets/{name}/rotate`; the `name` is `installation_secret` or
+`encryption_key`. Each rotation writes its named audit event with the reason:
 
 - **Installation secret** (Security > Keypair > *Rotate installation secret*, event
   `security.installation_secret_rotated`): the PGP private key is re-encrypted under the new secret
@@ -233,8 +236,9 @@ rotates.
   secrets, security report bodies and contacts, and the scheduled-backup password are re-encrypted immediately. The previous key is
   stored wrapped under the new one and stays valid for 30 days. A second rotation is refused while any
   row is still readable only with the previous key, and a re-encryption that a crash interrupted is
-  finished at the next start. The API is `GET` and `POST
-  /api/v1/server/{admin_path}/security/encryption` (the `POST` body is `{"current_password": "..."}`). After an upgrade that first enables cookie signing, every existing session cookie is
+  finished at the next start. The API is `GET /api/v1/server/{admin_path}/security/encryption`; secret
+  rotation is available through the admin form and maintenance CLI. After an upgrade that first
+  enables cookie signing, every existing session cookie is
 unsigned and is treated as logged out, so users and admins sign in once more.
 
 ---
@@ -255,10 +259,11 @@ operations. It is a server setting, not a user account.
   and left-to-right/right-to-left directions for browser review.
 - The pprof command-line endpoint and the `cmdline` value in expvar expose only the binary name;
   process arguments are not returned.
-- The **Security** admin page shows it masked. **Regenerate operator token** asks for your password,
-  records `security.operator_token_regenerated` in the audit log, shows the new value once and stops
-  the previous value working at once. The same action is `POST
-  /api/v1/server/{admin_path}/security/operator-token` with `{"current_password": "..."}`.
+- The **Security** admin page shows it masked. **Regenerate operator token** is a CSRF-protected
+  web action at `POST /server/{admin_path}/security/token/regenerate`. It reauthenticates with the
+  current session method (`current_password` or `server_token`) and requires TOTP when enabled,
+  records `security.operator_token_regenerated`, shows the new value once, and immediately disables
+  the previous value. The plaintext is never returned by an API response.
 - You can also blank `server.token` in `secrets.yml` and restart to get a new value.
 - A nonempty token with the wrong format is preserved and fails closed. Startup logs one error naming
   `server.token` without its value, and health reports `degraded_reasons: [server_token_invalid]`.

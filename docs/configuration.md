@@ -1711,8 +1711,9 @@ Language selection follows AI.md PART 31:
 
 The language can be changed only from the Language section on `/server/preferences`; the
 footer's active-language link opens `/server/preferences#language`. The header and admin
-preferences page do not contain language selectors. Selection and the `?lang=` query
-parameter work without JavaScript and persist through the `lang` cookie.
+preferences page do not contain language selectors. A `?lang=` query parameter applies to
+that response without JavaScript. The server persists it in the `lang` cookie only when the
+visitor has accepted the Preferences consent category.
 
 ## Validation
 

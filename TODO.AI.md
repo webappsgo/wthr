@@ -2,6 +2,5 @@
 
 ## Unfinished work
 
-- Finish and verify AI.md PART 11 IP-block history behavior: released and expired records must remain visible with related audit events, expire according to `security.ip_block.history_retention_days`, and permit a new active block for the same address. The implementation is in progress.
-- Complete the current AI.md implementation and documentation audit after integrating the route and page work. Verify outstanding authentication/token safeguards, password policy enforcement, compliance translation coverage, and remaining project-specific API/documentation contracts against their exact AI.md and IDEA.md requirements.
-- Run the required test, build, release, Docker image, strict documentation, accessibility/browser, and provider workflow validation gates; fix all failures, confirm GitHub CI is green after push, and remove task-created artifacts from the project checkout and project-scoped temporary root.
+- Complete a project-wide conformance review against applicable AI.md PARTS 0–36 and the PART 37 reference, covering every server page, API route, documentation page, and user-facing string. Implement and document remaining project gaps; keep AI.md defects in the parent TODO.SERVER.md.
+- Run final test, build, release, Docker image, strict documentation, accessibility/browser, and provider workflow gates against the completed implementation; resolve failures, push main, wait for GitHub CI to pass, and remove task-created artifacts from the project checkout and project-scoped temporary root.

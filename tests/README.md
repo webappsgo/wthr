@@ -191,8 +191,9 @@ basic binary-validation gate. `tests/run_tests.sh` runs only that binary suite.
 the selected modes one at a time in Debian trixie and/or the latest stable
 Alpine release. It builds the host-platform binaries directly in
 `casjaysdev/go:latest` into `$PROJECT_TMP_DIR/go/bin/` and removes its exact
-Incus containers on exit. Those binaries remain in the canonical bin directory
-for reuse.
+Incus containers on exit. It creates a temporary custom Incus network for the
+test containers and removes that network on exit. Those binaries remain in the
+canonical bin directory for reuse.
 
 Resource and timeout defaults can be overridden with `INCUS_CPUS` (2),
 `INCUS_MEM` (`4GiB`), `INCUS_CPU_PRIORITY` (2), `INCUS_OP_TIMEOUT` (60
