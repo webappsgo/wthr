@@ -205,6 +205,8 @@ status capability is accepted only through the CSRF-protected form at
 `database_vacuum` maintenance task for local SQLite databases and returns `202 Accepted`.
 The request does not run `VACUUM`; the disabled-by-default scheduler task performs it in the
 background outside a transaction. The route is unavailable for remote databases.
+Remote database requests return `409 Conflict`; if the SQLite maintenance scheduler is not
+available, the route returns `503 Service Unavailable` in the standard API error envelope.
 
 ### Server Admin URL detection settings
 
