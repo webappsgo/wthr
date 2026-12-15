@@ -18,6 +18,8 @@
 - Render the checkbox-based navigation panel and scrim after `<main>` as body-level siblings; verify focus and no-overflow behavior.
 - Review every page across the viewport, theme, direction, content-stress, and state matrix; keep links, forms, CSRF, and translations aligned with routes.
 - Give each page one `.container` within `<main>` and choose layout by page kind across base/sm/md/lg/xl; tables scroll in `.table-wrapper` and banners reserve footer space.
+- Match the AI.md `/server/healthz` markup contract: status cells include icon, translated word and `status-*` class; statistics use one `dl.info-list.stats-grid`; include `auto-refresh` and `time[datetime]` rows.
+- Keep Tor and I2P footer address rows inline in reading order at 320, 768 and 1280 px; long addresses wrap inside their `<code>` while icon and copy button stay beside it.
 - Use native input semantics and autocomplete values from PART 16; never block password paste, and make JS an enhancement to a working POST/redirect flow.
 
 ## KEY DECISIONS

@@ -17,6 +17,7 @@
 - Build ReadTheDocs strictly and verify internal links, routes, config examples, and commands.
 - Check translations for key parity, placeholders, plurals, fallback, RTL, and layout; check keyboard, focus, labels, contrast, reduced motion, and screen-reader behavior.
 - Run required browser/page matrices and report the actual environment and result.
+- Render every registered page over HTTP and review layout in a headless browser; assert health markup and footer labels/address-row ordering against AI.md at 320, 768 and 1280 px.
 - Test admin routes through setup-token account creation and prove unauthenticated, valid-session, and invalid-credential behavior; debug never bypasses auth.
 - Keep capacity and soak checks explicitly started and separate from routine `make test`; reports are outside the project tree.
 

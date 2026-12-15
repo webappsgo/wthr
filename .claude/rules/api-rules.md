@@ -13,6 +13,7 @@
 - Use versioned, lowercase, plural-noun API routes and documented unversioned aliases only; aliases mount the same handler.
 - Propagate request IDs, validate input, negotiate HTML/JSON/text exactly as specified, and use the canonical success/error response formats.
 - Keep health/version endpoints public-safe and at their prescribed paths.
+- Render `/server/healthz` from registered checks: translate finite keys and dynamic kinds with emoji labels; never display `health.check.unknown`.
 - Pair user-facing pages and APIs; machine-only and privileged exceptions follow PART 1/PART 14.
 - Implement Let's Encrypt HTTP-01, TLS-ALPN-01, and DNS-01 through the prescribed listeners/provider flow; validate TLS.
 - Keep API schemas, GraphQL, Swagger, docs, examples, and routes in IDEA.md synchronized.
