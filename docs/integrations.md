@@ -279,7 +279,8 @@ metrics:
   include_system: true
   include_runtime: true
   loki:
-    enabled: true # enables outbound log delivery
+    # Enables outbound log delivery.
+    enabled: true
     url: https://logs.example.com/loki/api/v1/push
     max_entries: 1000
     max_age: 1h

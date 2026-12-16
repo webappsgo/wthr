@@ -412,7 +412,7 @@ that owns them. The panel never writes them into `server.yml`; edit the drop-in 
 
 ### Logs
 
-View and manage server logs.
+View and manage server logs, formats, exports, and generated Fail2ban text.
 
 **Log Types:**
 - **Application Logs** - Server events and errors
@@ -427,9 +427,16 @@ View and manage server logs.
 - Search audit events by actor, IP, event, category, severity, or result; an IP
   query without a date filter searches retained audit history.
 - Review sanitized browser CSP, NEL, deprecation, intervention, crash, and frontend error reports; search by report type or source address
-- Download logs as files
-- Clear old logs
-- Configure log retention
+- Configure per-kind formats, access custom-format strings, compression and
+  syslog output on the Log Settings page; changes apply without restarting.
+- Render one fixed sample entry for the selected kind and format without
+  writing to a log or contacting a sink.
+- Export filtered log entries by UTC time range, case-sensitive raw-line query
+  and entry limit. Text and CEF preserve stored lines; JSON is NDJSON.
+- Generate Fail2ban filter and jail files for operators to copy and install.
+  The server never installs or changes Fail2ban or firewall configuration.
+- Download logs as files and clear eligible old logs; audit logs stay
+  append-only.
 
 **Log Levels:**
 - **DEBUG** - Detailed debugging information

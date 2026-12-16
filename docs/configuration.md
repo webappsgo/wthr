@@ -1236,7 +1236,8 @@ authentication token on `db.token` in `secrets.yml`:
 db:
   driver: libsql
   url: libsql://your-db-name.turso.io
-  token: ${TURSO_AUTH_TOKEN} # Stored in secrets.yml, not server.yml
+  # Stored in secrets.yml, not server.yml.
+  token: ${TURSO_AUTH_TOKEN}
 ```
 
 `https://` is also accepted for a TLS-protected sqld endpoint. Plain `http://`

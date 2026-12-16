@@ -15,7 +15,7 @@
 - Use parameterized queries, bounded connections/retries/timeouts, transactions, and idempotent schema creation/updates.
 - Keep the configured primary authoritative; replicas never promote themselves, and cluster writes obey the specified ordering and ownership rules.
 - Store `app_secrets` only in the configured primary database; with a remote primary, the local SQLite copy is an encrypted, read-only mirror and backups read secrets from the primary.
-- Include the canonical `delivery_views` and `security_allowlist` server tables and the schema-driven in-place legacy passkey migration; an unparseable credential remains unmigrated for the user to register again.
+- Include the canonical `delivery_views` and `security_allowlist` server tables and the schema-driven in-place legacy passkey migration. For the older canonical `passkeys` schema, follow the live AI.md contract: delete unparseable serialized credentials in the same transaction, log one WARN naming only the row id and user, then enforce the canonical required columns.
 - Hash credentials with the prescribed algorithms, compare secrets safely, and enforce auth, authorization, CSRF, rate limits, and path validation at the required boundaries.
 - Log structured, privacy-safe events; redact credentials and sensitive data.
 - Return translated safe errors to callers; log operation/request context without credentials when an internal cause cannot safely be logged.

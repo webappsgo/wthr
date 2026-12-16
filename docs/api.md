@@ -203,6 +203,36 @@ and expire seven days after readiness. Deletion has a 24-hour cooling-off period
 status capability is accepted only through the CSRF-protected form at
 `GET/POST /users/data/requests/{request_id}/status`; it is not placed in a URL.
 
+### Server Admin logging settings and exports
+
+The logging settings routes use the administrator Bearer token and the standard
+JSON envelope. `GET /api/v1/server/{admin_path}/logs/settings` returns
+`data.log` with the configured format keys, access custom formats, compression,
+and syslog settings, plus `data.allowed_types`. TLS file fields reveal only the
+configured filename. `PATCH` accepts a partial object under `log`; unknown or
+invalid keys return `422 VALIDATION_FAILED` naming the field and do not change
+configuration. Successful changes take effect without a restart and write a
+`config.updated` audit event with key names only.
+
+`GET /api/v1/server/{admin_path}/logs/{type}/export` accepts `format` (`json`,
+`text`, or `cef` for security logs configured as CEF), UTC RFC 3339 `since` and
+`until`, case-sensitive raw-line substring `q`, and a `limit` from 1 to 100000.
+Text and CEF exports preserve each stored line. JSON is NDJSON with one object
+per entry: `{ "time": "RFC 3339 UTC", "line": "raw stored line" }`; stored JSON
+entries use `entry` in place of `line`. Responses are attachments with
+`Cache-Control: no-store`; exports larger than 100 MiB return `413`.
+`log.exported` records the type, filters and entry count.
+
+`GET /api/v1/server/{admin_path}/logs/security/fail2ban` generates filter and
+jail text only. `?part=filter` and `?part=jail` download the individual files;
+the route returns `409` unless the security format is Fail2ban. The server
+never installs or changes Fail2ban or firewall configuration.
+
+`POST /api/v1/server/{admin_path}/logs/test-format` accepts `kind`, `type`,
+and optional `custom`, renders one fixed sample using documentation address
+`192.0.2.1`, and returns `kind`, `type`, and `line`. It writes no log entry and
+contacts no sink.
+
 ### Server Admin database settings
 
 `PUT /api/v1/server/{admin_path}/settings/database` replaces the database
