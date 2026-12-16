@@ -11,6 +11,7 @@
 - Never treat backup passwords as login credentials: scheduled backup key material is encrypted at rest and never returned or logged; restore separately asks for the future scheduled password.
 
 ## CRITICAL - ALWAYS DO
+- Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Follow each feature's enablement, provider, retention, retry, encryption, and access-control contract.
 - Keep scheduler execution bounded, idempotent, and visible to operators.
 - Download external security data to its prescribed data directory; keep it out of the binary.
@@ -19,6 +20,8 @@
 - Ensure optional failures degrade only the relevant feature and preserve server availability.
 - Keep metric labels bounded and non-sensitive; health exposes stable dependency status rather than detailed provider errors.
 - Authenticate/decrypt and validate archive structure, manifest, and checksums before restore can replace live data; preserve backup-pair and retention rules.
+- Keep global log rotation compression off by default (`log.compress: false`), with per-kind overrides; map the legacy scheduler setting to the global key without overriding canonical values.
+- Keep backup encryption optional and disabled until a password exists; expose its enabled state as derived, read-only configuration.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

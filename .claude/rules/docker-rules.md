@@ -10,6 +10,7 @@
 - Never use the human-only compose files for automated AI tests or run compose against the checkout when the test rule requires a temp copy.
 
 ## CRITICAL - ALWAYS DO
+- Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Use the prescribed multi-stage Dockerfile, minimal runtime, non-root identity, `tini`/signal handling, health check, labels, and rootfs layout.
 - Keep container ports, volumes, environment, paths, timezone, and entrypoint aligned with server configuration.
 - Bind production HTTP ports as specified; keep raw protocol listeners on their standard ports and outside HTTP middleware/proxies.

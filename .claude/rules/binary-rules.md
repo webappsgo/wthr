@@ -10,6 +10,7 @@
 - Never let the CLI or optional agent bypass the documented API contract.
 
 ## CRITICAL - ALWAYS DO
+- Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Build the static Go binaries with `CGO_ENABLED=0` and embedded assets for all eight required OS/architecture targets.
 - Provide the required CLI client; include the agent only when the project enables it.
 - Implement documented flags, help, exit codes, NO_COLOR/color, display-mode, and output-stream behavior.
@@ -19,6 +20,7 @@
 - Resolve client/server URLs through the documented validation and autodiscovery flow; send each binary's prescribed User-Agent.
 - Keep system-only commands API/CLI-only where AI.md says no browser credential exists.
 - Treat `agents.id` as the sole agent identity; project host or workspace records reference that UUID as `agent_id` and never invent a second agent identifier.
+- Use the shared startup-banner renderer for server, CLI and enabled agent binaries, with exactly the per-binary lines in PART 7/33; the CLI prints it only when its TUI or GUI starts, and one-shot commands print only their result.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

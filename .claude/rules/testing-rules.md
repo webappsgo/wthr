@@ -11,6 +11,7 @@
 - Never leave run data, coverage, compose volumes, logs, or generated binaries in the checkout; run artifacts belong under `$PROJECT_TMP_DIR/runs/{run-id}/` and exact run dirs are removed afterward.
 
 ## CRITICAL - ALWAYS DO
+- Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Run Phase 1 (`make test`) as the toolchain gate; it includes lint/security scans, unit tests, coverage, and basic binary validation as specified.
 - Treat Phase 2 `tests/*.sh` binary-validation tiers as developer-initiated; run only when the task explicitly calls for binary testing/debugging or AI.md requires it.
 - Use table-driven unit tests, project-scoped temporary test data, and the specified coverage threshold.
@@ -23,6 +24,7 @@
 - Validate every health check label, degraded-reason key, and section heading across all eight locales; reject generic unknown-check labels in rendered output.
 - Test admin routes through setup-token account creation and prove unauthenticated, valid-session, and invalid-credential behavior; debug never bypasses auth.
 - Keep capacity and soak checks explicitly started and separate from routine `make test`; reports are outside the project tree.
+- Test typed API response allow-lists, malformed response handling, log API filters/size limits/audit events, and database credential preserve/clear semantics.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

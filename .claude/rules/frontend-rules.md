@@ -11,6 +11,7 @@
 - Never render untrusted SVG from a same-origin URL or `data:` URI; active SVG is attachment-only unless represented by a safe raster derivative.
 
 ## CRITICAL - ALWAYS DO
+- Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Use server-rendered Go templates and the shared public/account/admin layouts and prescribed partials.
 - Keep project CSS in `common.css`, `components.css`, `public.css`, and `admin.css`, with the prescribed layers, tokens, named breakpoints, and semantic classes.
 - Make every route and form work as a normal server-rendered request without JavaScript; JavaScript may only enhance the same request.
@@ -24,6 +25,9 @@
 - Render the six health sections in AI.md order, with translated section and status labels; degraded reasons use the translated title and reason keys.
 - Keep Tor and I2P footer address rows inline in reading order at 320, 768 and 1280 px; long addresses wrap inside their `<code>` while icon and copy button stay beside it.
 - Use native input semantics and autocomplete values from PART 16; never block password paste, and make JS an enhancement to a working POST/redirect flow.
+- Render a refused admin form on the same page with the paired API error status and translated safe message; never redirect a refusal as success. Keep scheduler, compliance and profile refusal statuses aligned with their PART 17 table.
+- The database page submits the flat driver/URL/token/host/port/name/username/password/SSL-mode fields, offers the specified drivers and connection test, and states that a saved change applies at next start without a live migration action.
+- Provide log settings, filtered exports, generated Fail2ban files and a fixed-sample format test; the Fail2ban page must explain that operators install generated files themselves.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

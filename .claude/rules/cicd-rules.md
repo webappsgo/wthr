@@ -10,6 +10,7 @@
 - Never omit `.env.example` and `.env.sample` from the placeholder-only exclusions in `.github/trufflehog-exclude.txt`.
 
 ## CRITICAL - ALWAYS DO
+- Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Maintain provider-appropriate workflows and equivalent gates for the active hosting provider; keep the root Jenkinsfile current.
 - Keep every present provider (GitHub, GitLab, Gitea, Forgejo, Jenkins) aligned; use explicit CI commands and run only checks/builds for files and features present.
 - Use the prescribed Go toolchain container, least privilege, concurrency/cancellation, SHA/digest pinning, Renovate, and blocking secret/vulnerability scans.

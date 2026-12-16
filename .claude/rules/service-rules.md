@@ -9,6 +9,7 @@
 - Never infer the service manager from OS name alone or silently overwrite operator-owned unit/configuration files.
 
 ## CRITICAL - ALWAYS DO
+- Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Use the prescribed least-privilege service account and bind privileged ports before dropping privileges.
 - Detect the active service manager on the target host; do not infer it from the OS name alone.
 - Keep service files, account/group, paths, permissions, signals, logs, and restart behavior aligned across supported platforms.

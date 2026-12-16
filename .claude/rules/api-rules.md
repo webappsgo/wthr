@@ -10,6 +10,7 @@
 - Never derive API contracts from route/source AST; the typed route registry drives mounting, OpenAPI, GraphQL, llms.txt, and drift checks.
 
 ## CRITICAL - ALWAYS DO
+- Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Use versioned, lowercase, plural-noun API routes and documented unversioned aliases only; aliases mount the same handler.
 - Propagate request IDs, validate input, negotiate HTML/JSON/text exactly as specified, and use the canonical success/error response formats.
 - Keep health/version endpoints public-safe and at their prescribed paths.
@@ -22,6 +23,8 @@
 - Preserve method, path, auth class, media type, status, and required cache/security headers across route metadata and handlers.
 - Use one passkey route pair for admins and users; resolve the owner from the stored credential. Browser verification sets that account's session cookie, while API verification returns `data.token` and no cookie.
 - Rate-limit both passkey route pairs, require CSRF on browser routes only, and verify the same single-use challenge in both transports.
+- Apply the route's typed response allow-list recursively at the API output boundary; preserve only declared response fields and fail closed on malformed JSON.
+- Implement the log settings, export, Fail2ban generation and format-test contracts, including their validation, filter, size, cache, and audit requirements; generation must never modify Fail2ban or firewall state.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

@@ -10,6 +10,7 @@
 - Never add forbidden project files such as `CHANGELOG.md`, `AUDIT.md`, or `REPORT.md`; only the temporary `AUDIT.AI.md` workflow is allowed for audit findings.
 
 ## CRITICAL - ALWAYS DO
+- Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Use the required MIT license and keep `LICENSE.md` dependency attributions current.
 - Keep project metadata, features, and public behavior accurate in README.md and docs.
 - Keep Go sources under `src/`; resolve project values from IDEA.md, then remote, then path.

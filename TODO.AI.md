@@ -2,8 +2,9 @@
 
 ## Unfinished work
 
-- Complete a project-wide conformance review against applicable AI.md PARTS 0–36 and the PART 37 reference, covering every server page, API route, documentation page, and user-facing string. Implement and document remaining project gaps; keep AI.md defects in the parent TODO.SERVER.md.
-- Complete the PART 31 API error-response localization review: replace raw literal helper messages with translation keys in all eight locales, prevent raw internal error details from reaching responses, preserve only safe structured validation details, and add focused regression tests.
-- Finish API login alignment: verify admin and user 24-hour `login` Bearer tokens (including named-token-limit exemption and list labeling), shared `partial_sessions` single-use/expiry semantics, unified admin/user passkey completion, browser/API cookie separation, revocation behavior, and generated API docs.
-- Complete the database page migration flow after the AI.md contract gap is resolved: expose and test the “Migrate & Switch” action, preserve local backups, and apply the restart/migration boundary consistently across the form and API.
-- Re-run the required test and lint gates after the latest workflow and audit-script fixes; then commit and push `main`, resolve every GitHub CI failure, and remove task-created artifacts from the project checkout and project-scoped run directory.
+- Finish the current AI.md conformance review across PARTS 0–36 and the PART 37 reference, covering every server page, API route, documentation page, generated schema, and user-facing string. Implement remaining project gaps; record AI.md defects only in the parent TODO.SERVER.md.
+- Complete the PART 31 API error-localization review across all routes and locales: remove raw internal details from responses, preserve only safe structured validation details, and add regression coverage.
+- Run and verify the current API login contracts: 24-hour `login` Bearer tokens, token-limit exemption/list labeling/revocation, shared one-use partial sessions, admin and user passkey completion, browser/API cookie separation, and generated API docs.
+- Finish database settings alignment with the current AI.md flat typed fields, driver/URL/token support, secret preserve/clear behavior, test-connection endpoint, restart-only save, and synchronized UI/API/docs.
+- Implement and verify the current AI.md log settings, filtered exports, generated Fail2ban files, and format-test APIs and pages, including route metadata, audit events, limits, and documentation.
+- Run the required test, lint, build, strict docs, localization/accessibility, and browser/page checks. Fix all failures, commit and push `main`, resolve GitHub CI failures, and remove task-created artifacts from the checkout and project-scoped run directories.

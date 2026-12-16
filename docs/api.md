@@ -203,6 +203,25 @@ and expire seven days after readiness. Deletion has a 24-hour cooling-off period
 status capability is accepted only through the CSRF-protected form at
 `GET/POST /users/data/requests/{request_id}/status`; it is not placed in a URL.
 
+### Server Admin database settings
+
+`PUT /api/v1/server/{admin_path}/settings/database` replaces the database
+connection settings for the next start. Its JSON body uses flat typed fields:
+`driver`, `url`, `token`, `host`, `port`, `name`, `username`, `password`, and
+`ssl_mode`. Supported drivers are `sqlite`, `libsql`, `postgres`, `mysql`
+(including MariaDB), and `mssql`. `url` is required for libSQL and optional for
+the other drivers. A secret omitted or submitted as an empty string is
+preserved; `null` clears it. Passwords and tokens are stored in `secrets.yml`
+and never returned. A successful save returns the standard success envelope
+with `data: { "saved": true, "restart_required": true, "driver": "…" }`.
+Validation errors return `422 VALIDATION_FAILED` with the field name. Saving
+does not migrate data or change the running database.
+
+`POST /api/v1/server/{admin_path}/settings/database/test` accepts the same
+fields, tests the submitted connection without saving it, and returns
+`200 { "ok": true }` on success. A failed test returns a generic
+`422 VALIDATION_FAILED`; credentials and driver errors are not included.
+
 ### Server Admin database maintenance
 
 `POST /api/v1/server/{admin_path}/database/vacuum` enqueues a one-off
@@ -358,6 +377,8 @@ These routes list and manage only the authenticated admin's own tokens. Listing 
 without token values. Revoke returns `204`; a missing token and a token owned by another admin both
 return `404`. Rotation keeps the token row and its name, scopes, and expiry policy, invalidates the
 old value immediately, and returns the replacement value once with `Cache-Control: no-store`.
+Login tokens are included with `name: "login"` and `is_login_token: true`; they are individually
+revocable through the same delete route and do not replace the named `profile` token.
 The CSRF-protected browser forms are `POST /server/{admin_path}/security/tokens/{token_id}/revoke`
 and `POST /server/{admin_path}/security/tokens/{token_id}/rotate`; rotation shows the replacement
 once. New or regenerated `profile` tokens are issued only through the admin profile-token action.
@@ -804,10 +825,12 @@ full token or set a cookie. TOTP completion accepts
 returns the same full-token response. A passkey login starts with
 `POST /api/v1/server/auth/passkey/challenge` and completes with
 `POST /api/v1/server/auth/passkey/verify`; passkey verification resolves the account type from
-the stored credential and returns a 24-hour `login` Bearer token for either a regular user or an
-administrator without setting a cookie. When the password step already returned
+the stored credential and returns a 24-hour `login` Bearer token directly as `data.token` for
+either a regular user or an administrator without setting a cookie. This passwordless passkey
+entry has no partial-session step. When the password step already returned
 `data.partial_token`, include it in the challenge request to use the passkey as that login's
-second factor; verification consumes the same single-use partial session. The browser route pair
+second factor; verification consumes the same single-use partial session and still returns
+`data.token`. The browser route pair
 uses the same WebAuthn verification service and sets the resolved account's session cookie. Browser
 password MFA carries that same partial-session value in the HttpOnly `partial_session` cookie and
 the form's hidden `partial_token`; the form rejects mismatched values. Browser TOTP and recovery
@@ -929,7 +952,8 @@ token and returns its value once. `POST /api/v1/users/tokens/{token_id}/rotate` 
 value in the same row, preserving its name, scope, and expiry; the old value stops working
 immediately and the replacement is returned once. `DELETE /api/v1/users/tokens/{token_id}`
 revokes that user's token. Login tokens appear in the list with `name: "login"` and
-`is_login_token: true`; they expire after 24 hours, are excluded from named-token limits, and can
+`is_login_token: true`; the reserved `login` name and `login:` storage prefix cannot be used for
+named tokens. Login tokens expire after 24 hours, are excluded from named-token limits, and can
 be revoked through the same route.
 
 `GET /api/v1/users/security/passkeys` lists the caller's passkeys. Registration uses

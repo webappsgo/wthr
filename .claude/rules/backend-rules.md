@@ -11,9 +11,11 @@
 - Never inline or preview untrusted HTML/SVG/XML; active MIME types including `image/svg+xml` must be attachments or safe raster/text derivatives.
 
 ## CRITICAL - ALWAYS DO
+- Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Use parameterized queries, bounded connections/retries/timeouts, transactions, and idempotent schema creation/updates.
 - Keep the configured primary authoritative; replicas never promote themselves, and cluster writes obey the specified ordering and ownership rules.
 - Store `app_secrets` only in the configured primary database; with a remote primary, the local SQLite copy is an encrypted, read-only mirror and backups read secrets from the primary.
+- Include the canonical `delivery_views` and `security_allowlist` server tables and the schema-driven in-place legacy passkey migration; an unparseable credential remains unmigrated for the user to register again.
 - Hash credentials with the prescribed algorithms, compare secrets safely, and enforce auth, authorization, CSRF, rate limits, and path validation at the required boundaries.
 - Log structured, privacy-safe events; redact credentials and sensitive data.
 - Return translated safe errors to callers; log operation/request context without credentials when an internal cause cannot safely be logged.
@@ -21,6 +23,8 @@
 - Store Partial-sessions in the shared `partial_sessions` table; browser and API transports use the same single-use record and configured TTL.
 - API `login` tokens are one-per-login, expire after 24 hours, do not count against named-token limits, remain listed and revocable, and expire through token cleanup.
 - `log.custom` applies only to the access log when its type is `custom`; other kinds keep their own formats, and invalid custom kinds warn once before using defaults.
+- Apply the declared output-field allow-list recursively to every API response; malformed JSON fails closed, and panic stacks go only to logs while callers receive a generic error in every mode.
+- The Fail2ban settings and download APIs only generate text; never install, edit, reload or configure Fail2ban or the firewall.
 - Degrade optional features safely and expose only public-safe health information.
 - Include Tor and I2P support as specified; runtime enablement and provider absence follow their separate rules.
 
@@ -31,5 +35,6 @@
 | How are schemas updated? | `CREATE TABLE IF NOT EXISTS` and idempotent additive updates at startup. | PART 10 |
 | What does an optional service outage do? | Degrade the feature and keep the server available. | PART 9, 32 |
 | What may public endpoints reveal? | Only data explicitly classified as public-safe; secrets and user-correlated private data stay private. | PART 11 |
+| Where do cluster tables exist? | Only a shared remote PostgreSQL, MySQL/MariaDB or MSSQL database; libSQL/Turso is single-instance. | PART 10 |
 
 For complete details, see AI.md PART 9, 10, 11, 32.

@@ -11,6 +11,7 @@
 - Never put project implementation work in `TODO.SERVER.md`; it is only the shared SERVER-template issue inbox.
 
 ## CRITICAL - ALWAYS DO
+- Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Read the relevant AI.md PART and scoped rule before each task; follow cross-references and return to the original section.
 - Regenerate all 14 topic rules whenever AI.md is newer; preserve their mandatory sections and summarize current requirements rather than copying stale text.
 - Read files before editing and search for existing implementations before adding new ones.

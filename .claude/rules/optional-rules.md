@@ -9,6 +9,7 @@
 - Never present an optional feature as enabled when activation/configuration is absent.
 
 ## CRITICAL - ALWAYS DO
+- Re-read the live AI.md PART before each task; this summary never supersedes it.
 - When activated, implement every requirement in that PART; “optional” means optional to select, never optional quality.
 - Enforce ownership and authorization on every user/org/domain object, route, API, page, background task, and data access.
 - Keep activation in SPEC.md and product behavior in IDEA.md; synchronize API, docs, configuration, and tests.
