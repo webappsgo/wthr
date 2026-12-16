@@ -13,6 +13,7 @@
 ## CRITICAL - ALWAYS DO
 - Use parameterized queries, bounded connections/retries/timeouts, transactions, and idempotent schema creation/updates.
 - Keep the configured primary authoritative; replicas never promote themselves, and cluster writes obey the specified ordering and ownership rules.
+- Store `app_secrets` only in the configured primary database; with a remote primary, the local SQLite copy is an encrypted, read-only mirror and backups read secrets from the primary.
 - Hash credentials with the prescribed algorithms, compare secrets safely, and enforce auth, authorization, CSRF, rate limits, and path validation at the required boundaries.
 - Log structured, privacy-safe events; redact credentials and sensitive data.
 - Return translated safe errors to callers; log operation/request context without credentials when an internal cause cannot safely be logged.

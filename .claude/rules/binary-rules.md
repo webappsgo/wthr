@@ -18,6 +18,7 @@
 - Use canonical binary names and build metadata while displaying a user-renamed executable's actual name where required.
 - Resolve client/server URLs through the documented validation and autodiscovery flow; send each binary's prescribed User-Agent.
 - Keep system-only commands API/CLI-only where AI.md says no browser credential exists.
+- Treat `agents.id` as the sole agent identity; project host or workspace records reference that UUID as `agent_id` and never invent a second agent identifier.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

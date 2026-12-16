@@ -17,7 +17,7 @@
 - Keep AI.md, IDEA.md, SPEC.md, TODO files and PLAN files current; use the newest on-disk versions and check their fingerprints before work and before commit.
 - Use `TODO.AI.md` for unfinished project implementation work. A committed task list must not claim completed work remains open.
 - If an explicit audit has more than five findings, use temporary `AUDIT.AI.md`; remove it after all findings are resolved.
-- Report AI.md defects under the project heading in the parent template inbox: `TODO.SERVER.md` for SERVER projects. Do not edit AI.md.
+- Report AI.md defects under the project heading in the parent template inbox through `TODO.SERVER.md` for SERVER projects; preserve its symlink and do not edit AI.md.
 - Keep README, docs, OpenAPI, GraphQL, and IDEA synchronized with actual behavior.
 - Verify every changed area; run project validation only from the primary session.
 - Treat subagent edits as hand-back only; the main session owns gates, commits, push, and post-push CI.
