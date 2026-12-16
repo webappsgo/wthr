@@ -20,7 +20,7 @@
 - Resolve client/server URLs through the documented validation and autodiscovery flow; send each binary's prescribed User-Agent.
 - Keep system-only commands API/CLI-only where AI.md says no browser credential exists.
 - Treat `agents.id` as the sole agent identity; project host or workspace records reference that UUID as `agent_id` and never invent a second agent identifier.
-- Use the shared startup-banner renderer for server, CLI and enabled agent binaries, with exactly the per-binary lines in PART 7/33; the CLI prints it only when its TUI or GUI starts, and one-shot commands print only their result.
+- Use the shared startup-banner renderer only for the server and enabled agent; the CLI has no startup banner, and its TUI/GUI title bar is drawn by the interface. Follow the exact PART 7/33 lines for binaries that print a banner.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
