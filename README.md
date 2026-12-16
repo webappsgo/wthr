@@ -206,7 +206,14 @@ The versioned API root, `/api/v1/`, returns the current API version and links to
 | Endpoint | Description |
 |----------|-------------|
 | `GET /server/healthz` | Frontend health/status route |
+| `GET /healthz` | Optional root alias when `healthz.root.enabled` is true |
 | `GET /api/v1/server/healthz` | API health route (unversioned alias: `/api/healthz`) |
+
+The frontend health route negotiates HTML, localized human-readable text, or
+JSON with `Accept: application/json`. The API route returns JSON by default;
+`/api/v1/server/healthz.txt` and `Accept: text/plain` return machine-readable
+text. Health output includes safe component status, Tor/I2P lifecycle state,
+and whether local rate-limit counters are serving as an external-cache fallback.
 
 ### Weather Endpoints
 

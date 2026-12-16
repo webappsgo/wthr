@@ -411,8 +411,8 @@ when connecting.
 |---|---|---|:---:|---|
 | `ssl.enabled` | Boolean | `false` | Yes | Serve HTTPS directly (false: plain HTTP behind a reverse proxy) |
 | `ssl.letsencrypt.enabled` | Boolean | `false` | No | Obtain and renew certificates from Let's Encrypt |
-| `ssl.cert` | String | `""` | Yes | Manual certificate path (PEM, full chain; user managed, no auto-renewal); when set and loadable the pair is used INSTEAD of auto-detection |
-| `ssl.key` | String | `""` | Yes | Manual private-key path (PEM); empty means the key is in the `ssl.cert` file; a key without `ssl.cert` is ignored with ONE warning; a pair that cannot be loaded is ONE warning and auto-detection applies ("Startup Never Fails") |
+| `ssl.cert` | String | `""` | Yes | Manual certificate path (PEM, full chain; user managed, no auto-renewal); when set and loadable the pair is used INSTEAD of auto-detection; with an empty `ssl.key`, the key is read from this file |
+| `ssl.key` | String | `""` | Yes | Manual private-key path (PEM); empty means the key is in the `ssl.cert` file; a key without `ssl.cert` is ignored with ONE warning; a pair that cannot be loaded is ONE warning and auto-detection applies ("Startup Never Fails"). If HTTPS is active and no valid certificate remains, the HTTPS listener fails to start |
 | `ssl.min_version` | String | `"TLS1.2"` | Yes | TLS1.2, TLS1.3 |
 | `ssl.letsencrypt.email` | String | `""` | No | ACME account e-mail; empty uses `contact.admin.email` |
 | `ssl.letsencrypt.challenge` | String | `http-01` | No | http-01, tls-alpn-01, dns-01 |
@@ -561,7 +561,9 @@ when connecting.
 | `security.ip_block.history_retention_days` | Integer | `90` | No | Days released and expired blocks stay in the history (1-3650) |
 | `security.reports.retention_days` | Integer | `365` | No | Days closed security reports are kept |
 | `security.mfa.enabled` | Boolean | `false` | No | Require two-factor authentication for administrators |
-| `security.mfa.methods` | String | `totp` | No | Allowed two-factor methods |
+| `security.mfa.methods` | List | `[totp]` | No | Allowed administrator two-factor methods: `totp`, `passkeys`, or both |
+
+The administrator Authentication page edits separate admin and user idle timeouts, the shared session-extension switch, and the administrator MFA requirement and allowed-method list. These settings use the canonical `session.*` and `security.mfa.*` keys; legacy `server.auth.session.*` and `server.auth.mfa.*` values are read only as migration fallbacks.
 
 ### `import.*`: Archive import
 
@@ -718,6 +720,8 @@ when connecting.
 
 ### `scheduler.*`: Scheduler
 
+Every task also supports `timeout` (Duration, default `1h`). Its distributed lock lease is twice the configured timeout with a ten-minute minimum. Unknown per-task keys are ignored with one warning.
+
 | Dotted key | Type | Default | Restart | Meaning |
 |---|---|---|:---:|---|
 | `scheduler.geoip_update.enabled` | Boolean | `true` | No | Run the geoip update task |
@@ -738,6 +742,7 @@ when connecting.
 | `scheduler.session_cleanup.schedule` | String | `"@every 15m"` | No | Cron expression or `@every {duration}` |
 | `scheduler.token_cleanup.enabled` | Boolean | `true` | No | Run the token cleanup task |
 | `scheduler.token_cleanup.schedule` | String | `"@every 15m"` | No | Cron expression or `@every {duration}` |
+| `scheduler.cookie_key_rotation.schedule` | String | `"20 3 * * *"` | No | Rotate the cookie signing key when it is at least 90 days old |
 | `scheduler.backup_daily.enabled` | Boolean | `true` | No | Run the backup daily task |
 | `scheduler.backup_daily.schedule` | String | `"0 2 * * *"` | No | Cron expression or `@every {duration}` |
 | `scheduler.ssl_renewal.enabled` | Boolean | `true` | No | Run the ssl renewal task |
@@ -1455,7 +1460,9 @@ metrics:
 
 Editable task settings are available on the **Scheduler** admin page and apply without a restart. A
 task that the file omits uses its built-in default; a critical task is always enabled. Durations
-accept `s`, `m`, `h`, `d` and `w`.
+accept `s`, `m`, `h`, `d` and `w`. Every task timeout defaults to `1h`; a distributed task lock
+lease is twice that timeout, with a ten-minute minimum. Rotation schedule, retention and compression
+are controlled by the `log.*` settings, not by `scheduler.log_rotation` task fields.
 
 ```yaml
 scheduler:
@@ -1663,11 +1670,11 @@ valid one (readable, not expired, naming that domain):
 | 3 | `{config_dir}/ssl/letsencrypt/{fqdn}/` (`fullchain.pem`, `privkey.pem`) | the app, when 30 days or fewer remain |
 | 4 | `{config_dir}/ssl/local/{fqdn}/` (`cert.pem`, `key.pem`) | you (never renewed) |
 
-With none of them the server starts on a self-signed certificate in `ssl/local/{fqdn}/`, so a
-first run works with no configuration. `ssl.cert` and `ssl.key` (absolute paths) override the
-lookup. With `ssl.letsencrypt.enabled: true` and a public domain name, the server then requests
-a certificate with the configured `challenge` (`http-01`, `tls-alpn-01` or `dns-01`) and serves
-it without a restart. The `ssl_renewal` task checks daily
+With none of them, `ssl.letsencrypt.enabled: true` requests a certificate for a public domain
+using the configured `challenge` (`http-01`, `tls-alpn-01` or `dns-01`) and serves it without a
+restart. If Let's Encrypt is disabled, the HTTPS listener fails to start and reports the paths
+checked; it does not generate a self-signed certificate or downgrade to HTTP. `ssl.cert` and
+`ssl.key` (absolute paths) override the lookup. The `ssl_renewal` task checks daily
 at 03:00 and renews an app-managed certificate when 30 days or fewer remain. `ssl.min_version` is
 `TLS1.2` or `TLS1.3`.
 
@@ -1688,14 +1695,24 @@ ssl:
       CF_DNS_API_TOKEN: "your-token"
 ```
 
-A plaintext value is accepted at load and rewritten in `server.yml` as `enc:v1:...`
-(AES-256-GCM under `security.encryption_key`, file mode `0600`). Values are never logged,
+A plaintext value is accepted as input and rewritten in `secrets.yml` as `enc:v1:...`
+(AES-256-GCM under `security.encryption_key`, file mode `0600`); it is removed from the
+source YAML file. Values are never logged,
 returned by the API, or shown in the admin SSL page. The provider is built
 at startup and before every certificate request without touching DNS; a missing or invalid
 variable fails the request and the error names the variable only. `dns_validated_at` is stored
 in `server.db` after a certificate is issued or renewed through the provider and is cleared when
 the provider or a credential changes. Rotating the encryption key re-encrypts the credentials.
 With no provider set, the TXT records are listed on the admin SSL page for you to publish.
+
+The `rfc2136` provider (also `dnsupdate`) uses `DNSUPDATE_NAMESERVER` and optional
+`DNSUPDATE_TSIG_KEY`, `DNSUPDATE_TSIG_SECRET`, and `DNSUPDATE_TSIG_ALGORITHM`. The optional
+`DNSUPDATE_TSIG_FILE` is a private key file name inside `{config_dir}/ssl/`; it replaces the
+three inline TSIG fields. `DNSUPDATE_ZONES`, `DNSUPDATE_TTL`,
+`DNSUPDATE_PROPAGATION_TIMEOUT`, `DNSUPDATE_POLLING_INTERVAL`,
+`DNSUPDATE_SEQUENCE_INTERVAL`, `DNSUPDATE_DNS_TIMEOUT`, and the GSS-TSIG fields are also
+available. Legacy `RFC2136_*` variable names are accepted. The admin form masks every saved
+value and lets an operator add provider-specific variables not listed in its prefilled fields.
 
 ## Paths
 

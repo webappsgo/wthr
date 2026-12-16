@@ -92,7 +92,7 @@ snapshot.
 
 ## Source Changes
 
-Use the existing `src/admin`, `src/paths`, `src/signal`, `src/ssl`, `src/svcmgr`, `src/server/handler`, `src/server/model`, `src/server/service`, `src/config`, and `src/database` packages. Preserve the package names required by AI.md, including the plural `src/paths`. HTTP handlers use the existing `net/http` and router patterns in `src/main.go`; do not introduce a second web framework.
+Use the existing `src/admin`, `src/paths`, `src/signal`, `src/ssl`, `src/svcmgr`, `src/server/handler`, `src/server/model`, `src/server/service`, `src/config`, and `src/database` packages. `src/paths` is the explicit AI.md exception to singular Go source directory names because `path` would collide with the standard library package. HTTP handlers use the existing `net/http` and router patterns in `src/main.go`; do not introduce a second web framework.
 
 Project-specific admin settings logic belongs in `src/admin`; HTTP rendering and routing stay in `src/server/handler`. Path resolution, certificate management, signal handling, and OS service management belong in their corresponding packages shown above.
 

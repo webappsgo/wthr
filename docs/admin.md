@@ -318,13 +318,18 @@ blocks remain in history for the configured retention period.
 
 #### Email/SMTP Settings
 
-- **Enable Email** - Send email notifications
-- **SMTP Host** - Mail server hostname
-- **SMTP Port** - Mail server port (25, 587, 465)
-- **SMTP Username** - Authentication username
-- **SMTP Password** - Authentication password
-- **From Address** - Email sender address
-- **Use TLS** - Enable TLS encryption
+- Configure `notify.email.smtp_host`, `smtp_port`, `smtp_username`, `smtp_tls`, `from_name`, and `from_email` from the Email page.
+- An empty SMTP host enables local relay autodetection. Detected relays stay process-local and are not written to configuration.
+- The page tests delivery and can run relay autodetection. Email availability is derived from a successful SMTP check; there is no `smtp.enabled` setting.
+- The password field is write-only. The password is stored in `secrets.yml` and never rendered or returned by the API.
+- `SMTP_*` environment variables seed the canonical settings only on first run; later changes belong in the Email page or configuration files.
+
+#### Database Settings
+
+- The Database page reports the current connection and cache status and edits `db.*` settings.
+- The driver selector follows the page contract: SQLite, PostgreSQL, or MySQL. Remote connection fields remain available without JavaScript; the password is write-only and stored in `secrets.yml`.
+- Test Connection checks the submitted values without saving them. The connection pool form saves `db.pool.max_open` separately.
+- Database connection changes require a restart. On startup, changing the driver triggers the configured migration or existing-cluster join behavior; the local SQLite files are preserved as a backup.
 
 #### Security Settings
 
