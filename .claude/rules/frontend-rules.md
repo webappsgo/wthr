@@ -14,6 +14,8 @@
 - Use server-rendered Go templates and the shared public/account/admin layouts and prescribed partials.
 - Keep project CSS in `common.css`, `components.css`, `public.css`, and `admin.css`, with the prescribed layers, tokens, named breakpoints, and semantic classes.
 - Make every route and form work as a normal server-rendered request without JavaScript; JavaScript may only enhance the same request.
+- Passkey sign-in uses the shared route pair for admins and users. The browser challenge body is empty with a CSRF header; verification sends the challenge ID and credential as JSON.
+- CORS preflight advertises only methods registered for the requested path plus `OPTIONS`; an unmatched preflight is `404` with no CORS headers.
 - Provide both themes, RTL logical layout, reduced motion, visible focus, WCAG AA contrast, keyboard and screen-reader support, and 44px touch targets.
 - Render the checkbox-based navigation panel and scrim after `<main>` as body-level siblings; verify focus and no-overflow behavior.
 - Review every page across the viewport, theme, direction, content-stress, and state matrix; keep links, forms, CSRF, and translations aligned with routes.

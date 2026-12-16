@@ -18,6 +18,9 @@
 - Log structured, privacy-safe events; redact credentials and sensitive data.
 - Return translated safe errors to callers; log operation/request context without credentials when an internal cause cannot safely be logged.
 - Keep cache TTL, invalidation, and atomic one-time operations aligned with their declared local or cluster-shared scope.
+- Store Partial-sessions in the shared `partial_sessions` table; browser and API transports use the same single-use record and configured TTL.
+- API `login` tokens are one-per-login, expire after 24 hours, do not count against named-token limits, remain listed and revocable, and expire through token cleanup.
+- `log.custom` applies only to the access log when its type is `custom`; other kinds keep their own formats, and invalid custom kinds warn once before using defaults.
 - Degrade optional features safely and expose only public-safe health information.
 - Include Tor and I2P support as specified; runtime enablement and provider absence follow their separate rules.
 

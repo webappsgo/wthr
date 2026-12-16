@@ -16,6 +16,8 @@
 - Store credentials in the prescribed secrets file, redact them in views and diagnostics, and preserve operator-owned settings.
 - Keep production/development/debug mode and debug-flag behavior separate and consistent.
 - Keep the source of truth for shared and node-local configuration aligned with single-instance/cluster mode.
+- Do not define or read a CORS methods setting: preflight methods come from the matched route plus `OPTIONS`; unmatched paths return `404` without CORS headers.
+- Treat `web.security.keyservers` as shared configuration; `maintenance.notify.on_exit` gates only the recovery email, while the audit event is always written.
 - Load YAML, drop-ins, database settings, and encrypted secrets in their specified precedence; persist only declared persistent settings and retain each setting's owning source.
 
 ## KEY DECISIONS

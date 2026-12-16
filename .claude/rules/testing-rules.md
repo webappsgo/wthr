@@ -14,6 +14,8 @@
 - Run Phase 1 (`make test`) as the toolchain gate; it includes lint/security scans, unit tests, coverage, and basic binary validation as specified.
 - Treat Phase 2 `tests/*.sh` binary-validation tiers as developer-initiated; run only when the task explicitly calls for binary testing/debugging or AI.md requires it.
 - Use table-driven unit tests, project-scoped temporary test data, and the specified coverage threshold.
+- Test route-specific CORS preflights, including GET-implied HEAD and the `404`/no-CORS response for unmatched paths.
+- Test passkey login for both stored owner types, browser/API cookie separation, partial-session single use, and login-token revocation.
 - Build ReadTheDocs strictly and verify internal links, routes, config examples, and commands.
 - Check translations for key parity, placeholders, plurals, fallback, RTL, and layout; check keyboard, focus, labels, contrast, reduced motion, and screen-reader behavior.
 - Run required browser/page matrices and report the actual environment and result.
