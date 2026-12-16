@@ -4,6 +4,7 @@
 
 ## CRITICAL - NEVER DO
 - Never bake secrets, mutable runtime data, or host-specific values into an image.
+- Never create or load a real `.env` file; committed `.env.example` and `.env.sample` may contain placeholder documentation only and are never loaded.
 - Never run the production service as root, publish undeclared ports, or bind undeclared host paths.
 - Never replace the specified base/toolchain image or change ENTRYPOINT/CMD without an explicit spec rule.
 - Never use the human-only compose files for automated AI tests or run compose against the checkout when the test rule requires a temp copy.

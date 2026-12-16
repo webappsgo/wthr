@@ -7,11 +7,13 @@
 - Never expose secrets to untrusted pull requests or grant workflows broader permissions than necessary.
 - Never install toolchains inline in workflow steps or use Makefile as CI orchestration.
 - Never report completion while a pushed provider CI run is pending or failing.
+- Never omit `.env.example` and `.env.sample` from the placeholder-only exclusions in `.github/trufflehog-exclude.txt`.
 
 ## CRITICAL - ALWAYS DO
 - Maintain provider-appropriate workflows and equivalent gates for the active hosting provider; keep the root Jenkinsfile current.
 - Keep every present provider (GitHub, GitLab, Gitea, Forgejo, Jenkins) aligned; use explicit CI commands and run only checks/builds for files and features present.
 - Use the prescribed Go toolchain container, least privilege, concurrency/cancellation, SHA/digest pinning, Renovate, and blocking secret/vulnerability scans.
+- Configure truffleHog exclusions only for `AI.md`, `go.sum`, placeholder-only `.env.example`/`.env.sample`, and `testdata/`, plus any specifically justified non-production paths.
 - Build/test directly in the CI container; do not require a runner-host Docker daemon except where the provider-specific rules explicitly require it.
 - Validate staged workflow changes with the prescribed local workflow listing/checks before commit.
 - After every push, inspect the actual triggered provider run and fix failures before completion.
