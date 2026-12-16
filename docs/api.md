@@ -27,9 +27,13 @@ Browser sessions use a cookie; the API never needs or checks a CSRF token.
 
 ### Authentication Flow
 
-1. **Login** - `POST /api/v1/server/auth/login`
-2. **Access Protected Endpoints** - `Authorization: Bearer {token}` (API) or the session cookie (browser)
-3. **Logout** - `POST /api/v1/server/auth/logout`
+1. **Login** - `POST /api/v1/server/auth/login` with `identifier` and `password`.
+2. **Complete 2FA when requested** - submit `partial_token` and `two_factor_code` to
+   `POST /api/v1/server/auth/2fa` (or use the passkey challenge and verification routes).
+3. **Access protected endpoints** - send the returned `data.token` as
+   `Authorization: Bearer {token}`. API login and 2FA completion never set cookies.
+4. **Revoke the login token** - remove it from the caller's token list when it is no longer
+   needed; each successful API login issues a separate, revocable token.
 
 ### Regular-user invitations and activation
 
@@ -347,6 +351,22 @@ tokens are unchanged.
 The passkey challenge requires an authenticated admin, is bound to that exact API token or web
 session, and is consumed by the profile-token or recovery-key operation. The request credential is
 verified against its stored session data, origin, RP ID, and registered passkeys.
+
+### Admin API token registry
+
+These routes list and manage only the authenticated admin's own tokens. Listing returns metadata
+without token values. Revoke returns `204`; a missing token and a token owned by another admin both
+return `404`. Rotation keeps the token row and its name, scopes, and expiry policy, invalidates the
+old value immediately, and returns the replacement value once with `Cache-Control: no-store`.
+The CSRF-protected browser forms are `POST /server/{admin_path}/security/tokens/{token_id}/revoke`
+and `POST /server/{admin_path}/security/tokens/{token_id}/rotate`; rotation shows the replacement
+once. New or regenerated `profile` tokens are issued only through the admin profile-token action.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/v1/server/{admin_path}/security/tokens` | List the caller's token metadata |
+| `DELETE` | `/api/v1/server/{admin_path}/security/tokens/{token_id}` | Revoke one token owned by the caller |
+| `POST` | `/api/v1/server/{admin_path}/security/tokens/{token_id}/rotate` | Rotate one token owned by the caller and return its replacement once |
 
 ### Admin appearance preferences and restart
 
@@ -751,25 +771,48 @@ POST /api/v1/server/auth/login
 
 ```json
 {
-  "username": "weather-user",
+  "identifier": "weather-user",
   "password": "REDACTED_EXAMPLE"
 }
 ```
 
-**Response:**
+**Response without 2FA:** HTTP `200` returns a revocable `adm_` or `usr_` Bearer token in
+`data.token`. It is named `login`, expires after 24 hours, and is returned only once. The API
+does not set a session cookie. Store the token securely and send it in the Authorization header.
 
 ```json
 {
   "ok": true,
   "data": {
+    "token": "REDACTED_EXAMPLE",
+    "expires_at": "2026-12-17T12:00:00Z",
     "user": {
       "id": 1,
       "username": "weather-user",
-      "email": "{user_email}"
+      "email": "{user_email}",
+      "role": "user"
     }
   }
 }
 ```
+
+When the account requires a second factor, the password step returns HTTP `200` with
+`data.requires_2fa: true` and a single-use `data.partial_token`. Its lifetime uses the shared
+`user.auth.partial_session_ttl` setting (default `5m`, allowed `1m` to `15m`); it does not issue a
+full token or set a cookie. TOTP completion accepts
+`{ "partial_token": "…", "two_factor_code": "…" }` at `POST /api/v1/server/auth/2fa` and
+returns the same full-token response. A passkey login starts with
+`POST /api/v1/server/auth/passkey/challenge` and completes with
+`POST /api/v1/server/auth/passkey/verify`; passkey verification resolves the account type from
+the stored credential and returns a 24-hour `login` Bearer token for either a regular user or an
+administrator without setting a cookie. When the password step already returned
+`data.partial_token`, include it in the challenge request to use the passkey as that login's
+second factor; verification consumes the same single-use partial session. The browser route pair
+uses the same WebAuthn verification service and sets the resolved account's session cookie. Browser
+password MFA carries that same partial-session value in the HttpOnly `partial_session` cookie and
+the form's hidden `partial_token`; the form rejects mismatched values. Browser TOTP and recovery
+completion consume the shared record, issue the corresponding account session cookie, and clear the
+partial-session cookie.
 
 #### Logout
 
@@ -885,7 +928,9 @@ token's metadata. Neither route returns a token value. `POST /api/v1/users/token
 token and returns its value once. `POST /api/v1/users/tokens/{token_id}/rotate` replaces the
 value in the same row, preserving its name, scope, and expiry; the old value stops working
 immediately and the replacement is returned once. `DELETE /api/v1/users/tokens/{token_id}`
-revokes that user's token.
+revokes that user's token. Login tokens appear in the list with `name: "login"` and
+`is_login_token: true`; they expire after 24 hours, are excluded from named-token limits, and can
+be revoked through the same route.
 
 `GET /api/v1/users/security/passkeys` lists the caller's passkeys. Registration uses
 `POST /api/v1/users/security/passkeys/registration/start` with `current_password`, followed by

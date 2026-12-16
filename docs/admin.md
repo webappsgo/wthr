@@ -206,12 +206,14 @@ feedback, so the moderation pages remain usable without JavaScript.
 
 ### API token registry
 
-The API token page lists user-token names, masked owner email addresses, token prefixes,
-creation and use times, and expiry. Admins can revoke a token through a
-CSRF-protected form, or rotate it in place while preserving its scope and expiry.
-Creating or rotating a token displays its plaintext once through a no-store
-response; copy it before leaving the page because it cannot be retrieved later.
-The stored token remains hashed. Browser token forms do not call the Bearer API.
+The API token page lists only the signed-in administrator's own tokens, with
+names, masked prefixes, creation and use times, and expiry. Admins can revoke
+or rotate an owned token through CSRF-protected forms. Rotation preserves its
+name, scopes and expiry policy, and displays the replacement plaintext once
+through a no-store response. Copy it before leaving the page because it cannot
+be retrieved later. The stored token remains hashed. Browser token forms do
+not call the Bearer API. Issue or regenerate the `profile` token on the
+administrator's profile page; the token registry does not create named tokens.
 
 Regular users manage their own API tokens at `/users/tokens`. They can create,
 revoke, or rotate a token; rotation keeps the same token row, name, scope and
@@ -330,6 +332,7 @@ blocks remain in history for the configured retention period.
 - **Rate Limiting** - Always-on limits by request class, editable at `/server/{admin_path}/security/ratelimit`; there is no enable/disable switch.
 - **IP Blocking** - Block specific IPs or countries
 - **CORS** - Configure the origin policy on the **Web** page; resolved DOMAIN and trusted-proxy origins are used when present, with the wildcard as the final fallback, and the page previews the resulting headers
+- **Clear browser data** - Choose whether logout and session revocation, account deletion, and consent withdrawal send `Clear-Site-Data: "cache", "storage"`. Each switch defaults on; disabling one leaves session revocation, cookie expiry, and auditing in place.
 
 #### SSL/TLS Settings
 

@@ -135,16 +135,22 @@ the environment variable, then the platform default.
 ### First-run values
 
 These values seed configuration only on the first run. Credentials go to
-`secrets.yml`; other settings go to `server.yml`.
+`secrets.yml`; other settings go to `server.yml`. Later environment changes are
+ignored and the saved configuration remains authoritative. For databases,
+`DATABASE_URL` takes precedence over every `DB_*` value. For caches,
+`CACHE_URL` takes precedence over every separate `CACHE_*` value. When a URL
+and separate values are both set at first run, the warning names only the
+ignored variable names. A saved URL takes precedence over saved separate
+connection fields as well.
 
 | Variable | Setting |
 |----------|---------|
 | `APPLICATION_NAME` | `branding.title` |
 | `APPLICATION_TAGLINE` | `branding.tagline` |
 | `DATABASE_URL` | Database connection URL; credentials are stored in `secrets.yml` |
-| `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_TOKEN` | Separate database settings when `DATABASE_URL` is unset; `DB_TYPE` replaces deprecated `DATABASE_DRIVER` |
-| `CACHE_URL` | Cache connection URL |
-| `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate cache settings when `CACHE_URL` is unset |
+| `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_TOKEN` | Separate database settings when `DATABASE_URL` is unset; `DB_TYPE` replaces deprecated `DATABASE_DRIVER`; `DB_PASSWORD` and `DB_TOKEN` are stored in `secrets.yml` |
+| `CACHE_URL` | Cache connection URL; credential-bearing URLs are stored in `secrets.yml` |
+| `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate cache settings when `CACHE_URL` is unset; `CACHE_PASSWORD` is stored in `secrets.yml` |
 | `I2P_ENABLED` | Seeds `i2p.enabled`; ignored after first run. The `--i2p` flag applies at each start |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_TLS` | Email SMTP settings; an unset host leaves autodetection enabled |
 | `SMTP_PASSWORD` | SMTP password in `secrets.yml` |
@@ -334,6 +340,41 @@ This reference lists all keys in AI.md PART 5, followed by project-specific weat
 | `log.audit.mask_usernames` | Boolean | `false` | No | Mask user names in logs (e-mail addresses are always masked) |
 | `log.audit.include_user_agent` | Boolean | `true` | No | Add the User-Agent to audit entries |
 
+When `log.syslog.enabled` is true, wthr forwards access, server, error, audit,
+and security entries asynchronously. The bounded queue drops the newest event
+when full and increments `wthr_syslog_dropped_events_total`; a rate-limited
+warning is written locally. Debug entries are sent only while debug output is
+active and `log.syslog.forward_debug` is true. The sink retries failed sends
+with bounded exponential backoff and redacts credential fields and values from
+`secrets.yml` before delivery.
+
+`udp` uses RFC 5426 datagrams on port 514 by default. `tcp` uses RFC 6587
+octet-counted framing on port 514. `tls` uses RFC 5425 on port 6514 with TLS
+1.2 or newer, certificate and hostname verification by default, and optional
+mutual TLS. Set `log.syslog.tls_verify_peer` to `false` only when the collector
+requires an unverified TLS connection.
+An explicit port overrides the default. For TLS, `tls_ca_file`,
+`tls_client_cert_file`, and `tls_client_key_file` are file names relative to
+`{config_dir}/ssl/`; the client key is kept at mode `0600`. These referenced
+files are included in backups and restored at the same paths. In Cluster Mode,
+install them separately on every node; cluster join does not transfer these
+files or the private key. Plain UDP and TCP do not authenticate the peer or
+protect message confidentiality.
+
+When `metrics.loki.enabled` is true, wthr batches up to 1,000 log lines and
+pushes them every second to the full URL ending in `/loki/api/v1/push`. Its
+bounded queue holds 10,000 events, drops newest on overflow, and exposes
+`wthr_loki_dropped_events_total`; a rate-limited warning is written locally.
+Delivery retries transient failures with bounded exponential backoff. Labels
+are limited to `service`, `level`, and the configured `environment`. Tenant
+identity uses `X-Scope-OrgID`. Configure either `metrics.loki.token.push` for
+Bearer auth or `metrics.loki.username` and `metrics.loki.password` for Basic
+auth; credentials are stored in `secrets.yml` and are never placed in the URL.
+Debug events are sent only while debug output is active and
+`metrics.loki.debug` is true. HTTPS is recommended. HTTP is accepted only for
+loopback or private-network destinations, and DNS results are checked again
+when connecting.
+
 ### `output.*`: Terminal output
 
 | Dotted key | Type | Default | Restart | Meaning |
@@ -439,9 +480,9 @@ This reference lists all keys in AI.md PART 5, followed by project-specific weat
 | `web.headers.honor_dnt` | Boolean | `false` | No | DNT is dead in modern browsers — off by default |
 | `web.headers.sec_fetch_validation` | Boolean | `true` | No | Reject cross-site state-changing requests on frontend routes only (a CSRF defense layer) |
 | `web.headers.server_timing_in_debug_only` | Boolean | `true` | No | never emit Server-Timing in production |
-| `web.headers.clear_site_data_on_logout` | Boolean | `true` | No | Send `Clear-Site-Data` on logout |
-| `web.headers.clear_site_data_on_account_delete` | Boolean | `true` | No | Send `Clear-Site-Data` on account deletion |
-| `web.headers.clear_site_data_on_consent_withdrawal` | Boolean | `true` | No | Send `Clear-Site-Data` when consent is withdrawn |
+| `web.headers.clear_site_data_on_logout` | Boolean | `true` | No | Send `Clear-Site-Data: "cache", "storage"` on logout, password change, and session revocation |
+| `web.headers.clear_site_data_on_account_delete` | Boolean | `true` | No | Send `Clear-Site-Data: "cache", "storage"` when an account deletion is requested |
+| `web.headers.clear_site_data_on_consent_withdrawal` | Boolean | `true` | No | Send `Clear-Site-Data: "cache", "storage"` when consent is declined or a category is withdrawn |
 | `web.headers.clear_site_data_execution_contexts` | Boolean | `false` | No | `true`: token-revocation responses also send `executionContexts`, which reloads open SPA tabs (Forget, which revokes nothing, never does) |
 | `web.headers.nel_enabled` | Boolean | `true` | No | Send Network Error Logging headers |
 | `web.headers.nel_max_age_seconds` | Integer | `2592000` | No | NEL `max_age` in seconds (30 days) |
@@ -1204,6 +1245,23 @@ not configure libSQL TLS; install a private CA in the host system trust store.
 the separate `host`, `port`, `name`, `username`, `password`, and `sslmode`
 fields for SQL databases. libSQL authentication is always supplied separately
 through `db.token` in `secrets.yml`.
+
+Alternatively, set `DB_TYPE` with the separate `DB_HOST`, `DB_PORT`,
+`DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DB_TOKEN` values on first run. A
+SQLite `DB_HOST` is a `file:` URL or absolute file path. A host name or Unix
+socket requires `DB_TYPE`; PostgreSQL and MySQL/MariaDB sockets use the
+documented `unix:///...` form. A libSQL `DB_HOST` is stored as a host and
+connected using `libsql://`. `DB_PASSWORD` and `DB_TOKEN` are stored in
+`secrets.yml`. `DB_TYPE` accepts the aliases listed in the Connection Strings
+reference; it takes precedence over deprecated `DATABASE_DRIVER`.
+
+`CACHE_URL` is also read only on first run. Without it, `CACHE_HOST` seeds a
+Valkey connection by default; set `CACHE_TYPE=redis` for Redis. `CACHE_HOST`
+may be `unix:///...`, in which case `CACHE_PORT` is unused. The accepted URL
+forms include `redis://`, `rediss://`, `valkey://`, `valkeys://`, and Unix
+socket `unix://`; URL credentials and `CACHE_PASSWORD` are stored in
+`secrets.yml`. With no cache environment variables, the built-in memory cache
+remains selected.
 
 When the primary is remote, the local SQLite mirror is always enabled. Its
 configuration is under `db.cache`:

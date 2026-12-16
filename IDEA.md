@@ -77,6 +77,13 @@ All weather data sources are free/public APIs and require no operator API keys o
 - Organization/multi-tenant features (PART 35 not adopted)
 - Custom domain features (PART 36 not adopted)
 
+### Metrics and remote logging
+
+The admin Metrics page configures Prometheus exposure and the optional outbound
+Loki sink. Loki receives access, server, error, audit, and security events; debug
+events are opt-in. Delivery is asynchronous, bounded, and redacts configured
+secrets. The sink supports bearer or Basic authentication and a tenant ID.
+
 ### Weather configuration
 
 The Weather settings page persists these project-specific keys in `server.yml` and applies changes without a server restart. Integer durations use the units shown.
@@ -357,6 +364,8 @@ All external API responses are validated before use. Network calls have 30-secon
 
 6. **SAML assertion parser** — login responses are validated by the maintained [`github.com/supatype/saml`](https://github.com/supatype/saml) fork at v0.7.0. The fork binds assertion identity and attribute fields to the SAML namespace and addresses Go advisory GO-2026-6909. The existing `crewjam/saml` dependency remains for SP metadata and SLO operations; its vulnerable response parser is not called. `govulncheck` verifies the reachable call graph.
 
+7. **Browser data clearing** — logout, session revocation, account deletion requests, and cookie-consent withdrawal clear browser cache and storage by default. Each action has its own administrator switch; disabling it does not disable the account action, cookie expiry, or audit record.
+
 ### Weather data rules
 
 - Cache weather data for 15 minutes (reduce external API calls)
@@ -464,13 +473,13 @@ Route-specific request fields and response examples are documented in `docs/api.
 | GET | `/api/{api_version}/moon/calendar` | Public; optional Bearer identity | Read calendar | Arguments: `apiVersion: String!`, `location: String`, `lat: Float`, `lon: Float`, `year: Int`, `month: Int`; no body | JSON success data or a documented API error | moonCalendar |
 | GET | `/api/{api_version}/users/{username}` | Public; optional Bearer identity (only when multi-user is enabled) | Read users data | Arguments: `apiVersion: String!`, `username: String!`; no body | JSON success data or a documented API error | publicUserProfile |
 | GET | `/api/{api_version}/server/about` | Public; optional Bearer identity | Read about data | Arguments: `apiVersion: String!`; no body | JSON success data or a documented API error | serverAbout |
-| POST | `/api/{api_version}/server/auth/2fa` | Pending login credential | Submit or execute 2fa | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
+| POST | `/api/{api_version}/server/auth/2fa` | Single-use `partial_token` from login | Complete TOTP second factor | `{ "partial_token": "…", "two_factor_code": "…" }` | `200` with the account's 24-hour `login` Bearer token, no cookie; consumes the shared partial session | — |
 | GET | `/api/{api_version}/server/auth/check` | Bearer token required | Check the supplied value | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | GET | `/api/{api_version}/server/auth/invite/server/{token}` | One-time invitation token | Read server | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | POST | `/api/{api_version}/server/auth/invite/server/{token}` | One-time invitation token | Submit or execute server | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/auth/invite/user/{token}` | One-time invitation token | Read user | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | POST | `/api/{api_version}/server/auth/invite/user/{token}` | One-time invitation token | Submit or execute user | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| POST | `/api/{api_version}/server/auth/login` | Public authentication flow | Sign in | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
+| POST | `/api/{api_version}/server/auth/login` | Public authentication flow | Sign in | `{ "identifier": "…", "password": "…" }` | `200` with a 24-hour `login` Bearer token, or `requires_2fa` and a one-use `partial_token` using `user.auth.partial_session_ttl` (default `5m`, allowed `1m` to `15m`); no cookie | — |
 | POST | `/api/{api_version}/server/auth/password/change-required` | Restricted Bearer token for a must-change account | Change the expired password | `{ "new_password": "…" }` | `200 { "changed": true }`; `422` policy/history failure; `401` missing or unrestricted token | — |
 | POST | `/api/{api_version}/server/auth/logout` | Authenticated session or Bearer token | Sign out | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/auth/oidc/{provider}` | Federated identity flow state | Read oidc | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
@@ -484,12 +493,12 @@ Route-specific request fields and response examples are documented in `docs/api.
 | GET | `/api/{api_version}/server/auth/saml/{provider}/metadata` | Public SAML service-provider metadata | Read provider metadata XML | No body | SAML metadata XML | - (transport) |
 | POST | `/api/{api_version}/server/auth/saml/{provider}/exchange` | Federated identity flow state | Exchange the identity-provider response | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | POST | `/api/{api_version}/server/auth/saml/{provider}/slo` | Federated identity flow state | Complete single logout | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| POST | `/api/{api_version}/server/auth/passkey/challenge` | WebAuthn challenge credential | Start an authentication challenge | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| POST | `/api/{api_version}/server/auth/passkey/verify` | WebAuthn challenge credential | Verify the supplied credential | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
+| POST | `/api/{api_version}/server/auth/passkey/challenge` | Public authentication flow; optional single-use `partial_token` | Start a passkey assertion challenge for login or as the pending login's second factor | Empty body for passkey login; `{ "partial_token": "…" }` to continue password login | WebAuthn assertion options and one-use `challenge_id` | — |
+| POST | `/api/{api_version}/server/auth/passkey/verify` | Single-use WebAuthn challenge credential | Verify a passwordless passkey login or finish the partial-session second factor | `{ "challenge_id": "…", "credential": { … } }` | `200` with the resolved account's 24-hour `login` Bearer token in `data.token`, no cookie; consumes the challenge and any partial session | — |
 | POST | `/api/{api_version}/server/auth/password/forgot` | Public authentication flow | Submit or execute forgot | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | POST | `/api/{api_version}/server/auth/username/forgot` | Public authentication flow | Request a username reminder | `{ "email": "…" }` | `202` with the generic account-independent response | — |
 | POST | `/api/{api_version}/server/auth/password/reset` | One-time password-reset token | Submit or execute reset | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| POST | `/api/{api_version}/server/auth/recovery/use` | Recovery credential | Submit or execute use | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
+| POST | `/api/{api_version}/server/auth/recovery/use` | Single-use `partial_token` from login | Complete login with a recovery key | `{ "partial_token": "…", "recovery_key": "…" }` | `200` with the account's 24-hour `login` Bearer token and `remaining_keys`, no cookie; consumes the shared partial session | — |
 | POST | `/api/{api_version}/server/auth/refresh` | Public authentication flow | Refresh the session | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | POST | `/api/{api_version}/server/auth/register` | Public authentication flow | Submit or execute register | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/auth/activate/{token}` | Public one-time activation token | Validate pending account activation | Path token; no body | Activation readiness and expiry status, or a documented API error | - (Token-Gated) |
@@ -565,10 +574,6 @@ Route-specific request fields and response examples are documented in `docs/api.
 | GET | `/api/{api_version}/server/{admin_path}/logs/audit/download` | Administrator Bearer token required | Read download | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | POST | `/api/{api_version}/server/{admin_path}/logs/audit/search` | Administrator Bearer token required | Search the resource | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/{admin_path}/logs/audit/stats` | Administrator Bearer token required | Read stats | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
-| GET | `/api/{api_version}/server/{admin_path}/logs/logging/formats` | Administrator Bearer token required | Read formats | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
-| PUT | `/api/{api_version}/server/{admin_path}/logs/logging/formats` | Administrator Bearer token required | Replace formats | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| GET | `/api/{api_version}/server/{admin_path}/logs/logging/syslog/config` | Administrator Bearer token required | Read config | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
-| POST | `/api/{api_version}/server/{admin_path}/logs/logging/syslog/configure` | Administrator Bearer token required | Submit or execute configure | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | POST | `/api/{api_version}/server/{admin_path}/logs/rotate` | Administrator Bearer token required | Submit or execute rotate | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/{admin_path}/logs/stats` | Administrator Bearer token required | Read stats | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | GET | `/api/{api_version}/server/{admin_path}/logs/stream` | Administrator Bearer token required | Read stream | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
@@ -698,7 +703,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | GET | `/api/{api_version}/server/{admin_path}/security/blocked-ips/{ip}` | Administrator Bearer token required | Read blocked ips | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | GET | `/api/{api_version}/server/{admin_path}/security/encryption` | Administrator Bearer token required | Read encryption | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | GET | `/api/{api_version}/server/{admin_path}/security/tokens` | Administrator Bearer token required | Read tokens data | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
-| DELETE | `/api/{api_version}/server/{admin_path}/security/tokens/{id}` | Administrator Bearer token required | Delete tokens data | Path/query parameters shown in route; no body | JSON success data or a documented API error | — |
+| DELETE | `/api/{api_version}/server/{admin_path}/security/tokens/{token_id}` | Administrator Bearer token required | Revoke one of the authenticated Server Admin's own tokens; returns 204 and gives the same 404 for a missing or other-admin token | No body | 204 or documented API error | — |
 | GET | `/api/{api_version}/server/{admin_path}/settings` | Administrator Bearer token required | Read settings data | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
 | PATCH | `/api/{api_version}/server/{admin_path}/settings` | Administrator Bearer token required | Update settings data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/{admin_path}/settings/all` | Administrator Bearer token required | Read all | Path/query parameters shown in route; no body | JSON success data or a documented API error | - (Authenticated) |
@@ -938,7 +943,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | POST | `/api/{api_version}/server/{admin_path}/network/tor/validate` | Administrator Bearer token required | Submit or execute validate action | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | POST | `/api/{api_version}/server/{admin_path}/roles` | Administrator Bearer token required | Submit or execute roles action | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | POST | `/api/{api_version}/server/{admin_path}/security/blocked-ips/bulk` | Administrator Bearer token required | Submit or execute bulk action | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
-| POST | `/api/{api_version}/server/{admin_path}/security/tokens/{id}/rotate` | Administrator Bearer token required | Submit or execute rotate action | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
+| POST | `/api/{api_version}/server/{admin_path}/security/tokens/{token_id}/rotate` | Administrator Bearer token required | Rotate one of the authenticated Server Admin's own tokens; preserve name, scopes and expiry and return replacement plaintext exactly once | No body | Replacement token metadata and value, or documented API error | — |
 | POST | `/api/{api_version}/server/{admin_path}/updates/apply` | Administrator Bearer token required | Stage and apply the eligible release | No body | Confirmation message and applied version, or documented update error | — |
 | POST | `/api/{api_version}/server/{admin_path}/updates/check` | Administrator Bearer token required | Check the selected release channel | No body | `{current, latest, channel, update_available}` or documented update error | — |
 | POST | `/api/{api_version}/server/{admin_path}/updates/dismiss` | Administrator Bearer token required | Hide the update banner for this admin and version | `{ "version": "x.y.z" }` | Confirmation message and dismissed version | — |
@@ -1067,9 +1072,9 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/{admin_path}/security/auth/ldap/{provider}/enabled` | POST | URL-encoded, CSRF-protected enabled toggle; pairs with the LDAP provider update API |
 | `/server/{admin_path}/security/auth/ldap/{provider}/test` | POST | URL-encoded, CSRF-protected live bind and sample lookup; pairs with the LDAP provider test API |
 | `/server/{admin_path}/security/auth/ldap/{provider}/remove` | POST | URL-encoded, CSRF-protected removal with typed provider name; pairs with the LDAP provider delete API |
-| `/server/{admin_path}/security/tokens` | GET | List user API tokens with masked values and a token creation form; administrator session required |
-| `/server/{admin_path}/security/tokens` | POST | CSRF-protected form with `user_id` and `name`; creates one token and shows its plaintext once |
-| `/server/{admin_path}/security/tokens/{id}/revoke` | POST | CSRF-protected form with no fields; revokes the selected user API token |
+| `/server/{admin_path}/security/tokens` | GET | List, revoke and rotate the signed-in admin's own API tokens; token creation is on the admin profile page |
+| `/server/{admin_path}/security/tokens/{token_id}/revoke` | POST | CSRF-protected form with no fields; revokes only the signed-in admin's token |
+| `/server/{admin_path}/security/tokens/{token_id}/rotate` | POST | CSRF-protected form with no fields; rotates only the signed-in admin's token and displays the replacement once |
 | `/server/{admin_path}/security/encryption` | GET | Security-report encryption settings and key status page |
 | `/server/{admin_path}/security/secrets/{name}/rotate` | POST | CSRF-protected sensitive operation for `installation_secret` or `encryption_key`; requires `password`, typed `ROTATE`, and a 10–500 character `reason` |
 | `/server/{admin_path}/security/keypair` | GET | Manage the security-report PGP keypair and protected key operations |
@@ -1173,8 +1178,8 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/rss.xml` | GET | Public discovery or site metadata resource at rss.xml |
 | `/server` | GET | Permanent 301 redirect to `/server/about`; no rendered page |
 | `/server/about` | GET | Server page or resource for server/about |
-| `/server/auth/2fa` | GET | Authentication page or protocol resource for server/auth/2fa |
-| `/server/auth/2fa` | POST | Authentication form or protocol action for server/auth/2fa |
+| `/server/auth/2fa` | GET | Render the TOTP and recovery-key forms for the live shared partial session in the HttpOnly `partial_session` cookie; no-store response |
+| `/server/auth/2fa` | POST | CSRF-protected form with hidden `partial_token` and `code`; it must match the cookie, then consumes the shared partial session and sets the resolved account's session cookie |
 | `/server/auth/external/username` | GET | Authentication page or protocol resource for server/auth/external/username |
 | `/server/auth/external/username` | POST | Authentication form or protocol action for server/auth/external/username |
 | `/server/auth/invite/server/{token}` | GET | Accept a server administrator invite |
@@ -1184,7 +1189,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/auth/ldap/{provider}` | GET | Authentication page or protocol resource for server/auth/ldap/provider |
 | `/server/auth/ldap/{provider}` | POST | Authentication form or protocol action for server/auth/ldap/provider |
 | `/server/auth/login` | GET | Shared sign-in page for account credentials and the operator token |
-| `/server/auth/login` | POST | Validate either account credentials or the `server_token` field (mutually exclusive); operator-token sign-in applies primary-admin TOTP and creates a persistent admin session |
+| `/server/auth/login` | POST | Validate account credentials or the `server_token` field (mutually exclusive); password login with configured MFA creates the shared one-use partial session, stores it in an HttpOnly `partial_session` cookie, and redirects to the TOTP or passkey page; direct passwordless passkey login has no partial step; operator-token sign-in applies primary-admin TOTP and creates a persistent admin session |
 | `/server/auth/logout` | POST | Authentication form or protocol action for server/auth/logout |
 | `/server/auth/password/change-required` | GET | Forced password change form available only to a restricted must-change session |
 | `/server/auth/password/change-required` | POST | CSRF-protected action with `new_password`; paired API: `POST /api/{api_version}/server/auth/password/change-required` |
@@ -1196,8 +1201,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/auth/password/forgot` | POST | Authentication form or protocol action for server/auth/password/forgot |
 | `/server/auth/password/reset/{token}` | GET | Validate the one-time reset token and render the form without consuming it |
 | `/server/auth/password/reset/{token}` | POST | CSRF-protected action with `password` and `confirm_password`; the one-time token is in the path |
-| `/server/auth/recovery/use` | GET | Authentication page or protocol resource for server/auth/recovery/use |
-| `/server/auth/recovery/use` | POST | Authentication form or protocol action for server/auth/recovery/use |
+| `/server/auth/recovery/use` | POST | CSRF-protected form with hidden `partial_token` and `recovery_key`; it must match the cookie, then consumes the shared partial session and sets the resolved account's session cookie |
 | `/server/auth/saml/{provider}` | GET | Authentication page or protocol resource for server/auth/saml/identity provider |
 | `/server/auth/saml/{provider}/acs` | POST | Authentication form or protocol action for server/auth/saml/identity provider/acs |
 | `/server/auth/saml/{provider}/metadata` | GET | Authentication page or protocol resource for server/auth/saml/identity provider/metadata |

@@ -49,6 +49,8 @@ https://wthr.top
 - Account security: passkeys, TOTP, one-time recovery keys, and fresh identity checks for sensitive actions
 - Privacy and compliance controls for configurable standards, audit trails, data requests, and breach response
 - Encrypted backups, scheduled retention, integrity verification, and controlled restore workflows
+- Optional asynchronous RFC 5424 syslog delivery over UDP, TCP, or verified TLS
+- Optional bounded, asynchronous Loki log delivery with redaction and Bearer or Basic authentication
 - Admin panel: dashboard, server/security/network config, users, notifications, scheduler, cluster, help
 - GraphQL API alongside the REST and Swagger surfaces
 
@@ -73,6 +75,14 @@ docker run -d \
 ```bash
 curl -q -LSsf -O https://raw.githubusercontent.com/webappsgo/wthr/main/docker/docker-compose.yml
 docker compose up -d
+```
+
+For a single-container deployment with bundled PostgreSQL and Valkey, use the
+all-in-one image and compose file:
+
+```bash
+curl -q -LSsf -O https://raw.githubusercontent.com/webappsgo/wthr/main/docker/all-in-one.yml
+docker compose -f all-in-one.yml up -d
 ```
 
 ### Binary

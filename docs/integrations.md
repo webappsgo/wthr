@@ -279,11 +279,25 @@ metrics:
   include_system: true
   include_runtime: true
   loki:
-    enabled: true
+    enabled: true # enables outbound log delivery
     url: https://logs.example.com/loki/api/v1/push
     max_entries: 1000
     max_age: 1h
+    tenant: production
+    environment: production
 ```
+
+Outbound delivery is optional and controlled by the same `metrics.loki.enabled`
+and `metrics.loki.url` settings. The URL must be the full push endpoint. Set
+`metrics.loki.token.push` for Bearer authentication, or set
+`metrics.loki.username` and `metrics.loki.password` for Basic authentication;
+these credentials belong in `secrets.yml`, never in the URL or this file.
+
+The protected `/server/metrics/loki` endpoint reports only outbound delivery
+status: `enabled`, `state`, `queue_depth`, `last_success_at`, and
+`last_failure_code`. It never probes Loki or returns log lines, target URLs,
+tenant IDs, credentials, or raw error text. Its pull token is
+`metrics.loki.token.pull`, separate from the push credentials.
 
 `allow_unauthenticated: true` turns off the token check for every service. It exists only for
 deployments where the endpoint is already unreachable from outside, and defaults to `false`.
