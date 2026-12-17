@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/webappsgo/wthr/src/config"
@@ -10,7 +11,7 @@ import (
 	"github.com/webappsgo/wthr/src/util"
 )
 
-// AI.md PART 11 "Security Headers": two years, subdomains included, preload on.
+// AI.md requirements "Security Headers": two years, subdomains included, preload on.
 const hstsValue = "max-age=63072000; includeSubDomains; preload"
 
 // cspDirective is one directive of the generated Content-Security-Policy. The
@@ -28,7 +29,7 @@ type permissionsFeature struct {
 }
 
 // CSPConfig holds the per-directive Content-Security-Policy configuration from
-// AI.md PART 11 "Content Security Policy". Operators never redefine the whole
+// AI.md requirements "Content Security Policy". Operators never redefine the whole
 // policy: each *Extra string is appended to the spec default for that
 // directive.
 type CSPConfig struct {
@@ -50,6 +51,7 @@ type NELConfig struct {
 	Enabled          bool
 	MaxAgeSeconds    int
 	IncludeSubdomain bool
+	FailureFraction  float64
 }
 
 // SecurityHeadersConfig holds the web.headers.* configuration from AI.md
@@ -68,7 +70,7 @@ type SecurityHeadersConfig struct {
 	APIVersion string
 }
 
-// defaultPermissionsPolicy is the AI.md PART 11 "Permissions-Policy
+// defaultPermissionsPolicy is the AI.md requirements "Permissions-Policy
 // Configuration" default set: recognized sensor and hardware features are
 // locked, while spec-used features are scoped to self.
 // geolocation is "(self)" because IDEA.md declares location detection as a
@@ -100,12 +102,12 @@ func defaultPermissionsPolicy() []permissionsFeature {
 	}
 }
 
-// DefaultSecurityHeadersConfig returns the AI.md PART 11 defaults. The CSP
+// DefaultSecurityHeadersConfig returns the AI.md requirements defaults. The CSP
 // extras carry the origins this project's own templates need (OpenStreetMap
 // tiles and same-origin WebSockets) through the per-directive append
 // mechanism instead of hardcoding them into the policy itself.
 func DefaultSecurityHeadersConfig() SecurityHeadersConfig {
-	return SecurityHeadersConfig{
+	cfg := SecurityHeadersConfig{
 		COOP:                "unsafe-none",
 		COEP:                "unsafe-none",
 		CORP:                "cross-origin",
@@ -120,13 +122,24 @@ func DefaultSecurityHeadersConfig() SecurityHeadersConfig {
 			Enabled:          true,
 			MaxAgeSeconds:    2592000,
 			IncludeSubdomain: true,
+			FailureFraction:  1.0,
 		},
 		PermissionsPolicy: defaultPermissionsPolicy(),
 		APIVersion:        "v1",
 	}
+	if appConfig := config.GetGlobalConfig(); appConfig != nil {
+		headers := appConfig.Web.Headers
+		cfg.NEL = NELConfig{
+			Enabled:          headers.NELEnabled,
+			MaxAgeSeconds:    headers.NELMaxAgeSeconds,
+			IncludeSubdomain: headers.NELIncludeSubdomains,
+			FailureFraction:  headers.NELSampleRate,
+		}
+	}
+	return cfg
 }
 
-// SecurityHeaders adds the AI.md PART 11 security headers to every response.
+// SecurityHeaders adds the AI.md requirements security headers to every response.
 func SecurityHeaders() func(http.Handler) http.Handler {
 	return SecurityHeadersWithConfig(DefaultSecurityHeadersConfig())
 }
@@ -167,7 +180,7 @@ func SecurityHeadersAPIWithConfig(cfg SecurityHeadersConfig) func(http.Handler) 
 			w.Header().Set("Referrer-Policy", "no-referrer")
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 
-			// AI.md PART 9 HTTP caching: private/authenticated API responses
+			// AI.md requirements HTTP caching: private/authenticated API responses
 			// are never cached.
 			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, private")
 			w.Header().Set("Pragma", "no-cache")
@@ -178,7 +191,7 @@ func SecurityHeadersAPIWithConfig(cfg SecurityHeadersConfig) func(http.Handler) 
 	}
 }
 
-// applyBaseHeaders sets the headers AI.md PART 11 requires on all responses,
+// applyBaseHeaders sets the headers AI.md requirements requires on all responses,
 // browser-facing and API alike.
 func applyBaseHeaders(w http.ResponseWriter, r *http.Request, cfg SecurityHeadersConfig, secure bool) {
 	h := w.Header()
@@ -195,8 +208,14 @@ func applyBaseHeaders(w http.ResponseWriter, r *http.Request, cfg SecurityHeader
 	h.Set("Permissions-Policy", buildPermissionsPolicy(cfg.PermissionsPolicy))
 
 	if endpoint := reportsEndpoint(r, cfg.APIVersion, "default"); endpoint != "" {
-		h.Set("Reporting-Endpoints", `default="`+endpoint+`"`)
-		h.Set("Report-To", `{"group":"default","max_age":10886400,"endpoints":[{"url":"`+endpoint+`"}]}`)
+		nelEndpoint := reportsEndpoint(r, cfg.APIVersion, "nel")
+		if nelEndpoint != "" {
+			h.Set("Reporting-Endpoints", `default="`+endpoint+`", nel="`+nelEndpoint+`"`)
+			h.Set("Report-To", `{"group":"default","max_age":10886400,"endpoints":[{"url":"`+endpoint+`"}]}, {"group":"nel","max_age":10886400,"endpoints":[{"url":"`+nelEndpoint+`"}]}`)
+		} else {
+			h.Set("Reporting-Endpoints", `default="`+endpoint+`"`)
+			h.Set("Report-To", `{"group":"default","max_age":10886400,"endpoints":[{"url":"`+endpoint+`"}]}`)
+		}
 		if cfg.NEL.Enabled {
 			h.Set("NEL", buildNEL(cfg.NEL))
 		}
@@ -206,7 +225,7 @@ func applyBaseHeaders(w http.ResponseWriter, r *http.Request, cfg SecurityHeader
 		h.Set("Strict-Transport-Security", hstsValue)
 	}
 
-	// Never advertise the server software (AI.md PART 11 Tier 1 disclosure).
+	// Never advertise the server software (AI.md requirements Tier 1 disclosure).
 	h.Del("Server")
 }
 
@@ -223,7 +242,7 @@ func cspHeaderName(cfg CSPConfig) string {
 	return "Content-Security-Policy"
 }
 
-// buildCSP renders the AI.md PART 11 default policy with the configured
+// buildCSP renders the AI.md requirements default policy with the configured
 // per-directive extras appended.
 func buildCSP(cfg SecurityHeadersConfig, secure bool) string {
 	c := cfg.CSP
@@ -238,7 +257,7 @@ func buildCSP(cfg SecurityHeadersConfig, secure bool) string {
 			c.ImgSrcExtra = strings.TrimSpace(c.ImgSrcExtra + " " + strings.Join(img, " "))
 		}
 		// connect-src shares the resolved CORS allow-list: web.cors entries, DOMAIN hostnames and
-		// trusted-proxy hosts (AI.md PART 11 "Content Security Policy", PART 16 "CORS")
+		// trusted-proxy hosts (AI.md requirements "Content Security Policy" "CORS")
 		if corsPolicy := ResolveCORSPolicy(gc.Web.CORS); len(corsPolicy.Origins) > 0 {
 			c.ConnectSrcExtra = strings.TrimSpace(c.ConnectSrcExtra + " " + strings.Join(corsPolicy.Origins, " "))
 		}
@@ -287,7 +306,7 @@ func appendSources(base, extra string) string {
 
 // buildPermissionsPolicy joins the configured features into the header value.
 // A feature with an empty value is skipped entirely so the browser default
-// applies, per the AI.md PART 11 generation rule.
+// applies, per the AI.md requirements generation rule.
 func buildPermissionsPolicy(features []permissionsFeature) string {
 	parts := make([]string, 0, len(features))
 	for _, f := range features {
@@ -299,13 +318,18 @@ func buildPermissionsPolicy(features []permissionsFeature) string {
 	return strings.Join(parts, ", ")
 }
 
-// buildNEL renders the Network Error Logging policy pointing at the default
+// buildNEL renders the Network Error Logging policy pointing at the NEL
 // reporting group.
 func buildNEL(cfg NELConfig) string {
-	value := `{"report_to":"default","max_age":` + itoa(cfg.MaxAgeSeconds)
+	value := `{"report_to":"nel","max_age":` + itoa(cfg.MaxAgeSeconds)
 	if cfg.IncludeSubdomain {
 		value += `,"include_subdomains":true`
 	}
+	fraction := strconv.FormatFloat(cfg.FailureFraction, 'f', -1, 64)
+	if !strings.Contains(fraction, ".") {
+		fraction += ".0"
+	}
+	value += `,"failure_fraction":` + fraction
 	return value + "}"
 }
 

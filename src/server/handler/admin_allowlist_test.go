@@ -14,6 +14,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 func TestAddAllowlistPersistsAndActivatesEntry(t *testing.T) {
@@ -39,13 +40,35 @@ func TestAddAllowlistPersistsAndActivatesEntry(t *testing.T) {
 
 func TestValidateAllowlistEntryRejectsMalformedValues(t *testing.T) {
 	for _, input := range []struct{ cidr, description string }{
-		{"203.0.113.0/24", ""},
-		{"203.0.113.8/24", "host bits"},
 		{"not-an-ip", "invalid"},
 	} {
 		if err := validateAllowlistEntry(input.cidr, input.description); err == nil {
 			t.Errorf("validateAllowlistEntry(%q, %q) accepted invalid input", input.cidr, input.description)
 		}
+	}
+	if normalized, err := normalizeAllowlistCIDR("203.0.113.8/24"); err != nil || normalized != "203.0.113.0/24" {
+		t.Errorf("normalizeAllowlistCIDR() = %q, %v; want canonical network CIDR", normalized, err)
+	}
+	if err := validateAllowlistEntry("203.0.113.0/24", ""); err != nil {
+		t.Errorf("optional description was rejected: %v", err)
+	}
+}
+
+func TestAddAllowlistFormRefusalRendersWithoutMutation(t *testing.T) {
+	cfg := config.DefaultAppConfig()
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+	request := httptest.NewRequest(http.MethodPost, "/server/administration/security/allowlist", strings.NewReader("cidr=invalid&description=bad"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	defer htmlRenderGuard(t)
+	AddAllowlist(response, request)
+	if response.Code != http.StatusUnprocessableEntity || response.Header().Get("Location") != "" {
+		t.Fatalf("refusal status=%d location=%q", response.Code, response.Header().Get("Location"))
+	}
+	if !strings.Contains(response.Body.String(), "alert-error") || len(config.GetGlobalConfig().Server.Security.Allowlist) != 0 {
+		t.Fatalf("refusal body/config indicates a mutation: %s %#v", response.Body.String(), config.GetGlobalConfig().Server.Security.Allowlist)
 	}
 }
 
@@ -94,9 +117,7 @@ func TestCheckAllowlistValidatesAndMatchesAddress(t *testing.T) {
 	var result struct {
 		Allowlisted bool `json:"allowlisted"`
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
-		t.Fatalf("decode check response: %v", err)
-	}
+	decodeAdminAPIData(t, response.Body.Bytes(), &result)
 	if response.Code != http.StatusOK || !result.Allowlisted {
 		t.Fatalf("check status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -110,22 +131,80 @@ func TestCheckAllowlistValidatesAndMatchesAddress(t *testing.T) {
 	if invalidResponse.Code != http.StatusBadRequest {
 		t.Fatalf("invalid IP status=%d body=%s", invalidResponse.Code, invalidResponse.Body.String())
 	}
+	var errorResponse ErrorResponse
+	if err := json.Unmarshal(invalidResponse.Body.Bytes(), &errorResponse); err != nil {
+		t.Fatalf("decode invalid IP response: %v", err)
+	}
+	if errorResponse.Message != Translate(invalidRequest, "errors.validation_failed") || strings.Contains(errorResponse.Message, "bad-ip") {
+		t.Fatalf("invalid IP response message = %q; expected translated generic validation text", errorResponse.Message)
+	}
 }
 
-func TestShowFirewallRendersAllowlistAndBlocks(t *testing.T) {
-	db := newTestServerDB(t)
-	setGlobalTestDualDB(t, db, db)
+func TestCheckAllowlistFormRendersResultWithoutMutation(t *testing.T) {
+	cfg := &config.AppConfig{}
+	cfg.Server.Security.Allowlist = []config.IPAllowlistEntry{{CIDR: "203.0.113.0/24", Description: "office"}}
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+	previousRenderer := middleware.RenderHTML
+	var rendered map[string]interface{}
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
+		if name != "admin/admin_allowlist.tmpl" {
+			t.Errorf("template = %q", name)
+		}
+		w.WriteHeader(status)
+		rendered = data
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	request := httptest.NewRequest(http.MethodPost, "/server/administration/security/allowlist/check", strings.NewReader("ip=203.0.113.42"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	CheckAllowlistForm(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", response.Code)
+	}
+	result, ok := rendered["CheckResult"].(route.AllowlistCheckResponse)
+	if !ok || result.IP != "203.0.113.42" || !result.Allowlisted {
+		t.Fatalf("rendered check result = %#v", rendered["CheckResult"])
+	}
+	match, ok := rendered["CheckMatch"].(*allowlistView)
+	if !ok || match.CIDR != "203.0.113.0/24" || match.Description != "office" {
+		t.Fatalf("rendered match = %#v", rendered["CheckMatch"])
+	}
+	if len(config.GetGlobalConfig().Server.Security.Allowlist) != 1 {
+		t.Fatal("check unexpectedly changed the allowlist")
+	}
+}
+
+func TestShowFirewallRendersReadOnlyProtectionOverview(t *testing.T) {
 	previousConfig := config.GetGlobalConfig()
-	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{Security: config.SecurityConfig{
-		Allowlist: []config.IPAllowlistEntry{{CIDR: "203.0.113.0/24", Description: "office"}},
-	}}})
+	config.SetGlobalConfig(&config.AppConfig{})
 	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
 	previousRenderer := middleware.RenderHTML
 	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, template string, data map[string]interface{}) {
 		w.WriteHeader(status)
-		entries, _ := data["Entries"].([]allowlistView)
-		if template != "admin/admin_firewall.tmpl" || len(entries) != 1 || entries[0].CIDR != "203.0.113.0/24" {
+		links, _ := data["Links"].([]map[string]string)
+		if template != "admin/admin_firewall.tmpl" || len(links) != 6 {
 			t.Errorf("firewall render template=%q data=%#v", template, data)
+			return
+		}
+		want := map[string]string{
+			"/server/administration/security/ratelimit":       "Rate Limiting",
+			"/server/administration/network/blocklists":       "Blocklists",
+			"/server/administration/network/geoip":            "GeoIP Settings",
+			"/server/administration/security/blocked-ips":     "Blocked IP addresses",
+			"/server/administration/security/allowlist":       "Trusted addresses",
+			"/server/administration/security/locked-accounts": "Locked Accounts",
+		}
+		for _, link := range links {
+			if want[link["href"]] != link["label"] {
+				t.Errorf("firewall link = %#v, want href/label %q/%q", link, link["href"], want[link["href"]])
+			}
+			delete(want, link["href"])
+		}
+		if len(want) != 0 {
+			t.Errorf("firewall overview omitted protection links: %#v", want)
 		}
 	}
 	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
@@ -141,7 +220,7 @@ func TestCreateIPBlockStoresTemporaryExpiryAndAdmin(t *testing.T) {
 	db := newTestServerDB(t)
 	setGlobalTestDualDB(t, db, db)
 	request, response := newTestContextJSON(t, http.MethodPost, "/api/v1/server/administration/security/blocked-ips", map[string]string{
-		"ip": "203.0.113.17", "type": "temporary", "reason": "repeated login failures",
+		"ip": "203.0.113.17", "duration": "1h", "reason": "repeated login failures",
 	})
 	request = request.WithContext(reqctx.SetValue(request.Context(), "admin_username", "operator"))
 	request.Header.Set("Accept", "application/json")

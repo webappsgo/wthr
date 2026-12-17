@@ -1,49 +1,46 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.pages.title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.pages.intro"}}</p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.pages.title"}}</h1><p class="page-lead">{{t $lang "admin.pages.intro"}}</p></header>
 
-  <section class="admin-section" aria-labelledby="pages-public-heading">
+  <section class="section-card" aria-labelledby="pages-public-heading">
     <div class="section-header">
       <h2 id="pages-public-heading" class="section-header-title">{{t $lang "admin.pages.public_heading"}}</h2>
     </div>
     <ul class="admin-link-grid">
       <li class="admin-link-card">
-        <a class="admin-link-card-link" href="/server/about">{{t $lang "admin.pages.link_about"}}</a>
+        <a class="admin-link-card-link" href="{{path "/server/about"}}">{{t $lang "admin.pages.link_about"}}</a>
       </li>
       <li class="admin-link-card">
-        <a class="admin-link-card-link" href="/server/privacy">{{t $lang "admin.pages.link_privacy"}}</a>
+        <a class="admin-link-card-link" href="{{path "/server/privacy"}}">{{t $lang "admin.pages.link_privacy"}}</a>
       </li>
       <li class="admin-link-card">
-        <a class="admin-link-card-link" href="/server/terms">{{t $lang "admin.pages.link_terms"}}</a>
+        <a class="admin-link-card-link" href="{{path "/server/terms"}}">{{t $lang "admin.pages.link_terms"}}</a>
       </li>
       <li class="admin-link-card">
-        <a class="admin-link-card-link" href="/server/contact">{{t $lang "admin.pages.link_contact"}}</a>
+        <a class="admin-link-card-link" href="{{path "/server/contact"}}">{{t $lang "admin.pages.link_contact"}}</a>
       </li>
       <li class="admin-link-card">
-        <a class="admin-link-card-link" href="/server/help">{{t $lang "admin.pages.link_help"}}</a>
+        <a class="admin-link-card-link" href="{{path "/server/help"}}">{{t $lang "admin.pages.link_help"}}</a>
       </li>
       <li class="admin-link-card">
-        <a class="admin-link-card-link" href="/server/healthz">{{t $lang "admin.pages.link_healthz"}}</a>
+        <a class="admin-link-card-link" href="{{path "/server/healthz"}}">{{t $lang "admin.pages.link_healthz"}}</a>
       </li>
     </ul>
   </section>
 
-  <section class="admin-section" aria-labelledby="pages-content-heading">
+  <section class="section-card" aria-labelledby="pages-content-heading">
     <div class="section-header">
       <h2 id="pages-content-heading" class="section-header-title">{{t $lang "admin.pages.content_heading"}}</h2>
     </div>
-    <div class="empty-state">
-      <p class="empty-state-icon" aria-hidden="true">&#128196;</p>
-      <h3 class="empty-state-title">{{t $lang "admin.pages.empty_title"}}</h3>
-      <p class="empty-state-message">{{t $lang "admin.pages.empty_message"}}</p>
-      <a class="btn btn-primary" href="{{$ap}}/branding">{{t $lang "admin.pages.empty_action"}}</a>
-    </div>
+    <ul class="admin-link-grid">
+      <li class="admin-link-card"><a class="admin-link-card-link" href="{{path (printf "%s/pages/about" $ap)}}">{{t $lang "admin.pages.link_about"}}</a></li>
+      <li class="admin-link-card"><a class="admin-link-card-link" href="{{path (printf "%s/pages/privacy" $ap)}}">{{t $lang "admin.pages.link_privacy"}}</a></li>
+      <li class="admin-link-card"><a class="admin-link-card-link" href="{{path (printf "%s/pages/contact" $ap)}}">{{t $lang "admin.pages.link_contact"}}</a></li>
+      <li class="admin-link-card"><a class="admin-link-card-link" href="{{path (printf "%s/pages/help" $ap)}}">{{t $lang "admin.pages.link_help"}}</a></li>
+      <li class="admin-link-card"><a class="admin-link-card-link" href="{{path (printf "%s/pages/terms" $ap)}}">{{t $lang "admin.pages.link_terms"}}</a></li>
+    </ul>
   </section>
-{{template "admin_footer" .}}
+{{end}}

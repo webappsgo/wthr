@@ -76,13 +76,15 @@ func TestServerAddressDiscoveryIdentity(t *testing.T) {
 		t.Fatalf("discovery status = %d, want 200", response.StatusCode)
 	}
 	var discovery struct {
-		OK   bool   `json:"ok"`
-		Name string `json:"name"`
+		OK   bool `json:"ok"`
+		Data struct {
+			Name string `json:"name"`
+		} `json:"data"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&discovery); err != nil {
 		t.Fatalf("decode server discovery: %v", err)
 	}
-	if !discovery.OK || discovery.Name != util.ProjectName {
+	if !discovery.OK || discovery.Data.Name != util.ProjectName {
 		t.Fatal("discovery identity did not match this project")
 	}
 }
@@ -113,12 +115,22 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
-	tempBase := filepath.Join(os.TempDir(), os.Getenv("PROJECT_ORG"))
-	if err = os.MkdirAll(tempBase, 0o755); err != nil {
+	projectTmpDir := os.Getenv("PROJECT_TMP_DIR")
+	if projectTmpDir == "" {
+		fmt.Fprintln(os.Stderr, "PROJECT_TMP_DIR is required for E2E runtime data")
+		os.Exit(2)
+	}
+	tempBase := filepath.Join(projectTmpDir, "runs")
+	if err = os.MkdirAll(tempBase, 0o700); err != nil {
 		fmt.Fprintln(os.Stderr, "create E2E temp root:", err)
 		os.Exit(2)
 	}
-	serverDir, err = os.MkdirTemp(tempBase, os.Getenv("INTERNAL_NAME")+"-")
+	internalName := os.Getenv("INTERNAL_NAME")
+	if internalName == "" {
+		fmt.Fprintln(os.Stderr, "INTERNAL_NAME is required for E2E runtime data")
+		os.Exit(2)
+	}
+	serverDir, err = os.MkdirTemp(tempBase, internalName+"-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "create E2E server temp directory:", err)
 		os.Exit(2)
@@ -192,7 +204,7 @@ func startServer(binary string) error {
 			return fmt.Errorf("create %s directory: %w", dir, err)
 		}
 	}
-	config := "server:\n  database:\n    sync:\n      enabled: false\n  rate_limit:\n    read:\n      requests: 10000\n      window: 60\n    global_burst: 10000\n  tor:\n    enabled: false\n  i2p:\n    enabled: false\n  scheduler:\n    enabled: false\n  privacy:\n    consent:\n      message: \"We use cookies for essential functionality and, with your consent, analytics. Your data is never sold.\"\n      policy:\n        text: Privacy Policy\n        url: /server/privacy\n      buttons:\n        decline: Decline\n        accept: I Agree\n      show_preferences: true\n      preferences_text: Manage Preferences\nusers:\n  enabled: true\n  registration:\n    mode: open\n    require_email_verification: false\n"
+	config := "server:\n  database:\n    sync:\n      enabled: false\n  rate_limit:\n    read:\n      requests: 10000\n      window: 60\n    global_burst: 10000\n  tor:\n    enabled: false\n  i2p:\n    enabled: false\n  scheduler:\n    timezone: UTC\n    catch_up_window: 0s\n  privacy:\n    consent:\n      message: \"We use cookies for essential functionality and, with your consent, analytics. Your data is never sold.\"\n      policy:\n        text: Privacy Policy\n        url: /server/privacy\n      buttons:\n        decline: Decline\n        accept: I Agree\n      show_preferences: true\n      preferences_text: Manage Preferences\nuser:\n  enabled: true\n  registration:\n    mode: open\n    require_email_verification: false\n"
 	if err := os.WriteFile(filepath.Join(serverDir, "config", "server.yml"), []byte(config), 0o600); err != nil {
 		return fmt.Errorf("write isolated E2E config: %w", err)
 	}
@@ -324,6 +336,56 @@ func createAdmin() error {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 		return fmt.Errorf("create E2E admin returned HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(body)))
 	}
+	_ = response.Body.Close()
+
+	postSetupStep := func(path, payload string) ([]byte, error) {
+		request, err := http.NewRequest(http.MethodPost, setupAPI+path, strings.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		request.Header.Set("Authorization", "Bearer "+e2eSetupToken)
+		request.Header.Set("Content-Type", "application/json")
+		response, err := client.Do(request)
+		if err != nil {
+			return nil, err
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+		if err != nil {
+			return nil, err
+		}
+		if response.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("setup step %s returned HTTP %d", path, response.StatusCode)
+		}
+		return body, nil
+	}
+
+	tokenBody, err := postSetupStep("/token", "{}")
+	if err != nil {
+		return err
+	}
+	var tokenResponse struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(tokenBody, &tokenResponse); err != nil || !tokenResponse.OK || tokenResponse.Data.Token == "" {
+		return fmt.Errorf("setup token step did not disclose the one-time API token")
+	}
+	for _, step := range []struct {
+		path    string
+		payload string
+	}{
+		{path: "/config", payload: `{"app_name":"Weather","domain":"","mode":"development"}`},
+		{path: "/security", payload: `{"two_factor":false}`},
+		{path: "/services", payload: `{"enable_ssl":false,"enable_letsencrypt":false}`},
+		{path: "/complete", payload: `{}`},
+	} {
+		if _, err := postSetupStep(step.path, step.payload); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -383,10 +445,12 @@ func registeredServerRoutes(t *testing.T, prefix string) []string {
 		t.Fatalf("route discovery returned HTTP %d", response.StatusCode)
 	}
 	var routeList struct {
-		Routes []struct {
-			Method string `json:"method"`
-			Path   string `json:"path"`
-		} `json:"routes"`
+		Data struct {
+			Routes []struct {
+				Method string `json:"method"`
+				Path   string `json:"path"`
+			} `json:"routes"`
+		} `json:"data"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&routeList); err != nil {
 		t.Fatalf("decode registered routes: %v", err)
@@ -403,7 +467,7 @@ func registeredServerRoutes(t *testing.T, prefix string) []string {
 		"node":           "unknown-node",
 	}
 	paths := make(map[string]struct{})
-	for _, route := range routeList.Routes {
+	for _, route := range routeList.Data.Routes {
 		if route.Method != http.MethodGet || !strings.HasPrefix(route.Path, prefix) || strings.Contains(route.Path, "*") {
 			continue
 		}
@@ -663,7 +727,7 @@ const earthquakeFeedUnavailableMessage = "The earthquake feed is temporarily una
 
 func assertEarthquakeUnavailablePage(t *testing.T, body string) {
 	t.Helper()
-	for _, marker := range []string{"<title>", `lang="en"`, `name="viewport"`, `<main`, "error-container", earthquakeFeedUnavailableMessage} {
+	for _, marker := range []string{"<title>", `lang="en"`, `name="viewport"`, `<main`, `id="error-title"`, earthquakeFeedUnavailableMessage} {
 		if !strings.Contains(body, marker) {
 			t.Errorf("unavailable earthquake detail page is missing %q", marker)
 		}
@@ -695,7 +759,7 @@ func assertEarthquakeDetailBrowserUnavailable(t *testing.T, ctx context.Context,
 	if err := chromedp.Run(ctx,
 		network.SetExtraHTTPHeaders(network.Headers{"Accept-Language": "en"}),
 		chromedp.Navigate(baseURL+earthquakeDetailUnavailablePath),
-		chromedp.WaitVisible(".error-container", chromedp.ByQuery),
+		chromedp.WaitVisible("#error-title", chromedp.ByQuery),
 	); err != nil {
 		t.Fatalf("load unavailable earthquake detail page: %v", err)
 	}
@@ -805,7 +869,6 @@ func TestSubmitButtonBehaviorByFormMethod(t *testing.T) {
 		chromedp.Navigate(baseURL+"/server/about"),
 		chromedp.WaitReady("body", chromedp.ByQuery),
 		chromedp.Evaluate(`(() => {
-		  if (typeof window.setFormBusy !== 'function') return {postBusy:false};
 		  const post = document.createElement('form');
 		  post.method = 'post';
 		  post.id = 'submit-behavior-post';
@@ -935,7 +998,47 @@ func TestNoJavaScriptServerPages(t *testing.T) {
 		if page.Scroll > page.Width {
 			t.Errorf("%s overflows at 320 px without JavaScript: client=%d scroll=%d", path, page.Width, page.Scroll)
 		}
+		if expectedPath == "/server/healthz" {
+			var healthRefreshBaseline bool
+			if err := chromedp.Run(ctx, chromedp.Evaluate(`document.querySelector('.auto-refresh') === null && !!document.querySelector('[data-health-refresh]')`, &healthRefreshBaseline)); err != nil {
+				t.Errorf("inspect health refresh baseline without JavaScript: %v", err)
+			} else if !healthRefreshBaseline {
+				t.Error("health page omitted its plain refresh link or rendered the JavaScript-only countdown without JavaScript")
+			}
+		}
 		assertPageMarkupQuality(t, ctx, path)
+	}
+}
+
+func TestBrowserHealthRefreshControl(t *testing.T) {
+	ctx := newBrowser(t, false)
+	if err := chromedp.Run(ctx, chromedp.Navigate(baseURL+"/server/healthz"), chromedp.WaitReady("body", chromedp.ByQuery)); err != nil {
+		t.Fatalf("navigate to health page: %v", err)
+	}
+	var result struct {
+		RefreshLink bool   `json:"refreshLink"`
+		Indicator   bool   `json:"indicator"`
+		Initial     string `json:"initial"`
+		Paused      string `json:"paused"`
+		Label       string `json:"label"`
+	}
+	script := `(() => {
+		const indicator = document.querySelector('.auto-refresh');
+		const toggle = document.querySelector('.auto-refresh button');
+		const refresh = Array.from(document.querySelectorAll('a')).find(link => link.textContent.trim() === 'Refresh');
+		const initial = toggle?.getAttribute('aria-pressed') || '';
+		if (toggle) toggle.click();
+		return {refreshLink: !!refresh, indicator: !!indicator && !indicator.hidden, initial, paused: toggle?.getAttribute('aria-pressed') || '', label: toggle?.textContent.trim() || ''};
+	})()`
+	if err := chromedp.Run(ctx, chromedp.Evaluate(script, &result)); err != nil {
+		t.Fatalf("inspect health refresh control: %v", err)
+	}
+	expectedLabel := "Pause"
+	if result.Initial == "false" {
+		expectedLabel = "Resume"
+	}
+	if !result.RefreshLink || !result.Indicator || result.Initial == result.Paused || result.Label != expectedLabel {
+		t.Errorf("health refresh control does not expose the expected link and pause state: %+v", result)
 	}
 }
 
@@ -953,10 +1056,11 @@ func TestBrowserRegisteredPageStressContent(t *testing.T) {
 			continue
 		}
 		var result struct {
-			Width       int    `json:"width"`
-			ScrollWidth int    `json:"scrollWidth"`
-			Overflow    string `json:"overflow"`
-			Main        bool   `json:"main"`
+			Width       int      `json:"width"`
+			ScrollWidth int      `json:"scrollWidth"`
+			Overflow    string   `json:"overflow"`
+			Main        bool     `json:"main"`
+			Wide        []string `json:"wide"`
 		}
 		script := `(() => {
 			document.documentElement.style.fontSize = '200%';
@@ -985,7 +1089,8 @@ func TestBrowserRegisteredPageStressContent(t *testing.T) {
 				document.querySelector('main')?.append(card);
 			}
 			for (const element of [document.documentElement, document.body]) element.style.setProperty('overflow-x', 'visible', 'important');
-			return {width: innerWidth, scrollWidth: document.documentElement.scrollWidth, overflow: getComputedStyle(document.body).overflowX, main: !!document.querySelector('main')};
+			const wide=Array.from(document.querySelectorAll('body *')).map(el=>{const r=el.getBoundingClientRect();return {el,right:r.right,width:r.width};}).filter(item=>item.right>innerWidth+1).slice(0,8).map(item=>item.el.tagName.toLowerCase()+(item.el.id?'#'+item.el.id:'')+(typeof item.el.className==='string'&&item.el.className?'.'+item.el.className.trim().replace(/\\s+/g,'.'):'')+' right='+Math.round(item.right)+' width='+Math.round(item.width));
+			return {width: innerWidth, scrollWidth: document.documentElement.scrollWidth, overflow: getComputedStyle(document.body).overflowX, main: !!document.querySelector('main'), wide};
 		})()`
 		if err := chromedp.Run(ctx, chromedp.Evaluate(script, &result)); err != nil {
 			t.Errorf("apply stress content to %s: %v", path, err)
@@ -1072,14 +1177,17 @@ func TestBrowserAdminLogin(t *testing.T) {
 	if err := acceptCookieConsent(ctx); err != nil {
 		t.Fatalf("accept the consent banner before login: %v", err)
 	}
-	if err := chromedp.Run(ctx,
+	loginCtx, cancelLogin := context.WithTimeout(ctx, 45*time.Second)
+	loginErr := chromedp.Run(loginCtx,
 		chromedp.WaitVisible(`input[name="identifier"]`, chromedp.ByQuery),
 		chromedp.SendKeys(`input[name="identifier"]`, "e2eadmin", chromedp.ByQuery),
 		chromedp.SendKeys(`input[name="password"]`, adminPassword, chromedp.ByQuery),
 		chromedp.Click(`form[action="/server/auth/login"] button[type="submit"]`, chromedp.ByQuery),
 		chromedp.WaitReady("admin-nav", chromedp.ByID),
-	); err != nil {
-		t.Fatalf("admin login flow failed: %v", err)
+	)
+	cancelLogin()
+	if loginErr != nil {
+		t.Fatalf("admin login flow failed: %v", loginErr)
 	}
 	var path string
 	if err := chromedp.Run(ctx, chromedp.Evaluate("window.location.pathname", &path)); err != nil {
@@ -1389,6 +1497,8 @@ func TestBrowserThemedInternalServerError(t *testing.T) {
 	}
 
 	ctx := newBrowser(t, false)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	saveBrowserArtifacts(t, ctx, "themed-internal-server-error")
 	var mu sync.Mutex
 	var status int64
@@ -1403,7 +1513,7 @@ func TestBrowserThemedInternalServerError(t *testing.T) {
 		network.Enable(),
 		network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + credentials.Server.Token}),
 		chromedp.Navigate(baseURL+"/debug/error500"),
-		chromedp.WaitReady(".error-container", chromedp.ByQuery),
+		chromedp.WaitReady("main .page-lead", chromedp.ByQuery),
 	); err != nil {
 		t.Fatalf("load authenticated themed 500 page: %v", err)
 	}
@@ -1413,7 +1523,7 @@ func TestBrowserThemedInternalServerError(t *testing.T) {
 		CSS     bool   `json:"css"`
 		Stack   bool   `json:"stack"`
 	}
-	if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => ({heading:document.querySelector('main h1')?.textContent.trim()||'',error:document.querySelector('.error-message')?.textContent.trim()||'',css:Array.from(document.styleSheets).some(sheet=>sheet.href?.includes('/static/css/common.css'))&&Array.from(document.styleSheets).some(sheet=>sheet.href?.includes('/static/css/public.css')),stack:/goroutine|\\.go:\\d+/.test(document.body.innerText)}))()`, &pageState)); err != nil {
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => ({heading:document.querySelector('main h1')?.textContent.trim()||'',error:document.querySelector('main .page-lead + p')?.textContent.trim()||'',css:Array.from(document.styleSheets).some(sheet=>sheet.href?.includes('/static/css/common.css'))&&Array.from(document.styleSheets).some(sheet=>sheet.href?.includes('/static/css/public.css')),stack:/goroutine|\\.go:\\d+/.test(document.body.innerText)}))()`, &pageState)); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -1431,22 +1541,24 @@ func TestBrowserUserRegistrationAndLogout(t *testing.T) {
 	saveBrowserArtifacts(t, ctx, "user-registration-logout")
 	username := fmt.Sprintf("e2euser%d", time.Now().UnixNano()%1_000_000_000)
 	password := "Wthr-E2E-User-Password-93!"
-	if err := chromedp.Run(ctx,
+	registrationCtx, cancelRegistration := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelRegistration()
+	if err := chromedp.Run(registrationCtx,
 		chromedp.Navigate(baseURL+"/server/auth/register"),
 	); err != nil {
 		t.Fatal(err)
 	}
-	if err := acceptCookieConsent(ctx); err != nil {
+	if err := acceptCookieConsent(registrationCtx); err != nil {
 		t.Fatalf("accept the consent banner before registration: %v", err)
 	}
-	if err := chromedp.Run(ctx,
+	if err := chromedp.Run(registrationCtx,
 		chromedp.WaitVisible(`#registerForm input[name="username"]`, chromedp.ByQuery),
 		chromedp.SendKeys(`#registerForm input[name="username"]`, username, chromedp.ByQuery),
 		chromedp.SendKeys(`#registerForm input[name="email"]`, username+"@wthr.test", chromedp.ByQuery),
 		chromedp.SendKeys(`#registerForm input[name="password"]`, password, chromedp.ByQuery),
 		chromedp.SendKeys(`#registerForm input[name="confirm_password"]`, password, chromedp.ByQuery),
 		chromedp.Click(`#registerForm button[type="submit"]`, chromedp.ByQuery),
-		chromedp.WaitReady("section.stats-grid", chromedp.ByQuery),
+		chromedp.WaitReady("dl.stats-grid", chromedp.ByQuery),
 	); err != nil {
 		t.Fatalf("user registration flow failed: %v", err)
 	}
@@ -1454,12 +1566,12 @@ func TestBrowserUserRegistrationAndLogout(t *testing.T) {
 	if err := chromedp.Run(ctx, chromedp.Evaluate("window.location.pathname", &path)); err != nil {
 		t.Fatal(err)
 	}
-	if path != "/users" {
+	if path != "/users/dashboard" {
 		t.Fatalf("user registration landed on %q", path)
 	}
 	userPages := []string{
 		"/users", "/users/dashboard", "/users/profile", "/users/security",
-		"/users/security/passkeys", "/users/settings", "/users/settings/privacy",
+		"/users/security/passkeys", "/users/security/sessions", "/users/settings", "/users/settings/privacy",
 		"/users/settings/notifications", "/users/settings/appearance", "/users/tokens",
 		"/users/notifications", "/users/locations/new",
 	}
@@ -1497,7 +1609,11 @@ func TestBrowserUserRegistrationAndLogout(t *testing.T) {
 					t.Errorf("inspect user page %s: %v", userPage, err)
 					continue
 				}
-				if pageState.Path != userPage || pageState.Heading == "" || !pageState.CSS || !strings.Contains(pageState.Theme, "theme-"+theme) || pageState.Lang != lang {
+				expectedPath := userPage
+				if userPage == "/users/profile" {
+					expectedPath = "/users"
+				}
+				if pageState.Path != expectedPath || pageState.Heading == "" || !pageState.CSS || !strings.Contains(pageState.Theme, "theme-"+theme) || pageState.Lang != lang {
 					t.Errorf("user page %s rendered an invalid shared shell or ignored %s/%s: %+v", userPage, theme, lang, pageState)
 				}
 				wantDir := "ltr"
@@ -1506,6 +1622,18 @@ func TestBrowserUserRegistrationAndLogout(t *testing.T) {
 				}
 				if pageState.Dir != wantDir {
 					t.Errorf("user page %s direction = %q, want %q", userPage, pageState.Dir, wantDir)
+				}
+				if userPage == "/users/security/sessions" {
+					var revokeFormsValid bool
+					if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
+						const forms = Array.from(document.querySelectorAll('main form[action^="/users/security/sessions/"]'));
+						return forms.length > 0 && forms.every(form => form.method === 'post' &&
+							Array.from(form.querySelectorAll('input')).map(input => input.name).join(',') === 'csrf_token');
+					})()`, &revokeFormsValid)); err != nil {
+						t.Errorf("inspect session revoke forms: %v", err)
+					} else if !revokeFormsValid {
+						t.Error("session list must provide POST revoke forms with only the CSRF field")
+					}
 				}
 				assertPageContrast(t, ctx, userPage)
 				assertPageMarkupQuality(t, ctx, userPage)
@@ -1613,7 +1741,7 @@ func TestBrowserResponsiveThemeAndLanguage(t *testing.T) {
 					Background string `json:"background"`
 					ThemeColor string `json:"themeColor"`
 				}
-				if err := chromedp.Run(ctx, chromedp.Evaluate(`({background:getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim(),themeColor:document.querySelector('meta[name="theme-color"]')?.content||''})`, &colors)); err != nil {
+				if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => { const meta = Array.from(document.querySelectorAll('meta[name="theme-color"]')).find(item => !item.media || matchMedia(item.media).matches); return {background:getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim(),themeColor:meta?.content||''}; })()`, &colors)); err != nil {
 					t.Fatalf("read %s auto theme colors: %v", preference.name, err)
 				}
 				if colors.Background != preference.color || colors.ThemeColor != preference.color {

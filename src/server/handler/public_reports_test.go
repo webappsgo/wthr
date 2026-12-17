@@ -154,12 +154,24 @@ func TestPublicReportLogKeepsTheRealClientAddress(t *testing.T) {
 	t.Cleanup(func() { SetSecurityLogger(previous) })
 
 	logPublicReport("csp", map[string]interface{}{"blocked-uri": "https://example.test"}, "203.0.113.8")
+	logPublicReport("nel", map[string]interface{}{"type": "network-error"}, "203.0.113.8")
+	logPublicReport("deprecation", map[string]interface{}{"type": "deprecation", "id": "legacy-api"}, "203.0.113.8")
 	contents, err := os.ReadFile(filepath.Join(logDir, "security.log"))
 	if err != nil {
 		t.Fatalf("read security.log: %v", err)
 	}
 	if !strings.Contains(string(contents), "from 203.0.113.8:") {
 		t.Fatalf("security report log did not preserve the client address: %s", contents)
+	}
+	if !strings.Contains(string(contents), "security.csp_violation") || !strings.Contains(string(contents), "security.browser_report") {
+		t.Fatalf("security report log did not use the specified security event name: %s", contents)
+	}
+	serverContents, err := os.ReadFile(filepath.Join(logDir, "server.log"))
+	if err != nil {
+		t.Fatalf("read server.log: %v", err)
+	}
+	if !strings.Contains(string(serverContents), "security.browser_report") {
+		t.Fatalf("server report log did not use the specified browser-report event name: %s", serverContents)
 	}
 }
 

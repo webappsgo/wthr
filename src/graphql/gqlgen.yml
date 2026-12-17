@@ -14,8 +14,7 @@ resolver:
   dir: .
   package: graphql
   filename_template: "{name}.resolvers.go"
-
-skip_validation: true
+  preserve_resolver: true
 
 autobind:
   - github.com/webappsgo/wthr/src/graphql
@@ -50,3 +49,9 @@ models:
     model: github.com/webappsgo/wthr/src/server/model.SavedLocation
   Setting:
     model: github.com/webappsgo/wthr/src/server/model.Setting
+  SAMLAPIProvider:
+    model: github.com/webappsgo/wthr/src/server/route.SAMLAPIProvider
+  LDAPLoginProvider:
+    model: github.com/webappsgo/wthr/src/server/route.LDAPLoginProvider
+  LDAPLoginProvidersResponse:
+    model: github.com/webappsgo/wthr/src/server/route.LDAPLoginProvidersResponse

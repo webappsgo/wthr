@@ -36,7 +36,7 @@ type Resolver struct {
 }
 
 // adminAccountsDB returns the database holding Server Admin accounts, which is
-// users.db (AI.md PART 12). A resolver wired with a single handle falls back to
+// users.db (AI.md requirements). A resolver wired with a single handle falls back to
 // ServerDB so single-database tests keep working.
 
 // NewResolver creates a new root resolver with all dependencies

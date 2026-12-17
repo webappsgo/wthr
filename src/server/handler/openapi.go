@@ -14,7 +14,7 @@ func GetOpenAPIJSON() http.HandlerFunc {
 }
 
 // GetSwaggerUIAuto returns the auto-generated Swagger UI using swaggo/http-swagger
-// Serves Swagger UI at /openapi per AI.md PART 14
+// Serves Swagger UI at /openapi per AI.md requirements
 func GetSwaggerUIAuto(apiPath string) http.HandlerFunc {
 	ui := swagger.GetSwaggerUIWithURL(apiPath + "/server/swagger")
 

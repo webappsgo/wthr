@@ -27,7 +27,7 @@ const (
 
 // FeedHandler serves /feed.xml (Atom 1.0) and /rss.xml (RSS 2.0). The primary
 // public resource of this project is recent earthquakes (IDEA.md). Both feeds
-// carry the same items and are always served (AI.md PART 16 "Feeds").
+// carry the same items and are always served (AI.md requirements "Feeds").
 type FeedHandler struct {
 	earthquakes *service.EarthquakeService
 }

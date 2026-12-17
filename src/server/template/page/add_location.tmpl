@@ -1,60 +1,37 @@
-{{template "head" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-md">
 
 
     <div >
         <div class="add-location-header">
             <header class="page-header"><h1 class="page-title">{{t .server.Lang "add.location_heading"}}</h1></header>
-            <a href="/users/dashboard" class="add-location-back-link">← {{t .server.Lang "add.location_back_to_dashboard"}}</a>
+            <a href="{{path "/users/dashboard"}}" class="add-location-back-link">← {{t .server.Lang "add.location_back_to_dashboard"}}</a>
         </div>
 
-        <section class="section-card" aria-labelledby="add-location-methods">
+        <section class="section-card" aria-labelledby="add-location-methods" data-api-path="{{.api_path}}" data-no-results="{{t .server.Lang "add.location_search_no_results"}}" data-lookup-error="{{t .server.Lang "errors.locations.location_not_found"}}" data-location-error="{{t .server.Lang "index.js_location_unavailable"}}">
             <h2 id="add-location-methods" class="section-header-title">{{t .server.Lang "add.location_tabs_aria"}}</h2>
-            <div class="card-body">
+            <div >
                 <div id="message"></div>
+                {{if .lookup_error}}<p class="alert alert-error" role="alert">{{.lookup_error}}</p>{{end}}
 
                 <!-- GPS Button -->
                 <button class="btn btn-secondary gps-button"
-                        data-action="add-location-use-current"
+                        data-js-action="add-location-use-current"
                         aria-label="{{t .server.Lang "add.location_use_current_aria"}}"
                         title="{{t .server.Lang "add.location_use_current_title"}}">
                     📍 {{t .server.Lang "add.location_use_current_label"}}
                 </button>
 
                 <!-- Tabs -->
-                <div class="tabs" id="add-location-tabs" role="tablist" aria-label="{{t .server.Lang "add.location_tabs_aria"}}">
-                    <button id="search-tab-button" class="tab"
-                            data-action="add-location-switch-tab"
-                            data-tab="search"
-                            role="tab"
-                            aria-label="{{t .server.Lang "add.location_tab_search_aria"}}"
-                            aria-selected="true"
-                            title="{{t .server.Lang "add.location_tab_search_title"}}">🔍 {{t .server.Lang "btn.search"}}</button>
-                    <button id="zip-tab-button" class="tab"
-                            data-action="add-location-switch-tab"
-                            data-tab="zip"
-                            role="tab"
-                            aria-label="{{t .server.Lang "add.location_tab_zip_aria"}}"
-                            aria-selected="false"
-                            title="{{t .server.Lang "add.location_tab_zip_title"}}">📮 {{t .server.Lang "add.location_tab_zip_label"}}</button>
-                    <button id="coords-tab-button" class="tab"
-                            data-action="add-location-switch-tab"
-                            data-tab="coords"
-                            role="tab"
-                            aria-label="{{t .server.Lang "add.location_tab_coords_aria"}}"
-                            aria-selected="false"
-                            title="{{t .server.Lang "add.location_tab_coords_title"}}">🗺️ {{t .server.Lang "add.location_tab_coords_label"}}</button>
-                </div>
-
                 <!-- Search Tab -->
-                <div id="search-tab" class="tab-content" role="tabpanel" aria-labelledby="search-tab-button">
-                    <div class="form-group">
+                <details id="search-tab" class="tab-content" open>
+                    <summary>{{t .server.Lang "add.location_tab_search"}}</summary>
+                    <form class="form-group" method="get" action="{{path "/users/locations/new"}}">
                         <label class="form-label form-group-label" for="citySearch">{{t .server.Lang "add.location_search_city_label"}}</label>
                         <input type="text"
                                id="citySearch"
+                               name="search"
                                class="form-input input"
                                placeholder="{{t .server.Lang "add.location_search_city_placeholder"}}"
                                aria-label="{{t .server.Lang "add.location_search_city_aria"}}"
@@ -63,38 +40,53 @@
                                aria-controls="searchResults"
                                title="{{t .server.Lang "add.location_search_city_title"}}">
                         <p class="form-help" id="citySearch-help">{{t .server.Lang "add.location_search_city_help"}}</p>
-                    </div>
+                        <button class="btn btn-primary" type="submit">{{t .server.Lang "btn.search"}}</button>
+                    </form>
 
                     <div class="search-results">
                         <div id="searchResults" class="results-dropdown" role="listbox" aria-label="{{t .server.Lang "add.location_search_results_aria"}}" hidden></div>
+                        {{if .search_results}}
+                        <ul class="stack">
+                            {{range .search_results}}
+                            <li><form method="get" action="{{path "/users/locations/new"}}" class="stack">
+                                <input type="hidden" name="selected_name" value="{{.name}}">
+                                <input type="hidden" name="latitude" value="{{.latitude}}">
+                                <input type="hidden" name="longitude" value="{{.longitude}}">
+                                <input type="hidden" name="timezone" value="{{.timezone}}">
+                                <button class="result-item" type="submit"><span class="result-city">{{.display}}</span><span class="result-details">{{printf "%.4f" .latitude}}, {{printf "%.4f" .longitude}}</span></button>
+                            </form></li>
+                            {{end}}
+                        </ul>
+                        {{end}}
                     </div>
-                </div>
+                </details>
 
                 <!-- ZIP Code Tab -->
-                <div id="zip-tab" class="tab-content" hidden role="tabpanel" aria-labelledby="zip-tab-button">
-                    <div class="form-group">
+                <details id="zip-tab" class="tab-content">
+                    <summary>{{t .server.Lang "add.location_tab_zip"}}</summary>
+                    <form class="form-group" method="get" action="{{path "/users/locations/new"}}">
                         <label class="form-label form-group-label" for="zipCode">{{t .server.Lang "add.location_zip_label"}}</label>
                         <input type="text"
                                id="zipCode"
+                               name="zip"
                                class="form-input input"
                                placeholder="{{t .server.Lang "add.location_zip_placeholder"}}"
                                aria-label="{{t .server.Lang "add.location_zip_aria"}}"
                                aria-describedby="zipCode-help"
                                title="{{t .server.Lang "add.location_zip_title"}}">
                         <p class="form-help" id="zipCode-help">{{t .server.Lang "add.location_zip_help"}}</p>
-                    </div>
-                    <button class="btn btn-primary"
-                            data-action="add-location-lookup-zip"
-                            aria-label="{{t .server.Lang "add.location_lookup_zip_aria"}}"
-                            title="{{t .server.Lang "add.location_lookup_zip_title"}}">{{t .server.Lang "add.location_look_up"}}</button>
-                </div>
+                        <button class="btn btn-primary" type="submit" aria-label="{{t .server.Lang "add.location_lookup_zip_aria"}}" title="{{t .server.Lang "add.location_lookup_zip_title"}}">{{t .server.Lang "add.location_look_up"}}</button>
+                    </form>
+                </details>
 
                 <!-- Coordinates Tab -->
-                <div id="coords-tab" class="tab-content" hidden role="tabpanel" aria-labelledby="coords-tab-button">
-                    <div class="form-group">
+                <details id="coords-tab" class="tab-content">
+                    <summary>{{t .server.Lang "add.location_tab_coords"}}</summary>
+                    <form class="form-group" method="get" action="{{path "/users/locations/new"}}">
                         <label class="form-label form-group-label" for="manualLat">{{t .server.Lang "add.location_latitude_label"}}</label>
                         <input type="number"
                                id="manualLat"
+                               name="latitude"
                                class="form-input input"
                                step="0.000001"
                                min="-90"
@@ -104,12 +96,13 @@
                                aria-describedby="manualLat-help"
                                title="{{t .server.Lang "add.location_latitude_title"}}">
                         <p class="form-help" id="manualLat-help">{{t .server.Lang "add.location_latitude_help"}}</p>
-                    </div>
+
 
                     <div class="form-group">
                         <label class="form-label form-group-label" for="manualLon">{{t .server.Lang "add.location_longitude_label"}}</label>
                         <input type="number"
                                id="manualLon"
+                               name="longitude"
                                class="form-input input"
                                step="0.000001"
                                min="-180"
@@ -120,14 +113,25 @@
                                title="{{t .server.Lang "add.location_longitude_title"}}">
                         <p class="form-help" id="manualLon-help">{{t .server.Lang "add.location_longitude_help"}}</p>
                     </div>
-                    <button class="btn btn-primary"
-                            data-action="add-location-lookup-coords"
-                            aria-label="{{t .server.Lang "add.location_lookup_coords_aria"}}"
-                            title="{{t .server.Lang "add.location_lookup_coords_title"}}">{{t .server.Lang "add.location_look_up"}}</button>
-                </div>
+                        <button class="btn btn-primary" type="submit" aria-label="{{t .server.Lang "add.location_lookup_coords_aria"}}" title="{{t .server.Lang "add.location_lookup_coords_title"}}">{{t .server.Lang "add.location_look_up"}}</button>
+                    </form>
+                </details>
+
+                {{with .selected_location}}
+                <form method="post" action="{{path "/users/locations/new"}}" class="add-location-form">
+                    <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+                    <h3 class="text-muted add-location-form-title">{{t $.server.Lang "add.location_confirm_heading"}}</h3>
+                    <div class="form-group"><label class="form-group-label" for="selected-location-name">{{t $.server.Lang "add.location_name_label"}}</label><input class="input" id="selected-location-name" name="name" value="{{.name}}" required></div>
+                    <p class="text-muted">{{.display}}</p>
+                    <input type="hidden" name="latitude" value="{{.latitude}}">
+                    <input type="hidden" name="longitude" value="{{.longitude}}">
+                    <input type="hidden" name="timezone" value="{{.timezone}}">
+                    <button class="btn btn-primary" type="submit">{{t $.server.Lang "add.location_save_label"}}</button>
+                </form>
+                {{end}}
 
                 <!-- Location Form (shown after selection) -->
-                <form id="locationForm" class="add-location-form" role="form" aria-label="{{t .server.Lang "add.location_confirm_form_aria"}}" hidden>
+                    <form id="locationForm" class="add-location-form" role="form" aria-label="{{t .server.Lang "add.location_confirm_form_aria"}}" method="post" action="{{path "/users/locations/new"}}" hidden>
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                     <h3 class="text-muted add-location-form-title">{{t .server.Lang "add.location_confirm_heading"}}</h3>
 
@@ -135,6 +139,7 @@
                         <label class="form-label form-group-label" for="name">{{t .server.Lang "add.location_name_label"}}</label>
                         <input type="text"
                                id="name"
+                               name="name"
                                class="form-input input"
                                required
                                placeholder="{{t .server.Lang "add.location_name_placeholder"}}"
@@ -178,27 +183,16 @@
                                 title="{{t .server.Lang "add.location_save_title"}}">💾 {{t .server.Lang "add.location_save_label"}}</button>
                         <button type="button"
                                 class="btn btn-secondary"
-                                data-action="add-location-reset"
+                                data-js-action="add-location-reset"
                                 aria-label="{{t .server.Lang "add.location_start_over_aria"}}"
                                 title="{{t .server.Lang "add.location_start_over_title"}}">🔄 {{t .server.Lang "add.location_start_over_label"}}</button>
-                        <button type="button"
-                                class="btn btn-ghost"
-                                data-action="navigate"
-                                data-href="/users/dashboard"
-                                aria-label="{{t .server.Lang "action.cancel"}}"
-                                title="{{t .server.Lang "add.location_cancel_title"}}">{{t .server.Lang "action.cancel"}}</button>
+                        <a class="btn btn-ghost" href="{{path "/users/dashboard"}}" aria-label="{{t .server.Lang "action.cancel"}}" title="{{t .server.Lang "add.location_cancel_title"}}">{{t .server.Lang "action.cancel"}}</a>
                     </div>
                 </form>
             </div>
         </section>
     </div>
 
-    <textarea hidden id="add-location-data">
-    {"apiPath": "{{.api_path}}"}
-    </textarea>
-
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

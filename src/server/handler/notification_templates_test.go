@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -72,6 +74,11 @@ func TestNotificationTemplateHandlerListTemplates(t *testing.T) {
 		}
 		if !strings.Contains(body, `"grouped"`) {
 			t.Errorf("expected grouped key, got: %s", body)
+		}
+		var response serverroute.AdminNotificationTemplatesResponse
+		decodeNotificationResponseData(t, w.Body.Bytes(), &response)
+		if response.Total != 2 || len(response.Templates) != 2 || len(response.Grouped) != 2 {
+			t.Errorf("typed response counts total=%d templates=%d groups=%d, want 2/2/2", response.Total, len(response.Templates), len(response.Grouped))
 		}
 	})
 
@@ -173,18 +180,24 @@ func TestNotificationTemplateHandlerCreateTemplate(t *testing.T) {
 
 	t.Run("valid template is created", func(t *testing.T) {
 		h := newNotificationTemplateTestHandler(t)
-		r, w := newAPIRequest(t, http.MethodPost, "/notifications/templates", map[string]interface{}{
-			"channel_type":     "email",
-			"template_name":    "welcome",
-			"template_type":    "general",
-			"subject_template": "Hi {{.Name}}",
-			"body_template":    "Welcome, {{.Name}}!",
+		r, w := newAPIRequest(t, http.MethodPost, "/notifications/templates", serverroute.AdminNotificationTemplateCreateRequest{
+			ChannelType: "email", TemplateName: "welcome", TemplateType: "general",
+			SubjectTemplate: "Hi {{.Name}}", BodyTemplate: "Welcome, {{.Name}}!",
 		})
 
 		h.CreateTemplate(w, r)
 
 		if w.Code != http.StatusCreated {
 			t.Fatalf("status = %d, want 201: %s", w.Code, w.Body.String())
+		}
+		var response struct {
+			Data serverroute.AdminNotificationTemplateCreatedResponse `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatalf("decode typed template creation response: %v", err)
+		}
+		if response.Data.ID == "" || response.Data.Message == "" {
+			t.Fatalf("typed creation response missing ID or message: %+v", response.Data)
 		}
 
 		var count int

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -49,10 +50,10 @@ func ReadSetting(key string) (any, bool, error) {
 		return nil, false, err
 	}
 	key = canonicalSettingKey(key)
-	if CanonicalConfigOwner(key) == "secrets.yml" {
+	if isSecretConfigKey(key, "") {
 		return ReadSecretValue(key)
 	}
-	if key == "server.database.url" || key == "server.cache.url" {
+	if key == "db.url" || key == "cache.url" {
 		if secret, exists, err := ReadSecretValue(key); err != nil {
 			return nil, false, err
 		} else if exists {
@@ -60,10 +61,16 @@ func ReadSetting(key string) (any, bool, error) {
 		}
 	}
 	configPath := resolveConfigPath()
-	merged, _, err := loadLayers(configPath, false)
+	if _, err := os.Stat(configPath); errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, fmt.Errorf("inspect configuration file %s: %w", configPath, err)
+	}
+	merged, report, err := loadLayers(configPath, false)
 	if err != nil {
 		return nil, false, err
 	}
+	setLayerReport(report)
 	node := nodeAtPath(merged, strings.Split(key, "."))
 	if node == nil {
 		return nil, false, nil
@@ -77,16 +84,17 @@ func ReadSetting(key string) (any, bool, error) {
 
 // ReadAllSettings returns all non-secret values in the merged YAML config.
 func ReadAllSettings() (map[string]any, error) {
-	merged, _, err := loadLayers(resolveConfigPath(), false)
+	merged, report, err := loadLayers(resolveConfigPath(), false)
 	if err != nil {
 		return nil, err
 	}
+	setLayerReport(report)
 	values := make(map[string]any)
 	flattenSettingNodes(merged, "", values)
 	return values, nil
 }
 
-// SettingFileModTime returns the timestamp of the area file that owns a key.
+// SettingFileModTime returns the timestamp of the file that currently supplies a key.
 func SettingFileModTime(key string) (time.Time, bool) {
 	if strings.HasPrefix(key, "assets.") {
 		name := strings.TrimPrefix(key, "assets.")
@@ -99,14 +107,20 @@ func SettingFileModTime(key string) (time.Time, bool) {
 		}
 		return info.ModTime(), true
 	}
+	configPath := resolveConfigPath()
+	_, report, err := loadLayers(configPath, false)
+	if err != nil {
+		return time.Time{}, false
+	}
+	setLayerReport(report)
 	owner := CanonicalConfigOwner(canonicalSettingKey(key))
 	if owner == "secrets.yml" {
 		return time.Time{}, false
 	}
-	configPath := resolveConfigPath()
 	path := configPath
 	if owner != "server.yml" {
-		path = filepath.Join(DropinDir(configPath), filepath.Base(owner))
+		dropinDir, _ := prepareDropinDir(configPath)
+		path = filepath.Join(dropinDir, filepath.Base(owner))
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -116,6 +130,9 @@ func SettingFileModTime(key string) (time.Time, bool) {
 }
 
 func flattenSettingNodes(node *yaml.Node, prefix string, values map[string]any) {
+	if prefix == "cluster.enabled" || prefix == "server.cluster.enabled" || prefix == "cluster.id" || prefix == "server.cluster.id" {
+		return
+	}
 	switch node.Kind {
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(node.Content); i += 2 {
@@ -142,24 +159,80 @@ func flattenSettingNodes(node *yaml.Node, prefix string, values map[string]any) 
 	}
 }
 
-// WriteSetting writes a value to the file that owns its canonical config key.
+// WriteSetting writes a value to the file that currently supplies its config key.
 // The file is atomically replaced with owner-only permissions.
 func WriteSetting(key string, value any) error {
-	return writeSetting(key, value, false)
+	return writeSettingAt(resolveConfigPath(), key, value, false)
 }
 
-// WriteSyncedSetting applies a shared database value to this node's area file
+// WriteSyncedSetting applies a shared database value to this node's generated cluster file
 // without writing it back to the shared database.
 func WriteSyncedSetting(key string, value any) error {
-	return writeSetting(key, value, true)
+	return writeSettingAt(resolveConfigPath(), key, value, true)
 }
 
-func writeSetting(key string, value any, fromSync bool) error {
+// DefaultSettingValue returns the built-in default for a known configuration key.
+func DefaultSettingValue(key string) (any, error) {
+	if err := validateSettingKey(key); err != nil {
+		return nil, err
+	}
+	key = canonicalSettingKey(key)
+	data, err := yaml.Marshal(DefaultAppConfig())
+	if err != nil {
+		return nil, fmt.Errorf("encode default configuration: %w", err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return nil, fmt.Errorf("parse default configuration: %w", err)
+	}
+	root, err := rootMapping(&document)
+	if err != nil {
+		return nil, err
+	}
+	node := nodeAtPath(root, strings.Split(key, "."))
+	if node == nil {
+		return nil, fmt.Errorf("no built-in default is defined for %s", key)
+	}
+	var value any
+	if err := node.Decode(&value); err != nil {
+		return nil, fmt.Errorf("decode default for %s: %w", key, err)
+	}
+	return value, nil
+}
+
+func writeSettingAt(configPath, key string, value any, fromSync bool) error {
+	return writeSettingAtWithRefresh(configPath, key, value, fromSync, true)
+}
+
+func writeSettingAtWithoutRefresh(configPath, key string, value any, fromSync bool) error {
+	return writeSettingAtWithRefresh(configPath, key, value, fromSync, false)
+}
+
+func writeSettingAtWithRefresh(configPath, key string, value any, fromSync, refresh bool) error {
 	if err := validateSettingKey(key); err != nil {
 		return err
 	}
 	key = canonicalSettingKey(key)
-	if !fromSync && CanonicalConfigOwner(key) != "server.yml" && CanonicalConfigOwner(key) != "secrets.yml" {
+	isSecret := isSecretConfigKey(key, "") || isSecretSettingValue(key, value)
+	if isSecret {
+		if fromSync {
+			return fmt.Errorf("refuse to sync secret setting %s through the cluster configuration file", key)
+		}
+		if value == "" {
+			return DeleteSecret(key)
+		}
+		if err := WriteSecretValue(key, value); err != nil {
+			return err
+		}
+		if err := deleteOwnerValue(configPath, key, true); err != nil {
+			return err
+		}
+		if refresh {
+			refreshGlobalConfig()
+		}
+		return nil
+	}
+	if !fromSync && !IsNodeLocalConfigKey(key) {
 		sharedConfigSyncMu.RLock()
 		writer := sharedConfigWrite
 		sharedConfigSyncMu.RUnlock()
@@ -167,30 +240,28 @@ func writeSetting(key string, value any, fromSync bool) error {
 			if err := writer(key, value); err != nil {
 				return fmt.Errorf("write shared setting %s: %w", key, err)
 			}
+			return writeSettingAtWithRefresh(configPath, key, value, true, refresh)
 		}
-	}
-	if CanonicalConfigOwner(key) == "secrets.yml" || isSecretSettingValue(key, value) {
-		if err := WriteSecretValue(key, value); err != nil {
-			return err
-		}
-		if isSecretSettingValue(key, value) {
-			if err := deleteOwnerValue(resolveConfigPath(), key, true); err != nil {
-				return err
-			}
-		}
-		refreshGlobalConfig()
-		return nil
 	}
 	if key == "server.database.url" || key == "server.cache.url" {
 		if err := DeleteSecret(key); err != nil {
 			return err
 		}
 	}
-	configPath := resolveConfigPath()
-	owner := CanonicalConfigOwner(key)
+	dropinDir, _ := prepareDropinDir(configPath)
+	_, report, loadErr := loadLayers(configPath, false)
+	if loadErr == nil {
+		setLayerReport(report)
+	}
+	owner := "server.yml"
+	if fromSync {
+		owner = filepath.Join(DropinDirName, "cluster.yml")
+	} else if source := sourceForConfigKey(report.Sources, key); source != "" {
+		owner = source
+	}
 	ownerPath := configPath
 	if owner != "server.yml" {
-		ownerPath = filepath.Join(DropinDir(configPath), filepath.Base(owner))
+		ownerPath = filepath.Join(dropinDir, filepath.Base(owner))
 	}
 	root, err := readConfigRoot(ownerPath)
 	if err != nil {
@@ -221,7 +292,9 @@ func writeSetting(key string, value any, fromSync bool) error {
 	if err := writeOwnedConfig(ownerPath, root, owner == "server.yml"); err != nil {
 		return err
 	}
-	refreshGlobalConfig()
+	if refresh {
+		refreshGlobalConfig()
+	}
 	return nil
 }
 
@@ -276,21 +349,23 @@ func isSecretSettingValue(key string, value any) bool {
 
 // DeleteSetting removes a key from its owning configuration file.
 func DeleteSetting(key string) error {
-	return deleteSetting(key, false)
+	return deleteSettingAt(resolveConfigPath(), key, false)
 }
 
 // DeleteSyncedSetting removes a shared database value from this node's area
 // file without issuing another database mutation.
 func DeleteSyncedSetting(key string) error {
-	return deleteSetting(key, true)
+	return deleteSettingAt(resolveConfigPath(), key, true)
 }
 
-func deleteSetting(key string, fromSync bool) error {
-	if err := validateSettingKey(key); err != nil {
+func deleteSettingAt(configPath, key string, fromSync bool) error {
+	derivedClusterStatus := key == "cluster.enabled" || key == "server.cluster.enabled"
+	if err := validateSettingKey(key); err != nil && (!fromSync || !derivedClusterStatus) {
 		return err
 	}
 	key = canonicalSettingKey(key)
-	if !fromSync && CanonicalConfigOwner(key) != "server.yml" && CanonicalConfigOwner(key) != "secrets.yml" {
+	isSecret := isSecretConfigKey(key, "")
+	if !fromSync && !isSecret && !IsNodeLocalConfigKey(key) {
 		sharedConfigSyncMu.RLock()
 		deleter := sharedConfigDelete
 		sharedConfigSyncMu.RUnlock()
@@ -298,9 +373,10 @@ func deleteSetting(key string, fromSync bool) error {
 			if err := deleter(key); err != nil {
 				return fmt.Errorf("delete shared setting %s: %w", key, err)
 			}
+			return nil
 		}
 	}
-	if CanonicalConfigOwner(key) == "secrets.yml" {
+	if isSecret {
 		if err := DeleteSecret(key); err != nil {
 			return err
 		}
@@ -312,11 +388,20 @@ func deleteSetting(key string, fromSync bool) error {
 			return err
 		}
 	}
-	configPath := resolveConfigPath()
-	owner := CanonicalConfigOwner(key)
+	dropinDir, _ := prepareDropinDir(configPath)
+	_, report, loadErr := loadLayers(configPath, false)
+	if loadErr == nil {
+		setLayerReport(report)
+	}
+	owner := "server.yml"
+	if fromSync {
+		owner = filepath.Join(DropinDirName, "cluster.yml")
+	} else if source := sourceForConfigKey(report.Sources, key); source != "" {
+		owner = source
+	}
 	ownerPath := configPath
 	if owner != "server.yml" {
-		ownerPath = filepath.Join(DropinDir(configPath), filepath.Base(owner))
+		ownerPath = filepath.Join(dropinDir, filepath.Base(owner))
 	}
 	root, err := readConfigRoot(ownerPath)
 	if err != nil {
@@ -345,39 +430,44 @@ func deleteOwnerValue(ownerPath, key string, serverFile bool) error {
 
 func canonicalSettingKey(key string) string {
 	if key == "smtp.password" {
-		return "server.notifications.email.smtp.password"
+		return "notify.email.smtp_password"
 	}
-	return key
+	return canonicalCredentialKey(key)
 }
 
-// ResetAreaSettings restores configured shared settings to their validated
-// defaults while preserving node-local server.yml and secrets.yml values.
+// ResetAreaSettings restores shared settings to defaults without deleting
+// operator-owned files or changing node-local settings and credentials.
 func ResetAreaSettings() error {
-	configPath := resolveConfigPath()
 	if _, err := LoadConfig(); err != nil {
 		return fmt.Errorf("load configuration before reset: %w", err)
 	}
-	areaDir := DropinDir(configPath)
-	if err := os.MkdirAll(areaDir, 0o700); err != nil {
-		return fmt.Errorf("create config area directory: %w", err)
-	}
-	if err := os.Chmod(areaDir, 0o700); err != nil {
-		return fmt.Errorf("secure config area directory: %w", err)
-	}
-	entries, err := os.ReadDir(areaDir)
+	settings, err := ReadAllSettings()
 	if err != nil {
-		return fmt.Errorf("list config area files: %w", err)
+		return fmt.Errorf("read configuration settings before reset: %w", err)
 	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
+	keys := make([]string, 0, len(settings))
+	for key := range settings {
+		if !IsNodeLocalConfigKey(key) && !isSecretConfigKey(key, "") {
+			keys = append(keys, key)
 		}
-		ext := filepath.Ext(entry.Name())
-		if ext != ".yml" && ext != ".yaml" {
-			continue
+	}
+	sort.Strings(keys)
+	sharedConfigSyncMu.RLock()
+	clustered := sharedConfigWrite != nil
+	sharedConfigSyncMu.RUnlock()
+	for _, key := range keys {
+		var err error
+		if clustered {
+			var value any
+			value, err = DefaultSettingValue(key)
+			if err == nil {
+				err = WriteSetting(key, value)
+			}
+		} else {
+			err = DeleteSetting(key)
 		}
-		if err := os.Remove(filepath.Join(areaDir, entry.Name())); err != nil {
-			return fmt.Errorf("remove config area file %s: %w", entry.Name(), err)
+		if err != nil {
+			return fmt.Errorf("reset setting %s: %w", key, err)
 		}
 	}
 	cfg, err := LoadConfig()
@@ -394,6 +484,9 @@ func ResetAreaSettings() error {
 func validateSettingKey(key string) error {
 	if strings.TrimSpace(key) == "" {
 		return errors.New("setting key is required")
+	}
+	if key == "cluster.enabled" || key == "server.cluster.enabled" {
+		return errors.New("cluster.enabled is derived from the primary database and cannot be configured")
 	}
 	for _, part := range strings.Split(key, ".") {
 		if part == "" || part == "." || part == ".." {
@@ -465,7 +558,7 @@ func writeOwnedConfig(path string, root *yaml.Node, serverFile bool) error {
 			return fmt.Errorf("secure config area directory: %w", err)
 		}
 	}
-	data, err := yaml.Marshal(&yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}})
+	data, err := marshalYAMLNode(&yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}})
 	if err != nil {
 		return fmt.Errorf("encode config %s: %w", filepath.Base(path), err)
 	}

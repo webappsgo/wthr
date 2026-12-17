@@ -1,6 +1,6 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "admin.totp.title"}}</h1></header>
+    {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
     {{if .success}}<div class="alert alert-success" role="status" aria-live="polite">{{.success}}</div>{{end}}
     {{if and .recovery_keys (not .acknowledgement_id)}}
     <section class="section-card" aria-labelledby="recovery-codes-heading">
@@ -13,13 +13,17 @@
     <section class="section-card" aria-labelledby="totp-enabled-heading">
         <h2 id="totp-enabled-heading">{{t .server.Lang "admin.totp.enabled_heading"}}</h2>
         <p>{{t .server.Lang "admin.totp.recovery_remaining"}}: {{.totp.RecoveryKeysCount}}</p>
-        <form method="post" action="{{.admin_self_path}}/profile/security/totp/recovery-keys">
+        <form method="post" action="{{path (printf "%s/profile/security/totp/recovery-keys" .admin_self_path)}}" data-admin-reauth-form data-has-passkeys="{{if .passkeys}}true{{else}}false{{end}}" data-challenge-path="{{path (printf "%s/profile/security/reauthenticate/passkey/challenge" .admin_self_path)}}" data-reauth-error="{{t .server.Lang "errors.admin.totp.code_invalid"}}">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+            <input type="hidden" name="challenge_id" value="">
+            <input type="hidden" name="credential" value="">
+            <label for="regenerate-password">{{t .server.Lang "admin.totp.current_password"}}</label>
+            <input id="regenerate-password" name="current_password" type="password" autocomplete="current-password" required>
             <label for="regenerate-code">{{t .server.Lang "admin.totp.current_code"}}</label>
-            <input id="regenerate-code" name="code" inputmode="numeric" autocomplete="one-time-code" required>
+            <input id="regenerate-code" name="totp_code" inputmode="numeric" autocomplete="one-time-code">
             <button type="submit">{{t .server.Lang "admin.totp.regenerate_button"}}</button>
         </form>
-        <form method="post" action="{{.admin_self_path}}/profile/security/totp/disable">
+        <form method="post" action="{{path (printf "%s/profile/security/totp/disable" .admin_self_path)}}">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <label for="disable-code">{{t .server.Lang "admin.totp.disable_code"}}</label>
             <input id="disable-code" name="code" autocomplete="one-time-code" required>
@@ -33,7 +37,7 @@
         <p>{{t .server.Lang "admin.totp.scan_qr"}}</p>
         <img src="{{.setup.qr_code}}" alt="{{t .server.Lang "admin.totp.qr_alt"}}" width="200" height="200">
         <p>{{t .server.Lang "admin.totp.manual_key"}} <code>{{.setup.secret}}</code></p>
-        <form method="post" action="{{.admin_self_path}}/profile/security/totp/verify">
+        <form method="post" action="{{path (printf "%s/profile/security/totp/verify" .admin_self_path)}}">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <label for="enable-code">{{t .server.Lang "admin.totp.confirm_code"}}</label>
             <input id="enable-code" name="code" inputmode="numeric" autocomplete="one-time-code" required>
@@ -44,11 +48,24 @@
     <section class="section-card" aria-labelledby="totp-disabled-heading">
         <h2 id="totp-disabled-heading">{{t .server.Lang "admin.totp.disabled_heading"}}</h2>
         <p>{{t .server.Lang "admin.totp.encouragement"}}</p>
-        <form method="post" action="{{.admin_self_path}}/profile/security/totp/setup">
+        <form method="post" action="{{path (printf "%s/profile/security/totp/setup" .admin_self_path)}}">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <label for="setup-password">{{t .server.Lang "admin.totp.current_password"}}</label>
             <input id="setup-password" type="password" name="password" autocomplete="current-password" required>
             <button type="submit">{{t .server.Lang "admin.totp.setup_button"}}</button>
+        </form>
+    </section>
+    {{end}}
+    {{if and (not .totp.Enabled) .passkeys}}
+    <section class="section-card" aria-labelledby="passkey-recovery-heading">
+        <h2 id="passkey-recovery-heading">{{t .server.Lang "admin.totp.recovery_codes_title"}}</h2>
+        <form method="post" action="{{path (printf "%s/profile/security/totp/recovery-keys" .admin_self_path)}}" data-admin-reauth-form data-has-passkeys="true" data-challenge-path="{{path (printf "%s/profile/security/reauthenticate/passkey/challenge" .admin_self_path)}}" data-reauth-error="{{t .server.Lang "errors.admin.totp.code_invalid"}}">
+            <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+            <input type="hidden" name="challenge_id" value="">
+            <input type="hidden" name="credential" value="">
+            <label for="passkey-recovery-password">{{t .server.Lang "admin.totp.current_password"}}</label>
+            <input id="passkey-recovery-password" name="current_password" type="password" autocomplete="current-password" required>
+            <button type="submit">{{t .server.Lang "admin.totp.regenerate_button"}}</button>
         </form>
     </section>
     {{end}}
@@ -57,7 +74,7 @@
         <h2 id="totp-recovery-ack-heading">{{t .server.Lang "admin.totp.recovery_codes_title"}}</h2>
         <p>{{t .server.Lang "admin.totp.recovery_codes_once"}}</p>
         <ul>{{range .recovery_keys}}<li><code>{{.}}</code></li>{{end}}</ul>
-        <form method="post" action="{{.admin_self_path}}/profile/security/recovery-keys/ack">
+        <form method="post" action="{{path (printf "%s/profile/security/recovery-keys/ack" .admin_self_path)}}">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <input type="hidden" name="acknowledgement_id" value="{{.acknowledgement_id}}">
             <label><input type="checkbox" name="acknowledged" value="true" required> {{t .server.Lang "admin.totp.recovery_ack"}}</label>
@@ -68,6 +85,7 @@
     <section class="section-card" aria-labelledby="admin-passkeys-heading">
         <h2 id="admin-passkeys-heading">{{t .server.Lang "admin.passkey.title"}}</h2>
         <p>{{t .server.Lang "admin.passkey.description"}}</p>
+        {{if .passkeys_hostname_required}}<p class="alert alert-info" role="status">{{t .server.Lang "security.passkey_hostname_required"}}</p>{{end}}
         {{if .passkeys}}
         <ul class="admin-passkey-list">
             {{range .passkeys}}
@@ -78,13 +96,13 @@
                     {{if .LastUsedAt}}<span class="admin-passkey-meta">{{t $.server.Lang "admin.passkey.last_used"}}: {{.LastUsedAt}}</span>{{end}}
                 </div>
                 <div class="button-group">
-                    <form method="post" action="{{$.admin_self_path}}/profile/security/passkey/{{.ID}}/rename" class="admin-passkey-rename-form">
+                    <form method="post" action="{{path (printf "%s/profile/security/passkey/%s/rename" $.admin_self_path (urlquery .ID))}}" class="admin-passkey-rename-form">
                         <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
                         <label for="passkey-name-{{.ID}}">{{t $.server.Lang "admin.passkey.name_label"}}</label>
                         <input id="passkey-name-{{.ID}}" class="input" name="name" value="{{.Name}}" maxlength="64" required>
                         <button type="submit">{{t $.server.Lang "admin.passkey.rename"}}</button>
                     </form>
-                    <form method="post" action="{{$.admin_self_path}}/profile/security/passkey/{{.ID}}/delete" class="admin-passkey-delete-form">
+                    <form method="post" action="{{path (printf "%s/profile/security/passkey/%s/delete" $.admin_self_path (urlquery .ID))}}" class="admin-passkey-delete-form">
                         <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
                         <label for="passkey-delete-password-{{.ID}}">{{t $.server.Lang "admin.passkey.current_password"}}</label>
                         <input id="passkey-delete-password-{{.ID}}" class="input" type="password" name="current_password" autocomplete="current-password" required>
@@ -97,6 +115,27 @@
         {{else}}
         <p class="alert alert-info" role="status">{{t .server.Lang "admin.passkey.empty"}}</p>
         {{end}}
-        <a class="btn btn-primary" href="{{.admin_self_path}}/profile/security/passkey/setup">{{t .server.Lang "admin.passkey.add"}}</a>
+        <a class="btn btn-primary" href="{{path (printf "%s/profile/security/passkey/setup" .admin_self_path)}}">{{t .server.Lang "admin.passkey.add"}}</a>
     </section>
-{{template "admin_footer" .}}
+    <section class="section-card" aria-labelledby="admin-sessions-heading">
+        <h2 id="admin-sessions-heading">{{t .server.Lang "admin.user_detail.sessions_heading"}}</h2>
+        {{if .sessions}}
+        <div class="table-wrapper"><table class="data-table"><thead><tr>
+            <th scope="col">{{t .server.Lang "admin.admins.col_created"}}</th>
+            <th scope="col">{{t .server.Lang "admin.cluster_nodes.last_seen"}}</th>
+            <th scope="col">{{t .server.Lang "admin.audit.column_ip"}}</th>
+            <th scope="col">{{t .server.Lang "admin.user_detail.user_agent"}}</th>
+            <th scope="col">{{t .server.Lang "admin.admins.invite_actions"}}</th>
+        </tr></thead><tbody>{{range .sessions}}<tr>
+            <td>{{call $.formatTimestamp .CreatedAt "datetime-zone"}}</td>
+            <td>{{call $.formatTimestamp .LastSeenAt "datetime-zone"}}</td>
+            <td><code>{{.IP}}</code></td><td>{{.UserAgent}}</td>
+            <td>{{if .Current}}<span class="badge">{{t $.server.Lang "security.current_session_label"}}</span>{{else}}
+                <form method="post" action="{{path (printf "%s/profile/security/sessions/%s/revoke" $.admin_self_path (urlquery .ID))}}">
+                    <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+                    <button class="btn btn-danger" type="submit">{{t $.server.Lang "admin.admins.invite_revoke_action"}}</button>
+                </form>{{end}}</td>
+        </tr>{{end}}</tbody></table></div>
+        {{else}}<p class="empty-state-message">{{t .server.Lang "admin.totp.sessions_empty"}}</p>{{end}}
+    </section>
+{{end}}

@@ -1,8 +1,5 @@
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-sm">
     <div class="setup-container">
         <div class="setup-card">
@@ -16,10 +13,9 @@
                 <p>{{t .server.Lang "setup.token_info"}}</p>
             </div>
 
-            <div id="error-message" class="error-message" role="alert" aria-live="polite"></div>
+            {{if .error}}<div id="error-message" class="error-message" role="alert">{{.error}}</div>{{end}}
 
-            <form method="POST" action="{{.admin_path}}/setup" id="token-form" role="form" aria-label="{{t .server.Lang "setup.token_form_aria_label"}}">
-                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+            <form method="POST" action="{{path (printf "%s/setup" .admin_path)}}" id="token-form" role="form" aria-label="{{t .server.Lang "setup.token_form_aria_label"}}">
                 <div class="form-group">
                     <label class="form-label form-group-label" for="setup_token">{{t .server.Lang "setup.token_label"}}</label>
                     <input type="text"
@@ -48,18 +44,6 @@
             </form>
         </div>
     </div>
-
-    <textarea hidden id="setup-token-data">
-        {
- "invalidFormat": "{{t .server.Lang "setup.token_invalid_format_error"}}",
- "verifying": "{{t .server.Lang "setup.token_verifying_button"}}",
- "invalidToken": "{{t .server.Lang "setup.token_invalid_token_error"}}",
- "networkError": "{{t .server.Lang "setup.token_network_error"}}",
- "continueLabel": "{{t .server.Lang "setup.token_continue_button"}}"
-        }
-    </textarea>
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

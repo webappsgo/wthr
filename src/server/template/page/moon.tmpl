@@ -1,15 +1,10 @@
-{{template "head" .}}
+{{define "content"}}
 
-
-    {{template "header" .}}
-    {{template "navbar" .}}
-
-    <main id="main-content" class="site-main">
   <div class="container container-md stack">
         <header class="page-header"><h1 class="page-title">{{t .server.Lang "moon.title"}}</h1></header>
 
         <!-- Location Search Form - Mobile First -->
-        <form action="/moon" method="get" id="moon-form" class="moon-form">
+        <form action="{{path "/moon"}}" method="get" id="moon-form" class="moon-form" data-api-path="{{.api_path}}" data-no-results="{{t .server.Lang "add.location_search_no_results"}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <div class="moon-form-wrapper">
                 <!-- First row: Location input and units -->
@@ -39,7 +34,7 @@
                     <button type="submit" class="search-button moon-form-button">
                         🌙 {{t .server.Lang "moon.moon_info_button"}}
                     </button>
-                    <button type="button" id="moon-location-btn" class="search-button moon-form-button--location">
+                    <button type="button" id="moon-location-btn" class="search-button moon-form-button--location" data-loading-label="{{t .server.Lang "moon.js_getting_location"}}" data-success-label="{{t .server.Lang "moon.js_found_location"}}" data-error-message="{{t .server.Lang "moon.js_location_error"}}">
                         📍 {{t .server.Lang "index.my_location_button"}}
                     </button>
                 </div>
@@ -196,17 +191,5 @@
         {{end}}
 
       </div>
-</main>
 
-{{template "nav-panel" .}}
-
-    <textarea hidden id="moon-data">
-        {
- "apiPath": "{{.api_path}}",
- "gettingLocation": "{{t .server.Lang "moon.js_getting_location"}}",
- "foundLocation": "{{t .server.Lang "moon.js_found_location"}}",
- "locationError": "{{t .server.Lang "moon.js_location_error"}}"
-        }
-    </textarea>
-
-{{template "footer" .}}
+{{end}}

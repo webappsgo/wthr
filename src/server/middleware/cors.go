@@ -19,20 +19,20 @@ import (
 	"github.com/webappsgo/wthr/src/cluster"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
 
 // corsAllowAll is the wildcard origin.
 const corsAllowAll = "*"
 
-// corsMaxAgeSeconds is Access-Control-Max-Age: 24 hours (AI.md PART 16 "CORS Headers").
+// corsMaxAgeSeconds is Access-Control-Max-Age: 24 hours (AI.md requirements "CORS Headers").
 const corsMaxAgeSeconds = 86400
 
-// corsAllowMethods and corsAllowHeaders are the AI.md PART 16 "CORS Headers" lists. The header
+// corsAllowMethods and corsAllowHeaders are the AI.md requirements "CORS Headers" lists. The header
 // list names every header a browser client may send, because the Fetch wildcard does not
 // cover Authorization.
 var (
-	corsAllowMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 	corsAllowHeaders = []string{
 		"Content-Type", "Accept", "X-Requested-With", "Authorization", "X-CSRF-Token", "X-XSRF-Token",
 		"MCP-Protocol-Version", "Mcp-Method", "Mcp-Name",
@@ -49,7 +49,7 @@ func init() {
 	cluster.SetLearnedCORSHostsLoader(LoadLearnedCORSHosts)
 }
 
-// CORSPolicy is the resolved allow-list for one request (AI.md PART 16 "CORS Allow-list
+// CORSPolicy is the resolved allow-list for one request (AI.md requirements "CORS Allow-list
 // Resolution Order"): either every origin without credentials, or an explicit list.
 type CORSPolicy struct {
 	// Disabled is true when web.cors is "" (same-origin only: no CORS headers at all)
@@ -209,7 +209,7 @@ func ResetLearnedCORSHosts() {
 }
 
 // LearnedCORSOrigins returns the origins learned from trusted proxies, for the CSP
-// connect-src list that shares this resolved allow-list (AI.md PART 11).
+// connect-src list that shares this resolved allow-list (AI.md requirements).
 func LearnedCORSOrigins() []string {
 	learnedCORSMutex.Lock()
 	defer learnedCORSMutex.Unlock()
@@ -289,17 +289,18 @@ var (
 
 // corsHandlerFor returns the rs/cors handler of a policy, rebuilding it only when the
 // resolved allow-list changes. `*` sends no credentials; an explicit list echoes the
-// matching origin and allows credentials (AI.md PART 16 "CORS" -> "Behavior").
-func corsHandlerFor(policy CORSPolicy) *cors.Cors {
+// matching origin and allows credentials (AI.md requirements "CORS" -> "Behavior").
+func corsHandlerFor(policy CORSPolicy, methods []string) *cors.Cors {
+	key := policy.key() + "|" + strings.Join(methods, ",")
 	corsHandlerMutex.Lock()
 	defer corsHandlerMutex.Unlock()
 
-	if corsHandler != nil && corsHandlerKey == policy.key() {
+	if corsHandler != nil && corsHandlerKey == key {
 		return corsHandler
 	}
 
 	options := cors.Options{
-		AllowedMethods: corsAllowMethods,
+		AllowedMethods: methods,
 		AllowedHeaders: corsAllowHeaders,
 		MaxAge:         corsMaxAgeSeconds,
 	}
@@ -310,14 +311,20 @@ func corsHandlerFor(policy CORSPolicy) *cors.Cors {
 		options.AllowCredentials = true
 	}
 	corsHandler = cors.New(options)
-	corsHandlerKey = policy.key()
+	corsHandlerKey = key
 	return corsHandler
 }
 
-// CORS applies the one CORS policy to every route (AI.md PART 16 "CORS"): API routes
+// CORS applies the one CORS policy to every route (AI.md requirements "CORS"): API routes
 // follow the same policy. The policy is resolved from the live config on every request,
 // so an admin change applies without a restart; the headers themselves come from rs/cors.
 func CORS() func(http.Handler) http.Handler {
+	return CORSWithRouteRegistry(nil)
+}
+
+// CORSWithRouteRegistry applies route-specific preflight methods using the
+// mounted registry, including paths after runtime prefix substitution.
+func CORSWithRouteRegistry(registry *serverroute.Registry) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			webCORS := corsAllowAll
@@ -343,9 +350,102 @@ func CORS() func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			corsHandlerFor(policy).Handler(next).ServeHTTP(w, r)
+			methods, matched := corsMethodsForPath(registry, r.URL.Path)
+			if r.Method == http.MethodOptions && r.Header.Get("Origin") != "" && r.Header.Get("Access-Control-Request-Method") != "" {
+				if !matched {
+					http.NotFound(w, r)
+					return
+				}
+				requestedMethod := strings.ToUpper(strings.TrimSpace(r.Header.Get("Access-Control-Request-Method")))
+				if !containsMethod(methods, requestedMethod) {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				corsHandlerFor(policy, methods).Handler(next).ServeHTTP(&corsMethodsWriter{ResponseWriter: w, methods: methods}, r)
+				return
+			}
+			if len(methods) == 0 {
+				methods = []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions}
+			}
+			corsHandlerFor(policy, methods).Handler(next).ServeHTTP(w, r)
 		})
 	}
+}
+
+type corsMethodsWriter struct {
+	http.ResponseWriter
+	methods []string
+}
+
+func (w *corsMethodsWriter) WriteHeader(status int) {
+	w.Header().Set("Access-Control-Allow-Methods", strings.Join(w.methods, ", "))
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *corsMethodsWriter) Write(body []byte) (int, error) {
+	w.Header().Set("Access-Control-Allow-Methods", strings.Join(w.methods, ", "))
+	return w.ResponseWriter.Write(body)
+}
+
+func containsMethod(methods []string, method string) bool {
+	for _, candidate := range methods {
+		if candidate == method {
+			return true
+		}
+	}
+	return false
+}
+
+func corsMethodsForPath(registry *serverroute.Registry, requestPath string) ([]string, bool) {
+	if registry == nil {
+		return nil, false
+	}
+	methods := make(map[string]bool)
+	for _, candidate := range registry.MountedRoutes() {
+		path, err := registry.RuntimePath(candidate.Path)
+		if err != nil || !corsPathMatches(path, requestPath) {
+			continue
+		}
+		methods[candidate.Method] = true
+		if candidate.Method == http.MethodGet {
+			methods[http.MethodHead] = true
+		}
+	}
+	if len(methods) == 0 {
+		return nil, false
+	}
+	methods[http.MethodOptions] = true
+	ordered := []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions}
+	allowed := make([]string, 0, len(methods))
+	for _, method := range ordered {
+		if methods[method] {
+			allowed = append(allowed, method)
+		}
+	}
+	return allowed, true
+}
+
+func corsPathMatches(pattern, path string) bool {
+	patternParts := strings.Split(strings.Trim(pattern, "/"), "/")
+	pathParts := strings.Split(strings.Trim(path, "/"), "/")
+	if pattern == "/" {
+		return path == "/"
+	}
+	for i, part := range patternParts {
+		if part == "*" || strings.HasSuffix(part, "/*") {
+			return i == len(pathParts)-1 || strings.HasSuffix(part, "/*")
+		}
+		if i >= len(pathParts) {
+			return false
+		}
+		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
+			continue
+		}
+		if part != pathParts[i] {
+			return false
+		}
+	}
+	return len(patternParts) == len(pathParts)
 }
 
 // browserRequestHeaderList formats header names the way a browser sends them in
@@ -374,6 +474,6 @@ func CORSHeaderPreview(webCORS, origin string) http.Header {
 	request.Header.Set("Access-Control-Request-Headers", browserRequestHeaderList(corsAllowHeaders))
 
 	recorder := httptest.NewRecorder()
-	corsHandlerFor(policy).Handler(http.NotFoundHandler()).ServeHTTP(recorder, request)
+	corsHandlerFor(policy, []string{http.MethodPost, http.MethodOptions}).Handler(http.NotFoundHandler()).ServeHTTP(recorder, request)
 	return recorder.Header()
 }

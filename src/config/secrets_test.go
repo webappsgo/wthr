@@ -23,7 +23,7 @@ func TestEnsureContactWebhookSecrets(t *testing.T) {
 	if err := EnsureContactWebhookSecrets(cfg); err != nil {
 		t.Fatalf("EnsureContactWebhookSecrets() error = %v", err)
 	}
-	key := "server.contact.general.webhooks.generic_secret"
+	key := "contact.general.webhooks_generic_secret"
 	first, err := ReadSecret(key)
 	if err != nil {
 		t.Fatalf("ReadSecret() error = %v", err)
@@ -53,6 +53,29 @@ func TestEnsureContactWebhookSecrets(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0600 {
 		t.Errorf("secrets.yml mode = %04o, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestMigrateContactWebhookSecretKeysPreservesExistingCanonicalValue(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	legacy := "legacy-secret"
+	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte("server:\n  contact:\n    admin:\n      webhooks:\n        slack_secret: "+legacy+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateContactWebhookSecretKeys(); err != nil {
+		t.Fatalf("migration: %v", err)
+	}
+	got, err := ReadSecret("contact.admin.webhooks_slack_secret")
+	if err != nil || got != legacy {
+		t.Fatalf("canonical value = %q, %v", got, err)
+	}
+	data, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "server:") || !strings.Contains(string(data), "webhooks_slack_secret") {
+		t.Fatalf("secrets migration did not write canonical keys: %s", data)
 	}
 }
 
@@ -148,13 +171,13 @@ func TestWriteAndReadSecretUsesPrivateYAMLFile(t *testing.T) {
 	if err := WriteSecret("server.backup.encryption_password", "enc:v1:sealed-value"); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteSecret("server.security.encryption_key", "key-material"); err != nil {
+	if err := WriteSecret("security.encryption_key", "key-material"); err != nil {
 		t.Fatal(err)
 	}
 
 	for key, want := range map[string]string{
 		"server.backup.encryption_password": "enc:v1:sealed-value",
-		"server.security.encryption_key":    "key-material",
+		"security.encryption_key":           "key-material",
 	} {
 		got, err := ReadSecret(key)
 		if err != nil {
@@ -316,14 +339,14 @@ func TestLoadConfigDoesNotGenerateSecretsWhenSecretsFileIsUnreadable(t *testing.
 
 func TestClusterSharedSecretsIncludesAllLeavesExceptEncryptionKey(t *testing.T) {
 	t.Setenv("CONFIG_DIR", t.TempDir())
-	canonicalKey := "server.auth.saml.providers.example.sp_private_key_pem"
+	canonicalKey := "auth.saml.providers.example.sp_private_key_pem"
 	for key, value := range map[string]string{
 		canonicalKey: "enc:v1:encrypted-private-key",
-		"server.auth.saml.providers.example.sp_certificate":   "public-certificate",
-		"server.auth.saml.providers.example.sp_private_key":   "legacy-private-key",
-		"server.auth.saml.providers.other.sp_private_key_pem": "enc:v1:other-key",
-		"server.security.encryption_key":                      "never-share-this-key",
-		"server.token":                                        "legacy-public-value",
+		"auth.saml.providers.example.sp_certificate":   "public-certificate",
+		"auth.saml.providers.example.sp_private_key":   "legacy-private-key",
+		"auth.saml.providers.other.sp_private_key_pem": "enc:v1:other-key",
+		"security.encryption_key":                      "never-share-this-key",
+		"server.token":                                 "legacy-public-value",
 	} {
 		if err := WriteSecret(key, value); err != nil {
 			t.Fatalf("WriteSecret(%q): %v", key, err)
@@ -334,10 +357,10 @@ func TestClusterSharedSecretsIncludesAllLeavesExceptEncryptionKey(t *testing.T) 
 	if err != nil {
 		t.Fatalf("ReadClusterSharedSecrets(): %v", err)
 	}
-	if len(shared) != 5 || shared[canonicalKey] != "enc:v1:encrypted-private-key" || shared["server.auth.saml.providers.other.sp_private_key_pem"] != "enc:v1:other-key" || shared["server.auth.saml.providers.example.sp_certificate"] != "public-certificate" || shared["server.auth.saml.providers.example.sp_private_key"] != "legacy-private-key" || shared["server.token"] != "legacy-public-value" {
+	if len(shared) != 5 || shared[canonicalKey] != "enc:v1:encrypted-private-key" || shared["auth.saml.providers.other.sp_private_key_pem"] != "enc:v1:other-key" || shared["auth.saml.providers.example.sp_certificate"] != "public-certificate" || shared["auth.saml.providers.example.sp_private_key"] != "legacy-private-key" || shared["server.token"] != "legacy-public-value" {
 		t.Fatalf("shared SAML secrets = %#v", shared)
 	}
-	if _, exists := shared["server.security.encryption_key"]; exists || isClusterSharedSecretKey("server.security.encryption_key") {
+	if _, exists := shared["security.encryption_key"]; exists || isClusterSharedSecretKey("security.encryption_key") {
 		t.Fatal("server encryption key must not be shared")
 	}
 }
@@ -351,7 +374,7 @@ func TestWriteSecretValuesPreservesCommentsAndSecuresFile(t *testing.T) {
 	}
 	if err := WriteSecretValues(map[string]string{
 		"server.auth.saml.providers.example.sp_private_key_pem": "private-key",
-		"server.auth.saml.providers.example.sp_certificate":     "certificate",
+		"auth.saml.providers.example.sp_certificate":            "certificate",
 	}); err != nil {
 		t.Fatalf("WriteSecretValues(): %v", err)
 	}

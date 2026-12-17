@@ -25,9 +25,9 @@ func sendUserEmailVerification(r *http.Request, email string, verification *mode
 	if err := smtp.LoadConfig(); err != nil || !smtp.IsEnabled() {
 		return fmt.Errorf("email delivery is unavailable")
 	}
-	baseURL := util.BuildURL(r, "")
+	baseURL, ok := util.BuildAbsoluteURL(r, "")
 	baseOrigin, parseErr := url.Parse(baseURL)
-	if parseErr != nil || baseOrigin.Host == "" || (baseOrigin.Scheme != "http" && baseOrigin.Scheme != "https") {
+	if !ok || parseErr != nil || baseOrigin.Host == "" || (baseOrigin.Scheme != "http" && baseOrigin.Scheme != "https") {
 		return fmt.Errorf("public URL is unavailable for email verification")
 	}
 	verifyLink := util.BuildURL(r, "/server/auth/verify/"+url.PathEscape(verification.Token))
@@ -75,4 +75,29 @@ func setAdminEmailVerified(db *database.Store, adminID int64) error {
 		`UPDATE admins SET email_verified = 1, updated_at = ? WHERE id = ?`,
 		dbtime.FormatSQLTimestamp(time.Now().UTC()), adminID)
 	return err
+}
+
+// EmailVerificationRequired reports whether configured SMTP is enabled and
+// account email verification is therefore enforceable.
+func EmailVerificationRequired() bool { return requiresEmailVerification() }
+
+// SendUserEmailVerification delivers a previously created user verification.
+func SendUserEmailVerification(r *http.Request, email string, verification *model.UserEmailVerification) error {
+	return sendUserEmailVerification(r, email, verification)
+}
+
+// DeliverUserInviteVerification sends the verification link or, when delivery
+// fails, consumes it and activates the invited account under the invite policy.
+func DeliverUserInviteVerification(db *database.Store, r *http.Request, email string, verification *model.UserEmailVerification) (bool, error) {
+	if err := sendUserEmailVerification(r, email, verification); err == nil {
+		return true, nil
+	}
+	if verification == nil {
+		return false, fmt.Errorf("email verification is missing")
+	}
+	_, valid, err := VerifyAndConsumeUserEmailVerification(db, verification.Token, time.Now().UTC())
+	if err != nil || !valid {
+		return false, fmt.Errorf("activate invited account after verification delivery failure")
+	}
+	return false, nil
 }

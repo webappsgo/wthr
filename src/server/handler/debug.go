@@ -10,8 +10,10 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/scheduler"
 	"github.com/webappsgo/wthr/src/server/middleware"
-	"github.com/webappsgo/wthr/src/util"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
+	"github.com/webappsgo/wthr/src/server/service"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -20,6 +22,9 @@ import (
 type DebugHandlers struct {
 	db     *database.Store
 	router chi.Router
+	routes *serverroute.Registry
+	cache  *service.CacheManager
+	tasks  *scheduler.Scheduler
 }
 
 // NewDebugHandlers creates debug endpoint handlers
@@ -30,16 +35,67 @@ func NewDebugHandlers(db *database.Store, router chi.Router) *DebugHandlers {
 	}
 }
 
-// RegisterDebugRoutes registers all debug endpoints
-func (h *DebugHandlers) RegisterDebugRoutes(debug chi.Router) {
-	debug.Get("/routes", h.ListRoutes)
-	debug.Get("/components", h.ShowComponents)
-	debug.Get("/error500", h.Error500)
-	debug.Get("/config", h.ShowConfig)
-	debug.Get("/memory", h.ShowMemory)
-	debug.Get("/db", h.ShowDatabase)
-	debug.Post("/reload", h.ReloadConfig)
-	debug.Post("/gc", h.TriggerGC)
+func (h *DebugHandlers) SetRouteRegistry(registry *serverroute.Registry) {
+	h.routes = registry
+}
+
+func (h *DebugHandlers) SetCacheManager(cache *service.CacheManager) {
+	h.cache = cache
+}
+
+func (h *DebugHandlers) SetScheduler(tasks *scheduler.Scheduler) {
+	h.tasks = tasks
+}
+
+// RegisterDebugRoutes registers all custom debug endpoints through the route registry.
+func (h *DebugHandlers) RegisterDebugRoutes(registry *serverroute.Registry) {
+	for _, route := range []serverroute.Route{
+		serverroute.MustBind("debug.routes", h.ListRoutes),
+		serverroute.MustBind("debug.components", h.ShowComponents),
+		serverroute.MustBind("debug.error500", h.Error500),
+		serverroute.MustBind("debug.config", h.ShowConfig),
+		serverroute.MustBind("debug.memory", h.ShowMemory),
+		serverroute.MustBind("debug.db", h.ShowDatabase),
+		serverroute.MustBind("debug.cache", h.ShowCache),
+		serverroute.MustBind("debug.scheduler", h.ShowScheduler),
+		serverroute.MustBind("debug.goroutines", h.ShowGoroutines),
+	} {
+		if err := registry.Add(route); err != nil {
+			panic(err)
+		}
+	}
+}
+
+func (h *DebugHandlers) ShowCache(w http.ResponseWriter, r *http.Request) {
+	if h.cache == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"error": Translate(r, "errors.server.cache_manager_is_unavailable")})
+		return
+	}
+	stats, err := h.cache.GetStats()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"error": Translate(r, "errors.server.cache_statistics_are_unavailable")})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"cache": stats})
+}
+
+func (h *DebugHandlers) ShowScheduler(w http.ResponseWriter, r *http.Request) {
+	if h.tasks == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"error": Translate(r, "errors.server.scheduler_is_unavailable")})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"tasks": h.tasks.GetTaskStatus()})
+}
+
+func (h *DebugHandlers) ShowGoroutines(w http.ResponseWriter, r *http.Request) {
+	const maxStackBytes = 1 << 20
+	stack := make([]byte, maxStackBytes)
+	n := runtime.Stack(stack, true)
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"count":     runtime.NumGoroutine(),
+		"stack":     string(stack[:n]),
+		"truncated": n == len(stack),
+	})
 }
 
 // ShowComponents renders the shared and project component gallery for visual review.
@@ -50,7 +106,7 @@ func (h *DebugHandlers) ShowComponents(w http.ResponseWriter, r *http.Request) {
 		{"theme": "light", "direction": "ltr"},
 		{"theme": "light", "direction": "rtl"},
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "page/debug_components.tmpl", util.TemplateData(r, map[string]interface{}{
+	middleware.RenderHTML(w, r, http.StatusOK, "page/debug_components.tmpl", PublicTemplateData(r, map[string]interface{}{
 		"title":           Translate(r, "debug.components.title"),
 		"page":            "debug-components",
 		"component_modes": modes,
@@ -59,26 +115,28 @@ func (h *DebugHandlers) ShowComponents(w http.ResponseWriter, r *http.Request) {
 
 // Error500 renders the standard themed error page for browser verification.
 func (h *DebugHandlers) Error500(w http.ResponseWriter, r *http.Request) {
-	middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
+	middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", PublicTemplateData(r, map[string]interface{}{
 		"error": Translate(r, "error.unexpected"),
 	}))
 }
 
 // ListRoutes shows all registered routes
 func (h *DebugHandlers) ListRoutes(w http.ResponseWriter, r *http.Request) {
-	routeList := make([]map[string]interface{}, 0)
-	_ = chi.Walk(h.router, func(method, path string, handler http.Handler, middlewares ...func(http.Handler) http.Handler) error {
-		routeList = append(routeList, map[string]interface{}{
-			"method":  method,
-			"path":    path,
-			"handler": fmt.Sprintf("%T", handler),
-		})
-		return nil
-	})
+	routeList := make([]serverroute.DebugRouteItem, 0)
+	if h.routes != nil {
+		for _, route := range h.routes.Routes() {
+			routeList = append(routeList, serverroute.DebugRouteItem{
+				Method:  route.Method,
+				Path:    route.Path,
+				Kind:    route.Kind,
+				Handler: fmt.Sprintf("%T", route.Handler),
+			})
+		}
+	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"routes": routeList,
-		"count":  len(routeList),
+	writeJSON(w, http.StatusOK, serverroute.DebugRoutesResponse{
+		Routes: routeList,
+		Count:  len(routeList),
 	})
 }
 
@@ -87,7 +145,7 @@ func (h *DebugHandlers) ShowConfig(w http.ResponseWriter, r *http.Request) {
 	settings, err := config.ReadAllSettings()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"error": "Failed to query settings",
+			"error": Translate(r, "errors.server.failed_to_query_settings"),
 		})
 		return
 	}
@@ -197,31 +255,5 @@ func (h *DebugHandlers) ShowDatabase(w http.ResponseWriter, r *http.Request) {
 		},
 		"tables": tables,
 		"count":  tableCount,
-	})
-}
-
-// ReloadConfig forces configuration reload
-func (h *DebugHandlers) ReloadConfig(w http.ResponseWriter, r *http.Request) {
-	// This would trigger SIGHUP internally
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.admin.debug.configuration_reload_triggered"),
-		"note":    "Send SIGHUP to process for full reload",
-	})
-}
-
-// TriggerGC triggers garbage collection
-func (h *DebugHandlers) TriggerGC(w http.ResponseWriter, r *http.Request) {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-
-	runtime.GC()
-
-	runtime.ReadMemStats(&after)
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message":         Translate(r, "success.admin.debug.garbage_collection_triggered"),
-		"before_alloc_mb": before.Alloc / 1024 / 1024,
-		"after_alloc_mb":  after.Alloc / 1024 / 1024,
-		"freed_mb":        (before.Alloc - after.Alloc) / 1024 / 1024,
 	})
 }

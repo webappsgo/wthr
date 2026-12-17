@@ -1,27 +1,27 @@
-{{define "page/user/activate.tmpl"}}
-{{template "head" .}}
-{{template "header" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
-  <div class="container container-md">
-    <div class="auth-container">
-      <section class="auth-card">
-        <header class="page-header">
-          <h1 class="page-title">{{t .server.Lang "verify.activate_account_title"}}</h1>
-        </header>
-        {{template "flash" .}}
-        <form method="post" action="/server/auth/activate/{{.activationToken}}" class="auth-form">
-          <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-          <div class="form-group">
-            <label class="form-group-label" for="activation-password">{{t .server.Lang "reset.password_new_password_label"}}</label>
-            <input class="input" id="activation-password" type="password" name="password" autocomplete="new-password" minlength="8" required>
-          </div>
-          <button class="btn btn-primary" type="submit">{{t .server.Lang "reset.password_submit_button"}}</button>
-        </form>
-      </section>
-    </div>
+{{define "content"}}
+
+  <div class="container container-sm stack">
+    {{template "flash" .}}
+    <header class="page-header"><h1 class="page-title">{{t .server.Lang "verify.activate_account_title"}}</h1></header>
+    <section class="section-card stack" aria-labelledby="activate-account-heading">
+      <h2 id="activate-account-heading" class="section-card-title">{{t .server.Lang "verify.activate_instructions"}}</h2>
+      <form method="post" action="{{path (printf "/server/auth/activate/%s" (urlquery .activationToken))}}" class="stack">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <div class="form-group">
+          <label class="form-group-label" for="activation-password">{{t .server.Lang "reset.password_new_password_label"}}</label>
+          <input class="input" id="activation-password" type="password" name="password" autocomplete="new-password" minlength="{{index .PasswordPolicy "security.password.min_length"}}" pattern="{{if index .PasswordPolicy "security.password.require_uppercase"}}(?=.*\p{Lu}){{end}}{{if index .PasswordPolicy "security.password.require_lowercase"}}(?=.*\p{Ll}){{end}}{{if index .PasswordPolicy "security.password.require_number"}}(?=.*\p{N}){{end}}{{if index .PasswordPolicy "security.password.require_special"}}(?=.*[^\p{L}\p{N}]){{end}}\S(?:[\s\S]*\S)?" required>
+          <ul class="form-group-help">
+            <li>{{t .server.Lang "auth.password_change_required_minimum"}}: {{index .PasswordPolicy "security.password.min_length"}}</li>
+            {{if index .PasswordPolicy "security.password.require_uppercase"}}<li>{{t .server.Lang "admin.security.password_require_uppercase_label"}}</li>{{end}}
+            {{if index .PasswordPolicy "security.password.require_lowercase"}}<li>{{t .server.Lang "admin.security.password_require_lowercase_label"}}</li>{{end}}
+            {{if index .PasswordPolicy "security.password.require_number"}}<li>{{t .server.Lang "admin.security.password_require_number_label"}}</li>{{end}}
+            {{if index .PasswordPolicy "security.password.require_special"}}<li>{{t .server.Lang "admin.security.password_require_special_label"}}</li>{{end}}
+            <li>{{t .server.Lang "auth.password_change_required_whitespace"}}</li>
+          </ul>
+        </div>
+        <button class="btn btn-primary" type="submit">{{t .server.Lang "reset.password_submit_button"}}</button>
+      </form>
+    </section>
   </div>
-</main>
-{{template "nav-panel" .}}
-{{template "footer" .}}
+
 {{end}}

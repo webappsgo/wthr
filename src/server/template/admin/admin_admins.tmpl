@@ -1,15 +1,14 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.admins.title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.admins.intro"}}</p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.admins.title"}}</h1><p class="page-lead">{{t $lang "admin.admins.intro"}}</p></header>
 
-  <section class="admin-section" aria-labelledby="admins-accounts-heading">
+  {{if .flash}}<div class="alert alert-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</div>{{end}}
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+
+  <section class="section-card" aria-labelledby="admins-accounts-heading">
     <div class="section-header">
       <h2 id="admins-accounts-heading" class="section-header-title">{{t $lang "admin.admins.accounts_heading"}}</h2>
     </div>
@@ -21,7 +20,113 @@
       <dt class="admin-detail-list-term">{{t $lang "admin.admins.count_label"}}</dt>
       <dd class="admin-detail-list-value">{{.admin_count}}</dd>
     </dl>
-    <p class="admin-page-intro">{{t $lang "admin.admins.empty_message"}}</p>
-    <a class="btn btn-primary" href="{{$ap}}/admins/invite">{{t $lang "admin.admins.empty_action"}}</a>
   </section>
-{{template "admin_footer" .}}
+
+  <section class="section-card stack" aria-labelledby="admins-manage-heading">
+    <h2 id="admins-manage-heading" class="section-card-title">{{t $lang "admin.admins.manage_heading"}}</h2>
+    <p class="page-lead">{{t $lang "admin.admins.manage_privacy_help"}}</p>
+    <form class="stack" method="post" action="{{path (printf "%s/admins/manage" $ap)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <input type="hidden" name="action" value="disable">
+      <h3>{{t $lang "admin.admins.manage_disable_heading"}}</h3>
+      <div class="form-group">
+        <label class="form-group-label" for="disable-admin-username">{{t $lang "admin.admins.manage_username_label"}}</label>
+        <input class="input" id="disable-admin-username" name="username" type="text" required autocomplete="off">
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="disable-admin-reason">{{t $lang "admin.admins.manage_reason_label"}}</label>
+        <textarea class="input" id="disable-admin-reason" name="reason" required minlength="10" maxlength="500" rows="4" aria-describedby="disable-admin-reason-help"></textarea>
+        <small class="form-group-help" id="disable-admin-reason-help">{{t $lang "admin.admins.manage_reason_help"}}</small>
+      </div>
+      <button class="btn btn-secondary" type="submit">{{t $lang "admin.admins.manage_disable_action"}}</button>
+    </form>
+    <form class="stack" method="post" action="{{path (printf "%s/admins/manage" $ap)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <input type="hidden" name="action" value="enable">
+      <h3>{{t $lang "admin.admins.manage_enable_heading"}}</h3>
+      <div class="form-group">
+        <label class="form-group-label" for="enable-admin-username">{{t $lang "admin.admins.manage_username_label"}}</label>
+        <input class="input" id="enable-admin-username" name="username" type="text" required autocomplete="off">
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="enable-admin-reason">{{t $lang "admin.admins.manage_reason_label"}}</label>
+        <textarea class="input" id="enable-admin-reason" name="reason" required minlength="10" maxlength="500" rows="4" aria-describedby="enable-admin-reason-help"></textarea>
+        <small class="form-group-help" id="enable-admin-reason-help">{{t $lang "admin.admins.manage_reason_help"}}</small>
+      </div>
+      <button class="btn btn-secondary" type="submit">{{t $lang "admin.admins.manage_enable_action"}}</button>
+    </form>
+    <form class="stack" method="post" action="{{path (printf "%s/admins/manage" $ap)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <input type="hidden" name="action" value="delete">
+      <h3>{{t $lang "admin.admins.manage_delete_heading"}}</h3>
+      <div class="form-group">
+        <label class="form-group-label" for="delete-admin-username">{{t $lang "admin.admins.manage_username_label"}}</label>
+        <input class="input" id="delete-admin-username" name="username" type="text" required autocomplete="off">
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="delete-admin-confirm">{{t $lang "admin.admins.manage_delete_confirm_label"}}</label>
+        <input class="input" id="delete-admin-confirm" name="confirm" type="text" required autocomplete="off" aria-describedby="delete-admin-confirm-help">
+        <small class="form-group-help" id="delete-admin-confirm-help">{{t $lang "admin.admins.manage_delete_confirm_help"}}</small>
+      </div>
+      <button class="btn btn-danger" type="submit">{{t $lang "admin.admins.manage_delete_action"}}</button>
+    </form>
+  </section>
+
+  {{if .invite_url}}
+  <section class="section-card" aria-labelledby="admins-invite-created-heading">
+    <h2 id="admins-invite-created-heading" class="section-card-title">{{t $lang "admin.admins.invite_created_heading"}}</h2>
+    <p>{{t $lang "admin.admins.invite_url_help"}}</p>
+    <code class="long-string" dir="ltr">{{.invite_url}}</code>
+    <p class="text-muted">{{t $lang "admin.admins.invite_url_once_notice"}}</p>
+  </section>
+  {{end}}
+
+  <section class="section-card stack" aria-labelledby="admins-invite-create-heading">
+    <h2 id="admins-invite-create-heading" class="section-card-title">{{t $lang "admin.admins.invite_create_heading"}}</h2>
+    <form class="stack" method="post" action="{{path (printf "%s/admins/invite" $ap)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <div class="form-group">
+        <label class="form-group-label" for="invite-expires-at">{{t $lang "admin.admins.invite_expiry_label"}}</label>
+        <input class="input" id="invite-expires-at" name="expires_at" type="text" autocomplete="off" aria-describedby="invite-expires-at-help">
+        <small class="form-group-help" id="invite-expires-at-help">{{t $lang "admin.admins.invite_expiry_help"}}</small>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="invite-max-uses">{{t $lang "admin.admins.invite_max_uses_label"}}</label>
+        <input class="input" id="invite-max-uses" name="max_uses" type="number" min="0" step="1" value="1" required aria-describedby="invite-max-uses-help">
+        <small class="form-group-help" id="invite-max-uses-help">{{t $lang "admin.admins.invite_max_uses_help"}}</small>
+      </div>
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.admins.invite_generate_action"}}</button>
+    </form>
+  </section>
+
+  <section class="section-card" aria-labelledby="admins-invites-heading">
+    <h2 id="admins-invites-heading" class="section-card-title">{{t $lang "admin.admins.invites_heading"}}</h2>
+    {{if .invites}}
+    <div class="table-wrapper"><table class="data-table">
+      <caption>{{t $lang "admin.admins.invites_caption"}}</caption>
+      <thead><tr>
+        <th scope="col">{{t $lang "admin.admins.col_status"}}</th>
+        <th scope="col">{{t $lang "admin.admins.invite_use_count"}}</th>
+        <th scope="col">{{t $lang "admin.admins.invite_max_uses_label"}}</th>
+        <th scope="col">{{t $lang "admin.admins.col_created"}}</th>
+        <th scope="col">{{t $lang "admin.admins.col_expires"}}</th>
+        <th scope="col">{{t $lang "admin.admins.invite_actions"}}</th>
+      </tr></thead>
+      <tbody>
+        {{range .invites}}
+        <tr>
+          <td>{{if eq .status "pending"}}{{t $lang "admin.user_invites.status.pending"}}{{else if eq .status "used"}}{{t $lang "admin.user_invites.status.used"}}{{else if eq .status "expired"}}{{t $lang "admin.user_invites.status.expired"}}{{else}}{{t $lang "admin.user_invites.status.revoked"}}{{end}}</td>
+          <td>{{.use_count}}</td>
+          <td>{{if eq .max_uses 0}}{{t $lang "admin.admins.invite_unlimited_uses"}}{{else}}{{.max_uses}}{{end}}</td>
+          <td>{{call $.formatTimestamp .created_at "datetime-zone"}}</td>
+          <td>{{call $.formatTimestamp .expires_at "datetime-zone"}}</td>
+          <td>{{if eq .status "pending"}}<form method="post" action="{{path (printf "%s/admins/invites/%v/revoke" $ap .id)}}"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><button class="btn btn-secondary" type="submit">{{t $lang "admin.admins.invite_revoke_action"}}</button></form>{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table></div>
+    {{else}}
+    <div class="empty-state"><h3 class="empty-state-title">{{t $lang "admin.admins.invites_empty_title"}}</h3><p class="empty-state-message">{{t $lang "admin.admins.invites_empty_message"}}</p></div>
+    {{end}}
+  </section>
+{{end}}

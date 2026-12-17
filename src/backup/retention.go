@@ -1,4 +1,4 @@
-// Package backup implements backup and retention logic per AI.md PART 22
+// Package backup implements backup and retention logic per AI.md requirements
 // (Backup Retention).
 package backup
 
@@ -19,7 +19,7 @@ import (
 )
 
 // RetentionConfig controls which backups the tiered pruning sweep keeps per
-// AI.md PART 22's retention settings table.
+// AI.md requirements's retention settings table.
 type RetentionConfig struct {
 	// MaxBackups is the number of daily full backups to keep (default 1,
 	// minimum 1 - invalid values are normalized to the default).
@@ -36,14 +36,14 @@ type RetentionConfig struct {
 	MaxTotalSize string
 }
 
-// DefaultRetention returns AI.md PART 22's default retention policy: one
+// DefaultRetention returns AI.md requirements's default retention policy: one
 // daily full backup and a 10% hard size cap, with the weekly/monthly/yearly
 // tiers disabled.
 func DefaultRetention() RetentionConfig {
 	return RetentionConfig{MaxBackups: 1, MaxTotalSize: "10%"}
 }
 
-// retentionFalseyValues are the values AI.md PART 22 defines as "disabled"
+// retentionFalseyValues are the values AI.md requirements defines as "disabled"
 // for any retention setting that accepts a falsey override.
 var retentionFalseyValues = map[string]bool{
 	"0": true, "false": true, "no": true, "none": true,
@@ -56,7 +56,7 @@ func isFalseyRetentionValue(s string) bool {
 
 // Normalize substitutes the spec default for any invalid setting and returns
 // warnings for both invalid values and values that exceed the recommended
-// thresholds, matching AI.md PART 22's "warn, don't error - server must
+// thresholds, matching AI.md requirements's "warn, don't error - server must
 // start" validation rule. Warnings never block startup or
 // a save - the caller logs/returns them, the corrected config is what runs.
 func (r RetentionConfig) Normalize() (RetentionConfig, []string) {
@@ -154,7 +154,7 @@ func ParseMaxTotalSizeBytes(spec string, volumeTotalBytes int64) (int64, error) 
 // that is subject to count-based tiered retention: the date-only scheduled
 // daily full (wthr_backup_YYYY-MM-DD.tar.gz[.enc]) and the timestamped
 // manual/CLI/API backup (wthr_backup_YYYY-MM-DD_HHMMSS.tar.gz[.enc]), per
-// AI.md PART 22's "Backup Files Created" table. The date
+// AI.md requirements's "Backup Files Created" table. The date
 // comes from the filename, not the file's mtime, so classification survives
 // a restore or a copy that changes mtimes.
 var backupNamePattern = regexp.MustCompile(`^wthr_backup_(\d{4})-(\d{2})-(\d{2})(?:_\d{6})?\.tar\.gz(\.enc)?$`)
@@ -282,7 +282,7 @@ func CountBackups(backupDir string) (int, error) {
 	return len(backups), err
 }
 
-// applyRetention prunes backupDir per AI.md PART 22's tiered retention
+// applyRetention prunes backupDir per AI.md requirements's tiered retention
 // algorithm: a backup can satisfy yearly, monthly,
 // weekly, and daily tiers simultaneously, so each tier independently keeps
 // its newest N candidates and a backup survives if any tier keeps it.
@@ -339,7 +339,7 @@ func applyRetention(backupDir string, retention RetentionConfig, volumeTotalByte
 	}
 
 	// Daily/hourly incrementals are never pruned by the count-based tiers
-	// above (AI.md PART 22: "always exactly 1 file, always replaced"), but
+	// above (AI.md requirements: "always exactly 1 file, always replaced"), but
 	// they still occupy space, so the size cap pass below - the one sweep
 	// step nothing is exempt from - considers them too.
 	incrementals, incErr := listIncrementalBackups(backupDir)

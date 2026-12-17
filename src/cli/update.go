@@ -281,11 +281,7 @@ func performReleaseUpdate(release *GitHubRelease) error {
 
 	fmt.Printf(T("cli.update.downloading")+"\n", assetName, float64(assetSize)/(1024*1024))
 
-	tempBase := filepath.Join(os.TempDir(), "webappsgo")
-	if err := os.MkdirAll(tempBase, 0755); err != nil {
-		return fmt.Errorf("failed to create update temp directory: %w", err)
-	}
-	tempDir, err := os.MkdirTemp(tempBase, "wthr-")
+	tempDir, err := paths.CreateTempRunDir()
 	if err != nil {
 		return fmt.Errorf("failed to create update temp directory: %w", err)
 	}

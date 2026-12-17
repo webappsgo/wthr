@@ -1,5 +1,5 @@
 // Package metric tests verify counter/gauge/histogram recording logic and
-// Prometheus text-format output per AI.md PART 21.
+// Prometheus text-format output per AI.md requirements.
 package metric
 
 import (
@@ -283,7 +283,7 @@ func TestPrometheusTextFormat(t *testing.T) {
 	}
 }
 
-// TestClassifyDBError covers the fixed error_type label set AI.md PART 21
+// TestClassifyDBError covers the fixed error_type label set AI.md requirements
 // defines for wthr_db_errors_total: connection, timeout, constraint,
 // duplicate, other.
 func TestClassifyDBError(t *testing.T) {

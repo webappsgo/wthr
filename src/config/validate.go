@@ -7,22 +7,29 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/webappsgo/wthr/src/privilege"
 )
 
 // validateConfig checks every loaded config value and replaces invalid ones
-// with their defaults per AI.md PART 12 ("Config Validation Rule"): warn, do
+// with their defaults per AI.md requirements ("Config Validation Rule"): warn, do
 // not error - the server must always start with sane defaults. It reports
 // whether the listen port was replaced, which the caller must persist so the
 // generated port survives the next restart.
 func validateConfig(cfg *AppConfig) bool {
 	validateAuthConfig(cfg)
+	validateUserRegistration(cfg)
 	portReplaced := validateServerIdentity(cfg)
 	validateServerPublicOrigin(cfg)
+	validateServerPasswordPolicy(cfg)
+	validateServerAdminMFA(cfg)
+	validateServerIPBlock(cfg)
 	validateServerLimits(cfg)
 	validateServerSession(cfg)
 	validateServerRateLimit(cfg)
@@ -35,12 +42,68 @@ func validateConfig(cfg *AppConfig) bool {
 	validateServerTracking(cfg)
 	validateServerCache(cfg)
 	validateServerDatabase(cfg)
+	validateServerCluster(cfg)
+	validateMaintenanceSelfHealing(cfg)
 	validateServerUpdate(cfg)
 	validateServerBranding(cfg)
 	validateServerSEO(cfg)
 	validateServerLogs(cfg)
 	validateWebRobots(cfg)
 	return portReplaced
+}
+
+func validateServerAdminMFA(cfg *AppConfig) {
+	allowed := map[string]bool{"totp": true, "passkeys": true}
+	methods := cfg.Server.Security.MFA.Methods
+	seen := make(map[string]bool, len(methods))
+	valid := len(methods) > 0
+	for _, method := range methods {
+		if !allowed[method] || seen[method] {
+			valid = false
+			break
+		}
+		seen[method] = true
+	}
+	if !valid {
+		defaults := DefaultAdminMFAConfig()
+		warnConfig("invalid security.mfa.methods, using default TOTP method")
+		cfg.Server.Security.MFA.Methods = defaults.Methods
+	}
+}
+
+func validateMaintenanceSelfHealing(cfg *AppConfig) {
+	interval := strings.TrimSpace(cfg.Server.Maintenance.SelfHealing.RetryInterval)
+	if interval == "" {
+		cfg.Server.Maintenance.SelfHealing.RetryInterval = "30s"
+	} else if duration, err := ParseDuration(interval); err != nil || duration <= 0 {
+		warnConfig("invalid maintenance.self_healing.retry_interval, using default 30s")
+		cfg.Server.Maintenance.SelfHealing.RetryInterval = "30s"
+	}
+	if cfg.Server.Maintenance.SelfHealing.MaxAttempts < 0 {
+		warnConfig("invalid maintenance.self_healing.max_attempts, using default 0")
+		cfg.Server.Maintenance.SelfHealing.MaxAttempts = 0
+	}
+}
+
+func validateServerIPBlock(cfg *AppConfig) {
+	days := cfg.Server.Security.IPBlock.HistoryRetentionDays
+	if days < 1 || days > 3650 {
+		defaults := DefaultIPBlockConfig()
+		warnConfig("invalid security.ip_block.history_retention_days %d, using default %d", days, defaults.HistoryRetentionDays)
+		cfg.Server.Security.IPBlock = defaults
+	}
+}
+
+func validateServerCluster(cfg *AppConfig) {
+	value := strings.TrimSpace(cfg.Server.Cluster.PruneAfter)
+	if value == "" {
+		cfg.Server.Cluster.PruneAfter = "1h"
+		return
+	}
+	if _, ok := parseClusterPruneAfter(value); !ok {
+		warnConfig("invalid cluster.prune_after %q, using 1h", value)
+		cfg.Server.Cluster.PruneAfter = "1h"
+	}
 }
 
 func validateServerPublicOrigin(cfg *AppConfig) {
@@ -65,6 +128,20 @@ func validateAuthConfig(cfg *AppConfig) {
 	}
 }
 
+func validateUserRegistration(cfg *AppConfig) {
+	value := strings.TrimSpace(cfg.Users.Registration.InviteExpiration)
+	if value == "" {
+		cfg.Users.Registration.InviteExpiration = "7d"
+		return
+	}
+	if _, ok := parseUserInviteExpiration(value); !ok {
+		warnConfig("invalid user.registration.invite_expiration %q, using 7d", value)
+		cfg.Users.Registration.InviteExpiration = "7d"
+		return
+	}
+	cfg.Users.Registration.InviteExpiration = value
+}
+
 func validateServerNotificationWebUI(cfg *AppConfig) {
 	webui := &cfg.Server.Notifications.WebUI
 	defaults := DefaultNotificationWebUIConfig()
@@ -84,6 +161,20 @@ func validateServerLogs(cfg *AppConfig) {
 	if audit.Filename == "" || filepath.Base(audit.Filename) != audit.Filename || audit.Filename == "." || audit.Filename == ".." {
 		warnConfig("invalid server.logs.audit.filename, using %s", defaults.Filename)
 		audit.Filename = defaults.Filename
+	}
+	audit.Group = strings.TrimSpace(audit.Group)
+	if audit.Group != "" && !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,31}$`).MatchString(audit.Group) {
+		warnConfig("invalid server.logs.audit.group, treating it as unset")
+		audit.Group = ""
+	}
+	if audit.Group != "" && !privilege.StartedAsRoot() {
+		warnConfig("server.logs.audit.group is ignored outside system mode")
+		audit.Group = ""
+	} else if audit.Group != "" {
+		if _, err := user.LookupGroup(audit.Group); err != nil {
+			warnConfig("unknown server.logs.audit.group, treating it as unset")
+			audit.Group = ""
+		}
 	}
 	if audit.Format != "json" {
 		if audit.Format != "" {
@@ -119,7 +210,7 @@ func validAuditRetention(keep string) bool {
 	return err == nil && count >= 0
 }
 
-// validateServerSEO bounds the sitemap and feed limits (AI.md PART 16): an
+// validateServerSEO bounds the sitemap and feed limits (AI.md requirements): an
 // out-of-range value is replaced by its default.
 func validateServerSEO(cfg *AppConfig) {
 	seo := &cfg.Server.SEO
@@ -437,8 +528,17 @@ func validateServerUpdate(cfg *AppConfig) {
 
 // warnConfig reports a replaced config value on stderr
 func warnConfig(format string, args ...interface{}) {
-	fmt.Fprintf(os.Stderr, "Warning: "+format+"\n", args...)
+	message := fmt.Sprintf(format, args...)
+	if match := configWarningKey.FindStringSubmatch(message); len(match) == 2 {
+		if file, line := ConfigSourceLine(match[1]); line > 0 {
+			fmt.Fprintf(os.Stderr, "Warning: %s:%d: %s: %s\n", file, line, match[1], message)
+			return
+		}
+	}
+	fmt.Fprintf(os.Stderr, "Warning: %s\n", message)
 }
+
+var configWarningKey = regexp.MustCompile(`invalid ([a-zA-Z0-9_.]+)`)
 
 // validateServerIdentity validates port, base URL, mode, and route prefixes.
 // It reports whether the port was replaced.
@@ -450,7 +550,7 @@ func validateServerIdentity(cfg *AppConfig) bool {
 	}
 	if !isValidPortValue(cfg.Server.Port) {
 		p := randomPort()
-		warnConfig("invalid port %v, using random port %d", cfg.Server.Port, p)
+		warnConfig("invalid server.port %v, using random port %d", cfg.Server.Port, p)
 		cfg.Server.Port = p
 		portReplaced = true
 	}
@@ -486,7 +586,7 @@ func validServerAddress(raw string) bool {
 }
 
 // isValidPortValue reports whether a configured port is usable. A port may be
-// an int or a "http,https" dual-port string per AI.md PART 5.
+// an int or a "http,https" dual-port string per AI.md requirements.
 func isValidPortValue(v interface{}) bool {
 	switch p := v.(type) {
 	case int:
@@ -508,7 +608,7 @@ func isValidPortValue(v interface{}) bool {
 	}
 }
 
-// normalizeBaseURL applies the AI.md PART 12 base URL rules: empty is "/",
+// normalizeBaseURL applies the AI.md requirements base URL rules: empty is "/",
 // a leading slash is required, and the trailing slash is stripped.
 func normalizeBaseURL(raw string) string {
 	b := strings.TrimSpace(raw)
@@ -529,18 +629,30 @@ func normalizeBaseURL(raw string) string {
 func validateServerLimits(cfg *AppConfig) {
 	defaults := DefaultLimitsConfig()
 	limits := &cfg.Server.Limits
+	if limits.MaxActiveRequests != nil {
+		if value, ok := parseActiveRequestOverride(limits.MaxActiveRequests); !ok || value < 1 || value > 65536 {
+			warnConfig("invalid limit.max_active_requests %v, using CPU-scaled default %d", limits.MaxActiveRequests, defaultMaxActiveRequests())
+			limits.MaxActiveRequests = nil
+		} else {
+			limits.MaxActiveRequests = value
+		}
+	}
 
+	if _, err := parseRequestBodySize(limits.MaxBodySize); err != nil {
+		warnConfig("invalid limit.max_body_size %q, using default %q", limits.MaxBodySize, defaults.MaxBodySize)
+		limits.MaxBodySize = defaults.MaxBodySize
+	}
 	for _, field := range []struct {
 		name  string
 		value *string
 		def   string
 	}{
-		{"limits.max_body_size", &limits.MaxBodySize, defaults.MaxBodySize},
-		{"limits.read_timeout", &limits.ReadTimeout, defaults.ReadTimeout},
-		{"limits.write_timeout", &limits.WriteTimeout, defaults.WriteTimeout},
-		{"limits.idle_timeout", &limits.IdleTimeout, defaults.IdleTimeout},
+		{"limit.read_timeout", &limits.ReadTimeout, defaults.ReadTimeout},
+		{"limit.write_timeout", &limits.WriteTimeout, defaults.WriteTimeout},
+		{"limit.idle_timeout", &limits.IdleTimeout, defaults.IdleTimeout},
 	} {
-		if strings.TrimSpace(*field.value) == "" {
+		parsed, err := time.ParseDuration(strings.TrimSpace(*field.value))
+		if err != nil || parsed <= 0 {
 			warnConfig("invalid %s %q, using default %q", field.name, *field.value, field.def)
 			*field.value = field.def
 		}
@@ -555,6 +667,28 @@ func validateServerLimits(cfg *AppConfig) {
 	if len(cfg.Server.Compression.Types) == 0 {
 		cfg.Server.Compression.Types = DefaultCompressionConfig().Types
 	}
+}
+
+func parseRequestBodySize(raw string) (int64, error) {
+	value := strings.ToUpper(strings.TrimSpace(raw))
+	units := []struct {
+		suffix string
+		factor int64
+	}{
+		{"GIB", 1 << 30}, {"GB", 1_000_000_000}, {"G", 1 << 30},
+		{"MIB", 1 << 20}, {"MB", 1 << 20}, {"M", 1 << 20},
+		{"KIB", 1 << 10}, {"KB", 1 << 10}, {"K", 1 << 10}, {"B", 1},
+	}
+	for _, unit := range units {
+		if strings.HasSuffix(value, unit.suffix) {
+			count, err := strconv.ParseInt(strings.TrimSpace(strings.TrimSuffix(value, unit.suffix)), 10, 64)
+			if err != nil || count < 1 || count > int64((1<<63-1)/unit.factor) {
+				return 0, fmt.Errorf("invalid size")
+			}
+			return count * unit.factor, nil
+		}
+	}
+	return 0, fmt.Errorf("size requires a unit")
 }
 
 // validateServerSession validates the admin and user session settings
@@ -577,7 +711,7 @@ func validateServerSession(cfg *AppConfig) {
 		cfg.Server.Session.Secure = defaults.Secure
 	}
 
-	// AI.md PART 12: session cookies are never readable from JavaScript
+	// AI.md requirements: session cookies are never readable from JavaScript
 	cfg.Server.Session.HTTPOnly = true
 }
 
@@ -587,11 +721,11 @@ func validateSessionRole(role *SessionRoleConfig, def SessionRoleConfig, name st
 		warnConfig("invalid session.%s.cookie_name %q, using default %q", name, role.CookieName, def.CookieName)
 		role.CookieName = def.CookieName
 	}
-	if strings.TrimSpace(role.MaxAge) == "" {
+	if duration, err := ParseDuration(strings.TrimSpace(role.MaxAge)); err != nil || duration <= 0 {
 		warnConfig("invalid session.%s.max_age %q, using default %q", name, role.MaxAge, def.MaxAge)
 		role.MaxAge = def.MaxAge
 	}
-	if strings.TrimSpace(role.IdleTimeout) == "" {
+	if duration, err := ParseDuration(strings.TrimSpace(role.IdleTimeout)); err != nil || duration <= 0 {
 		warnConfig("invalid session.%s.idle_timeout %q, using default %q", name, role.IdleTimeout, def.IdleTimeout)
 		role.IdleTimeout = def.IdleTimeout
 	}
@@ -602,28 +736,35 @@ func validateServerRateLimit(cfg *AppConfig) {
 	defaults := DefaultRateLimitConfig()
 	rl := &cfg.Server.RateLimit
 
-	validateRateLimitBucket(&rl.Read, defaults.Read, "rate_limit.read")
-	validateRateLimitBucket(&rl.Write, defaults.Write, "rate_limit.write")
-	validateRateLimitBucket(&rl.Health, defaults.Health, "rate_limit.health")
-	validateRateLimitBucket(&rl.Strict, defaults.Strict, "rate_limit.strict")
-	validateRateLimitBucket(&rl.AuthFailures, defaults.AuthFailures, "rate_limit.auth_failures")
-	validateRateLimitBucket(&rl.Auth.Login, defaults.Auth.Login, "rate_limit.auth.login")
-	validateRateLimitBucket(&rl.Auth.PasswordReset, defaults.Auth.PasswordReset, "rate_limit.auth.password_reset")
-	validateRateLimitBucket(&rl.Auth.Registration, defaults.Auth.Registration, "rate_limit.auth.registration")
+	validateRateLimitBucket(&rl.Read, defaults.Read, "limit.read")
+	validateRateLimitBucket(&rl.Write, defaults.Write, "limit.write")
+	validateRateLimitBucket(&rl.Health, defaults.Health, "limit.health")
+	validateRateLimitBucket(&rl.Strict, defaults.Strict, "limit.strict")
+	validateRateLimitBucket(&rl.AuthFailures.RateLimitBucket, defaults.AuthFailures.RateLimitBucket, "limit.auth_failures")
+	validateRateLimitCount(&rl.AuthFailures.PrefixRequests, defaults.AuthFailures.PrefixRequests, "limit.auth_failures.prefix_requests")
+	validateRateLimitCount(&rl.AuthFailures.GlobalRequests, defaults.AuthFailures.GlobalRequests, "limit.auth_failures.global_requests")
+	validateRateLimitBucket(&rl.FileUpload, defaults.FileUpload, "limit.file_upload")
 
-	if rl.GlobalBurst < 1 {
-		warnConfig("invalid rate_limit.global_burst %d, using default %d", rl.GlobalBurst, defaults.GlobalBurst)
+	if rl.GlobalBurst < 1 || rl.GlobalBurst > 1000000 {
+		warnConfig("invalid limit.global_burst %d, using default %d", rl.GlobalBurst, defaults.GlobalBurst)
 		rl.GlobalBurst = defaults.GlobalBurst
+	}
+}
+
+func validateRateLimitCount(value *int, def int, name string) {
+	if *value < 1 || *value > 1000000 {
+		warnConfig("invalid %s %d, using default %d", name, *value, def)
+		*value = def
 	}
 }
 
 // validateRateLimitBucket validates one sliding-window limit
 func validateRateLimitBucket(bucket *RateLimitBucket, def RateLimitBucket, name string) {
-	if bucket.Requests < 1 {
+	if bucket.Requests < 1 || bucket.Requests > 1000000 {
 		warnConfig("invalid %s.requests %d, using default %d", name, bucket.Requests, def.Requests)
 		bucket.Requests = def.Requests
 	}
-	if bucket.Window < 1 {
+	if bucket.Window < 1 || bucket.Window > 86400 {
 		warnConfig("invalid %s.window %d, using default %d", name, bucket.Window, def.Window)
 		bucket.Window = def.Window
 	} else if int64(bucket.Window) > int64((time.Duration(1<<63-1))/time.Second) {
@@ -642,7 +783,7 @@ func validateServerI18n(cfg *AppConfig) {
 		cfg.Server.I18n.DefaultLanguage = defaults.DefaultLanguage
 	}
 
-	// AI.md PART 31: the operator may narrow the list but never below the required six
+	// AI.md requirements: the operator may narrow the list but never below the required six
 	enabled := make(map[string]bool, len(cfg.Server.I18n.AvailableLanguages))
 	for _, lang := range cfg.Server.I18n.AvailableLanguages {
 		enabled[strings.ToLower(strings.TrimSpace(lang))] = true
@@ -654,7 +795,7 @@ func validateServerI18n(cfg *AppConfig) {
 		}
 	}
 
-	// AI.md PART 31: an unsupported default language silently falls back to
+	// AI.md requirements: an unsupported default language silently falls back to
 	// English rather than erroring
 	found := false
 	for _, lang := range cfg.Server.I18n.AvailableLanguages {
@@ -670,7 +811,7 @@ func validateServerI18n(cfg *AppConfig) {
 	}
 }
 
-// validateServerPages validates the contact captcha settings (AI.md PART 16 "Captcha providers")
+// validateServerPages validates the contact captcha settings (AI.md requirements "Captcha providers")
 func validateServerPages(cfg *AppConfig) {
 	c := &cfg.Server.Pages.Contact
 	switch c.Captcha {
@@ -772,9 +913,13 @@ func validateServerCache(cfg *AppConfig) {
 
 	if rawURL := strings.TrimSpace(c.URL); rawURL != "" {
 		u, err := url.Parse(rawURL)
-		if err != nil || u.Hostname() == "" || (u.Scheme != "redis" && u.Scheme != "rediss" && u.Scheme != "valkey") {
+		validScheme := err == nil && (u.Scheme == "redis" || u.Scheme == "rediss" || u.Scheme == "valkey" || u.Scheme == "valkeys" || u.Scheme == "unix")
+		validEndpoint := err == nil && (u.Scheme == "unix" && strings.HasPrefix(u.Path, "/") || u.Scheme != "unix" && u.Hostname() != "")
+		if !validScheme || !validEndpoint {
 			warnConfig("invalid cache.url, using host and port settings")
 			c.URL = defaults.URL
+		} else {
+			c.Type = cacheTypeFromURL(rawURL)
 		}
 	}
 
@@ -943,7 +1088,7 @@ func validLibSQLURL(raw string) bool {
 	return true
 }
 
-// reservedAdminPaths are route segments an admin_path may never take (AI.md PART 17).
+// reservedAdminPaths are route segments an admin_path may never take (AI.md requirements).
 // DefaultAdminPath is deliberately absent: the revert-on-error fallback depends on it.
 var reservedAdminPaths = map[string]bool{
 	"api": true, "health": true, "healthz": true, "metrics": true, "version": true,

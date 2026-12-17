@@ -25,15 +25,12 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
 
-type complianceStandard struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled"`
-}
+type complianceStandard = serverroute.ComplianceStandard
 
 var complianceStandardNames = []struct{ id, name string }{
 	{"gdpr", "General Data Protection Regulation"}, {"ccpa", "California Consumer Privacy Act"},
@@ -118,19 +115,17 @@ func listComplianceStandards(cfg *config.AppConfig) []complianceStandard {
 // GetComplianceStatus returns the same status representation used by the admin page.
 func GetComplianceStatus(w http.ResponseWriter, r *http.Request) {
 	cfg := config.GetGlobalConfig()
-	status := evaluateCompliance(cfg)
+	status := localizeComplianceAssessment(r, evaluateCompliance(cfg))
 	breaches, err := (&model.BreachModel{Store: database.GetServerStore()}).List()
 	if err != nil {
 		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", "Compliance status is unavailable")
 		return
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"standards": listComplianceStandards(cfg), "assessment": status, "breach_count": len(breaches)})
+	RespondSuccess(w, r, "", serverroute.ComplianceStatusResponse{Standards: localizeComplianceStandards(r, listComplianceStandards(cfg)), Assessment: status, BreachCount: len(breaches)})
 }
 
 func GenerateComplianceReport(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Standard string `json:"standard"`
-	}
+	var body serverroute.ComplianceReportRequest
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		dec := json.NewDecoder(r.Body)
@@ -156,7 +151,7 @@ func GenerateComplianceReport(w http.ResponseWriter, r *http.Request) {
 	}
 	generated := time.Now().UTC()
 	id := uuid.NewString()
-	payload, err := json.Marshal(complianceReportRequest{Standard: body.Standard})
+	payload, err := json.Marshal(complianceReportRequest(body))
 	if err == nil {
 		_, err = database.GetServerStore().ExecContext(context.Background(), `INSERT INTO compliance_reports (id,status,requested_by,created_at,payload) VALUES (?,'queued',?,?,?)`, id, AdminUsername(r), generated.Format(time.RFC3339Nano), payload)
 	}
@@ -166,7 +161,7 @@ func GenerateComplianceReport(w http.ResponseWriter, r *http.Request) {
 	}
 	logComplianceEvent(r, "compliance.report_generated", map[string]interface{}{"report_id": id, "standards": len(standards), "actor": AdminUsername(r)})
 	w.WriteHeader(http.StatusAccepted)
-	writeJSON(w, http.StatusAccepted, APIResponse{OK: true, Data: map[string]interface{}{"report_id": id, "status": "queued", "status_url": complianceAPIPath(r, "/compliance/report/"+id)}})
+	writeJSON(w, http.StatusAccepted, APIResponse{OK: true, Data: serverroute.ComplianceReportQueuedResponse{ReportID: id, Status: "queued", StatusURL: complianceAPIPath(r, "/compliance/report/"+id)}})
 }
 
 func GetComplianceReport(w http.ResponseWriter, r *http.Request) {
@@ -186,8 +181,20 @@ func GetComplianceReport(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "2")
 		w.WriteHeader(http.StatusAccepted)
 		if !middleware.IsAdminFrontendPath(r.URL.Path) {
-			writeJSON(w, http.StatusAccepted, APIResponse{OK: true, Data: map[string]interface{}{"report_id": id, "status": status}})
+			writeJSON(w, http.StatusAccepted, APIResponse{OK: true, Data: serverroute.ComplianceReportStatusResponse{ReportID: id, Status: status}})
 		}
+		return
+	}
+	var snapshot serverroute.ComplianceReportSnapshot
+	if err := json.Unmarshal(payload, &snapshot); err != nil {
+		RespondError(w, r, 500, "DATABASE_ERROR", "Compliance report unavailable")
+		return
+	}
+	snapshot.Standards = localizeComplianceAssessment(r, snapshot.Standards)
+	snapshot.Findings = localizeComplianceFindings(r, snapshot.Findings)
+	payload, err = json.Marshal(snapshot)
+	if err != nil {
+		RespondError(w, r, 500, "DATABASE_ERROR", "Compliance report unavailable")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -196,9 +203,7 @@ func GetComplianceReport(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(append(payload, '\n'))
 }
 
-type complianceReportRequest struct {
-	Standard string `json:"standard"`
-}
+type complianceReportRequest = serverroute.ComplianceReportRequest
 
 func enabledComplianceStandards(cfg *config.AppConfig, standard string) []model.ComplianceStandardStatus {
 	selected := []model.ComplianceStandardStatus{}
@@ -217,7 +222,7 @@ func marshalComplianceReportSnapshot(id string, generated time.Time, standards [
 		scores[standard.Standard] = standard.Score
 		findings = append(findings, standard.Findings...)
 	}
-	return json.Marshal(map[string]interface{}{"id": id, "generated_at": generated.UTC(), "standards": standards, "scores": scores, "findings": findings})
+	return json.Marshal(serverroute.ComplianceReportSnapshot{ID: id, GeneratedAt: generated.UTC(), Standards: standards, Scores: scores, Findings: findings})
 }
 
 // ProcessComplianceReports evaluates queued requests and commits each immutable
@@ -332,30 +337,21 @@ func ListComplianceAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = rows.Close() }()
-	type auditItem struct {
-		ID             string         `json:"id"`
-		Timestamp      string         `json:"timestamp"`
-		ActorType      string         `json:"actor_type"`
-		ActorID        string         `json:"actor_id,omitempty"`
-		Action         string         `json:"event"`
-		ResourceType   string         `json:"resource_type"`
-		ResourceID     string         `json:"resource_id"`
-		SourceIP       sql.NullString `json:"-"`
-		UserAgent      sql.NullString `json:"-"`
-		Status         string         `json:"status"`
-		SourceIPValue  string         `json:"source_ip"`
-		UserAgentValue string         `json:"user_agent"`
+	type auditRow struct {
+		item     serverroute.ComplianceAuditEvent
+		sourceIP sql.NullString
+		agent    sql.NullString
 	}
-	items := []auditItem{}
+	items := []serverroute.ComplianceAuditEvent{}
 	for rows.Next() {
-		var item auditItem
-		if err := rows.Scan(&item.ID, &item.Timestamp, &item.ActorType, &item.ActorID, &item.Action, &item.ResourceType, &item.ResourceID, &item.SourceIP, &item.UserAgent, &item.Status); err != nil {
+		var row auditRow
+		if err := rows.Scan(&row.item.ID, &row.item.Timestamp, &row.item.ActorType, &row.item.ActorID, &row.item.Event, &row.item.ResourceType, &row.item.ResourceID, &row.sourceIP, &row.agent, &row.item.Status); err != nil {
 			RespondError(w, r, 500, "DATABASE_ERROR", "Compliance audit records unavailable")
 			return
 		}
-		item.SourceIPValue = item.SourceIP.String
-		item.UserAgentValue = item.UserAgent.String
-		items = append(items, item)
+		row.item.SourceIP = row.sourceIP.String
+		row.item.UserAgent = row.agent.String
+		items = append(items, row.item)
 	}
 	if err := rows.Err(); err != nil {
 		RespondError(w, r, 500, "DATABASE_ERROR", "Compliance audit records unavailable")
@@ -370,15 +366,32 @@ func ListComplianceAudit(w http.ResponseWriter, r *http.Request) {
 		last := items[len(items)-1]
 		nextCursor = base64.RawURLEncoding.EncodeToString([]byte(last.Timestamp + "|" + last.ID))
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"events": items, "next_cursor": nextCursor})
+	RespondSuccess(w, r, "", serverroute.ComplianceAuditResponse{Events: items, NextCursor: nextCursor})
 }
 
 func SaveComplianceStandardForm(w http.ResponseWriter, r *http.Request) {
-	_ = r.ParseForm()
+	if err := r.ParseForm(); err != nil {
+		renderAdminCompliance(w, r, http.StatusBadRequest, "errors.admin.compliance.invalid_breach_request", nil)
+		return
+	}
+	for field := range r.PostForm {
+		if field != "csrf_token" && field != "standard" && field != "enabled" {
+			renderAdminCompliance(w, r, http.StatusUnprocessableEntity, "errors.admin.compliance.invalid_breach_request", complianceFormValues(r))
+			return
+		}
+	}
 	standard := strings.TrimSpace(r.PostFormValue("standard"))
 	value := r.PostFormValue("enabled")
-	enabled := value == "true" || value == "on" || value == "1"
+	if !validComplianceStandard(standard) || (value != "true" && value != "false") {
+		renderAdminCompliance(w, r, http.StatusUnprocessableEntity, "errors.admin.compliance.invalid_breach_request", complianceFormValues(r))
+		return
+	}
+	enabled := value == "true"
 	cfg := config.GetGlobalConfig()
+	if cfg == nil {
+		renderAdminCompliance(w, r, http.StatusInternalServerError, "errors.common.internal_error", complianceFormValues(r))
+		return
+	}
 	old := complianceEnabled(cfg, standard)
 	var next config.AppConfig
 	raw, err := yaml.Marshal(cfg)
@@ -386,14 +399,12 @@ func SaveComplianceStandardForm(w http.ResponseWriter, r *http.Request) {
 		err = yaml.Unmarshal(raw, &next)
 	}
 	if err != nil || !setComplianceEnabled(&next, standard, enabled) {
-		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, adminPagePath(r, "/compliance"), http.StatusSeeOther)
+		renderAdminCompliance(w, r, http.StatusUnprocessableEntity, "errors.admin.compliance.invalid_breach_request", complianceFormValues(r))
 		return
 	}
 	if old != enabled {
 		if err := config.SaveComplianceConfig(&next); err != nil {
-			SetFlash(w, r, "error", "flash.settings_save_failed")
-			http.Redirect(w, r, adminPagePath(r, "/compliance"), http.StatusSeeOther)
+			renderAdminCompliance(w, r, http.StatusInternalServerError, "errors.common.internal_error", complianceFormValues(r))
 			return
 		}
 		config.SetGlobalConfig(&next)
@@ -404,23 +415,33 @@ func SaveComplianceStandardForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func GenerateComplianceReportForm(w http.ResponseWriter, r *http.Request) {
-	_ = r.ParseForm()
+	if err := r.ParseForm(); err != nil {
+		renderAdminCompliance(w, r, http.StatusBadRequest, "errors.admin.compliance.invalid_breach_request", nil)
+		return
+	}
+	for field := range r.PostForm {
+		if field != "csrf_token" && field != "standard" {
+			renderAdminCompliance(w, r, http.StatusUnprocessableEntity, "errors.admin.compliance.invalid_breach_request", complianceFormValues(r))
+			return
+		}
+	}
 	standard := strings.TrimSpace(r.PostFormValue("standard"))
 	cfg := config.GetGlobalConfig()
 	if (standard != "" && (!validComplianceStandard(standard) || !complianceEnabled(cfg, standard))) || len(enabledComplianceStandards(cfg, standard)) == 0 {
-		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, adminPagePath(r, "/compliance"), http.StatusSeeOther)
+		renderAdminCompliance(w, r, http.StatusUnprocessableEntity, "errors.admin.compliance.invalid_breach_request", complianceFormValues(r))
 		return
 	}
 	generated := time.Now().UTC()
 	id := uuid.NewString()
 	payload, err := json.Marshal(complianceReportRequest{Standard: standard})
-	if err == nil {
-		_, err = database.GetServerStore().ExecContext(r.Context(), `INSERT INTO compliance_reports (id,status,requested_by,created_at,payload) VALUES (?,'queued',?,?,?)`, id, AdminUsername(r), generated.Format(time.RFC3339Nano), payload)
+	store := database.GetServerStore()
+	if store == nil {
+		err = fmt.Errorf("server database unavailable")
+	} else if err == nil {
+		_, err = store.ExecContext(r.Context(), `INSERT INTO compliance_reports (id,status,requested_by,created_at,payload) VALUES (?,'queued',?,?,?)`, id, AdminUsername(r), generated.Format(time.RFC3339Nano), payload)
 	}
 	if err != nil {
-		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, adminPagePath(r, "/compliance"), http.StatusSeeOther)
+		renderAdminCompliance(w, r, http.StatusInternalServerError, "errors.common.internal_error", complianceFormValues(r))
 		return
 	}
 	logComplianceEvent(r, "compliance.report_generated", map[string]interface{}{"report_id": id, "standards": len(enabledComplianceStandards(cfg, standard)), "actor": AdminUsername(r)})
@@ -428,15 +449,12 @@ func GenerateComplianceReportForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func GetComplianceStandards(w http.ResponseWriter, r *http.Request) {
-	RespondSuccess(w, r, "", map[string]interface{}{"standards": listComplianceStandards(config.GetGlobalConfig())})
+	RespondSuccess(w, r, "", serverroute.ComplianceStandardsResponse{Standards: listComplianceStandards(config.GetGlobalConfig())})
 }
 
 func PatchComplianceStandard(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	var body struct {
-		Standard string `json:"standard"`
-		Enabled  *bool  `json:"enabled"`
-	}
+	var body serverroute.ComplianceStandardPatch
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil || body.Enabled == nil || dec.Decode(&struct{}{}) != io.EOF {
@@ -467,29 +485,94 @@ func PatchComplianceStandard(w http.ResponseWriter, r *http.Request) {
 		config.SetGlobalConfig(&next)
 		logComplianceEvent(r, "compliance.standard_"+map[bool]string{true: "enabled", false: "disabled"}[*body.Enabled], map[string]interface{}{"standard": standard, "previous": old, "enabled": *body.Enabled, "actor": AdminUsername(r)})
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"standard": standard, "enabled": *body.Enabled})
+	RespondSuccess(w, r, "", serverroute.ComplianceStandardResponse{Standard: standard, Enabled: *body.Enabled})
 }
 
 func ShowAdminCompliance(w http.ResponseWriter, r *http.Request) {
+	renderAdminCompliance(w, r, http.StatusOK, "", nil)
+}
+
+func complianceFormValues(r *http.Request) map[string]string {
+	return map[string]string{"standard": strings.TrimSpace(r.PostFormValue("standard")), "enabled": r.PostFormValue("enabled")}
+}
+
+func renderAdminCompliance(w http.ResponseWriter, r *http.Request, status int, errorKey string, values map[string]string) {
+	formActive := values != nil
 	cfg := config.GetGlobalConfig()
 	breaches, err := (&model.BreachModel{Store: database.GetServerStore()}).List()
 	if err != nil {
-		http.Error(w, Translate(r, "errors.internal"), http.StatusInternalServerError)
-		return
+		if status == http.StatusOK {
+			status = http.StatusInternalServerError
+			errorKey = "errors.common.internal_error"
+		} else {
+			http.Error(w, Translate(r, "errors.common.internal_error"), http.StatusInternalServerError)
+			return
+		}
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_compliance.tmpl", AdminTemplateData(r, map[string]interface{}{
-		"title": "Compliance", "page": "compliance", "standards": listComplianceStandards(cfg), "assessment": evaluateCompliance(cfg), "breaches": breaches,
-		"adminPath": adminPagePath(r, ""), "flash": TakeFlash(w, r),
+	if values == nil {
+		values = map[string]string{}
+	}
+	middleware.RenderHTML(w, r, status, "admin/admin_compliance.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"title": "Compliance", "page": "compliance", "standards": localizeComplianceStandards(r, listComplianceStandards(cfg)), "assessment": localizeComplianceAssessment(r, evaluateCompliance(cfg)), "breaches": breaches,
+		"adminPath": adminPagePath(r, ""), "flash": TakeFlash(w, r), "form_error": errorKey,
+		"form_active": formActive, "form_standard": values["standard"], "form_enabled": values["enabled"],
 	}))
+}
+
+func localizeComplianceStandards(r *http.Request, standards []complianceStandard) []complianceStandard {
+	localized := make([]complianceStandard, len(standards))
+	copy(localized, standards)
+	for index := range localized {
+		localized[index].Name = Translate(r, "admin.compliance.standard."+localized[index].ID)
+	}
+	return localized
+}
+
+func localizeComplianceAssessment(r *http.Request, assessment []model.ComplianceStandardStatus) []model.ComplianceStandardStatus {
+	localized := make([]model.ComplianceStandardStatus, len(assessment))
+	copy(localized, assessment)
+	for standardIndex := range localized {
+		localized[standardIndex].Controls = append([]model.ComplianceControl(nil), localized[standardIndex].Controls...)
+		for controlIndex := range localized[standardIndex].Controls {
+			control := &localized[standardIndex].Controls[controlIndex]
+			control.Requirement = translateComplianceAssessmentText(r, "requirement", control.Requirement)
+			control.Evidence = translateComplianceAssessmentText(r, "evidence", control.Evidence)
+			control.Remediation = translateComplianceAssessmentText(r, "remediation", control.Remediation)
+		}
+		localized[standardIndex].Findings = localizeComplianceFindings(r, localized[standardIndex].Findings)
+	}
+	return localized
+}
+
+func localizeComplianceFindings(r *http.Request, findings []model.ComplianceFinding) []model.ComplianceFinding {
+	localized := make([]model.ComplianceFinding, len(findings))
+	copy(localized, findings)
+	for index := range localized {
+		localized[index].Evidence = translateComplianceAssessmentText(r, "evidence", localized[index].Evidence)
+		localized[index].Remediation = translateComplianceAssessmentText(r, "remediation", localized[index].Remediation)
+	}
+	return localized
+}
+
+func translateComplianceAssessmentText(r *http.Request, field, value string) string {
+	if value == "" {
+		return value
+	}
+	key := "admin.compliance.assessment." + field + "." + normalizeControlID(value)
+	translated := Translate(r, key)
+	if translated == key {
+		return value
+	}
+	return translated
 }
 
 func ShowAdminComplianceBreaches(w http.ResponseWriter, r *http.Request) {
 	breaches, err := (&model.BreachModel{Store: database.GetServerStore()}).List()
 	if err != nil {
-		http.Error(w, Translate(r, "errors.internal"), http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.common.internal_error"), http.StatusInternalServerError)
 		return
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_compliance_breaches.tmpl", AdminTemplateData(r, map[string]interface{}{"title": "Data Breaches", "page": "compliance", "breaches": breaches, "adminPath": adminPagePath(r, ""), "flash": TakeFlash(w, r)}))
+	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_compliance_breaches.tmpl", AdminTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.data_breaches"), "page": "compliance", "breaches": breaches, "adminPath": adminPagePath(r, ""), "flash": TakeFlash(w, r)}))
 }
 
 func ShowAdminComplianceBreach(w http.ResponseWriter, r *http.Request) {
@@ -499,7 +582,7 @@ func ShowAdminComplianceBreach(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	counts, _ := (&model.BreachModel{Store: database.GetServerStore()}).NotificationCounts(b.ID)
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_compliance_breach.tmpl", AdminTemplateData(r, map[string]interface{}{"title": "Breach Detail", "page": "compliance", "breach": b, "notificationCounts": counts, "standards": listComplianceStandards(config.GetGlobalConfig()), "adminPath": adminPagePath(r, ""), "flash": TakeFlash(w, r)}))
+	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_compliance_breach.tmpl", AdminTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.breach_detail"), "page": "compliance", "breach": b, "notificationCounts": counts, "standards": listComplianceStandards(config.GetGlobalConfig()), "adminPath": adminPagePath(r, ""), "flash": TakeFlash(w, r)}))
 }
 
 func ShowAdminComplianceInvestigate(w http.ResponseWriter, r *http.Request) {
@@ -508,7 +591,7 @@ func ShowAdminComplianceInvestigate(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_compliance_investigate.tmpl", AdminTemplateData(r, map[string]interface{}{"title": "Investigate Breach", "page": "compliance", "breach": b, "adminPath": adminPagePath(r, ""), "flash": TakeFlash(w, r)}))
+	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_compliance_investigate.tmpl", AdminTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.investigate_breach"), "page": "compliance", "breach": b, "adminPath": adminPagePath(r, ""), "flash": TakeFlash(w, r)}))
 }
 
 func ReportAdminBreach(w http.ResponseWriter, r *http.Request) {
@@ -518,12 +601,13 @@ func ReportAdminBreach(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	standard := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("authority")))
+	query := serverroute.ComplianceBreachReportRequest{Authority: r.URL.Query().Get("authority"), Format: r.URL.Query().Get("format")}
+	standard := strings.ToLower(strings.TrimSpace(query.Authority))
 	if !validComplianceStandard(standard) || !complianceEnabled(config.GetGlobalConfig(), standard) {
 		RespondError(w, r, http.StatusUnprocessableEntity, "AUTHORITY_NOT_ENABLED", "Select an enabled compliance standard")
 		return
 	}
-	format := strings.ToLower(r.URL.Query().Get("format"))
+	format := strings.ToLower(query.Format)
 	if format == "" {
 		format = "json"
 	}
@@ -536,7 +620,7 @@ func ReportAdminBreach(w http.ResponseWriter, r *http.Request) {
 		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", "Breach report unavailable")
 		return
 	}
-	report := map[string]interface{}{"breach_id": b.ID, "standard": standard, "generated_at": time.Now().UTC(), "severity": b.Severity, "type": b.Type, "summary": b.Summary, "description": b.Description, "occurred_at": b.OccurredAt, "discovered_at": b.DiscoveredAt, "notify_deadline": b.NotifyDeadline, "affected_count": b.AffectedCount, "affected_data": b.AffectedData, "containment": b.Containment, "root_cause": b.RootCause, "remediation": b.Remediation, "notifications": counts, "timeline": b.Timeline}
+	report := serverroute.ComplianceBreachAuthorityReport{BreachID: b.ID, Standard: standard, GeneratedAt: time.Now().UTC(), Severity: b.Severity, Type: b.Type, Summary: b.Summary, Description: b.Description, OccurredAt: b.OccurredAt, DiscoveredAt: b.DiscoveredAt, NotifyDeadline: b.NotifyDeadline, AffectedCount: b.AffectedCount, AffectedData: b.AffectedData, Containment: b.Containment, RootCause: b.RootCause, Remediation: b.Remediation, Notifications: counts, Timeline: b.Timeline}
 	logComplianceEvent(r, "compliance.breach_report_generated", map[string]interface{}{"breach_id": b.ID, "standard": standard, "format": format, "actor": AdminUsername(r)})
 	var content []byte
 	if format == "json" {
@@ -563,7 +647,7 @@ func ListComplianceBreaches(w http.ResponseWriter, r *http.Request) {
 		RespondError(w, r, 500, "DATABASE_ERROR", "Could not list breaches")
 		return
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"breaches": items})
+	RespondSuccess(w, r, "", serverroute.ComplianceBreachListResponse{Breaches: items})
 }
 
 func GetComplianceBreach(w http.ResponseWriter, r *http.Request) {
@@ -576,26 +660,15 @@ func GetComplianceBreach(w http.ResponseWriter, r *http.Request) {
 		RespondError(w, r, 500, "DATABASE_ERROR", "Could not load breach")
 		return
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"breach": b})
+	RespondSuccess(w, r, "", serverroute.ComplianceBreachResponse{Breach: b})
 }
 
 func CreateComplianceBreach(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		OccurredAt      time.Time `json:"occurred_at"`
-		DiscoveredAt    time.Time `json:"discovered_at"`
-		Severity        string    `json:"severity"`
-		Type            string    `json:"type"`
-		Summary         string    `json:"summary"`
-		Description     string    `json:"description"`
-		AffectedData    []string  `json:"affected_data"`
-		AffectedCount   int       `json:"affected_count"`
-		DetectionMethod string    `json:"detection_method"`
-		Containment     string    `json:"containment"`
-	}
+	var body serverroute.ComplianceBreachCreateRequest
 	if isHTMLForm(r) {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, "Invalid breach request", http.StatusBadRequest)
+			http.Error(w, Translate(r, "errors.admin.compliance.invalid_breach_request"), http.StatusBadRequest)
 			return
 		}
 		body.Severity = r.FormValue("severity")
@@ -621,7 +694,7 @@ func CreateComplianceBreach(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := validateNewBreach(body.Severity, body.Type, body.Summary, body.Description, body.AffectedData, body.AffectedCount, body.DetectionMethod, body.OccurredAt, body.DiscoveredAt); err != nil {
-		RespondError(w, r, 422, "INVALID_INPUT", err.Error())
+		RespondValidationError(w, r, http.StatusUnprocessableEntity, ErrInvalidInput, err)
 		return
 	}
 	cfg := config.GetGlobalConfig()
@@ -647,19 +720,14 @@ func CreateComplianceBreach(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
-	writeJSON(w, http.StatusCreated, APIResponse{OK: true, Data: map[string]interface{}{"id": b.ID, "status": b.Status, "breach": b}})
+	writeJSON(w, http.StatusCreated, APIResponse{OK: true, Data: serverroute.ComplianceBreachCreatedResponse{ID: b.ID, Status: b.Status}})
 }
 
 func PatchComplianceBreach(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Status      *model.BreachStatus `json:"status"`
-		Containment *string             `json:"containment"`
-		RootCause   *string             `json:"root_cause"`
-		Remediation *string             `json:"remediation"`
-	}
+	var body serverroute.ComplianceBreachPatch
 	if isHTMLForm(r) {
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, "Invalid breach update", http.StatusBadRequest)
+			http.Error(w, Translate(r, "errors.admin.compliance.invalid_breach_update"), http.StatusBadRequest)
 			return
 		}
 		if v := strings.TrimSpace(r.FormValue("status")); v != "" {
@@ -701,15 +769,11 @@ func PatchComplianceBreach(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, adminPagePath(r, "/compliance/breaches/"+b.ID), http.StatusSeeOther)
 		return
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"breach": b})
+	RespondSuccess(w, r, "", serverroute.ComplianceBreachUpdateResponse{ID: b.ID, Status: b.Status})
 }
 
 func ApplyComplianceBreachAction(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		RootCause   string `json:"root_cause"`
-		Remediation string `json:"remediation"`
-		Notes       string `json:"notes"`
-	}
+	var body serverroute.ComplianceBreachActionRequest
 	if r.Method == http.MethodPost && strings.Contains(r.Header.Get("Content-Type"), "application/json") {
 		if err := decodeComplianceJSON(w, r, &body, 16384); err != nil {
 			RespondError(w, r, 400, "INVALID_INPUT", "Invalid action body")
@@ -771,7 +835,7 @@ func ApplyComplianceBreachAction(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, adminPagePath(r, "/compliance/breaches/"+b.ID), http.StatusSeeOther)
 		return
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"breach": b})
+	RespondSuccess(w, r, "", serverroute.ComplianceBreachResponse{Breach: b})
 }
 
 func ComplianceBreachAffected(w http.ResponseWriter, r *http.Request) {
@@ -790,7 +854,7 @@ func ComplianceBreachAffected(w http.ResponseWriter, r *http.Request) {
 		RespondError(w, r, 500, "DATABASE_ERROR", "Could not load notifications")
 		return
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"affected_count": b.AffectedCount, "affected_data": b.AffectedData, "notifications": counts})
+	RespondSuccess(w, r, "", serverroute.ComplianceBreachAffectedResponse{AffectedCount: b.AffectedCount, AffectedData: b.AffectedData, Notifications: counts})
 }
 
 func ComplianceBreachTimeline(w http.ResponseWriter, r *http.Request) {
@@ -804,7 +868,7 @@ func ComplianceBreachTimeline(w http.ResponseWriter, r *http.Request) {
 		RespondError(w, r, 500, "DATABASE_ERROR", "Could not load timeline")
 		return
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"timeline": events})
+	RespondSuccess(w, r, "", serverroute.ComplianceBreachTimelineResponse{Timeline: events})
 }
 
 func queueBreachNotificationJob(m *model.BreachModel, breachID string) error {

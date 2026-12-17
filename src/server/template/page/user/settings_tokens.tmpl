@@ -1,6 +1,5 @@
-{{template "head" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
+{{define "content"}}
+
   <div class="container container-md stack">
     <div class="profile-container">
       <header class="page-header">
@@ -10,23 +9,23 @@
       {{template "flash" .}}
       {{if .token}}{{template "user-token-created" .}}{{end}}
       <nav class="settings-nav" aria-label="{{t .server.Lang "settings.tokens_title"}}">
-        <a href="/users/settings" class="settings-nav-item">{{t .server.Lang "settings.nav_account"}}</a>
-        <a href="/users/settings/privacy" class="settings-nav-item">{{t .server.Lang "settings.nav_privacy"}}</a>
-        <a href="/users/settings/notifications" class="settings-nav-item">{{t .server.Lang "settings.nav_notifications"}}</a>
-        <a href="/users/settings/appearance" class="settings-nav-item">{{t .server.Lang "settings.nav_appearance"}}</a>
-        <a href="/users/security" class="settings-nav-item">{{t .server.Lang "settings.nav_security"}}</a>
-        <a href="/users/tokens" class="settings-nav-item" aria-current="page">{{t .server.Lang "settings.nav_api_tokens"}}</a>
+        <a href="{{path "/users/settings"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_account"}}</a>
+        <a href="{{path "/users/settings/privacy"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_privacy"}}</a>
+        <a href="{{path "/users/settings/notifications"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_notifications"}}</a>
+        <a href="{{path "/users/settings/appearance"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_appearance"}}</a>
+        <a href="{{path "/users/security"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_security"}}</a>
+        <a href="{{path "/users/tokens"}}" class="settings-nav-item" aria-current="page">{{t .server.Lang "settings.nav_api_tokens"}}</a>
       </nav>
 
-      <section class="card profile-card" aria-labelledby="tokens-list-heading">
-        <div class="card-header"><h2 id="tokens-list-heading" class="profile-card-header-title">{{t .server.Lang "settings.tokens_subtitle"}}</h2></div>
-        <div class="card-body">
+      <section class="section-card profile-card" aria-labelledby="tokens-list-heading">
+        <div ><h2 id="tokens-list-heading" class="profile-card-header-title">{{t .server.Lang "settings.tokens_subtitle"}}</h2></div>
+        <div >
           {{if .tokens}}
             <div id="tokenList">
               {{range .tokens}}
                 <article class="token-item" data-token-id="{{.ID}}">
                   <div class="token-info">
-                    <h3 class="token-name">{{if .Name}}{{.Name}}{{else}}{{t $.server.Lang "settings.tokens_unnamed_token"}}{{end}}</h3>
+                    <h3 class="token-name">{{if .IsLoginToken}}{{t $.server.Lang "settings.tokens_login_token"}}{{else if .Name}}{{.Name}}{{else}}{{t $.server.Lang "settings.tokens_unnamed_token"}}{{end}}</h3>
                     <p class="token-meta"><span class="token-prefix copy-value">{{.TokenMasked}}</span>{{if .Scopes}} <span class="token-scopes">{{t $.server.Lang "settings.tokens_scopes_label"}} {{.Scopes}}</span>{{end}}</p>
                     <p class="token-dates">
                       <span class="token-date">{{t $.server.Lang "settings.tokens_created_label"}} {{call $.formatTimestamp .CreatedAt "date"}}</span>
@@ -37,13 +36,13 @@
                   <div class="cluster">
                     <details>
                       <summary class="btn btn-secondary btn-sm">{{t $.server.Lang "settings.tokens_rotate"}}</summary>
-                      <form method="post" action="/users/tokens/{{.ID}}/rotate" class="stack">
+                      <form method="post" action="{{path (printf "/users/tokens/%s/rotate" (urlquery .ID))}}" class="stack">
                         <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
                         <p>{{t $.server.Lang "settings.tokens_rotate_confirm"}}</p>
                         <button type="submit" class="btn btn-primary btn-sm">{{t $.server.Lang "settings.tokens_rotate"}}</button>
                       </form>
                     </details>
-                    <form method="post" action="/users/tokens/{{.ID}}/delete">
+                    <form method="post" action="{{path (printf "/users/tokens/%s/delete" (urlquery .ID))}}">
                       <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
                       <button type="submit" class="btn btn-danger btn-sm">{{t $.server.Lang "settings.tokens_revoke"}}</button>
                     </form>
@@ -60,10 +59,10 @@
         </div>
       </section>
 
-      <section class="card profile-card" aria-labelledby="new-token-heading">
-        <div class="card-header"><h2 id="new-token-heading" class="profile-card-header-title">{{t .server.Lang "settings.tokens_create_new_title"}}</h2></div>
-        <div class="card-body">
-          <form method="post" action="/users/tokens" class="stack">
+      <section class="section-card profile-card" aria-labelledby="new-token-heading">
+        <div ><h2 id="new-token-heading" class="profile-card-header-title">{{t .server.Lang "settings.tokens_create_new_title"}}</h2></div>
+        <div >
+          <form method="post" action="{{path "/users/tokens"}}" class="stack">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <div class="form-group">
               <label for="tokenName" class="form-label form-group-label">{{t .server.Lang "settings.tokens_name_label"}}</label>
@@ -72,17 +71,20 @@
             </div>
             <div class="form-group">
               <label for="tokenScopes" class="form-label form-group-label">{{t .server.Lang "settings.tokens_scopes_label_optional"}}</label>
-              <input type="text" id="tokenScopes" name="scopes" class="form-input input">
-              <small class="text-muted form-group-help">{{t .server.Lang "settings.tokens_scopes_hint"}}</small>
+              <select id="tokenScopes" name="scopes" class="form-input input">
+                <option value="global">global</option>
+                <option value="read-write">read-write</option>
+                <option value="read">read</option>
+              </select>
             </div>
             <div class="form-group">
               <label for="tokenExpires" class="form-label form-group-label">{{t .server.Lang "settings.tokens_expiration_label"}}</label>
               <select id="tokenExpires" name="expires_in" class="form-input input">
-                <option value="0">{{t .server.Lang "settings.tokens_never"}}</option>
-                <option value="7">{{t .server.Lang "settings.tokens_7_days"}}</option>
-                <option value="30">{{t .server.Lang "settings.tokens_30_days"}}</option>
-                <option value="90">{{t .server.Lang "settings.tokens_90_days"}}</option>
-                <option value="365">{{t .server.Lang "settings.tokens_1_year"}}</option>
+                <option value="never">{{t .server.Lang "settings.tokens_never"}}</option>
+                <option value="7d">{{t .server.Lang "settings.tokens_7_days"}}</option>
+                <option value="1m">{{t .server.Lang "settings.tokens_1_month"}}</option>
+                <option value="6m">{{t .server.Lang "settings.tokens_6_months"}}</option>
+                <option value="1y">{{t .server.Lang "settings.tokens_1_year"}}</option>
               </select>
             </div>
             <button type="submit" class="btn btn-primary">{{t .server.Lang "settings.tokens_create_button"}}</button>
@@ -91,6 +93,5 @@
       </section>
     </div>
   </div>
-</main>
-{{template "nav-panel" .}}
-{{template "footer" .}}
+
+{{end}}

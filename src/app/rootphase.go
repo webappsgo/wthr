@@ -6,10 +6,14 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/privilege"
 	"github.com/webappsgo/wthr/src/svcmgr"
 	"github.com/webappsgo/wthr/src/updater"
@@ -18,7 +22,7 @@ import (
 
 // serviceDirectories lists every directory the service account owns after the drop:
 // config, data (which holds the database and the backups), cache, log and the
-// per-service PID directory (AI.md PART 8 step 8b).
+// per-service PID directory (AI.md requirements step 8b).
 func serviceDirectories(dirPaths *util.DirectoryPaths) []string {
 	return []string{
 		dirPaths.Config,
@@ -67,8 +71,9 @@ var rootPhaseExit = os.Exit
 var rootPhaseRefreshService = svcmgr.RefreshInstalledDefinition
 var rootPhaseNeedsPortBinding = needsPortBinding
 var rootPhaseListenHost = startupListenHost
+var rootPhaseConfigureAudit = configureAuditPermissions
 
-// runRootPhase performs AI.md PART 8 steps 8a-8i when the server starts as root: it
+// runRootPhase performs AI.md requirements steps 8a-8i when the server starts as root: it
 // creates the service account, makes the service directories and everything in them
 // owned by that account, binds every privileged port while still root and then drops
 // to the account and proves the drop. It does nothing for a regular user, on Windows
@@ -91,7 +96,7 @@ func runRootPhaseImpl(dirPaths *util.DirectoryPaths, ports util.StartupPorts, co
 
 	account, err := rootPhaseEnsureAccount(privilege.InternalName, dirPaths.Config)
 	if err != nil {
-		// General startup failure (AI.md PART 8: exit code 1).
+		// General startup failure (AI.md requirements: exit code 1).
 		log.Printf("Failed to create the service account: %v", err)
 		fmt.Fprintf(os.Stderr, "Failed to create the service account: %v\n", err)
 		rootPhaseExit(1)
@@ -99,7 +104,7 @@ func runRootPhaseImpl(dirPaths *util.DirectoryPaths, ports util.StartupPorts, co
 
 	pidDir := filepath.Dir(util.SystemPIDFilePath())
 	if err := rootPhaseMakeDirAll(pidDir, 0o755); err != nil {
-		// Config-directed path unusable (AI.md PART 8: exit code 2).
+		// Config-directed path unusable (AI.md requirements: exit code 2).
 		log.Printf("Failed to create the PID directory %s: %v", pidDir, err)
 		rootPhaseExit(2)
 	}
@@ -113,6 +118,10 @@ func runRootPhaseImpl(dirPaths *util.DirectoryPaths, ports util.StartupPorts, co
 			rootPhaseExit(2)
 		}
 	}
+	if err := rootPhaseConfigureAudit(dirPaths.Log, account, config.LoadAuditStartupSettings(dirPaths.Config)); err != nil {
+		log.Printf("Failed to set audit log permissions: %v", err)
+		rootPhaseExit(2)
+	}
 
 	// Every listen port is offered to the binder: it keeps only those below 1024, and the
 	// server wraps the socket in TLS later when that port serves HTTPS
@@ -122,7 +131,7 @@ func runRootPhaseImpl(dirPaths *util.DirectoryPaths, ports util.StartupPorts, co
 	}
 	if rootPhaseNeedsPortBinding() {
 		if err := rootPhaseBindPorts(rootPhaseListenHost(configAddress), listenPorts); err != nil {
-			// Listener bind failure (AI.md PART 8: exit code 3).
+			// Listener bind failure (AI.md requirements: exit code 3).
 			log.Printf("Failed to bind a privileged port: %v", err)
 			fmt.Fprintf(os.Stderr, "Failed to bind a privileged port: %v\n", err)
 			rootPhaseExit(3)
@@ -135,4 +144,47 @@ func runRootPhaseImpl(dirPaths *util.DirectoryPaths, ports util.StartupPorts, co
 		fmt.Fprintf(os.Stderr, "Failed to drop privileges to %s: %v\n", account.Name, err)
 		rootPhaseExit(1)
 	}
+}
+
+func configureAuditPermissions(logDir string, account *privilege.Account, settings config.AuditStartupSettings) error {
+	groupID := account.GID
+	directoryMode := os.FileMode(0o755)
+	fileMode := os.FileMode(0o600)
+	if settings.Group != "" {
+		if !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,31}$`).MatchString(settings.Group) {
+			settings.Group = ""
+		} else if group, err := user.LookupGroup(settings.Group); err == nil {
+			if parsedID, parseErr := strconv.Atoi(group.Gid); parseErr == nil {
+				groupID = parsedID
+				directoryMode = 0o2750
+				fileMode = 0o640
+			}
+		}
+	}
+	if err := os.Chown(logDir, account.UID, groupID); err != nil {
+		return fmt.Errorf("set log directory owner and group: %w", err)
+	}
+	if err := os.Chmod(logDir, directoryMode); err != nil {
+		return fmt.Errorf("set log directory mode: %w", err)
+	}
+	filename := settings.Filename
+	if !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`).MatchString(filename) {
+		filename = "audit.log"
+	}
+	auditPath := filepath.Join(logDir, filename)
+	file, err := os.OpenFile(auditPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, fileMode)
+	if err != nil {
+		return fmt.Errorf("create audit log: %w", err)
+	}
+	closeErr := file.Close()
+	if closeErr != nil {
+		return fmt.Errorf("close audit log: %w", closeErr)
+	}
+	if err := os.Chown(auditPath, account.UID, groupID); err != nil {
+		return fmt.Errorf("set audit log owner and group: %w", err)
+	}
+	if err := os.Chmod(auditPath, fileMode); err != nil {
+		return fmt.Errorf("set audit log mode: %w", err)
+	}
+	return nil
 }

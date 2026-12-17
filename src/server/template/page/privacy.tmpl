@@ -1,12 +1,8 @@
-{{template "head" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-
-<main id="main-content" class="site-main">
  <div class="container container-md">
     <article class="stack break-anywhere">
-        <header class="page-header"><h1 class="page-title" id="privacy-page-title">{{t .server.Lang "privacy.page_heading"}}</h1></header>
-        <p class="text-muted"><small>{{t .server.Lang "privacy.last_updated_label"}} {{.server.BuildDate}}</small></p>
+        <header class="page-header"><h1 class="page-title" id="privacy-page-title">{{t .server.Lang "privacy.page_heading"}}</h1><p class="page-lead text-muted"><small>{{t .server.Lang "privacy.last_updated_label"}} {{call $.formatBuildDatetime .server.BuildDate}}</small></p></header>
 
         <section class="section-card" id="summary" aria-labelledby="privacy-summary-heading">
             <h2 id="privacy-summary-heading">{{t .server.Lang "privacy.summary_heading"}}</h2>
@@ -20,11 +16,11 @@
 
         <section class="section-card" id="cookies" aria-labelledby="privacy-section-10">
             <h2 class="text-muted" id="privacy-section-10">{{t .server.Lang "privacy.cookies_heading"}}</h2>
-            <h3>{{t .server.Lang "privacy.essential_cookie_heading"}}</h3><p>{{.Privacy.Cookies.Essential.Description}}</p>
+            <h3>{{t .server.Lang "privacy.essential_cookie_heading"}}</h3><p>{{t .server.Lang "privacy.cookies.essential"}}</p>
             <h3>{{t .server.Lang "privacy.preferences_label"}}</h3><p>{{.Privacy.Cookies.Preferences.Description}}</p>
             <h3>{{t .server.Lang "privacy.analytics_heading"}}</h3><p>{{.AnalyticsDescription}}</p>
             {{if .TrackingEnabled}}<p>{{t .server.Lang "privacy.analytics_provider_label"}} {{.Tracking.Type}}</p>{{else}}<p>{{t .server.Lang "privacy.no_analytics_provider"}}</p>{{end}}
-            <form method="post" action="/server/consent" id="cookie-preferences">
+            <form method="post" action="{{path "/server/consent"}}" id="cookie-preferences">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <input type="hidden" name="choice" value="save">
                 <label><input type="checkbox" checked disabled> {{t .server.Lang "privacy.essential_cookies_label"}}</label>
@@ -36,21 +32,22 @@
 
         <section class="section-card" id="data-collection" aria-labelledby="privacy-section-9">
             <h2 class="text-muted" id="privacy-section-9">{{t .server.Lang "privacy.data_collection_heading"}}</h2>
-            <pre class="preserved-text">{{.Privacy.Content.DataCollection}}</pre>
+            {{.DataCollectionHTML}}
         </section>
 
         <section class="section-card" id="data-usage" aria-labelledby="privacy-section-8">
             <h2 class="text-muted" id="privacy-section-8">{{t .server.Lang "privacy.data_use_heading"}}</h2>
-            <pre class="preserved-text">{{.DataUsage}}</pre>
+            {{.DataUsageHTML}}
         </section>
 
         <section class="section-card" id="data-security" aria-labelledby="privacy-section-7">
             <h2 class="text-muted" id="privacy-section-7">{{t .server.Lang "privacy.security_heading"}}</h2>
-            <pre class="preserved-text">{{.Privacy.Content.DataSecurity}}</pre>
+            {{.DataSecurityHTML}}
         </section>
 
         <section class="section-card" id="data-storage" aria-labelledby="privacy-section-6">
-            <h2 class="text-muted" id="privacy-section-6">{{t .server.Lang "privacy.third_party_heading"}}</h2>
+            <h2 class="text-muted" id="privacy-section-6">{{t .server.Lang "privacy.data_sharing_heading"}}</h2>
+            {{if .Privacy.Data.StoredOnServer}}<p>{{t .server.Lang "privacy.data_stored_yes"}}</p>{{else}}<p>{{t .server.Lang "privacy.data_stored_no"}}</p>{{end}}
             <ul>
                 {{range .Privacy.Data.Sharing}}
                 <li><strong>{{.Condition}}:</strong> {{.When}} — {{.Data}}</li>
@@ -84,7 +81,7 @@
             <h2 class="text-muted" id="privacy-section-3">{{t .server.Lang "privacy.your_rights_heading"}}</h2>
             {{if .Privacy.Retention.ExportAvailable}}<p>{{t .server.Lang "privacy.right_export_text"}}</p>{{end}}
             {{if .Privacy.Retention.DeletionAvailable}}<p>{{t .server.Lang "privacy.right_delete_text"}}</p>{{end}}
-            <a href="/server/preferences#cookie-preferences">{{t .server.Lang "privacy.preferences_label"}}</a>
+            <a href="{{path "/server/preferences#cookie-preferences"}}">{{t .server.Lang "privacy.preferences_label"}}</a>
         </section>
 
         {{if .Privacy.Data.Sold}}
@@ -93,10 +90,15 @@
             <p>{{t .server.Lang "privacy.ccpa_intro"}}</p>
             {{if .CCPAOptedOut}}
             <p>{{t .server.Lang "privacy.ccpa_opted_out"}}</p>
-            <form method="post" action="/server/ccpa"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><input type="hidden" name="choice" value="opt-in"><button type="submit">{{t .server.Lang "privacy.ccpa_opt_in"}}</button></form>
+            <form method="post" action="{{path "/server/ccpa"}}"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><input type="hidden" name="choice" value="opt-in"><button class="btn btn-secondary" type="submit">{{t .server.Lang "privacy.ccpa_opt_in"}}</button></form>
             {{else}}
-            <form method="post" action="/server/ccpa"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><input type="hidden" name="choice" value="opt-out"><button class="btn btn-primary" type="submit">{{t .server.Lang "privacy.ccpa_opt_out"}}</button></form>
+            <form method="post" action="{{path "/server/ccpa"}}"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><input type="hidden" name="choice" value="opt-out"><button class="btn btn-primary" type="submit">{{t .server.Lang "privacy.ccpa_opt_out"}}</button></form>
             {{end}}
+        </section>
+        {{else}}
+        <section class="section-card" id="ccpa-notice" aria-labelledby="privacy-section-2">
+            <h2 id="privacy-section-2">{{t .server.Lang "privacy.ccpa_not_sold_heading"}}</h2>
+            <p>{{t .server.Lang "privacy.ccpa_not_sold_notice"}}</p>
         </section>
         {{end}}
 
@@ -109,12 +111,9 @@
 
         <section class="section-card" id="contact" aria-labelledby="privacy-section-1">
             <h2 class="text-muted" id="privacy-section-1">{{t .server.Lang "privacy.contact_heading"}}</h2>
-            {{if .DPOEmail}}<p>{{if .DPOName}}{{.DPOName}}: {{end}}<a href="mailto:{{.DPOEmail}}">{{.DPOEmail}}</a></p>{{else}}<p>{{t .server.Lang "privacy.privacy_requests_contact"}} <a href="/server/security">{{t .server.Lang "privacy.contact_form_link"}}</a>.</p>{{end}}
+            {{if .DPOEmail}}<p>{{if .DPOName}}{{.DPOName}}: {{end}}<a href="mailto:{{.DPOEmail}}">{{.DPOEmail}}</a></p>{{else}}<p>{{t .server.Lang "privacy.privacy_requests_contact"}} <a href="{{path "/server/security"}}">{{t .server.Lang "privacy.contact_form_link"}}</a>.</p>{{end}}
             {{if .GPCReceived}}<p>{{t .server.Lang "privacy.gpc_notice"}}</p>{{end}}
         </section>
     </article>
-</div></main>
-
-{{template "nav-panel" .}}
-
-{{template "footer" .}}
+</div>
+{{end}}

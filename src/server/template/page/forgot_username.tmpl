@@ -1,10 +1,5 @@
-{{define "page/forgot_username.tmpl"}}
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "header" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-md">
     <div class="auth-container">
         <div class="auth-card">
@@ -25,14 +20,10 @@
             </form>
 
             <div class="auth-links">
-                <a href="/server/auth/login" class="auth-link">{{t .server.Lang "forgot.password_back_to_login"}}</a>
+                <a href="{{path "/server/auth/login"}}" class="auth-link">{{t .server.Lang "forgot.password_back_to_login"}}</a>
             </div>
         </div>
     </div>
   </div>
-</main>
-
-{{template "nav-panel" .}}
-{{template "footer" .}}
 
 {{end}}

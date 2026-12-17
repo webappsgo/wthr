@@ -3,7 +3,10 @@ package database
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -105,6 +108,209 @@ func TestSQLiteStoreTreatsIntegrityCheckAsReadOnly(t *testing.T) {
 	}
 }
 
+func TestSQLiteConstraintFailureDoesNotEnterMaintenance(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(t.TempDir(), "constraint.db"), 1)
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), "CREATE TABLE unique_values (value TEXT UNIQUE NOT NULL)")
+		return err
+	}); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := store.ExecContext(context.Background(), "INSERT INTO unique_values (value) VALUES (?)", "duplicate"); err != nil {
+		t.Fatalf("insert initial value: %v", err)
+	}
+	if _, err := store.ExecContext(context.Background(), "INSERT INTO unique_values (value) VALUES (?)", "duplicate"); err == nil {
+		t.Fatal("duplicate insert succeeded")
+	}
+	if store.InMaintenance() {
+		t.Fatal("ordinary unique constraint failure entered maintenance")
+	}
+}
+
+func TestSQLiteProbeCanRecoverMaintenanceStores(t *testing.T) {
+	server, err := OpenSQLite(filepath.Join(t.TempDir(), "server.db"), 1)
+	if err != nil {
+		t.Fatalf("open server store: %v", err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	users, err := OpenSQLite(filepath.Join(t.TempDir(), "users.db"), 1)
+	if err != nil {
+		t.Fatalf("open users store: %v", err)
+	}
+	t.Cleanup(func() { _ = users.Close() })
+	server.EnterMaintenance()
+	users.EnterMaintenance()
+	ddb := &DualDB{serverStore: server, usersStore: users}
+	recovered, err := ddb.TryLocalRecovery(context.Background(), time.Second, 3)
+	if err != nil {
+		t.Fatalf("TryLocalRecovery: %v", err)
+	}
+	if !recovered {
+		t.Fatal("healthy local stores were not recovered")
+	}
+	if server.InMaintenance() || users.InMaintenance() {
+		t.Fatal("successful read/write probes left a store in maintenance")
+	}
+	if status := ddb.RecoveryStatus(); status.Attempts != 0 || status.Exhausted {
+		t.Errorf("recovery status after success = %+v, want reset state", status)
+	}
+}
+
+func TestStoreReadConnectionFailureEntersMaintenance(t *testing.T) {
+	db := sql.OpenDB(failingConnectionConnector{})
+	defer func() { _ = db.Close() }()
+	store := &Store{readDB: db, sqlite: true}
+	if _, err := store.Read(context.Background()); err == nil {
+		t.Fatal("Read succeeded despite connection acquisition failure")
+	}
+	if !store.InMaintenance() {
+		t.Fatal("connection acquisition failure did not enter maintenance")
+	}
+}
+
+func TestMaintenanceRecoveryCannotClearNewerFailure(t *testing.T) {
+	store := &Store{}
+	store.EnterMaintenance()
+	version, active := store.maintenanceSnapshot()
+	if !active {
+		t.Fatal("maintenance snapshot omitted active state")
+	}
+	store.EnterMaintenance()
+	if store.exitMaintenanceIfUnchanged(version) {
+		t.Fatal("recovery cleared maintenance after a newer failure")
+	}
+	if !store.InMaintenance() {
+		t.Fatal("newer critical failure did not preserve maintenance state")
+	}
+}
+
+func TestSQLiteWriteCallbackFailureRollsBackAndReleasesWriter(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(t.TempDir(), "write-failure.db"), 1)
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), `CREATE TABLE writes (value TEXT NOT NULL)`)
+		return err
+	}); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	wantErr := fmt.Errorf("simulated callback failure")
+	err = store.Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(context.Background(), `INSERT INTO writes (value) VALUES ('rolled back')`); err != nil {
+			return err
+		}
+		return wantErr
+	})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("failed write error = %v, want callback error", err)
+	}
+	if err := store.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), `INSERT INTO writes (value) VALUES ('committed')`)
+		return err
+	}); err != nil {
+		t.Fatalf("write after rollback: %v", err)
+	}
+	var count int
+	if err := store.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM writes`).Scan(&count); err != nil {
+		t.Fatalf("count rows after rollback: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("persisted rows = %d, want only the successful write", count)
+	}
+}
+
+func TestSQLiteWriteCommitFailureReleasesWriter(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(t.TempDir(), "commit-failure.db"), 1)
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(context.Background(), `CREATE TABLE parents (id INTEGER PRIMARY KEY)`); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(context.Background(), `CREATE TABLE children (parent_id INTEGER REFERENCES parents(id) DEFERRABLE INITIALLY DEFERRED)`)
+		return err
+	}); err != nil {
+		t.Fatalf("create deferred foreign key: %v", err)
+	}
+	err = store.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), `INSERT INTO children (parent_id) VALUES (404)`)
+		return err
+	})
+	if err == nil {
+		t.Fatal("deferred foreign-key violation committed successfully")
+	}
+	if err := store.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), `INSERT INTO parents (id) VALUES (404)`)
+		return err
+	}); err != nil {
+		t.Fatalf("write after failed commit: %v", err)
+	}
+	var count int
+	if err := store.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM children`).Scan(&count); err != nil {
+		t.Fatalf("count children after failed commit: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("children after failed commit = %d, want 0", count)
+	}
+}
+
+func TestOpenSQLiteFileURLAndAbsolutePathReachSameDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "path-equivalence.db")
+	absoluteStore, err := OpenSQLite(path, 1)
+	if err != nil {
+		t.Fatalf("open absolute path: %v", err)
+	}
+	if err := absoluteStore.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(context.Background(), `CREATE TABLE path_data (value TEXT NOT NULL)`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(context.Background(), `INSERT INTO path_data (value) VALUES ('shared')`)
+		return err
+	}); err != nil {
+		_ = absoluteStore.Close()
+		t.Fatalf("seed absolute-path database: %v", err)
+	}
+	if err := absoluteStore.Close(); err != nil {
+		t.Fatalf("close absolute-path store: %v", err)
+	}
+	fileURL := (&url.URL{Scheme: "file", Path: path}).String()
+	urlStore, err := OpenSQLite(fileURL, 1)
+	if err != nil {
+		t.Fatalf("open file URL: %v", err)
+	}
+	defer func() { _ = urlStore.Close() }()
+	var value string
+	if err := urlStore.QueryRowContext(context.Background(), `SELECT value FROM path_data`).Scan(&value); err != nil {
+		t.Fatalf("read through file URL: %v", err)
+	}
+	if value != "shared" {
+		t.Fatalf("file URL database value = %q, want shared", value)
+	}
+}
+
+type failingConnectionConnector struct{}
+
+func (failingConnectionConnector) Connect(context.Context) (driver.Conn, error) {
+	return nil, driver.ErrBadConn
+}
+
+func (failingConnectionConnector) Driver() driver.Driver { return failingConnectionDriver{} }
+
+type failingConnectionDriver struct{}
+
+func (failingConnectionDriver) Open(string) (driver.Conn, error) {
+	return nil, driver.ErrBadConn
+}
+
 func TestSQLiteSnapshotUsesWriteHandleAndRejectsUnsafeTargets(t *testing.T) {
 	sourcePath := filepath.Join(t.TempDir(), "source.db")
 	store, err := OpenSQLite(sourcePath, 1)
@@ -168,7 +374,7 @@ func TestSQLiteStoreConcurrentReadersAndWriters(t *testing.T) {
 		t.Fatalf("create table: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	errCh := make(chan error, 40)
 	var workers sync.WaitGroup
@@ -176,7 +382,7 @@ func TestSQLiteStoreConcurrentReadersAndWriters(t *testing.T) {
 		workers.Add(1)
 		go func(worker int) {
 			defer workers.Done()
-			for write := 0; write < 50 && ctx.Err() == nil; write++ {
+			for ctx.Err() == nil {
 				err := store.Write(ctx, func(tx *sql.Tx) error {
 					_, err := tx.ExecContext(ctx, "INSERT INTO writes (value) VALUES (?)", fmt.Sprintf("writer-%d", worker))
 					return err
@@ -194,7 +400,7 @@ func TestSQLiteStoreConcurrentReadersAndWriters(t *testing.T) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			for read := 0; read < 100 && ctx.Err() == nil; read++ {
+			for ctx.Err() == nil {
 				reader, err := store.Read(ctx)
 				if err != nil {
 					if ctx.Err() == nil {

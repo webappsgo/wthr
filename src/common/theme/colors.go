@@ -1,4 +1,4 @@
-// Package theme provides the unified color palette per AI.md PART 16.
+// Package theme provides the unified color palette per AI.md requirements.
 // All binaries (server, CLI, agent) use these palettes for consistent output.
 package theme
 
@@ -20,24 +20,24 @@ type ThemePalette struct {
 	Muted      string `json:"muted"`
 }
 
-// ThemePaletteDark is the default dark palette per AI.md PART 16.
+// ThemePaletteDark is the default dark palette per AI.md requirements.
 var ThemePaletteDark = ThemePalette{
 	Background: "#282a36",
 	Foreground: "#f8f8f2",
-	Primary:    "#bd93f9",
+	Primary:    "#e0c7ff",
 	Secondary:  "#50fa7b",
-	Accent:     "#ff79c6",
+	Accent:     "#ffb3d9",
 	Success:    "#50fa7b",
 	Warning:    "#ffb86c",
-	Error:      "#ff5555",
+	Error:      "#ffb3b3",
 	Info:       "#8be9fd",
 	Surface:    "#2b2d3a",
 	SurfaceAlt: "#21222c",
-	Border:     "#44475a",
-	Muted:      "#939fcc",
+	Border:     "#959bad",
+	Muted:      "#b8c0e0",
 }
 
-// ThemePaletteLight is the light palette per AI.md PART 16.
+// ThemePaletteLight is the light palette per AI.md requirements.
 var ThemePaletteLight = ThemePalette{
 	Background: "#ffffff",
 	Foreground: "#1f2328",
@@ -45,17 +45,17 @@ var ThemePaletteLight = ThemePalette{
 	Secondary:  "#1a7f37",
 	Accent:     "#8250df",
 	Success:    "#1a7f37",
-	Warning:    "#9a6700",
+	Warning:    "#7d4e00",
 	Error:      "#d1242f",
 	Info:       "#0969da",
 	Surface:    "#ffffff",
 	SurfaceAlt: "#f6f8fa",
-	Border:     "#d1d9e0",
+	Border:     "#818b98",
 	Muted:      "#59636e",
 }
 
 // TerminalPalette holds ANSI 16-color indices (0-15) for CLI/TUI output per
-// AI.md PART 16 — never the literal hex ThemePalette. lipgloss.Color() and the
+// AI.md requirements — never the literal hex ThemePalette. lipgloss.Color() and the
 // ESC[38;5;{n}m escape both accept these indices directly, so a terminal
 // renders them with the user's own configured palette instead of forced hex.
 type TerminalPalette struct {
@@ -70,7 +70,7 @@ type TerminalPalette struct {
 }
 
 // TerminalPaletteDark maps the theme's semantic roles to bright ANSI indices
-// for dark terminals per AI.md PART 16.
+// for dark terminals per AI.md requirements.
 var TerminalPaletteDark = TerminalPalette{
 	Foreground: "15",
 	Muted:      "7",
@@ -83,7 +83,7 @@ var TerminalPaletteDark = TerminalPalette{
 }
 
 // TerminalPaletteLight maps the theme's semantic roles to standard ANSI
-// indices for light terminals per AI.md PART 16.
+// indices for light terminals per AI.md requirements.
 var TerminalPaletteLight = TerminalPalette{
 	Foreground: "0",
 	Muted:      "8",

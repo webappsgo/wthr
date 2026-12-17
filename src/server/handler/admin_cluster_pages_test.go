@@ -104,7 +104,7 @@ func TestClusterNodePagesAndReadAPIsRenderConfiguredNode(t *testing.T) {
 	setGlobalTestDualDB(t, serverDB, usersDB)
 	previous := config.GetGlobalConfig()
 	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{Cluster: config.ClusterConfig{
-		Enabled: true, NodeID: "node-a", DisplayName: "Weather A", PublicURL: "https://node.example.test",
+		NodeID: "node-a", DisplayName: "Weather A", PublicURL: "https://node.example.test",
 	}}})
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
 	now := time.Now().UTC()
@@ -162,6 +162,13 @@ func TestClusterNodeMutationRoutesRejectInvalidRequests(t *testing.T) {
 		NodeID: "node-a", DisplayName: "Weather A", PublicURL: "https://node.example.test",
 	}}})
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+	previousRenderer := middleware.RenderHTML
+	var renderedStatus int
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, _ map[string]interface{}) {
+		renderedStatus = status
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
 
 	for _, tt := range []struct {
 		name    string
@@ -171,21 +178,15 @@ func TestClusterNodeMutationRoutesRejectInvalidRequests(t *testing.T) {
 		{name: "remove API key form", handler: RemoveClusterAPIKeyForm},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			renderedStatus = 0
 			response := httptest.NewRecorder()
 			tt.handler(response, httptest.NewRequest(http.MethodPost, "/server/administration/nodes/settings", strings.NewReader("")))
-			if response.Code != http.StatusSeeOther || !strings.Contains(response.Header().Get("Location"), "error=1") {
-				t.Fatalf("response = %d, Location=%q", response.Code, response.Header().Get("Location"))
+			if response.Code != http.StatusForbidden || response.Header().Get("Location") != "" || renderedStatus != http.StatusForbidden {
+				t.Fatalf("response = %d, rendered status=%d, Location=%q", response.Code, renderedStatus, response.Header().Get("Location"))
 			}
 		})
 	}
 
-	previousRenderer := middleware.RenderHTML
-	var renderedStatus int
-	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, _ map[string]interface{}) {
-		renderedStatus = status
-		w.WriteHeader(status)
-	}
-	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
 	form := httptest.NewRecorder()
 	formRequest := httptest.NewRequest(http.MethodPost, "/server/administration/nodes/settings", strings.NewReader("node_id=bad%2Fnode&display_name=Weather&public_url=https%3A%2F%2Fnode.example.test"))
 	formRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")

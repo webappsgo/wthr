@@ -17,7 +17,7 @@ import (
 const windowsServiceStopTimeout = 30 * time.Second
 
 // windowsServiceHandler runs the server under the Windows Service Control Manager
-// (AI.md PART 25 "Windows Service").
+// (AI.md requirements "Windows Service").
 type windowsServiceHandler struct {
 	run func()
 }

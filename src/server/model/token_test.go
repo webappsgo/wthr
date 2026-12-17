@@ -90,7 +90,7 @@ func TestTokenModel_CreateAndGetByToken(t *testing.T) {
 	})
 }
 
-// TestTokenModel_GetByToken_Expiry verifies AI.md PART 11: a token whose
+// TestTokenModel_GetByToken_Expiry verifies AI.md requirements: a token whose
 // expires_at has passed must never authenticate, while a NULL expires_at
 // means "never expires" and still resolves.
 func TestTokenModel_GetByToken_Expiry(t *testing.T) {

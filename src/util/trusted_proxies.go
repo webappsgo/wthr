@@ -11,7 +11,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 )
 
-// alwaysTrustedCIDRs are the private/link-local ranges AI.md PART 12 marks as
+// alwaysTrustedCIDRs are the private/link-local ranges AI.md requirements marks as
 // trusted with no config: loopback, RFC 1918 IPv4, RFC 4193 IPv6 ULA, and
 // link-local (IPv4 + IPv6).
 var alwaysTrustedCIDRs = mustParseCIDRs(
@@ -40,7 +40,7 @@ func mustParseCIDRs(cidrs ...string) []*net.IPNet {
 
 // dnsTrustEntry caches the resolved IPs for a DNS-name entry in the
 // `trusted_proxies.additional` allow-list, refreshed every 5 minutes per
-// AI.md PART 12 ("resolved at startup and refreshed every 5 minutes").
+// AI.md requirements ("resolved at startup and refreshed every 5 minutes").
 type dnsTrustEntry struct {
 	ips      []net.IP
 	resolved time.Time
@@ -77,34 +77,38 @@ func resolveDNSTrustEntry(name string) []net.IP {
 	return addrs
 }
 
-// sameSlash24 reports whether ip is in the same IPv4 /24 as listenAddr. Used
-// for the containerized reverse-proxy-sidecar pattern (AI.md PART 12). A
-// wildcard/unspecified or non-IPv4 listen address makes this check a no-op.
+// sameSlash24 reports whether ip is in the configured listener's /24 (IPv4)
+// or /64 (IPv6), as required for containerized proxy sidecars.
 func sameSlash24(ip net.IP, listenAddr string) bool {
-	ip4 := ip.To4()
-	if ip4 == nil {
-		return false
-	}
-
 	host := listenAddr
 	if h, _, err := net.SplitHostPort(listenAddr); err == nil {
 		host = h
 	}
 
 	listenIP := net.ParseIP(host)
-	if listenIP == nil {
+	if listenIP == nil || listenIP.IsUnspecified() {
 		return false
 	}
-	listenIP4 := listenIP.To4()
-	if listenIP4 == nil || listenIP.IsUnspecified() {
+	if peer4, listen4 := ip.To4(), listenIP.To4(); peer4 != nil && listen4 != nil {
+		return peer4[0] == listen4[0] && peer4[1] == listen4[1] && peer4[2] == listen4[2]
+	}
+	if ip.To4() != nil || listenIP.To4() != nil {
 		return false
 	}
-
-	return ip4[0] == listenIP4[0] && ip4[1] == listenIP4[1] && ip4[2] == listenIP4[2]
+	peer16, listen16 := ip.To16(), listenIP.To16()
+	if peer16 == nil || listen16 == nil {
+		return false
+	}
+	for i := 0; i < 8; i++ {
+		if peer16[i] != listen16[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // isTrustedPeer reports whether remoteAddr (the original, unrewritten TCP
-// peer — see AI.md PART 12 "Middleware ordering") is allowed to set
+// peer — see AI.md requirements "Middleware ordering") is allowed to set
 // forwarded/real-IP headers: always-trusted private/link-local ranges, the
 // same /24 as the configured listen address, or an entry in
 // server.trusted_proxies.additional (IP, CIDR, or DNS name).
@@ -178,7 +182,7 @@ func isTrustedAddr(addr netip.Addr) bool {
 	return false
 }
 
-// TrustedGetClientIP resolves the real client IP per AI.md PART 12 "Client IP
+// TrustedGetClientIP resolves the real client IP per AI.md requirements "Client IP
 // Detection": the TCP peer must pass the trusted_proxies gate before any proxy
 // header is read, and the forwarded chain is walked from the right. An untrusted
 // peer's headers are ignored entirely and the normalized peer address is used.
@@ -205,7 +209,7 @@ func TrustedGetClientIP(r *http.Request) string {
 
 // TrustedIsHTTPS reports whether the request reached the server over TLS,
 // honoring X-Forwarded-Proto/X-Forwarded-Ssl only when the immediate TCP peer
-// passes the trusted_proxies gate (AI.md PART 5/12). Without the gate any peer
+// passes the trusted_proxies gate (AI.md requirements/12). Without the gate any peer
 // could forge an HTTPS request and pin a two-year HSTS policy on the host.
 func TrustedIsHTTPS(r *http.Request) bool {
 	if r == nil {
@@ -225,7 +229,7 @@ func TrustedIsHTTPS(r *http.Request) bool {
 
 // TrustedGetHostFromRequest resolves the hostname, honoring
 // X-Forwarded-Host/X-Real-Host/X-Original-Host headers only when the immediate
-// TCP peer (r.RemoteAddr) passes the trusted_proxies gate (AI.md PART 5/12).
+// TCP peer (r.RemoteAddr) passes the trusted_proxies gate (AI.md requirements/12).
 // Untrusted peers' host headers are dropped and GetFQDN() is used directly —
 // an attacker reaching the binary without going through a trusted proxy cannot
 // forge the apparent hostname, preventing header-injection attacks on redirects,
@@ -237,7 +241,7 @@ func TrustedGetHostFromRequest(r *http.Request) string {
 	}
 
 	// Overlay networks (Tor/I2P) win over every proxy header, with no trust check
-	// (AI.md PART 12/32: overlay detection is priority 0).
+	// (AI.md requirements/32: overlay detection is priority 0).
 	if overlay := OverlayHostFromRequest(r); overlay != "" {
 		return overlay
 	}

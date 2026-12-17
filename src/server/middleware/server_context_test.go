@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/webappsgo/wthr/src/common/i18n"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/reqctx"
@@ -51,6 +52,13 @@ func openServerContextTestDB(t *testing.T) *sql.DB {
 }
 
 func TestConsentTextUsesConfiguredValueAndLocalizedFallback(t *testing.T) {
+	previous := i18n.GetGlobalI18n()
+	service, err := i18n.NewEmbeddedI18n("en")
+	if err != nil {
+		t.Fatalf("load embedded translations: %v", err)
+	}
+	i18n.SetGlobalI18n(service)
+	t.Cleanup(func() { i18n.SetGlobalI18n(previous) })
 	tests := []struct {
 		name       string
 		lang       string
@@ -67,6 +75,34 @@ func TestConsentTextUsesConfiguredValueAndLocalizedFallback(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := consentText(tt.lang, tt.configured, tt.key, tt.fallback); got != tt.want {
 				t.Errorf("consentText() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestConsentPolicyDestinationPreservesExternalAndPrefixesLocalURLs(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	configured := &config.AppConfig{}
+	configured.Server.BaseURL = "/mount"
+	config.SetGlobalConfig(configured)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	req := httptest.NewRequest(http.MethodGet, "/mount/page", nil)
+	tests := []struct {
+		name       string
+		configured string
+		want       string
+	}{
+		{name: "default local path", configured: "", want: "/mount/server/privacy"},
+		{name: "configured local path", configured: "/privacy/policy", want: "/mount/privacy/policy"},
+		{name: "external https URL", configured: "https://policy.example/privacy", want: "https://policy.example/privacy"},
+		{name: "protocol-relative URL falls back", configured: "//policy.example/privacy", want: "/mount/server/privacy"},
+		{name: "unsafe scheme falls back", configured: "javascript:alert(1)", want: "/mount/server/privacy"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := consentPolicyDestination(req, test.configured); got != test.want {
+				t.Errorf("consentPolicyDestination(%q) = %q, want %q", test.configured, got, test.want)
 			}
 		})
 	}
@@ -225,6 +261,7 @@ func TestInjectServerContextUsesGeneratedBrandingVariants(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CONFIG_DIR", configDir)
+	t.Setenv("DATA_DIR", t.TempDir())
 	imageSource := image.NewNRGBA(image.Rect(0, 0, 400, 200))
 	for y := 0; y < imageSource.Bounds().Dy(); y++ {
 		for x := 0; x < imageSource.Bounds().Dx(); x++ {
@@ -273,6 +310,24 @@ func TestInjectServerContextUsesGeneratedBrandingVariants(t *testing.T) {
 	}
 	if got.OGImage1200 != "/assets/brand-og-1200x630.jpg" {
 		t.Fatalf("OpenGraph image variant = %q", got.OGImage1200)
+	}
+}
+
+func TestBrandingImageURLDoesNotPreviewSVG(t *testing.T) {
+	if got := brandingImageURL("data:image/svg+xml,%3Csvg%3E%3C/svg%3E"); got != "" {
+		t.Fatalf("SVG data URI URL = %q, want no preview", got)
+	}
+	dataDir := t.TempDir()
+	t.Setenv("DATA_DIR", dataDir)
+	assetsDir := filepath.Join(dataDir, "assets")
+	if err := os.Mkdir(assetsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "brand.svg"), []byte("<svg/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := brandingImageURL("brand.svg"); got != "" {
+		t.Fatalf("local SVG URL = %q, want no preview", got)
 	}
 }
 

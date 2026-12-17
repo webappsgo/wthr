@@ -1,4 +1,4 @@
-// Server-rendered admin settings form per AI.md PART 17 (plain HTML form POST, PRG + flash, no JavaScript required)
+// Server-rendered admin settings form per AI.md requirements (plain HTML form POST, PRG + flash, no JavaScript required)
 package handler
 
 import (
@@ -108,6 +108,35 @@ func settingsFieldFor(row settingsRow) settingsFormField {
 	return field
 }
 
+func localizeServerSettings(r *http.Request, sections []settingsFormSection) {
+	labels := map[string]string{
+		"server.address":   "admin.settings.server_address_label",
+		"server.daemonize": "admin.settings.daemonize_toggle",
+		"server.fqdn":      "admin.settings.server_fqdn_label",
+		"server.mode":      "admin.settings.server_mode_label",
+		"server.pid":       "admin.settings.pidfile_toggle",
+		"server.port":      "admin.settings.server_port_label",
+	}
+	help := map[string]string{
+		"server.address":   "admin.settings.server_address_help",
+		"server.daemonize": "admin.settings.daemonize_help",
+		"server.fqdn":      "admin.settings.server_fqdn_help",
+		"server.mode":      "admin.settings.server_mode_help",
+		"server.pid":       "admin.settings.pidfile_help",
+		"server.port":      "admin.settings.server_port_help",
+	}
+	for i := range sections {
+		for j := range sections[i].Fields {
+			field := &sections[i].Fields[j]
+			if labelKey := labels[field.Key]; labelKey != "" {
+				field.Label = Translate(r, labelKey)
+				field.Description = Translate(r, help[field.Key])
+				field.Restart = field.Key != "server.fqdn"
+			}
+		}
+	}
+}
+
 // humanizeSettingKey turns "smtp.from_address" into "From address".
 func humanizeSettingKey(key string) string {
 	name := key
@@ -125,13 +154,10 @@ func humanizeSettingKey(key string) string {
 func buildSettingsSections(rows []settingsRow) []settingsFormSection {
 	byID := make(map[string]*settingsFormSection)
 	for _, row := range rows {
-		id := row.key
-		if idx := strings.Index(row.key, "."); idx > 0 {
-			id = row.key[:idx]
-		}
+		id := settingsSectionIDForKey(row.key)
 		section, ok := byID[id]
 		if !ok {
-			section = &settingsFormSection{ID: id, Title: humanizeSettingKey("." + id)}
+			section = &settingsFormSection{ID: id, Title: id}
 			byID[id] = section
 		}
 		section.Fields = append(section.Fields, settingsFieldFor(row))
@@ -150,6 +176,39 @@ func buildSettingsSections(rows []settingsRow) []settingsFormSection {
 	return sections
 }
 
+func settingsSectionIDForKey(key string) string {
+	root, _, _ := strings.Cut(key, ".")
+	switch {
+	case key == "server.daemonize" || key == "server.pid":
+		return "process"
+	case root == "server":
+		return "general"
+	case root == "limit" && (strings.HasPrefix(key, "limit.read.") || strings.HasPrefix(key, "limit.write.") || strings.HasPrefix(key, "limit.health.") || strings.HasPrefix(key, "limit.strict.") || strings.HasPrefix(key, "limit.auth_failures.") || strings.HasPrefix(key, "limit.file_upload.") || key == "limit.global_burst"):
+		return "rate-limiting"
+	case root == "limit":
+		return "request-limits"
+	case root == "proxy":
+		return "trusted-proxies"
+	default:
+		return root
+	}
+}
+
+func settingsSectionTitle(r *http.Request, id string) string {
+	keys := map[string]string{
+		"general":         "admin.settings.general_heading",
+		"process":         "admin.settings.process_heading",
+		"request-limits":  "admin.settings.request_limits_heading",
+		"rate-limiting":   "admin.settings.rate_limit_heading",
+		"trusted-proxies": "admin.settings.trusted_proxies_heading",
+		"cache":           "admin.settings.tab_cache_label",
+	}
+	if key := keys[id]; key != "" {
+		return Translate(r, key)
+	}
+	return humanizeSettingKey("." + id)
+}
+
 // ShowSettingsForm renders /{admin_path}/settings with one section per key prefix.
 func (h *AdminHandler) ShowSettingsForm(w http.ResponseWriter, r *http.Request) {
 	rows, err := loadSettingsRows(r.Context())
@@ -159,6 +218,17 @@ func (h *AdminHandler) ShowSettingsForm(w http.ResponseWriter, r *http.Request) 
 	}
 
 	sections := buildSettingsSections(rows)
+	localizeServerSettings(r, sections)
+	hasCacheSection := false
+	for i := range sections {
+		sections[i].Title = settingsSectionTitle(r, sections[i].ID)
+		if sections[i].ID == "cache" {
+			hasCacheSection = true
+		}
+	}
+	if !hasCacheSection {
+		sections = append(sections, settingsFormSection{ID: "cache", Title: settingsSectionTitle(r, "cache")})
+	}
 	selected := r.URL.Query().Get("section")
 	known := false
 	for _, section := range sections {
@@ -171,11 +241,18 @@ func (h *AdminHandler) ShowSettingsForm(w http.ResponseWriter, r *http.Request) 
 		selected = sections[0].ID
 	}
 
+	cache := config.DefaultCacheConfig()
+	if current := config.GetGlobalConfig(); current != nil {
+		cache = current.Server.Cache
+	} else if current, configErr := config.CurrentConfig(); configErr == nil {
+		cache = current.Server.Cache
+	}
 	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_settings_form.tmpl", AdminTemplateData(r, map[string]interface{}{
-		"title":    Translate(r, "admin.settings_form.title"),
-		"sections": sections,
-		"selected": selected,
-		"flash":    TakeFlash(w, r),
+		"title":        Translate(r, "admin.settings_form.title"),
+		"sections":     sections,
+		"selected":     selected,
+		"cache_config": cacheConfigView(cache),
+		"flash":        TakeFlash(w, r),
 	}))
 }
 
@@ -202,7 +279,7 @@ func (h *AdminHandler) SaveSettingsForm(w http.ResponseWriter, r *http.Request) 
 
 	updates := make(map[string]string)
 	for _, row := range rows {
-		if section == "" || !strings.HasPrefix(row.key, section+".") {
+		if section == "" || settingsSectionIDForKey(row.key) != section {
 			continue
 		}
 		values, posted := r.PostForm[row.key]

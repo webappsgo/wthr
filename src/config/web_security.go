@@ -2,10 +2,11 @@ package config
 
 import (
 	"net/url"
+	"regexp"
 	"strings"
 )
 
-// CSRFConfig is the web.csrf block (AI.md PART 16 "CSRF Protection" -> Configuration).
+// CSRFConfig is the web.csrf block (AI.md requirements "CSRF Protection" -> Configuration).
 // CSRF applies to the frontend only; the backend (/api/**) is never subject to it.
 type CSRFConfig struct {
 	// Set false ONLY for API-only deployments (no browser forms at all)
@@ -22,14 +23,33 @@ type CSRFConfig struct {
 
 const (
 	// DefaultCORSSetting is the shipped web.cors value: "*" means unset and lets the
-	// allow-list resolution continue (AI.md PART 16 "CORS Allow-list Resolution Order")
+	// allow-list resolution continue (AI.md requirements "CORS Allow-list Resolution Order")
 	DefaultCORSSetting = "*"
 	// MinCSRFTokenLength and MaxCSRFTokenLength bound web.csrf.token_length in bytes
 	MinCSRFTokenLength = 16
 	MaxCSRFTokenLength = 128
 )
 
-// DefaultCSRFConfig returns the AI.md PART 16 web.csrf defaults.
+var keyserverHostPattern = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
+
+// NormalizeKeyserverHosts validates and canonicalizes bare keyserver host names.
+func NormalizeKeyserverHosts(hosts []string) ([]string, bool) {
+	result := make([]string, 0, len(hosts))
+	seen := make(map[string]bool, len(hosts))
+	for _, host := range hosts {
+		host = strings.ToLower(strings.TrimSpace(host))
+		if host == "" || len(host) > 253 || !keyserverHostPattern.MatchString(host) {
+			return nil, false
+		}
+		if !seen[host] {
+			seen[host] = true
+			result = append(result, host)
+		}
+	}
+	return result, true
+}
+
+// DefaultCSRFConfig returns the AI.md requirements web.csrf defaults.
 func DefaultCSRFConfig() CSRFConfig {
 	return CSRFConfig{
 		Enabled:     true,
@@ -86,8 +106,27 @@ func isValidHeaderToken(name string) bool {
 }
 
 // validateWebSecurity replaces an invalid web.cors or web.csrf value with its default and
-// logs a warning, per AI.md PART 12: a bad value never stops startup.
+// logs a warning, per AI.md requirements: a bad value never stops startup.
 func validateWebSecurity(cfg *AppConfig) {
+	if cfg.Web.Security.Keyservers == nil {
+		cfg.Web.Security.Keyservers = append([]string(nil), DefaultAppConfig().Web.Security.Keyservers...)
+	}
+	if hosts, valid := NormalizeKeyserverHosts(cfg.Web.Security.Keyservers); !valid {
+		warnConfig("invalid web.security.keyservers, using built-in defaults")
+		cfg.Web.Security.Keyservers = append([]string(nil), DefaultAppConfig().Web.Security.Keyservers...)
+	} else {
+		cfg.Web.Security.Keyservers = hosts
+	}
+	headerDefaults := DefaultAppConfig().Web.Headers
+	headers := &cfg.Web.Headers
+	if headers.NELMaxAgeSeconds <= 0 {
+		warnConfig("invalid web.headers.nel_max_age_seconds %d, using default %d", headers.NELMaxAgeSeconds, headerDefaults.NELMaxAgeSeconds)
+		headers.NELMaxAgeSeconds = headerDefaults.NELMaxAgeSeconds
+	}
+	if headers.NELSampleRate < 0 || headers.NELSampleRate > 1 {
+		warnConfig("invalid web.headers.nel_sample_rate %g, using default %g", headers.NELSampleRate, headerDefaults.NELSampleRate)
+		headers.NELSampleRate = headerDefaults.NELSampleRate
+	}
 	if !IsValidCORSSetting(cfg.Web.CORS) {
 		warnConfig("invalid web.cors %q, using default %q", cfg.Web.CORS, DefaultCORSSetting)
 		cfg.Web.CORS = DefaultCORSSetting

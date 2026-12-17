@@ -15,6 +15,50 @@ import (
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
+func TestLocalizedSchemaTranslatesTypeAndFieldDescriptions(t *testing.T) {
+	schema := localizedSchema("es")
+	query := schema.Types["Query"]
+	if query == nil {
+		t.Fatal("localized schema has no Query type")
+	}
+	if query.Description != "Tipo de GraphQL Query" {
+		t.Errorf("Query description = %q", query.Description)
+	}
+	for _, field := range query.Fields {
+		if field.Name == "weather" {
+			if field.Description != "Campo de GraphQL weather" {
+				t.Errorf("Query.weather description = %q", field.Description)
+			}
+			return
+		}
+	}
+	t.Fatal("localized schema has no Query.weather field")
+}
+
+func TestLocalizedSchemaHasDescriptionsForEveryTypeAndField(t *testing.T) {
+	for _, lang := range []string{"en", "es", "fr", "de", "it", "ar", "ja", "zh"} {
+		t.Run(lang, func(t *testing.T) {
+			schema := localizedSchema(lang)
+			for name, definition := range schema.Types {
+				if strings.HasPrefix(name, "__") {
+					continue
+				}
+				if definition.Description == "" || strings.HasPrefix(definition.Description, "graphql.") {
+					t.Errorf("type %s has missing or untranslated description %q", name, definition.Description)
+				}
+				for _, field := range definition.Fields {
+					if strings.HasPrefix(field.Name, "__") {
+						continue
+					}
+					if field.Description == "" || strings.HasPrefix(field.Description, "graphql.") {
+						t.Errorf("field %s.%s has missing or untranslated description %q", name, field.Name, field.Description)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestGetTheme mirrors src/swagger/swagger_test.go's TestGetTheme pattern
 // (query param > cookie > default), applied to graphql/theme.go's local
 // GetTheme implementation, which is a separate function from swagger's.
@@ -140,7 +184,7 @@ func TestGraphQLHandlerExecutesHealthAndSchemaIntrospection(t *testing.T) {
 	}{
 		{
 			name:  "health",
-			query: `query { health { status project { name } version checks { name status } stats { name value } } }`,
+			query: `query { health(apiVersion: "v1") { status project { name } version checks { name status } stats { name value } } }`,
 			check: func(data map[string]interface{}) bool {
 				health, ok := data["health"].(map[string]interface{})
 				return ok && health["status"] == "healthy" && health["project"] != nil
@@ -259,7 +303,7 @@ func TestGraphQLRejectsQueriesOverComplexityLimit(t *testing.T) {
 	var query strings.Builder
 	query.WriteString("query {")
 	for index := 0; index < 100; index++ {
-		fmt.Fprintf(&query, " health%d: health { project { name tagline description } status features { geoip multiUser } checks { name status message } stats { name value } }", index)
+		fmt.Fprintf(&query, " health%d: health(apiVersion: \"v1\") { project { name tagline description } status features { geoip multiUser } checks { name status message } stats { name value } }", index)
 	}
 	query.WriteByte('}')
 	for _, method := range []string{http.MethodPost, http.MethodGet} {

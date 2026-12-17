@@ -44,20 +44,8 @@ func resolveServerAddress(config *CLIConfig, flagServer string) (bool, []string,
 	}
 	selectServer := func(candidate string, discovery autodiscoverResponse) {
 		config.resolvedServer = candidate
-		if len(discovery.Cluster) > 0 {
-			config.Server.Cluster = discovery.Cluster
-		}
-		if discovery.APIVersion != "" {
-			config.Server.APIVersion = discovery.APIVersion
-		}
-		if discovery.Timeout > 0 {
-			config.Server.Timeout = fmt.Sprintf("%ds", discovery.Timeout)
-		}
-		if discovery.Retry > 0 {
-			config.Server.Retry = discovery.Retry
-		}
-		if discovery.RetryDelay > 0 {
-			config.Server.RetryDelay = fmt.Sprintf("%ds", discovery.RetryDelay)
+		if discovery.Data.API.CurrentVersion != "" {
+			config.Server.APIVersion = discovery.Data.API.CurrentVersion
 		}
 	}
 	try := func(value, source string, explicit bool) (bool, error) {
@@ -232,7 +220,7 @@ func checkServerAddress(server string) (autodiscoverResponse, error) {
 	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&discovered); err != nil {
 		return discovered, err
 	}
-	if !discovered.OK || discovered.Name != projectName {
+	if !discovered.OK || discovered.Data.Name != projectName {
 		return discovered, fmt.Errorf("discovery identity mismatch")
 	}
 	return discovered, nil

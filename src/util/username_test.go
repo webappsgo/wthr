@@ -4,7 +4,7 @@ import (
 	"testing"
 )
 
-// TestValidateUsername tests username validation per AI.md PART 22
+// TestValidateUsername tests username validation per AI.md requirements
 func TestValidateUsername(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -18,11 +18,11 @@ func TestValidateUsername(t *testing.T) {
 		{"valid_with_numbers", "player123", false, ""},
 		{"valid_with_hyphen", "player-name", false, ""},
 		{"valid_mixed", "player-123-test", false, ""},
-		// 39 chars (AI.md PART 22 maximum)
+		// 39 chars (AI.md requirements maximum)
 		{"valid_max_length", "abcdefghij1234567890abcdefghij123456789", false, ""},
-		// AI.md PART 22 allows a leading digit
+		// AI.md requirements allows a leading digit
 		{"valid_starts_with_digit", "1player", false, ""},
-		// AI.md PART 22 minimum length is 2
+		// AI.md requirements minimum length is 2
 		{"valid_min_length", "ab", false, ""},
 
 		// Invalid: Length

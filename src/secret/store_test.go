@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -38,7 +39,7 @@ func newTestStore(t *testing.T) (*Store, *time.Time) {
 		t.Fatal(err)
 	}
 	for _, statement := range []string{
-		`CREATE TABLE cluster_nodes (node_id TEXT PRIMARY KEY)`,
+		`CREATE TABLE cluster_nodes (node_id TEXT PRIMARY KEY, is_healthy INTEGER NOT NULL DEFAULT 1)`,
 		`CREATE TABLE server_nodes (node_id TEXT PRIMARY KEY, status TEXT, last_heartbeat DATETIME)`,
 		`CREATE TABLE cluster_locks (lock_name VARCHAR(128) PRIMARY KEY, locked_at DATETIME NOT NULL)`,
 	} {
@@ -70,17 +71,68 @@ func TestSecretVersionIncrementsOnRotation(t *testing.T) {
 	}
 }
 
-func TestClusterSecretRotationRequiresHealthyMajority(t *testing.T) {
+func TestCookieRotationIsDueOnlyAfterGraceAndKeepsRotationIntent(t *testing.T) {
+	store, clock := newTestStore(t)
+	if err := store.EnsureAll(); err != nil {
+		t.Fatal(err)
+	}
+	if rotated, err := store.RotateCookieIfDue(); err != nil || rotated {
+		t.Fatalf("fresh cookie key rotation = %v, %v; want false, nil", rotated, err)
+	}
+	old := clock.Add(-CookieMaxAge)
+	if _, err := store.db.ExecContext(context.Background(), `UPDATE app_secrets SET updated_at = ? WHERE name = ?`, old.Format(timestampLayout), CookieSigningKey); err != nil {
+		t.Fatal(err)
+	}
+	var audited RotationIntent
+	var recovered bool
+	SetRotationAuditHook(func(intent RotationIntent, wasRecovered bool) error {
+		audited, recovered = intent, wasRecovered
+		return nil
+	})
+	t.Cleanup(func() { SetRotationAuditHook(nil) })
+	rotated, err := store.RotateCookieIfDue()
+	if err != nil || !rotated {
+		t.Fatalf("due cookie rotation = %v, %v; want true, nil", rotated, err)
+	}
+	if audited.Actor != "scheduler" || audited.Reason != "scheduled 90-day rotation" || audited.Source != "local" || audited.Event != "security.cookie_signing_key_rotated" || recovered {
+		t.Fatalf("rotation audit = %#v, recovered=%v", audited, recovered)
+	}
+	if _, err := store.read(CookieSigningKey + "_rotation_audit"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("completed rotation intent remains: %v", err)
+	}
+}
+
+func TestRotationAuditIntentRecoversWithRecoveredMarker(t *testing.T) {
 	store, _ := newTestStore(t)
 	if err := store.EnsureAll(); err != nil {
 		t.Fatal(err)
 	}
-	previousConfig := config.GetGlobalConfig()
-	cfg := config.DefaultAppConfig()
-	cfg.Server.Cluster.Enabled = true
-	config.SetGlobalConfig(cfg)
-	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+	intent := RotationIntent{Name: CookieSigningKey, Actor: "scheduler", Reason: "scheduled 90-day rotation", Source: "local", Event: "security.cookie_signing_key_rotated", StartedAt: time.Now().UTC().Format(time.RFC3339)}
+	encoded, err := json.Marshal(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.ExecContext(context.Background(), `INSERT INTO app_secrets (name, value, version, updated_at) VALUES (?, ?, 1, ?)`, CookieSigningKey+"_rotation_audit", string(encoded), store.timestamp()); err != nil {
+		t.Fatal(err)
+	}
+	var got RotationIntent
+	var recovered bool
+	SetRotationAuditHook(func(value RotationIntent, wasRecovered bool) error { got, recovered = value, wasRecovered; return nil })
+	t.Cleanup(func() { SetRotationAuditHook(nil) })
+	if err := store.RecoverRotationAudits(); err != nil {
+		t.Fatal(err)
+	}
+	if got != intent || !recovered {
+		t.Fatalf("recovered audit = %#v, recovered=%v", got, recovered)
+	}
+}
 
+func TestClusterSecretRotationRequiresHealthyMajority(t *testing.T) {
+	store, _ := newTestStore(t)
+	store.clusterMode = func() bool { return true }
+	if err := store.EnsureAll(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.db.ExecContext(context.Background(), `INSERT INTO cluster_nodes (node_id) VALUES ('node-a')`); err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +141,15 @@ func TestClusterSecretRotationRequiresHealthyMajority(t *testing.T) {
 	}
 	if err := store.Rotate(InstallationSecret, RotateOptions{}); err != nil {
 		t.Fatalf("single-node cluster rotation: %v", err)
+	}
+	if _, err := store.db.ExecContext(context.Background(), `UPDATE cluster_nodes SET is_healthy = 0 WHERE node_id = 'node-a'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Rotate(InstallationSecret, RotateOptions{}); !errors.Is(err, ErrRotationNoQuorum) {
+		t.Fatalf("rotation with a stale derived node error = %v, want ErrRotationNoQuorum", err)
+	}
+	if _, err := store.db.ExecContext(context.Background(), `UPDATE cluster_nodes SET is_healthy = 1 WHERE node_id = 'node-a'`); err != nil {
+		t.Fatal(err)
 	}
 
 	if _, err := store.db.ExecContext(context.Background(), `INSERT INTO cluster_nodes (node_id) VALUES ('node-b')`); err != nil {
@@ -108,9 +169,9 @@ func TestClusterSecretRotationRequiresHealthyMajority(t *testing.T) {
 
 func TestWithRotationLockHoldsLockDuringOperation(t *testing.T) {
 	store, _ := newTestStore(t)
+	store.clusterMode = func() bool { return true }
 	previousConfig := config.GetGlobalConfig()
 	cfg := config.DefaultAppConfig()
-	cfg.Server.Cluster.Enabled = true
 	config.SetGlobalConfig(cfg)
 	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
 	if _, err := store.db.ExecContext(context.Background(), `INSERT INTO cluster_nodes (node_id) VALUES ('node-a')`); err != nil {
@@ -141,9 +202,9 @@ func TestWithRotationLockHoldsLockDuringOperation(t *testing.T) {
 
 func TestWithRotationLockRequiresQuorumBeforeCallback(t *testing.T) {
 	store, _ := newTestStore(t)
+	store.clusterMode = func() bool { return true }
 	previousConfig := config.GetGlobalConfig()
 	cfg := config.DefaultAppConfig()
-	cfg.Server.Cluster.Enabled = true
 	config.SetGlobalConfig(cfg)
 	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
 	if _, err := store.db.ExecContext(context.Background(), `INSERT INTO cluster_nodes (node_id) VALUES ('node-a'), ('node-b'), ('node-c')`); err != nil {
@@ -311,14 +372,18 @@ func TestMaintainRotatesByAge(t *testing.T) {
 
 	*clock = clock.Add(91 * 24 * time.Hour)
 	rotated, err = store.Maintain()
-	if err != nil || len(rotated) != 1 || rotated[0] != CookieSigningKey {
-		t.Fatalf("cookie_signing_key is due after 90 days, got %v, %v", rotated, err)
+	if err != nil || len(rotated) != 0 {
+		t.Fatalf("cookie key is maintained by its scheduled task, got %v, %v", rotated, err)
+	}
+	rotatedCookie, err := store.RotateCookieIfDue()
+	if err != nil || !rotatedCookie {
+		t.Fatalf("cookie_signing_key is due after 90 days, rotated=%v, err=%v", rotatedCookie, err)
 	}
 
 	*clock = clock.Add(100 * 24 * time.Hour)
 	rotated, err = store.Maintain()
-	if err != nil || len(rotated) != 2 {
-		t.Fatalf("both keys are due after 181 days in total, got %v, %v", rotated, err)
+	if err != nil || len(rotated) != 1 || rotated[0] != CSRFTokenSecret {
+		t.Fatalf("csrf_token_secret is due after 180 days, got %v, %v", rotated, err)
 	}
 }
 

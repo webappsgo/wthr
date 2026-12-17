@@ -1,11 +1,15 @@
 package model
 
 import (
+	"context"
+	"encoding/base64"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/pquerna/otp/totp"
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 )
 
@@ -50,6 +54,12 @@ func TestPendingUserTOTPRequiresRecoveryKeyAcknowledgement(t *testing.T) {
 }
 
 func TestUserTOTPAndPasskeyPendingEnrollmentsInvalidateEachOther(t *testing.T) {
+	oldConfig := config.GetGlobalConfig()
+	cfg := &config.AppConfig{}
+	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(oldConfig) })
+
 	t.Run("starting passkey removes pending TOTP", func(t *testing.T) {
 		db := newModelUsersDB(t)
 		store := database.NewStore(db)
@@ -58,7 +68,7 @@ func TestUserTOTPAndPasskeyPendingEnrollmentsInvalidateEachOther(t *testing.T) {
 			t.Fatalf("BeginUserTOTPSetup() error = %v", err)
 		}
 		passkeys := &UserPasskeyModel{Store: store}
-		if _, _, _, err := passkeys.CreatePendingUserPasskey(userID, "Test key", &webauthn.Credential{ID: []byte("pending-key"), PublicKey: []byte{1}}); err != nil {
+		if _, _, _, err := passkeys.CreatePendingUserPasskeyForRPID(userID, "Test key", "example.com", &webauthn.Credential{ID: []byte("pending-key"), PublicKey: []byte{1}}); err != nil {
 			t.Fatalf("CreatePendingUserPasskey() error = %v", err)
 		}
 		var count int
@@ -75,7 +85,7 @@ func TestUserTOTPAndPasskeyPendingEnrollmentsInvalidateEachOther(t *testing.T) {
 		store := database.NewStore(db)
 		userID := insertTestUser(t, db, "passkey-cancelled", "passkey-cancelled@example.com")
 		passkeys := &UserPasskeyModel{Store: store}
-		if _, _, _, err := passkeys.CreatePendingUserPasskey(userID, "Test key", &webauthn.Credential{ID: []byte("pending-key"), PublicKey: []byte{1}}); err != nil {
+		if _, _, _, err := passkeys.CreatePendingUserPasskeyForRPID(userID, "Test key", "example.com", &webauthn.Credential{ID: []byte("pending-key"), PublicKey: []byte{1}}); err != nil {
 			t.Fatalf("CreatePendingUserPasskey() error = %v", err)
 		}
 		if err := BeginUserTOTPSetup(store, userID, "JBSWY3DPEHPK3PXP"); err != nil {
@@ -133,7 +143,7 @@ func TestDisableUserTOTPLeavesSharedRecoveryKeysForActivePasskeys(t *testing.T) 
 	if _, err := db.Exec(`INSERT INTO totp_secrets (user_type,user_id,secret,state) VALUES ('user',?,'enc:v1:test-fixture','active')`, userID); err != nil {
 		t.Fatalf("seed active TOTP: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO passkeys (id,user_type,user_id,credential_id,public_key,name,state) VALUES ('active-passkey','user',?,'credential','public','Key','active')`, userID); err != nil {
+	if _, err := db.Exec(`INSERT INTO passkeys (id,user_type,user_id,credential_id,public_key,name,state,rp_id,credential_json) VALUES ('active-passkey','user',?,'credential','public','Key','active','example.com','{}')`, userID); err != nil {
 		t.Fatalf("seed active passkey: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO recovery_keys (user_type,user_id,set_id,key_hash,state) VALUES ('user',?,'shared-set','hash','active')`, userID); err != nil {
@@ -154,5 +164,58 @@ func TestDisableUserTOTPLeavesSharedRecoveryKeysForActivePasskeys(t *testing.T) 
 	}
 	if totpCount != 0 || passkeyCount != 1 || recoveryCount != 1 {
 		t.Fatalf("after TOTP disable, TOTP/passkey/recovery counts = %d/%d/%d, want 0/1/1", totpCount, passkeyCount, recoveryCount)
+	}
+}
+
+func TestDisableModeratedUserMFARevokesSessionsAndPreservesPasskeys(t *testing.T) {
+	db := newModelUsersDB(t)
+	store := database.NewStore(db)
+	userID := insertTestUser(t, db, "moderated-mfa", "moderated-mfa@example.com")
+	if _, err := db.Exec(`INSERT INTO totp_secrets (user_type,user_id,secret,state) VALUES ('user',?,'enc:v1:test-fixture','active')`, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO recovery_keys (user_type,user_id,set_id,key_hash,state) VALUES ('user',?,'set','hash','active')`, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO passkeys (id,user_type,user_id,credential_id,public_key,name,state,rp_id,credential_json) VALUES ('moderated-passkey','user',?,'credential','public','Key','active','example.com','{}')`, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO user_sessions (user_id,token_hash,expires_at) VALUES (?,'session-hash','2099-01-01')`, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO user_saml_sessions (session_id,provider_name,external_id,name_id) VALUES (1,'idp','external','name')`); err != nil {
+		t.Fatal(err)
+	}
+	passkeyCount, err := DisableModeratedUserMFA(context.Background(), store, userID)
+	if err != nil || passkeyCount != 1 {
+		t.Fatalf("DisableModeratedUserMFA() = (%d, %v), want one remaining passkey", passkeyCount, err)
+	}
+	for table, want := range map[string]int{"totp_secrets": 0, "recovery_keys": 0, "user_sessions": 0, "user_saml_sessions": 0, "passkeys": 1} {
+		var got int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&got); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if got != want {
+			t.Errorf("%s count = %d, want %d", table, got, want)
+		}
+	}
+}
+
+func TestDisableModeratedUserMFARejectsWithoutChangingStateWhenNoMFAExists(t *testing.T) {
+	db := newModelUsersDB(t)
+	store := database.NewStore(db)
+	userID := insertTestUser(t, db, "moderated-no-mfa", "moderated-no-mfa@example.com")
+	if _, err := db.Exec(`INSERT INTO user_sessions (user_id,token_hash,expires_at) VALUES (?,'session-hash','2099-01-01')`, userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DisableModeratedUserMFA(context.Background(), store, userID); !errors.Is(err, ErrModeratedUserMFANotEnabled) {
+		t.Fatalf("DisableModeratedUserMFA() error = %v, want ErrModeratedUserMFANotEnabled", err)
+	}
+	var sessions int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM user_sessions WHERE user_id=?`, userID).Scan(&sessions); err != nil {
+		t.Fatal(err)
+	}
+	if sessions != 1 {
+		t.Fatalf("session count after refusal = %d, want 1", sessions)
 	}
 }

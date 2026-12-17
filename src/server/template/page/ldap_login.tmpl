@@ -1,15 +1,15 @@
-{{template "head" .}}
-{{template "header" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main"><div class="container container-md">
-  <header class="page-header"><h1 class="page-title">Sign in to {{.display_name}}</h1></header>
+{{define "content"}}
+<div class="container container-md stack">
+  <header class="page-header"><h1 class="page-title">{{tf .server.Lang "ldap.sign_in_heading" "provider" .display_name}}</h1></header>
   {{if .error}}<div class="error-message" role="alert">{{.error}}</div>{{end}}
-  <form method="post" action="/server/auth/ldap/{{.provider}}">
-    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-    <label for="ldap-username">Username</label><input id="ldap-username" name="username" autocomplete="username" required>
-    <label for="ldap-password">Password</label><input id="ldap-password" type="password" name="password" autocomplete="current-password" required>
-    <button class="btn btn-primary" type="submit">Sign in</button>
-  </form>
-</div></main>
-{{template "nav-panel" .}}
-{{template "footer" .}}
+  <section class="section-card" aria-labelledby="ldap-login-heading">
+    <h2 id="ldap-login-heading" class="section-card-title">{{t .server.Lang "login.sign_in_subtitle"}}</h2>
+    <form method="post" action="{{path (printf "/server/auth/ldap/%s" (urlquery .provider))}}" class="stack">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <div class="form-group"><label class="form-group-label" for="ldap-username">{{t .server.Lang "admin.admins.col_username"}}</label><input class="input" id="ldap-username" name="username" autocomplete="username" required></div>
+      <div class="form-group"><label class="form-group-label" for="ldap-password">{{t .server.Lang "login.password_label"}}</label><input class="input" id="ldap-password" type="password" name="password" autocomplete="current-password" required></div>
+      <button class="btn btn-primary" type="submit">{{t .server.Lang "login.submit_button"}}</button>
+    </form>
+  </section>
+</div>
+{{end}}

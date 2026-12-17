@@ -11,7 +11,7 @@ import (
 	"github.com/webappsgo/wthr/src/util"
 )
 
-// ServiceCommand handles the --service operations of AI.md PART 24 and PART 25.
+// ServiceCommand handles the --service operations of AI.md requirements and.
 func ServiceCommand(args []string) error {
 	if len(args) == 0 {
 		return errors.New(T("cli.service.no_command"))
@@ -37,7 +37,7 @@ func ServiceCommand(args []string) error {
 	}
 }
 
-// showServiceHelp prints the service help output defined in AI.md PART 24 "Service Help Output".
+// showServiceHelp prints the service help output defined in AI.md requirements "Service Help Output".
 func showServiceHelp() {
 	fmt.Println(T("cli.service.help_title"))
 	fmt.Println()
@@ -123,7 +123,7 @@ func promptYesNo(prompt string, defaultYes bool) bool {
 }
 
 // escalateServiceCommand re-runs the current command line with elevated privileges. A user
-// who cannot escalate gets the informative error and nothing is prompted (AI.md PART 5).
+// who cannot escalate gets the informative error and nothing is prompted (AI.md requirements).
 func escalateServiceCommand() error {
 	attempted, err := util.EscalatePrivileges(os.Args[1:])
 	if errors.Is(err, util.ErrCannotEscalate) {
@@ -138,7 +138,7 @@ func escalateServiceCommand() error {
 
 // installService installs, enables and starts the service. It installs the system service
 // when privileged (or after the user agrees to escalate) and falls back to a user service
-// otherwise (AI.md PART 24 "Service Installation Logic").
+// otherwise (AI.md requirements "Service Installation Logic").
 func installService() error {
 	if util.IsPrivileged() {
 		return installServiceWith(systemServiceManager, false)
@@ -177,7 +177,7 @@ func installServiceWith(newManager func() (serviceManager, error), userMode bool
 }
 
 // uninstallService stops and removes the service, then deletes all data and the service
-// account after the user confirms. The binary stays (AI.md PART 24 "Service Uninstall Logic").
+// account after the user confirms. The binary stays (AI.md requirements "Service Uninstall Logic").
 func uninstallService() error {
 	manager, err := findInstalledManager()
 	if err != nil {

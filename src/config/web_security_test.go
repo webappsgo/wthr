@@ -15,6 +15,21 @@ func TestIsValidCORSSetting(t *testing.T) {
 	}
 }
 
+func TestNormalizeKeyserverHosts(t *testing.T) {
+	got, valid := NormalizeKeyserverHosts([]string{" Keys.OpenPGP.org ", "keys.openpgp.org", "keyserver.ubuntu.com"})
+	if !valid || len(got) != 2 || got[0] != "keys.openpgp.org" || got[1] != "keyserver.ubuntu.com" {
+		t.Fatalf("NormalizeKeyserverHosts() = %v, %t", got, valid)
+	}
+	if got, valid := NormalizeKeyserverHosts([]string{}); !valid || len(got) != 0 {
+		t.Fatalf("empty keyserver list = %v, %t; want valid empty list", got, valid)
+	}
+	for _, host := range []string{"https://keys.openpgp.org", "keys.openpgp.org/path", "host:443", "bad host", "-bad.example"} {
+		if _, valid := NormalizeKeyserverHosts([]string{host}); valid {
+			t.Errorf("NormalizeKeyserverHosts(%q) accepted an invalid bare host", host)
+		}
+	}
+}
+
 func TestValidateWebSecurityRepairsValues(t *testing.T) {
 	cfg := &AppConfig{}
 	cfg.Web.CORS = "not an origin"
@@ -52,6 +67,35 @@ func TestValidateWebSecurityKeepsValidValues(t *testing.T) {
 	validateWebSecurity(cfg)
 	if cfg.Web.CORS != "" || cfg.Web.CSRF.TokenLength != 64 || cfg.Web.CSRF.Secure != "true" || cfg.Web.CSRF.Enabled {
 		t.Errorf("valid values must be kept, got cors=%q csrf=%+v", cfg.Web.CORS, cfg.Web.CSRF)
+	}
+}
+
+func TestValidateWebSecurityNormalizesKeyservers(t *testing.T) {
+	cfg := DefaultAppConfig()
+	cfg.Web.Security.Keyservers = []string{"KEYS.OPENPGP.ORG", "keys.openpgp.org"}
+	validateWebSecurity(cfg)
+	if len(cfg.Web.Security.Keyservers) != 1 || cfg.Web.Security.Keyservers[0] != "keys.openpgp.org" {
+		t.Fatalf("keyservers = %v; want one normalized host", cfg.Web.Security.Keyservers)
+	}
+	cfg.Web.Security.Keyservers = []string{"https://keys.openpgp.org"}
+	validateWebSecurity(cfg)
+	if len(cfg.Web.Security.Keyservers) != 1 || cfg.Web.Security.Keyservers[0] != "keys.openpgp.org" {
+		t.Fatalf("invalid keyservers were not replaced with defaults: %v", cfg.Web.Security.Keyservers)
+	}
+}
+
+func TestValidateWebSecurityBoundsNELValues(t *testing.T) {
+	cfg := DefaultAppConfig()
+	cfg.Web.Headers.NELMaxAgeSeconds = -1
+	cfg.Web.Headers.NELSampleRate = 1.1
+	validateWebSecurity(cfg)
+	if cfg.Web.Headers.NELMaxAgeSeconds != 2592000 || cfg.Web.Headers.NELSampleRate != 1 {
+		t.Fatalf("NEL config = %+v; want safe defaults", cfg.Web.Headers)
+	}
+	cfg.Web.Headers.NELSampleRate = 0.1
+	validateWebSecurity(cfg)
+	if cfg.Web.Headers.NELSampleRate != 0.1 {
+		t.Fatalf("valid NEL sample rate = %g, want 0.1", cfg.Web.Headers.NELSampleRate)
 	}
 }
 

@@ -1,19 +1,16 @@
-{{template "head" .}}
-{{template "admin_header" .}}
-<div class="admin-header">
-  <header class="page-header"><h1 class="page-title">{{t .lang "admin.notify.title"}}</h1></header>
-  <p class="admin-page-intro">{{t .lang "admin.notify.intro"}}</p>
-</div>
+{{define "content"}}
+<header class="page-header"><h1 class="page-title">{{t .lang "admin.notify.title"}}</h1><p class="page-lead">{{t .lang "admin.notify.intro"}}</p></header>
 {{if .flash}}
 <div class="admin-alert admin-alert-{{.flash.Kind}}" role="status">{{t .lang .flash.Key}}</div>
 {{end}}
+{{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
 {{range .roles}}
 {{$role := .}}
-<section class="admin-section" aria-labelledby="notify-{{.Key}}-heading">
+<section class="section-card" aria-labelledby="notify-{{.Key}}-heading">
   <div class="section-header">
     <h2 id="notify-{{.Key}}-heading" class="section-header-title">{{t $.lang .TitleKey}}</h2>
   </div>
-  <form class="settings-form" method="post" action="{{$.admin_path}}/notify">
+  <form class="settings-form" method="post" action="{{path (printf "%s/notify" $.admin_path)}}">
     <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
     <input type="hidden" name="role" value="{{.Key}}">
     <div class="form-group">
@@ -29,11 +26,11 @@
     <p class="form-hint">{{t $.lang "admin.notify.secret_help"}}</p>
     <button class="btn btn-primary" type="submit">{{t $.lang "admin.common.save_settings"}}</button>
   </form>
-  <form method="post" action="{{$.admin_path}}/notify/test">
+  <form method="post" action="{{path (printf "%s/notify/test" $.admin_path)}}">
     <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
     <input type="hidden" name="role" value="{{.Key}}">
     <button class="btn btn-secondary" type="submit">{{t $.lang "admin.notify.test_action"}}</button>
   </form>
 </section>
 {{end}}
-{{template "admin_footer" .}}
+{{end}}

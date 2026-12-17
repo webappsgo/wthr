@@ -1,4 +1,4 @@
-// Package utils provides email validation per AI.md PART 33
+// Package utils provides email validation per AI.md requirements
 package util
 
 import (
@@ -22,18 +22,18 @@ var (
 )
 
 // localPartRegex validates allowed characters in local part
-// Per AI.md PART 33: a-z, 0-9, ., +, _, -
+// Per AI.md requirements: a-z, 0-9, ., +, _, -
 var localPartRegex = regexp.MustCompile(`^[a-z0-9.+_-]+$`)
 
 // domainRegex validates domain format
-// Per AI.md PART 33: Must have valid TLD
+// Per AI.md requirements: Must have valid TLD
 var domainRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*[a-z0-9]\.[a-z]{2,}$`)
 
 // singleCharDomainRegex for single character domains before TLD
 var singleCharDomainRegex = regexp.MustCompile(`^[a-z0-9]\.[a-z]{2,}$`)
 
 // EmailDomainBlocklist contains known disposable email domains
-// Per AI.md PART 33: Optional blocklist
+// Per AI.md requirements: Optional blocklist
 var EmailDomainBlocklist = []string{
 	// Common disposable email domains
 	"tempmail.com",
@@ -58,13 +58,13 @@ var EmailDomainBlocklist = []string{
 	"mailnesia.com",
 }
 
-// ValidateEmail validates an email address per AI.md PART 33 (RFC 5322 compliant)
+// ValidateEmail validates an email address per AI.md requirements (RFC 5322 compliant)
 // Returns nil if valid, error if invalid
 func ValidateEmail(email string) error {
 	email = strings.TrimSpace(strings.ToLower(email))
 
 	// Length checks
-	// Per AI.md PART 33: Max total length 254 characters (RFC 5321)
+	// Per AI.md requirements: Max total length 254 characters (RFC 5321)
 	if len(email) > 254 {
 		return ErrEmailTooLong
 	}
@@ -78,38 +78,38 @@ func ValidateEmail(email string) error {
 	local, domain := parts[0], parts[1]
 
 	// Local part checks
-	// Per AI.md PART 33: Min 1 char, Max 64 chars (RFC 5321)
+	// Per AI.md requirements: Min 1 char, Max 64 chars (RFC 5321)
 	if len(local) == 0 || len(local) > 64 {
 		return ErrEmailLocalPartLength
 	}
 
-	// Per AI.md PART 33: Cannot start or end with dot
+	// Per AI.md requirements: Cannot start or end with dot
 	if strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") {
 		return ErrEmailLocalPartDot
 	}
 
-	// Per AI.md PART 33: No consecutive dots
+	// Per AI.md requirements: No consecutive dots
 	if strings.Contains(local, "..") {
 		return ErrEmailConsecutiveDots
 	}
 
 	// Domain checks
-	// Per AI.md PART 33: Max 255 characters (RFC 5321)
+	// Per AI.md requirements: Max 255 characters (RFC 5321)
 	if len(domain) == 0 || len(domain) > 255 {
 		return ErrEmailDomainLength
 	}
 
-	// Per AI.md PART 33: Must have valid TLD
+	// Per AI.md requirements: Must have valid TLD
 	if !strings.Contains(domain, ".") {
 		return ErrEmailDomainNoTLD
 	}
 
-	// Per AI.md PART 33: Allowed chars in local part (a-z, 0-9, ., +, _, -)
+	// Per AI.md requirements: Allowed chars in local part (a-z, 0-9, ., +, _, -)
 	if !localPartRegex.MatchString(local) {
 		return ErrEmailLocalPartChars
 	}
 
-	// Per AI.md PART 33: Valid domain format
+	// Per AI.md requirements: Valid domain format
 	if !domainRegex.MatchString(domain) && !singleCharDomainRegex.MatchString(domain) {
 		return ErrEmailDomainFormat
 	}
@@ -143,13 +143,13 @@ func ValidateEmailWithBlocklist(email string) error {
 }
 
 // NormalizeEmail normalizes an email address (lowercase, trimmed)
-// Per AI.md PART 33: Case-insensitive, stored lowercase
+// Per AI.md requirements: Case-insensitive, stored lowercase
 func NormalizeEmail(email string) string {
 	return strings.TrimSpace(strings.ToLower(email))
 }
 
 // MaskEmail returns a masked version of email for display
-// Per AI.md PART 33: j***n@e***.com format for admin view
+// Per AI.md requirements: j***n@e***.com format for admin view
 func MaskEmail(email string) string {
 	email = NormalizeEmail(email)
 	parts := strings.Split(email, "@")

@@ -7,7 +7,7 @@ import (
 	"runtime"
 )
 
-// Path functions per AI.md PART 33 line 45113-45175
+// Path functions per AI.md requirements
 // Platform-specific directory paths for CLI configuration
 
 const (
@@ -16,7 +16,7 @@ const (
 )
 
 // CLIConfigDir returns the CLI config directory
-// Per AI.md PART 33: ~/.config/webappsgo/wthr/ (Unix) or %APPDATA%\webappsgo\weather\ (Windows)
+// Per AI.md requirements: ~/.config/webappsgo/wthr/ (Unix) or %APPDATA%\webappsgo\weather\ (Windows)
 func CLIConfigDir() string {
 	if runtime.GOOS == "windows" {
 		return filepath.Join(os.Getenv("APPDATA"), projectOrg, projectName)
@@ -26,7 +26,7 @@ func CLIConfigDir() string {
 }
 
 // CLIDataDir returns the CLI data directory
-// Per AI.md PART 33: ~/.local/share/webappsgo/wthr/ (Unix) or %LOCALAPPDATA%\webappsgo\weather\data\ (Windows)
+// Per AI.md requirements: ~/.local/share/webappsgo/wthr/ (Unix) or %LOCALAPPDATA%\webappsgo\weather\data\ (Windows)
 func CLIDataDir() string {
 	if runtime.GOOS == "windows" {
 		return filepath.Join(os.Getenv("LOCALAPPDATA"), projectOrg, projectName, "data")
@@ -36,7 +36,7 @@ func CLIDataDir() string {
 }
 
 // CLICacheDir returns the CLI cache directory
-// Per AI.md PART 33: ~/.cache/webappsgo/wthr/ (Unix) or %LOCALAPPDATA%\webappsgo\weather\cache\ (Windows)
+// Per AI.md requirements: ~/.cache/webappsgo/wthr/ (Unix) or %LOCALAPPDATA%\webappsgo\weather\cache\ (Windows)
 func CLICacheDir() string {
 	if runtime.GOOS == "windows" {
 		return filepath.Join(os.Getenv("LOCALAPPDATA"), projectOrg, projectName, "cache")
@@ -46,7 +46,7 @@ func CLICacheDir() string {
 }
 
 // CLILogDir returns the CLI log directory
-// Per AI.md PART 33: ~/.local/log/webappsgo/wthr/ (Unix) or %LOCALAPPDATA%\webappsgo\weather\log\ (Windows)
+// Per AI.md requirements: ~/.local/log/webappsgo/wthr/ (Unix) or %LOCALAPPDATA%\webappsgo\weather\log\ (Windows)
 func CLILogDir() string {
 	if runtime.GOOS == "windows" {
 		return filepath.Join(os.Getenv("LOCALAPPDATA"), projectOrg, projectName, "log")
@@ -71,7 +71,7 @@ func CLITokenFile() string {
 }
 
 // EnsureDirs creates all CLI directories with correct permissions
-// Per AI.md PART 33 line 45006-45059: Called on every startup before any file operations
+// Per AI.md requirements: Called on every startup before any file operations
 func EnsureDirs() error {
 	dirs := []string{
 		CLIConfigDir(),
@@ -93,7 +93,7 @@ func EnsureDirs() error {
 }
 
 // EnsureFile creates parent dirs and sets permissions before writing
-// Per AI.md PART 33 line 45095-45103
+// Per AI.md requirements
 func EnsureFile(path string) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {

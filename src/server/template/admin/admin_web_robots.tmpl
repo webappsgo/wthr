@@ -1,0 +1,39 @@
+{{define "content"}}
+{{- $lang := .lang -}}
+{{- $ap := .admin_path -}}
+<header class="page-header">
+  <h1 class="page-title">{{t $lang "admin.web.robots_heading"}}</h1>
+  <p class="page-lead">{{t $lang "admin.web.robots_desc"}}</p>
+</header>
+{{template "flash" .}}
+{{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+<section class="section-card" aria-labelledby="robots-settings-heading">
+  <h2 id="robots-settings-heading" class="section-card-title">{{t $lang "admin.web.robots_heading"}}</h2>
+  <p class="alert alert-info" role="status">
+    <strong>{{t $lang "admin.web.current_url_label"}}</strong>
+    <a href="{{path "/robots.txt"}}" target="_blank" rel="noopener">/robots.txt</a>
+  </p>
+  <form class="stack" method="post" action="{{path (printf "%s/web/robots" $ap)}}">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <div class="form-group">
+      <label for="robots_allow" class="form-group-label">{{t $lang "admin.web.robots_allow_label"}}</label>
+      <textarea id="robots_allow" name="allow" class="input" rows="5" aria-describedby="robots_allow_help" spellcheck="false">{{.RobotsAllow}}</textarea>
+      <small id="robots_allow_help" class="form-text form-group-help">{{t $lang "admin.web.robots_allow_help"}}</small>
+    </div>
+    <div class="form-group">
+      <label for="robots_deny" class="form-group-label">{{t $lang "admin.web.robots_deny_label"}}</label>
+      <textarea id="robots_deny" name="deny" class="input" rows="5" aria-describedby="robots_deny_help" spellcheck="false">{{.RobotsDeny}}</textarea>
+      <small id="robots_deny_help" class="form-text form-group-help">{{t $lang "admin.web.robots_deny_help"}}</small>
+    </div>
+    <div class="form-group">
+      <label for="robots_preview" class="form-group-label">{{t $lang "admin.web.robots_preview_label"}}</label>
+      <textarea id="robots_preview" class="input" rows="8" readonly spellcheck="false">{{.RobotsPreview}}</textarea>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">{{t $lang "admin.web.save_robots_action"}}</button>
+      <button type="submit" name="reset" value="1" class="btn btn-secondary">{{t $lang "admin.web.reset_default_action"}}</button>
+      <a class="btn btn-secondary" href="{{path (printf "%s/web" $ap)}}">{{t $lang "admin.web.title"}}</a>
+    </div>
+  </form>
+</section>
+{{end}}

@@ -11,7 +11,7 @@ import (
 
 // fakeSMTPServer starts a local loopback TCP listener that accepts exactly
 // one connection and drives it through handleConn. It never talks to a real
-// SMTP server or the network beyond 127.0.0.1, per AI.md PART 26's ban on
+// SMTP server or the network beyond 127.0.0.1, per AI.md requirements's ban on
 // tests requiring a live SMTP connection - this is a stand-in transport, not
 // a live server. The listener is closed automatically via t.Cleanup.
 func fakeSMTPServer(t *testing.T, handleConn func(r *bufio.Reader, w *bufio.Writer)) (host string, port int) {
@@ -106,7 +106,7 @@ func readLine(r *bufio.Reader) {
 }
 
 // TestNew_Disabled verifies the service stays disabled when SMTP is not
-// configured, per AI.md line 22786: "No SMTP configured -> Email
+// configured, per AI.md requirements: "No SMTP configured -> Email
 // functionality completely disabled". These cases never touch the network
 // because New() only calls validateSMTP() when Host is set AND Port > 0.
 func TestNew_Disabled(t *testing.T) {
@@ -242,7 +242,7 @@ func TestLoadTemplate_NotFound(t *testing.T) {
 
 // TestLoadTemplate_CustomOverridesEmbedded verifies the documented
 // precedence: a custom template under {CONFIG_DIR}/template/email/ wins
-// over the embedded fallback (AI.md lines 22768-22778: "Check custom
+// over the embedded fallback (AI.md requirements: "Check custom
 // first, fallback to embedded").
 func TestLoadTemplate_CustomOverridesEmbedded(t *testing.T) {
 	dir := t.TempDir()
@@ -286,7 +286,7 @@ func TestLoadTemplate_FallsBackWhenCustomMissing(t *testing.T) {
 }
 
 // TestParseTemplate covers the "Subject: ...\n---\n{body}" format rules
-// documented at AI.md lines 22926-22930, including malformed inputs.
+// documented at AI.md requirements, including malformed inputs.
 func TestParseTemplate(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -371,7 +371,7 @@ func TestParseTemplate(t *testing.T) {
 }
 
 // TestTemplate_Render covers variable substitution using the {variable}
-// syntax documented at AI.md line 22908, including the documented (or
+// syntax documented at AI.md requirements, including the documented (or
 // implied) behavior for missing/extra variables.
 func TestTemplate_Render(t *testing.T) {
 	tests := []struct {

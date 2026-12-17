@@ -12,7 +12,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-// Argon2id parameters (NON-NEGOTIABLE per TEMPLATE.md Part 0)
+// Argon2id parameters (NON-NEGOTIABLE per AI.md requirements)
 const (
 	argon2Time = 3
 	// 64 MB

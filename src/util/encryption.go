@@ -1,18 +1,14 @@
 package util
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"encoding/base64"
-	"errors"
-	"io"
 	"sync/atomic"
+
+	"github.com/webappsgo/wthr/src/cryptoutil"
 )
 
 // ErrEncryptionKeyInvalid is returned when the configured
 // server.security.encryption_key does not decode to a 32-byte AES-256 key.
-var ErrEncryptionKeyInvalid = errors.New("encryption key must be a base64-encoded 32-byte value")
+var ErrEncryptionKeyInvalid = cryptoutil.ErrKeyInvalid
 
 // EncryptAtRest encrypts plaintext with AES-256-GCM using the project-wide
 // server.security.encryption_key (base64-encoded 32-byte key) per AI.md
@@ -21,55 +17,13 @@ var ErrEncryptionKeyInvalid = errors.New("encryption key must be a base64-encode
 // and any future at-rest encrypted data. The returned string is
 // base64-encoded (nonce || ciphertext || tag).
 func EncryptAtRest(base64Key, plaintext string) (string, error) {
-	block, err := newAESCipher(base64Key)
-	if err != nil {
-		return "", err
-	}
-
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", err
-	}
-
-	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
-	return base64.StdEncoding.EncodeToString(sealed), nil
+	return cryptoutil.EncryptAtRest(base64Key, plaintext)
 }
 
 // DecryptAtRest reverses EncryptAtRest using the same
 // server.security.encryption_key.
 func DecryptAtRest(base64Key, encoded string) (string, error) {
-	block, err := newAESCipher(base64Key)
-	if err != nil {
-		return "", err
-	}
-
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-
-	sealed, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		return "", err
-	}
-
-	nonceSize := gcm.NonceSize()
-	if len(sealed) < nonceSize {
-		return "", errors.New("ciphertext too short")
-	}
-
-	nonce, ciphertext := sealed[:nonceSize], sealed[nonceSize:]
-	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
-	if err != nil {
-		return "", err
-	}
-
-	return string(plaintext), nil
+	return cryptoutil.DecryptAtRest(base64Key, encoded)
 }
 
 // IsEncryptedAtRest reports whether a stored value looks like output from
@@ -85,21 +39,8 @@ func IsEncryptedAtRest(base64Key, value string) bool {
 	return err == nil
 }
 
-// newAESCipher decodes a base64-encoded 32-byte key and builds the AES block
-// cipher used by EncryptAtRest/DecryptAtRest.
-func newAESCipher(base64Key string) (cipher.Block, error) {
-	key, err := base64.StdEncoding.DecodeString(base64Key)
-	if err != nil {
-		return nil, ErrEncryptionKeyInvalid
-	}
-	if len(key) != 32 {
-		return nil, ErrEncryptionKeyInvalid
-	}
-	return aes.NewCipher(key)
-}
-
 // previousKeyProvider returns the previous server.security.encryption_key while its 30 day grace
-// period lasts, or "" when there is none (AI.md PART 11 "Rotation contract").
+// period lasts, or "" when there is none (AI.md requirements "Rotation contract").
 var previousKeyProvider atomic.Pointer[func() string]
 
 // SetPreviousEncryptionKeyProvider installs the function that supplies the previous key.

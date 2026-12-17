@@ -12,6 +12,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 // newTwoFactorTestHandler builds a TwoFactorHandler against a fresh
@@ -61,6 +62,32 @@ func testUserTOTPEnabled(t *testing.T, db *sql.DB, userID int64) bool {
 		t.Fatalf("query user TOTP state: %v", err)
 	}
 	return enabled
+}
+
+func TestUserSecurityPageShowsPasskeyHostnameGuidanceForIPURL(t *testing.T) {
+	h, usersDB := newTwoFactorTestHandler(t)
+	user := seedTwoFactorUser(t, usersDB, "ip-passkey-user", "ip-passkey@example.test", "password123", false, "")
+	t.Setenv("DOMAIN", "127.0.0.1")
+
+	previousRenderer := middleware.RenderHTML
+	var pageData map[string]interface{}
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, data map[string]interface{}) {
+		pageData = data
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	r, w := newTestContext(http.MethodGet, "/users/security")
+	r.Host = "127.0.0.1"
+	r.Header.Set("Accept", "text/html")
+	r = withReqCtxValue(r, middleware.UserContextKey, user)
+	h.ShowSecurityPage(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("security page status=%d body=%s", w.Code, w.Body.String())
+	}
+	if pageData["passkeysHostnameRequired"] != true {
+		t.Errorf("user security page hostname guidance = %v, want true for IP URL", pageData["passkeysHostnameRequired"])
+	}
 }
 
 // TestGetTwoFactorStatus covers the authenticated status payload (with and
@@ -114,12 +141,14 @@ func TestStartTwoFactorSetup(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
-		var payload map[string]string
-		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+		var envelope struct {
+			Data route.UserTOTPSetupResponse `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
 			t.Fatalf("decode setup response: %v", err)
 		}
-		if payload["status"] != "pending_setup" || payload["secret"] == "" || payload["qr_code"] == "" {
-			t.Fatalf("response = %v, want pending setup with secret and QR code", payload)
+		if envelope.Data.Status != "pending_setup" || envelope.Data.Secret == "" || envelope.Data.QRCode == "" {
+			t.Fatalf("response = %#v, want pending setup with secret and QR code", envelope.Data)
 		}
 		var enabled bool
 		if err := db.QueryRow(`SELECT CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type='user' AND user_id=? AND state='active') THEN 1 ELSE 0 END`, user.ID).Scan(&enabled); err != nil {
@@ -195,18 +224,19 @@ func TestEnableTwoFactor(t *testing.T) {
 		if enabled {
 			t.Fatalf("expected TOTP to remain pending until recovery-key acknowledgement")
 		}
-		var payload map[string]interface{}
-		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+		var envelope struct {
+			Data route.UserTOTPVerifyResponse `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
 			t.Fatalf("decode pending response: %v", err)
 		}
-		if payload["status"] != "pending_ack" || payload["acknowledgement_id"] == "" {
-			t.Fatalf("response = %v, want pending acknowledgement", payload)
+		if envelope.Data.Status != "pending_ack" || envelope.Data.AcknowledgementID == "" {
+			t.Fatalf("response = %#v, want pending acknowledgement", envelope.Data)
 		}
-		keys, ok := payload["recovery_keys"].([]interface{})
-		if !ok || len(keys) != 10 {
-			t.Fatalf("recovery_keys = %v, want 10 one-time keys", payload["recovery_keys"])
+		if len(envelope.Data.RecoveryKeys) != 10 {
+			t.Fatalf("recovery_keys = %v, want 10 one-time keys", envelope.Data.RecoveryKeys)
 		}
-		ackID := payload["acknowledgement_id"].(string)
+		ackID := envelope.Data.AcknowledgementID
 		ackReq, ackResp := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/recovery-keys/ack", map[string]interface{}{"acknowledgement_id": ackID, "acknowledged": true})
 		ackReq = withReqCtxValue(ackReq, middleware.UserContextKey, user)
 		(&PasskeyHandler{DB: h.DB}).AcknowledgeRecoveryKeys(ackResp, ackReq)
@@ -300,11 +330,15 @@ func startTwoFactorSetupForTest(t *testing.T, h *TwoFactorHandler, user *models.
 	if w.Code != http.StatusOK {
 		t.Fatalf("start setup status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
-	var payload map[string]string
+	var payload struct {
+		Data struct {
+			Secret string `json:"secret"`
+		} `json:"data"`
+	}
 	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode setup response: %v", err)
 	}
-	return payload["secret"]
+	return payload.Data.Secret
 }
 
 // TestDisableTwoFactor covers the password-verified success path and the
@@ -430,7 +464,7 @@ func TestRegenerateRecoveryKeys(t *testing.T) {
 		}
 	})
 
-	t.Run("2FA not enabled returns 400", func(t *testing.T) {
+	t.Run("password alone regenerates keys when no second factor is enabled", func(t *testing.T) {
 		h, db := newTwoFactorTestHandler(t)
 		user := seedTwoFactorUser(t, db, "regenuser2", "regenuser2@example.com", "correcthorse123", false, "")
 
@@ -438,8 +472,8 @@ func TestRegenerateRecoveryKeys(t *testing.T) {
 		c = withReqCtxValue(c, middleware.UserContextKey, user)
 		h.RegenerateRecoveryKeys(w, c)
 
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
 	})
 }

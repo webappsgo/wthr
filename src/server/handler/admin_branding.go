@@ -19,7 +19,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/middleware"
-	"gopkg.in/yaml.v3"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 // AdminBrandingHandler manages the branding and SEO area file.
@@ -116,34 +116,61 @@ func (h *AdminBrandingHandler) Update(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, r, Translate(r, "errors.admin.settings.failed_to_load_settings"))
 		return
 	}
-	RespondSuccess(w, r, Translate(r, "admin.web.branding_updated_message"), settings)
+	RespondSuccessData(w, r, route.AdminBrandingUpdateResponse{
+		Message: Translate(r, "admin.web.branding_updated_message"), Branding: settings.Branding,
+		SEO: settings.SEO, Web: settings.Web,
+	})
 }
 
-func brandingSettingsResponse(branding config.BrandingConfig, seo config.SEOConfig, ui config.UIConfig) (map[string]interface{}, error) {
-	encode := func(value interface{}) (map[string]interface{}, error) {
-		data, err := yaml.Marshal(value)
+func brandingSettingsResponse(branding config.BrandingConfig, seo config.SEOConfig, ui config.UIConfig) (route.AdminBrandingResponse, error) {
+	content := func(value config.OperatorPageContentConfig) (route.AdminOperatorContent, error) {
+		body, err := json.Marshal(value.Body)
 		if err != nil {
-			return nil, err
+			return route.AdminOperatorContent{}, err
 		}
-		var result map[string]interface{}
-		if err := yaml.Unmarshal(data, &result); err != nil {
-			return nil, err
-		}
-		return result, nil
+		return route.AdminOperatorContent{Format: value.Format, Body: body}, nil
 	}
-	brandingJSON, err := encode(branding)
+	header, err := content(branding.Content.Header)
 	if err != nil {
-		return nil, fmt.Errorf("encode branding response: %w", err)
+		return route.AdminBrandingResponse{}, fmt.Errorf("encode branding header: %w", err)
 	}
-	seoJSON, err := encode(seo)
+	about, err := content(branding.Content.About)
 	if err != nil {
-		return nil, fmt.Errorf("encode SEO response: %w", err)
+		return route.AdminBrandingResponse{}, fmt.Errorf("encode branding about: %w", err)
 	}
-	uiJSON, err := encode(ui)
+	privacy, err := content(branding.Content.Privacy)
 	if err != nil {
-		return nil, fmt.Errorf("encode UI response: %w", err)
+		return route.AdminBrandingResponse{}, fmt.Errorf("encode branding privacy: %w", err)
 	}
-	return map[string]interface{}{"branding": brandingJSON, "seo": seoJSON, "web": map[string]interface{}{"ui": uiJSON}}, nil
+	footer, err := content(branding.Content.Footer)
+	if err != nil {
+		return route.AdminBrandingResponse{}, fmt.Errorf("encode branding footer: %w", err)
+	}
+	terms, err := content(branding.Content.Terms)
+	if err != nil {
+		return route.AdminBrandingResponse{}, fmt.Errorf("encode branding terms: %w", err)
+	}
+	custom := make([]route.AdminVerificationMeta, 0, len(seo.Verification.Custom))
+	for _, value := range seo.Verification.Custom {
+		custom = append(custom, route.AdminVerificationMeta{Name: value.Name, Property: value.Property, Content: value.Content})
+	}
+	return route.AdminBrandingResponse{
+		Branding: route.AdminBrandingValues{
+			Title: branding.Title, Tagline: branding.Tagline, Description: branding.Description,
+			Favicon: branding.Favicon, Logo: branding.Logo,
+			Content: route.AdminBrandingContent{Header: header, About: about, Privacy: privacy, Footer: footer, Terms: terms},
+		},
+		SEO: route.AdminSEOValues{
+			Keywords: seo.Keywords, Author: seo.Author, OGImage: seo.OGImage, TwitterHandle: seo.TwitterHandle,
+			TitleSeparator: seo.TitleSeparator, MetaTags: seo.MetaTags, Canonical: seo.Canonical, Noindex: seo.Noindex,
+			OpenGraph:    route.AdminOpenGraph{Enabled: seo.OpenGraph.Enabled, Type: seo.OpenGraph.Type, SiteName: seo.OpenGraph.SiteName},
+			Twitter:      route.AdminTwitterCard{Enabled: seo.Twitter.Enabled, Card: seo.Twitter.Card, Creator: seo.Twitter.Creator},
+			Verification: route.AdminVerification{Google: seo.Verification.Google, Bing: seo.Verification.Bing, Yandex: seo.Verification.Yandex, Baidu: seo.Verification.Baidu, Pinterest: seo.Verification.Pinterest, Facebook: seo.Verification.Facebook, Custom: custom},
+			Sitemap:      route.AdminSitemap{MaxURLs: seo.Sitemap.MaxURLs, IncludeImages: seo.Sitemap.IncludeImages},
+			Feed:         route.AdminFeed{MaxItems: seo.Feed.MaxItems, Title: seo.Feed.Title},
+		},
+		Web: route.AdminBrandingWeb{UI: route.AdminBrandingUI{Theme: ui.Theme, Accent: ui.Accent}},
+	}, nil
 }
 
 func saveBrandingUploads(cfg *config.AppConfig, r *http.Request) error {

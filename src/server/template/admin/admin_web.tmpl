@@ -1,13 +1,9 @@
-{{define "admin/admin_web.tmpl"}}
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 
-            <div class="content-header">
-                <header class="page-header"><h1 class="page-title">🌐 {{t $lang "admin.web.title"}}</h1></header>
-                <p class="page-header-subtitle">{{t $lang "admin.web.subtitle"}}</p>
-            </div>
+<header class="page-header"><h1 class="page-title">🌐 {{t $lang "admin.web.title"}}</h1>
+<p class="page-lead">{{t $lang "admin.web.subtitle"}}</p></header>
 
             {{template "flash" .}}
 
@@ -15,53 +11,65 @@
                 <strong>{{t $lang "admin.web.note_label"}}</strong> {{t $lang "admin.web.note_text"}}
             </div>
 
-            <section class="admin-section-card" aria-labelledby="mcp-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="mcp-heading">
+                <div >
                     <h2 id="mcp-heading">{{t $lang "admin.web.mcp_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.web.mcp_desc"}}</p>
                 </div>
-                <div class="card-body">
+                <div >
                     <p>{{t $lang "admin.web.mcp_auth_note"}}</p>
                     <p>{{t $lang "admin.web.mcp_url_label"}} <a href="{{.MCPEndpointURL}}">{{.MCPEndpointURL}}</a></p>
                 </div>
             </section>
 
             <!-- Branding Section -->
-            <section class="admin-section-card" aria-labelledby="branding-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="branding-heading">
+                <div >
                     <h2 id="branding-heading">{{t $lang "admin.web.branding_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.web.branding_desc"}}</p>
                 </div>
-                <div class="card-body">
+                <div >
                     <p>{{t $lang "admin.branding.intro"}}</p>
-                    <a class="btn btn-primary" href="{{.admin_path}}/branding">{{t $lang "admin.web.save_branding_action"}}</a>
+                    <a class="btn btn-primary" href="{{path (printf "%s/branding" .admin_path)}}">{{t $lang "admin.web.save_branding_action"}}</a>
                 </div>
             </section>
 
+            <section class="section-card" aria-labelledby="web-features-heading">
+                <h2 id="web-features-heading">{{t $lang "admin.web.features_heading"}}</h2>
+                <form class="settings-form" method="post" action="{{path (printf "%s/web" .admin_path)}}">
+                    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                    <input type="hidden" name="robots_txt" value="false">
+                    <label><input type="checkbox" name="robots_txt" value="true" {{if .RobotsEnabled}}checked{{end}}> {{t $lang "admin.web.robots_enabled"}}</label>
+                    <input type="hidden" name="security_txt" value="false">
+                    <label><input type="checkbox" name="security_txt" value="true" {{if .SecurityEnabled}}checked{{end}}> {{t $lang "admin.web.security_enabled"}}</label>
+                    <button class="btn btn-primary" type="submit">{{t $lang "action.save"}}</button>
+                </form>
+            </section>
+
             <!-- SEO Settings Section -->
-            <section class="admin-section-card" aria-labelledby="seo-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="seo-heading">
+                <div >
                     <h2 id="seo-heading">{{t $lang "admin.web.seo_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.web.seo_desc"}}</p>
                 </div>
-                <div class="card-body">
+                <div >
                     <p>{{t $lang "admin.branding.intro"}}</p>
-                    <a class="btn btn-primary" href="{{.admin_path}}/branding">{{t $lang "admin.web.save_seo_action"}}</a>
+                    <a class="btn btn-primary" href="{{path (printf "%s/branding" .admin_path)}}">{{t $lang "admin.web.save_seo_action"}}</a>
                 </div>
             </section>
 
             <!-- robots.txt Section -->
-            <section class="admin-section-card" aria-labelledby="robots-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="robots-heading">
+                <div >
                     <h2 id="robots-heading">{{t $lang "admin.web.robots_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.web.robots_desc"}}</p>
                 </div>
-                <div class="card-body">
+                <div >
                     <div class="alert alert-info" role="status">
-                        <strong>{{t $lang "admin.web.current_url_label"}}</strong> <a href="/robots.txt" target="_blank" rel="noopener">/robots.txt</a>
+                        <strong>{{t $lang "admin.web.current_url_label"}}</strong> <a href="{{path "/robots.txt"}}" target="_blank" rel="noopener">/robots.txt</a>
                     </div>
 
-                    <form id="robots-form" class="settings-form" method="post" action="{{if .admin_path}}{{.admin_path}}{{else}}/server/administration{{end}}/web/robots">
+                    <form id="robots-form" class="settings-form" method="post" action="{{path (printf "%s/web/robots" .admin_path)}}">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <div class="form-group">
                             <label for="robots_allow" class="form-group-label">{{t $lang "admin.web.robots_allow_label"}}</label>
@@ -90,13 +98,13 @@
                 </div>
             </section>
 
-            <section class="admin-section-card" aria-labelledby="feeds-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="feeds-heading">
+                <div >
                     <h2 id="feeds-heading">{{t $lang "admin.web.feeds_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.web.feeds_desc"}}</p>
                 </div>
-                <div class="card-body">
-                    <form id="feeds-form" class="settings-form" method="post" action="{{if .admin_path}}{{.admin_path}}{{else}}/server/administration{{end}}/web/feeds">
+                <div >
+                    <form id="feeds-form" class="settings-form" method="post" action="{{path (printf "%s/web/feeds" .admin_path)}}">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <div class="form-group">
                             <label for="feed_max_items" class="form-group-label">{{t $lang "admin.web.feed_max_items_label"}}</label>
@@ -115,13 +123,13 @@
                 </div>
             </section>
 
-            <section class="admin-section-card" aria-labelledby="cors-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="cors-heading">
+                <div >
                     <h2 id="cors-heading">{{t $lang "admin.web.cors_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.web.cors_desc"}}</p>
                 </div>
-                <div class="card-body">
-                    <form id="cors-form" class="settings-form" method="post" action="{{if .admin_path}}{{.admin_path}}{{else}}/server/administration{{end}}/web/cors">
+                <div >
+                    <form id="cors-form" class="settings-form" method="post" action="{{path (printf "%s/web/cors" .admin_path)}}">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <div class="form-group">
                             <label for="cors_allow_all" class="form-group-label">
@@ -137,9 +145,13 @@
                         </div>
                         <div class="form-group">
                             <p id="cors_preview_label">{{t $lang "admin.web.cors_preview_label"}}</p>
-                            <pre class="code-block" aria-labelledby="cors_preview_label">{{range $name, $value := .CORS.Preview}}{{$name}}: {{$value}}
-{{else}}{{t $lang "admin.web.cors_preview_empty"}}
-{{end}}</pre>
+                            <pre class="code-block" aria-labelledby="cors_preview_label">{{with .CORS.Preview}}{{if .AllowOrigin}}Access-Control-Allow-Origin: {{.AllowOrigin}}
+{{end}}{{if .AllowMethods}}Access-Control-Allow-Methods: {{.AllowMethods}}
+{{end}}{{if .AllowHeaders}}Access-Control-Allow-Headers: {{.AllowHeaders}}
+{{end}}{{if .AllowCredentials}}Access-Control-Allow-Credentials: {{.AllowCredentials}}
+{{end}}{{if .MaxAge}}Access-Control-Max-Age: {{.MaxAge}}
+{{end}}{{if .Vary}}Vary: {{.Vary}}
+{{end}}{{end}}{{if not .CORS.Preview.AllowOrigin}}{{t $lang "admin.web.cors_preview_empty"}}{{end}}</pre>
                         </div>
                         <div class="button-group">
                             <button type="submit" class="btn btn-primary">💾 {{t $lang "admin.web.cors_save_action"}}</button>
@@ -149,52 +161,32 @@
             </section>
 
             <!-- security.txt Section -->
-            <section class="admin-section-card" aria-labelledby="security-txt-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="security-txt-heading">
+                <div >
                     <h2 id="security-txt-heading">{{t $lang "admin.web.security_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.web.security_desc"}}</p>
                 </div>
-                <div class="card-body">
+                <div >
                     <div class="alert alert-info" role="status">
-                        <strong>{{t $lang "admin.web.current_url_label"}}</strong> <a href="/.well-known/security.txt" target="_blank" rel="noopener">/.well-known/security.txt</a><br>
+                        <strong>{{t $lang "admin.web.current_url_label"}}</strong> <a href="{{path "/.well-known/security.txt"}}" target="_blank" rel="noopener">/.well-known/security.txt</a><br>
                         {{t $lang "admin.web.security_url_note"}}
                     </div>
 
-                    <form id="security-txt-form" class="settings-form" method="post" action="{{if .admin_path}}{{.admin_path}}{{else}}/server/administration{{end}}/web/security">
+                    <form id="security-txt-form" class="settings-form" method="post" action="{{path (printf "%s/web/well-known" .admin_path)}}">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <div class="form-group">
-                            <label for="security_contact" class="form-group-label">
-                                {{t $lang "admin.web.contact_label"}} <span class="required" aria-label="{{t $lang "admin.web.required_field_aria"}}">*</span>
-                            </label>
+                            <label for="security_contact" class="form-group-label">{{t $lang "admin.web.security_contact_label"}}</label>
                             <input
-                                type="text"
+                                type="email"
                                 id="security_contact"
                                 name="security.contact"
                                 class="input"
                                 value="{{.SecurityContact}}"
-                                placeholder="security@wthr.top, https://wthr.top/security"
-                                required
-                                aria-required="true"
+                                placeholder="security@YOUR_SERVER, https://YOUR_SERVER/security"
                                 aria-describedby="security_contact_help"
                             >
                             <small id="security_contact_help" class="form-text form-group-help">
-                                {{t $lang "admin.web.contact_help"}}
-                            </small>
-                        </div>
-
-                        <div class="form-group">
-                            <label for="security_languages" class="form-group-label">{{t $lang "admin.web.languages_label"}}</label>
-                            <input
-                                type="text"
-                                id="security_languages"
-                                name="security.languages"
-                                class="input"
-                                value="{{.SecurityLanguages}}"
-                                placeholder="en, es, fr"
-                                aria-describedby="security_languages_help"
-                            >
-                            <small id="security_languages_help" class="form-text form-group-help">
-                                {{t $lang "admin.web.languages_help"}}
+                                {{t $lang "admin.web.security_contact_help"}}
                             </small>
                         </div>
 
@@ -215,18 +207,18 @@
                         </div>
 
                         <div class="form-group">
-                            <label for="security_keyservers" class="form-group-label">{{t $lang "admin.web.keyservers_label"}}</label>
+                            <label for="security_expires" class="form-group-label">{{t $lang "admin.web.security_expires_label"}}</label>
                             <input
                                 type="text"
-                                id="security_keyservers"
-                                name="web.security.keyservers"
+                                id="security_expires"
+                                name="security.expires"
                                 class="input"
-                                value="{{.SecurityEncryption}}"
-                                placeholder="https://keys.openpgp.org"
-                                aria-describedby="security_keyservers_help"
+                                value="{{.SecurityExpires}}"
+                                pattern="[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})"
+                                aria-describedby="security_expires_help"
                             >
-                            <small id="security_keyservers_help" class="form-text form-group-help">
-                                {{t $lang "admin.web.keyservers_help"}}
+                            <small id="security_expires_help" class="form-text form-group-help">
+                                {{t $lang "admin.web.security_expires_help"}}
                             </small>
                         </div>
 
@@ -238,17 +230,11 @@
                             <button type="submit" class="btn btn-primary" aria-label="{{t $lang "admin.web.save_security_aria"}}">
                                 💾 {{t $lang "admin.web.save_security_action"}}
                             </button>
-                            <a class="btn btn-secondary" href="/.well-known/security.txt" target="_blank" rel="noopener" aria-label="{{t $lang "admin.web.preview_security_aria"}}">
+                            <a class="btn btn-secondary" href="{{path "/.well-known/security.txt"}}" target="_blank" rel="noopener" aria-label="{{t $lang "admin.web.preview_security_aria"}}">
                                 👁️ {{t $lang "admin.web.preview_action"}}
                             </a>
                         </div>
                     </form>
                 </div>
             </section>
-
-    <textarea hidden id="admin-web-data">
-    {"apiPath": "{{.api_path}}", "adminApiPath": "{{.admin_api_path}}"}
-    </textarea>
-
-{{template "admin_footer" .}}
 {{end}}

@@ -52,7 +52,10 @@ func TestFormatTimestampUsesRequestTimezoneAndPreferences(t *testing.T) {
 }
 
 func TestFormatTimestampForcesUTCForOnionRequest(t *testing.T) {
-	request := httptest.NewRequest("GET", "http://example.onion/", nil)
+	const activeAddress = "abcdefghij234567.onion"
+	util.SetTorAddressProvider(func() (string, bool) { return activeAddress, true })
+	t.Cleanup(func() { util.SetTorAddressProvider(nil) })
+	request := httptest.NewRequest("GET", "http://"+activeAddress+"/", nil)
 	user := &model.User{Role: "user", Timezone: "Asia/Tokyo"}
 	request = request.WithContext(reqctx.SetValue(request.Context(), "user", user))
 	value := time.Date(2024, time.January, 1, 0, 0, 0, 0, time.UTC)

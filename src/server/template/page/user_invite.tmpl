@@ -1,57 +1,44 @@
-{{define "page/user_invite.tmpl"}}
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "header" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
-  <div class="container container-md">
-    <div class="auth-container">
-        <div class="auth-card">
-            <header class="page-header"><h1 class="page-title">{{t .server.Lang "user.invite_heading"}}</h1></header>
-            <p>{{t .server.Lang "user.invite_subtitle"}}</p>
-
-            {{if .error}}
-            <div class="alert alert-error">{{.error}}</div>
-            {{end}}
-
-            <form method="POST" class="auth-form">
-                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-                <input type="hidden" name="code" value="{{.code}}">
-                <div class="form-group">
-                    <label for="username" class="form-group-label">{{t .server.Lang "user.invite_username_label"}}</label>
-                    <input type="text" id="username" name="username" required autocomplete="username" placeholder="{{t .server.Lang "user.invite_username_placeholder"}}" value="{{.username}}" class="input">
-                </div>
-                <div class="form-group">
-                    <label for="email" class="form-group-label">{{t .server.Lang "user.invite_email_label"}}</label>
-                    <input type="email" id="email" value="{{.email}}" readonly disabled class="input">
-                </div>
-                {{if .role}}
-                <p class="auth-subtitle">{{t .server.Lang "user.invite_role_label"}} {{.role}}</p>
-                {{end}}
-                {{if .expires_at}}
-                <p class="auth-subtitle">{{t .server.Lang "user.invite_expires_label"}} {{.expires_at}}.</p>
-                {{end}}
-                <div class="form-group">
-                    <label for="password" class="form-group-label">{{t .server.Lang "user.invite_password_label"}}</label>
-                    <input type="password" id="password" name="password" required autocomplete="new-password" placeholder="{{t .server.Lang "user.invite_password_placeholder"}}" class="input">
-                </div>
-                <div class="form-group">
-                    <label for="confirm_password" class="form-group-label">{{t .server.Lang "user.invite_confirm_password_label"}}</label>
-                    <input type="password" id="confirm_password" name="confirm_password" required autocomplete="new-password" placeholder="{{t .server.Lang "user.invite_confirm_password_placeholder"}}" class="input">
-                </div>
-                <button type="submit" class="btn btn-primary">{{t .server.Lang "user.invite_submit"}}</button>
-            </form>
-
-            <div class="auth-links">
-                <a href="/server/auth/login" class="auth-link">{{t .server.Lang "user.invite_back_to_login"}}</a>
-            </div>
+  <div class="container container-sm stack">
+    <header class="page-header"><h1 class="page-title">{{t .server.Lang "user.invite_heading"}}</h1></header>
+    {{if .error}}<div class="alert alert-error" role="alert">{{.error}}</div>{{end}}
+    <section class="section-card stack" aria-labelledby="user-invite-heading">
+      <h2 id="user-invite-heading" class="section-card-title">{{t .server.Lang "user.invite.accept_instructions"}}</h2>
+      {{if .role}}<p>{{tf .server.Lang "user.invite.role_value" "role" .role}}</p>{{end}}
+      {{if .expires_at}}<p>{{tf .server.Lang "user.invite.expires_value" "expires" (call .formatTimestamp .expires_at "datetime-zone")}}</p>{{end}}
+      <form method="POST" action="" class="stack">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <input type="hidden" name="code" value="{{.code}}">
+        <div class="form-group">
+          <label for="username" class="form-group-label">{{t .server.Lang "user.invite_username_label"}}</label>
+          <input type="text" id="username" name="username" required autocomplete="username" aria-describedby="username-assigned-hint" value="{{.username}}" readonly class="input">
+          <p class="form-group-help" id="username-assigned-hint">{{t .server.Lang "user.invite.username_readonly_hint"}}</p>
         </div>
-    </div>
+        <div class="form-group">
+          <label for="email" class="form-group-label">{{t .server.Lang "user.invite.email_entry_label"}}</label>
+          <input type="email" id="email" name="email" value="{{.email}}" required autocomplete="email" class="input">
+        </div>
+        <div class="form-group">
+          <label for="password" class="form-group-label">{{t .server.Lang "user.invite_password_label"}}</label>
+          <input type="password" id="password" name="password" required minlength="{{index .PasswordPolicy "security.password.min_length"}}" pattern="{{if index .PasswordPolicy "security.password.require_uppercase"}}(?=.*\p{Lu}){{end}}{{if index .PasswordPolicy "security.password.require_lowercase"}}(?=.*\p{Ll}){{end}}{{if index .PasswordPolicy "security.password.require_number"}}(?=.*\p{N}){{end}}{{if index .PasswordPolicy "security.password.require_special"}}(?=.*[^\p{L}\p{N}]){{end}}\S(?:[\s\S]*\S)?" autocomplete="new-password" class="input">
+          <ul class="form-group-help">
+            <li>{{t .server.Lang "auth.password_change_required_minimum"}}: {{index .PasswordPolicy "security.password.min_length"}}</li>
+            {{if index .PasswordPolicy "security.password.require_uppercase"}}<li>{{t .server.Lang "admin.security.password_require_uppercase_label"}}</li>{{end}}
+            {{if index .PasswordPolicy "security.password.require_lowercase"}}<li>{{t .server.Lang "admin.security.password_require_lowercase_label"}}</li>{{end}}
+            {{if index .PasswordPolicy "security.password.require_number"}}<li>{{t .server.Lang "admin.security.password_require_number_label"}}</li>{{end}}
+            {{if index .PasswordPolicy "security.password.require_special"}}<li>{{t .server.Lang "admin.security.password_require_special_label"}}</li>{{end}}
+            <li>{{t .server.Lang "auth.password_change_required_whitespace"}}</li>
+          </ul>
+        </div>
+        <div class="form-group">
+          <label for="confirm_password" class="form-group-label">{{t .server.Lang "user.invite_confirm_password_label"}}</label>
+          <input type="password" id="confirm_password" name="confirm_password" required autocomplete="new-password" class="input">
+        </div>
+        <button type="submit" class="btn btn-primary">{{t .server.Lang "user.invite_submit"}}</button>
+      </form>
+      <a href="{{path "/server/auth/login"}}">{{t .server.Lang "user.invite_back_to_login"}}</a>
+    </section>
   </div>
-</main>
-
-{{template "nav-panel" .}}
-{{template "footer" .}}
 
 {{end}}

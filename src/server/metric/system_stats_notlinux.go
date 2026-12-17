@@ -1,7 +1,7 @@
 //go:build !linux
 
 // CPU and memory statistics have no pure-Go source outside Linux, so those two
-// metric families are simply absent there. AI.md PART 21 treats system metrics
+// metric families are simply absent there. AI.md requirements treats system metrics
 // as optional, and reporting nothing is preferable to reporting a guess.
 package metric
 

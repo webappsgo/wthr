@@ -10,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/webappsgo/wthr/src/common/i18n"
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/database"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -108,6 +111,11 @@ var overlayCases = []overlayCase{
 // TestOverlayHealth_Tor is the table-driven Tor contract test: all four states
 // plus the invariants (disabled has no check, hostname or running flag).
 func TestOverlayHealth_Tor(t *testing.T) {
+	previousConfig := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Tor.Expose = true
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
 	t.Cleanup(func() { SetTorStatusProvider(nil) })
 	for _, tc := range overlayCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,8 +128,36 @@ func TestOverlayHealth_Tor(t *testing.T) {
 	}
 }
 
+func TestValidPublicClusterURL(t *testing.T) {
+	for _, test := range []struct {
+		input string
+		want  string
+	}{
+		{input: "https://node.example.com", want: "https://node.example.com"},
+		{input: "https://node.example.com:443", want: "https://node.example.com:443"},
+		{input: "", want: ""},
+		{input: "http://node.example.com", want: ""},
+		{input: "https://user@node.example.com", want: ""},
+		{input: "https://node.example.com/path", want: ""},
+		{input: "https://node.example.com:8443", want: ""},
+		{input: "https://127.0.0.1", want: ""},
+		{input: "https://localhost", want: ""},
+		{input: "https://node", want: ""},
+		{input: "https://node.local", want: ""},
+	} {
+		if got := validPublicClusterURL(test.input); got != test.want {
+			t.Errorf("validPublicClusterURL(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+}
+
 // TestOverlayHealth_I2P is the same contract test for the I2P eepsite.
 func TestOverlayHealth_I2P(t *testing.T) {
+	previousConfig := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	cfg.Server.I2P.Expose = true
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
 	t.Cleanup(func() { SetI2PStatusProvider(nil) })
 	for _, tc := range overlayCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -131,6 +167,24 @@ func TestOverlayHealth_I2P(t *testing.T) {
 				t.Errorf("got %+v check=%q, want enabled=%v running=%v status=%q host=%q check=%q", feature, check, tc.wantEnabled, tc.wantRunning, tc.wantStatus, tc.wantHost, tc.wantCheck)
 			}
 		})
+	}
+}
+
+func TestOverlayHealth_HidesAddressesUnlessExposed(t *testing.T) {
+	previousConfig := config.GetGlobalConfig()
+	config.SetGlobalConfig(config.DefaultAppConfig())
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+	SetTorStatusProvider(fakeTorProvider{enabled: true, running: true, status: "healthy", onion: "abc.onion"})
+	SetI2PStatusProvider(fakeI2PProvider{enabled: true, running: true, status: "healthy", address: "abc.b32.i2p"})
+	t.Cleanup(func() {
+		SetTorStatusProvider(nil)
+		SetI2PStatusProvider(nil)
+	})
+
+	tor, _ := getPublicTorStatus(nil)
+	i2p, _ := getPublicI2PStatus(nil)
+	if tor.Hostname != "" || i2p.Hostname != "" {
+		t.Fatalf("unexposed overlay hostnames = Tor %q, I2P %q; want both empty", tor.Hostname, i2p.Hostname)
 	}
 }
 
@@ -232,7 +286,7 @@ func TestAPIHealthCheck(t *testing.T) {
 		db := storeForDB(serverDB)
 		RefreshCoreHealthChecks(db)
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
-		// AI.md PART 14 API negotiation: explicit Accept: application/json
+		// AI.md requirements API negotiation: explicit Accept: application/json
 		// wins over the non-interactive-client (empty UA) default of plain
 		// text — a real JSON API client always sends this header.
 		r.Header.Set("Accept", "application/json")
@@ -253,6 +307,13 @@ func TestAPIHealthCheck(t *testing.T) {
 		if checks["database"] != "ok" {
 			t.Errorf("checks.database = %v, want ok; body=%v", checks["database"], body)
 		}
+		features, _ := body["features"].(map[string]interface{})
+		tor, _ := features["tor"].(map[string]interface{})
+		i2p, _ := features["i2p"].(map[string]interface{})
+		cache, _ := features["cache"].(map[string]interface{})
+		if tor["state"] == nil || i2p["state"] == nil || cache["fallback"] != false {
+			t.Errorf("health features lack required lifecycle/cache fields: %#v", features)
+		}
 	})
 
 	t.Run("unhealthy 503 when not initialized", func(t *testing.T) {
@@ -262,7 +323,7 @@ func TestAPIHealthCheck(t *testing.T) {
 		db := storeForDB(serverDB)
 		RefreshCoreHealthChecks(db)
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
-		// AI.md PART 14 API negotiation: explicit Accept: application/json
+		// AI.md requirements API negotiation: explicit Accept: application/json
 		// wins over the non-interactive-client (empty UA) default of plain
 		// text — a real JSON API client always sends this header.
 		r.Header.Set("Accept", "application/json")
@@ -301,6 +362,67 @@ func TestAPIHealthCheck(t *testing.T) {
 			t.Errorf("status = %d, want 503 when db is closed", w.Code)
 		}
 	})
+}
+
+func TestHealthTextFormatsFollowFrontendAndAPIRules(t *testing.T) {
+	response := publicHealthResponse{
+		Project:   publicHealthProject{Name: "wthr", Tagline: "Weather, simply", Description: "Weather data"},
+		Status:    "healthy",
+		Version:   "1.2.3",
+		GoVersion: "go1.23",
+		Build:     publicHealthBuild{Commit: "abc1234", Date: "2026-01-01T00:00:00Z"},
+		Uptime:    "2d 5h 30m",
+		Mode:      "production",
+		Timestamp: "2026-01-01T00:00:00Z",
+		Features: publicHealthFeatures{
+			Tor:   publicHealthTor{Enabled: true, Running: true, State: "running", Status: "healthy", Hostname: "abc.onion"},
+			I2P:   publicHealthI2P{Enabled: true, Running: true, State: "running", Status: "healthy", Hostname: "abc.b32.i2p", Provider: "i2pd"},
+			GeoIP: "active", Cache: &serverroute.PublicHealthCache{Fallback: false},
+		},
+		Checks: publicHealthChecks{Database: "ok", Cache: "ok", Disk: "ok", Scheduler: "ok"},
+	}
+	apiText := formatPublicHealthText(response)
+	for _, want := range []string{"features.tor: healthy abc.onion state=running", "features.i2p: healthy abc.b32.i2p provider=i2pd state=running", "features.cache.fallback: false"} {
+		if !strings.Contains(apiText, want) {
+			t.Errorf("API health text lacks %q:\n%s", want, apiText)
+		}
+	}
+	for _, forbidden := range []string{"features.tor.enabled:", "features.tor.hostname:", "features.i2p.provider:"} {
+		if strings.Contains(apiText, forbidden) {
+			t.Errorf("API health text contains split feature field %q:\n%s", forbidden, apiText)
+		}
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	frontendText := formatFrontendHealthText(request, response, 53*time.Hour+30*time.Minute)
+	if strings.Contains(frontendText, "2d 5h 30m") || !strings.Contains(frontendText, "2 days 5 hours") || !strings.Contains(frontendText, "abc.b32.i2p") {
+		t.Errorf("frontend health text is not human-readable:\n%s", frontendText)
+	}
+}
+
+func TestNewPublicHealthMaintenanceIncludesRequiredFields(t *testing.T) {
+	clearPublicHealthMaintenance()
+	SetMaintenanceRecoveryProvider(func() database.RecoveryStatus {
+		last := time.Date(2026, 1, 15, 10, 35, 0, 0, time.UTC)
+		return database.RecoveryStatus{Attempts: 15, LastAttempt: &last, Exhausted: true}
+	})
+	t.Cleanup(func() {
+		SetMaintenanceRecoveryProvider(nil)
+		clearPublicHealthMaintenance()
+	})
+	response := newPublicHealthMaintenance("database_connection", "Database connection failed")
+	if response.Reason != "database_connection" || response.Message != "Database connection failed" {
+		t.Fatalf("maintenance = %+v, want reason and public-safe message", response)
+	}
+	if _, err := time.Parse(time.RFC3339, response.Since); err != nil {
+		t.Errorf("since = %q, want RFC3339 UTC timestamp: %v", response.Since, err)
+	}
+	if response.SelfHealing.Enabled || !response.SelfHealing.Exhausted || response.SelfHealing.Attempts != 15 {
+		t.Errorf("self_healing = %+v, want exhausted after 15 attempts", response.SelfHealing)
+	}
+	if response.SelfHealing.LastAttempt == nil || *response.SelfHealing.LastAttempt != "2026-01-15T10:35:00Z" || response.SelfHealing.NextAttempt != nil {
+		t.Errorf("attempt timestamps = (%v, %v), want last attempt and null next attempt", response.SelfHealing.LastAttempt, response.SelfHealing.NextAttempt)
+	}
 }
 
 func TestBuildPublicHealthResponseUsesCachedCoreChecks(t *testing.T) {
@@ -443,6 +565,79 @@ func TestBuildPublicHealthResponseReportsUnreadableSecrets(t *testing.T) {
 	}
 }
 
+func TestBuildPublicHealthResponseReportsLegacyConfigAliasConflict(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  rate_limit:\n    read:\n      requests: 10\n  limits:\n    read:\n      requests: 20\n"), 0o600); err != nil {
+		t.Fatalf("write conflicting config: %v", err)
+	}
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	previousConfig := config.GetGlobalConfig()
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+	t.Cleanup(func() {
+		if err := os.WriteFile(configPath, []byte("server: {}\n"), 0o600); err != nil {
+			t.Errorf("write clean config for health state reset: %v", err)
+			return
+		}
+		if _, err := config.LoadConfig(); err != nil {
+			t.Errorf("LoadConfig() clean state reset error = %v", err)
+		}
+	})
+	if !config.LegacyConfigAliasConflict() {
+		t.Fatal("LoadConfig() did not retain the conflicting legacy alias health state")
+	}
+
+	previousChecks := currentCoreHealthChecks()
+	coreHealthMu.Lock()
+	coreHealthCache = cachedCoreHealthChecks{
+		database: "ok", cache: "ok", disk: "ok", scheduler: "ok", refreshedAt: time.Now(),
+	}
+	coreHealthMu.Unlock()
+	t.Cleanup(func() {
+		coreHealthMu.Lock()
+		coreHealthCache = previousChecks
+		coreHealthMu.Unlock()
+	})
+	previousInit := IsInitialized()
+	SetInitStatus(true, true, true)
+	t.Cleanup(func() { SetInitStatus(previousInit, previousInit, previousInit) })
+
+	db := storeForDB(newTestServerDB(t))
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close health test database: %v", err)
+		}
+	})
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
+	statusCode, response := buildPublicHealthResponse(db, time.Now(), request)
+	if statusCode != http.StatusOK || response.Status != "degraded" {
+		t.Fatalf("health = (%d, %q), want (200, degraded)", statusCode, response.Status)
+	}
+	if len(response.DegradedReasons) != 1 || response.DegradedReasons[0] != "config_conflict" {
+		t.Fatalf("degraded reasons = %v, want [config_conflict]", response.DegradedReasons)
+	}
+	for _, check := range response.Checks.Datasets {
+		if check.Key == "configuration" {
+			t.Fatal("legacy configuration conflict must be reported as a degraded reason, not a component check")
+		}
+	}
+	data, err := json.Marshal(response)
+	if err != nil {
+		t.Fatalf("marshal health response: %v", err)
+	}
+	if !strings.Contains(string(data), `"degraded_reasons":["config_conflict"]`) {
+		t.Errorf("JSON health omitted the config conflict reason: %s", data)
+	}
+	if !strings.Contains(formatPublicHealthText(response), "degraded_reasons: config_conflict") {
+		t.Error("plain-text health omitted config_conflict")
+	}
+}
+
 // TestServeLoadingPage_JSON confirms the API-negotiated branch of the
 // loading page (503 + JSON body) since that's the branch other services
 // polling readiness during startup will hit.
@@ -488,7 +683,7 @@ func TestClusterCheckFromStatus(t *testing.T) {
 		status string
 		want   string
 	}{
-		// AI.md PART 13 / api-rules.md: checks.* is vague ok/error only,
+		// AI.md requirements / api-rules.md: checks.* is vague ok/error only,
 		// never a connection-status passthrough.
 		{"connected", "ok"},
 		{"degraded", "error"},
@@ -547,22 +742,118 @@ func TestPublicHealthStatusClass(t *testing.T) {
 	}
 }
 
-// TestPublicHealthStatusText covers the human-readable status-text mapping
-// for every known status plus the default/unknown fallback.
-func TestPublicHealthStatusText(t *testing.T) {
-	cases := []struct {
-		status string
-		want   string
-	}{
-		// AI.md PART 13 canonical status-banner text table.
-		{"healthy", "All Systems Operational"},
-		{"degraded", "Degraded Performance"},
-		{"maintenance", "Maintenance in Progress"},
-		{"bogus", "Systems Unhealthy"},
+func TestHealthStatusLabelsExistInEveryLocale(t *testing.T) {
+	cases := map[string]string{
+		"healthy": "health.status.healthy", "degraded": "health.status.degraded",
+		"restart_required": "health.status.restart_required", "maintenance": "health.status.maintenance",
+		"shutting_down": "health.status.shutting_down", "bogus": "health.status.unhealthy",
 	}
-	for _, c := range cases {
-		if got := publicHealthStatusText(c.status); got != c.want {
-			t.Errorf("publicHealthStatusText(%q) = %q, want %q", c.status, got, c.want)
+	for status, want := range cases {
+		if got := healthStatusTranslationKey(status); got != want {
+			t.Errorf("healthStatusTranslationKey(%q) = %q, want %q", status, got, want)
+		}
+	}
+	for _, lang := range []string{"ar", "de", "en", "es", "fr", "it", "ja", "zh"} {
+		instance, err := i18n.NewEmbeddedI18n(lang)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range cases {
+			if got := instance.T(lang, key); got == key || strings.TrimSpace(got) == "" {
+				t.Errorf("locale %s is missing %s", lang, key)
+			}
+		}
+		for _, key := range []string{
+			"health.degraded_reasons_title", "health.degraded_reasons.config_conflict",
+			"health.degraded_reasons.config_migration_failed", "health.degraded_reasons.secrets_unreadable",
+			"health.degraded_reasons.server_token_invalid", "health.check.database", "health.check.cache",
+			"health.check.disk", "health.check.scheduler", "health.check.tor", "health.check.i2p",
+			"health.check.cluster", "health.check.geoip_country", "health.check.cve_nvd",
+		} {
+			if got := instance.T(lang, key); got == key || strings.TrimSpace(got) == "" {
+				t.Errorf("locale %s is missing %s", lang, key)
+			}
+		}
+	}
+}
+
+func TestHealthDatasetLabelTranslatesDynamicKinds(t *testing.T) {
+	for _, lang := range []string{"ar", "de", "en", "es", "fr", "it", "ja", "zh"} {
+		t.Run(lang, func(t *testing.T) {
+			instance, err := i18n.NewEmbeddedI18n(lang)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, emoji := range map[string]string{"blocklist_ads": "🛡️", "data_cities_extra": "📄", "geoip_custom": "🌍"} {
+				label := healthDatasetLabel(instance, lang, key)
+				if !strings.Contains(label, emoji) || !strings.Contains(label, strings.TrimPrefix(key, strings.SplitN(key, "_", 2)[0]+"_")) || strings.Contains(label, "health.check") {
+					t.Fatalf("dynamic label for %s = %q, want translated emoji label containing id", key, label)
+				}
+			}
+		})
+	}
+}
+
+func TestHealthCheckRowsPreserveSpecOrderAndDatasetRegistrationOrder(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "/server/healthz", nil)
+	response := publicHealthResponse{Checks: publicHealthChecks{
+		Database: "ok", Cache: "ok", Disk: "ok", Scheduler: "ok", Cluster: "ok", Tor: "ok", I2P: "ok",
+		Datasets: []publicDatasetCheck{
+			{Key: "geoip_country", Label: "🌍 Countries", Status: "ok"},
+			{Key: "blocklist_ads", Label: "🛡️ Ads", Status: "ok"},
+		},
+	}}
+	rows := healthCheckRows(r, response)
+	want := []string{"Database", "Cache", "Disk", "Scheduler", "Cluster", "Tor", "I2P", "Countries", "Ads"}
+	if len(rows) != len(want) {
+		t.Fatalf("rows = %#v; want %d entries", rows, len(want))
+	}
+	for index, text := range want {
+		if !strings.Contains(rows[index].Label, text) {
+			t.Errorf("row %d label = %q, want to contain %q", index, rows[index].Label, text)
+		}
+	}
+}
+
+func TestRefreshPublicClusterSnapshotReplacesCachedState(t *testing.T) {
+	db := newTestServerDB(t)
+	if _, err := db.Exec(`CREATE TABLE cluster_nodes (node_id TEXT PRIMARY KEY, state TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO server_nodes (node_id,hostname,public_url) VALUES ('node-a','node-a','https://a.example.test'),('node-b','node-b','https://b.example.test')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO cluster_nodes (node_id,state) VALUES ('node-a','primary')`); err != nil {
+		t.Fatal(err)
+	}
+	checks := cachedCoreHealthChecks{clusterNodes: []string{"https://stale.example.test"}, clusterPrimary: "https://stale.example.test", clusterRole: "primary"}
+	if err := refreshPublicClusterSnapshot(storeForDB(db), &checks); err != nil {
+		t.Fatal(err)
+	}
+	if len(checks.clusterNodes) != 2 || checks.clusterNodes[0] != "https://a.example.test" || checks.clusterPrimary != "https://a.example.test" {
+		t.Fatalf("first snapshot = %#v", checks)
+	}
+	if _, err := db.Exec(`DELETE FROM server_nodes WHERE node_id='node-a'; UPDATE server_nodes SET public_url='https://replacement.example.test' WHERE node_id='node-b'; DELETE FROM cluster_nodes`); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshPublicClusterSnapshot(storeForDB(db), &checks); err != nil {
+		t.Fatal(err)
+	}
+	if len(checks.clusterNodes) != 1 || checks.clusterNodes[0] != "https://replacement.example.test" || checks.clusterPrimary != "" || checks.clusterRole != "" {
+		t.Fatalf("refreshed snapshot retained stale state: %#v", checks)
+	}
+	if checks.nodeCount != 1 {
+		t.Errorf("node count = %d, want 1", checks.nodeCount)
+	}
+}
+
+func TestFormatHealthCount(t *testing.T) {
+	for _, test := range []struct {
+		value int
+		want  string
+	}{{0, "0"}, {999, "999"}, {1234, "1,234"}, {1234567, "1,234,567"}, {-1234, "-1234"}} {
+		if got := formatHealthCount(test.value); got != test.want {
+			t.Errorf("formatHealthCount(%d) = %q, want %q", test.value, got, test.want)
 		}
 	}
 }
@@ -609,6 +900,29 @@ func TestPublicHealthDatabaseFeatureOnlyAppearsForRemotePrimary(t *testing.T) {
 				t.Fatalf("database fallback = %v, want %v", databaseFeature.Fallback, tt.degraded)
 			}
 		})
+	}
+}
+
+type cacheFallbackStatusProvider struct{ fallback bool }
+
+func (cacheFallbackStatusProvider) IsCacheHealthy() bool { return true }
+func (provider cacheFallbackStatusProvider) IsRateLimitFallbackActive() bool {
+	return provider.fallback
+}
+
+func TestPublicHealthCacheFallbackFeatureTracksDistributedFallback(t *testing.T) {
+	SetCacheStatusProvider(cacheFallbackStatusProvider{fallback: true})
+	t.Cleanup(func() { SetCacheStatusProvider(nil) })
+	feature := publicHealthCacheFallback()
+	if feature == nil || !feature.Fallback {
+		t.Fatalf("cache fallback feature = %+v, want fallback true", feature)
+	}
+	encoded, err := json.Marshal(publicHealthFeatures{Cache: feature})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"cache":{"fallback":true}`) {
+		t.Fatalf("health feature JSON omits cache fallback: %s", encoded)
 	}
 }
 
@@ -693,7 +1007,7 @@ func TestFormatPublicHealthText(t *testing.T) {
 
 		out := formatPublicHealthText(resp)
 
-		// AI.md PART 13: ProjectInfo.Tagline has no `omitempty` and the
+		// AI.md requirements: ProjectInfo.Tagline has no `omitempty` and the
 		// canonical plaintext example always emits `project.tagline:`,
 		// even when the value is empty — this line is never omitted.
 		if !strings.Contains(out, "project.tagline:") {

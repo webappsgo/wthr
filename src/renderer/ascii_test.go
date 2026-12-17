@@ -1,4 +1,4 @@
-// Tests for ascii.go per AI.md PART 29 (Testing)
+// Tests for ascii.go per AI.md requirements (Testing)
 package renderer
 
 import (

@@ -34,7 +34,7 @@ func TestCSRFProtection_SkipsWhenDisabled(t *testing.T) {
 }
 
 // TestCSRFProtection_SkipsSafeMethods verifies GET/HEAD/OPTIONS never
-// require a token, per AI.md PART 16 - safe methods must not be blocked.
+// require a token, per AI.md requirements - safe methods must not be blocked.
 func TestCSRFProtection_SkipsSafeMethods(t *testing.T) {
 	cfg := DefaultCSRFConfig()
 
@@ -54,7 +54,7 @@ func TestCSRFProtection_SkipsSafeMethods(t *testing.T) {
 }
 
 // TestCSRFProtection_SkipsUnauthenticatedPublicEndpoints verifies the
-// endpoints AI.md PART 16 marks public are exempt, since there is no
+// endpoints AI.md requirements marks public are exempt, since there is no
 // authenticated identity for a cross-site page to ride.
 func TestCSRFProtection_SkipsUnauthenticatedPublicEndpoints(t *testing.T) {
 	cfg := DefaultCSRFConfig()
@@ -76,7 +76,7 @@ func TestCSRFProtection_SkipsUnauthenticatedPublicEndpoints(t *testing.T) {
 	}
 }
 
-// TestCSRFProtection_BackendIsOutOfScope verifies AI.md PART 16 "Scope - Frontend Only":
+// TestCSRFProtection_BackendIsOutOfScope verifies AI.md requirements "Scope - Frontend Only":
 // no /api/** route (or MCP alias) is ever CSRF-checked, even for a session-authenticated
 // caller, and no token is issued there.
 func TestCSRFProtection_BackendIsOutOfScope(t *testing.T) {
@@ -131,7 +131,7 @@ func TestCSRFProtection_FrontendStillProtected(t *testing.T) {
 	}
 }
 
-// TestCSRFProtection_BypassesBearerCredentials verifies the AI.md PART 16
+// TestCSRFProtection_BypassesBearerCredentials verifies the AI.md requirements
 // bypass rows that rest on the caller presenting a credential the browser
 // never attaches on its own, plus the WebSocket upgrade row.
 func TestCSRFProtection_BypassesBearerCredentials(t *testing.T) {
@@ -165,7 +165,7 @@ func TestCSRFProtection_BypassesBearerCredentials(t *testing.T) {
 }
 
 // TestCSRFProtection_ExemptPaths verifies the web.csrf.exempt_paths allow-list
-// from AI.md PART 16, including the rule that a pattern ending in /* also
+// from AI.md requirements, including the rule that a pattern ending in /* also
 // covers deeper paths beneath it.
 func TestCSRFProtection_ExemptPaths(t *testing.T) {
 	cfg := DefaultCSRFConfig()
@@ -198,7 +198,7 @@ func TestCSRFProtection_ExemptPaths(t *testing.T) {
 	}
 }
 
-// TestCSRFProtection_CookieAttributes verifies AI.md PART 16's requirement that
+// TestCSRFProtection_CookieAttributes verifies AI.md requirements's requirement that
 // SameSite is set explicitly to Strict rather than left to the browser default.
 func TestCSRFProtection_CookieAttributes(t *testing.T) {
 	cfg := DefaultCSRFConfig()
@@ -226,7 +226,7 @@ func TestCSRFProtection_CookieAttributes(t *testing.T) {
 		t.Error("issued CSRF cookie has an empty value")
 	}
 	if issued.HttpOnly {
-		t.Error("the CSRF cookie must be HttpOnly=false: the page script reads it (AI.md PART 16)")
+		t.Error("the CSRF cookie must be HttpOnly=false: the page script reads it (AI.md requirements)")
 	}
 	if issued.MaxAge != 0 {
 		t.Errorf("MaxAge = %d, want 0 - a fixed expiry silently invalidates tokens "+

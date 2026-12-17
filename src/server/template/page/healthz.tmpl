@@ -1,210 +1,136 @@
-{{template "head" .}}
-{{template "navbar" .}}
+{{define "content"}}
 
-<main id="main-content" class="site-main">
   <div class="container container-md stack">
     <header class="page-header">
         <h1 class="page-title">📦 {{.health.Project.Name}}</h1>
-        {{if .health.Project.Tagline}}<p class="page-header-subtitle">{{.health.Project.Tagline}}</p>{{end}}
+        {{if .health.Project.Tagline}}<p class="page-lead">{{.health.Project.Tagline}}</p>{{end}}
         <p>{{.health.Project.Description}}</p>
     </header>
 
-    <section class="section-card stack" aria-labelledby="healthz-component-status">
-        <h2 class="break-anywhere" id="healthz-component-status">{{t .server.Lang "healthz.component_status_heading"}}</h2>
-        <div class="status-text break-anywhere {{.health_status_class}}">
-            <strong>{{.health_status_text}}</strong>
-        </div>
-        {{if .health.DegradedReasons}}<p>{{t .server.Lang "healthz.degraded_reasons_label"}} {{range $index, $reason := .health.DegradedReasons}}{{if $index}}, {{end}}{{t $.server.Lang (printf "healthz.degraded_reason.%s" $reason)}}{{end}}</p>{{end}}
-        <p class="text-muted">{{t .server.Lang "healthz.last_checked"}} <time datetime="{{.health.Timestamp}}">{{.health.Timestamp}}</time></p>
-        <p class="text-muted">{{t .server.Lang "healthz.auto_refreshing"}} <span id="health-countdown">30</span>s</p>
+    <div class="status-banner {{.health_status_class}}">
+        <span aria-hidden="true">{{if eq .health.Status "healthy"}}✅{{else if eq .health.Status "restart_required"}}🔄{{else if eq .health.Status "degraded"}}⚠️{{else}}❌{{end}}</span>
+        <span class="status-text break-anywhere">{{.health_status_text}}</span>
+    </div>
+    {{if .health.DegradedReasons}}<p><strong>{{t .server.Lang "health.degraded_reasons_title"}}</strong> {{range $index, $reason := .health.DegradedReasons}}{{if $index}}, {{end}}{{t $.server.Lang (printf "health.degraded_reasons.%s" $reason)}}{{end}}</p>{{end}}
+    {{if .health.Maintenance}}<p><strong>{{t .server.Lang "healthz.reason_label"}}</strong> {{.health.Maintenance.Reason}}. {{.health.Maintenance.Message}}</p>{{end}}
+
+    <section class="section-card" aria-labelledby="healthz-version-heading">
+        <h2 id="healthz-version-heading">ℹ️ {{t .server.Lang "health.section.version"}}</h2>
+        <dl class="info-list">
+            <dt>🏷️ {{t .server.Lang "admin.system.version_label"}}</dt><dd><code>{{.health.Version}}</code></dd>
+            <dt>🐹 {{t .server.Lang "admin.system.go_version_label"}}</dt><dd><code>{{.health.GoVersion}}</code></dd>
+            <dt>🔨 {{t .server.Lang "healthz.build_label"}}</dt><dd><code>{{.health.Build.Commit}}</code> (<time datetime="{{.health.Build.Date}}">{{.health_build_date_display}}</time>)</dd>
+        </dl>
     </section>
 
-    <div class="grid">
-        <section class="section-card stack" aria-labelledby="healthz-card-6">
-            <h2 class="text-muted" id="healthz-card-6">ℹ️ {{t .server.Lang "admin.system.version_label"}}</h2>
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "admin.system.version_label"}}</div>
-                <div class="stat-box-value"><code>{{.health.Version}}</code></div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "admin.system.go_version_label"}}</div>
-                <div class="stat-box-value"><code>{{.health.GoVersion}}</code></div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.build_label"}}</div>
-                <div class="stat-box-value"><code>{{.health.Build.Commit}}</code> ({{.health.Build.Date}})</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "admin.system.uptime_label"}}</div>
-                <div class="stat-box-value">{{.health.Uptime}}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "admin.system.mode_label"}}</div>
-                <div class="stat-box-value">{{.health.Mode}}</div>
-            </div>
-        </section>
+    <section class="section-card" aria-labelledby="healthz-runtime-heading">
+        <h2 id="healthz-runtime-heading">⏱️ {{t .server.Lang "health.section.runtime"}}</h2>
+        <dl class="info-list">
+            <dt>⏱️ {{t .server.Lang "admin.system.uptime_label"}}</dt><dd>{{.health.Uptime}}</dd>
+            <dt>🚀 {{t .server.Lang "admin.system.mode_label"}}</dt><dd><span class="badge badge-{{.health.Mode}}">{{.health.Mode}}</span></dd>
+        </dl>
+    </section>
 
-        <section class="section-card stack" aria-labelledby="healthz-card-5">
-            <h2 class="text-muted" id="healthz-card-5">🔗 {{t .server.Lang "healthz.cluster_heading"}}</h2>
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.enabled_label"}}</div>
-                <div class="stat-box-value">{{if .health.Cluster.Enabled}}{{t .server.Lang "admin.logs_format.active_yes"}}{{else}}{{t .server.Lang "admin.logs_format.active_no"}}{{end}}</div>
-            </div>
-            {{if .health.Cluster.Status}}
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.status_label"}}</div>
-                <div class="stat-box-value">{{.health.Cluster.Status}}</div>
-            </div>
+    <section class="section-card" aria-labelledby="healthz-cluster-heading">
+        <h2 id="healthz-cluster-heading">🔗 {{t .server.Lang "health.section.cluster"}}</h2>
+        <dl class="info-list">
+            <dt>{{t .server.Lang "healthz.status_label"}}</dt><dd>{{if .health.Cluster.Enabled}}{{if eq .health.Cluster.Status "connected"}}<span class="status status-ok">✅ {{t .server.Lang "healthz.cluster_connected"}}</span>{{else}}<span class="status status-error">❌ {{t .server.Lang "healthz.cluster_disconnected"}}</span>{{end}}{{else}}{{t .server.Lang "healthz.not_in_cluster"}}{{end}}</dd>
+            {{if .health.Cluster.Primary}}
+            <dt>👑 {{t .server.Lang "healthz.primary_label"}}</dt>
+            <dd><div class="code-block"><code class="code-content">{{.health.Cluster.Primary}}</code><button class="copy-btn" type="button" data-js-copy data-copy="{{.health.Cluster.Primary}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite"><span class="copy-icon">📋</span><span class="copy-text">{{t .server.Lang "btn.copy"}}</span></button></div></dd>
             {{end}}
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.primary_label"}}</div>
-                <div class="stat-box-value">
-                    {{if .health.Cluster.Primary}}
-                    <div class="code-wrapper">
-                        <code class="mobile-code copy-value">{{.health.Cluster.Primary}}</code>
-                        <button class="copy-btn" type="button" data-js-copy data-copy="{{.health.Cluster.Primary}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "admin.tor.copy_action"}}</button>
-                    </div>
-                    {{else}}
-                    <span class="text-muted">{{t .server.Lang "healthz.not_in_cluster"}}</span>
-                    {{end}}
-                </div>
-            </div>
-            {{if .health.Cluster.NodeCount}}
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.nodes_label"}}</div>
-                <div class="stat-box-value">{{.health.Cluster.NodeCount}}</div>
-            </div>
-            {{end}}
-            {{if .health.Cluster.Role}}
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.role_label"}}</div>
-                <div class="stat-box-value">{{.health.Cluster.Role}}</div>
-            </div>
-            {{end}}
-        </section>
-    </div>
+            {{if .health.Cluster.Role}}<dt>🎭 {{t .server.Lang "healthz.role_label"}}</dt><dd>{{.health.Cluster.Role}}</dd>{{end}}
+            {{if .health.Cluster.NodeCount}}<dt>🖥️ {{t .server.Lang "healthz.nodes_label"}}</dt><dd>{{.health.Cluster.NodeCount}}</dd>{{end}}
+        </dl>
+        {{if .health.Cluster.Nodes}}
+        <ul class="node-list">
+            {{range .health.Cluster.Nodes}}<li class="node-item"><div class="code-block"><code class="code-content">{{.}}</code><button class="copy-btn" type="button" data-js-copy data-copy="{{.}}" data-copied-label="{{t $.server.Lang "copied"}}" aria-live="polite"><span class="copy-icon">📋</span><span class="copy-text">{{t $.server.Lang "btn.copy"}}</span></button></div></li>{{end}}
+        </ul>
+        {{end}}
+    </section>
 
     <section class="section-card stack" aria-labelledby="healthz-card-4">
-        <h2 class="text-muted" id="healthz-card-4">🎛️ {{t .server.Lang "healthz.features_heading"}}</h2>
+        <h2 class="text-muted" id="healthz-card-4">🎛️ {{t .server.Lang "health.section.features"}}</h2>
         <ul class="feature-list break-anywhere">
-            <li>👥 <strong>{{t .server.Lang "healthz.multiuser_label"}}</strong> {{if .health.Features.MultiUser}}{{t .server.Lang "healthz.feature_enabled"}}{{else}}{{t .server.Lang "healthz.feature_disabled"}}{{end}}</li>
-            <li>🌍 <strong>{{t .server.Lang "healthz.geoip_label"}}</strong> {{.health.Features.GeoIP}}</li>
-            <li>
+            <li class="feature-enabled">🌍 {{t .server.Lang "healthz.geoip_label"}} {{t .server.Lang "healthz.geoip_always_active"}}</li>
+            {{if .health.Features.Cache}}
+            <li class="feature-enabled">💾 <strong>{{t .server.Lang "healthz.cache_label"}}</strong> {{if .health.Features.Cache.Fallback}}{{t .server.Lang "healthz.cache_fallback_on"}}{{else}}{{t .server.Lang "healthz.cache_fallback_off"}}{{end}}</li>
+            {{end}}
+            {{if .health.Features.Database}}
+            <li class="feature-enabled">🗄️ <strong>{{t .server.Lang "healthz.database_fallback_label"}}</strong> {{if .health.Features.Database.Fallback}}{{t .server.Lang "healthz.database_fallback_on"}}{{else}}{{t .server.Lang "healthz.database_fallback_off"}}{{end}}</li>
+            {{end}}
+            <li class="{{if .health.Features.MultiUser}}feature-enabled{{else}}feature-disabled{{end}}">👥 <strong>{{t .server.Lang "healthz.multiuser_label"}}</strong> {{if .health.Features.MultiUser}}{{t .server.Lang "healthz.feature_enabled"}}{{else}}{{t .server.Lang "healthz.feature_disabled"}}{{end}}</li>
+            {{if .health.PublicIPs}}
+            {{if .health.PublicIPs.IPv4}}<li>🌐 <strong>{{t .server.Lang "healthz.ipv4_label"}}</strong> <code class="long-string">{{.health.PublicIPs.IPv4}}</code></li>{{end}}
+            {{if .health.PublicIPs.IPv6}}<li>🌐 <strong>{{t .server.Lang "healthz.ipv6_label"}}</strong> <code class="long-string">{{.health.PublicIPs.IPv6}}</code></li>{{end}}
+            {{end}}
+            <li class="{{if .health.Features.Tor.Enabled}}feature-enabled{{else}}feature-disabled{{end}}">
                 🧅 <strong>{{t .server.Lang "healthz.tor_label"}}</strong>
                 {{if .health.Features.Tor.Enabled}}
-                    {{.health.Features.Tor.Status}}
+                    {{if eq .health.Features.Tor.Status "healthy"}}<span class="status status-ok">✅ {{t .server.Lang "admin.cluster_nodes.healthy"}}</span>{{else if eq .health.Features.Tor.Status "starting"}}<span class="status status-warning">⚠️ {{t .server.Lang "healthz.network_starting"}}</span>{{else}}<span class="status status-warning">⚠️ {{t .server.Lang "healthz.network_unavailable"}}</span>{{end}}
+                    <span class="text-muted">{{t .server.Lang "healthz.lifecycle_state"}} {{.health.Features.Tor.State}}</span>
                     {{if .health.Features.Tor.Hostname}}
-                    <div class="code-wrapper">
-                        <code class="mobile-code onion-address">{{.health.Features.Tor.Hostname}}</code>
-                        <button class="copy-btn" type="button" data-js-copy data-copy="{{.health.Features.Tor.Hostname}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "admin.tor.copy_action"}}</button>
+                    <div class="code-block">
+                        <code class="code-content onion-address">{{.health.Features.Tor.Hostname}}</code>
+                        <button class="copy-btn" type="button" data-js-copy data-copy="{{.health.Features.Tor.Hostname}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite"><span class="copy-icon">📋</span><span class="copy-text">{{t .server.Lang "btn.copy"}}</span></button>
                     </div>
                     {{end}}
                 {{else}}
                     {{t .server.Lang "healthz.feature_disabled"}}
                 {{end}}
             </li>
-            <li>
+            {{if .health.Features.I2P.Enabled}}
+            <li class="feature-enabled">
                 🔗 <strong>{{t .server.Lang "healthz.i2p_label"}}</strong>
-                {{if .health.Features.I2P.Enabled}}
-                    {{.health.Features.I2P.Status}}
+                    {{if eq .health.Features.I2P.Status "healthy"}}<span class="status status-ok">✅ {{t .server.Lang "admin.cluster_nodes.healthy"}}</span>{{else if eq .health.Features.I2P.Status "starting"}}<span class="status status-warning">⚠️ {{t .server.Lang "healthz.network_starting"}}</span>{{else}}<span class="status status-warning">⚠️ {{t .server.Lang "healthz.network_unavailable"}}</span>{{end}}
+                    <span class="text-muted">{{t .server.Lang "healthz.lifecycle_state"}} {{.health.Features.I2P.State}}</span>
                     {{if .health.Features.I2P.Running}}{{t .server.Lang "healthz.i2p_running"}}{{else}}{{t .server.Lang "healthz.i2p_not_running"}}{{end}}
                     {{if .health.Features.I2P.Provider}}
                     <span class="text-muted">{{t .server.Lang "healthz.i2p_provider_label"}} {{.health.Features.I2P.Provider}}</span>
                     {{end}}
                     {{if .health.Features.I2P.Hostname}}
-                    <div class="code-wrapper">
-                        <code class="mobile-code i2p-address">{{.health.Features.I2P.Hostname}}</code>
-                        <button class="copy-btn" type="button" data-js-copy data-copy="{{.health.Features.I2P.Hostname}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "admin.tor.copy_action"}}</button>
+                    <div class="code-block">
+                        <code class="code-content i2p-address">{{.health.Features.I2P.Hostname}}</code>
+                        <button class="copy-btn" type="button" data-js-copy data-copy="{{.health.Features.I2P.Hostname}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite"><span class="copy-icon">📋</span><span class="copy-text">{{t .server.Lang "btn.copy"}}</span></button>
                     </div>
                     {{end}}
-                {{else}}
-                    {{t .server.Lang "healthz.feature_disabled"}}
-                {{end}}
             </li>
+            {{end}}
         </ul>
     </section>
 
-    {{if .health.PublicIPs}}
-    <section class="section-card stack" aria-labelledby="healthz-public-ips">
-        <h2 class="text-muted" id="healthz-public-ips">{{t .server.Lang "healthz.public_ips_heading"}}</h2>
-        {{if .health.PublicIPs.IPv4}}<p class="break-anywhere"><strong>{{t .server.Lang "healthz.ipv4_label"}}</strong> <code>{{.health.PublicIPs.IPv4}}</code></p>{{end}}
-        {{if .health.PublicIPs.IPv6}}<p class="break-anywhere"><strong>{{t .server.Lang "healthz.ipv6_label"}}</strong> <code>{{.health.PublicIPs.IPv6}}</code></p>{{end}}
-        <p class="text-muted">{{t .server.Lang "healthz.last_checked"}} <time datetime="{{.health.PublicIPs.LastChecked}}">{{.health.PublicIPs.LastChecked}}</time></p>
-    </section>
-    {{end}}
-
     <div class="grid">
         <section class="section-card stack" aria-labelledby="healthz-card-3">
-            <h2 class="text-muted" id="healthz-card-3">🔧 {{t .server.Lang "healthz.component_status_heading"}}</h2>
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.database_label"}}</div>
-                <div class="stat-box-value">{{.health.Checks.Database}}</div>
+            <h2 id="healthz-card-3">🔧 {{t .server.Lang "health.section.checks"}}</h2>
+            <div class="table-wrapper">
+                <table class="data-table">
+                    <thead><tr><th>{{t .server.Lang "healthz.component_label"}}</th><th>{{t .server.Lang "healthz.status_label"}}</th></tr></thead>
+                    <tbody>
+                        {{range .health_check_rows}}
+                        <tr><td>{{.Label}}</td><td><span class="status {{.Class}}">{{.Icon}} {{.Text}}</span></td></tr>
+                        {{end}}
+                    </tbody>
+                </table>
             </div>
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.cache_label"}}</div>
-                <div class="stat-box-value">{{.health.Checks.Cache}}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.disk_label"}}</div>
-                <div class="stat-box-value">{{.health.Checks.Disk}}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.scheduler_label"}}</div>
-                <div class="stat-box-value">{{.health.Checks.Scheduler}}</div>
-            </div>
-            {{if .health.Checks.Cluster}}
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.cluster_heading"}}</div>
-                <div class="stat-box-value">{{.health.Checks.Cluster}}</div>
-            </div>
-            {{end}}
-            {{if .health.Checks.Tor}}
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.tor_label"}}</div>
-                <div class="stat-box-value">{{.health.Checks.Tor}}</div>
-            </div>
-            {{end}}
-            {{if .health.Checks.I2P}}
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.i2p_label"}}</div>
-                <div class="stat-box-value">{{.health.Checks.I2P}}</div>
-            </div>
-            {{end}}
-            {{range .health.Checks.Datasets}}
-            <div class="stat-box">
-                <div class="stat-box-label">{{.Label}}</div>
-                <div class="stat-box-value">{{.Status}}</div>
-            </div>
-            {{end}}
         </section>
 
         <section class="section-card stack" aria-labelledby="healthz-card-2">
-            <h2 class="text-muted" id="healthz-card-2">📈 {{t .server.Lang "healthz.stats_heading"}}</h2>
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.total_requests_label"}}</div>
-                <div class="stat-box-value">{{.health.Stats.RequestsTotal}}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.requests_24h_label"}}</div>
-                <div class="stat-box-value">{{.health.Stats.Requests24H}}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-box-label">{{t .server.Lang "healthz.active_connections_label"}}</div>
-                <div class="stat-box-value">{{.health.Stats.ActiveConnections}}</div>
-            </div>
+            <h2 class="text-muted" id="healthz-card-2">📈 {{t .server.Lang "health.section.stats"}}</h2>
+            <dl class="info-list stats-grid">
+                <dt>📥 {{t .server.Lang "healthz.total_requests_label"}}</dt>
+                <dd>{{.health_stats.requests_total}}</dd>
+                <dt>📅 {{t .server.Lang "healthz.requests_24h_label"}}</dt>
+                <dd>{{.health_stats.requests_24h}}</dd>
+                <dt>🔌 {{t .server.Lang "healthz.active_connections_label"}}</dt>
+                <dd>{{.health_stats.active_connections}}</dd>
+            </dl>
         </section>
     </div>
 
-    {{if .health.Maintenance}}
-    <section class="section-card stack" aria-labelledby="healthz-card-1">
-        <h2 class="text-muted" id="healthz-card-1">⚠️ {{t .server.Lang "healthz.maintenance_heading"}}</h2>
-        <p><strong>{{t .server.Lang "healthz.reason_label"}}</strong> {{.health.Maintenance.Reason}}</p>
-        <p><strong>{{t .server.Lang "healthz.message_label"}}</strong> {{.health.Maintenance.Message}}</p>
-    </section>
-    {{end}}
+    <div class="text-muted">
+        <p>{{t .server.Lang "healthz.last_checked"}} <time datetime="{{.health.Timestamp}}">{{.health_timestamp_display}}</time></p>
+        <p><a href="{{.health_refresh_url}}" data-health-refresh data-countdown-label="{{t .server.Lang "healthz.auto_refreshing"}}" data-pause-label="{{t .server.Lang "healthz.pause"}}" data-resume-label="{{t .server.Lang "healthz.resume"}}">{{t .server.Lang "healthz.refresh"}}</a></p>
+    </div>
   </div>
-</main>
 
-{{template "nav-panel" .}}
-
-{{template "footer" .}}
+{{end}}

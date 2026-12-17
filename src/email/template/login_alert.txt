@@ -24,7 +24,7 @@ If you did not log in, your account may be compromised. Take action:
    {app_url}/auth/password/forgot
 
 2. Review your active sessions:
-   {app_url}/settings/sessions
+   {app_url}/users/security/sessions
 
 3. Enable 2FA if not already enabled:
    {app_url}/settings/security

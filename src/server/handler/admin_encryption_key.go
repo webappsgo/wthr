@@ -1,20 +1,20 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/secret"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
+	"github.com/webappsgo/wthr/src/util"
 )
-
-// encryptionKeyRotatedEvent is the audit event of AI.md PART 11 "Server Encryption Key".
-const encryptionKeyRotatedEvent = "security.encryption_key_rotated"
 
 // newEncryptionKeyRotator builds the rotator over the live databases.
 func newEncryptionKeyRotator() *service.EncryptionKeyRotator {
@@ -23,18 +23,9 @@ func newEncryptionKeyRotator() *service.EncryptionKeyRotator {
 
 // encryptionKeyView is what the admin panel and API may show about the key: that it is
 // configured, its version and the state of a rotation in progress, never any key material.
-type encryptionKeyView struct {
-	Configured     bool   `json:"configured"`
-	Version        int    `json:"version"`
-	GraceActive    bool   `json:"grace_active"`
-	GraceUntil     string `json:"grace_until,omitempty"`
-	PendingRows    int    `json:"pending_rows"`
-	GraceDaysTotal int    `json:"grace_days"`
-}
-
 // currentEncryptionKeyView reads the key state.
-func currentEncryptionKeyView() encryptionKeyView {
-	view := encryptionKeyView{GraceDaysTotal: int(service.EncryptionKeyGrace / (24 * time.Hour))}
+func currentEncryptionKeyView() route.EncryptionKeyState {
+	view := route.EncryptionKeyState{GraceDaysTotal: int(service.EncryptionKeyGrace / (24 * time.Hour))}
 	cfg := config.GetGlobalConfig()
 	if cfg == nil || cfg.Server.Security.EncryptionKey == "" {
 		return view
@@ -57,11 +48,15 @@ func currentEncryptionKeyView() encryptionKeyView {
 }
 
 // AdminEncryptionKeyHandler manages server.security.encryption_key on the admin security pages.
-type AdminEncryptionKeyHandler struct{}
+type AdminEncryptionKeyHandler struct {
+	verifyPassword  func(*http.Request, string) bool
+	rotateSecret    func(string) error
+	rotateWithAudit func(string, secret.RotateOptions) error
+}
 
 // NewAdminEncryptionKeyHandler creates the handler.
 func NewAdminEncryptionKeyHandler() *AdminEncryptionKeyHandler {
-	return &AdminEncryptionKeyHandler{}
+	return &AdminEncryptionKeyHandler{verifyPassword: verifyAdminPassword, rotateSecret: rotateAdminSecret, rotateWithAudit: rotateAdminSecretWithAudit}
 }
 
 // ShowEncryptionPage renders the encryption key page.
@@ -82,64 +77,105 @@ func (h *AdminEncryptionKeyHandler) GetEncryptionKey(w http.ResponseWriter, r *h
 	RespondData(w, r, currentEncryptionKeyView())
 }
 
-// RotateEncryptionKey rotates the key after the admin confirms their password: the previous key
-// stays valid for 30 days, every dependent row is re-encrypted, and the action is audited.
-// POST /server/{admin_path}/security/encryption, POST /api/{api_version}/server/{admin_path}/security/encryption
-func (h *AdminEncryptionKeyHandler) RotateEncryptionKey(w http.ResponseWriter, r *http.Request) {
-	isForm := wantsFormSubmission(r)
-	password := ""
-	if isForm {
-		if err := r.ParseForm(); err != nil {
-			RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.invalid_request"))
-			return
-		}
-		password = r.PostForm.Get("password")
-	} else {
-		var body struct {
-			CurrentPassword string `json:"current_password"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			BadRequest(w, r, Translate(r, "errors.admin.admins.invalid_request_body"))
-			return
-		}
-		password = body.CurrentPassword
-	}
-
-	back := adminPagePath(r, adminSecurityPath+"/encryption")
-	if strings.TrimSpace(password) == "" || passwordHasSurroundingWhitespace(password) || !verifyAdminPassword(r, password) {
-		logSecurityAudit(r, "security.encryption_key_rotation_denied", "encryption_key", "password re-prompt failed")
-		if isForm {
-			SetFlash(w, r, "error", "flash.encryption_password_invalid")
-			http.Redirect(w, r, back, http.StatusSeeOther)
-			return
-		}
-		Unauthorized(w, r, Translate(r, "errors.admin.admins.current_password_is_incorrect"))
+// RotateSecret performs the AI.md sensitive-operation flow for a root secret.
+// POST /server/{admin_path}/security/secrets/{name}/rotate
+func (h *AdminEncryptionKeyHandler) RotateSecret(w http.ResponseWriter, r *http.Request) {
+	name := chi.URLParam(r, "name")
+	backSuffix := map[string]string{
+		"installation_secret": "/keypair",
+		"encryption_key":      "/encryption",
+	}[name]
+	if backSuffix == "" {
+		http.NotFound(w, r)
 		return
 	}
-
-	err := newEncryptionKeyRotator().Rotate()
-	if err == nil {
-		logSecurityAudit(r, encryptionKeyRotatedEvent, "encryption_key", "")
+	back := adminPagePath(r, adminSecurityPath+backSuffix)
+	reason := ""
+	auditReason := func() string {
+		if len([]rune(reason)) >= 10 && len([]rune(reason)) <= 500 {
+			return "reason=" + reason
+		}
+		return "reason=invalid_length"
 	}
-
-	if isForm {
-		switch {
-		case err == nil:
-			SetFlash(w, r, "success", "flash.encryption_rotated")
-		case errors.Is(err, service.ErrEncryptionRotationPending):
+	deny := func(message string) {
+		logSecurityAudit(r, "security."+name+"_rotation_denied", name, auditReason()+" outcome=denied "+message)
+		if name == "encryption_key" {
+			SetFlash(w, r, "error", "flash.encryption_password_invalid")
+		} else {
+			SetFlash(w, r, "error", "flash.keypair_failed")
+		}
+		http.Redirect(w, r, back, http.StatusSeeOther)
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+	if err := r.ParseForm(); err != nil {
+		deny("invalid rotation form")
+		return
+	}
+	password := r.PostForm.Get("password")
+	reason = strings.TrimSpace(r.PostForm.Get("reason"))
+	if r.PostForm.Get("confirm") != "ROTATE" || len([]rune(reason)) < 10 || len([]rune(reason)) > 500 {
+		deny("typed confirmation or reason invalid")
+		return
+	}
+	if strings.TrimSpace(password) == "" || passwordHasSurroundingWhitespace(password) || h.verifyPassword == nil || !h.verifyPassword(r, password) {
+		deny("password re-prompt failed")
+		return
+	}
+	var err error
+	if h.rotateWithAudit != nil {
+		err = h.rotateWithAudit(name, secret.RotateOptions{Actor: AdminUsername(r), Reason: reason, Source: util.TrustedGetClientIP(r), Event: "security.installation_secret_rotated"})
+	} else {
+		err = h.rotateSecret(name)
+	}
+	if err != nil {
+		logSecurityAudit(r, "security."+name+"_rotation_failed", name, auditReason()+" outcome=failed")
+		if name == "encryption_key" && errors.Is(err, service.ErrEncryptionRotationPending) {
 			SetFlash(w, r, "error", "flash.encryption_rotation_pending")
-		default:
+		} else if name == "encryption_key" {
 			SetFlash(w, r, "error", "flash.encryption_rotation_failed")
+		} else {
+			SetFlash(w, r, "error", "flash.keypair_failed")
 		}
 		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
-	switch {
-	case err == nil:
-		RespondSuccess(w, r, Translate(r, "admin.security_encryption.rotated_message"), map[string]interface{}{"key": currentEncryptionKeyView()})
-	case errors.Is(err, service.ErrEncryptionRotationPending):
-		RespondError(w, r, http.StatusConflict, "CONFLICT", Translate(r, "admin.security_encryption.rotation_pending"))
-	default:
-		InternalError(w, r, Translate(r, "admin.security_encryption.rotation_failed"))
+	if name == "encryption_key" {
+		SetFlash(w, r, "success", "flash.encryption_rotated")
+	} else {
+		SetFlash(w, r, "success", "flash.keypair_done")
 	}
+	http.Redirect(w, r, back, http.StatusSeeOther)
+}
+
+func rotateAdminSecret(name string) error {
+	switch name {
+	case "encryption_key":
+		return newEncryptionKeyRotator().Rotate()
+	case "installation_secret":
+		store := newSecurityStore()
+		if store == nil {
+			return errors.New("security store is unavailable")
+		}
+		return service.RotateInstallationSecret(store.Store, store.PGP)
+	default:
+		return errors.New("unsupported secret")
+	}
+}
+
+func rotateAdminSecretWithAudit(name string, options secret.RotateOptions) error {
+	if name == "encryption_key" {
+		rotator := newEncryptionKeyRotator()
+		rotator.Actor = options.Actor
+		rotator.Reason = options.Reason
+		rotator.Source = options.Source
+		return rotator.Rotate()
+	}
+	if name != "installation_secret" {
+		return secret.ErrUnknownSecret
+	}
+	store := newSecurityStore()
+	if store == nil {
+		return errors.New("security store is unavailable")
+	}
+	return service.RotateInstallationSecretWithOptions(store.Store, store.PGP, options)
 }

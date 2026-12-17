@@ -3,6 +3,8 @@ package app
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -164,6 +166,13 @@ func TestProvisionAndRenewDoNothingWhenThereIsNothingToDo(t *testing.T) {
 	if err := disabled.Renew(); err != nil {
 		t.Errorf("a user certificate must never be renewed: %v", err)
 	}
+	enabled := newTLSRuntime(manager, configSSL(true), "example.com")
+	if err := enabled.Provision(); err != nil {
+		t.Errorf("a user certificate must not be replaced by ACME: %v", err)
+	}
+	if manager.Owner() != ssl.CertOwnerUser {
+		t.Errorf("ACME changed the user-owned certificate to %q", manager.Owner())
+	}
 
 	ineligible := newTLSRuntime(manager, configSSL(true), "localhost")
 	if err := ineligible.Provision(); err != nil {
@@ -171,25 +180,47 @@ func TestProvisionAndRenewDoNothingWhenThereIsNothingToDo(t *testing.T) {
 	}
 }
 
-func TestPrepareTLSGeneratesAndReusesASelfSignedCertificate(t *testing.T) {
-	sslDir := t.TempDir()
-	first := ssl.NewSSLManager(sslDir)
-	tlsConfig, err := prepareTLS(first, configSSL(false), "example.com")
-	if err != nil || tlsConfig == nil {
-		t.Fatalf("prepareTLS: %v", err)
+func TestPrepareTLSWithoutCertificateAndLetsEncryptFailsWithCheckedPaths(t *testing.T) {
+	manager := ssl.NewSSLManager(t.TempDir())
+	if _, err := prepareTLS(manager, configSSL(false), "example.com"); err == nil {
+		t.Fatal("prepareTLS succeeded without a certificate or Let's Encrypt")
+	} else {
+		for _, path := range []string{"/etc/letsencrypt/live/domain/", "/etc/letsencrypt/live/example.com/", "letsencrypt", "local"} {
+			if !strings.Contains(err.Error(), path) {
+				t.Errorf("prepareTLS error %q does not name checked path %q", err, path)
+			}
+		}
 	}
-	if first.Owner() != ssl.CertOwnerUser {
-		t.Errorf("owner = %q, want the user-owned self-signed certificate", first.Owner())
-	}
+}
 
-	second := ssl.NewSSLManager(sslDir)
-	if _, err := prepareTLS(second, configSSL(false), "example.com"); err != nil {
-		t.Fatalf("second start: %v", err)
+func TestPrepareTLSUsesInMemoryCertificateOnlyWhileLetsEncryptIsEnabled(t *testing.T) {
+	sslDir := t.TempDir()
+	manager := ssl.NewSSLManager(sslDir)
+	if _, err := prepareTLS(manager, configSSL(true), "example.com"); err != nil {
+		t.Fatalf("prepareTLS with ACME enabled: %v", err)
 	}
-	firstCert, _ := first.GetCertPaths()
-	secondCert, _ := second.GetCertPaths()
-	if firstCert != secondCert {
-		t.Errorf("the second start must reuse %s, got %s", firstCert, secondCert)
+	if manager.Owner() != ssl.CertOwnerTemporary {
+		t.Fatalf("temporary certificate owner = %q", manager.Owner())
+	}
+	if _, err := os.Stat(ssl.LocalCertDir(sslDir, "example.com")); !os.IsNotExist(err) {
+		t.Fatalf("temporary ACME certificate was persisted under the local cert directory: %v", err)
+	}
+}
+
+func TestPrepareTLSRejectsIncompleteCertificatePair(t *testing.T) {
+	manager := ssl.NewSSLManager(t.TempDir())
+	localDir := ssl.LocalCertDir(manager.SSLDir(), "example.com")
+	if err := os.MkdirAll(localDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDir, "cert.pem"), []byte("incomplete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareTLS(manager, configSSL(false), "example.com"); err == nil {
+		t.Fatal("prepareTLS accepted a certificate without its matching key")
+	}
+	if manager.IsHTTPSEnabled() {
+		t.Fatal("prepareTLS must not start HTTPS with an incomplete certificate pair")
 	}
 }
 
@@ -217,6 +248,44 @@ func TestPrepareTLSManualCertificate(t *testing.T) {
 	}
 }
 
+func TestPrepareTLSUsesCombinedManualCertificateAndKey(t *testing.T) {
+	seed := ssl.NewSSLManager(t.TempDir())
+	if err := seed.GenerateSelfSignedCert("example.com"); err != nil {
+		t.Fatal(err)
+	}
+	certPath, keyPath := seed.GetCertPaths()
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	combinedPath := filepath.Join(t.TempDir(), "combined.pem")
+	if err := os.WriteFile(combinedPath, append(certPEM, keyPEM...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings := configSSL(false)
+	settings.Cert = combinedPath
+	if _, err := prepareTLS(ssl.NewSSLManager(t.TempDir()), settings, "example.com"); err != nil {
+		t.Fatalf("a certificate and key in one file should load: %v", err)
+	}
+}
+
+func TestPrepareTLSFallsBackToDiscoveryWhenManualPairFails(t *testing.T) {
+	manager := ssl.NewSSLManager(t.TempDir())
+	if err := manager.GenerateSelfSignedCert("example.com"); err != nil {
+		t.Fatal(err)
+	}
+	settings := configSSL(false)
+	settings.Cert = filepath.Join(t.TempDir(), "missing-cert.pem")
+	settings.Key = filepath.Join(t.TempDir(), "missing-key.pem")
+	if _, err := prepareTLS(manager, settings, "example.com"); err != nil {
+		t.Fatalf("invalid manual pair must fall through to a discovered certificate: %v", err)
+	}
+}
+
 func TestNeedsPortBindingIsOffForStatus(t *testing.T) {
 	t.Setenv("CLI_STATUS_FLAG", "1")
 	if needsPortBinding() {
@@ -241,6 +310,10 @@ func TestProvisionWaitsForADNSProviderOnDNS01(t *testing.T) {
 }
 
 func TestLetsEncryptAndDNSRuntimeHelpers(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(nil)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
 	manager := ssl.NewSSLManager(t.TempDir())
 	settings := configSSL(true).LetsEncrypt
 	settings.Email = "  "
@@ -254,10 +327,9 @@ func TestLetsEncryptAndDNSRuntimeHelpers(t *testing.T) {
 	if got := runtime.currentLetsEncryptSettings(); got.Email != local.Email {
 		t.Fatalf("current settings without global config = %#v, want %#v", got, local)
 	}
-	previous := config.GetGlobalConfig()
 	live := &config.AppConfig{Server: config.ServerSettings{SSL: config.SSLConfig{LetsEncrypt: config.LetsEncryptConfig{Email: "live@example.test", DNSProvider: "cloudflare"}}}}
 	config.SetGlobalConfig(live)
-	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+	t.Cleanup(func() { config.SetGlobalConfig(nil) })
 	if got := runtime.currentLetsEncryptSettings(); got.Email != "live@example.test" {
 		t.Fatalf("current settings with global config = %#v", got)
 	}

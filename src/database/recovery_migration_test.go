@@ -16,7 +16,7 @@ func TestMigrateLegacyRecoveryAcknowledgementsBindsCredentialsAndClearsPayloads(
 	t.Cleanup(func() { _ = db.Close() })
 	if _, err := db.Exec(`
 		CREATE TABLE totp_secrets (id INTEGER PRIMARY KEY, user_type TEXT NOT NULL, user_id INTEGER NOT NULL, secret TEXT NOT NULL, state TEXT NOT NULL, pending_expires_at INTEGER);
-		CREATE TABLE passkeys (id TEXT PRIMARY KEY, user_type TEXT NOT NULL, user_id INTEGER NOT NULL, state TEXT NOT NULL, pending_expires_at INTEGER);
+		CREATE TABLE passkeys (id TEXT PRIMARY KEY, user_type TEXT NOT NULL, user_id INTEGER NOT NULL, state TEXT NOT NULL, pending_expires_at INTEGER, rp_id TEXT NOT NULL, credential_json TEXT NOT NULL);
 		CREATE TABLE recovery_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, user_type TEXT NOT NULL, user_id INTEGER NOT NULL, set_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, state TEXT NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL);
 		CREATE TABLE recovery_acknowledgements (id_hash TEXT PRIMARY KEY, user_type TEXT NOT NULL, user_id INTEGER NOT NULL, credential_kind TEXT NOT NULL, credential_id TEXT NOT NULL, set_id TEXT NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER);
 		CREATE TABLE user_totp_pending_ack (user_id INTEGER PRIMARY KEY, state TEXT NOT NULL, acknowledgement_hash TEXT NOT NULL, recovery_key_hashes TEXT NOT NULL, recovery_digest TEXT NOT NULL, expires_at INTEGER NOT NULL);
@@ -30,7 +30,7 @@ func TestMigrateLegacyRecoveryAcknowledgementsBindsCredentialsAndClearsPayloads(
 	expires := time.Now().Add(time.Hour).Unix()
 	if _, err := db.Exec(`
 		INSERT INTO totp_secrets (id,user_type,user_id,secret,state) VALUES (11,'user',1,'enc:v1:a','pending_ack'), (12,'admin',3,'enc:v1:b','pending_ack');
-		INSERT INTO passkeys (id,user_type,user_id,state) VALUES ('pk-user','user',2,'pending_ack'), ('pk-admin','admin',4,'pending_ack');
+		INSERT INTO passkeys (id,user_type,user_id,state,rp_id,credential_json) VALUES ('pk-user','user',2,'pending_ack','example.com','{}'), ('pk-admin','admin',4,'pending_ack','example.com','{}');
 	`); err != nil {
 		t.Fatalf("seed credentials: %v", err)
 	}

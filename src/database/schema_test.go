@@ -53,10 +53,10 @@ func TestDB_HealthCheck(t *testing.T) {
 func TestServerSchemaCreatesEncryptedClusterSecrets(t *testing.T) {
 	db := newSchemaDB(t, "cluster_secrets_schema")
 	var name string
-	if err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='secrets'`).Scan(&name); err != nil {
-		t.Fatalf("secrets table missing: %v", err)
+	if err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name='srv_secrets'`).Scan(&name); err != nil {
+		t.Fatalf("srv_secrets table missing: %v", err)
 	}
-	columns, err := db.Query(`PRAGMA table_info(secrets)`)
+	columns, err := db.Query(`PRAGMA table_info(srv_secrets)`)
 	if err != nil {
 		t.Fatalf("inspect secrets schema: %v", err)
 	}

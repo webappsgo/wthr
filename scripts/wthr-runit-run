@@ -1,10 +1,10 @@
 #!/bin/sh
 # shellcheck shell=sh
 # - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202608131924-git
+##@Version           :  202612131335-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
-# @@License          :  WTFPL
+# @@License          :  MIT
 # @@ReadME           :  {scriptname --help | README.md}
 # @@Copyright        :  Copyright: (c) 2026 Jason Hempstead, Casjays Developments
 # @@Created          :  Thursday, August 13, 2026 19:24 EDT

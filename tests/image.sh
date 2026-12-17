@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# - - - - - - - - - - - - - - - - - - - - - - - -
+##@Version           :  202612160801-git
+# @@Author           :  Jason Hempstead
+# @@Contact          :  git-admin@casjaysdev.pro
+# @@License          :  MIT
+# @@ReadME           :  tests/README.md
+# @@Copyright        :  Copyright: (c) 2026 Jason Hempstead, Casjays Developments
+# @@Created          :  Sunday, December 13, 2026 12:00 EDT
+# @@File             :  image.sh
+# @@Description      :  Verify the required runtime tools and health contract of a built image
+# @@Changelog        :  Add required local and CI image contract checks
+# @@TODO             :  none
+# @@Other            :  none
+# @@Resource         :  none
+# @@Terminal App     :  yes
+# @@sudo/root        :  no
+# @@Template         :  shell/bash
+# - - - - - - - - - - - - - - - - - - - - - - - -
+# AI.md PART 27/28: image check after each local image build and in CI
+VERSION="202612160801-git"
+: "$VERSION"
+set -eo pipefail
+
+if [ "$#" -ne 1 ]; then
+  printf '%s: expected exactly one image argument\n' "${0##*/}" >&2
+  printf 'Usage: %s <image>\n' "${0##*/}" >&2
+  exit 2
+fi
+
+for tool in docker curl jq; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    printf 'ERROR: required image-check tool not found: %s\n' "$tool" >&2
+    exit 69
+  fi
+done
+
+PROJECT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+PROJECT_NAME=$(basename -- "$PROJECT_ROOT")
+PROJECT_ORG=$(basename -- "$(dirname -- "$PROJECT_ROOT")")
+INTERNAL_NAME=$(awk '/^[[:space:]]*internal_name:/ {print $2; exit}' "$PROJECT_ROOT/IDEA.md")
+INTERNAL_NAME="${INTERNAL_NAME:-$PROJECT_NAME}"
+PROJECT_TMP_DIR="${PROJECT_TMP_DIR:-${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}}"
+IMAGE=$1
+SUFFIX=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+CHECK_CONTAINER="${PROJECT_NAME}-${SUFFIX}"
+APP_CONTAINER="${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+RUN_DIR=
+APP_CREATED=0
+
+__cleanup() {
+  local status="${1:-$?}"
+  trap - EXIT INT TERM
+  if [ "$APP_CREATED" -eq 1 ]; then
+    if ! docker rm --force "$APP_CONTAINER" >/dev/null; then
+      printf 'ERROR: failed to remove image-check container %s.\n' "$APP_CONTAINER" >&2
+      status=1
+    fi
+  fi
+  if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
+    rm -r -- "$RUN_DIR"
+  fi
+  exit "$status"
+}
+trap '__cleanup $?' EXIT
+trap '__cleanup 130' INT
+trap '__cleanup 143' TERM
+
+mkdir -p "$PROJECT_TMP_DIR/runs"
+RUN_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
+chmod 0700 "$RUN_DIR"
+mkdir -m 0755 "$RUN_DIR/config" "$RUN_DIR/data"
+
+docker run --rm --no-healthcheck --name "$CHECK_CONTAINER" \
+  --memory=2g --cpus=2 \
+  --entrypoint sh "$IMAGE" -c \
+  'for command in bash curl tor i2pd tini; do command -v "$command" >/dev/null || exit 1; done'
+
+docker create --no-healthcheck --name "$APP_CONTAINER" \
+  --memory=2g --cpus=2 \
+  --publish 127.0.0.1::80 \
+  --volume "$RUN_DIR/config:/config" \
+  --volume "$RUN_DIR/data:/data" \
+  "$IMAGE" >/dev/null
+APP_CREATED=1
+docker start "$APP_CONTAINER" >/dev/null
+
+if ! PORT_MAPPING=$(docker port "$APP_CONTAINER" 80/tcp); then
+  printf 'ERROR: %s container did not publish its HTTP port.\n' "$IMAGE" >&2
+  docker logs "$APP_CONTAINER" >&2 || true
+  exit 1
+fi
+PORT=${PORT_MAPPING##*:}
+HEALTH_URL="http://127.0.0.1:${PORT}/api/v1/server/healthz"
+TOR_STATUS=
+DEADLINE=$((SECONDS + 180))
+
+while ((SECONDS < DEADLINE)); do
+  if [ "$(docker inspect -f '{{.State.Running}}' "$APP_CONTAINER" 2>/dev/null || true)" != true ]; then
+    printf 'ERROR: %s container stopped before its health endpoint became ready.\n' "$IMAGE" >&2
+    docker logs "$APP_CONTAINER" >&2 || true
+    exit 1
+  fi
+  RESPONSE=$(curl -q --silent --show-error --max-time 1 -H 'Accept: application/json' "$HEALTH_URL" 2>/dev/null || true)
+  TOR_STATUS=$(printf '%s' "$RESPONSE" | jq -r '.features.tor.status // empty' 2>/dev/null || true)
+  case "$TOR_STATUS" in
+    healthy)
+      printf 'Image %s passed the runtime tool and Tor health checks.\n' "$IMAGE"
+      exit 0
+      ;;
+    error)
+      printf 'ERROR: %s reports Tor status error.\n' "$IMAGE" >&2
+      docker logs "$APP_CONTAINER" >&2 || true
+      exit 1
+      ;;
+  esac
+  sleep 1
+done
+
+case "$TOR_STATUS" in
+  starting | unavailable)
+    if docker exec "$APP_CONTAINER" curl -q --silent --show-error --max-time 5 https://example.com/ >/dev/null 2>&1; then
+      printf 'ERROR: outbound network is available but %s Tor status is %s after 180 seconds.\n' "$IMAGE" "$TOR_STATUS" >&2
+      docker logs "$APP_CONTAINER" >&2 || true
+      exit 1
+    fi
+    if [ "${REQUIRE_OVERLAY:-0}" = 1 ]; then
+      printf 'ERROR: %s Tor status is %s after 180 seconds.\n' "$IMAGE" "$TOR_STATUS" >&2
+      docker logs "$APP_CONTAINER" >&2 || true
+      exit 1
+    fi
+    printf 'SKIP: no outbound network; %s Tor status is %s after 180 seconds.\n' "$IMAGE" "$TOR_STATUS" >&2
+    ;;
+  *)
+    printf 'ERROR: %s health endpoint returned no valid Tor status.\n' "$IMAGE" >&2
+    docker logs "$APP_CONTAINER" >&2 || true
+    exit 1
+    ;;
+esac
+
+# ex: ts=2 sw=2 et filetype=sh

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -14,9 +15,104 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"gopkg.in/yaml.v3"
 )
+
+func formCheckboxValue(r *http.Request, key string) bool {
+	for _, value := range r.PostForm[key] {
+		if value == "1" || strings.EqualFold(value, "true") || strings.EqualFold(value, "on") {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedMapKeys(values map[string]interface{}) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func (h *AdminAuthSettingsHandler) validateAdminMFAEnable(w http.ResponseWriter, r *http.Request, enable bool, requestedMethods []string) bool {
+	if !enable {
+		return true
+	}
+	currentlyEnabled := false
+	if value, exists, err := config.ReadSetting("security.mfa.enabled"); err != nil {
+		RespondError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", Translate(r, "errors.service_unavailable"))
+		return false
+	} else if exists {
+		currentlyEnabled, _ = value.(bool)
+	}
+	if currentlyEnabled {
+		return true
+	}
+	methods := map[string]bool{"totp": true}
+	if requestedMethods != nil {
+		methods = make(map[string]bool, len(requestedMethods))
+		for _, method := range requestedMethods {
+			methods[method] = true
+		}
+	} else if _, configured, _ := config.ReadSetting("security.mfa.methods"); configured {
+		_, methods = adminMFASettings()
+	}
+	adminID := reqctx.GetInt(r.Context(), "admin_id")
+	usersStore := database.GetUsersStore()
+	if usersStore == nil || adminID <= 0 {
+		RespondError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", Translate(r, "errors.service_unavailable"))
+		return false
+	}
+	totpStatus, totpErr := models.AdminTOTPStatusFor(usersStore, int64(adminID))
+	hasPasskey, passkeyErr := AdminHasPasskeys(usersStore, int64(adminID))
+	if totpErr != nil || passkeyErr != nil {
+		RespondError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", Translate(r, "errors.service_unavailable"))
+		return false
+	}
+	if methods["totp"] && totpStatus.Enabled || methods["passkeys"] && hasPasskey {
+		return true
+	}
+	message := Translate(r, "errors.auth.own_2fa_required")
+	if wantsFormSubmission(r) {
+		h.renderAuthSettings(w, r, http.StatusConflict, "errors.auth.own_2fa_required")
+	} else {
+		RespondError(w, r, http.StatusConflict, "OWN_2FA_REQUIRED", message)
+	}
+	return false
+}
+
+func validatePasswordPolicyCompliance(values map[string]interface{}) error {
+	cfg := config.GetGlobalConfig()
+	if cfg == nil || (!cfg.Server.Compliance.HIPAA && !cfg.Server.Compliance.SOC2 && !cfg.Server.Compliance.PCIDSS) {
+		return nil
+	}
+	for key, value := range values {
+		switch key {
+		case "security.password.min_length":
+			if n, ok := value.(int); !ok || n < 12 {
+				return fmt.Errorf("compliance requires security.password.min_length of at least 12")
+			}
+		case "security.password.max_age_days":
+			if n, ok := value.(int); !ok || n < 90 {
+				return fmt.Errorf("compliance requires security.password.max_age_days of at least 90")
+			}
+		case "security.password.history_count":
+			if n, ok := value.(int); !ok || n < 12 {
+				return fmt.Errorf("compliance requires security.password.history_count of at least 12")
+			}
+		case "security.password.require_uppercase", "security.password.require_lowercase", "security.password.require_number", "security.password.require_special":
+			if enabled, ok := value.(bool); !ok || !enabled {
+				return fmt.Errorf("compliance requires %s", key)
+			}
+		}
+	}
+	return nil
+}
 
 // AdminAuthSettingsHandler handles authentication settings
 type AdminAuthSettingsHandler struct {
@@ -25,9 +121,21 @@ type AdminAuthSettingsHandler struct {
 
 // ShowAuthSettings displays authentication settings page
 func (h *AdminAuthSettingsHandler) ShowAuthSettings(w http.ResponseWriter, r *http.Request) {
+	h.renderAuthSettings(w, r, http.StatusOK, "")
+}
+
+func (h *AdminAuthSettingsHandler) renderAuthSettings(w http.ResponseWriter, r *http.Request, status int, errorKey string) {
 	settings := readAuthSettings(h.ConfigPath)
-	providers := settings.OIDCProviders
-	providers = append(providers, OIDCProvider{})
+	providers := make([]oidcProviderForm, 0, len(settings.OIDCProviders)+1)
+	for _, provider := range settings.OIDCProviders {
+		providers = append(providers, makeOIDCProviderForm(provider))
+	}
+	providers = append(providers, makeOIDCProviderForm(OIDCProvider{}))
+	ldapProviders := readLDAPProviderInputs()
+	for i := range ldapProviders {
+		ldapProviders[i].BindPassword = ""
+	}
+	ldapProviders = append(ldapProviders, LDAPProviderConfig{Enabled: true, Port: 389, TLSMode: "starttls", UserFilter: "(uid={username})", UsernameAttribute: "uid", EmailAttribute: "mail", NameAttribute: "cn", GroupsAttribute: "memberOf", UniqueIDAttribute: "entryUUID"})
 	samlProviders := make([]samlProviderForm, 0, len(settings.SAMLProviders)+1)
 	for _, provider := range settings.SAMLProviders {
 		form := makeSAMLProviderForm(provider)
@@ -39,55 +147,144 @@ func (h *AdminAuthSettingsHandler) ShowAuthSettings(w http.ResponseWriter, r *ht
 	}
 	samlProviders = append(samlProviders, makeSAMLProviderForm(service.SAMLProviderConfig{}))
 	data := map[string]interface{}{
-		"title":           "Authentication Settings",
-		"OIDCEnabled":     settings.OIDCEnabled,
-		"OIDCProviders":   providers,
-		"SAMLEnabled":     settings.SAMLEnabled,
-		"SAMLProviders":   samlProviders,
-		"LDAPEnabled":     settings.LDAPEnabled,
-		"LDAPServer":      settings.LDAPServer,
-		"LDAPPort":        settings.LDAPPort,
-		"LDAPBindDN":      settings.LDAPBindDN,
-		"LDAPBaseDN":      settings.LDAPBaseDN,
-		"LDAPUserFilter":  settings.LDAPUserFilter,
-		"TOTPEnabled":     settings.TOTPEnabled,
-		"TOTPIssuer":      settings.TOTPIssuer,
-		"TOTPDigits":      settings.TOTPDigits,
-		"TOTPPeriod":      settings.TOTPPeriod,
-		"PasskeysEnabled": settings.PasskeysEnabled,
-		"PasskeysRPID":    settings.PasskeysRPID,
-		"PasskeysRPName":  settings.PasskeysRPName,
-		"flash":           TakeFlash(w, r),
+		"title":                   Translate(r, "admin.auth.title"),
+		"OIDCEnabled":             settings.OIDCEnabled,
+		"OIDCProviders":           providers,
+		"SAMLEnabled":             settings.SAMLEnabled,
+		"SAMLProviders":           samlProviders,
+		"LDAPEnabled":             settings.LDAPEnabled,
+		"LDAPProviders":           ldapProviders,
+		"LDAPServer":              settings.LDAPServer,
+		"LDAPPort":                settings.LDAPPort,
+		"LDAPBindDN":              settings.LDAPBindDN,
+		"LDAPBaseDN":              settings.LDAPBaseDN,
+		"LDAPUserFilter":          settings.LDAPUserFilter,
+		"TOTPEnabled":             settings.TOTPEnabled,
+		"TOTPIssuer":              settings.TOTPIssuer,
+		"TOTPDigits":              settings.TOTPDigits,
+		"TOTPPeriod":              settings.TOTPPeriod,
+		"PasskeysEnabled":         settings.PasskeysEnabled,
+		"PasskeysRPID":            settings.PasskeysRPID,
+		"PasskeysRPName":          settings.PasskeysRPName,
+		"AdminIdleTimeout":        "24h",
+		"UserIdleTimeout":         "24h",
+		"SessionExtendOnActivity": true,
+		"MFAEnabled":              false,
+		"MFAMethods":              []string{"totp"},
+		"MFATOTPEnabled":          true,
+		"MFAPasskeysEnabled":      false,
+		"PasswordPolicy": map[string]interface{}{
+			"security.password.min_length":        config.CurrentPasswordPolicy().MinLength,
+			"security.password.require_uppercase": config.CurrentPasswordPolicy().RequireUppercase,
+			"security.password.require_lowercase": config.CurrentPasswordPolicy().RequireLowercase,
+			"security.password.require_number":    config.CurrentPasswordPolicy().RequireNumber,
+			"security.password.require_special":   config.CurrentPasswordPolicy().RequireSpecial,
+			"security.password.max_age_days":      config.CurrentPasswordPolicy().MaxAgeDays,
+			"security.password.history_count":     config.CurrentPasswordPolicy().HistoryCount,
+		},
+		"flash": TakeFlash(w, r),
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_auth_settings.tmpl", AdminTemplateData(r, data))
+	if errorKey != "" {
+		data["form_error"] = Translate(r, errorKey)
+	}
+	if cfg := config.GetGlobalConfig(); cfg != nil {
+		data["AdminIdleTimeout"] = cfg.Server.Session.Admin.IdleTimeout
+		data["UserIdleTimeout"] = cfg.Server.Session.User.IdleTimeout
+		data["SessionExtendOnActivity"] = cfg.Server.Session.ExtendOnActivity
+	}
+	for key, target := range map[string]string{
+		"session.admin.idle_timeout": "AdminIdleTimeout",
+		"session.user.idle_timeout":  "UserIdleTimeout",
+	} {
+		if value, exists, err := config.ReadSetting(key); err == nil && exists {
+			if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+				data[target] = text
+			}
+		} else if legacy, legacyExists, legacyErr := config.ReadSetting("server.auth.session.timeout"); legacyErr == nil && legacyExists {
+			if text, ok := legacy.(string); ok && strings.TrimSpace(text) != "" {
+				data[target] = text
+			}
+		}
+	}
+	if value, exists, err := config.ReadSetting("session.extend_on_activity"); err == nil && exists {
+		if enabled, ok := value.(bool); ok {
+			data["SessionExtendOnActivity"] = enabled
+		}
+	} else if legacy, legacyExists, legacyErr := config.ReadSetting("server.auth.session.extend_on_activity"); legacyErr == nil && legacyExists {
+		if enabled, ok := legacy.(bool); ok {
+			data["SessionExtendOnActivity"] = enabled
+		}
+	}
+	if value, exists, err := config.ReadSetting("security.mfa.enabled"); err == nil && exists {
+		if enabled, ok := value.(bool); ok {
+			data["MFAEnabled"] = enabled
+		}
+	}
+	if value, exists, err := config.ReadSetting("security.mfa.methods"); err == nil && exists {
+		setMFAMethods(data, value)
+	}
+	middleware.RenderHTML(w, r, status, "admin/admin_auth_settings.tmpl", AdminTemplateData(r, data))
+}
+
+func setMFAMethods(data map[string]interface{}, value interface{}) {
+	var methods []string
+	switch items := value.(type) {
+	case []string:
+		methods = append(methods, items...)
+	case []interface{}:
+		for _, item := range items {
+			if name, ok := item.(string); ok {
+				methods = append(methods, name)
+			}
+		}
+	}
+	if len(methods) == 0 {
+		return
+	}
+	data["MFAMethods"] = methods
+	data["MFATOTPEnabled"] = containsString(methods, "totp")
+	data["MFAPasskeysEnabled"] = containsString(methods, "passkeys")
+}
+
+func adminMFASettings() (bool, map[string]bool) {
+	required := false
+	if value, exists, err := config.ReadSetting("security.mfa.enabled"); err == nil && exists {
+		required, _ = value.(bool)
+	}
+	methods := []string{"totp"}
+	if value, exists, err := config.ReadSetting("security.mfa.methods"); err == nil && exists {
+		var configured []string
+		switch items := value.(type) {
+		case []string:
+			configured = items
+		case []interface{}:
+			for _, item := range items {
+				if method, ok := item.(string); ok {
+					configured = append(configured, method)
+				}
+			}
+		}
+		if len(configured) > 0 {
+			methods = configured
+		}
+	}
+	allowed := make(map[string]bool, len(methods))
+	for _, method := range methods {
+		if method == "totp" || method == "passkeys" {
+			allowed[method] = true
+		}
+	}
+	return required, allowed
 }
 
 // UpdateAuthSettings updates authentication settings in server.yml
 func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		OIDCEnabled      bool                         `json:"oidc_enabled"`
-		OIDCProviders    []OIDCProvider               `json:"oidc_providers"`
-		SAMLEnabled      bool                         `json:"saml_enabled"`
-		SAMLProviders    []service.SAMLProviderConfig `json:"saml_providers"`
-		LDAPEnabled      bool                         `json:"ldap_enabled"`
-		LDAPServer       string                       `json:"ldap_server"`
-		LDAPPort         int                          `json:"ldap_port"`
-		LDAPBindDN       string                       `json:"ldap_bind_dn"`
-		LDAPBindPassword string                       `json:"ldap_bind_password"`
-		LDAPBaseDN       string                       `json:"ldap_base_dn"`
-		LDAPUserFilter   string                       `json:"ldap_user_filter"`
-		TOTPEnabled      bool                         `json:"totp_enabled"`
-		TOTPIssuer       string                       `json:"totp_issuer"`
-		TOTPDigits       int                          `json:"totp_digits"`
-		TOTPPeriod       int                          `json:"totp_period"`
-		PasskeysEnabled  bool                         `json:"passkeys_enabled"`
-		PasskeysRPID     string                       `json:"passkeys_rp_id"`
-		PasskeysRPName   string                       `json:"passkeys_rp_name"`
-	}
+	passwordPolicyUpdates := map[string]interface{}{}
+	var req route.AdminAuthSettingsUpdateRequest
 
 	if wantsFormSubmission(r) {
 		if err := r.ParseForm(); err != nil {
-			redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", err)
+			h.renderAuthSettings(w, r, http.StatusBadRequest, "errors.invalid_request")
 			return
 		}
 		req.OIDCEnabled = r.PostForm.Get("oidc_enabled") != ""
@@ -102,6 +299,72 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 		req.PasskeysEnabled = r.PostForm.Get("passkeys_enabled") != ""
 		req.PasskeysRPID = r.PostForm.Get("passkeys_rp_id")
 		req.PasskeysRPName = r.PostForm.Get("passkeys_rp_name")
+		req.AdminIdleTimeout = strings.TrimSpace(r.PostForm.Get("session.admin.idle_timeout"))
+		req.UserIdleTimeout = strings.TrimSpace(r.PostForm.Get("session.user.idle_timeout"))
+		if req.AdminIdleTimeout == "" {
+			req.AdminIdleTimeout = "24h"
+		}
+		if req.UserIdleTimeout == "" {
+			req.UserIdleTimeout = "24h"
+		}
+		extendOnActivity := formCheckboxValue(r, "session.extend_on_activity")
+		req.SessionExtendOnActivity = &extendOnActivity
+		mfaEnabled := formCheckboxValue(r, "security.mfa.enabled")
+		req.MFAEnabled = &mfaEnabled
+		req.MFAMethods = make([]string, 0, len(r.PostForm["security.mfa.methods"]))
+		for _, method := range r.PostForm["security.mfa.methods"] {
+			if method = strings.TrimSpace(method); method != "" {
+				req.MFAMethods = append(req.MFAMethods, method)
+			}
+		}
+		if _, supplied := r.PostForm["security.mfa.methods"]; !supplied {
+			req.MFAMethods = []string{"totp"}
+		}
+		for _, value := range []string{req.AdminIdleTimeout, req.UserIdleTimeout} {
+			duration, err := config.ParseDuration(value)
+			if err != nil || duration <= 0 {
+				h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
+				return
+			}
+		}
+		validMethods := map[string]bool{"totp": true, "passkeys": true}
+		seenMethods := map[string]bool{}
+		for _, method := range req.MFAMethods {
+			method = strings.TrimSpace(method)
+			if !validMethods[method] || seenMethods[method] {
+				h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
+				return
+			}
+			seenMethods[method] = true
+		}
+		if len(req.MFAMethods) == 0 {
+			h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
+			return
+		}
+		policyFields := []struct {
+			key string
+			min int
+			max int
+		}{
+			{"security.password.min_length", 8, 256},
+			{"security.password.max_age_days", 0, 3650},
+			{"security.password.history_count", 0, 100},
+		}
+		for _, field := range policyFields {
+			value, err := strconv.Atoi(strings.TrimSpace(r.PostForm.Get(field.key)))
+			if err != nil || value < field.min || value > field.max {
+				h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
+				return
+			}
+			passwordPolicyUpdates[field.key] = value
+		}
+		for _, key := range []string{"security.password.require_uppercase", "security.password.require_lowercase", "security.password.require_number", "security.password.require_special"} {
+			passwordPolicyUpdates[key] = formCheckboxValue(r, key)
+		}
+		if err := validatePasswordPolicyCompliance(passwordPolicyUpdates); err != nil {
+			h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
+			return
+		}
 		var err error
 		req.LDAPPort, err = parseAuthFormInt(r.PostForm.Get("ldap_port"), 389)
 		if err == nil {
@@ -111,7 +374,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 			req.TOTPPeriod, err = parseAuthFormInt(r.PostForm.Get("totp_period"), 30)
 		}
 		if err != nil || req.LDAPPort < 1 || req.LDAPPort > 65535 || req.TOTPDigits < 6 || req.TOTPDigits > 8 || req.TOTPPeriod < 15 || req.TOTPPeriod > 120 {
-			redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("invalid authentication setting"))
+			h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
 			return
 		}
 		req.OIDCProviders = make([]OIDCProvider, 0, len(r.PostForm["oidc_provider_name"]))
@@ -136,7 +399,16 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 			}
 			certPath := strings.TrimSpace(formValueAt(r, "saml_provider_certificate_path", i))
 			keyPath := strings.TrimSpace(formValueAt(r, "saml_provider_private_key_path", i))
-			p := service.SAMLProviderConfig{Name: strings.ToLower(strings.TrimSpace(name)), DisplayName: strings.TrimSpace(formValueAt(r, "saml_provider_display_name", i)), IDPMetadataURL: strings.TrimSpace(formValueAt(r, "saml_provider_metadata_url", i)), SPEntityID: strings.TrimSpace(formValueAt(r, "saml_provider_entity_id", i)), ACSURL: strings.TrimSpace(formValueAt(r, "saml_provider_acs_url", i)), SPCertPath: certPath, SPKeyPath: keyPath, AutoRegister: autoRegister, AutoGenerateCert: certPath == "" && keyPath == "", WantAssertionsSigned: true, SignRequests: true, AttributeMapping: service.SAMLAttributeMap{Username: strings.TrimSpace(formValueAt(r, "saml_provider_username_attribute", i)), Email: strings.TrimSpace(formValueAt(r, "saml_provider_email_attribute", i)), Name: strings.TrimSpace(formValueAt(r, "saml_provider_name_attribute", i)), Groups: strings.TrimSpace(formValueAt(r, "saml_provider_groups_attribute", i)), ExternalID: strings.TrimSpace(formValueAt(r, "saml_provider_external_id_attribute", i))}, UsernameResolution: service.SAMLUsernameConfig{Mode: "prompt_on_first_login", AllowCustomOnFirstLogin: true}}
+			allowCustom := formCheckboxHasValue(r, "saml_provider_allow_custom_on_first_login", strings.TrimSpace(name), strings.TrimSpace(name) == "")
+			usernameMode := strings.TrimSpace(formValueAt(r, "saml_provider_username_resolution_mode", i))
+			if usernameMode == "" {
+				usernameMode = "prompt_on_first_login"
+			}
+			if usernameMode != "prompt_on_first_login" && usernameMode != "reject_if_conflict" {
+				h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
+				return
+			}
+			p := service.SAMLProviderConfig{Name: strings.ToLower(strings.TrimSpace(name)), DisplayName: strings.TrimSpace(formValueAt(r, "saml_provider_display_name", i)), Enabled: formCheckboxHasValue(r, "saml_provider_enabled", strings.TrimSpace(name), strings.TrimSpace(name) == ""), IDPMetadataURL: strings.TrimSpace(formValueAt(r, "saml_provider_metadata_url", i)), SPEntityID: strings.TrimSpace(formValueAt(r, "saml_provider_entity_id", i)), ACSURL: strings.TrimSpace(formValueAt(r, "saml_provider_acs_url", i)), SPCertPath: certPath, SPKeyPath: keyPath, AutoRegister: autoRegister, AutoGenerateCert: certPath == "" && keyPath == "", WantAssertionsSigned: true, SignRequests: true, AttributeMapping: service.SAMLAttributeMap{Username: strings.TrimSpace(formValueAt(r, "saml_provider_username_attribute", i)), Email: strings.TrimSpace(formValueAt(r, "saml_provider_email_attribute", i)), Name: strings.TrimSpace(formValueAt(r, "saml_provider_name_attribute", i)), Groups: strings.TrimSpace(formValueAt(r, "saml_provider_groups_attribute", i)), ExternalID: strings.TrimSpace(formValueAt(r, "saml_provider_external_id_attribute", i))}, UsernameResolution: service.SAMLUsernameConfig{Mode: usernameMode, AllowCustomOnFirstLogin: &allowCustom}}
 			p.AdminGroups = splitAuthList(formValueAt(r, "saml_provider_admin_groups", i))
 			p.RoleMapping = map[string][]string{"admin": splitAuthList(formValueAt(r, "saml_provider_role_admin", i)), "moderator": splitAuthList(formValueAt(r, "saml_provider_role_moderator", i)), "user": splitAuthList(formValueAt(r, "saml_provider_role_user", i))}
 			if removeSAML[p.Name] {
@@ -146,7 +418,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 				continue
 			}
 			if p.Name == "" || p.IDPMetadataURL == "" || !validOIDCProviderName(p.Name) || !validSAMLMetadataURL(p.IDPMetadataURL) || len(p.IDPMetadataURL) > 2048 || len(p.SPEntityID) > 2048 || len(p.ACSURL) > 2048 || (p.SPEntityID != "" && !validProviderURL(p.SPEntityID)) || (p.ACSURL != "" && !validProviderURL(p.ACSURL)) || ((p.SPCertPath == "") != (p.SPKeyPath == "")) {
-				redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("each SAML provider needs a valid name and HTTPS IdP metadata URL"))
+				h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
 				return
 			}
 			req.SAMLProviders = append(req.SAMLProviders, p)
@@ -161,6 +433,41 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 			provider.ClientSecret = formValueAt(r, "oidc_provider_client_secret", i)
 			provider.IssuerURL = formValueAt(r, "oidc_provider_issuer_url", i)
 			provider.RedirectURL = formValueAt(r, "oidc_provider_redirect_url", i)
+			provider.Enabled = formCheckboxHasValue(r, "oidc_provider_enabled", strings.TrimSpace(name), strings.TrimSpace(name) == "")
+			if name == "" {
+				provider.Enabled = true
+			}
+			provider.Scopes = strings.Fields(formValueAt(r, "oidc_provider_scopes", i))
+			provider.AutoRegister = formCheckboxHasValue(r, "oidc_provider_auto_register", strings.TrimSpace(name), false)
+			provider.ClaimsMapping = service.OIDCClaimsMapping{Username: formValueAt(r, "oidc_provider_claim_username", i), Email: formValueAt(r, "oidc_provider_claim_email", i), Name: formValueAt(r, "oidc_provider_claim_name", i), Groups: formValueAt(r, "oidc_provider_claim_groups", i)}
+			provider.AdminGroups = splitAuthList(formValueAt(r, "oidc_provider_admin_groups", i))
+			provider.RoleMapping = map[string][]string{"admin": splitAuthList(formValueAt(r, "oidc_provider_role_admin", i)), "moderator": splitAuthList(formValueAt(r, "oidc_provider_role_moderator", i)), "user": splitAuthList(formValueAt(r, "oidc_provider_role_user", i))}
+			usernameMode := strings.TrimSpace(formValueAt(r, "oidc_provider_username_resolution_mode", i))
+			if usernameMode == "" {
+				usernameMode = "prompt_on_first_login"
+			}
+			if usernameMode != "prompt_on_first_login" && usernameMode != "reject_if_conflict" {
+				h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
+				return
+			}
+			allowCustom := formCheckboxHasValue(r, "oidc_provider_allow_custom_on_first_login", strings.TrimSpace(name), strings.TrimSpace(name) == "")
+			provider.UsernameResolution = service.OIDCUsernameResolution{Mode: usernameMode, AllowCustomOnFirstLogin: &allowCustom}
+			provider.PKCE, provider.UseState, provider.UseNonce = true, true, true
+			provider.DiscoveryCacheTTL = strings.TrimSpace(formValueAt(r, "oidc_provider_discovery_cache_ttl", i))
+			if provider.DiscoveryCacheTTL == "" {
+				provider.DiscoveryCacheTTL = "1h"
+			}
+			provider.ClockSkew = strings.TrimSpace(formValueAt(r, "oidc_provider_clock_skew", i))
+			if provider.ClockSkew == "" {
+				provider.ClockSkew = "2m"
+			}
+			provider.TokenRefreshInterval = strings.TrimSpace(formValueAt(r, "oidc_provider_token_refresh_interval", i))
+			if provider.TokenRefreshInterval == "" {
+				provider.TokenRefreshInterval = "15m"
+			}
+			provider.RPInitiatedLogout = boolPtr(formCheckboxHasValue(r, "oidc_provider_rp_initiated_logout", strings.TrimSpace(name), true))
+			provider.BackchannelLogout = formCheckboxHasValue(r, "oidc_provider_backchannel_logout", strings.TrimSpace(name), false)
+			provider.RevokeSessionsOnDelete = boolPtr(formCheckboxHasValue(r, "oidc_provider_revoke_sessions_on_delete", strings.TrimSpace(name), true))
 			if remove[name] {
 				continue
 			}
@@ -168,7 +475,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 				continue
 			}
 			if provider.Name == "" || provider.ClientID == "" || provider.IssuerURL == "" || provider.RedirectURL == "" {
-				redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("each OIDC provider needs a name, client ID, issuer, and redirect URL"))
+				h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
 				return
 			}
 			req.OIDCProviders = append(req.OIDCProviders, provider)
@@ -176,6 +483,42 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 	} else if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "VALIDATION_FAILED", "message": Translate(r, "errors.admin.auth_settings.invalid_request")})
 		return
+	}
+	if req.MFAEnabled != nil && !h.validateAdminMFAEnable(w, r, *req.MFAEnabled, req.MFAMethods) {
+		return
+	}
+	for _, value := range []string{req.AdminIdleTimeout, req.UserIdleTimeout} {
+		if value == "" {
+			continue
+		}
+		duration, err := config.ParseDuration(value)
+		if err != nil || duration <= 0 {
+			if wantsFormSubmission(r) {
+				h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
+			} else {
+				RespondError(w, r, http.StatusUnprocessableEntity, ErrValidationFailed, Translate(r, "errors.validation_failed"), map[string]interface{}{"field": "session.idle_timeout", "rule": "positive_duration"})
+			}
+			return
+		}
+	}
+	if req.MFAMethods != nil {
+		validMethods := map[string]bool{"totp": true, "passkeys": true}
+		seenMethods := map[string]bool{}
+		for _, method := range req.MFAMethods {
+			if !validMethods[method] || seenMethods[method] {
+				if wantsFormSubmission(r) {
+					h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
+				} else {
+					RespondError(w, r, http.StatusUnprocessableEntity, ErrValidationFailed, Translate(r, "errors.validation_failed"), map[string]interface{}{"field": "security.mfa.methods", "rule": "supported_value"})
+				}
+				return
+			}
+			seenMethods[method] = true
+		}
+		if len(req.MFAMethods) == 0 {
+			RespondError(w, r, http.StatusUnprocessableEntity, ErrValidationFailed, Translate(r, "errors.validation_failed"), map[string]interface{}{"field": "security.mfa.methods", "rule": "required"})
+			return
+		}
 	}
 	if !wantsFormSubmission(r) && req.SAMLProviders == nil {
 		currentSAML := readAuthSettings(h.ConfigPath)
@@ -197,7 +540,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 		preserveSAMLRotationState(existingSAMLProviders[p.Name], p)
 		if !validOIDCProviderName(p.Name) || seenSAML[p.Name] || len(p.IDPMetadataURL) > 2048 || !validSAMLMetadataURL(p.IDPMetadataURL) || ((p.SPCertPath == "") != (p.SPKeyPath == "")) {
 			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("invalid SAML provider configuration"))
+				h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
 				return
 			}
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "VALIDATION_FAILED", "message": Translate(r, "errors.admin.auth_settings.invalid_request")})
@@ -206,7 +549,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 		if p.SPCertPath != "" {
 			if _, _, err := service.LoadSAMLSPKeyPairFiles(p.SPCertPath, p.SPKeyPath); err != nil {
 				if wantsFormSubmission(r) {
-					redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("invalid SAML SP certificate or private-key files"))
+					h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
 					return
 				}
 				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "VALIDATION_FAILED", "message": Translate(r, "errors.admin.auth_settings.invalid_request")})
@@ -222,7 +565,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 		}
 		if err := service.EnsureSAMLSPKeyPair(p.Name, p.CertExpiryDays); err != nil {
 			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", err)
+				h.renderAuthSettings(w, r, http.StatusInternalServerError, "flash.settings_save_failed")
 				return
 			}
 			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "INTERNAL_ERROR", "message": Translate(r, "errors.admin.auth_settings.failed_to_update_settings")})
@@ -238,7 +581,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 	}
 	if providerCount > 20 {
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("at most 20 OIDC providers are allowed"))
+			h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "VALIDATION_FAILED", "message": Translate(r, "errors.admin.auth_settings.invalid_request")})
@@ -263,7 +606,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 		}
 		if !validOIDCProviderName(provider.Name) || seenProviderNames[provider.Name] || provider.ClientID == "" || len(provider.ClientID) > 512 || len(provider.IssuerURL) > 2048 || len(provider.RedirectURL) > 2048 || !validProviderURL(provider.IssuerURL) || !validProviderURL(provider.RedirectURL) {
 			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("invalid OIDC provider name or configuration"))
+				h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
 				return
 			}
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "VALIDATION_FAILED", "message": Translate(r, "errors.admin.auth_settings.invalid_request")})
@@ -274,7 +617,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 		secret := provider.ClientSecret
 		if len(secret) > 4096 {
 			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("OIDC client secret is too long"))
+				h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
 				return
 			}
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "VALIDATION_FAILED", "message": Translate(r, "errors.admin.auth_settings.invalid_request")})
@@ -285,7 +628,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 			secret, err = config.ReadSecret(secretKey)
 			if err != nil {
 				if wantsFormSubmission(r) {
-					redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", err)
+					h.renderAuthSettings(w, r, http.StatusInternalServerError, "flash.settings_save_failed")
 					return
 				}
 				writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "INTERNAL_ERROR", "message": Translate(r, "errors.admin.auth_settings.failed_to_update_settings")})
@@ -297,7 +640,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 		}
 		if secret == "" {
 			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("client secret is required for a new OIDC provider"))
+				h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
 				return
 			}
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "VALIDATION_FAILED", "message": Translate(r, "errors.admin.auth_settings.invalid_request")})
@@ -318,7 +661,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 		ldapSecret, err = config.ReadSecret("server.auth.ldap.bind_password")
 		if err != nil {
 			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", err)
+				h.renderAuthSettings(w, r, http.StatusInternalServerError, "flash.settings_save_failed")
 				return
 			}
 			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "INTERNAL_ERROR", "message": Translate(r, "errors.admin.auth_settings.failed_to_update_settings")})
@@ -333,7 +676,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 	}
 	if req.LDAPEnabled && (req.LDAPServer == "" || req.LDAPBaseDN == "" || req.LDAPBindDN == "" || ldapSecret == "") {
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("LDAP requires a server, bind DN, base DN, and bind password"))
+			h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "VALIDATION_FAILED", "message": Translate(r, "errors.admin.auth_settings.invalid_request")})
@@ -341,7 +684,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 	}
 	if len(req.LDAPServer) > 255 || strings.ContainsAny(req.LDAPServer, " \t\r\n/") || len(req.LDAPBindDN) > 2048 || strings.ContainsAny(req.LDAPBindDN+req.LDAPBaseDN, "\r\n") || len(req.LDAPBaseDN) > 2048 || len(ldapSecret) > 4096 {
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("invalid LDAP connection settings"))
+			h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "VALIDATION_FAILED", "message": Translate(r, "errors.admin.auth_settings.invalid_request")})
@@ -349,7 +692,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 	}
 	if req.LDAPPort < 1 || req.LDAPPort > 65535 {
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("LDAP port must be between 1 and 65535"))
+			h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "VALIDATION_FAILED", "message": Translate(r, "errors.admin.auth_settings.invalid_request")})
@@ -361,7 +704,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 	filterRemainder := strings.Replace(req.LDAPUserFilter, "%s", "", 1)
 	if len(req.LDAPUserFilter) > 512 || strings.ContainsAny(req.LDAPUserFilter, "\r\n") || strings.Count(req.LDAPUserFilter, "%s") != 1 || strings.Contains(filterRemainder, "%") {
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("LDAP user filter must contain exactly one %%s placeholder"))
+			h.renderAuthSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "VALIDATION_FAILED", "message": Translate(r, "errors.admin.auth_settings.invalid_request")})
@@ -372,7 +715,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 	}
 	if err := validateAuthSettingsPath(h.ConfigPath); err != nil {
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", err)
+			h.renderAuthSettings(w, r, http.StatusInternalServerError, "flash.settings_save_failed")
 			return
 		}
 		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "INTERNAL_ERROR", "message": Translate(r, "errors.admin.auth_settings.failed_to_update_settings")})
@@ -381,7 +724,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 	for key, value := range secretWrites {
 		if err := config.WriteSecret(key, value); err != nil {
 			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", err)
+				h.renderAuthSettings(w, r, http.StatusInternalServerError, "flash.settings_save_failed")
 				return
 			}
 			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "INTERNAL_ERROR", "message": Translate(r, "errors.admin.auth_settings.failed_to_update_settings")})
@@ -409,17 +752,38 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 		"server.auth.passkeys.rp_id":     req.PasskeysRPID,
 		"server.auth.passkeys.rp_name":   req.PasskeysRPName,
 	}
+	if req.AdminIdleTimeout != "" {
+		updates["session.admin.idle_timeout"] = req.AdminIdleTimeout
+	}
+	if req.UserIdleTimeout != "" {
+		updates["session.user.idle_timeout"] = req.UserIdleTimeout
+	}
+	if req.SessionExtendOnActivity != nil {
+		updates["session.extend_on_activity"] = *req.SessionExtendOnActivity
+	}
+	if req.MFAEnabled != nil {
+		updates["security.mfa.enabled"] = *req.MFAEnabled
+	}
+	if req.MFAMethods != nil {
+		updates["security.mfa.methods"] = req.MFAMethods
+	}
+	for key, value := range passwordPolicyUpdates {
+		updates[key] = value
+	}
 
 	delete(updates, "server.auth.ldap.bind_password")
 	for key, value := range updates {
 		if err := config.WriteSetting(key, value); err != nil {
 			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", err)
+				h.renderAuthSettings(w, r, http.StatusInternalServerError, "flash.settings_save_failed")
 				return
 			}
 			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "INTERNAL_ERROR", "message": Translate(r, "errors.admin.auth_settings.failed_to_update_settings")})
 			return
 		}
+	}
+	if len(passwordPolicyUpdates) > 0 {
+		logSecurityAudit(r, "security.password_policy_changed", "password_policy", fmt.Sprintf("fields=%s", strings.Join(sortedMapKeys(passwordPolicyUpdates), ",")))
 	}
 	settingsModel := &models.SettingsModel{Store: database.GetServerStore()}
 	settingsErr := settingsModel.SetBool("server.auth.saml.enabled", req.SAMLEnabled)
@@ -428,7 +792,7 @@ func (h *AdminAuthSettingsHandler) UpdateAuthSettings(w http.ResponseWriter, r *
 	}
 	if settingsErr != nil {
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/security/auth"), "flash.settings_saved", "flash.settings_save_failed", settingsErr)
+			h.renderAuthSettings(w, r, http.StatusInternalServerError, "flash.settings_save_failed")
 			return
 		}
 		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "INTERNAL_ERROR", "message": Translate(r, "errors.admin.auth_settings.failed_to_update_settings")})
@@ -481,26 +845,101 @@ func validateAuthSettingsPath(path string) error {
 	return nil
 }
 
-type OIDCProvider struct {
-	Name         string `json:"name" yaml:"name"`
-	ClientID     string `json:"client_id" yaml:"client_id"`
-	ClientSecret string `json:"client_secret" yaml:"client_secret,omitempty"`
-	IssuerURL    string `json:"issuer_url" yaml:"issuer_url"`
-	RedirectURL  string `json:"redirect_url" yaml:"redirect_url"`
+type OIDCProvider = route.OIDCProvider
+
+type oidcProviderForm struct {
+	route.OIDCProvider
+	AdminGroupsCSV                string
+	ScopesText                    string
+	RoleAdminCSV                  string
+	RoleModeratorCSV              string
+	RoleUserCSV                   string
+	AllowCustomOnFirstLogin       bool
+	RPInitiatedLogoutEnabled      bool
+	BackchannelLogoutEnabled      bool
+	RevokeSessionsOnDeleteEnabled bool
+}
+
+func makeOIDCProviderForm(provider route.OIDCProvider) oidcProviderForm {
+	if provider.Name == "" {
+		provider.Enabled = true
+	}
+	if provider.ClaimsMapping.Username == "" {
+		provider.ClaimsMapping.Username = "preferred_username"
+	}
+	if provider.ClaimsMapping.Email == "" {
+		provider.ClaimsMapping.Email = "email"
+	}
+	if provider.ClaimsMapping.Name == "" {
+		provider.ClaimsMapping.Name = "name"
+	}
+	if provider.ClaimsMapping.Groups == "" {
+		provider.ClaimsMapping.Groups = "groups"
+	}
+	if provider.UsernameResolution.Mode == "" {
+		provider.UsernameResolution.Mode = "prompt_on_first_login"
+	}
+	allowCustom := true
+	if provider.UsernameResolution.AllowCustomOnFirstLogin != nil {
+		allowCustom = *provider.UsernameResolution.AllowCustomOnFirstLogin
+	}
+	provider.UsernameResolution.AllowCustomOnFirstLogin = &allowCustom
+	if provider.DiscoveryCacheTTL == "" {
+		provider.DiscoveryCacheTTL = "1h"
+	}
+	if provider.ClockSkew == "" {
+		provider.ClockSkew = "2m"
+	}
+	if provider.TokenRefreshInterval == "" {
+		provider.TokenRefreshInterval = "15m"
+	}
+	if provider.RPInitiatedLogout == nil {
+		enabled := true
+		provider.RPInitiatedLogout = &enabled
+	}
+	if provider.RevokeSessionsOnDelete == nil {
+		enabled := true
+		provider.RevokeSessionsOnDelete = &enabled
+	}
+	provider.PKCE, provider.UseState, provider.UseNonce = true, true, true
+	return oidcProviderForm{
+		OIDCProvider:                  provider,
+		AdminGroupsCSV:                strings.Join(provider.AdminGroups, ", "),
+		ScopesText:                    strings.Join(provider.Scopes, " "),
+		RoleAdminCSV:                  strings.Join(provider.RoleMapping["admin"], ", "),
+		RoleModeratorCSV:              strings.Join(provider.RoleMapping["moderator"], ", "),
+		RoleUserCSV:                   strings.Join(provider.RoleMapping["user"], ", "),
+		AllowCustomOnFirstLogin:       allowCustom,
+		RPInitiatedLogoutEnabled:      provider.RPInitiatedLogout != nil && *provider.RPInitiatedLogout,
+		BackchannelLogoutEnabled:      provider.BackchannelLogout,
+		RevokeSessionsOnDeleteEnabled: provider.RevokeSessionsOnDelete != nil && *provider.RevokeSessionsOnDelete,
+	}
 }
 
 type samlProviderForm struct {
 	service.SAMLProviderConfig
-	AdminGroupsCSV         string
-	RoleAdminCSV           string
-	RoleModeratorCSV       string
-	RoleUserCSV            string
-	CertificateFingerprint string
-	CertificateExpiry      string
+	AdminGroupsCSV          string
+	RoleAdminCSV            string
+	RoleModeratorCSV        string
+	RoleUserCSV             string
+	CertificateFingerprint  string
+	CertificateExpiry       string
+	AllowCustomOnFirstLogin bool
 }
 
 func makeSAMLProviderForm(provider service.SAMLProviderConfig) samlProviderForm {
-	return samlProviderForm{SAMLProviderConfig: provider, AdminGroupsCSV: strings.Join(provider.AdminGroups, ", "), RoleAdminCSV: strings.Join(provider.RoleMapping["admin"], ", "), RoleModeratorCSV: strings.Join(provider.RoleMapping["moderator"], ", "), RoleUserCSV: strings.Join(provider.RoleMapping["user"], ", ")}
+	if provider.Name == "" {
+		provider.Enabled = true
+	}
+	if provider.UsernameResolution.Mode == "" {
+		provider.UsernameResolution.Mode = "prompt_on_first_login"
+	}
+	allowCustom := true
+	if provider.UsernameResolution.AllowCustomOnFirstLogin != nil {
+		allowCustom = *provider.UsernameResolution.AllowCustomOnFirstLogin
+	}
+	provider.UsernameResolution.AllowCustomOnFirstLogin = &allowCustom
+	return samlProviderForm{SAMLProviderConfig: provider, AdminGroupsCSV: strings.Join(provider.AdminGroups, ", "), RoleAdminCSV: strings.Join(provider.RoleMapping["admin"], ", "), RoleModeratorCSV: strings.Join(provider.RoleMapping["moderator"], ", "), RoleUserCSV: strings.Join(provider.RoleMapping["user"], ", "), AllowCustomOnFirstLogin: allowCustom}
 }
 
 type authSettingsPageConfig struct {
@@ -577,6 +1016,20 @@ func formValueAt(r *http.Request, key string, index int) string {
 	}
 	return values[index]
 }
+
+func formCheckboxHasValue(r *http.Request, key, value string, defaultValue bool) bool {
+	if value == "" {
+		return defaultValue
+	}
+	for _, submitted := range r.PostForm[key] {
+		if strings.TrimSpace(submitted) == value || strings.EqualFold(strings.TrimSpace(submitted), "true") || strings.TrimSpace(submitted) == "1" {
+			return true
+		}
+	}
+	return false
+}
+
+func boolPtr(value bool) *bool { return &value }
 
 func splitAuthList(value string) []string {
 	items := strings.Split(value, ",")

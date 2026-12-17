@@ -3,8 +3,10 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/webappsgo/wthr/src/config"
@@ -133,6 +135,12 @@ func TestPatchGeoIPSettingsAPIRejectsUnknownAndInvalidFields(t *testing.T) {
 			if response.Code != test.want {
 				t.Fatalf("status = %d, want %d; body = %s", response.Code, test.want, response.Body.String())
 			}
+			if test.name == "unknown field" && (!strings.Contains(response.Body.String(), `"error": "BAD_REQUEST"`) || !strings.Contains(response.Body.String(), "Invalid request body") || strings.Contains(response.Body.String(), "GeoIP policy body")) {
+				t.Fatalf("malformed body error was not safely translated: %s", response.Body.String())
+			}
+			if test.name != "unknown field" && (!strings.Contains(response.Body.String(), `"message": "Validation failed"`) || strings.Contains(response.Body.String(), "unknown_behavior must") || strings.Contains(response.Body.String(), "preset names must")) {
+				t.Fatalf("validation error exposed raw details: %s", response.Body.String())
+			}
 		})
 	}
 }
@@ -142,5 +150,26 @@ func TestTriggerGeoIPUpdateAPIRequiresScheduler(t *testing.T) {
 	(&AdminGeoIPHandler{}).TriggerGeoIPUpdateAPI(response, request)
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d; body = %s", response.Code, http.StatusInternalServerError, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), `"message": "Internal server error"`) || strings.Contains(response.Body.String(), "scheduler is unavailable") {
+		t.Fatalf("missing scheduler error was not safely translated: %s", response.Body.String())
+	}
+}
+
+func TestGeoIPUpdateAcceptedResponseUsesDocumentedDTO(t *testing.T) {
+	response := httptest.NewRecorder()
+	respondGeoIPUpdateAccepted(response)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusAccepted)
+	}
+	var envelope struct {
+		OK   bool                       `json:"ok"`
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode update response: %v", err)
+	}
+	if len(envelope.Data) != 1 || string(envelope.Data["started"]) != "true" {
+		t.Fatalf("update data = %v, want only started:true", envelope.Data)
 	}
 }

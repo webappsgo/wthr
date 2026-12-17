@@ -2,8 +2,7 @@ package handler
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -22,8 +21,7 @@ const (
 	// from the user-side passkeyKindLogin / passkeyKindTwoFactor states
 	// already keyed in passkeyCeremonyCache. Reusing the same cache (same
 	// TTL, same eviction policy) keeps one state machine for all WebAuthn
-	// ceremonies, while the kind field + the "adm:" user-handle prefix
-	// prevent admin/user cross-contamination.
+	// ceremonies, while the owner type prevents admin/user cross-contamination.
 	passkeyKindAdminLogin = "admin_login"
 )
 
@@ -34,43 +32,56 @@ const (
 // authenticated-pending-state row if backups are restored on a different
 // host.
 type adminPendingSession struct {
-	AdminID   int64
-	IPAddress string
-	UserAgent string
-	CreatedAt time.Time
+	AdminID    int64
+	IPAddress  string
+	UserAgent  string
+	AuthMethod string
+	CreatedAt  time.Time
+	Persistent bool
 }
 
 // adminPendingSessionCache holds pre-passkey admin sessions. 15-minute TTL,
 // 30-minute janitor.
 var adminPendingSessionCache = cache.New(adminPendingSessionTTL, 30*time.Minute)
 
-func generateAdminPendingSessionID() (string, error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("failed to generate pending session id: %w", err)
-	}
-	return hex.EncodeToString(buf), nil
-}
-
 // CreateAdminPendingSession issues a short-lived token bound to the given
-// admin. The token is opaque to the client — they pass it back to
-// /api/{api_version}/auth/admin/passkey/challenge to start the WebAuthn
-// ceremony.
-func CreateAdminPendingSession(adminID int64, ipAddress, userAgent string) (string, error) {
+// admin. The server-side partial-session record is shared by browser and API
+// login flows.
+func CreateAdminPendingSession(adminID int64, ipAddress, userAgent string, authMethods ...string) (string, error) {
 	if adminID <= 0 {
 		return "", fmt.Errorf("invalid admin id")
 	}
-	token, err := generateAdminPendingSessionID()
+	authMethod := "password"
+	if len(authMethods) > 1 {
+		return "", fmt.Errorf("invalid authentication method")
+	}
+	if len(authMethods) == 1 {
+		authMethod = authMethods[0]
+	}
+	if authMethod != "password" && authMethod != "server_token" {
+		return "", fmt.Errorf("invalid authentication method")
+	}
+	store := database.GetUsersStore()
+	if store == nil {
+		return "", fmt.Errorf("partial-session store is unavailable")
+	}
+	partial, err := (&models.PartialSessionModel{Store: store}).Create(models.OwnerTypeAdmin, adminID, apiPartialSessionTTL(), authMethod)
 	if err != nil {
 		return "", err
 	}
+	registerAdminPendingSession(partial.Token, adminID, ipAddress, userAgent, authMethod, true)
+	return partial.Token, nil
+}
+
+func registerAdminPendingSession(token string, adminID int64, ipAddress, userAgent, authMethod string, persistent bool) {
 	adminPendingSessionCache.Set(token, &adminPendingSession{
-		AdminID:   adminID,
-		IPAddress: ipAddress,
-		UserAgent: userAgent,
-		CreatedAt: time.Now(),
+		AdminID:    adminID,
+		IPAddress:  ipAddress,
+		UserAgent:  userAgent,
+		AuthMethod: authMethod,
+		CreatedAt:  time.Now(),
+		Persistent: persistent,
 	}, adminPendingSessionTTL)
-	return token, nil
 }
 
 // LoadAdminPendingSession looks up a pending session by token. Returns an
@@ -80,14 +91,36 @@ func LoadAdminPendingSession(token string) (*adminPendingSession, error) {
 	if token == "" {
 		return nil, fmt.Errorf("invalid session token")
 	}
-	raw, found := adminPendingSessionCache.Get(token)
-	if !found {
+	store := database.GetUsersStore()
+	if store == nil {
 		return nil, fmt.Errorf("session token expired or invalid")
 	}
-	pending, ok := raw.(*adminPendingSession)
-	if !ok || pending == nil {
-		return nil, fmt.Errorf("invalid session token")
+	partial, err := (&models.PartialSessionModel{Store: store}).Get(token)
+	if err != nil || partial.OwnerType != models.OwnerTypeAdmin {
+		adminPendingSessionCache.Delete(token)
+		return nil, fmt.Errorf("session token expired or invalid")
 	}
+	authMethod := partial.Source
+	if authMethod != "server_token" {
+		authMethod = "password"
+	}
+	if raw, found := adminPendingSessionCache.Get(token); found {
+		pending, ok := raw.(*adminPendingSession)
+		if !ok || pending == nil || pending.AdminID != partial.OwnerID {
+			adminPendingSessionCache.Delete(token)
+			return nil, fmt.Errorf("invalid session token")
+		}
+		return &adminPendingSession{
+			AdminID:    pending.AdminID,
+			IPAddress:  pending.IPAddress,
+			UserAgent:  pending.UserAgent,
+			AuthMethod: authMethod,
+			CreatedAt:  partial.CreatedAt,
+			Persistent: true,
+		}, nil
+	}
+	pending := &adminPendingSession{AdminID: partial.OwnerID, AuthMethod: authMethod, CreatedAt: partial.CreatedAt, Persistent: true}
+	adminPendingSessionCache.Set(token, pending, time.Until(partial.ExpiresAt))
 	return pending, nil
 }
 
@@ -95,7 +128,30 @@ func LoadAdminPendingSession(token string) (*adminPendingSession, error) {
 // the admin has either completed the passkey challenge (full session
 // created) or explicitly cancelled.
 func DeleteAdminPendingSession(token string) {
-	adminPendingSessionCache.Delete(strings.TrimSpace(token))
+	token = strings.TrimSpace(token)
+	adminPendingSessionCache.Delete(token)
+	if store := database.GetUsersStore(); store != nil {
+		_, _ = (&models.PartialSessionModel{Store: store}).Consume(token)
+	}
+}
+
+func ConsumeAdminPendingSession(token string, stores ...*database.Store) error {
+	token = strings.TrimSpace(token)
+	pending, err := LoadAdminPendingSession(token)
+	if err != nil {
+		return err
+	}
+	if pending.Persistent {
+		store := database.GetUsersStore()
+		if len(stores) > 0 && stores[0] != nil {
+			store = stores[0]
+		}
+		if _, err := (&models.PartialSessionModel{Store: store}).Consume(token); err != nil {
+			return err
+		}
+	}
+	adminPendingSessionCache.Delete(token)
+	return nil
 }
 
 // AdminHasPasskeys returns true if the given admin has at least one
@@ -132,7 +188,11 @@ func BeginAdminPasskeyLoginToken(store *database.Store, env PasskeyEnvelope, pen
 		return nil, fmt.Errorf("admin account is disabled")
 	}
 
-	waUser, err := loadWebAuthnAdminUser(store, admin)
+	_, rpID, err := passkeyOriginParts(env)
+	if err != nil {
+		return nil, err
+	}
+	waUser, err := loadWebAuthnAdminUser(store, admin, rpID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load admin passkeys: %w", err)
 	}
@@ -152,7 +212,9 @@ func BeginAdminPasskeyLoginToken(store *database.Store, env PasskeyEnvelope, pen
 
 	token, err := issuePasskeyCeremonyToken(&passkeyCeremonyState{
 		Kind:                passkeyKindAdminLogin,
+		OwnerType:           models.OwnerTypeAdmin,
 		UserID:              admin.ID,
+		RPID:                rpID,
 		PendingSessionToken: pendingSessionToken,
 		SessionData:         *sessionData,
 	})
@@ -166,21 +228,19 @@ func BeginAdminPasskeyLoginToken(store *database.Store, env PasskeyEnvelope, pen
 	}, nil
 }
 
-// AdminPasskeyLoginResult is the finish-login-challenge response. The
-// SessionID is the new admin_session cookie value the gin handler should
-// set on its way out.
+// AdminPasskeyLoginResult contains the Bearer credential issued after
+// passkey verification.
 type AdminPasskeyLoginResult struct {
-	SessionID string        `json:"session_id"`
-	ExpiresAt time.Time     `json:"expires_at"`
-	Admin     *models.Admin `json:"admin"`
+	Token        string
+	LoginTokenID int64
+	ExpiresAt    time.Time
+	Admin        *models.Admin
 }
 
 // FinishAdminPasskeyLoginToken completes the admin login challenge.
-// Verifies the WebAuthn credential, mints a full admin session, and
-// invalidates the pending session token. The caller must set the
-// admin_session cookie itself (this helper is gin-context-free so GraphQL
-// can call it too).
-func FinishAdminPasskeyLoginToken(store *database.Store, env PasskeyEnvelope, ceremonyToken string, body []byte, clientIP, userAgent string, sessionDuration time.Duration) (*AdminPasskeyLoginResult, error) {
+// Verifies the WebAuthn credential, mints a revocable Bearer token, and
+// invalidates the pending partial session.
+func FinishAdminPasskeyLoginToken(store *database.Store, env PasskeyEnvelope, ceremonyToken string, body []byte) (*AdminPasskeyLoginResult, error) {
 	if len(body) == 0 {
 		return nil, fmt.Errorf("invalid request body")
 	}
@@ -189,7 +249,8 @@ func FinishAdminPasskeyLoginToken(store *database.Store, env PasskeyEnvelope, ce
 	if err != nil {
 		return nil, err
 	}
-	if state.Kind != passkeyKindAdminLogin {
+	_, rpID, rpErr := passkeyOriginParts(env)
+	if rpErr != nil || state.Kind != passkeyKindAdminLogin || state.OwnerType != models.OwnerTypeAdmin || state.RPID != rpID {
 		return nil, fmt.Errorf("invalid passkey ceremony")
 	}
 
@@ -210,7 +271,7 @@ func FinishAdminPasskeyLoginToken(store *database.Store, env PasskeyEnvelope, ce
 		return nil, fmt.Errorf("admin account is disabled")
 	}
 
-	waUser, err := loadWebAuthnAdminUser(store, admin)
+	waUser, err := loadWebAuthnAdminUser(store, admin, rpID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load admin passkeys: %w", err)
 	}
@@ -239,29 +300,26 @@ func FinishAdminPasskeyLoginToken(store *database.Store, env PasskeyEnvelope, ce
 	}
 
 	passkeyModel := &models.AdminPasskeyModel{Store: store}
-	if err := passkeyModel.UpdateCredential(admin.ID, credential); err != nil {
+	if err := passkeyModel.UpdateCredentialForRPID(admin.ID, rpID, credential); err != nil {
 		return nil, fmt.Errorf("failed to update passkey: %w", err)
 	}
 
-	// admin_sessions lives in server.db while admins and passkeys live in users.db
-	sessionStore := database.GetServerStore()
-	if sessionStore == nil {
-		sessionStore = store
-	}
-	adminSessionModel := &models.AdminSessionModel{Store: sessionStore}
-	adminSession, err := adminSessionModel.CreateSession(admin.ID, clientIP, userAgent, sessionDuration)
+	apiToken, err := createFullAPIAdminToken(store, admin)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create admin session: %w", err)
+		return nil, fmt.Errorf("failed to create login token: %w", err)
 	}
-
-	_ = adminModel.UpdateLastLogin(admin.ID)
-
+	if err := ConsumeAdminPendingSession(state.PendingSessionToken, store); err != nil {
+		if revokeErr := (&models.TokenModelV2{Store: store}).DeleteToken(apiToken.LoginTokenID, models.OwnerTypeAdmin, admin.ID); revokeErr != nil {
+			return nil, errors.Join(fmt.Errorf("failed to consume partial admin session: %w", err), fmt.Errorf("failed to revoke login token: %w", revokeErr))
+		}
+		return nil, fmt.Errorf("failed to consume partial admin session: %w", err)
+	}
 	passkeyCeremonyCache.Delete(ceremonyToken)
-	DeleteAdminPendingSession(state.PendingSessionToken)
 
 	return &AdminPasskeyLoginResult{
-		SessionID: adminSession.SessionID,
-		ExpiresAt: adminSession.ExpiresAt,
-		Admin:     admin,
+		Token:        apiToken.Token,
+		LoginTokenID: apiToken.LoginTokenID,
+		ExpiresAt:    *apiToken.ExpiresAt,
+		Admin:        admin,
 	}, nil
 }

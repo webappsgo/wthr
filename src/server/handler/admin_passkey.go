@@ -11,12 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/webappsgo/wthr/src/server/middleware"
-
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/database"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 
 	"github.com/go-chi/chi/v5"
@@ -67,7 +66,7 @@ func logAdminPasskeyAudit(db *database.Store, action string, adminID int64, pass
 // AdminPasskeyHandler hosts the chi REST routes for admin-side WebAuthn
 // passkey management (registration, listing, and deletion).
 type AdminPasskeyHandler struct {
-	// DB is the users.db handle holding admins and passkeys (AI.md PART 12)
+	// DB is the users.db handle holding admins and passkeys (AI.md requirements)
 	DB *database.Store
 	// AuditDB is the server.db handle holding audit_log; nil falls back to DB
 	AuditDB *database.Store
@@ -118,23 +117,20 @@ func (h *AdminPasskeyHandler) loadAdminFromContext(r *http.Request) (*models.Adm
 }
 
 func adminPasskeyEnvelope(r *http.Request) PasskeyEnvelope {
-	return PasskeyEnvelope{
-		Host:  r.Host,
-		HTTPS: requestUsesHTTPS(r),
-	}
+	return passkeyEnvelopeFromRequest(r)
 }
 
 // ListPasskeys handles GET /api/{api_version}/server/{admin_path}/{admin_username}/profile/security/passkeys.
 func (h *AdminPasskeyHandler) ListPasskeys(w http.ResponseWriter, r *http.Request) {
 	admin, ok := h.loadAdminFromContext(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.not_authenticated")})
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.not_authenticated")
 		return
 	}
 
 	summaries, err := ListAdminPasskeys(h.DB, admin.ID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "Failed to load passkeys"})
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_load_passkeys")
 		return
 	}
 
@@ -158,13 +154,13 @@ type adminPasskeyRegistrationStartRequest struct {
 func (h *AdminPasskeyHandler) RegisterPasskey(w http.ResponseWriter, r *http.Request) {
 	admin, ok := h.loadAdminFromContext(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.not_authenticated")})
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.not_authenticated")
 		return
 	}
 
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
 		return
 	}
 	registrationName := ""
@@ -175,27 +171,27 @@ func (h *AdminPasskeyHandler) RegisterPasskey(w http.ResponseWriter, r *http.Req
 			Name        string          `json:"name"`
 		}
 		if json.Unmarshal(body, &request) != nil || request.ChallengeID == "" || len(request.Credential) == 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+			writeTranslatedAPIError(w, r, http.StatusBadRequest, "")
 			return
 		}
 		registrationName = request.Name
 		var payload map[string]json.RawMessage
 		if json.Unmarshal(request.Credential, &payload) != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+			writeTranslatedAPIError(w, r, http.StatusBadRequest, "")
 			return
 		}
 		challenge, _ := json.Marshal(request.ChallengeID)
 		payload["ceremony_token"] = challenge
 		body, err = json.Marshal(payload)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+			writeTranslatedAPIError(w, r, http.StatusBadRequest, "")
 			return
 		}
 	}
 
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
 		return
 	}
 
@@ -205,11 +201,11 @@ func (h *AdminPasskeyHandler) RegisterPasskey(w http.ResponseWriter, r *http.Req
 			CeremonyToken string `json:"ceremony_token"`
 		}
 		if err := json.Unmarshal(body, &finish); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+			writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
 			return
 		}
 		if strings.TrimSpace(finish.CeremonyToken) == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.ceremony_token_required")})
+			writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.ceremony_token_required")
 			return
 		}
 
@@ -221,13 +217,13 @@ func (h *AdminPasskeyHandler) RegisterPasskey(w http.ResponseWriter, r *http.Req
 		if registrationName != "" {
 			updated, renameErr := (&models.AdminPasskeyModel{Store: h.DB}).RenameByPublicID(admin.ID, result.Passkey.ID, registrationName)
 			if renameErr != nil {
-				writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{"ok": false, "error": "Invalid passkey name"})
+				writeTranslatedAPIError(w, r, http.StatusUnprocessableEntity, "errors.server.invalid_passkey_name")
 				return
 			}
 			result.Passkey = summarizeAdminPasskey(updated)
 		}
 
-		// Audit: admin.passkey_added per AI.md PART 11 shape.
+		// Audit: admin.passkey_added per AI.md requirements shape.
 		logAdminPasskeyAudit(h.auditDB(), "admin.passkey_added", admin.ID, result.Passkey.ID,
 			result.Passkey.Name, util.TrustedGetClientIP(r), r.UserAgent())
 
@@ -241,7 +237,7 @@ func (h *AdminPasskeyHandler) RegisterPasskey(w http.ResponseWriter, r *http.Req
 	// Begin: parse start request, verify password, return options + token.
 	var req adminPasskeyRegistrationStartRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
 		return
 	}
 
@@ -256,18 +252,16 @@ func (h *AdminPasskeyHandler) RegisterPasskey(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":             true,
-		"ceremony_token": result.CeremonyToken,
-		"options":        result.Options,
+	writeJSON(w, http.StatusOK, serverroute.AdminPasskeySetupResponse{
+		OK:          true,
+		ChallengeID: result.CeremonyToken,
+		Options:     result.Options,
 	})
 }
 
 // adminPasskeyChallengeRequest is the body shape for
 // POST /api/{api_version}/auth/admin/passkey/challenge.
-type adminPasskeyChallengeRequest struct {
-	SessionToken string `json:"session_token"`
-}
+type adminPasskeyChallengeRequest = serverroute.AdminPasskeyChallengeRequest
 
 // BeginPasskeyChallenge handles
 // POST /api/{api_version}/auth/admin/passkey/challenge. Public route — the
@@ -276,11 +270,11 @@ type adminPasskeyChallengeRequest struct {
 func (h *AdminPasskeyHandler) BeginPasskeyChallenge(w http.ResponseWriter, r *http.Request) {
 	var req adminPasskeyChallengeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
 		return
 	}
 	if strings.TrimSpace(req.SessionToken) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.session_token_required")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.session_token_required")
 		return
 	}
 
@@ -297,61 +291,47 @@ func (h *AdminPasskeyHandler) BeginPasskeyChallenge(w http.ResponseWriter, r *ht
 	})
 }
 
-// VerifyPasskey handles
-// POST /api/{api_version}/auth/admin/passkey/verify. Public route — the
-// ceremony token (issued by BeginPasskeyChallenge above) authenticates the
-// request. Sets the admin_session cookie on success.
+// VerifyPasskey handles the public admin login challenge and returns a
+// revocable Bearer token after the ceremony token authenticates the request.
 func (h *AdminPasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil || len(body) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
 		return
 	}
 
-	var envelope struct {
-		CeremonyToken string `json:"ceremony_token"`
-	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+	var req serverroute.AdminPasskeyVerifyRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
 		return
 	}
-	if strings.TrimSpace(envelope.CeremonyToken) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.ceremony_token_required")})
+	if strings.TrimSpace(req.CeremonyToken) == "" {
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.ceremony_token_required")
 		return
 	}
-
-	// 30 days, mirroring HandleLogin's full-session duration.
-	const adminSessionDuration = 30 * 24 * time.Hour
 
 	result, err := FinishAdminPasskeyLoginToken(
 		h.DB,
 		adminPasskeyEnvelope(r),
-		envelope.CeremonyToken,
+		req.CeremonyToken,
 		body,
-		util.TrustedGetClientIP(r),
-		r.UserAgent(),
-		adminSessionDuration,
 	)
 	if err != nil {
 		writePasskeyError(w, r, http.StatusUnauthorized, err)
 		return
 	}
 
-	maxAge := int(time.Until(result.ExpiresAt).Seconds())
-	if maxAge < 0 {
-		maxAge = 0
-	}
-	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountAdmin, result.SessionID, time.Duration(maxAge)*time.Second))
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":      true,
-		"message": Translate(r, "success.passkey.authentication_successful"),
-		"admin": map[string]interface{}{
-			"id":       result.Admin.ID,
-			"username": result.Admin.Username,
-			"email":    result.Admin.Email,
+	writeJSON(w, http.StatusOK, serverroute.AdminPasskeyVerifyResponse{
+		OK: true,
+		Data: serverroute.AdminPasskeyVerifyData{
+			Token: result.Token,
+			Admin: serverroute.AdminPasskeyLoginIdentity{
+				ID:       result.Admin.ID,
+				Username: result.Admin.Username,
+				Email:    result.Admin.Email,
+			},
+			ExpiresAt: result.ExpiresAt,
 		},
-		"expires_at": result.ExpiresAt,
 	})
 }
 
@@ -359,37 +339,35 @@ func (h *AdminPasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Reque
 func (h *AdminPasskeyHandler) DeletePasskey(w http.ResponseWriter, r *http.Request) {
 	admin, ok := h.loadAdminFromContext(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.not_authenticated")})
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.not_authenticated")
 		return
 	}
 
-	var req struct {
-		CurrentPassword string `json:"current_password"`
-	}
+	var req serverroute.AdminPasskeyDeleteRequest
 	if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
 		if r.Body != nil && r.ContentLength != 0 {
 			if json.NewDecoder(r.Body).Decode(&req) != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+				writeTranslatedAPIError(w, r, http.StatusBadRequest, "")
 				return
 			}
 		}
 	} else if r.Body != nil && r.ContentLength != 0 {
 		if r.ParseForm() != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+			writeTranslatedAPIError(w, r, http.StatusBadRequest, "")
 			return
 		}
 		req.CurrentPassword = r.Form.Get("current_password")
 	}
 	if req.CurrentPassword != "" {
 		if valid, _ := models.VerifyPassword(req.CurrentPassword, admin.PasswordHash); !valid {
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{"ok": false, "error": "Current password is invalid"})
+			writeTranslatedAPIError(w, r, http.StatusUnprocessableEntity, "errors.server.current_password_is_invalid")
 			return
 		}
 	}
 	publicID := chi.URLParam(r, "id")
 	passkey, err := (&models.AdminPasskeyModel{Store: h.DB}).FindByPublicID(admin.ID, publicID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false})
+		writeTranslatedAPIError(w, r, http.StatusNotFound, "")
 		return
 	}
 	passkeyID := passkey.ID
@@ -406,12 +384,12 @@ func (h *AdminPasskeyHandler) DeletePasskey(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Audit: admin.passkey_removed per AI.md PART 11 shape.
+	// Audit: admin.passkey_removed per AI.md requirements shape.
 	logAdminPasskeyAudit(h.auditDB(), "admin.passkey_removed", admin.ID, passkeyID,
 		passkeyName, util.TrustedGetClientIP(r), r.UserAgent())
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":      true,
-		"message": Translate(r, "success.passkey.deleted"),
+	writeJSON(w, http.StatusOK, serverroute.AdminPasskeyDeleteResponse{
+		OK:      true,
+		Message: Translate(r, "success.passkey.deleted"),
 	})
 }

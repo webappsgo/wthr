@@ -1,4 +1,4 @@
-// Tests for restore.go per AI.md PART 22 (Backup & Restore) / PART 29 (Testing)
+// Tests for restore.go per AI.md requirements (Backup & Restore) /
 package backup
 
 import (
@@ -242,6 +242,74 @@ func TestRejectRestoreSymlinkPath(t *testing.T) {
 	}
 }
 
+func TestMaxExpandedByRatioBoundsAndOverflow(t *testing.T) {
+	maxInt64 := int64(^uint64(0) >> 1)
+	tests := []struct {
+		name        string
+		archiveSize int64
+		ratio       int64
+		want        int64
+	}{
+		{name: "non-positive archive", archiveSize: 0, ratio: 2, want: 0},
+		{name: "non-positive ratio", archiveSize: 2, ratio: 0, want: 0},
+		{name: "bounded product", archiveSize: 10, ratio: 4, want: 40},
+		{name: "overflow saturates", archiveSize: maxInt64, ratio: 2, want: maxInt64},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := maxExpandedByRatio(test.archiveSize, test.ratio); got != test.want {
+				t.Fatalf("maxExpandedByRatio(%d, %d) = %d, want %d", test.archiveSize, test.ratio, got, test.want)
+			}
+		})
+	}
+}
+
+func TestApplyDeletedFilesValidatesAllPathsBeforeRemoving(t *testing.T) {
+	configDir, dataDir := t.TempDir(), t.TempDir()
+	configPath := filepath.Join(configDir, "server.d", "old.yml")
+	dataPath := filepath.Join(dataDir, "cache", "entry")
+	for _, file := range []string{configPath, dataPath} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := applyDeletedFiles([]string{"server.d/old.yml", "cache/entry", "missing"}, configDir, dataDir); err != nil {
+		t.Fatalf("applyDeletedFiles(valid paths): %v", err)
+	}
+	for _, file := range []string{configPath, dataPath} {
+		if _, err := os.Stat(file); !os.IsNotExist(err) {
+			t.Errorf("deleted path %q remains or returned unexpected stat error: %v", file, err)
+		}
+	}
+
+	guardedPath := filepath.Join(dataDir, "leave-this-file")
+	if err := os.WriteFile(guardedPath, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyDeletedFiles([]string{"leave-this-file", "../escape"}, configDir, dataDir); err == nil {
+		t.Fatal("applyDeletedFiles accepted a traversal path")
+	}
+	if content, err := os.ReadFile(guardedPath); err != nil || string(content) != "keep" {
+		t.Fatalf("validation failure changed an earlier path: content=%q error=%v", content, err)
+	}
+}
+
+func TestValidateDeletedFilesRejectsSymlinkParents(t *testing.T) {
+	configDir, dataDir, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outside, "server.d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, configDir+string(os.PathSeparator)+"server.d"); err != nil {
+		t.Skipf("symbolic links unavailable: %v", err)
+	}
+	if err := validateDeletedFiles([]string{"server.d/old.yml"}, configDir, dataDir); err == nil {
+		t.Fatal("validateDeletedFiles accepted a path through a symlink")
+	}
+}
+
 func TestRestoreRejectsSpecialArchiveEntries(t *testing.T) {
 	var data bytes.Buffer
 	gz := gzip.NewWriter(&data)
@@ -413,7 +481,7 @@ func TestExtractManifestMissing(t *testing.T) {
 }
 
 // TestRestorePersistsSetupToken verifies Restore() actually persists the
-// setup token it prints (AI.md PART 22 lines 36635-36667: restoring to a new
+// setup token it prints (AI.md requirements: restoring to a new
 // server must force Primary Admin re-authentication via a one-time setup
 // token). A token that is only printed and never written to
 // {config_dir}/setup_token.txt cannot be validated by

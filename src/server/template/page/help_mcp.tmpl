@@ -1,10 +1,7 @@
-{{template "head" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-
-<main id="main-content" class="site-main">
   <div class="container container-md">
-    <header class="page-header"><nav class="breadcrumb" aria-label="Breadcrumb"><a href="{{path "/server/help"}}">{{t .server.Lang "help_mcp.back"}}</a></nav><h1 class="page-title">{{t .server.Lang "help_mcp.title"}}</h1></header>
+    <header class="page-header"><nav class="breadcrumb" aria-label="{{t .server.Lang "aria.breadcrumb"}}"><a class="nav-link" href="{{path "/server/help"}}">{{t .server.Lang "help_mcp.back"}}</a></nav><h1 class="page-title">{{t .server.Lang "help_mcp.title"}}</h1></header>
 
     <section id="overview" class="section-card" aria-labelledby="help_mcp-section-8">
         <h2 class="text-muted" id="help_mcp-section-8">{{t .server.Lang "help_mcp.overview.heading"}}</h2>
@@ -14,10 +11,8 @@
     <section id="endpoint" class="section-card" aria-labelledby="help_mcp-section-7">
         <h2 class="text-muted" id="help_mcp-section-7">{{t .server.Lang "help_mcp.endpoint.heading"}}</h2>
         <p>{{t .server.Lang "help_mcp.endpoint.text"}}</p>
-        <p><code class="select-all break-anywhere">{{.MCP.url}}</code></p>
-        <ul>
-            {{range .MCP.aliases}}<li><code class="select-all break-anywhere">{{.}}</code></li>{{end}}
-        </ul>
+        <div class="code-block"><code class="code-content select-all break-anywhere">{{.MCP.URL}}</code><button type="button" class="copy-btn" aria-live="polite" data-js-copy data-copy="{{.MCP.URL}}" aria-label="{{t .server.Lang "help_mcp.endpoint.copy"}}" data-copied-label="{{t .server.Lang "copied"}}"><span class="copy-text" aria-live="polite">{{t .server.Lang "help_mcp.endpoint.copy"}}</span></button></div>
+        <ul>{{range .MCP.Aliases}}<li><div class="code-block"><code class="code-content select-all break-anywhere">{{.}}</code><button type="button" class="copy-btn" aria-live="polite" data-js-copy data-copy="{{.}}" aria-label="{{t $.server.Lang "help_mcp.endpoint.copy"}}" data-copied-label="{{t $.server.Lang "copied"}}">{{t $.server.Lang "help_mcp.endpoint.copy"}}</button></div></li>{{end}}</ul>
     </section>
 
     <section id="authentication" class="section-card" aria-labelledby="help_mcp-section-6">
@@ -29,20 +24,18 @@
         <h2 class="text-muted" id="help_mcp-section-5">{{t .server.Lang "help_mcp.connect.heading"}}</h2>
         <p>{{t .server.Lang "help_mcp.connect.token_note"}}</p>
         <h3>{{t .server.Lang "help_mcp.connect.claude"}}</h3>
-        <pre class="select-all"><code>claude mcp add --transport http {{.MCP_name}} {{.MCP.url}} --header "Authorization: Bearer $MCP_TOKEN"</code></pre>
+        <div class="code-block"><code class="code-content select-all">claude mcp add --transport http {{.MCP_name}} {{.MCP.URL}} --header "Authorization: Bearer $MCP_TOKEN"</code><button type="button" class="copy-btn" aria-live="polite" data-js-copy data-copy="claude mcp add --transport http {{.MCP_name}} {{.MCP.URL}} --header &quot;Authorization: Bearer $MCP_TOKEN&quot;" aria-label="{{t .server.Lang "help_mcp.endpoint.copy"}}" data-copied-label="{{t .server.Lang "copied"}}">{{t .server.Lang "help_mcp.endpoint.copy"}}</button></div>
         <h3>{{t .server.Lang "help_mcp.connect.json"}}</h3>
-        <pre class="select-all"><code>{"mcpServers": {"{{.MCP_name}}": {"type": "http", "url": "{{.MCP.url}}", "headers": {"Authorization": "Bearer $MCP_TOKEN"}}}}</code></pre>
+        <div class="code-block"><code class="code-content select-all">{"mcpServers": {"{{.MCP_name}}": {"type": "http", "url": "{{.MCP.URL}}", "headers": {"Authorization": "Bearer $MCP_TOKEN"}}}}</code><button type="button" class="copy-btn" aria-live="polite" data-js-copy data-copy="{&quot;mcpServers&quot;: {&quot;{{.MCP_name}}&quot;: {&quot;type&quot;: &quot;http&quot;, &quot;url&quot;: &quot;{{.MCP.URL}}&quot;, &quot;headers&quot;: {&quot;Authorization&quot;: &quot;Bearer $MCP_TOKEN&quot;}}}}" aria-label="{{t .server.Lang "help_mcp.endpoint.copy"}}" data-copied-label="{{t .server.Lang "copied"}}">{{t .server.Lang "help_mcp.endpoint.copy"}}</button></div>
         <h3>{{t .server.Lang "help_mcp.connect.curl"}}</h3>
-        <pre class="select-all"><code>curl -q -LSsf -X POST {{.MCP.url}} -H "Authorization: Bearer $MCP_TOKEN" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'</code></pre>
+        <div class="code-block"><code class="code-content select-all">curl -q -LSsf -X POST {{.MCP.URL}} -H "Authorization: Bearer $MCP_TOKEN" -H "Content-Type: application/json" -H "Accept: application/json" -H "MCP-Protocol-Version: 2026-07-28" -H "Mcp-Method: tools/list" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}'</code><button type="button" class="copy-btn" aria-live="polite" data-js-copy data-copy="curl -q -LSsf -X POST {{.MCP.URL}} -H &quot;Authorization: Bearer $MCP_TOKEN&quot; -H &quot;Content-Type: application/json&quot; -H &quot;Accept: application/json&quot; -H &quot;MCP-Protocol-Version: 2026-07-28&quot; -H &quot;Mcp-Method: tools/list&quot; -d '{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1,&quot;method&quot;:&quot;tools/list&quot;,&quot;_meta&quot;:{&quot;io.modelcontextprotocol/protocolVersion&quot;:&quot;2026-07-28&quot;}}'" aria-label="{{t .server.Lang "help_mcp.endpoint.copy"}}" data-copied-label="{{t .server.Lang "copied"}}">{{t .server.Lang "help_mcp.endpoint.copy"}}</button></div>
     </section>
 
     <section id="tools" class="section-card" aria-labelledby="help_mcp-section-4">
         <h2 class="text-muted" id="help_mcp-section-4">{{t .server.Lang "help_mcp.tools.heading"}}</h2>
         <p>{{t .server.Lang "help_mcp.tools.text"}}</p>
-        {{if .MCP.tools}}
-        <ul>
-            {{range .MCP.tools}}<li class="break-anywhere"><code>{{.Name}}</code> - {{.Description}}</li>{{end}}
-        </ul>
+        {{if .MCP.Tools}}
+        <div class="table-wrapper table-scroll"><table class="data-table"><thead><tr><th scope="col">{{t .server.Lang "help_mcp.tools.name"}}</th><th scope="col">{{t .server.Lang "help_mcp.tools.description"}}</th></tr></thead><tbody>{{range .Tools}}<tr><td><code>{{.Name}}</code></td><td>{{.Description}}</td></tr>{{end}}</tbody></table></div>
         {{else}}
         <p>{{t .server.Lang "help_mcp.tools.empty"}}</p>
         {{end}}
@@ -69,15 +62,10 @@
         </div>
     </section>
 
-    {{if .Project}}
     <section id="project" class="section-card" aria-labelledby="help_mcp-section-1">
         <h2 class="text-muted" id="help_mcp-section-1">{{t .server.Lang "help_mcp.project.heading"}}</h2>
         <div class="preserved-text">{{.Project}}</div>
     </section>
-    {{end}}
   </div>
-</main>
 
-{{template "nav-panel" .}}
-
-{{template "footer" .}}
+{{end}}

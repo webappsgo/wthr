@@ -62,6 +62,9 @@ func TestGeoIPDatabaseStatus(t *testing.T) {
 func TestAdminGeoIPHandlerUpdateSettingsWritesAreaFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "server.yml"), []byte("server:\n  port: 8080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg := &config.AppConfig{}
 	setGeoIPTestConfig(t, cfg)
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/network/geoip", strings.NewReader(`{"deny_countries":["cn","RU"],"allow_countries":[],"unknown_behavior":"block","tor_behavior":"allow","content_restrictions":{"us":["earthquake:us123"],"TOR":["earthquake:us456"]}}`))
@@ -78,8 +81,11 @@ func TestAdminGeoIPHandlerUpdateSettingsWritesAreaFile(t *testing.T) {
 	if geoip.UnknownBehavior != "block" || geoip.TorBehavior != "allow" || !reflect.DeepEqual(geoip.ContentRestrictions, map[string][]string{"US": {"earthquake:us123"}, "TOR": {"earthquake:us456"}}) {
 		t.Fatalf("saved GeoIP policy = %+v", geoip)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "yaml.d", "security.yml")); err != nil {
-		t.Fatalf("security.yml was not written: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "server.yml")); err != nil {
+		t.Fatalf("server.yml was not written: %v", err)
+	}
+	if value, exists, err := config.ReadSetting("geoip.deny_countries"); err != nil || !exists || !reflect.DeepEqual(value, []interface{}{"CN", "RU"}) {
+		t.Fatalf("persisted deny countries = %#v (exists=%t, err=%v)", value, exists, err)
 	}
 }
 
@@ -101,27 +107,25 @@ func TestAdminGeoIPHandlerRejectsMalformedAndInvalidSettings(t *testing.T) {
 		if response.Code != http.StatusBadRequest {
 			t.Errorf("body %q: status = %d, want %d", body, response.Code, http.StatusBadRequest)
 		}
+		for _, untrustedValue := range []string{"USA", "example.com", "article:post-2"} {
+			if strings.Contains(response.Body.String(), untrustedValue) {
+				t.Errorf("response for %q echoed untrusted value %q: %s", body, untrustedValue, response.Body.String())
+			}
+		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "yaml.d", "security.yml")); !os.IsNotExist(err) {
-		t.Fatalf("invalid request created security.yml: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "server.yml")); !os.IsNotExist(err) {
+		t.Fatalf("invalid request created server.yml: %v", err)
 	}
 }
 
 func TestAdminGeoIPHandlerReportsAreaWriteFailure(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CONFIG_DIR", dir)
-	if err := os.Mkdir(filepath.Join(dir, "yaml.d"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(dir, "target.yml")
-	if err := os.WriteFile(target, []byte("server: {}\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, filepath.Join(dir, "yaml.d", "security.yml")); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "server.yml"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	setGeoIPTestConfig(t, &config.AppConfig{})
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/network/geoip", strings.NewReader(`{"enabled":true}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/network/geoip", strings.NewReader(`{"deny_countries":["US"]}`))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	(&AdminGeoIPHandler{}).UpdateGeoIPSettings(response, request)

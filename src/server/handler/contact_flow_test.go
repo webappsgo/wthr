@@ -34,14 +34,15 @@ func TestContactReportedURLRejectsUnvalidatedDynamicRoutes(t *testing.T) {
 }
 
 func TestContactPageHTMLHasExactFieldsAndRequiredInputs(t *testing.T) {
-	templates, err := server.LoadTemplates()
-	if err != nil {
-		t.Fatal(err)
-	}
 	previousRenderer := middleware.RenderHTML
 	middleware.RenderHTML = func(w http.ResponseWriter, r *http.Request, status int, name string, data map[string]interface{}) {
 		var body bytes.Buffer
-		if err := templates.ExecuteTemplate(&body, name, data); err != nil {
+		templates, err := server.LoadTemplateSet(name)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if err := templates.ExecuteTemplate(&body, "base", util.TemplateData(r, data)); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -60,6 +61,7 @@ func TestContactPageHTMLHasExactFieldsAndRequiredInputs(t *testing.T) {
 		required []string
 	}{
 		{typeName: "", fields: nil},
+		{typeName: "support", fields: nil},
 		{typeName: "abuse", fields: []string{"csrf_token", "type", "form_token", "step", "website", "name", "email", "reported_url", "reason", "subject", "message", "captcha_id", "captcha_answer"}, required: []string{"name", "email", "reported_url", "reason", "subject", "message", "captcha_answer"}},
 		{typeName: "dmca", fields: []string{"csrf_token", "type", "form_token", "step", "website", "name", "email", "reported_url", "copyrighted_work", "good_faith", "accuracy", "signature", "subject", "message", "captcha_id", "captcha_answer"}, required: []string{"name", "email", "reported_url", "copyrighted_work", "good_faith", "accuracy", "signature", "subject", "message", "captcha_answer"}},
 		{typeName: "privacy", fields: []string{"csrf_token", "type", "form_token", "step", "website", "name", "email", "request_kind", "subject", "message", "captcha_id", "captcha_answer"}, required: []string{"name", "email", "request_kind", "subject", "message", "captcha_answer"}},
@@ -82,7 +84,7 @@ func TestContactPageHTMLHasExactFieldsAndRequiredInputs(t *testing.T) {
 			}
 			main := contactMainElement(t, w.Body.String())
 			assertContactHTMLFields(t, main, namePattern, tc.fields, tc.required)
-			if tc.typeName == "" {
+			if tc.typeName == "" || tc.typeName == "support" {
 				if strings.Contains(main, "<input") || strings.Contains(main, "<textarea") || strings.Contains(main, "<select") {
 					t.Error("chooser main contains form inputs")
 				}

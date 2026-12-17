@@ -3,15 +3,21 @@ package swagger
 //go:generate go run ./generate
 
 import (
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"net/http"
 	"strings"
 
-	"github.com/go-chi/chi/v5"
 	httpSwagger "github.com/swaggo/http-swagger/v2"
+	"github.com/webappsgo/wthr/src/common/i18n"
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/buildstamp"
+	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
+	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -20,17 +26,11 @@ import (
 //go:embed openapi.json
 var openAPIFiles embed.FS
 
-// RegisterRoutes registers all Swagger/OpenAPI routes
-// Per AI.md specification: /openapi for UI, /openapi.json for spec
-func RegisterRoutes(router chi.Router) {
-	// Swagger UI at /openapi
-	router.Get("/openapi", GetSwaggerUI())
-	router.Get("/openapi/*", GetSwaggerUI())
-}
-
 // indexData is the set of fields the themed index page template needs.
 // Field names and values mirror the upstream Swagger UI configuration.
 type indexData struct {
+	Lang                     string
+	Direction                string
 	Title                    string
 	URL                      string
 	DocExpansion             string
@@ -48,7 +48,7 @@ type indexData struct {
 // httpSwagger.Handler continues serving those unchanged - only
 // index.html and the theme stylesheet are served by this handler.
 var themedIndexTpl = template.Must(template.New("swagger_index").Parse(`<!DOCTYPE html>
-<html lang="en">
+<html lang="{{.Lang}}" dir="{{.Direction}}">
 <head>
   <meta charset="UTF-8">
   <title>{{.Title}}</title>
@@ -77,7 +77,7 @@ func isSwaggerIndexRequest(path string) bool {
 
 // GetSwaggerUI returns the Swagger UI handler with theme support.
 // Serves auto-generated Swagger UI from swag annotations, injecting the
-// resolved dark/light theme CSS (AI.md PART 16) into the index page while
+// resolved dark/light theme CSS (AI.md requirements) into the index page while
 // delegating every other asset path to the upstream library unchanged.
 func GetSwaggerUI() http.HandlerFunc {
 	return GetSwaggerUIWithURL("doc.json")
@@ -112,8 +112,11 @@ func GetSwaggerUIWithURL(docURL string) http.HandlerFunc {
 			return
 		}
 
+		lang := requestLanguage(r)
 		data := indexData{
-			Title:                    "wthr API Documentation",
+			Lang:                     lang,
+			Direction:                requestTranslation(r, "meta.direction"),
+			Title:                    "wthr " + requestTranslation(r, "about.api_documentation"),
 			URL:                      docURL,
 			DocExpansion:             docExpansion,
 			DeepLinking:              deepLinking,
@@ -124,8 +127,7 @@ func GetSwaggerUIWithURL(docURL string) http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := themedIndexTpl.Execute(w, data); err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte("failed to render swagger ui"))
+			http.Error(w, requestTranslation(r, "errors.common.internal_error"), http.StatusInternalServerError)
 		}
 	}
 }
@@ -138,26 +140,105 @@ func OpenAPIJSON() ([]byte, error) {
 // GetOpenAPIJSON serves the build-generated OpenAPI JSON document.
 func GetOpenAPIJSON() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
 		spec, err := OpenAPIJSON()
 		if err != nil {
-			http.Error(w, "OpenAPI specification unavailable", http.StatusInternalServerError)
+			http.Error(w, requestTranslation(r, "errors.common.internal_error"), http.StatusInternalServerError)
 			return
 		}
 		var document map[string]interface{}
 		if err := json.Unmarshal(spec, &document); err != nil {
-			http.Error(w, "OpenAPI specification unavailable", http.StatusInternalServerError)
+			http.Error(w, requestTranslation(r, "errors.common.internal_error"), http.StatusInternalServerError)
 			return
 		}
-		document["servers"] = []map[string]string{{"url": util.BuildURL(r, ""), "description": "Current application origin"}}
+		document["servers"] = []map[string]string{{"url": util.BuildURL(r, ""), "description": requestTranslation(r, "swagger.server.current_origin_description")}}
+		paths, ok := document["paths"].(map[string]interface{})
+		if ok {
+			listed := make(map[string]serverroute.Route)
+			for _, definition := range serverroute.Catalog() {
+				route := definition.Route
+				if route.Kind == serverroute.KindAPI && route.Listed && !route.Internal && route.Auth != "operator" && route.Auth != "service" || route.Kind == serverroute.KindInternal && route.OperationID != "" {
+					listed[strings.ToUpper(route.Method)+" "+route.Path] = route
+				}
+			}
+			for path, rawItem := range paths {
+				operations, ok := rawItem.(map[string]interface{})
+				if !ok {
+					delete(paths, path)
+					continue
+				}
+				for method, rawOperation := range operations {
+					canonical, exists := listed[strings.ToUpper(method)+" "+path]
+					if !exists || (canonical.MountedWhen == "users.enabled" && !config.IsMultiUserEnabled()) || (canonical.MountedWhen == "oidc.backchannel.enabled" && !service.NewOIDCService().BackchannelLogoutEnabled()) {
+						delete(operations, method)
+						continue
+					}
+					if canonical.MountedWhen == "users.enabled" {
+						if metadata, ok := rawOperation.(map[string]interface{}); ok {
+							metadata["x-mounted-when"] = "multi-user enabled"
+						}
+					}
+					if canonical.MountedWhen == "oidc.backchannel.enabled" {
+						if metadata, ok := rawOperation.(map[string]interface{}); ok {
+							metadata["x-mounted-when"] = "OIDC provider back-channel logout enabled"
+						}
+					}
+				}
+				if len(operations) == 0 {
+					delete(paths, path)
+				}
+			}
+		}
+		localizeOpenAPI(document, r)
 		encoded, err := json.MarshalIndent(document, "", "  ")
 		if err != nil {
-			http.Error(w, "OpenAPI specification unavailable", http.StatusInternalServerError)
+			http.Error(w, requestTranslation(r, "errors.common.internal_error"), http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(encoded)
 	}
+}
+
+func localizeOpenAPI(value interface{}, r *http.Request) {
+	switch current := value.(type) {
+	case map[string]interface{}:
+		for field, child := range current {
+			if text, ok := child.(string); ok && (field == "summary" || field == "description" || field == "x-description") {
+				digest := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))[:16]
+				key := "swagger.generated." + strings.ReplaceAll(field, "-", "_") + "." + digest
+				if translated := requestTranslation(r, key); translated != key {
+					current[field] = translated
+				}
+				continue
+			}
+			localizeOpenAPI(child, r)
+		}
+	case []interface{}:
+		for _, child := range current {
+			localizeOpenAPI(child, r)
+		}
+	}
+}
+
+func requestLanguage(r *http.Request) string {
+	translations := i18n.GetGlobalI18n()
+	if value, ok := reqctx.GetValue(r.Context(), "lang"); ok {
+		if language, ok := value.(string); ok && language != "" {
+			if translations != nil && translations.IsSupported(language) {
+				return language
+			}
+		}
+	}
+	return "en"
+}
+
+func requestTranslation(r *http.Request, key string) string {
+	if translations := i18n.GetGlobalI18n(); translations != nil {
+		return translations.T(requestLanguage(r), key)
+	}
+	return key
 }
 
 // HealthCheck for /openapi/health (separate from main health endpoint)

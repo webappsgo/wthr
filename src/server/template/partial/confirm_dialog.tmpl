@@ -1,0 +1,16 @@
+{{define "confirm_dialog"}}
+<dialog class="modal-overlay" id="confirm-modal" aria-labelledby="confirm-modal-title" aria-describedby="confirm-modal-description">
+  <div class="modal modal-md">
+    <div class="modal-header">
+      <h2 id="confirm-modal-title">{{t .lang "notifications.clear_all"}}</h2>
+      <form method="dialog"><button class="btn btn-secondary" type="submit" value="cancel" aria-label="{{t .lang "action.close"}}">{{t .lang "action.close"}}</button></form>
+    </div>
+    <div class="modal-body"><p id="confirm-modal-description">{{t .lang "notifications.clear_confirm"}}</p></div>
+    <div class="modal-actions">
+      <form method="dialog"><button class="btn btn-secondary" type="submit" value="cancel">{{t .lang "notifications.cancel"}}</button></form>
+      <form method="dialog"><button class="btn btn-danger" type="submit" value="confirm">{{t .lang "notifications.clear_all"}}</button></form>
+    </div>
+  </div>
+</dialog>
+{{if .server.TrackingNoscript}}{{.server.TrackingNoscript}}{{end}}
+{{end}}

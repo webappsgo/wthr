@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -45,6 +46,7 @@ func TestSitemapListsOnlyPublicPagesRobotsAllows(t *testing.T) {
 
 	t.Setenv("DOMAIN", "wthr.example")
 	h := &AdminWebHandler{}
+	h.SetPageRegistry(sitemapPageRegistryForTest(t))
 	r := httptest.NewRequest(http.MethodGet, "http://wthr.example/sitemap.xml", nil)
 	w := httptest.NewRecorder()
 	h.ServeSitemap(w, r)
@@ -68,13 +70,12 @@ func TestSitemapListsOnlyPublicPagesRobotsAllows(t *testing.T) {
 			t.Errorf("a path robots.txt denies must never be in the sitemap: %q", loc)
 		}
 	}
-	homeFound, weatherFound := false, false
-	for loc := range locs {
-		homeFound = homeFound || loc == "http://wthr.example/"
-		weatherFound = weatherFound || loc == "http://wthr.example/weather"
+	homeFound := locs["http://wthr.example/"]
+	if !homeFound {
+		t.Errorf("home page missing: %v", locs)
 	}
-	if !homeFound || !weatherFound {
-		t.Errorf("home and weather pages missing: %v", locs)
+	if locs["http://wthr.example/weather"] {
+		t.Error("sitemap contains the stale /weather path, which is not a registered page route")
 	}
 	for loc := range locs {
 		for _, banned := range []string{"/api/", "/server/administration", "/server/auth", "/server/contact", "/feed.xml", "/rss.xml", "healthz"} {
@@ -88,6 +89,7 @@ func TestSitemapListsOnlyPublicPagesRobotsAllows(t *testing.T) {
 func TestSitemapHeadHasNoBody(t *testing.T) {
 	resetGlobalConfig(t)
 	h := &AdminWebHandler{}
+	h.SetPageRegistry(sitemapPageRegistryForTest(t))
 	r := httptest.NewRequest(http.MethodHead, "http://wthr.example/sitemap.xml", nil)
 	w := httptest.NewRecorder()
 	h.ServeSitemap(w, r)
@@ -222,4 +224,23 @@ func TestWriteFeedConditionalRequests(t *testing.T) {
 	if head.Code != http.StatusOK || head.Body.Len() != 0 {
 		t.Errorf("HEAD: code=%d bodyLen=%d, want 200 and empty", head.Code, head.Body.Len())
 	}
+}
+
+func sitemapPageRegistryForTest(t *testing.T) *serverroute.PageRegistry {
+	t.Helper()
+	registry := serverroute.NewPageRegistry()
+	pages := []struct {
+		path     string
+		metadata serverroute.PageMetadata
+	}{
+		{path: "/", metadata: serverroute.PageMetadata{Sitemap: true, Priority: "1.0", ChangeFreq: "daily", Dynamic: true}},
+		{path: "/earthquakes", metadata: serverroute.PageMetadata{Sitemap: true, Priority: "0.8", ChangeFreq: "hourly", Dynamic: true}},
+	}
+	for _, page := range pages {
+		route := serverroute.Route{Method: http.MethodGet, Kind: serverroute.KindPage, Path: page.path, Auth: "none", Handler: func(http.ResponseWriter, *http.Request) {}}
+		if err := registry.Add(route, page.metadata); err != nil {
+			t.Fatalf("add test page %s: %v", page.path, err)
+		}
+	}
+	return registry
 }

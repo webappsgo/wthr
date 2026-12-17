@@ -4,43 +4,33 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
-	"regexp"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/util"
 )
 
-// Metric service names accepted on the metrics routes per AI.md PART 21.
+// Metric service names accepted on the metrics routes per AI.md requirements.
 const (
 	MetricServicePrometheus = "prometheus"
 	MetricServiceGrafana    = "grafana"
 	MetricServiceLoki       = "loki"
 )
 
-// credentialPattern matches key=value and key: value pairs whose key names a
-// credential, so the loki service never streams a secret out of the log file.
-var credentialPattern = regexp.MustCompile(`(?i)\b(password|passwd|secret|token|api[_-]?key|authorization|bearer)\b\s*[:=]\s*\S+`)
-
-// MetricsHandler serves the three metrics services defined by AI.md PART 21.
+// MetricsHandler serves the three metrics services defined by AI.md requirements.
 // Every route is internal-only and gated by a per-service bearer token.
 type MetricsHandler struct {
 	settings config.MetricsConfig
-	logs     *LogsHandler
 	exposer  http.Handler
 }
 
 // NewMetricsHandler builds the metrics handler from the resolved server config.
-// logDir is the directory holding the application log, which the loki service
-// converts into Loki push-API streams.
-func NewMetricsHandler(settings config.MetricsConfig, logDir string) *MetricsHandler {
+func NewMetricsHandler(settings config.MetricsConfig, _ string) *MetricsHandler {
 	return &MetricsHandler{
 		settings: settings,
-		logs:     NewLogsHandler(logDir),
 		exposer:  promhttp.Handler(),
 	}
 }
@@ -90,68 +80,13 @@ func (h *MetricsHandler) ServeGrafanaDashboard(w http.ResponseWriter, r *http.Re
 	_ = encoder.Encode(grafanaDashboard())
 }
 
-// ServeLokiStreams writes recent log entries in Loki push-API stream format,
-// bounded by the configured entry count and age.
+// ServeLokiStreams returns the local delivery status without exposing log data.
 func (h *MetricsHandler) ServeLokiStreams(w http.ResponseWriter, r *http.Request) {
 	if !h.authorizeService(w, r, MetricServiceLoki) {
 		return
 	}
 
-	maxEntries := h.settings.Loki.MaxEntries
-	if maxEntries <= 0 {
-		maxEntries = 1000
-	}
-
-	entries, err := h.logs.readLogs(maxEntries)
-	if err != nil {
-		InternalError(w, r, Translate(r, "errors.admin.logs.failed_to_read_logs"))
-		return
-	}
-
-	var cutoff time.Time
-	if maxAge, parseErr := time.ParseDuration(h.settings.Loki.MaxAge); parseErr == nil && maxAge > 0 {
-		cutoff = time.Now().Add(-maxAge)
-	}
-
-	// One stream per log level keeps label cardinality bounded.
-	values := make(map[string][][2]string)
-	for _, entry := range entries {
-		stamp, parseErr := time.ParseInLocation("2006-01-02 15:04:05", entry.Timestamp, time.Local)
-		if parseErr != nil {
-			stamp = time.Now()
-		}
-		if !cutoff.IsZero() && stamp.Before(cutoff) {
-			continue
-		}
-
-		level := strings.ToLower(entry.Level)
-		if level == "" {
-			level = "info"
-		}
-
-		line := entry.Message
-		if entry.Source != "" {
-			line = entry.Source + ": " + entry.Message
-		}
-
-		values[level] = append(values[level], [2]string{
-			strconv.FormatInt(stamp.UnixNano(), 10),
-			redactLogLine(line),
-		})
-	}
-
-	streams := make([]map[string]interface{}, 0, len(values))
-	for level, lines := range values {
-		streams = append(streams, map[string]interface{}{
-			"stream": map[string]string{
-				"app":   "wthr",
-				"level": level,
-			},
-			"values": lines,
-		})
-	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{"streams": streams})
+	writeJSONRaw(w, http.StatusOK, util.ProcessLokiDeliveryStatus())
 }
 
 // authorizeService enforces the PART 21 bearer-token rules for one service. It
@@ -183,19 +118,6 @@ func (h *MetricsHandler) authorizeService(w http.ResponseWriter, r *http.Request
 	}
 
 	return true
-}
-
-// redactLogLine masks credential values so they never leave the server through
-// the loki service, matching the sanitization applied to log files themselves.
-func redactLogLine(line string) string {
-	return credentialPattern.ReplaceAllStringFunc(line, func(match string) string {
-		separator := strings.LastIndexAny(match, ":=")
-		if separator < 0 {
-			return match
-		}
-
-		return match[:separator+1] + " xxxxx"
-	})
 }
 
 // grafanaDashboard builds a schema-current dashboard definition whose panels

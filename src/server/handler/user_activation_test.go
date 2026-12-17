@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
@@ -72,13 +73,59 @@ func TestUserActivationPagesAndAPI(t *testing.T) {
 	if completeResponse.Code != http.StatusOK || json.Unmarshal(completeResponse.Body.Bytes(), &body) != nil || body["ok"] != true {
 		t.Fatalf("activation completion status=%d body=%s", completeResponse.Code, completeResponse.Body.String())
 	}
+	var verified bool
+	if err := api.DB.QueryRow(`SELECT email_verified FROM users WHERE username = ?`, "activation-api").Scan(&verified); err != nil || !verified {
+		t.Fatalf("API activation must verify the activation email: verified=%v err=%v", verified, err)
+	}
+	replayRequest := withAuthAPIURLParam(httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/activate/token", strings.NewReader(`{"password":"new-password-123"}`)), "token", apiToken)
+	replayRequest.Header.Set("Content-Type", "application/json")
+	replayRequest.Header.Set("Accept", "application/json")
+	replayResponse := httptest.NewRecorder()
+	activationAPI.CompleteUserActivation(replayResponse, replayRequest)
+	if replayResponse.Code != http.StatusNotFound {
+		t.Fatalf("activation replay status=%d, want 404; body=%s", replayResponse.Code, replayResponse.Body.String())
+	}
 
 	formToken := seedPending("activation-form")
-	formRequest := withAuthAPIURLParam(httptest.NewRequest(http.MethodPost, "/server/auth/activate/token", strings.NewReader(url.Values{"password": {"new-password-123"}}.Encode())), "token", formToken)
+	formRequest := withAuthAPIURLParam(httptest.NewRequest(http.MethodPost, "/server/auth/activate/token", strings.NewReader(url.Values{"password": {"new-password-123"}, "confirm_password": {"new-password-123"}}.Encode())), "token", formToken)
 	formRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	formResponse := httptest.NewRecorder()
 	page.CompleteUserActivation(formResponse, formRequest)
 	if formResponse.Code != http.StatusSeeOther || formResponse.Header().Get("Location") != "/server/auth/login" {
 		t.Fatalf("form activation status=%d location=%q", formResponse.Code, formResponse.Header().Get("Location"))
+	}
+	if err := api.DB.QueryRow(`SELECT email_verified FROM users WHERE username = ?`, "activation-form").Scan(&verified); err != nil || !verified {
+		t.Fatalf("web activation must verify the activation email: verified=%v err=%v", verified, err)
+	}
+
+	for _, tt := range []struct {
+		name string
+		web  bool
+	}{
+		{name: "API"},
+		{name: "web form", web: true},
+	} {
+		t.Run(tt.name+" rejects edge whitespace", func(t *testing.T) {
+			token := seedPending("activation-whitespace-" + strings.ReplaceAll(tt.name, " ", "-"))
+			var response *httptest.ResponseRecorder
+			if tt.web {
+				request := withAuthAPIURLParam(httptest.NewRequest(http.MethodPost, "/server/auth/activate/token", strings.NewReader(url.Values{"password": {" new-password-123"}}.Encode())), "token", token)
+				request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				response = httptest.NewRecorder()
+				page.CompleteUserActivation(response, request)
+			} else {
+				request := withAuthAPIURLParam(httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/activate/token", strings.NewReader(`{"password":" new-password-123"}`)), "token", token)
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set("Accept", "application/json")
+				response = httptest.NewRecorder()
+				activationAPI.CompleteUserActivation(response, request)
+			}
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("whitespace password status=%d body=%s, want 400", response.Code, response.Body.String())
+			}
+			if !(&models.UserActivationModel{Store: api.DB}).IsValid(token, time.Now()) {
+				t.Fatal("invalid password consumed the activation token")
+			}
+		})
 	}
 }

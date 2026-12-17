@@ -1,19 +1,22 @@
-{{template "head" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-
-<main id="main-content" class="site-main">
   <div class="container container-md">
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "security.title"}}</h1></header>
     <p>{{t .server.Lang "security.intro"}}</p>
+
+    <section class="section-card" aria-labelledby="security-reporting-heading">
+        <h2 id="security-reporting-heading">{{t .server.Lang "security.reporting.heading"}}</h2>
+        <p>{{t .server.Lang "security.reporting.text"}} <a href="{{path "/server/security/policy"}}">{{t .server.Lang "security.policy_link"}}</a>.</p>
+    </section>
 
     <section class="section-card" aria-labelledby="security-section-2">
         <h2 class="text-muted" id="security-section-2">{{t .server.Lang "security.contacts.heading"}}</h2>
         <ol>
             {{range .Overview.contacts}}
             <li>
-                {{if eq .type "form"}}<a href="{{path "/server/contact"}}">{{t $.server.Lang "security.contact.form"}}</a>
-                {{else}}{{t $.server.Lang "security.contact.email"}}: <a href="mailto:{{.address}}">{{.address}}</a>{{end}}
+                {{if eq .type "github"}}<a href="{{.url}}" rel="noopener noreferrer">{{t $.server.Lang "security.contact.github"}}</a>
+                {{else if eq .type "contact_form"}}<a href="{{.url}}">{{t $.server.Lang "security.contact.form"}}</a>
+                {{else if eq .type "email"}}{{t $.server.Lang "security.contact.email"}}: <a href="mailto:{{.address}}">{{.address}}</a>{{end}}
             </li>
             {{end}}
         </ol>
@@ -22,19 +25,31 @@
 
     <section class="section-card" aria-labelledby="security-section-1">
         <h2 class="text-muted" id="security-section-1">{{t .server.Lang "security.pgp.heading"}}</h2>
+        {{if .Overview.pgp.available}}
+        <p>{{t .server.Lang "security.pgp.published"}}</p>
+        {{if .Overview.pgp.fingerprint}}<p><strong>{{t .server.Lang "security.pgp.fingerprint"}}:</strong> <code>{{.Overview.pgp.fingerprint}}</code></p>{{end}}
+        {{if .Overview.pgp.url}}<p><a href="{{.Overview.pgp.url}}">{{t .server.Lang "security.pgp.download"}}</a></p>{{else}}<p><a href="{{path "/.well-known/pgp-key.asc"}}">{{t .server.Lang "security.pgp.download"}}</a></p>{{end}}
+        {{else}}
         <p>{{t .server.Lang "security.pgp.none"}}</p>
+        {{end}}
     </section>
+
+    {{if .ContactEnabled}}
+    <section class="section-card" aria-labelledby="security-other-reports-heading">
+        <h2 id="security-other-reports-heading">{{t .server.Lang "security.other_reports.heading"}}</h2>
+        <p>{{t .server.Lang "security.other_reports.text"}}</p>
+        <p><a href="{{path "/server/contact"}}">{{t .server.Lang "contact.report.chooser_title"}}</a></p>
+    </section>
+    {{end}}
 
     <div>
         <div class="actions">
             <a href="{{path "/server/security/policy"}}" class="btn btn-secondary">{{t .server.Lang "security.policy_link"}}</a>
             <a href="{{path "/server/security/thanks"}}" class="btn btn-secondary">{{t .server.Lang "security.thanks_link"}}</a>
             <a href="{{path "/.well-known/security.txt"}}" class="btn btn-secondary">{{t .server.Lang "security.contact_file"}}</a>
+            {{if .Overview.pgp.available}}<a href="{{path "/.well-known/pgp-key.asc"}}" class="btn btn-secondary">{{t .server.Lang "security.pgp.download"}}</a>{{end}}
         </div>
     </div>
   </div>
-</main>
 
-{{template "nav-panel" .}}
-
-{{template "footer" .}}
+{{end}}

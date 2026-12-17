@@ -75,7 +75,7 @@ func TestLogFormatter_formatApache(t *testing.T) {
 		{
 			name:  "happy path with all fields",
 			entry: sampleLogEntry(),
-			want:  `203.0.113.5 - alice [18/Jul/2026:12:30:45 +0000] "GET /api/v1/weather/Chicago HTTP/1.1" 200 1234 "https://example.com/" "curl/8.0"`,
+			want:  `203.0.113.5 - alice [18/Jul/2026:12:30:45 +0000] "GET /api/v1/weather/Chicago HTTP/1.1" 200 1234 "https://example.com/" "curl/8.0" "req-abc123"`,
 		},
 		{
 			name: "empty username referer user-agent become dash",
@@ -88,7 +88,7 @@ func TestLogFormatter_formatApache(t *testing.T) {
 				StatusCode: 404,
 				BytesSent:  0,
 			},
-			want: `127.0.0.1 - - [01/Jan/2026:00:00:00 +0000] "POST / HTTP/1.1" 404 0 "-" "-"`,
+			want: `127.0.0.1 - - [01/Jan/2026:00:00:00 +0000] "POST / HTTP/1.1" 404 0 "-" "-" ""`,
 		},
 	}
 
@@ -107,15 +107,15 @@ func TestLogFormatter_formatNginx(t *testing.T) {
 	entry := sampleLogEntry()
 
 	got := f.formatNginx(entry)
-	want := `203.0.113.5 - alice [18/Jul/2026:12:30:45 +0000] "GET /api/v1/weather/Chicago HTTP/1.1" 200 1234 "https://example.com/" "curl/8.0" 0.125`
+	want := `203.0.113.5 - alice [18/Jul/2026:12:30:45 +0000] "GET /api/v1/weather/Chicago HTTP/1.1" 200 1234 "req-abc123"`
 	if got != want {
 		t.Errorf("formatNginx() = %q, want %q", got, want)
 	}
 
 	// Zero-value RequestTime must still print with three decimal places.
 	zero := &LogEntry{Timestamp: time.Unix(0, 0).UTC(), RemoteAddr: "1.2.3.4", Method: "GET", Path: "/", Protocol: "HTTP/1.1"}
-	if got := f.formatNginx(zero); !strings.HasSuffix(got, "0.000") {
-		t.Errorf("formatNginx() with zero RequestTime = %q, want suffix 0.000", got)
+	if got := f.formatNginx(zero); !strings.HasSuffix(got, ` ""`) {
+		t.Errorf("formatNginx() with zero RequestTime = %q, want final request ID field", got)
 	}
 }
 
@@ -129,7 +129,7 @@ func TestLogFormatter_formatJSON(t *testing.T) {
 		{
 			name:       "optional fields present when set",
 			entry:      sampleLogEntry(),
-			wantKeys:   []string{"timestamp", "remote_addr", "method", "path", "protocol", "status_code", "bytes_sent", "request_time", "request_id", "username", "referer", "user_agent"},
+			wantKeys:   []string{"time", "ip", "method", "path", "status", "size", "request_id", "username", "referer", "ua"},
 			absentKeys: []string{"error"},
 		},
 		{
@@ -142,8 +142,8 @@ func TestLogFormatter_formatJSON(t *testing.T) {
 				Protocol:   "HTTP/1.1",
 				StatusCode: 200,
 			},
-			wantKeys:   []string{"timestamp", "remote_addr", "method", "path", "protocol", "status_code", "bytes_sent", "request_time", "request_id"},
-			absentKeys: []string{"username", "referer", "user_agent", "error"},
+			wantKeys:   []string{"time", "ip", "method", "path", "status", "size", "request_id"},
+			absentKeys: []string{"username", "referer", "ua", "error"},
 		},
 		{
 			name: "error message included when set",
@@ -181,6 +181,37 @@ func TestLogFormatter_formatJSON(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLogFormatter_customIncludesVariablesAndRequestID(t *testing.T) {
+	entry := sampleLogEntry()
+	entry.Query = "city=Chicago"
+	entry.FQDN = "weather.example"
+	entry.TLSVersion = "TLS1.3"
+	entry.Country = "US"
+	entry.ASN = "64512"
+	formatter := NewCustomLogFormatter("{time} {date} {datetime} {remote_ip} {method} {path}?{query} {status} {bytes} {latency} {latency_ms} {user_agent} {referer} {request_id} {fqdn} {protocol} {tls_version} {country} {asn}")
+	got := formatter.Format(entry)
+	for _, want := range []string{"12:30:45", "2026-07-18", "203.0.113.5", "city=Chicago", "req-abc123", "weather.example", "TLS1.3", "US", "64512"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("custom format %q does not contain %q", got, want)
+		}
+	}
+	withoutID := NewCustomLogFormatter("{method} {path}").Format(entry)
+	if !strings.HasSuffix(withoutID, "request_id=req-abc123") {
+		t.Errorf("custom format missing appended request ID: %q", withoutID)
+	}
+}
+
+func TestExtractLogEntryRedactsSensitiveQueryValues(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/?city=Chicago&token=secret&api_key=private", nil)
+	entry := ExtractLogEntry(req, time.Now(), http.StatusOK, 0)
+	if strings.Contains(entry.Query, "secret") || strings.Contains(entry.Query, "private") {
+		t.Fatalf("sensitive query values were retained: %q", entry.Query)
+	}
+	if !strings.Contains(entry.Query, "city=Chicago") {
+		t.Fatalf("non-sensitive query value was lost: %q", entry.Query)
 	}
 }
 

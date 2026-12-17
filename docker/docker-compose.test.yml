@@ -2,7 +2,7 @@
 # nginx proxy address - http://172.17.0.1:64581
 # Usage: docker compose -f docker-compose.test.yml up -d
 
-name: wthr
+name: ${TEST_RUN_NAME:?set by the test script}
 
 x-logging: &default-logging
   options:
@@ -13,7 +13,7 @@ x-logging: &default-logging
 services:
   wthr:
     image: ghcr.io/webappsgo/wthr:devel
-    container_name: wthr-app
+    container_name: ${TEST_RUN_NAME:?}-app
     hostname: wthr
     restart: "no"
     pull_policy: always
@@ -26,7 +26,7 @@ services:
       CONTAINER_NAME: wthr-app
       CACHE_URL: valkey://wthr-cache:6379
     ports:
-      - "172.17.0.1:64581:80"
+      - "172.17.0.1:${TEST_HOST_PORT}:80"
     volumes:
       # TEMP DIR WORKFLOW: ./volumes/ resolves to $TEMP_DIR/volumes/
       # NEVER run from project directory - always use temp dir workflow
@@ -46,8 +46,9 @@ services:
 
   wthr-cache:
     image: valkey/valkey:alpine
-    container_name: wthr-cache
+    container_name: ${TEST_RUN_NAME:?}-cache
     restart: "no"
+    pull_policy: always
     logging: *default-logging
     tmpfs:
       - /data
@@ -62,5 +63,5 @@ services:
 
 networks:
   wthr:
-    name: wthr
+    name: ${TEST_RUN_NAME:?}
     external: false

@@ -19,22 +19,22 @@ import (
 var OfficialSite = ""
 
 // Execute is the main entry point for the CLI
-// Per AI.md PART 33: Automatic mode detection, NEVER implement --tui flag
+// Per AI.md requirements: Automatic mode detection, NEVER implement --tui flag
 func Execute() error {
 	updateReexec := os.Getenv("WTHR_CLI_UPDATE_REEXEC") == "1"
 	_ = os.Unsetenv("WTHR_CLI_UPDATE_REEXEC")
 	// Get actual binary name for display
-	// Per AI.md PART 33 line 9551: Display uses filepath.Base(os.Args[0])
+	// Per AI.md requirements: Display uses filepath.Base(os.Args[0])
 	binaryName := filepath.Base(os.Args[0])
 
-	// AI.md PART 8 "Command-Flag Help": help for a command flag is routed before any parsing
+	// AI.md requirements "Command-Flag Help": help for a command flag is routed before any parsing
 	if name, ok := commandHelp(os.Args[1:], "shell", "update"); ok {
 		printCommandHelp(binaryName, name)
 		return nil
 	}
 
 	// Check for exit-immediately flags first (before any parsing)
-	// Per AI.md PART 33: -h, --help, -v, --version exit immediately (never TUI)
+	// Per AI.md requirements: -h, --help, -v, --version exit immediately (never TUI)
 	for _, arg := range os.Args[1:] {
 		switch arg {
 		case "-h", "--help":
@@ -46,7 +46,7 @@ func Execute() error {
 	}
 
 	// Handle --shell flag for completions
-	// Per AI.md PART 33 line 45761-45762
+	// Per AI.md requirements
 	for i, arg := range os.Args[1:] {
 		if arg == "--shell" {
 			if i+1 < len(os.Args)-1 {
@@ -76,7 +76,7 @@ func Execute() error {
 		printUsage(binaryName)
 	}
 
-	// Define global flags per AI.md PART 33 line 45519-45523
+	// Define global flags per AI.md requirements
 	// Standard Config Flags: --server, --token, --config, --output, --debug
 	serverFlag := flagSet.String("server", "", serverFlagHelp())
 	tokenFlag := flagSet.String("token", "", "API token for authentication")
@@ -95,19 +95,19 @@ func Execute() error {
 	}
 
 	// Ensure directories exist before any file operations
-	// Per AI.md PART 33 line 45006-45059
+	// Per AI.md requirements
 	if err := EnsureDirs(); err != nil {
 		return err
 	}
 
-	// Load config from profile per AI.md line 45181-45195
+	// Load config from profile per AI.md requirements
 	// --config NAME resolves to {config_dir}/{name}.yml
 	config, err := LoadConfigFromProfile(*configFlag)
 	if err != nil {
 		return err
 	}
 
-	// Get token using priority order per AI.md line 43367-43372
+	// Get token using priority order per AI.md requirements
 	// 1. --token flag, 2. --token-file, 3. WEATHER_TOKEN env, 4. config, 5. token file
 	config.Auth.Token = GetToken(*tokenFlag, *tokenFileFlag, config)
 
@@ -220,7 +220,7 @@ func Execute() error {
 	}
 
 	// Detect mode automatically
-	// Per AI.md PART 33: Mode is auto-detected, NEVER use --tui/--cli/--gui flags
+	// Per AI.md requirements: Mode is auto-detected, NEVER use --tui/--cli/--gui flags
 	mode, modeErr := resolveDisplayMode(flagSet.Args(), config.Display.Mode, display.DetectDisplayEnv())
 	if modeErr != nil {
 		return modeErr
@@ -235,7 +235,7 @@ func Execute() error {
 	// Handle based on mode
 	switch mode {
 	case "tui":
-		// Per AI.md PART 33: Check for first-run setup
+		// Per AI.md requirements: Check for first-run setup
 		if !serverResolved {
 			return runSetupWizard(config)
 		}
@@ -317,7 +317,7 @@ func normalizeClientUpdateArgs(args []string) []string {
 }
 
 // detectMode determines if we should use TUI or CLI mode
-// Per AI.md PART 33: Mode is auto-detected, NEVER implement --tui flag
+// Per AI.md requirements: Mode is auto-detected, NEVER implement --tui flag
 func detectMode(args []string) string {
 	mode, err := resolveDisplayMode(args, "auto", display.DetectDisplayEnv())
 	if err != nil {
@@ -368,7 +368,7 @@ func handleCommand(config *CLIConfig, args []string, binaryName string) error {
 	commandArgs := args[1:]
 
 	// Route to appropriate command handler
-	// Per AI.md PART 33: No "tui" subcommand - TUI is auto-launched when no args
+	// Per AI.md requirements: No "tui" subcommand - TUI is auto-launched when no args
 	switch command {
 	case "config":
 		return handleConfigCommand(commandArgs, binaryName)
@@ -398,7 +398,7 @@ func handleCommand(config *CLIConfig, args []string, binaryName string) error {
 }
 
 // printUsage prints the usage information
-// Per AI.md PART 33 line 9551: Shows actual binary name
+// Per AI.md requirements: Shows actual binary name
 func printUsage(binaryName string) {
 	fmt.Printf("%s - Weather CLI\n", binaryName)
 	fmt.Println()
@@ -459,7 +459,7 @@ func printUsage(binaryName string) {
 	fmt.Println()
 }
 
-// printVersion prints version information per AI.md PART 16
+// printVersion prints version information per AI.md requirements
 func printVersion(binaryName string) error {
 	commit := strings.TrimSpace(CommitID)
 	if len(commit) > 7 {

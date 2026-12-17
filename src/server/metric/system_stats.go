@@ -1,4 +1,4 @@
-// Platform-independent shapes for the system statistics AI.md PART 21's
+// Platform-independent shapes for the system statistics AI.md requirements's
 // include_system metrics need. Each supported platform supplies its own reader;
 // unsupported platforms return errStatsUnsupported and the collector skips the
 // affected metric family rather than reporting a wrong value.

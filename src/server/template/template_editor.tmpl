@@ -1,17 +1,15 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
+
+
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
 {{- $apiPath := "/api/v1/server/administration" -}}
 {{- if .admin_api_path}}{{$apiPath = .admin_api_path}}{{end -}}
-  <div class="admin-header">
-    <h1>{{t $lang "admin.templates.title"}}</h1>
-    <p class="admin-page-intro">{{t $lang "admin.templates.intro"}}</p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.templates.title"}}</h1><p class="page-lead">{{t $lang "admin.templates.intro"}}</p></header>
 
-  <section class="admin-section" aria-labelledby="templates-list-heading">
+  <section class="section-card" aria-labelledby="templates-list-heading">
     <div class="section-header">
       <h2 id="templates-list-heading" class="section-header-title">{{t $lang "admin.templates.list_heading"}}</h2>
     </div>
@@ -19,11 +17,11 @@
       <p class="empty-state-icon" aria-hidden="true">&#128196;</p>
       <h3 class="empty-state-title">{{t $lang "admin.templates.empty_title"}}</h3>
       <p class="empty-state-message">{{t $lang "admin.templates.empty_message"}}</p>
-      <a class="btn btn-primary" href="{{$ap}}/email/templates">{{t $lang "admin.templates.empty_action"}}</a>
+      <a class="btn btn-primary" href="{{path (printf "%s/email/templates" $ap)}}">{{t $lang "admin.templates.empty_action"}}</a>
     </div>
   </section>
 
-  <section class="admin-section" aria-labelledby="templates-endpoints-heading">
+  <section class="section-card" aria-labelledby="templates-endpoints-heading">
     <div class="section-header">
       <h2 id="templates-endpoints-heading" class="section-header-title">{{t $lang "admin.templates.endpoints_heading"}}</h2>
     </div>
@@ -49,7 +47,7 @@
     </dl>
   </section>
 
-  <section class="admin-section" aria-labelledby="templates-fields-heading">
+  <section class="section-card" aria-labelledby="templates-fields-heading">
     <div class="section-header">
       <h2 id="templates-fields-heading" class="section-header-title">{{t $lang "admin.templates.fields_heading"}}</h2>
     </div>
@@ -163,4 +161,4 @@
       </p>
     </div>
   </section>
-{{template "admin_footer" .}}
+{{end}}

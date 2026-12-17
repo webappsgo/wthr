@@ -3,6 +3,8 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -421,9 +423,16 @@ func TestTUIModelView(t *testing.T) {
 
 	t.Run("menu view", func(t *testing.T) {
 		m := newTUIModel(config)
+		m.sizeMode = terminal.SizeModeMinimal
 		view := m.View()
 		if !strings.Contains(view, "Current Weather") {
 			t.Error("expected menu items in view")
+		}
+		if !strings.Contains(view, tuiTitle()) || !strings.Contains(view, filepath.Base(os.Args[0])) || !strings.Contains(view, Version) {
+			t.Error("expected the TUI title bar to show the actual binary name and version")
+		}
+		if !strings.Contains(view, config.GetPrimaryServer()) {
+			t.Error("expected the TUI title bar to show its server")
 		}
 	})
 

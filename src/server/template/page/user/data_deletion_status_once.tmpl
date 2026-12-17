@@ -1,11 +1,14 @@
-{{define "page/user/data_deletion_status_once.tmpl"}}
-<main id="main-content" class="site-main page-user-data">
-  <div class="container container-md">
-  <h1>Deletion request queued</h1>
-  <p>Save this status capability now. It is shown only once and is required to check the request after your account is deleted.</p>
-  <p><code>{{.status_capability}}</code></p>
-  <p>Request ID: <code>{{.request.ID}}</code></p>
-  <a href="/users/data/export">Return to your data requests</a>
+{{define "content"}}
+
+  <div class="container container-md stack">
+    <header class="page-header"><h1 class="page-title">{{t .server.Lang "user.data_status.queued_title"}}</h1></header>
+    <section class="section-card stack" aria-labelledby="deletion-status-heading">
+      <h2 id="deletion-status-heading" class="section-card-title">{{t .server.Lang "user.data_status.save_heading"}}</h2>
+      <p>{{t .server.Lang "user.data_status.queued_message"}}</p>
+      <p><code class="api-token">{{.status_capability}}</code></p>
+      <p>{{t .server.Lang "user.data_status.request_id"}}: <code class="uuid">{{.request.ID}}</code></p>
+      <a class="btn btn-secondary" href="{{path "/users/data/export"}}">{{t .server.Lang "user.data_status.return"}}</a>
+    </section>
   </div>
-</main>
+
 {{end}}

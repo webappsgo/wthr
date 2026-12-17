@@ -1,6 +1,5 @@
-{{template "head" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
+{{define "content"}}
+
   <div class="container container-md">
 
 
@@ -27,7 +26,7 @@
 {{end}}
 
 <header class="page-header">
-    <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/earthquakes">{{t .server.Lang "earthquake.detail_back_link"}}</a></nav>
+    <nav class="breadcrumb" aria-label="{{t .server.Lang "aria.breadcrumb"}}"><a class="nav-link" href="{{path "/earthquakes"}}">{{t .server.Lang "earthquake.detail_back_link"}}</a></nav>
     <h1 class="page-title">{{.Earthquake.Place}}</h1>
 </header>
 
@@ -138,7 +137,5 @@
 
 
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

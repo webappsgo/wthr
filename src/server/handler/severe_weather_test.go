@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,47 @@ func newSevereWeatherTestContext(target string) (*http.Request, *httptest.Respon
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, target, nil)
 	return req, w
+}
+
+func TestSevereWeatherAlertResponseKeepsTypedGeoJSONAndParameters(t *testing.T) {
+	alert := service.Alert{
+		Parameters: map[string]interface{}{
+			"VTEC":      []interface{}{"/O.NEW.KOKX.TO.W.0001.240101T1200Z/"},
+			"certainty": "Observed",
+		},
+		Geometry: map[string]interface{}{
+			"type":        "Polygon",
+			"coordinates": []interface{}{[]interface{}{[]interface{}{-74.0, 40.0}, []interface{}{-73.0, 41.0}}},
+		},
+	}
+
+	response := severeWeatherAlertResponse(alert)
+	if got := response.Parameters["VTEC"]; len(got) != 1 || got[0] != "/O.NEW.KOKX.TO.W.0001.240101T1200Z/" {
+		t.Fatalf("VTEC parameters = %#v", got)
+	}
+	if got := response.Parameters["certainty"]; len(got) != 1 || got[0] != "Observed" {
+		t.Fatalf("certainty parameters = %#v", got)
+	}
+	if response.Geometry == nil || response.Geometry.Type != "Polygon" {
+		t.Fatalf("geometry = %#v, want typed Polygon", response.Geometry)
+	}
+
+	encoded, err := json.Marshal(response)
+	if err != nil {
+		t.Fatalf("marshal typed alert: %v", err)
+	}
+	var decoded map[string]interface{}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("decode typed alert: %v", err)
+	}
+	geometry := decoded["geometry"].(map[string]interface{})
+	coordinates := geometry["coordinates"].([]interface{})
+	polygon := coordinates[0].([]interface{})
+	point := polygon[0].([]interface{})
+	if point[0] != -74.0 || point[1] != 40.0 {
+		t.Fatalf("GeoJSON coordinates = %#v, want numeric coordinate arrays", coordinates)
+	}
+	var _ = response
 }
 
 // GetSevereWeatherData short-circuits with an error when the handler or its

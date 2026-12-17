@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/common/display"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -146,7 +148,7 @@ func (h *EarthquakeHandler) HandleEarthquakes(w http.ResponseWriter, r *http.Req
 	earthquakes, err := h.earthquakeService.GetEarthquakesContext(r.Context(), feedType)
 	if err != nil {
 		logEarthquakeServiceError("load feed", err)
-		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", PublicTemplateData(r, map[string]interface{}{
 			"error": Translate(r, "errors.internal_error"),
 		}))
 		return
@@ -168,13 +170,14 @@ func (h *EarthquakeHandler) HandleEarthquakes(w http.ResponseWriter, r *http.Req
 	hostInfo := util.GetHostInfo(r)
 
 	// Render earthquake page
-	middleware.RenderHTML(w, r, http.StatusOK, "page/earthquake.tmpl", util.TemplateData(r, map[string]interface{}{
+	middleware.RenderHTML(w, r, http.StatusOK, "page/earthquake.tmpl", PublicTemplateData(r, map[string]interface{}{
 		"Earthquakes":     earthquakes.Earthquakes,
 		"Metadata":        earthquakes.Metadata,
 		"FeedType":        feedType,
 		"SortBy":          sortBy,
 		"CenterLat":       centerLat,
 		"CenterLon":       centerLon,
+		"MapData":         earthquakeMapJSON(centerLat, centerLon, false, earthquakes.Earthquakes),
 		"HasUserLocation": hasUserLocation,
 		"HostInfo":        hostInfo,
 	}))
@@ -223,8 +226,8 @@ func (h *EarthquakeHandler) HandleEarthquakesByLocation(w http.ResponseWriter, r
 	clientIP := util.TrustedGetClientIP(r)
 	coords, err := h.weatherService.ParseAndResolveLocation(locationInput, clientIP, r.Context())
 	if err != nil {
-		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
-			"error": "Location not found: " + locationInput,
+		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/error.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"error": Translate(r, "errors.server.location_not_found") + locationInput,
 		}))
 		return
 	}
@@ -245,7 +248,7 @@ func (h *EarthquakeHandler) HandleEarthquakesByLocation(w http.ResponseWriter, r
 	)
 	if err != nil {
 		logEarthquakeServiceError("load location feed", err)
-		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", PublicTemplateData(r, map[string]interface{}{
 			"error": Translate(r, "errors.internal_error"),
 		}))
 		return
@@ -278,7 +281,7 @@ func (h *EarthquakeHandler) HandleEarthquakesByLocation(w http.ResponseWriter, r
 	}
 
 	// Render earthquake page
-	middleware.RenderHTML(w, r, http.StatusOK, "page/earthquake.tmpl", util.TemplateData(r, map[string]interface{}{
+	middleware.RenderHTML(w, r, http.StatusOK, "page/earthquake.tmpl", PublicTemplateData(r, map[string]interface{}{
 		"Earthquakes":     earthquakes.Earthquakes,
 		"Metadata":        earthquakes.Metadata,
 		"FeedType":        feedType,
@@ -288,9 +291,39 @@ func (h *EarthquakeHandler) HandleEarthquakesByLocation(w http.ResponseWriter, r
 		"Radius":          radius,
 		"CenterLat":       enhanced.Latitude,
 		"CenterLon":       enhanced.Longitude,
+		"MapData":         earthquakeMapJSON(enhanced.Latitude, enhanced.Longitude, true, earthquakes.Earthquakes),
 		"HasUserLocation": true,
 		"HostInfo":        hostInfo,
 	}))
+}
+
+func earthquakeMapJSON(centerLat, centerLon float64, hasLocation bool, earthquakes []service.Earthquake) string {
+	type mapEarthquake struct {
+		Latitude  float64 `json:"lat"`
+		Longitude float64 `json:"lng"`
+		Magnitude float64 `json:"mag"`
+		Place     string  `json:"place"`
+		Time      string  `json:"time"`
+		Depth     float64 `json:"depth"`
+		Tsunami   bool    `json:"tsunami"`
+		URL       string  `json:"url"`
+	}
+	markers := make([]mapEarthquake, 0, len(earthquakes))
+	for _, earthquake := range earthquakes {
+		markers = append(markers, mapEarthquake{
+			Latitude: earthquake.Latitude, Longitude: earthquake.Longitude,
+			Magnitude: earthquake.Magnitude, Place: earthquake.Place,
+			Time:  earthquake.Time.UTC().Format(time.RFC3339Nano),
+			Depth: earthquake.Depth, Tsunami: earthquake.Tsunami != 0, URL: earthquake.URL,
+		})
+	}
+	data, _ := json.Marshal(struct {
+		CenterLat   float64         `json:"centerLat"`
+		CenterLon   float64         `json:"centerLon"`
+		HasLocation bool            `json:"hasLocation"`
+		Earthquakes []mapEarthquake `json:"earthquakes"`
+	}{centerLat, centerLon, hasLocation, markers})
+	return string(data)
 }
 
 func validEarthquakeFeed(feedType string) bool {
@@ -330,7 +363,7 @@ func (h *EarthquakeHandler) HandleEarthquakeAPI(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	RespondNegotiatedData(w, r, http.StatusOK, earthquakes)
+	RespondNegotiatedData(w, r, http.StatusOK, earthquakeCollectionResponse(earthquakes))
 }
 
 // HandleEarthquakeByIDAPI serves JSON data for a specific earthquake by ID
@@ -381,10 +414,41 @@ func (h *EarthquakeHandler) HandleEarthquakeByIDAPI(w http.ResponseWriter, r *ht
 		return
 	}
 
-	RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{
-		"ok":         true,
-		"earthquake": earthquake,
+	RespondNegotiatedData(w, r, http.StatusOK, route.EarthquakeResponse{
+		OK:         true,
+		Earthquake: earthquakeResponse(*earthquake),
 	})
+}
+
+func earthquakeCollectionResponse(collection *service.EarthquakeCollection) route.EarthquakeCollection {
+	response := route.EarthquakeCollection{
+		Earthquakes: make([]route.Earthquake, 0, len(collection.Earthquakes)),
+		Metadata: route.EarthquakeMetadata{
+			Generated: collection.Metadata.Generated,
+			URL:       collection.Metadata.URL,
+			Title:     collection.Metadata.Title,
+			Count:     collection.Metadata.Count,
+			Status:    collection.Metadata.Status,
+			API:       collection.Metadata.API,
+		},
+	}
+	for _, earthquake := range collection.Earthquakes {
+		response.Earthquakes = append(response.Earthquakes, earthquakeResponse(earthquake))
+	}
+	return response
+}
+
+func earthquakeResponse(earthquake service.Earthquake) route.Earthquake {
+	return route.Earthquake{
+		ID: earthquake.ID, Magnitude: earthquake.Magnitude, Place: earthquake.Place,
+		Time: earthquake.Time, Latitude: earthquake.Latitude, Longitude: earthquake.Longitude,
+		Depth: earthquake.Depth, Type: earthquake.Type, URL: earthquake.URL,
+		Tsunami: earthquake.Tsunami, Status: earthquake.Status, Alert: earthquake.Alert,
+		Felt: earthquake.Felt, CDI: earthquake.CDI, MMI: earthquake.MMI,
+		MagnitudeType: earthquake.MagnitudeType, Network: earthquake.Network,
+		UpdatedTime: earthquake.UpdatedTime, Distance: earthquake.Distance,
+		DistanceFmt: earthquake.DistanceFmt,
+	}
 }
 
 // HandleEarthquakeDetail serves detailed information for a specific earthquake
@@ -442,8 +506,8 @@ func (h *EarthquakeHandler) HandleEarthquakeDetail(w http.ResponseWriter, r *htt
 
 	if earthquake == nil {
 		if util.IsBrowser(r) {
-			middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
-				"error": "Earthquake not found",
+			middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", PublicTemplateData(r, map[string]interface{}{
+				"error": Translate(r, "errors.server.earthquake_not_found"),
 			}))
 		} else {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -467,7 +531,7 @@ func (h *EarthquakeHandler) HandleEarthquakeDetail(w http.ResponseWriter, r *htt
 		// Browser output
 		hostInfo := util.GetHostInfo(r)
 		title := fmt.Sprintf("Earthquake Detail · %s", earthquake.Place)
-		middleware.RenderHTML(w, r, http.StatusOK, "page/earthquake_detail.tmpl", util.TemplateData(r, map[string]interface{}{
+		middleware.RenderHTML(w, r, http.StatusOK, "page/earthquake_detail.tmpl", PublicTemplateData(r, map[string]interface{}{
 			"Earthquake": earthquake,
 			"HostInfo":   hostInfo,
 			"title":      title,

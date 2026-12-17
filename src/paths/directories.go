@@ -19,13 +19,13 @@ type AppDirectories struct {
 	Log string
 	// Cache directory
 	Cache string
-	// Backup directory (AI.md PART 8 GetBackupDir); {data_dir}/backup when empty
+	// Backup directory (AI.md requirements GetBackupDir); {data_dir}/backup when empty
 	Backup string
 	// SQLite database directory; {data_dir}/db when empty
 	Database string
 }
 
-// DefaultDirectories returns the platform directories of AI.md PART 4 for one organization
+// DefaultDirectories returns the platform directories of AI.md requirements for one organization
 // and project name. systemMode selects the privileged table (root, Administrator or a
 // service) over the user table; home and env are the user's home directory and an
 // environment lookup. Backup and Database are left empty: they depend on the host.
@@ -106,7 +106,7 @@ func windowsEnvDir(env func(string) string, key, fallback string) string {
 	return fallback
 }
 
-// SystemBackupDir is the system-level backup directory of this platform (AI.md PART 8).
+// SystemBackupDir is the system-level backup directory of this platform (AI.md requirements).
 func SystemBackupDir(goos string, env func(string) string, org, name string) string {
 	switch goos {
 	case "darwin":
@@ -121,7 +121,7 @@ func SystemBackupDir(goos string, env func(string) string, org, name string) str
 }
 
 // userBackupDir is the user-level backup directory. It is for user mode only: after a
-// privilege drop $HOME belongs to the service account (AI.md PART 8 GetBackupDir).
+// privilege drop $HOME belongs to the service account (AI.md requirements GetBackupDir).
 func userBackupDir(goos, home string, env func(string) string, org, name string) string {
 	switch goos {
 	case "darwin":
@@ -153,7 +153,7 @@ func IsDirWritable(dir string) bool {
 	return true
 }
 
-// ResolveBackupDir picks the backup directory (AI.md PART 8 GetBackupDir): BACKUP_DIR, then
+// ResolveBackupDir picks the backup directory (AI.md requirements GetBackupDir): BACKUP_DIR, then
 // the system backup directory when writable, then {data_dir}/backup in system mode (never a
 // $HOME path) or the user backup directory in user mode.
 func ResolveBackupDir(goos string, systemMode bool, home string, env func(string) string, writable func(string) bool, org, name, dataDir string) string {
@@ -187,7 +187,7 @@ func ResolveDatabaseDir(env func(string) string, inContainer bool, dataDir strin
 }
 
 // GetAppDirectories returns the application directories for this host: the platform table
-// of AI.md PART 4 for the mode decided at process start, then the CONFIG_DIR, DATA_DIR,
+// of AI.md requirements for the mode decided at process start, then the CONFIG_DIR, DATA_DIR,
 // CACHE_DIR, LOG_DIR, DATABASE_DIR and BACKUP_DIR overrides (the --config, --data, --cache,
 // --log and --backup flags set the same variables).
 func GetAppDirectories() (*AppDirectories, error) {
@@ -217,7 +217,7 @@ func GetAppDirectories() (*AppDirectories, error) {
 }
 
 // CreateDirectories creates all required directories with appropriate permissions
-// AI.md PART 7: Permissions - root: 0755, user: 0700
+// AI.md requirements: Permissions - root: 0755, user: 0700
 func CreateDirectories(paths *AppDirectories) error {
 	dirs := []string{
 		paths.Config,
@@ -282,7 +282,7 @@ func GetBackupPath(paths *AppDirectories) string {
 	return filepath.Join(paths.Data, "backup")
 }
 
-// GetCertsPath returns the full path to the SSL directory, {config_dir}/ssl (AI.md PART 15)
+// GetCertsPath returns the full path to the SSL directory, {config_dir}/ssl (AI.md requirements)
 func GetCertsPath(paths *AppDirectories) string {
 	return filepath.Join(paths.Config, "ssl")
 }
@@ -311,13 +311,20 @@ func GetWeatherCachePath(paths *AppDirectories) string {
 // Use this only for truly temporary files (should be cleaned up immediately)
 // For persistent cache, use Cache directory instead
 func GetTempPath() string {
-	return os.TempDir()
+	path, err := ProjectTempPath()
+	if err != nil {
+		return ""
+	}
+	return path
 }
 
 // GetTestAppDirectories returns directory paths for testing (uses temp directory)
 // This should be used by all tests to avoid polluting system directories
 func GetTestAppDirectories() (*AppDirectories, error) {
-	tempBase := filepath.Join(os.TempDir(), "webappsgo", "wthr-test")
+	tempBase, err := CreateTempRunDir()
+	if err != nil {
+		return nil, err
+	}
 
 	paths := &AppDirectories{
 		Config: filepath.Join(tempBase, "config"),

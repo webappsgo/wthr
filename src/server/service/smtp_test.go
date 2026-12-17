@@ -262,184 +262,58 @@ func TestSMTP_ListProvidersByCategory(t *testing.T) {
 	})
 }
 
-// TestSMTP_LoadConfig covers the AI.md PART 18 Environment Variable Priority
+// TestSMTP_LoadConfig covers the AI.md requirements Environment Variable Priority
 // table (SMTP_* env vars override stored config), the environment path when the
 // database has no value, and the defaults (port 587, from name "Weather") when
 // neither is set.
 func TestSMTP_LoadConfig(t *testing.T) {
-	t.Run("env var overrides the stored database value", func(t *testing.T) {
+	t.Run("init-only environment cannot override saved canonical settings", func(t *testing.T) {
 		db := setupSMTPServerDB(t)
 		wireSMTPGlobalDB(t, db)
 		t.Setenv("SMTP_HOST", "env-host.example")
-
-		svc := NewSMTPService(serviceStoreForDB(db))
-		if err := svc.saveSetting("smtp.host", "db-host.example"); err != nil {
-			t.Fatalf("saveSetting: %v", err)
-		}
-
-		if err := svc.LoadConfig(); err != nil {
-			t.Fatalf("LoadConfig() error = %v", err)
-		}
-		if svc.config.Host != "env-host.example" {
-			t.Errorf("Host = %q, want env-host.example (SMTP_HOST overrides stored config)", svc.config.Host)
-		}
-	})
-
-	t.Run("env var used when database has no value", func(t *testing.T) {
-		db := setupSMTPServerDB(t)
-		wireSMTPGlobalDB(t, db)
-		t.Setenv("SMTP_HOST", "env-host.example")
-		t.Setenv("SMTP_FROM_EMAIL", "env@example.com")
-
-		svc := NewSMTPService(serviceStoreForDB(db))
-		if err := svc.LoadConfig(); err != nil {
-			t.Fatalf("LoadConfig() error = %v", err)
-		}
-		if svc.config.Host != "env-host.example" {
-			t.Errorf("Host = %q, want env-host.example", svc.config.Host)
-		}
-		if svc.config.FromAddress != "env@example.com" {
-			t.Errorf("FromAddress = %q, want env@example.com", svc.config.FromAddress)
-		}
-	})
-
-	t.Run("all seven SMTP env vars override stored config", func(t *testing.T) {
-		db := setupSMTPServerDB(t)
-		wireSMTPGlobalDB(t, db)
-		t.Setenv("SMTP_HOST", "env.example.com")
 		t.Setenv("SMTP_PORT", "2525")
 		t.Setenv("SMTP_USERNAME", "env-user")
-		t.Setenv("SMTP_PASSWORD", "env-pass")
-		t.Setenv("SMTP_TLS", "true")
+		t.Setenv("SMTP_PASSWORD", "env-secret")
+		t.Setenv("SMTP_TLS", "tls")
 		t.Setenv("SMTP_FROM_NAME", "Env Name")
-		t.Setenv("SMTP_FROM_EMAIL", "env@example.com")
-
-		svc := NewSMTPService(serviceStoreForDB(db))
-		for key, value := range map[string]string{
-			"smtp.host":         "db.example.com",
-			"smtp.port":         "25",
-			"smtp.username":     "db-user",
-			"smtp.password":     "db-pass",
-			"smtp.use_tls":      "false",
-			"smtp.from_name":    "DB Name",
-			"smtp.from_address": "db@example.com",
+		t.Setenv("SMTP_FROM_EMAIL", "env@example.test")
+		for key, value := range map[string]any{
+			"notify.email.smtp_host": "saved.example", "notify.email.smtp_port": 587,
+			"notify.email.smtp_username": "saved-user", "notify.email.smtp_tls": "starttls",
+			"notify.email.from_name": "Saved Name", "notify.email.from_email": "saved@example.test",
 		} {
-			if err := svc.saveSetting(key, value); err != nil {
-				t.Fatalf("saveSetting(%q): %v", key, err)
+			if err := config.WriteSetting(key, value); err != nil {
+				t.Fatalf("write %s: %v", key, err)
 			}
 		}
-
-		if err := svc.LoadConfig(); err != nil {
-			t.Fatalf("LoadConfig() error = %v", err)
+		if err := config.WriteSecret("notify.email.smtp_password", "saved-secret"); err != nil {
+			t.Fatalf("write secret: %v", err)
 		}
-		if svc.config.Host != "env.example.com" {
-			t.Errorf("Host = %q, want env.example.com", svc.config.Host)
-		}
-		if svc.config.Port != "2525" {
-			t.Errorf("Port = %q, want 2525", svc.config.Port)
-		}
-		if svc.config.Username != "env-user" {
-			t.Errorf("Username = %q, want env-user", svc.config.Username)
-		}
-		if svc.config.Password != "env-pass" {
-			t.Errorf("Password = %q, want env-pass", svc.config.Password)
-		}
-		if !svc.config.UseTLS {
-			t.Error("UseTLS = false, want true (SMTP_TLS=true overrides stored false)")
-		}
-		if svc.config.FromName != "Env Name" {
-			t.Errorf("FromName = %q, want Env Name", svc.config.FromName)
-		}
-		if svc.config.FromAddress != "env@example.com" {
-			t.Errorf("FromAddress = %q, want env@example.com", svc.config.FromAddress)
-		}
-	})
-
-	t.Run("defaults applied when db and env are both empty", func(t *testing.T) {
-		db := setupSMTPServerDB(t)
-		wireSMTPGlobalDB(t, db)
-
 		svc := NewSMTPService(serviceStoreForDB(db))
 		if err := svc.LoadConfig(); err != nil {
 			t.Fatalf("LoadConfig() error = %v", err)
 		}
-		if svc.config.Host != "" {
-			t.Errorf("Host = %q, want empty", svc.config.Host)
-		}
-		if svc.config.Port != "587" {
-			t.Errorf("Port = %q, want default 587", svc.config.Port)
-		}
-		if svc.config.FromName != "Weather" {
-			t.Errorf("FromName = %q, want default Weather", svc.config.FromName)
+		if got := svc.config; got.Host != "saved.example" || got.Port != "587" || got.Username != "saved-user" || got.Password != "saved-secret" || got.TLSMode != "starttls" || got.FromName != "Saved Name" || got.FromAddress != "saved@example.test" {
+			t.Errorf("saved SMTP configuration was overridden by init-only environment: %+v", got)
 		}
 	})
 
-	t.Run("stored booleans accept the config.ParseBool truthy word list", func(t *testing.T) {
+	t.Run("defaults use canonical SMTP defaults", func(t *testing.T) {
 		db := setupSMTPServerDB(t)
 		wireSMTPGlobalDB(t, db)
-
-		svc := NewSMTPService(serviceStoreForDB(db))
-		if err := svc.saveSetting("smtp.enabled", "yes"); err != nil {
-			t.Fatalf("saveSetting smtp.enabled: %v", err)
-		}
-		if err := svc.saveSetting("smtp.use_tls", "true"); err != nil {
-			t.Fatalf("saveSetting: %v", err)
-		}
-		if err := svc.saveSetting("smtp.auto_enable", "yes"); err != nil {
-			t.Fatalf("saveSetting: %v", err)
-		}
-		if err := svc.LoadConfig(); err != nil {
-			t.Fatalf("LoadConfig() error = %v", err)
-		}
-		if !svc.config.Enabled {
-			t.Error("Enabled = false, want true for stored value \"yes\"")
-		}
-		if !svc.config.UseTLS {
-			t.Error("UseTLS = false, want true for stored value \"true\"")
-		}
-		if !svc.config.AutoEnable {
-			t.Error("AutoEnable = false, want true for stored value \"yes\"")
-		}
-	})
-
-	t.Run("stored booleans accept the config.ParseBool falsy word list", func(t *testing.T) {
-		db := setupSMTPServerDB(t)
-		wireSMTPGlobalDB(t, db)
-
-		svc := NewSMTPService(serviceStoreForDB(db))
-		if err := svc.saveSetting("smtp.use_tls", "off"); err != nil {
-			t.Fatalf("saveSetting: %v", err)
-		}
-		if err := svc.saveSetting("smtp.auto_enable", "no"); err != nil {
-			t.Fatalf("saveSetting: %v", err)
-		}
-		if err := svc.LoadConfig(); err != nil {
-			t.Fatalf("LoadConfig() error = %v", err)
-		}
-		if svc.config.UseTLS {
-			t.Error("UseTLS = true, want false for stored value \"off\"")
-		}
-		if svc.config.AutoEnable {
-			t.Error("AutoEnable = true, want false for stored value \"no\"")
-		}
-	})
-
-	t.Run("empty stored booleans fall back to false", func(t *testing.T) {
-		db := setupSMTPServerDB(t)
-		wireSMTPGlobalDB(t, db)
-
+		t.Setenv("SMTP_HOST", "")
+		t.Setenv("SMTP_PORT", "")
+		t.Setenv("SMTP_USERNAME", "")
+		t.Setenv("SMTP_PASSWORD", "")
+		t.Setenv("SMTP_TLS", "")
+		t.Setenv("SMTP_FROM_NAME", "")
+		t.Setenv("SMTP_FROM_EMAIL", "")
 		svc := NewSMTPService(serviceStoreForDB(db))
 		if err := svc.LoadConfig(); err != nil {
 			t.Fatalf("LoadConfig() error = %v", err)
 		}
-		if svc.config.UseTLS {
-			t.Error("UseTLS = true, want false when no stored value exists")
-		}
-		if svc.config.AutoEnable {
-			t.Error("AutoEnable = true, want false when no stored value exists")
-		}
-		if svc.config.Enabled {
-			t.Error("Enabled = true, want false when no stored value exists")
+		if svc.config.Host != "" || svc.config.Port != "587" || svc.config.TLSMode != "auto" {
+			t.Errorf("SMTP defaults = %+v", svc.config)
 		}
 	})
 }
@@ -473,7 +347,7 @@ func TestPrivateSMTPAddress(t *testing.T) {
 // TestSMTP_IsEnabled covers the happy path (host+from address configured and
 // a live handshake verified), the false path when unconfigured, and confirms
 // IsEnabled triggers an implicit LoadConfig when config has never been loaded.
-// AI.md PART 18: "SMTP configured and working" is the only enabling state, so a
+// AI.md requirements: "SMTP configured and working" is the only enabling state, so a
 // configured-but-unverified host must still report false.
 func TestSMTP_IsEnabled(t *testing.T) {
 	t.Run("false when never configured", func(t *testing.T) {
@@ -575,6 +449,7 @@ func TestSMTP_VerifyConfiguredConnection(t *testing.T) {
 		wireSMTPGlobalDB(t, db)
 
 		svc := NewSMTPService(serviceStoreForDB(db))
+		svc.detectSMTP = func() (string, int) { return "", 0 }
 		if err := svc.VerifyConfiguredConnection(); err != nil {
 			t.Errorf("VerifyConfiguredConnection() error = %v, want nil for an unconfigured host", err)
 		}
@@ -604,7 +479,7 @@ func TestSMTP_TestConnection(t *testing.T) {
 		}
 	})
 
-	// AI.md PART 18 requires a real EHLO handshake, not a bare TCP connect,
+	// AI.md requirements requires a real EHLO handshake, not a bare TCP connect,
 	// so the success path must run against a responder that actually answers
 	// with a 220 greeting and a 2xx EHLO reply.
 	t.Run("plain connection to a live SMTP responder succeeds", func(t *testing.T) {
@@ -673,7 +548,7 @@ func TestSMTP_SendEmail_NotConfigured(t *testing.T) {
 func TestSMTP_SendEmail_HappyPath(t *testing.T) {
 	host, port, resultCh := startFakeSMTPResponder(t, "")
 
-	// verified records the working handshake AI.md PART 18 requires before
+	// verified records the working handshake AI.md requirements requires before
 	// any email is attempted; the fake responder is that live server.
 	svc := &SMTPService{verified: true, config: &SMTPConfig{
 		Host:        host,
@@ -746,7 +621,7 @@ func TestSMTP_SendTestEmail(t *testing.T) {
 	host, port, resultCh := startFakeSMTPResponder(t, "")
 
 	// verified is set because the local responder answers the real handshake
-	// AI.md PART 18 requires before any send is attempted.
+	// AI.md requirements requires before any send is attempted.
 	svc := &SMTPService{verified: true, config: &SMTPConfig{
 		Host:        host,
 		Port:        port,
@@ -904,5 +779,41 @@ func TestSMTPService_NilInjectedDBFallsBackToGlobal(t *testing.T) {
 	}
 	if got := svc.GetConfig().Host; got != "global.example" {
 		t.Errorf("expected file-backed SMTP host, got %q", got)
+	}
+}
+
+func TestSMTPCanonicalSettingsAndEphemeralAutoDetection(t *testing.T) {
+	serverDB := setupSMTPServerDB(t)
+	svc := NewSMTPService(serviceStoreForDB(serverDB))
+	if err := config.WriteSetting("notify.email.smtp_port", 587); err != nil {
+		t.Fatalf("write SMTP port: %v", err)
+	}
+	if err := config.WriteSecret("notify.email.smtp_password", "canonical-secret"); err != nil {
+		t.Fatalf("write SMTP password: %v", err)
+	}
+	svc.detectSMTP = func() (string, int) { return "127.0.0.1", 2525 }
+	if err := svc.LoadConfig(); err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if found, err := svc.AutoDetect(); err != nil || !found {
+		t.Fatalf("AutoDetect() = %t, %v", found, err)
+	}
+	if got := svc.GetConfig().Host; got != "127.0.0.1" {
+		t.Fatalf("detected host = %q", got)
+	}
+	if got := svc.GetConfig().Password; got != "canonical-secret" {
+		t.Fatal("canonical SMTP secret was not loaded")
+	}
+	if _, exists, err := config.ReadSetting("notify.email.smtp_host"); err != nil || exists {
+		t.Fatalf("auto-detection persisted its host: exists=%t, err=%v", exists, err)
+	}
+	if _, exists, err := config.ReadSetting("smtp.enabled"); err != nil || exists {
+		t.Fatalf("auto-detection persisted an enabled flag: exists=%t, err=%v", exists, err)
+	}
+	if err := svc.LoadConfig(); err != nil {
+		t.Fatalf("reload after detection: %v", err)
+	}
+	if got := svc.GetConfig().Host; got != "127.0.0.1" || !svc.IsEnabled() {
+		t.Fatalf("process-local detected relay was lost on reload: host=%q enabled=%t", got, svc.IsEnabled())
 	}
 }

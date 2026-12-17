@@ -15,7 +15,7 @@ var devOnlyTLDs = map[string]bool{
 	"corp": true, "private": true,
 }
 
-// IsValidHost validates a fully qualified domain name (TEMPLATE.md compliant)
+// IsValidHost validates a fully qualified domain name (AI.md compliant)
 // devMode: true for development mode, false for production
 // projectName: project name for dynamic dev TLD validation (e.g., "weather")
 func IsValidHost(host string, devMode bool, projectName string) bool {

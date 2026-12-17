@@ -11,7 +11,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 )
 
-// Version information (set via ldflags during build per AI.md PART 6)
+// Version information (set via ldflags during build per AI.md requirements)
 var (
 	Version   = "dev"
 	BuildDate = "unknown"
@@ -40,7 +40,7 @@ type CLI struct {
 func NewCLI() *CLI {
 	return &CLI{
 		commands: make(map[string]*Command),
-		// AI.md PART 8: usage/error output must carry the actual (possibly
+		// AI.md requirements: usage/error output must carry the actual (possibly
 		// renamed) binary name, never a hardcoded project name
 		flags: flag.NewFlagSet(filepath.Base(os.Args[0]), flag.ExitOnError),
 	}
@@ -133,12 +133,12 @@ func commandWithArgs(command string, args []string) []string {
 	return append(result, args...)
 }
 
-// ShowHelp displays help information per AI.md PART 8 spec
-// AI.md PART 8: Must show actual binary name (if renamed)
+// ShowHelp displays help information per AI.md requirements spec
+// AI.md requirements: Must show actual binary name (if renamed)
 func (c *CLI) ShowHelp() {
 	binaryName := filepath.Base(os.Args[0])
 
-	// AI.md PART 8 line 8558: First line format
+	// AI.md requirements: First line format
 	fmt.Printf(T("cli.help.title")+"\n", binaryName, Version)
 	fmt.Println()
 
@@ -191,7 +191,7 @@ func (c *CLI) ShowHelp() {
 	fmt.Printf(T("cli.help.footer")+"\n", binaryName)
 }
 
-// shortCommit returns the first 7 characters of a commit id (AI.md PART 8 "--version Output")
+// shortCommit returns the first 7 characters of a commit id (AI.md requirements "--version Output")
 func shortCommit(commit string) string {
 	commit = strings.TrimSpace(commit)
 	if len(commit) > 7 {
@@ -200,7 +200,7 @@ func shortCommit(commit string) string {
 	return commit
 }
 
-// ShowVersion displays version information per AI.md PART 8 "--version Output"
+// ShowVersion displays version information per AI.md requirements "--version Output"
 // AI.md: Must show actual binary name (if renamed)
 // Format per spec:
 //
@@ -210,10 +210,10 @@ func shortCommit(commit string) string {
 //	OS/Arch: {os}/{arch}
 func (c *CLI) ShowVersion() {
 	binaryName := filepath.Base(os.Args[0])
-	fmt.Printf(T("cli.version.name_version")+"\n", binaryName, Version, shortCommit(CommitID))
-	fmt.Printf(T("cli.version.built")+"\n", BuildDate)
-	fmt.Printf(T("cli.version.go")+"\n", runtime.Version())
-	fmt.Printf(T("cli.version.os_arch")+"\n", runtime.GOOS, runtime.GOARCH)
+	fmt.Printf(T("cli.version.name_version"), binaryName, Version, shortCommit(CommitID))
+	fmt.Printf(T("cli.version.built"), BuildDate)
+	fmt.Printf(T("cli.version.go"), runtime.Version())
+	fmt.Printf(T("cli.version.os_arch"), runtime.GOOS, runtime.GOARCH)
 }
 
 // GetFlag returns a flag value

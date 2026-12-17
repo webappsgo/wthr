@@ -32,6 +32,26 @@ func testI2PConfig() *config.I2PConfig {
 	}
 }
 
+func TestI2PLifecycleStateUsesSafeLifecycleValues(t *testing.T) {
+	if got := (&I2PManager{config: &config.I2PConfig{Enabled: false}}).LifecycleState(); got != "disabled" {
+		t.Fatalf("disabled I2P lifecycle = %q, want disabled", got)
+	}
+	if got := (&I2PManager{config: testI2PConfig(), building: true, starting: true}).LifecycleState(); got != "building" {
+		t.Fatalf("building I2P lifecycle = %q, want building", got)
+	}
+	if got := (&I2PManager{config: testI2PConfig(), starting: true}).LifecycleState(); got != "starting" {
+		t.Fatalf("starting I2P lifecycle = %q, want starting", got)
+	}
+	if got := (&I2PManager{config: testI2PConfig(), lastErr: errI2PNoProvider}).LifecycleState(); got != "no_provider" {
+		t.Fatalf("missing I2P provider lifecycle = %q, want no_provider", got)
+	}
+	failedProviderConfig := testI2PConfig()
+	failedProviderConfig.Binary, _ = os.Executable()
+	if got := (&I2PManager{config: failedProviderConfig, lastErr: errors.New("private provider failure")}).LifecycleState(); got != "error" {
+		t.Fatalf("failed I2P lifecycle = %q, want error", got)
+	}
+}
+
 // TestI2P_B32Address covers the .b32.i2p derivation against known SHA-256
 // vectors: unpadded base32 of the digest, lowercased, plus the suffix.
 func TestI2P_B32Address(t *testing.T) {

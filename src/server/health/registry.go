@@ -1,5 +1,5 @@
 // Package health holds the dataset and dependency check registry required by
-// AI.md PART 13: each data set registers itself once and the health response
+// AI.md requirements: each data set registers itself once and the health response
 // iterates the registry, so adding a data set never edits the health handler.
 package health
 
@@ -89,14 +89,14 @@ func Results() []Result {
 	return out
 }
 
-// Worst reports the status contribution of the dataset checks: unhealthy when
-// a critical check is degraded or in error, degraded when any other check is.
+// Worst reports unhealthy only for an error in a critical dataset; every other
+// non-OK dataset state degrades the service.
 func Worst() (unhealthy, degraded bool) {
 	for _, r := range Results() {
 		if r.Status == StatusOK {
 			continue
 		}
-		if r.Critical {
+		if r.Status == StatusError && r.Critical {
 			unhealthy = true
 		} else {
 			degraded = true

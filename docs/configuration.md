@@ -1772,7 +1772,7 @@ Editable in the admin panel (Settings and Security sections); stored with the ot
 | Setting | Default | Purpose |
 |---------|---------|---------|
 | `web.security.report_url` | empty | Primary `Contact` line of security.txt, usually the repository's private vulnerability reporting URL |
-| `web.security.keyservers` | `https://keys.openpgp.org` | Comma-separated keyservers the project public key is published to |
+| `web.security.keyservers` | `- keys.openpgp.org` | Bare keyserver host names; an empty list disables publication |
 | `security.reports.retention_days` | `365` | Days after closing before a closed security report is deleted; open reports are never deleted |
 | `security.encryption_key` | generated on first run | Base64 32-byte AES-256-GCM key; encrypts report bodies when no PGP keypair exists |
 

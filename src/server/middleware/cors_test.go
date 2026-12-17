@@ -9,8 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -189,7 +191,12 @@ func TestCORSDisabledSendsNothing(t *testing.T) {
 func TestCORSPreflightReturns204WithoutReachingTheHandler(t *testing.T) {
 	withWebCORS(t, "*")
 	reached := false
-	handler := CORS()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached = true }))
+	router := chi.NewRouter()
+	registry := serverroute.NewRegistry(router, serverroute.Conditions{})
+	if err := registry.Add(serverroute.Route{Method: http.MethodPost, Kind: serverroute.KindAPI, Path: "/api/v1/x", Auth: "none", OperationID: "postTestX", Summary: "Test route", Handler: func(w http.ResponseWriter, r *http.Request) { reached = true }}); err != nil {
+		t.Fatalf("add route: %v", err)
+	}
+	handler := CORSWithRouteRegistry(registry)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached = true }))
 
 	req := httptest.NewRequest(http.MethodOptions, "/api/v1/x", nil)
 	req.Header.Set("Origin", "https://anywhere.example.org")
@@ -200,8 +207,46 @@ func TestCORSPreflightReturns204WithoutReachingTheHandler(t *testing.T) {
 	if w.Code != http.StatusNoContent || reached {
 		t.Errorf("preflight = %d, reached handler %v; want 204 and not reached", w.Code, reached)
 	}
-	if w.Header().Get("Access-Control-Max-Age") != "86400" || w.Header().Get("Access-Control-Allow-Methods") != "POST" {
+	if w.Header().Get("Access-Control-Max-Age") != "86400" || w.Header().Get("Access-Control-Allow-Methods") != "POST, OPTIONS" {
 		t.Errorf("preflight headers missing: %v", w.Header())
+	}
+}
+
+func TestCORSPreflightUsesMountedRouteMethods(t *testing.T) {
+	withWebCORS(t, "*")
+	router := chi.NewRouter()
+	registry := serverroute.NewRegistry(router, serverroute.Conditions{})
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		if err := registry.Add(serverroute.Route{Method: method, Kind: serverroute.KindPage, Path: "/items/{id}", Auth: "none", Handler: func(http.ResponseWriter, *http.Request) {}}); err != nil {
+			t.Fatalf("add %s route: %v", method, err)
+		}
+	}
+	handler := CORSWithRouteRegistry(registry)(http.NotFoundHandler())
+
+	preflight := httptest.NewRequest(http.MethodOptions, "/items/42", nil)
+	preflight.Header.Set("Origin", "https://app.example.com")
+	preflight.Header.Set("Access-Control-Request-Method", http.MethodPost)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, preflight)
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("matched preflight status = %d, want 204", recorder.Code)
+	}
+	if got := recorder.Header().Get("Access-Control-Allow-Methods"); got != "GET, HEAD, POST, OPTIONS" {
+		t.Errorf("allowed methods = %q, want GET, HEAD, POST, OPTIONS", got)
+	}
+
+	unknown := httptest.NewRequest(http.MethodOptions, "/missing", nil)
+	unknown.Header.Set("Origin", "https://app.example.com")
+	unknown.Header.Set("Access-Control-Request-Method", http.MethodPost)
+	unknownRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(unknownRecorder, unknown)
+	if unknownRecorder.Code != http.StatusNotFound {
+		t.Errorf("unknown preflight status = %d, want 404", unknownRecorder.Code)
+	}
+	for name := range unknownRecorder.Header() {
+		if strings.HasPrefix(http.CanonicalHeaderKey(name), "Access-Control-") {
+			t.Errorf("unknown preflight returned CORS header %q", name)
+		}
 	}
 }
 
@@ -241,7 +286,12 @@ func TestCORSLearnsForwardedHostOnlyFromTrustedPeers(t *testing.T) {
 
 func TestCORSPreflightListsOnlyTheSpecHeaders(t *testing.T) {
 	withWebCORS(t, "*")
-	handler := CORS()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	router := chi.NewRouter()
+	registry := serverroute.NewRegistry(router, serverroute.Conditions{})
+	if err := registry.Add(serverroute.Route{Method: http.MethodPost, Kind: serverroute.KindAPI, Path: "/api/v1/x", Auth: "none", OperationID: "postTestX", Summary: "Test route", Handler: func(http.ResponseWriter, *http.Request) {}}); err != nil {
+		t.Fatalf("add route: %v", err)
+	}
+	handler := CORSWithRouteRegistry(registry)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 
 	allowed := httptest.NewRequest(http.MethodOptions, "/api/v1/x", nil)
 	allowed.Header.Set("Origin", "https://a.example.org")

@@ -1,5 +1,5 @@
 // Package mode resolves and exposes the application execution mode and the
-// independent debug flag per AI.md PART 6.
+// independent debug flag per AI.md requirements.
 package mode
 
 import (
@@ -104,12 +104,12 @@ func GetAppModeString() string {
 }
 
 // ModeString returns mode string with debug suffix if enabled.
-// Callers should use GetAppModeString, which is the name AI.md PART 6 defines.
+// Callers should use GetAppModeString, which is the name AI.md requirements defines.
 func ModeString() string {
 	return GetAppModeString()
 }
 
-// FromEnv sets mode and debug from environment variables per AI.md PART 6.
+// FromEnv sets mode and debug from environment variables per AI.md requirements.
 // An explicitly set DEBUG env var always wins over the MODE=debug default, so
 // MODE=debug DEBUG=false runs debug mode with the /debug/* endpoints off.
 func FromEnv() {

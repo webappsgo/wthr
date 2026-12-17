@@ -1,11 +1,14 @@
 package handler
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,6 +22,9 @@ import (
 	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/privilege"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 var updateRestartHandler func()
@@ -29,39 +35,79 @@ func SetUpdateRestartHandler(handler func()) { updateRestartHandler = handler }
 // UpdateSettings saves the release channel and scheduled update policy.
 func UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		BadRequest(w, r, "invalid update settings")
+		renderUpdateSettings(w, r, http.StatusBadRequest, "admin.updates.settings_invalid")
 		return
 	}
-	branch := strings.ToLower(strings.TrimSpace(r.FormValue("branch")))
+	for key := range r.PostForm {
+		switch key {
+		case "csrf_token", "update.branch", "update.auto_install", "update.defer_days", "update.cli_min_version", "update.agent_min_version":
+		default:
+			renderUpdateSettings(w, r, http.StatusBadRequest, "admin.updates.settings_invalid")
+			return
+		}
+	}
+	for _, key := range []string{"update.branch", "update.defer_days", "update.auto_install", "update.cli_min_version", "update.agent_min_version"} {
+		if key == "update.auto_install" {
+			continue
+		}
+		if len(r.PostForm[key]) != 1 {
+			renderUpdateSettings(w, r, http.StatusBadRequest, "admin.updates.settings_invalid")
+			return
+		}
+	}
+	autoValues := r.PostForm["update.auto_install"]
+	if len(autoValues) == 2 && autoValues[0] == "false" && autoValues[1] == "true" {
+		autoValues = autoValues[1:]
+	}
+	if len(autoValues) != 1 || (autoValues[0] != "true" && autoValues[0] != "false") {
+		renderUpdateSettings(w, r, http.StatusUnprocessableEntity, "admin.updates.settings_invalid")
+		return
+	}
+	autoInstall := autoValues[0]
+	branch := strings.ToLower(strings.TrimSpace(r.FormValue("update.branch")))
 	switch branch {
 	case "stable", "beta", "devel":
 	default:
-		BadRequest(w, r, "branch must be stable, beta, or devel")
+		renderUpdateSettings(w, r, http.StatusUnprocessableEntity, "admin.updates.settings_invalid")
 		return
 	}
-	deferDays, err := strconv.Atoi(r.FormValue("defer_days"))
+	deferDays, err := strconv.Atoi(r.FormValue("update.defer_days"))
 	if err != nil || deferDays < 0 || deferDays > 365 {
-		BadRequest(w, r, "defer days must be between 0 and 365")
+		renderUpdateSettings(w, r, http.StatusUnprocessableEntity, "admin.updates.settings_invalid")
 		return
 	}
 	cfg, err := config.CurrentConfig()
 	if err != nil {
-		InternalError(w, r, err.Error())
+		InternalErrorCause(w, r, "save admin update settings", err)
 		return
 	}
+	updated := *cfg
+	cfg = &updated
 	cfg.Server.Update.Branch = branch
 	cfg.Server.Update.DeferDays = deferDays
-	cfg.Server.Update.AutoInstall = r.FormValue("auto_install") == "true"
+	cfg.Server.Update.AutoInstall = autoInstall == "true"
+	cfg.Server.Update.CLIMinVersion = strings.TrimSpace(r.FormValue("update.cli_min_version"))
+	cfg.Server.Update.AgentMinVersion = strings.TrimSpace(r.FormValue("update.agent_min_version"))
+	if cfg.Server.Update.CLIMinVersion != "" && !validChannelVersion(branch, cfg.Server.Update.CLIMinVersion) ||
+		cfg.Server.Update.AgentMinVersion != "" && !validChannelVersion(branch, cfg.Server.Update.AgentMinVersion) {
+		renderUpdateSettings(w, r, http.StatusUnprocessableEntity, "admin.updates.settings_invalid")
+		return
+	}
 	if err := config.SaveConfig(cfg); err != nil {
-		InternalError(w, r, err.Error())
+		renderUpdateSettings(w, r, http.StatusInternalServerError, "admin.updates.settings_save_failed")
 		return
 	}
 	config.SetGlobalConfig(cfg)
-	http.Redirect(w, r, "/server/"+cfg.GetAdminPath()+"/updates?saved=1", http.StatusSeeOther)
+	SetFlash(w, r, "success", "admin.updates.saved")
+	http.Redirect(w, r, adminPagePath(r, "/updates"), http.StatusSeeOther)
 }
 
 // ShowUpdateSettings renders update configuration and the current release.
 func ShowUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	renderUpdateSettings(w, r, http.StatusOK, "")
+}
+
+func renderUpdateSettings(w http.ResponseWriter, r *http.Request, status int, errorKey string) {
 	cfg := config.GetGlobalConfig()
 	if cfg == nil {
 		InternalError(w, r, "configuration is unavailable")
@@ -69,19 +115,28 @@ func ShowUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	availableVersion := ""
 	if store := database.GetUsersStore(); store != nil {
-		_ = store.QueryRowContext(r.Context(), `SELECT message FROM admin_notifications WHERE title = ? ORDER BY created_at DESC LIMIT 1`, "Update available").Scan(&availableVersion)
+		if err := store.QueryRowContext(r.Context(), `SELECT message FROM admin_notifications WHERE title = ? ORDER BY created_at DESC LIMIT 1`, "Update available").Scan(&availableVersion); err != nil && err != sql.ErrNoRows {
+			InternalErrorCause(w, r, "load update notification", err)
+			return
+		}
 	}
 	data := map[string]interface{}{
-		"title":             "Updates - Admin",
+		"title":             Translate(r, "admin.pages.updates_admin"),
 		"page":              "server-updates",
 		"version":           Version,
 		"update_branch":     cfg.Server.Update.Branch,
 		"auto_install":      cfg.Server.Update.AutoInstall,
 		"defer_days":        cfg.Server.Update.DeferDays,
-		"saved":             r.URL.Query().Get("saved") == "1",
+		"cli_min_version":   cfg.Server.Update.CLIMinVersion,
+		"agent_min_version": cfg.Server.Update.AgentMinVersion,
 		"available_version": availableVersion,
+		"csrf_token":        reqctx.GetString(r.Context(), "csrf_token"),
+		"flash":             TakeFlash(w, r),
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_updates.tmpl", AdminTemplateData(r, data))
+	if errorKey != "" {
+		data["form_error"] = Translate(r, errorKey)
+	}
+	middleware.RenderHTML(w, r, status, "admin/admin_updates.tmpl", AdminTemplateData(r, data))
 }
 
 // GetUpdateSettings returns the update policy and running version.
@@ -96,13 +151,17 @@ func GetUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, r, "update state could not be read")
 		return
 	}
-	RespondData(w, r, map[string]interface{}{
-		"current": Version, "channel": cfg.Server.Update.Branch, "staged": staged,
-		"update_pending": pending,
-		"settings": map[string]interface{}{"update": map[string]interface{}{
-			"branch": cfg.Server.Update.Branch, "auto_install": cfg.Server.Update.AutoInstall,
-			"defer_days": cfg.Server.Update.DeferDays, "cli_min_version": cfg.Server.Update.CLIMinVersion,
-			"agent_min_version": cfg.Server.Update.AgentMinVersion,
+	var stagedVersion *string
+	if version, ok := staged.(string); ok {
+		stagedVersion = &version
+	}
+	RespondData(w, r, serverroute.AdminUpdateSettingsResponse{
+		Current: Version, Channel: cfg.Server.Update.Branch, Staged: stagedVersion,
+		UpdatePending: pending,
+		Settings: serverroute.AdminUpdateSettingsSection{Update: serverroute.AdminUpdateSettings{
+			Branch: cfg.Server.Update.Branch, AutoInstall: cfg.Server.Update.AutoInstall,
+			DeferDays: cfg.Server.Update.DeferDays, CLIMinVersion: cfg.Server.Update.CLIMinVersion,
+			AgentMinVersion: cfg.Server.Update.AgentMinVersion,
 		}},
 	})
 }
@@ -184,13 +243,15 @@ func pendingUpdateState() (interface{}, bool, error) {
 
 // PatchUpdateSettings updates only declared update policy fields.
 func PatchUpdateSettings(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Update map[string]json.RawMessage `json:"update"`
-	}
-	if !DecodeAndValidate(w, r, &req) {
+	var req serverroute.AdminUpdateSettingsPatchRequest
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		BadRequest(w, r, "invalid update settings")
 		return
 	}
-	if len(req.Update) == 0 {
+	patch := req.Update
+	if patch.Branch == nil && patch.AutoInstall == nil && patch.DeferDays == nil && patch.CLIMinVersion == nil && patch.AgentMinVersion == nil {
 		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, "update settings are required")
 		return
 	}
@@ -202,65 +263,39 @@ func PatchUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	updatedConfig := *cfg
 	cfg = &updatedConfig
 	branch := cfg.Server.Update.Branch
-	if raw, ok := req.Update["branch"]; ok {
-		var value string
-		if json.Unmarshal(raw, &value) != nil {
-			updateValidationError(w, r, "branch")
-			return
-		}
-		branch = strings.ToLower(strings.TrimSpace(value))
+	if patch.Branch != nil {
+		branch = strings.ToLower(strings.TrimSpace(*patch.Branch))
 		if branch != "stable" && branch != "beta" && branch != "devel" {
 			updateValidationError(w, r, "branch")
 			return
 		}
 		cfg.Server.Update.Branch = branch
 	}
-	for key, raw := range req.Update {
-		switch key {
-		case "branch":
-			continue
-		case "auto_install":
-			var value bool
-			if json.Unmarshal(raw, &value) != nil {
-				updateValidationError(w, r, key)
-				return
-			}
-			cfg.Server.Update.AutoInstall = value
-		case "defer_days":
-			var value int
-			if json.Unmarshal(raw, &value) != nil || value < 0 || value > 365 {
-				updateValidationError(w, r, key)
-				return
-			}
-			cfg.Server.Update.DeferDays = value
-		case "cli_min_version":
-			var value string
-			if json.Unmarshal(raw, &value) != nil {
-				updateValidationError(w, r, key)
-				return
-			}
-			value = strings.TrimSpace(value)
-			if value != "" && !validChannelVersion(branch, value) {
-				updateValidationError(w, r, key)
-				return
-			}
-			cfg.Server.Update.CLIMinVersion = value
-		case "agent_min_version":
-			var value string
-			if json.Unmarshal(raw, &value) != nil {
-				updateValidationError(w, r, key)
-				return
-			}
-			value = strings.TrimSpace(value)
-			if value != "" && !validChannelVersion(branch, value) {
-				updateValidationError(w, r, key)
-				return
-			}
-			cfg.Server.Update.AgentMinVersion = value
-		default:
-			RespondError(w, r, http.StatusBadRequest, ErrBadRequest, "unknown update setting: "+key)
+	if patch.AutoInstall != nil {
+		cfg.Server.Update.AutoInstall = *patch.AutoInstall
+	}
+	if patch.DeferDays != nil {
+		if *patch.DeferDays < 0 || *patch.DeferDays > 365 {
+			updateValidationError(w, r, "defer_days")
 			return
 		}
+		cfg.Server.Update.DeferDays = *patch.DeferDays
+	}
+	if patch.CLIMinVersion != nil {
+		value := strings.TrimSpace(*patch.CLIMinVersion)
+		if value != "" && !validChannelVersion(branch, value) {
+			updateValidationError(w, r, "cli_min_version")
+			return
+		}
+		cfg.Server.Update.CLIMinVersion = value
+	}
+	if patch.AgentMinVersion != nil {
+		value := strings.TrimSpace(*patch.AgentMinVersion)
+		if value != "" && !validChannelVersion(branch, value) {
+			updateValidationError(w, r, "agent_min_version")
+			return
+		}
+		cfg.Server.Update.AgentMinVersion = value
 	}
 	if err := config.SaveConfig(cfg); err != nil {
 		InternalError(w, r, "update settings could not be saved")
@@ -268,7 +303,11 @@ func PatchUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	config.SetGlobalConfig(cfg)
 	auditConfigUpdated(r, "server.update")
-	GetUpdateSettings(w, r)
+	RespondData(w, r, serverroute.AdminUpdateSettingsPatchResponse{Settings: serverroute.AdminUpdateSettingsSection{Update: serverroute.AdminUpdateSettings{
+		Branch: cfg.Server.Update.Branch, AutoInstall: cfg.Server.Update.AutoInstall,
+		DeferDays: cfg.Server.Update.DeferDays, CLIMinVersion: cfg.Server.Update.CLIMinVersion,
+		AgentMinVersion: cfg.Server.Update.AgentMinVersion,
+	}}})
 }
 
 func validChannelVersion(branch, version string) bool {
@@ -311,7 +350,7 @@ func CheckUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, r, "update result could not be saved")
 		return
 	}
-	RespondData(w, r, map[string]interface{}{"current": Version, "latest": latest, "channel": cfg.Server.Update.Branch, "update_available": available})
+	RespondData(w, r, serverroute.AdminUpdateCheckResponse{Current: Version, Latest: latest, Channel: cfg.Server.Update.Branch, UpdateAvailable: available})
 }
 
 // PersistUpdateCheck records only a successful release query for local status reporting.
@@ -359,7 +398,7 @@ func ApplyUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			RespondError(w, r, http.StatusBadGateway, "UPDATE_STAGE_FAILED", "the release could not be staged")
 			return
 		}
-		RespondSuccess(w, r, "update staged", map[string]interface{}{"version": release.TagName})
+		RespondSuccessData(w, r, serverroute.AdminUpdateActionResponse{Message: "update staged", Version: release.TagName})
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
@@ -372,14 +411,12 @@ func ApplyUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		RespondError(w, r, http.StatusInternalServerError, "UPDATE_APPLY_FAILED", "the release could not be applied")
 		return
 	}
-	RespondSuccess(w, r, "update applied", map[string]interface{}{"version": release.TagName})
+	RespondSuccessData(w, r, serverroute.AdminUpdateActionResponse{Message: "update applied", Version: release.TagName})
 }
 
 // DismissUpdateSettings stores the dismissed release on the authenticated admin.
 func DismissUpdateSettings(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Version string `json:"version"`
-	}
+	var req serverroute.AdminUpdateDismissRequest
 	if !DecodeAndValidate(w, r, &req) {
 		return
 	}
@@ -394,14 +431,141 @@ func DismissUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var prefs string
-	_ = store.QueryRowContext(r.Context(), `SELECT preferences FROM admin_preferences WHERE admin_id = ?`, adminID).Scan(&prefs)
+	if err := store.QueryRowContext(r.Context(), `SELECT preferences FROM admin_preferences WHERE admin_id = ?`, adminID).Scan(&prefs); err != nil && err != sql.ErrNoRows {
+		InternalErrorCause(w, r, "load admin update preferences", err)
+		return
+	}
 	values := map[string]interface{}{}
-	_ = json.Unmarshal([]byte(prefs), &values)
+	if prefs != "" {
+		if err := json.Unmarshal([]byte(prefs), &values); err != nil {
+			InternalErrorCause(w, r, "decode admin update preferences", err)
+			return
+		}
+	}
 	values["update_dismissed_version"] = strings.TrimSpace(req.Version)
-	encoded, _ := json.Marshal(values)
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		InternalErrorCause(w, r, "encode admin update preferences", err)
+		return
+	}
 	if _, err := store.ExecContext(r.Context(), `INSERT INTO admin_preferences (admin_id, preferences, updated_at) VALUES (?, ?, strftime('%s','now')) ON CONFLICT(admin_id) DO UPDATE SET preferences = excluded.preferences, updated_at = excluded.updated_at`, adminID, string(encoded)); err != nil {
 		InternalError(w, r, "dismissed update could not be saved")
 		return
 	}
-	RespondSuccess(w, r, "update dismissed", map[string]interface{}{"version": req.Version})
+	RespondSuccessData(w, r, serverroute.AdminUpdateActionResponse{Message: "update dismissed", Version: req.Version})
+}
+
+// RestartServerAPI requests a graceful restart only when a supervisor can
+// restart the process after it exits.
+func RestartServerAPI(w http.ResponseWriter, r *http.Request) {
+	var input serverroute.AdminServerRestartRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, "Invalid restart request")
+		return
+	}
+	var trailing interface{}
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, "Invalid restart request")
+		return
+	}
+	if input.Confirm != "RESTART" {
+		RespondError(w, r, http.StatusUnprocessableEntity, ErrValidationFailed, "confirm must be RESTART", map[string]interface{}{"field": "confirm"})
+		return
+	}
+	if err := canRequestServerRestart(); err != nil {
+		RespondError(w, r, http.StatusConflict, "NO_SUPERVISOR", "No service supervisor can restart this process")
+		return
+	}
+	if updateRestartHandler == nil {
+		RespondError(w, r, http.StatusServiceUnavailable, ErrServiceUnavail, "Server restart is unavailable")
+		return
+	}
+	logSecurityAudit(r, "server.restart_requested", "server", "")
+	RespondNegotiatedData(w, r, http.StatusAccepted, APIResponse{OK: true, Data: serverroute.AdminServerRestartResponse{Restarting: true}})
+	updateRestartHandler()
+}
+
+// RestartServerForm is the session-authenticated, CSRF-protected twin of the
+// restart API action.
+func RestartServerForm(w http.ResponseWriter, r *http.Request) {
+	page := adminPagePath(r, "/updates")
+	if err := r.ParseForm(); err != nil {
+		renderUpdateSettings(w, r, http.StatusBadRequest, "errors.invalid_request")
+		return
+	}
+	if r.PostForm.Get("confirm") != "RESTART" {
+		renderUpdateSettings(w, r, http.StatusUnprocessableEntity, "admin.updates.restart_failed")
+		return
+	}
+	if err := canRequestServerRestart(); err != nil || updateRestartHandler == nil {
+		renderUpdateSettings(w, r, http.StatusServiceUnavailable, "admin.updates.restart_unavailable")
+		return
+	}
+	logSecurityAudit(r, "server.restart_requested", "server", "")
+	SetFlash(w, r, "success", "admin.updates.restart_requested")
+	http.Redirect(w, r, page, http.StatusSeeOther)
+	updateRestartHandler()
+}
+
+func canRequestServerRestart() error {
+	if util.DetectServiceManager() == "manual" {
+		return fmt.Errorf("no service supervisor is available")
+	}
+	return nil
+}
+
+// DismissUpdateForm adapts the session-authenticated form to the API service
+// while preserving the API handler's validation and per-admin storage.
+func DismissUpdateForm(w http.ResponseWriter, r *http.Request) {
+	page := adminPagePath(r, "/updates")
+	if err := r.ParseForm(); err != nil {
+		renderUpdateSettings(w, r, http.StatusBadRequest, "errors.invalid_request")
+		return
+	}
+	body, err := json.Marshal(serverroute.AdminUpdateDismissRequest{Version: strings.TrimSpace(r.PostForm.Get("version"))})
+	if err != nil {
+		renderUpdateSettings(w, r, http.StatusBadRequest, "errors.invalid_request")
+		return
+	}
+	request := r.Clone(r.Context())
+	request.Body = io.NopCloser(bytes.NewReader(body))
+	request.ContentLength = int64(len(body))
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	DismissUpdateSettings(recorder, request)
+	if recorder.Code < http.StatusOK || recorder.Code >= http.StatusMultipleChoices {
+		renderUpdateSettings(w, r, recorder.Code, "admin.updates.dismiss_failed")
+		return
+	}
+	redirectAdminForm(w, r, page, "admin.updates.update_dismissed", "admin.updates.dismiss_failed", nil)
+}
+
+// ApplyUpdateForm requires the typed confirmation before applying a release.
+func ApplyUpdateForm(w http.ResponseWriter, r *http.Request) {
+	page := adminPagePath(r, "/updates")
+	if err := r.ParseForm(); err != nil || r.PostForm.Get("confirm") != "UPDATE" {
+		renderUpdateSettings(w, r, http.StatusUnprocessableEntity, "flash.settings_save_failed")
+		return
+	}
+	recorder := httptest.NewRecorder()
+	ApplyUpdateSettings(recorder, r.Clone(r.Context()))
+	if recorder.Code < http.StatusOK || recorder.Code >= http.StatusMultipleChoices {
+		renderUpdateSettings(w, r, recorder.Code, "flash.settings_save_failed")
+		return
+	}
+	redirectAdminForm(w, r, page, "flash.settings_saved", "flash.settings_save_failed", nil)
+}
+
+// CheckUpdateForm checks the configured release channel and returns to the page.
+func CheckUpdateForm(w http.ResponseWriter, r *http.Request) {
+	page := adminPagePath(r, "/updates")
+	recorder := httptest.NewRecorder()
+	CheckUpdateSettings(recorder, r.Clone(r.Context()))
+	if recorder.Code < http.StatusOK || recorder.Code >= http.StatusMultipleChoices {
+		renderUpdateSettings(w, r, recorder.Code, "flash.settings_save_failed")
+		return
+	}
+	redirectAdminForm(w, r, page, "flash.settings_saved", "flash.settings_save_failed", nil)
 }

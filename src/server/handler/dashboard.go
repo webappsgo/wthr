@@ -38,7 +38,7 @@ func (h *DashboardHandler) ShowDashboard(w http.ResponseWriter, r *http.Request)
 	}
 
 	NegotiateResponse(w, r, "page/dashboard.tmpl", map[string]interface{}{
-		"title":         "Dashboard - Weather",
+		"title":         Translate(r, "admin.pages.dashboard_weather"),
 		"user":          user,
 		"locations":     locations,
 		"unreadCount":   unreadCount,
@@ -89,7 +89,7 @@ func (h *DashboardHandler) ShowAdminPanel(w http.ResponseWriter, r *http.Request
 	}
 
 	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin.tmpl", AdminTemplateData(r, map[string]interface{}{
-		"title":          "Admin Panel - Weather",
+		"title":          Translate(r, "admin.pages.admin_panel_weather"),
 		"user":           admin,
 		"totalUsers":     totalUsers,
 		"adminCount":     adminCount,

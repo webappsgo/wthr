@@ -2,17 +2,19 @@ package handler
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -315,6 +317,9 @@ func TestNotificationAPIHandlers_UserPreferences(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
 		}
+		if strings.Contains(w.Body.String(), "notifications must be an object") {
+			t.Fatalf("validation response exposed an untranslated internal detail: %s", w.Body.String())
+		}
 	})
 
 	t.Run("update rejects malformed JSON body", func(t *testing.T) {
@@ -403,6 +408,85 @@ func TestNotificationAPIHandlers_MarkAllAdminNotificationsRead(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+}
+
+func newAdminNotificationFormFixture(t *testing.T) (*NotificationAPIHandlers, *sql.DB) {
+	t.Helper()
+	usersDB := newTestUsersDB(t)
+	if _, err := usersDB.Exec("INSERT INTO admins (id, username, email, password_hash) VALUES (1, 'admin', 'admin@example.test', 'hash')"); err != nil {
+		t.Fatalf("seed admin: %v", err)
+	}
+	serverDB := newTestServerDB(t)
+	service := service.NewNotificationService(storeForDB(usersDB), storeForDB(serverDB), service.NewWebSocketHub())
+	return NewNotificationAPIHandlers(service, nil), usersDB
+}
+
+func newAdminNotificationFormRequest(t *testing.T, target string, values url.Values) (*http.Request, *httptest.ResponseRecorder) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(values.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r = setAdminIDContext(r, 1)
+	r = r.WithContext(reqctx.SetValue(r.Context(), "admin_username", "admin"))
+	return r, httptest.NewRecorder()
+}
+
+func TestNotificationAPIHandlers_MarkAdminNotificationReadForm(t *testing.T) {
+	h, usersDB := newAdminNotificationFormFixture(t)
+	created, err := h.NotificationService.AdminNotif.CreateAdminNotification(1, model.NotificationTypeInfo, model.NotificationDisplayCenter, "Title", "Message", nil)
+	if err != nil {
+		t.Fatalf("create notification: %v", err)
+	}
+	r, w := newAdminNotificationFormRequest(t, "/server/custom/admin/notifications/"+created.ID+"/read", url.Values{"redirect_to": {"/server/custom/admin/report"}})
+	r = withURLParam(r, "notification_id", created.ID)
+	h.MarkAdminNotificationReadForm(w, r)
+
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/server/custom/admin/report" {
+		t.Fatalf("response = %d %q, want 303 to safe same-origin action path", w.Code, w.Header().Get("Location"))
+	}
+	var read bool
+	if err := usersDB.QueryRow("SELECT read FROM admin_notifications WHERE id = ? AND admin_id = 1", created.ID).Scan(&read); err != nil {
+		t.Fatalf("read notification state: %v", err)
+	}
+	if !read {
+		t.Fatal("notification was not marked read")
+	}
+}
+
+func TestNotificationAPIHandlers_MarkAdminNotificationReadFormRejectsOpenRedirect(t *testing.T) {
+	h, _ := newAdminNotificationFormFixture(t)
+	created, err := h.NotificationService.AdminNotif.CreateAdminNotification(1, model.NotificationTypeInfo, model.NotificationDisplayCenter, "Title", "Message", nil)
+	if err != nil {
+		t.Fatalf("create notification: %v", err)
+	}
+	r, w := newAdminNotificationFormRequest(t, "/server/custom/admin/notifications/"+created.ID+"/read", url.Values{"redirect_to": {"https://attacker.example/"}})
+	r = withURLParam(r, "notification_id", created.ID)
+	h.MarkAdminNotificationReadForm(w, r)
+
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/server/custom/admin/notifications" {
+		t.Fatalf("response = %d %q, want 303 to the admin notifications page", w.Code, w.Header().Get("Location"))
+	}
+}
+
+func TestNotificationAPIHandlers_MarkAllAdminNotificationsReadForm(t *testing.T) {
+	h, usersDB := newAdminNotificationFormFixture(t)
+	for _, title := range []string{"First", "Second"} {
+		if _, err := h.NotificationService.AdminNotif.CreateAdminNotification(1, model.NotificationTypeInfo, model.NotificationDisplayCenter, title, "Message", nil); err != nil {
+			t.Fatalf("create notification: %v", err)
+		}
+	}
+	r, w := newAdminNotificationFormRequest(t, "/server/custom/admin/notifications/read-all", url.Values{})
+	h.MarkAllAdminNotificationsReadForm(w, r)
+
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/server/custom/admin/notifications" {
+		t.Fatalf("response = %d %q, want 303 to the admin notifications page", w.Code, w.Header().Get("Location"))
+	}
+	var unread int
+	if err := usersDB.QueryRow("SELECT COUNT(*) FROM admin_notifications WHERE admin_id = 1 AND read = 0").Scan(&unread); err != nil {
+		t.Fatalf("count unread notifications: %v", err)
+	}
+	if unread != 0 {
+		t.Fatalf("unread notifications = %d, want 0", unread)
 	}
 }
 
@@ -587,21 +671,21 @@ func TestNotificationAPIHandlers_Aliases(t *testing.T) {
 	})
 }
 
-// RegisterNotificationAPIRoutes is exercised end-to-end through a real
-// chi.Mux to confirm the route table wires up without panicking and that an
-// unauthenticated request through the full router still yields 401.
-func TestRegisterNotificationAPIRoutes(t *testing.T) {
+// TestCanonicalUserNotificationRouteUsesRouteRegistry verifies that the
+// notification handler is mounted at its canonical path through a Route.
+func TestCanonicalUserNotificationRouteUsesRouteRegistry(t *testing.T) {
 	h := newNotificationAPIHandlers(t)
 	router := chi.NewRouter()
-
-	RegisterNotificationAPIRoutes(router, h, nil, nil)
+	registry := serverroute.NewRegistry(router, serverroute.Conditions{"users.enabled": true})
+	if err := registry.Add(serverroute.MustBind("users.notifications.unread", h.GetUserUnreadNotifications)); err != nil {
+		t.Fatalf("register canonical notification route: %v", err)
+	}
 
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/user/notifications/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/users/notifications/unread", nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0 Chrome/120")
 	router.ServeHTTP(w, req)
-
 	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401 (no user_id set on a bare router); body=%s", w.Code, w.Body.String())
+		t.Fatalf("status = %d, want 401; body=%s", w.Code, w.Body.String())
 	}
 }

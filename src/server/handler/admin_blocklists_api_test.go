@@ -65,6 +65,29 @@ func TestDecodeBlocklistJSONAllowsEmptyBody(t *testing.T) {
 	}
 }
 
+func TestDecodeBlocklistJSONRejectsTrailingAndOversizedBodies(t *testing.T) {
+	for name, body := range map[string]string{
+		"trailing value": `{} {}`,
+		"oversized":      strings.Repeat(" ", (1<<20)+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(body))
+			var patch blocklistSettingsPatch
+			if decodeBlocklistJSON(recorder, request, &patch) {
+				t.Fatal("invalid body was accepted")
+			}
+			want := http.StatusBadRequest
+			if name == "oversized" {
+				want = http.StatusRequestEntityTooLarge
+			}
+			if recorder.Code != want {
+				t.Fatalf("status = %d, want %d; body=%s", recorder.Code, want, recorder.Body.String())
+			}
+		})
+	}
+}
+
 func TestAdminBlocklistReadEndpointsReturnConsistentSummaries(t *testing.T) {
 	manager := service.NewBlocklistManager(t.TempDir(), config.BlocklistConfig{Enabled: true, AutoUpdate: true, Action: "drop"})
 	handler := &AdminBlocklistHandler{Manager: manager}
@@ -102,6 +125,25 @@ func TestAdminBlocklistReadEndpointsReturnConsistentSummaries(t *testing.T) {
 	}
 }
 
+func TestAdminBlocklistUpdateAllUsesDocumentedResponseShape(t *testing.T) {
+	handler := &AdminBlocklistHandler{Manager: service.NewBlocklistManager(t.TempDir(), config.BlocklistConfig{})}
+	request := httptest.NewRequest(http.MethodPost, "/blocklists/update", strings.NewReader(`{}`))
+	response := httptest.NewRecorder()
+	handler.UpdateAll(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", response.Code, http.StatusOK, response.Body.String())
+	}
+	var envelope struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode blocklist update response: %v", err)
+	}
+	if len(envelope.Data) != 2 || string(envelope.Data["started"]) != "true" || string(envelope.Data["results"]) != "[]" {
+		t.Fatalf("blocklist update data = %v, want only started:true and results:[]", envelope.Data)
+	}
+}
+
 func TestAdminBlocklistCheckIPRejectsInvalidAddress(t *testing.T) {
 	handler := &AdminBlocklistHandler{Manager: service.NewBlocklistManager(t.TempDir(), config.BlocklistConfig{})}
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -132,6 +174,15 @@ func TestAdminBlocklistPatchSettingsPersistsConfigAndManagerState(t *testing.T) 
 	handler.PatchSettings(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	var envelope struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode blocklist settings response: %v", err)
+	}
+	if len(envelope.Data) != 5 {
+		t.Fatalf("blocklist settings response keys = %v, want exactly five settings", envelope.Data)
 	}
 	want := config.BlocklistConfig{Enabled: false, AutoUpdate: true, Action: "reject", RejectMessage: "Blocked by policy", LogBlocked: true}
 	if got := config.GetGlobalConfig().Server.Security.Blocklists; !reflect.DeepEqual(got, want) {

@@ -1,18 +1,15 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
 {{- $csrf := .csrf_token -}}
 {{- $name := .task.Name -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang (printf "admin.scheduler.task.%s" $name)}}</h1></header>
-    <p class="admin-page-intro"><code>{{$name}}</code> &middot; <a href="{{$ap}}/scheduler">{{t $lang "admin.scheduler.back_to_list"}}</a></p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang (printf "admin.scheduler.task.%s" $name)}}</h1><p class="page-lead"><code>{{$name}}</code> &middot; <a href="{{path (printf "%s/scheduler" $ap)}}">{{t $lang "admin.scheduler.back_to_list"}}</a></p></header>
   {{template "flash" .}}
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{t $lang .form_error}}</p>{{end}}
 
-  <section class="admin-section" aria-labelledby="scheduler-task-summary">
+  <section class="section-card" aria-labelledby="scheduler-task-summary">
     <div class="section-header"><h2 id="scheduler-task-summary" class="section-header-title">{{t $lang "admin.scheduler.summary_heading"}}</h2></div>
     <dl class="scheduler-summary info-list">
       <dt>{{t $lang "admin.scheduler.col_status"}}</dt>
@@ -30,67 +27,32 @@
       <dt>{{t $lang "admin.scheduler.fail_count"}}</dt>
       <dd>{{.task.FailCount}}</dd>
     </dl>
-    <form method="POST" action="{{$ap}}/scheduler/{{$name}}" class="scheduler-inline-form">
+    <form method="POST" action="{{path (printf "%s/scheduler/%s/run" $ap (urlquery $name))}}" class="scheduler-inline-form">
       <input type="hidden" name="csrf_token" value="{{$csrf}}">
-      <input type="hidden" name="task" value="{{$name}}">
-      <input type="hidden" name="return" value="task">
-      <button type="submit" name="action" value="run" class="btn btn-primary">{{t $lang "admin.scheduler.action_run"}}</button>
-      {{if .task.Enabled}}
-        {{if not .task.Critical}}<button type="submit" name="action" value="disable" class="btn btn-secondary">{{t $lang "admin.scheduler.action_disable"}}</button>{{end}}
-      {{else}}
-        <button type="submit" name="action" value="enable" class="btn btn-secondary">{{t $lang "admin.scheduler.action_enable"}}</button>
-      {{end}}
+      <button type="submit" class="btn btn-primary">{{t $lang "admin.scheduler.action_run"}}</button>
     </form>
+    {{if .task.Enabled}}
+      {{if not .task.Critical}}<form method="POST" action="{{path (printf "%s/scheduler/%s/disable" $ap (urlquery $name))}}" class="scheduler-inline-form"><input type="hidden" name="csrf_token" value="{{$csrf}}"><button type="submit" class="btn btn-secondary">{{t $lang "admin.scheduler.action_disable"}}</button></form>{{end}}
+    {{else}}
+      <form method="POST" action="{{path (printf "%s/scheduler/%s/enable" $ap (urlquery $name))}}" class="scheduler-inline-form"><input type="hidden" name="csrf_token" value="{{$csrf}}"><button type="submit" class="btn btn-secondary">{{t $lang "admin.scheduler.action_enable"}}</button></form>
+    {{end}}
     {{if .task.Critical}}<p class="help-text">{{t $lang "admin.scheduler.critical_badge"}}</p>{{end}}
   </section>
 
-  <section class="admin-section" aria-labelledby="scheduler-task-settings">
+  <section class="section-card" aria-labelledby="scheduler-task-settings">
     <div class="section-header"><h2 id="scheduler-task-settings" class="section-header-title">{{t $lang "admin.scheduler.task_settings_heading"}}</h2></div>
-    <form method="POST" action="{{$ap}}/scheduler/{{$name}}" class="stack">
+    <form method="POST" action="{{path (printf "%s/scheduler/%s" $ap (urlquery $name))}}" class="stack">
       <input type="hidden" name="csrf_token" value="{{$csrf}}">
-      <input type="hidden" name="action" value="task">
-      <input type="hidden" name="task" value="{{$name}}">
-      <input type="hidden" name="return" value="task">
       <div class="form-group">
         <label for="task-schedule" class="form-group-label">{{t $lang "admin.scheduler.schedule_label"}}</label>
-        <input type="text" id="task-schedule" name="schedule" value="{{.settings.Schedule}}" required aria-describedby="task-schedule-help" class="input">
+        <input type="text" id="task-schedule" name="schedule" value="{{if .form_active}}{{.form_schedule}}{{else}}{{.settings.Schedule}}{{end}}" required aria-describedby="task-schedule-help" class="input">
         <p class="help-text" id="task-schedule-help">{{t $lang "admin.scheduler.schedule_help"}}</p>
       </div>
-      {{if not .task.Critical}}
-      <div class="form-group check">
-        <label class="form-group-label"><input type="checkbox" name="enabled" {{if .settings.Enabled}}checked{{end}} class="input"> {{t $lang "admin.scheduler.enabled_label"}}</label>
-      </div>
-      {{end}}
-      {{if or (eq $name "blocklist_update") (eq $name "cve_update")}}
-      <div class="form-group check">
-        <label class="form-group-label"><input type="checkbox" name="retry_on_fail" {{if .settings.RetryOnFail}}checked{{end}} class="input"> {{t $lang "admin.scheduler.retry_on_fail_label"}}</label>
-      </div>
-      <div class="form-group">
-        <label for="task-retry-delay" class="form-group-label">{{t $lang "admin.scheduler.retry_delay_label"}}</label>
-        <input type="text" id="task-retry-delay" name="retry_delay" value="{{.settings.RetryDelay}}" aria-describedby="task-retry-delay-help" class="input">
-        <p class="help-text" id="task-retry-delay-help">{{t $lang "admin.scheduler.retry_delay_help"}}</p>
-      </div>
-      {{end}}
-      {{if eq $name "log_rotation"}}
-      <div class="form-group">
-        <label for="task-max-age" class="form-group-label">{{t $lang "admin.scheduler.max_age_label"}}</label>
-        <input type="text" id="task-max-age" name="max_age" value="{{.settings.MaxAge}}" aria-describedby="task-max-age-help" class="input">
-        <p class="help-text" id="task-max-age-help">{{t $lang "admin.scheduler.max_age_help"}}</p>
-      </div>
-      <div class="form-group">
-        <label for="task-max-size" class="form-group-label">{{t $lang "admin.scheduler.max_size_label"}}</label>
-        <input type="text" id="task-max-size" name="max_size" value="{{.settings.MaxSize}}" aria-describedby="task-max-size-help" class="input">
-        <p class="help-text" id="task-max-size-help">{{t $lang "admin.scheduler.max_size_help"}}</p>
-      </div>
-      <div class="form-group check">
-        <label class="form-group-label"><input type="checkbox" name="compress" {{if .settings.Compress}}checked{{end}} class="input"> {{t $lang "admin.scheduler.compress_label"}}</label>
-      </div>
-      {{end}}
       <button type="submit" class="btn btn-primary">{{t $lang "admin.scheduler.save_action"}}</button>
     </form>
   </section>
 
-  <section class="admin-section" aria-labelledby="scheduler-task-history">
+  <section class="section-card" aria-labelledby="scheduler-task-history">
     <div class="section-header"><h2 id="scheduler-task-history" class="section-header-title">{{t $lang "admin.scheduler.history_heading"}}</h2></div>
     {{if .history}}
     <div class="table-wrapper table-scroll">
@@ -124,4 +86,4 @@
     </div>
     {{end}}
   </section>
-{{template "admin_footer" .}}
+{{end}}

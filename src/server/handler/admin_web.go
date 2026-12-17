@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -30,9 +32,13 @@ type AdminWebHandler struct {
 	db                    *database.Store
 	llmsHandler           http.Handler
 	changePasswordHandler http.Handler
+	pageRegistry          *serverroute.PageRegistry
 }
 
 func (h *AdminWebHandler) SetLLMSHandler(handler http.Handler) { h.llmsHandler = handler }
+func (h *AdminWebHandler) SetPageRegistry(registry *serverroute.PageRegistry) {
+	h.pageRegistry = registry
+}
 func (h *AdminWebHandler) SetChangePasswordHandler(handler http.Handler) {
 	h.changePasswordHandler = handler
 }
@@ -43,10 +49,23 @@ func (h *AdminWebHandler) GetWellKnown(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, r, "configuration is unavailable")
 		return
 	}
-	entries := []string{"security.txt", "llms.txt", "change-password"}
-	if service.NewPGPKeyManager(h.db, filepath.Join(paths.GetConfigDir(), "security")).Exists() {
-		entries = append(entries, "pgp-key.asc")
+	RespondData(w, r, serverroute.AdminWebWellKnownResponse{Entries: h.WellKnownEntries()})
+}
+
+// WellKnownEntries reports the supported well-known resources and their current sources.
+func (h *AdminWebHandler) WellKnownEntries() []serverroute.AdminWebWellKnownEntry {
+	entries := []serverroute.AdminWebWellKnownEntry{
+		wellKnownEntry("security.txt", "config-backed"),
+		wellKnownEntry("llms.txt", "config-backed"),
+		wellKnownEntry("change-password", "dynamic"),
 	}
+	if h.db != nil && service.NewPGPKeyManager(h.db, filepath.Join(paths.GetConfigDir(), "security")).Exists() {
+		entries = append(entries, wellKnownEntry("pgp-key.asc", "config-backed"))
+	}
+	return entries
+}
+
+func (h *AdminWebHandler) securityContactProjection(r *http.Request, cfg *config.AppConfig) []string {
 	contacts := make([]string, 0, 3)
 	if cfg.Web.Security.ReportURL != "" {
 		contacts = append(contacts, cfg.Web.Security.ReportURL)
@@ -59,34 +78,45 @@ func (h *AdminWebHandler) GetWellKnown(w http.ResponseWriter, r *http.Request) {
 	if cfg.Server.Contact.Security.Email != "" {
 		contacts = append(contacts, "mailto:"+cfg.Server.Contact.Security.Email)
 	}
-	RespondData(w, r, map[string]interface{}{"expires": cfg.Web.Security.Expires, "contact": contacts, "entries": entries})
+	return contacts
 }
 
-func (h *AdminWebHandler) PatchWellKnown(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Contact *[]string `json:"contact"`
-		Expires *string   `json:"expires"`
+func wellKnownEntry(name, generatedSource string) serverroute.AdminWebWellKnownEntry {
+	path := filepath.Join(paths.GetDataDir(), "web", ".well-known", name)
+	if name == "security.txt" || name == "llms.txt" {
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+			return serverroute.AdminWebWellKnownEntry{Name: name, Source: "data-dir override", Status: "present"}
+		}
 	}
-	if !DecodeAndValidate(w, r, &req) {
-		return
-	}
-	if req.Contact == nil && req.Expires == nil {
-		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, "contact or expires is required")
-		return
+	return serverroute.AdminWebWellKnownEntry{Name: name, Source: generatedSource, Status: "present"}
+}
+
+func (h *AdminWebHandler) applySecuritySettingsUpdate(w http.ResponseWriter, r *http.Request, req serverroute.AdminWebSecurityUpdateRequest) bool {
+	if req.Contact == nil && req.Expires == nil && req.Keyservers == nil {
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, "security settings are required")
+		return false
 	}
 	if req.Expires != nil {
 		if _, err := time.Parse(time.RFC3339, *req.Expires); err != nil {
 			ValidationFailed(w, r, "invalid expires", map[string]interface{}{"field": "expires"})
-			return
+			return false
 		}
 	}
 	cfg, err := config.CurrentConfig()
 	if err != nil {
 		InternalError(w, r, "configuration is unavailable")
-		return
+		return false
 	}
 	updatedConfig := *cfg
 	cfg = &updatedConfig
+	if req.Keyservers != nil {
+		hosts, valid := config.NormalizeKeyserverHosts(*req.Keyservers)
+		if !valid {
+			ValidationFailed(w, r, Translate(r, "errors.validation_failed"), map[string]interface{}{"field": "keyservers"})
+			return false
+		}
+		cfg.Web.Security.Keyservers = hosts
+	}
 	if req.Expires != nil {
 		cfg.Web.Security.Expires = *req.Expires
 	}
@@ -104,7 +134,7 @@ func (h *AdminWebHandler) PatchWellKnown(w http.ResponseWriter, r *http.Request)
 			entry := strings.TrimSpace(raw)
 			if seen[entry] {
 				ValidationFailed(w, r, "duplicate contact entry", map[string]interface{}{"field": "contact"})
-				return
+				return false
 			}
 			seen[entry] = true
 			switch {
@@ -112,14 +142,14 @@ func (h *AdminWebHandler) PatchWellKnown(w http.ResponseWriter, r *http.Request)
 				hasEmail = true
 				if email != "" {
 					ValidationFailed(w, r, "duplicate email contact", map[string]interface{}{"field": "contact"})
-					return
+					return false
 				}
 				email = strings.TrimPrefix(entry, "mailto:")
 				if email != "" {
 					addr, e := mail.ParseAddress(email)
 					if e != nil || addr.Address != email {
 						ValidationFailed(w, r, "invalid contact email", map[string]interface{}{"field": "contact"})
-						return
+						return false
 					}
 				}
 			case strings.HasPrefix(entry, "https://") && entry == formURL:
@@ -129,16 +159,16 @@ func (h *AdminWebHandler) PatchWellKnown(w http.ResponseWriter, r *http.Request)
 				parsed, parseErr := url.Parse(entry)
 				if parseErr != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
 					ValidationFailed(w, r, "invalid report URL", map[string]interface{}{"field": "contact"})
-					return
+					return false
 				}
 				if reportURL != "" {
 					ValidationFailed(w, r, "duplicate report URL", map[string]interface{}{"field": "contact"})
-					return
+					return false
 				}
 				reportURL = entry
 			default:
 				ValidationFailed(w, r, "invalid contact entry", map[string]interface{}{"field": "contact"})
-				return
+				return false
 			}
 		}
 		if hasReportURL || len(*req.Contact) == 0 {
@@ -150,11 +180,11 @@ func (h *AdminWebHandler) PatchWellKnown(w http.ResponseWriter, r *http.Request)
 	}
 	if err := config.SaveConfig(cfg); err != nil {
 		InternalError(w, r, "well-known settings could not be saved")
-		return
+		return false
 	}
 	config.SetGlobalConfig(cfg)
-	auditConfigUpdated(r, "web.security,server.contact.security.email")
-	h.GetWellKnown(w, r)
+	auditConfigUpdated(r, "web.security.report_url,web.security.keyservers,contact.security.email,web.security.expires")
+	return true
 }
 
 func (h *AdminWebHandler) PreviewWellKnown(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +211,7 @@ func (h *AdminWebHandler) PreviewWellKnown(w http.ResponseWriter, r *http.Reques
 				InternalError(w, r, "well-known override could not be read")
 				return
 			}
-			RespondData(w, r, map[string]interface{}{"name": name, "body": string(data), "source": "operator"})
+			respondWellKnownPreview(w, r, serverroute.AdminWebWellKnownPreviewResponse{Name: name, Body: string(data), Source: "data-dir override"})
 			return
 		} else if !os.IsNotExist(err) {
 			InternalError(w, r, "well-known override could not be inspected")
@@ -195,7 +225,7 @@ func (h *AdminWebHandler) PreviewWellKnown(w http.ResponseWriter, r *http.Reques
 			InternalError(w, r, "security.txt preview could not be rendered")
 			return
 		}
-		RespondData(w, r, map[string]interface{}{"name": name, "body": recorder.Body.String(), "source": "generated"})
+		respondWellKnownPreview(w, r, serverroute.AdminWebWellKnownPreviewResponse{Name: name, Body: recorder.Body.String(), Source: "config-backed"})
 		return
 	}
 	if name == "llms.txt" {
@@ -205,7 +235,7 @@ func (h *AdminWebHandler) PreviewWellKnown(w http.ResponseWriter, r *http.Reques
 		}
 		recorder := httptest.NewRecorder()
 		h.llmsHandler.ServeHTTP(recorder, r)
-		RespondData(w, r, map[string]interface{}{"name": name, "body": recorder.Body.String(), "source": "generated"})
+		respondWellKnownPreview(w, r, serverroute.AdminWebWellKnownPreviewResponse{Name: name, Body: recorder.Body.String(), Source: "config-backed"})
 		return
 	}
 	if name == "pgp-key.asc" {
@@ -215,7 +245,7 @@ func (h *AdminWebHandler) PreviewWellKnown(w http.ResponseWriter, r *http.Reques
 			NotFound(w, r, "well-known entry is unavailable")
 			return
 		}
-		RespondData(w, r, map[string]interface{}{"name": name, "body": recorder.Body.String(), "source": "generated"})
+		RespondData(w, r, serverroute.AdminWebWellKnownPreviewResponse{Name: name, Body: recorder.Body.String(), Source: "config-backed"})
 		return
 	}
 	if name == "change-password" {
@@ -225,10 +255,20 @@ func (h *AdminWebHandler) PreviewWellKnown(w http.ResponseWriter, r *http.Reques
 		}
 		recorder := httptest.NewRecorder()
 		h.changePasswordHandler.ServeHTTP(recorder, r)
-		RespondData(w, r, map[string]interface{}{"name": name, "status": recorder.Code, "location": recorder.Header().Get("Location"), "body": recorder.Body.String(), "source": "generated"})
+		RespondData(w, r, serverroute.AdminWebWellKnownPreviewResponse{Name: name, Status: recorder.Code, Location: recorder.Header().Get("Location"), Body: recorder.Body.String(), Source: "dynamic"})
 		return
 	}
 	NotFound(w, r, "well-known entry is unavailable")
+}
+
+func respondWellKnownPreview(w http.ResponseWriter, r *http.Request, response serverroute.AdminWebWellKnownPreviewResponse) {
+	if shouldRespondText(r) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, response.Body)
+		return
+	}
+	RespondData(w, r, response)
 }
 
 // NewAdminWebHandler creates a new admin web handler
@@ -259,18 +299,21 @@ func (h *AdminWebHandler) ShowWebSettings(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	securityTxt := ""
-	securityFields := parseSecurityTxtFields("")
+	securityContact := ""
+	securityReportURL := ""
+	securityExpires := ""
 	robots := config.DefaultRobotsConfig()
 	adminPath := config.DefaultAdminPath
 	feed := config.FeedConfig{MaxItems: config.DefaultFeedMaxItems}
 	if cfg != nil {
-		securityTxt = cfg.Web.SecurityTxt
-		securityFields = parseSecurityTxtFields(securityTxt)
+		securityContact = cfg.Server.Contact.Security.Email
+		securityReportURL = cfg.Web.Security.ReportURL
+		securityExpires = cfg.Web.Security.Expires
 		robots = cfg.Web.Robots
 		adminPath = cfg.GetAdminPath()
 		feed = cfg.Server.SEO.Feed
 	}
+	webSettings := &models.SettingsModel{Store: database.GetServerStore()}
 
 	// Get app URL for template variable replacement
 	appURL := util.BuildURL(r, "")
@@ -291,25 +334,168 @@ func (h *AdminWebHandler) ShowWebSettings(w http.ResponseWriter, r *http.Request
 		"FeedMaxLimit":       config.MaxFeedMaxItems,
 		"CORS":               currentCORSView(),
 		"flash":              TakeFlash(w, r),
-		"SecurityTxt":        securityTxt,
-		"SecurityContact":    securityFields["Contact"],
-		"SecurityLanguages":  securityFields["Preferred-Languages"],
-		"SecurityPolicy":     securityFields["Policy"],
-		"SecurityEncryption": securityFields["Encryption"],
+		"SecurityContact":    securityContact,
+		"SecurityLanguages":  "",
+		"SecurityPolicy":     securityReportURL,
+		"SecurityEncryption": "",
+		"SecurityExpires":    securityExpires,
 		"AppURL":             appURL,
 		"User":               admin,
 		"server":             serverCtx,
 		"MCPEnabled":         true,
+		"RobotsEnabled":      webSettings.GetBool("web.robots_enabled", true),
+		"SecurityEnabled":    webSettings.GetBool("web.security_enabled", true),
 		"MCPEndpointURL":     util.BuildURL(r, apiPath+"/server/mcp"),
 	}))
 }
 
-// robotsView is the robots.txt configuration as the admin API returns it.
-type robotsView struct {
-	Allow   []string `json:"allow"`
-	Deny    []string `json:"deny"`
-	Preview string   `json:"preview"`
+// ShowRobotsSettings renders the dedicated robots.txt settings page.
+func (h *AdminWebHandler) ShowRobotsSettings(w http.ResponseWriter, r *http.Request) {
+	robots := currentRobotsView(r)
+	renderRobotsSettings(w, r, http.StatusOK, strings.Join(robots.Allow, "\n"), strings.Join(robots.Deny, "\n"), "")
 }
+
+func renderRobotsSettings(w http.ResponseWriter, r *http.Request, status int, allow, deny, formError string) {
+	adminID := AdminID(r)
+	if adminID == 0 {
+		http.Redirect(w, r, "/server/administration", http.StatusFound)
+		return
+	}
+	admin, err := (&models.AdminModel{Store: database.GetUsersStore()}).GetByID(int64(adminID))
+	if err != nil {
+		http.Redirect(w, r, "/server/administration", http.StatusFound)
+		return
+	}
+	robots := currentRobotsView(r)
+	serverCtx, _ := middleware.GetServerContext(r.Context())
+	middleware.RenderHTML(w, r, status, "admin/admin_web_robots.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"Title":         Translate(r, "admin.web.robots_heading"),
+		"RobotsAllow":   allow,
+		"RobotsDeny":    deny,
+		"RobotsPreview": robots.Preview,
+		"User":          admin,
+		"server":        serverCtx,
+		"flash":         TakeFlash(w, r),
+		"form_error":    formError,
+	}))
+}
+
+// ShowSecuritySettings renders the generated security.txt settings page.
+func (h *AdminWebHandler) ShowSecuritySettings(w http.ResponseWriter, r *http.Request) {
+	cfg := config.GetGlobalConfig()
+	if cfg == nil {
+		InternalError(w, r, Translate(r, "errors.internal_error"))
+		return
+	}
+	h.renderSecuritySettings(w, r, http.StatusOK, cfg.Server.Contact.Security.Email, cfg.Web.Security.ReportURL, cfg.Web.Security.Expires, strings.Join(cfg.Web.Security.Keyservers, "\n"), "")
+}
+
+func (h *AdminWebHandler) renderSecuritySettings(w http.ResponseWriter, r *http.Request, status int, email, reportURL, expires, keyservers, formError string) {
+	adminID := AdminID(r)
+	if adminID == 0 {
+		http.Redirect(w, r, "/server/administration", http.StatusFound)
+		return
+	}
+	admin, err := (&models.AdminModel{Store: database.GetUsersStore()}).GetByID(int64(adminID))
+	if err != nil {
+		http.Redirect(w, r, "/server/administration", http.StatusFound)
+		return
+	}
+	preview, err := h.renderSecurityTxtPreview(r)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.internal_error"))
+		return
+	}
+	serverCtx, _ := middleware.GetServerContext(r.Context())
+	middleware.RenderHTML(w, r, status, "admin/admin_web_security.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"Title":              Translate(r, "admin.web.security_heading"),
+		"SecurityExpires":    expires,
+		"SecurityReportURL":  reportURL,
+		"SecurityEmail":      email,
+		"SecurityKeyservers": keyservers,
+		"SecurityPreview":    preview,
+		"User":               admin,
+		"server":             serverCtx,
+		"flash":              TakeFlash(w, r),
+		"form_error":         formError,
+	}))
+}
+
+// ShowWellKnownSettings renders read-only metadata and previews for supported entries.
+func (h *AdminWebHandler) ShowWellKnownSettings(w http.ResponseWriter, r *http.Request) {
+	adminID := AdminID(r)
+	if adminID == 0 {
+		http.Redirect(w, r, "/server/administration", http.StatusFound)
+		return
+	}
+	admin, err := (&models.AdminModel{Store: database.GetUsersStore()}).GetByID(int64(adminID))
+	if err != nil {
+		http.Redirect(w, r, "/server/administration", http.StatusFound)
+		return
+	}
+	wellKnownEntries := h.WellKnownEntries()
+	entries := make([]map[string]string, 0, len(wellKnownEntries))
+	for _, entry := range wellKnownEntries {
+		previewRequest := r.Clone(r.Context())
+		previewRequest.Header = r.Header.Clone()
+		previewRequest.Header.Set("Accept", "text/plain")
+		routeContext := chi.NewRouteContext()
+		routeContext.URLParams.Add("name", entry.Name)
+		previewRequest = previewRequest.WithContext(context.WithValue(previewRequest.Context(), chi.RouteCtxKey, routeContext))
+		preview := httptest.NewRecorder()
+		h.PreviewWellKnown(preview, previewRequest)
+		body := ""
+		if preview.Code == http.StatusOK {
+			body = preview.Body.String()
+		}
+		tier := "feature-gated"
+		if entry.Name == "security.txt" || entry.Name == "llms.txt" {
+			tier = "required"
+		}
+		entries = append(entries, map[string]string{"name": entry.Name, "source": entry.Source, "status": entry.Status, "tier": tier, "preview": body})
+	}
+	serverCtx, _ := middleware.GetServerContext(r.Context())
+	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_web_well_known.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"Title":            Translate(r, "admin.web.title"),
+		"WellKnownEntries": entries,
+		"User":             admin,
+		"server":           serverCtx,
+	}))
+}
+
+// UpdateWebSettingsForm saves the web feature toggles from the no-JavaScript form.
+func (h *AdminWebHandler) UpdateWebSettingsForm(w http.ResponseWriter, r *http.Request) {
+	back := adminPagePath(r, "/web")
+	if r.ParseForm() != nil {
+		redirectAdminForm(w, r, back, "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("invalid web settings form"))
+		return
+	}
+	settings := &models.SettingsModel{Store: database.GetServerStore()}
+	formBool := func(key string) string {
+		values := r.PostForm[key]
+		if len(values) == 0 {
+			return ""
+		}
+		return values[len(values)-1]
+	}
+	for _, update := range []struct{ key, value string }{
+		{"web.robots_enabled", formBool("robots_txt")},
+		{"web.security_enabled", formBool("security_txt")},
+	} {
+		if update.value != "true" && update.value != "false" {
+			redirectAdminForm(w, r, back, "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("invalid web setting"))
+			return
+		}
+		if err := settings.SetSetting(update.key, update.value, "bool"); err != nil {
+			redirectAdminForm(w, r, back, "flash.settings_saved", "flash.settings_save_failed", err)
+			return
+		}
+	}
+	redirectAdminForm(w, r, back, "flash.settings_saved", "flash.settings_save_failed", nil)
+}
+
+// robotsView is the robots.txt configuration as the admin API returns it.
+type robotsView = serverroute.AdminWebRobotsResponse
 
 // currentRobotsView builds the robots view for the request, with the preview
 // rendered exactly as /robots.txt serves it.
@@ -334,6 +520,11 @@ func (h *AdminWebHandler) GetRobotsTxt(w http.ResponseWriter, r *http.Request) {
 	RespondData(w, r, currentRobotsView(r))
 }
 
+// PreviewRobotsTxt returns only the generated robots.txt body.
+func (h *AdminWebHandler) PreviewRobotsTxt(w http.ResponseWriter, r *http.Request) {
+	RespondData(w, r, serverroute.AdminWebRobotsPreviewResponse{Preview: currentRobotsView(r).Preview})
+}
+
 // splitRobotsLines splits a textarea value into one path per line.
 func splitRobotsLines(value string) []string {
 	return strings.FieldsFunc(value, func(c rune) bool { return c == '\n' || c == '\r' })
@@ -349,17 +540,15 @@ func (h *AdminWebHandler) UpdateRobotsTxt(w http.ResponseWriter, r *http.Request
 	reset := false
 	if wantsFormSubmission(r) {
 		if err := r.ParseForm(); err != nil {
-			RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.invalid_request"))
+			robots := currentRobotsView(r)
+			renderRobotsSettings(w, r, http.StatusBadRequest, strings.Join(robots.Allow, "\n"), strings.Join(robots.Deny, "\n"), Translate(r, "errors.invalid_request"))
 			return
 		}
 		reset = r.PostForm.Get("reset") != ""
 		allow = splitRobotsLines(r.PostForm.Get("allow"))
 		deny = splitRobotsLines(r.PostForm.Get("deny"))
 	} else {
-		var req struct {
-			Allow []string `json:"allow"`
-			Deny  []string `json:"deny"`
-		}
+		var req serverroute.AdminWebRobotsUpdateRequest
 		if !DecodeAndValidate(w, r, &req) {
 			return
 		}
@@ -371,39 +560,48 @@ func (h *AdminWebHandler) UpdateRobotsTxt(w http.ResponseWriter, r *http.Request
 	}
 
 	if config.GetGlobalConfig() == nil {
-		InternalError(w, r, Translate(r, "errors.internal_error"))
+		if wantsFormSubmission(r) {
+			robots := currentRobotsView(r)
+			renderRobotsSettings(w, r, http.StatusInternalServerError, strings.Join(robots.Allow, "\n"), strings.Join(robots.Deny, "\n"), Translate(r, "errors.internal_error"))
+		} else {
+			InternalError(w, r, Translate(r, "errors.internal_error"))
+		}
 		return
 	}
 
 	errs := config.UpdateWebRobots(allow, deny)
 	if wantsFormSubmission(r) {
-		var err error
 		if len(errs) > 0 {
-			err = errs[0]
+			if errs[0].Field == "web.robots" {
+				renderRobotsSettings(w, r, http.StatusInternalServerError, strings.Join(allow, "\n"), strings.Join(deny, "\n"), Translate(r, "errors.internal_error"))
+				return
+			}
+			renderRobotsSettings(w, r, http.StatusUnprocessableEntity, strings.Join(allow, "\n"), strings.Join(deny, "\n"), Translate(r, "errors.validation_failed"))
+			return
 		}
-		redirectAdminForm(w, r, adminPagePath(r, "/web"), "flash.settings_saved", "flash.settings_save_failed", err)
+		redirectAdminForm(w, r, adminPagePath(r, "/web/robots"), "flash.settings_saved", "flash.settings_save_failed", nil)
 		return
 	}
 	if len(errs) > 0 {
+		if errs[0].Field == "web.robots" {
+			InternalError(w, r, Translate(r, "errors.internal_error"))
+			return
+		}
 		ValidationFailed(w, r, Translate(r, "errors.validation_failed"), map[string]interface{}{
 			"field":  errs[0].Field,
 			"errors": errs,
 		})
 		return
 	}
-	RespondSuccess(w, r, Translate(r, "admin.web.robots_updated_message"), map[string]interface{}{
-		"robots": currentRobotsView(r),
+	RespondSuccessData(w, r, serverroute.AdminWebRobotsUpdateData{
+		Message: Translate(r, "admin.web.robots_updated_message"),
+		Robots:  currentRobotsView(r),
 	})
 }
 
 // corsView is the web.cors setting as the admin API returns it, with the response
 // headers a browser from the first listed origin (or any origin for *) would receive.
-type corsView struct {
-	CORS     string            `json:"cors"`
-	AllowAll bool              `json:"allow_all"`
-	Origins  string            `json:"origins"`
-	Preview  map[string]string `json:"preview"`
-}
+type corsView = serverroute.AdminWebCORSResponse
 
 // currentCORSView builds the CORS view of the live configuration.
 func currentCORSView() corsView {
@@ -412,7 +610,7 @@ func currentCORSView() corsView {
 		setting = cfg.Web.CORS
 	}
 	trimmed := strings.TrimSpace(setting)
-	view := corsView{CORS: trimmed, AllowAll: trimmed == config.DefaultCORSSetting, Preview: map[string]string{}}
+	view := corsView{CORS: trimmed, AllowAll: trimmed == config.DefaultCORSSetting}
 	if !view.AllowAll {
 		view.Origins = trimmed
 	}
@@ -421,8 +619,11 @@ func currentCORSView() corsView {
 	if first := strings.TrimSpace(strings.Split(trimmed, ",")[0]); first != "" && !view.AllowAll {
 		sampleOrigin = first
 	}
-	for name, values := range middleware.CORSHeaderPreview(trimmed, sampleOrigin) {
-		view.Preview[name] = strings.Join(values, ", ")
+	headers := middleware.CORSHeaderPreview(trimmed, sampleOrigin)
+	view.Preview = serverroute.AdminWebCORSPreview{
+		AllowOrigin: headers.Get("Access-Control-Allow-Origin"), AllowMethods: headers.Get("Access-Control-Allow-Methods"),
+		AllowHeaders: headers.Get("Access-Control-Allow-Headers"), AllowCredentials: headers.Get("Access-Control-Allow-Credentials"),
+		MaxAge: headers.Get("Access-Control-Max-Age"), Vary: headers.Get("Vary"),
 	}
 	return view
 }
@@ -464,10 +665,7 @@ func (h *AdminWebHandler) UpdateCORSSettings(w http.ResponseWriter, r *http.Requ
 		allowAll = r.PostForm.Get("allow_all") != ""
 		origins = r.PostForm.Get("origins")
 	} else {
-		var req struct {
-			AllowAll bool   `json:"allow_all"`
-			Origins  string `json:"origins"`
-		}
+		var req serverroute.AdminWebCORSUpdateRequest
 		if !DecodeAndValidate(w, r, &req) {
 			return
 		}
@@ -493,16 +691,13 @@ func (h *AdminWebHandler) UpdateCORSSettings(w http.ResponseWriter, r *http.Requ
 		ValidationFailed(w, r, Translate(r, "errors.validation_failed"), map[string]interface{}{"fields": details})
 		return
 	}
-	RespondSuccess(w, r, Translate(r, "admin.web.cors_updated_message"), map[string]interface{}{"cors": currentCORSView()})
+	RespondSuccessData(w, r, serverroute.AdminWebCORSUpdateData{Message: Translate(r, "admin.web.cors_updated_message"), CORS: currentCORSView()})
 }
 
 // UpdateFeedSettings saves the syndication feed limits (server.seo.feed.*).
 // POST /server/{admin_path}/web/feeds, PATCH /api/{api_version}/server/{admin_path}/web/feeds
 func (h *AdminWebHandler) UpdateFeedSettings(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		MaxItems int    `json:"max_items" binding:"min=1,max=200"`
-		Title    string `json:"title" binding:"max=140"`
-	}
+	var req serverroute.AdminWebFeedSettingsRequest
 	if wantsFormSubmission(r) {
 		if err := r.ParseForm(); err != nil {
 			redirectAdminForm(w, r, adminPagePath(r, "/web"), "flash.settings_saved", "flash.settings_save_failed", err)
@@ -536,9 +731,9 @@ func (h *AdminWebHandler) UpdateFeedSettings(w http.ResponseWriter, r *http.Requ
 		InternalError(w, r, Translate(r, "errors.admin.web.feed_update_failed"))
 		return
 	}
-	RespondSuccess(w, r, Translate(r, "admin.web.feed_updated_message"), map[string]interface{}{
-		"max_items": req.MaxItems,
-		"title":     strings.TrimSpace(req.Title),
+	RespondSuccess(w, r, Translate(r, "admin.web.feed_updated_message"), serverroute.AdminWebFeedSettingsResponse{
+		MaxItems: req.MaxItems,
+		Title:    strings.TrimSpace(req.Title),
 	})
 }
 
@@ -546,16 +741,47 @@ func (h *AdminWebHandler) UpdateFeedSettings(w http.ResponseWriter, r *http.Requ
 // GET /{api_version}/admin/server/web/security
 func (h *AdminWebHandler) GetSecurityTxt(w http.ResponseWriter, r *http.Request) {
 	cfg := config.GetGlobalConfig()
-	securityTxt := ""
-
-	if cfg != nil {
-		securityTxt = cfg.Web.SecurityTxt
+	if cfg == nil {
+		InternalError(w, r, "configuration is unavailable")
+		return
 	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":      true,
-		"content": securityTxt,
+	preview, err := h.renderSecurityTxtPreview(r)
+	if err != nil {
+		InternalError(w, r, "security.txt preview could not be rendered")
+		return
+	}
+	RespondData(w, r, serverroute.AdminWebSecurityResponse{
+		Contact: h.securityContactProjection(r, cfg), Expires: securityTxtExpires(preview, cfg.Web.Security.Expires),
+		Keyservers: append([]string(nil), cfg.Web.Security.Keyservers...), Preview: preview,
 	})
+}
+
+// PreviewSecurityTxt returns the exact generated or operator-overridden security.txt body.
+func (h *AdminWebHandler) PreviewSecurityTxt(w http.ResponseWriter, r *http.Request) {
+	preview, err := h.renderSecurityTxtPreview(r)
+	if err != nil {
+		InternalError(w, r, "security.txt preview could not be rendered")
+		return
+	}
+	RespondData(w, r, serverroute.AdminWebSecurityPreviewResponse{Preview: preview})
+}
+
+func (h *AdminWebHandler) renderSecurityTxtPreview(r *http.Request) (string, error) {
+	recorder := httptest.NewRecorder()
+	h.ServeSecurityTxt(recorder, r)
+	if recorder.Code != http.StatusOK {
+		return "", fmt.Errorf("security.txt preview returned HTTP %d", recorder.Code)
+	}
+	return recorder.Body.String(), nil
+}
+
+func securityTxtExpires(preview, configured string) string {
+	for _, line := range strings.Split(preview, "\n") {
+		if value, ok := strings.CutPrefix(line, "Expires: "); ok {
+			return strings.TrimSpace(value)
+		}
+	}
+	return configured
 }
 
 // UpdateSecurityTxt updates security.txt content
@@ -563,68 +789,79 @@ func (h *AdminWebHandler) GetSecurityTxt(w http.ResponseWriter, r *http.Request)
 func (h *AdminWebHandler) UpdateSecurityTxt(w http.ResponseWriter, r *http.Request) {
 	if wantsFormSubmission(r) {
 		if err := r.ParseForm(); err != nil {
-			redirectAdminForm(w, r, adminPagePath(r, "/web"), "flash.settings_saved", "flash.settings_save_failed", err)
+			cfg := config.GetGlobalConfig()
+			if cfg != nil {
+				h.renderSecuritySettings(w, r, http.StatusBadRequest, cfg.Server.Contact.Security.Email, cfg.Web.Security.ReportURL, cfg.Web.Security.Expires, strings.Join(cfg.Web.Security.Keyservers, "\n"), Translate(r, "errors.invalid_request"))
+			} else {
+				InternalError(w, r, Translate(r, "errors.internal_error"))
+			}
 			return
 		}
-		contact := strings.TrimSpace(r.PostForm.Get("security.contact"))
-		languages := strings.TrimSpace(r.PostForm.Get("security.languages"))
-		policy := strings.TrimSpace(r.PostForm.Get("web.security.report_url"))
-		encryption := strings.TrimSpace(r.PostForm.Get("web.security.keyservers"))
-		if contact == "" || len(contact) > 500 || strings.ContainsAny(contact, "\r\n") || len(languages) > 100 || len(policy) > 2048 || len(encryption) > 2048 || strings.ContainsAny(languages+policy+encryption, "\r\n") {
-			redirectAdminForm(w, r, adminPagePath(r, "/web"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("invalid security.txt settings"))
+		email := strings.TrimSpace(r.PostForm.Get("security_email"))
+		reportURL := strings.TrimSpace(r.PostForm.Get("report_url"))
+		expiresInput := strings.TrimSpace(r.PostForm.Get("expires"))
+		keyserversText := r.PostForm.Get("keyservers")
+		if len(email) > 500 || len(reportURL) > 2048 || strings.ContainsAny(email+reportURL, "\r\n") {
+			h.renderSecuritySettings(w, r, http.StatusUnprocessableEntity, email, reportURL, expiresInput, keyserversText, Translate(r, "errors.validation_failed"))
 			return
 		}
-		var fields []string
-		fields = append(fields, "Contact: "+contact)
-		if languages != "" {
-			fields = append(fields, "Preferred-Languages: "+languages)
-		}
-		if policy != "" {
-			fields = append(fields, "Policy: "+policy)
-		}
-		if encryption != "" {
-			fields = append(fields, "Encryption: "+encryption)
-		}
-		if err := config.UpdateWebSecurityTxt(strings.Join(fields, "\n")); err != nil {
-			redirectAdminForm(w, r, adminPagePath(r, "/web"), "flash.settings_saved", "flash.settings_save_failed", err)
+		parsedExpiry, err := time.Parse("2006-01-02", expiresInput)
+		if err != nil {
+			h.renderSecuritySettings(w, r, http.StatusUnprocessableEntity, email, reportURL, expiresInput, keyserversText, Translate(r, "errors.validation_failed"))
 			return
 		}
-		redirectAdminForm(w, r, adminPagePath(r, "/web"), "flash.settings_saved", "flash.settings_save_failed", nil)
+		expires := parsedExpiry.UTC().Format(time.RFC3339)
+		contacts := make([]string, 0, 3)
+		if reportURL != "" {
+			contacts = append(contacts, reportURL)
+		}
+		if cfg := config.GetGlobalConfig(); cfg != nil && cfg.Server.Pages.Contact.Enabled && h.db != nil {
+			if id, err := service.CurrentSecurityID(h.db); err == nil {
+				contacts = append(contacts, util.BuildURL(r, "/server/contact?security_id="+url.QueryEscape(id)))
+			}
+		}
+		if email == "" {
+			contacts = append(contacts, "mailto:")
+		} else {
+			contacts = append(contacts, "mailto:"+email)
+		}
+		keyservers := splitRobotsLines(keyserversText)
+		request := serverroute.AdminWebSecurityUpdateRequest{Contact: &contacts, Expires: &expires, Keyservers: &keyservers}
+		result := httptest.NewRecorder()
+		if !h.applySecuritySettingsUpdate(result, r, request) {
+			status := result.Code
+			if status < http.StatusBadRequest {
+				status = http.StatusUnprocessableEntity
+			}
+			message := Translate(r, "errors.validation_failed")
+			if status >= http.StatusInternalServerError {
+				message = Translate(r, "errors.internal_error")
+			}
+			h.renderSecuritySettings(w, r, status, email, reportURL, expiresInput, keyserversText, message)
+			return
+		}
+		redirectAdminForm(w, r, adminPagePath(r, "/web/security"), "flash.settings_saved", "flash.settings_save_failed", nil)
 		return
 	}
-	var req struct {
-		Content string `json:"content" binding:"required"`
-	}
+	var req serverroute.AdminWebSecurityUpdateRequest
 
 	if !DecodeAndValidate(w, r, &req) {
 		return
 	}
-
-	// Update server.yml file (config watcher will auto-reload)
-	if err := config.UpdateWebSecurityTxt(req.Content); err != nil {
-		RespondError(w, r, http.StatusInternalServerError, "UPDATE_FAILED", Translate(r, "errors.admin.web.security_update_failed"))
+	if !h.applySecuritySettingsUpdate(w, r, req) {
 		return
 	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":      true,
-		"message": Translate(r, "admin.web.security_updated_message"),
-	})
-}
-
-func parseSecurityTxtFields(content string) map[string]string {
-	fields := make(map[string]string)
-	for _, line := range strings.Split(content, "\n") {
-		name, value, found := strings.Cut(line, ":")
-		if !found {
-			continue
-		}
-		name = strings.TrimSpace(name)
-		if name == "Contact" || name == "Preferred-Languages" || name == "Policy" || name == "Encryption" {
-			fields[name] = strings.TrimSpace(value)
-		}
+	cfg := config.GetGlobalConfig()
+	preview, err := h.renderSecurityTxtPreview(r)
+	if err != nil || cfg == nil {
+		InternalError(w, r, "security.txt preview could not be rendered")
+		return
 	}
-	return fields
+	RespondData(w, r, serverroute.AdminWebSecurityUpdateResponse{
+		OK: true, Message: Translate(r, "admin.web.security_updated_message"),
+		Contact: h.securityContactProjection(r, cfg), Expires: securityTxtExpires(preview, cfg.Web.Security.Expires),
+		Keyservers: append([]string(nil), cfg.Web.Security.Keyservers...), Preview: preview,
+	})
 }
 
 // ServeRobotsTxt serves robots.txt generated from web.robots.allow and
@@ -686,7 +923,7 @@ func (h *AdminWebHandler) ServeSecurityTxt(w http.ResponseWriter, r *http.Reques
 
 // ServeFavicon serves the favicon.ico
 // GET /favicon.ico
-// Per AI.md PART 16: Embedded default, customizable via admin panel
+// Per AI.md requirements: Embedded default, customizable via admin panel
 func (h *AdminWebHandler) ServeFavicon(w http.ResponseWriter, r *http.Request) {
 	cfg := config.GetGlobalConfig()
 

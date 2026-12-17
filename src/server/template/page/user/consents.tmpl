@@ -1,30 +1,33 @@
-{{define "page/user/consents.tmpl"}}
-<main id="main-content" class="site-main page-user-settings">
-  <div class="container container-md">
-  <h1>Privacy consent history</h1>
-  {{if .flash}}
-  <div class="alert alert-{{.flash.Type}}" role="status">{{.flash.Message}}</div>
-  {{end}}
-  <form method="post" action="/users/consents">
-    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-    <fieldset>
-      <legend>Optional preferences</legend>
-      <label><input type="checkbox" name="preferences" {{if index .latest "preferences"}}checked{{end}}> Preferences</label>
-      <label><input type="checkbox" name="analytics" {{if index .latest "analytics"}}checked{{end}}> Analytics</label>
-      <p>Essential storage is always enabled.</p>
-    </fieldset>
-    <button type="submit">Save choices</button>
-  </form>
-  <h2>History</h2>
-  {{if .history}}
-  <ol>
-    {{range .history}}
-    <li>{{.Category}}: {{if .Granted}}enabled{{else}}disabled{{end}} — {{.OccurredAt}}</li>
-    {{end}}
-  </ol>
-  {{else}}
-  <p>No account consent history is recorded.</p>
-  {{end}}
+{{define "content"}}
+
+  <div class="container container-md stack">
+    {{template "flash" .}}
+    <header class="page-header"><h1 class="page-title">{{t .server.Lang "user.consent.title"}}</h1></header>
+    <section class="section-card" aria-labelledby="consent-preferences-heading">
+      <h2 id="consent-preferences-heading" class="section-card-title">{{t .server.Lang "user.consent.optional"}}</h2>
+      <form id="consent-form" method="post" action="{{path "/users/consents"}}" class="stack">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <fieldset class="stack">
+          <legend>{{t .server.Lang "user.consent.optional"}}</legend>
+          <label class="checkbox-label"><input type="checkbox" name="preferences" value="true" {{if index .latest "preferences"}}checked{{end}}> <span>{{t .server.Lang "user.consent.preferences"}}</span></label>
+          <label class="checkbox-label"><input type="checkbox" name="analytics" value="true" {{if index .latest "analytics"}}checked{{end}}> <span>{{t .server.Lang "user.consent.analytics"}}</span></label>
+          <p class="form-group-help">{{t .server.Lang "user.consent.essential"}}</p>
+        </fieldset>
+        <button class="btn btn-primary" type="submit">{{t .server.Lang "user.consent.save"}}</button>
+      </form>
+    </section>
+    <section class="section-card" aria-labelledby="consent-history-heading">
+      <h2 id="consent-history-heading" class="section-card-title">{{t .server.Lang "user.consent.history"}}</h2>
+      {{if .history}}
+      <ol class="stack">
+        {{range .history}}
+        <li>{{if eq .Category "preferences"}}{{t $.server.Lang "user.consent.preferences"}}{{else if eq .Category "analytics"}}{{t $.server.Lang "user.consent.analytics"}}{{else}}{{.Category}}{{end}}: {{if .Granted}}{{t $.server.Lang "user.consent.granted"}}{{else}}{{t $.server.Lang "user.consent.revoked"}}{{end}} — {{.OccurredAt}}</li>
+        {{end}}
+      </ol>
+      {{else}}
+      <div class="empty-state"><p class="empty-state-icon" aria-hidden="true">&#128737;</p><h3 class="empty-state-title">{{t .server.Lang "user.consent.empty"}}</h3><p class="empty-state-message">{{t .server.Lang "user.consent.empty_help"}}</p><a class="btn btn-secondary" href="#consent-form">{{t .server.Lang "user.consent.optional"}}</a></div>
+      {{end}}
+    </section>
   </div>
-</main>
+
 {{end}}

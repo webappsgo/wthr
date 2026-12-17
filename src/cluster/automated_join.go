@@ -198,7 +198,7 @@ func startAutomatedJoin(ctx context.Context, configDir, logDir, instanceID strin
 	}
 	pendingJoin := pendingJoinMarkerExists(configDir)
 	setAutomatedJoinPending(pendingJoin)
-	if cfg, err := config.CurrentConfig(); !pendingJoin && err == nil && cfg != nil && strings.TrimSpace(cfg.Server.Cluster.ID) != "" {
+	if !pendingJoin && database.GetServerStore().IsClusterPrimary() {
 		return
 	}
 	key := strings.TrimSpace(os.Getenv("CLUSTER_API_KEY"))
@@ -261,8 +261,7 @@ func startAutomatedJoin(ctx context.Context, configDir, logDir, instanceID strin
 				}
 				continue
 			}
-			cfg, cfgErr := config.CurrentConfig()
-			if cfgErr == nil && cfg != nil && strings.TrimSpace(cfg.Server.Cluster.ID) != "" {
+			if database.GetServerStore().IsClusterPrimary() {
 				setAutomatedJoinPending(false)
 				return
 			}

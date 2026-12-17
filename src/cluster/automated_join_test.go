@@ -125,15 +125,13 @@ func TestJoinMaintenanceMiddleware(t *testing.T) {
 	}
 }
 
-func TestStartAutomatedJoinKeepsPendingMarkerGateWithExistingClusterID(t *testing.T) {
+func TestStartAutomatedJoinKeepsPendingMarkerGate(t *testing.T) {
 	configDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(configDir, joinPendingName), []byte(`{"join_token_id":"join-row"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	originalConfig := config.GetGlobalConfig()
-	cfg := &config.AppConfig{}
-	cfg.Server.Cluster.ID = "cluster-existing"
-	config.SetGlobalConfig(cfg)
+	config.SetGlobalConfig(config.DefaultAppConfig())
 	t.Cleanup(func() { config.SetGlobalConfig(originalConfig) })
 	t.Setenv("CLUSTER_API_KEY", "")
 	t.Setenv("CLUSTER_API_SERVER", "")
@@ -343,8 +341,8 @@ func TestStartAutomatedJoinDiscoversPrimaryAndJoinsIt(t *testing.T) {
 func TestStartAutomatedJoinRetriesUnavailableIdentity(t *testing.T) {
 	const key = "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
 	for _, test := range []struct {
-		name   string
-		first  clusterIdentity
+		name     string
+		first    clusterIdentity
 		firstErr error
 	}{
 		{name: "standalone", first: clusterIdentity{Role: "standalone"}},

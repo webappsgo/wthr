@@ -34,10 +34,19 @@ var (
 // ReceivePublicReport accepts browser reporting payloads, sanitizes each
 // allow-listed report and appends it to the appropriate operational log.
 func ReceivePublicReport(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
+	receivePublicReport(chi.URLParam(r, "name"), w, r)
+}
+
+func ReceivePublicReportType(name string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		receivePublicReport(name, w, r)
+	}
+}
+
+func receivePublicReport(name string, w http.ResponseWriter, r *http.Request) {
 	requiredType, supported := publicReportContentType(name)
 	if !supported {
-		RespondError(w, r, http.StatusNotFound, ErrNotFound, Translate(r, "error.not_found"))
+		RespondError(w, r, http.StatusNotFound, ErrNotFound, Translate(r, "errors.not_found"))
 		return
 	}
 
@@ -46,13 +55,13 @@ func ReceivePublicReport(w http.ResponseWriter, r *http.Request) {
 	allowed, retryAfter := publicReportRateLimiter.allow(clientIP, time.Now(), rate, burst)
 	if !allowed {
 		w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfter))
-		RespondError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Rate limit exceeded")
+		RespondError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", Translate(r, "errors.rate_limit.too_many_requests"))
 		return
 	}
 
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !allowedPublicReportType(name, mediaType, requiredType) {
-		RespondError(w, r, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Unsupported media type")
+		RespondError(w, r, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", Translate(r, "errors.validation_failed"))
 		return
 	}
 	if name == "csp" && (!cspEnabled || !samplePublicReport(cspSampleRate)) {
@@ -468,13 +477,15 @@ func logPublicReport(name string, report map[string]interface{}, clientIP string
 	if err != nil {
 		return
 	}
-	event := "security.browser_report_received"
-	if name == "csp" {
+	logType, _ := report["report_type"].(string)
+	securityLog := name == "csp" || name == "nel" || name == "error" || name == "default" && logType == "csp-violation"
+	event := "security.browser_report"
+	if name == "csp" || name == "default" && logType == "csp-violation" {
 		event = "security.csp_violation"
 	}
-	if name == "csp" || name == "nel" || name == "error" {
+	if securityLog {
 		securityLogger.Security(clientIP, event, string(encoded))
 		return
 	}
-	securityLogger.SchedulerLog("INFO", "%s from %s: %s", event, clientIP, encoded)
+	securityLogger.Server("%s from %s: %s", event, clientIP, encoded)
 }

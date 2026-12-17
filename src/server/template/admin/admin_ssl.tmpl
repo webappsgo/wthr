@@ -1,6 +1,4 @@
-{{define "admin/admin_ssl.tmpl"}}
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 
@@ -10,7 +8,7 @@
 
         <section class="section-card mb-4" aria-labelledby="ssl-renewal-heading">
         <h2 id="ssl-renewal-heading" class="section-title">{{t $lang "admin.ssl.auto_renewal_heading"}}</h2>
-        <form method="post" action="/server/{{.admin_path}}/ssl/auto-renew">
+        <form method="post" action="{{path (printf "%s/ssl/auto-renew" .admin_path)}}">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <label for="auto-renew-domains">{{t $lang "admin.ssl.auto_renew_domains_label"}}</label>
             <textarea id="auto-renew-domains" name="domains" rows="3" required aria-describedby="auto-renew-domains-hint"></textarea>
@@ -27,7 +25,7 @@
 
         <section class="section-card mb-4" aria-labelledby="ssl-revoke-heading">
         <h2 id="ssl-revoke-heading" class="section-title">{{t $lang "admin.ssl.revoke_cert_action"}}</h2>
-        <form method="post" action="/server/{{.admin_path}}/ssl/revoke">
+        <form method="post" action="{{path (printf "%s/ssl/revoke" .admin_path)}}">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <label for="revoke-domain">{{t $lang "admin.ssl.revoke_domain_label"}}</label>
             <input id="revoke-domain" name="domain" type="text" required>
@@ -55,7 +53,7 @@
                 <button type="button" class="btn btn-primary" id="refreshBtn" aria-label="{{t $lang "admin.ssl.refresh_cert_aria"}}">
                     🔄 {{t $lang "action.refresh"}}
                 </button>
-                <button type="button" class="btn btn-success" id="verifyBtn" aria-label="{{t $lang "admin.ssl.verify_cert_aria"}}">
+                <button type="button" class="btn btn-primary" id="verifyBtn" aria-label="{{t $lang "admin.ssl.verify_cert_aria"}}">
                     ✓ {{t $lang "admin.ssl.verify_cert_action"}}
                 </button>
             </div>
@@ -64,7 +62,7 @@
         <section class="section-card" aria-labelledby="admin_ssl-section-4">
             <h2 class="section-title" id="admin_ssl-section-4">🌐 {{t $lang "admin.ssl.lets_encrypt_heading"}}</h2>
 
-            <form id="letsEncryptForm" method="post" action="{{.admin_path}}/ssl/obtain">
+            <form id="letsEncryptForm" method="post" action="{{path (printf "%s/ssl/obtain" .admin_path)}}">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="form-group">
                     <label for="domain" class="form-label form-group-label">{{t $lang "admin.ssl.domain_name_label"}}</label>
@@ -108,16 +106,16 @@
                 </div>
 
                 <div class="cluster">
-                    <button type="submit" class="btn btn-success" id="obtainBtn">
+                    <button type="submit" class="btn btn-primary" id="obtainBtn">
                         🔐 {{t $lang "admin.ssl.obtain_cert_action"}}
                     </button>
-                    <button type="button" class="btn btn-warning" id="renewBtn">
+                    <button type="button" class="btn btn-secondary" id="renewBtn">
                         🔄 {{t $lang "admin.ssl.renew_cert_action"}}
                     </button>
                 </div>
             </form>
             <noscript>
-                <form method="post" action="{{.admin_path}}/ssl/renew">
+                <form method="post" action="{{path (printf "%s/ssl/renew" .admin_path)}}">
                     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                     <label for="renew-domain">{{t $lang "admin.ssl.domain_name_label"}}</label>
                     <input id="renew-domain" name="domain" type="text" required>
@@ -127,7 +125,7 @@
                         <option value="tls-alpn-01">{{t $lang "admin.ssl.challenge_tlsalpn01"}}</option>
                         <option value="dns-01">{{t $lang "admin.ssl.challenge_dns01"}}</option>
                     </select>
-                    <button type="submit" class="btn btn-warning">{{t $lang "admin.ssl.renew_cert_action"}}</button>
+                    <button type="submit" class="btn btn-secondary">{{t $lang "admin.ssl.renew_cert_action"}}</button>
                 </form>
             </noscript>
         </section>
@@ -135,7 +133,7 @@
 
     <section class="section-card mt-4" id="sslSettingsCard" aria-labelledby="ssl-settings-heading">
         <h2 class="section-title" id="ssl-settings-heading">{{t $lang "admin.ssl.lets_encrypt_heading"}}</h2>
-        <form method="post" action="{{.admin_path}}/ssl">
+        <form method="post" action="{{path (printf "%s/ssl" .admin_path)}}">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <input type="hidden" name="enabled" value="false">
             <label class="form-group-label"><input type="checkbox" name="enabled" value="true"{{if .ssl_enabled}} checked{{end}}> {{t $lang "admin.settings.ssl_enabled_toggle"}}</label>
@@ -164,7 +162,7 @@
         <h2 class="section-title" id="admin_ssl-section-5">🧩 {{t $lang "admin.ssl.dns_heading"}}</h2>
         <p class="text-muted mb-3">{{t $lang "admin.ssl.dns_intro"}}</p>
 
-        <form id="dnsForm" method="post" action="{{.admin_path}}/ssl/dns-credentials">
+        <form id="dnsForm" method="post" action="{{path (printf "%s/ssl/dns-credentials" .admin_path)}}">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <div class="form-group" id="dnsVariables" aria-describedby="dns-credentials-help">
                 {{range .dns_credential_names}}
@@ -178,7 +176,7 @@
             <small id="dns-credentials-help" class="form-group-help">{{t $lang "admin.ssl.dns_variable_stored_hint"}}</small>
 
             <div class="cluster mt-2">
-                <label class="form-group-label"><input type="checkbox" name="clear"> Clear all stored credentials</label>
+                <label class="checkbox-label"><input type="checkbox" name="clear"> <span>{{t $lang "admin.ssl.dns_clear_credentials"}}</span></label>
                 <label for="dnsCurrentPassword" class="form-group-label">{{t $lang "profile.current_password_label"}}</label>
                 <input id="dnsCurrentPassword" class="form-input" type="password" name="current_password" autocomplete="current-password" required>
                 <button type="button" class="btn btn-secondary" id="dnsVariableAdd" data-name-label="{{t $lang "admin.ssl.dns_variable_name"}}" data-value-label="{{t $lang "admin.ssl.dns_variable_value"}}">➕ {{t $lang "admin.ssl.dns_variable_add"}}</button>
@@ -187,8 +185,4 @@
             <p class="text-muted mt-2" id="dnsValidated" data-label="{{t $lang "admin.ssl.dns_validated_label"}}" role="status" aria-live="polite"></p>
         </form>
     </section>
-
-<textarea hidden id="admin-ssl-data">{"adminApiPath": {{.admin_api_path}}, "csrfToken": {{.csrf_token}}, "messages": {"load_failed": {{t $lang "admin.ssl.js.load_failed"}}, "obtained": {{t $lang "admin.ssl.js.obtained"}}, "renewed": {{t $lang "admin.ssl.js.renewed"}}, "valid": {{t $lang "admin.ssl.js.valid"}}, "request_failed": {{t $lang "admin.ssl.js.request_failed"}}, "dns_saved": {{t $lang "success.admin.ssl.dns_saved"}}, "check_variables": {{t $lang "admin.ssl.js.check_variables"}}, "confirm_renew": {{t $lang "admin.ssl.js.confirm_renew"}}, "no_certificate": {{t $lang "admin.ssl.js.no_certificate"}}, "subject": {{t $lang "admin.ssl.js.subject"}}, "issuer": {{t $lang "admin.ssl.js.issuer"}}, "valid_until": {{t $lang "admin.ssl.js.valid_until"}}, "days_remaining": {{t $lang "admin.ssl.js.days_remaining"}}}}</textarea>
-
-{{template "admin_footer" .}}
 {{end}}

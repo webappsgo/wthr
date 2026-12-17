@@ -28,6 +28,8 @@
 - Render a refused admin form on the same page with the paired API error status and translated safe message; never redirect a refusal as success. Keep scheduler, compliance and profile refusal statuses aligned with their PART 17 table.
 - The database page submits the flat driver/URL/token/host/port/name/username/password/SSL-mode fields, offers the specified drivers and connection test, and states that a saved change applies at next start without a live migration action.
 - Provide log settings, filtered exports, generated Fail2ban files and a fixed-sample format test; the Fail2ban page must explain that operators install generated files themselves.
+- Resolve WebAuthn RP ID and origin from the resolved URL; when it resolves to an IP address, explain that passkeys need a hostname and keep TOTP available.
+- Validate present `Sec-Fetch-Dest` values for frontend documents against the effective CSP `frame-ancestors`; absent headers remain a supported-browser fallback.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

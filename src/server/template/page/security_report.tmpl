@@ -1,7 +1,5 @@
-{{template "head" .}}
-{{template "navbar" .}}
+{{define "content"}}
 
-<main id="main-content" class="site-main">
   <div class="container container-md">
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "security.report.title"}}</h1></header>
     <p>{{t .server.Lang "security.report.intro"}}</p>
@@ -135,8 +133,5 @@
         <p>{{t .server.Lang "contact.report.security_pointer"}} <a href="{{path "/server/security"}}">{{t .server.Lang "contact.report.security_policy_link"}}</a>.</p>
     </section>
   </div>
-</main>
 
-{{template "nav-panel" .}}
-
-{{template "footer" .}}
+{{end}}

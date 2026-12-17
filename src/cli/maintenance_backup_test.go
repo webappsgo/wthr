@@ -1,4 +1,4 @@
-// Tests for maintenance_backup.go per AI.md PART 22 (Backup & Restore) / PART 29 (Testing).
+// Tests for maintenance_backup.go per AI.md requirements (Backup & Restore) /.
 //
 // MaintenanceBackupCommand only prompts for a password via term.ReadPassword
 // (which needs a real terminal fd, not fakeable via os.Stdin reassignment)
@@ -19,7 +19,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 )
 
-// TestBackupEncryptionConfigured verifies the AI.md PART 22 gate that decides
+// TestBackupEncryptionConfigured verifies the AI.md requirements gate that decides
 // whether the CLI prompts for a backup encryption password.
 func TestBackupEncryptionConfigured(t *testing.T) {
 	previous := config.GetGlobalConfig()
@@ -191,7 +191,7 @@ func TestMaintenanceBackupCommand(t *testing.T) {
 			t.Errorf("output = %q, want it to mention encryption", out)
 		}
 
-		// "backup" is the directory the AI.md PART 8 resolver picks in system mode
+		// "backup" is the directory the AI.md requirements resolver picks in system mode
 		// and the one the admin API, the CLI list and the retention sweep read.
 		entries, err := os.ReadDir(filepath.Join(dataDir, "backup"))
 		if err != nil {
@@ -205,7 +205,7 @@ func TestMaintenanceBackupCommand(t *testing.T) {
 		}
 	})
 
-	// Per AI.md PART 22 (CLI Backup with Encryption) the password prompt is
+	// Per AI.md requirements (CLI Backup with Encryption) the password prompt is
 	// reached only when encryption was configured during setup; an unconfigured
 	// server writes an unencrypted archive without prompting.
 	t.Run("unconfigured_encryption_skips_prompt", func(t *testing.T) {

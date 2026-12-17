@@ -2,6 +2,7 @@ package handler
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/database"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -106,6 +108,11 @@ func TestNotificationChannelHandlerListChannels(t *testing.T) {
 		if !strings.Contains(body, `"total": 2`) {
 			t.Errorf("expected total:2, got: %s", body)
 		}
+		var response serverroute.AdminNotificationChannelsResponse
+		decodeNotificationResponseData(t, w.Body.Bytes(), &response)
+		if response.Total != 2 || len(response.Channels) != 2 {
+			t.Errorf("typed response has total=%d channels=%d, want 2/2", response.Total, len(response.Channels))
+		}
 		if strings.Index(body, "Discord") > strings.Index(body, "Slack") {
 			t.Errorf("expected Discord (alphabetically first) before Slack, got: %s", body)
 		}
@@ -159,9 +166,9 @@ func TestNotificationChannelHandlerUpdateChannel(t *testing.T) {
 		h := newNotificationChannelsTestHandler(t)
 		insertTestNotificationChannel(t, h.DB.DB(), "slack", "Slack", false, "disabled")
 
-		r, w := newAPIRequest(t, http.MethodPut, "/server/administration/notifications/channels/slack", map[string]interface{}{
-			"enabled": true,
-			"config":  map[string]interface{}{"webhook_url": "https://example.com/hook"},
+		r, w := newAPIRequest(t, http.MethodPut, "/server/administration/notifications/channels/slack", serverroute.AdminNotificationChannelPatch{
+			Enabled: true,
+			Config:  map[string]json.RawMessage{"webhook_url": json.RawMessage(`"https://example.com/hook"`)},
 		})
 		r = withURLParam(r, "type", "slack")
 
@@ -169,6 +176,11 @@ func TestNotificationChannelHandlerUpdateChannel(t *testing.T) {
 
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
+		}
+		var response serverroute.AdminNotificationChannelMessageResponse
+		decodeNotificationResponseData(t, w.Body.Bytes(), &response)
+		if response.Message == "" {
+			t.Fatal("expected update response message")
 		}
 
 		var enabled bool

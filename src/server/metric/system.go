@@ -1,4 +1,4 @@
-// System and Go runtime metrics per AI.md PART 21.
+// System and Go runtime metrics per AI.md requirements.
 // System metrics are gated by server.metrics.include_system and runtime
 // metrics by server.metrics.include_runtime; both default to true.
 package metric

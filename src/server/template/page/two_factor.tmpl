@@ -1,10 +1,5 @@
-{{define "page/two_factor.tmpl"}}
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "header" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-md">
     <div class="auth-container">
         <div class="auth-card">
@@ -17,6 +12,7 @@
 
             <form method="POST" class="auth-form">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                <input type="hidden" name="partial_token" value="{{.partial_token}}">
                 <div class="form-group">
                     <label for="code" class="form-group-label">{{t .server.Lang "two.factor_code_label"}}</label>
                     <input type="text" id="code" name="code" required autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" class="input">
@@ -25,15 +21,20 @@
             </form>
 
             <div class="auth-links">
-                <a href="/server/auth/recovery/use" class="auth-link">{{t .server.Lang "two.factor_use_recovery_key"}}</a>
-                <a href="/server/auth/login" class="auth-link">{{t .server.Lang "two.factor_back_to_login"}}</a>
+                <a href="{{path "/server/auth/login"}}" class="auth-link">{{t .server.Lang "two.factor_back_to_login"}}</a>
             </div>
+
+            <form method="POST" action="{{path "/server/auth/recovery/use"}}" class="auth-form">
+                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                <input type="hidden" name="partial_token" value="{{.partial_token}}">
+                <div class="form-group">
+                    <label for="recovery_key" class="form-group-label">{{t .server.Lang "recovery.key_field_label"}}</label>
+                    <input type="text" id="recovery_key" name="recovery_key" required autocomplete="off" placeholder="{{t .server.Lang "recovery.key_field_placeholder"}}" class="input">
+                </div>
+                <button type="submit" class="btn btn-secondary">{{t .server.Lang "recovery.key_submit_button"}}</button>
+            </form>
         </div>
     </div>
   </div>
-</main>
-
-{{template "nav-panel" .}}
-{{template "footer" .}}
 
 {{end}}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 )
 
 // LogFormat represents supported log format types
-// TEMPLATE.md Part 25: Support 7 log formats
+// AI.md requirements: Support 7 log formats
 type LogFormat string
 
 const (
@@ -29,7 +30,8 @@ const (
 	// Common Event Format (ArcSight)
 	LogFormatCEF LogFormat = "cef"
 	// Custom text format
-	LogFormatText LogFormat = "text"
+	LogFormatText   LogFormat = "text"
+	LogFormatCustom LogFormat = "custom"
 )
 
 // LogEntry represents a single log entry with all fields
@@ -47,7 +49,12 @@ type LogEntry struct {
 	RequestTime float64
 	RequestID   string
 	// For authenticated requests
-	Username string
+	Username   string
+	Query      string
+	FQDN       string
+	TLSVersion string
+	Country    string
+	ASN        string
 	// For error logs
 	ErrorMessage string
 	// For syslog
@@ -72,6 +79,14 @@ type LogFormatter struct {
 	deviceVendor  string
 	deviceProduct string
 	deviceVersion string
+	customFormat  string
+}
+
+// NewCustomLogFormatter creates an access formatter from the configured template.
+func NewCustomLogFormatter(format string) *LogFormatter {
+	formatter := NewLogFormatter(LogFormatCustom)
+	formatter.customFormat = format
+	return formatter
 }
 
 // NewLogFormatter creates a new log formatter
@@ -101,6 +116,8 @@ func (f *LogFormatter) Format(entry *LogEntry) string {
 		return f.formatCEF(entry)
 	case LogFormatText:
 		return f.formatText(entry)
+	case LogFormatCustom:
+		return f.formatCustom(entry)
 	default:
 		// Default to Apache
 		return f.formatApache(entry)
@@ -108,27 +125,25 @@ func (f *LogFormatter) Format(entry *LogEntry) string {
 }
 
 // formatApache formats in Apache Combined Log Format
-// TEMPLATE.md Part 25: Apache Combined format
+// AI.md requirements: Apache Combined format
 // Format: %h %l %u %t "%r" %>s %b "%{Referer}i" "%{User-agent}i"
 func (f *LogFormatter) formatApache(entry *LogEntry) string {
 	username := "-"
 	if entry.Username != "" {
 		username = entry.Username
 	}
-
-	referer := "-"
-	if entry.Referer != "" {
-		referer = entry.Referer
+	referer := entry.Referer
+	if referer == "" {
+		referer = "-"
 	}
-
-	userAgent := "-"
-	if entry.UserAgent != "" {
-		userAgent = entry.UserAgent
+	userAgent := entry.UserAgent
+	if userAgent == "" {
+		userAgent = "-"
 	}
 
 	timestamp := entry.Timestamp.Format("02/Jan/2006:15:04:05 -0700")
 
-	return fmt.Sprintf("%s - %s [%s] \"%s %s %s\" %d %d \"%s\" \"%s\"",
+	return fmt.Sprintf("%s - %s [%s] \"%s %s %s\" %d %d \"%s\" \"%s\" \"%s\"",
 		entry.RemoteAddr,
 		username,
 		timestamp,
@@ -139,30 +154,21 @@ func (f *LogFormatter) formatApache(entry *LogEntry) string {
 		entry.BytesSent,
 		referer,
 		userAgent,
+		entry.RequestID,
 	)
 }
 
 // formatNginx formats in Nginx access log format
-// TEMPLATE.md Part 25: Nginx format
+// AI.md requirements: Nginx format
 func (f *LogFormatter) formatNginx(entry *LogEntry) string {
 	username := "-"
 	if entry.Username != "" {
 		username = entry.Username
 	}
 
-	referer := "-"
-	if entry.Referer != "" {
-		referer = entry.Referer
-	}
-
-	userAgent := "-"
-	if entry.UserAgent != "" {
-		userAgent = entry.UserAgent
-	}
-
 	timestamp := entry.Timestamp.Format("02/Jan/2006:15:04:05 -0700")
 
-	return fmt.Sprintf("%s - %s [%s] \"%s %s %s\" %d %d \"%s\" \"%s\" %.3f",
+	return fmt.Sprintf("%s - %s [%s] \"%s %s %s\" %d %d \"%s\"",
 		entry.RemoteAddr,
 		username,
 		timestamp,
@@ -171,25 +177,21 @@ func (f *LogFormatter) formatNginx(entry *LogEntry) string {
 		entry.Protocol,
 		entry.StatusCode,
 		entry.BytesSent,
-		referer,
-		userAgent,
-		entry.RequestTime,
+		entry.RequestID,
 	)
 }
 
 // formatJSON formats as JSON structured log
-// TEMPLATE.md Part 25: JSON format
+// AI.md requirements: JSON format
 func (f *LogFormatter) formatJSON(entry *LogEntry) string {
 	logData := map[string]interface{}{
-		"timestamp":    entry.Timestamp.Format(time.RFC3339Nano),
-		"remote_addr":  entry.RemoteAddr,
-		"method":       entry.Method,
-		"path":         entry.Path,
-		"protocol":     entry.Protocol,
-		"status_code":  entry.StatusCode,
-		"bytes_sent":   entry.BytesSent,
-		"request_time": entry.RequestTime,
-		"request_id":   entry.RequestID,
+		"ip":         entry.RemoteAddr,
+		"time":       entry.Timestamp.Format(time.RFC3339Nano),
+		"method":     entry.Method,
+		"path":       entry.Path,
+		"status":     entry.StatusCode,
+		"size":       entry.BytesSent,
+		"request_id": entry.RequestID,
 	}
 
 	if entry.Username != "" {
@@ -201,7 +203,7 @@ func (f *LogFormatter) formatJSON(entry *LogEntry) string {
 	}
 
 	if entry.UserAgent != "" {
-		logData["user_agent"] = entry.UserAgent
+		logData["ua"] = entry.UserAgent
 	}
 
 	if entry.ErrorMessage != "" {
@@ -213,7 +215,7 @@ func (f *LogFormatter) formatJSON(entry *LogEntry) string {
 }
 
 // formatFail2ban formats for fail2ban compatibility
-// TEMPLATE.md Part 25: fail2ban-compatible format
+// AI.md requirements: fail2ban-compatible format
 func (f *LogFormatter) formatFail2ban(entry *LogEntry) string {
 	timestamp := entry.Timestamp.Format("2006-01-02 15:04:05")
 
@@ -239,7 +241,7 @@ func (f *LogFormatter) formatFail2ban(entry *LogEntry) string {
 }
 
 // formatSyslog formats according to RFC 5424 Syslog
-// TEMPLATE.md Part 25: RFC 5424 Syslog format
+// AI.md requirements: RFC 5424 Syslog format
 func (f *LogFormatter) formatSyslog(entry *LogEntry) string {
 	// RFC 5424 format: <PRI>VERSION TIMESTAMP HOSTNAME APP-NAME PROCID MSGID STRUCTURED-DATA MSG
 
@@ -295,7 +297,7 @@ func (f *LogFormatter) formatSyslog(entry *LogEntry) string {
 }
 
 // formatCEF formats as Common Event Format (ArcSight)
-// TEMPLATE.md Part 25: CEF format
+// AI.md requirements: CEF format
 func (f *LogFormatter) formatCEF(entry *LogEntry) string {
 	// CEF format:
 	// CEF:Version|Device Vendor|Device Product|Device Version|Signature ID|Name|Severity|Extension
@@ -361,7 +363,7 @@ func (f *LogFormatter) formatCEF(entry *LogEntry) string {
 }
 
 // formatText formats as custom text format
-// TEMPLATE.md Part 25: Custom text format
+// AI.md requirements: Custom text format
 func (f *LogFormatter) formatText(entry *LogEntry) string {
 	timestamp := entry.Timestamp.Format("2006-01-02 15:04:05.000")
 
@@ -396,6 +398,49 @@ func (f *LogFormatter) formatText(entry *LogEntry) string {
 	return strings.Join(parts, " ")
 }
 
+func (f *LogFormatter) formatCustom(entry *LogEntry) string {
+	values := []struct{ key, value string }{
+		{"{datetime}", entry.Timestamp.Format(time.RFC3339)},
+		{"{latency_ms}", fmt.Sprintf("%.3f", entry.RequestTime*1000)},
+		{"{remote_ip}", entry.RemoteAddr},
+		{"{user_agent}", entry.UserAgent},
+		{"{request_id}", entry.RequestID}, {"{tls_version}", entry.TLSVersion},
+		{"{protocol}", entry.Protocol}, {"{referer}", entry.Referer},
+		{"{country}", entry.Country}, {"{method}", entry.Method},
+		{"{status}", fmt.Sprint(entry.StatusCode)}, {"{latency}", time.Duration(entry.RequestTime * float64(time.Second)).String()},
+		{"{path}", entry.Path},
+		{"{query}", entry.Query}, {"{bytes}", fmt.Sprint(entry.BytesSent)},
+		{"{fqdn}", entry.FQDN}, {"{asn}", entry.ASN},
+		{"{time}", entry.Timestamp.Format("15:04:05")}, {"{date}", entry.Timestamp.Format("2006-01-02")},
+	}
+	format := f.customFormat
+	if format == "" {
+		format = "{datetime} {remote_ip} {method} {path} {status} {latency_ms}ms"
+	}
+	var out strings.Builder
+	for i := 0; i < len(format); {
+		matched := false
+		for _, item := range values {
+			if strings.HasPrefix(format[i:], item.key) {
+				value := strings.NewReplacer("\\", "\\\\", "\r", "\\r", "\n", "\\n").Replace(item.value)
+				out.WriteString(value)
+				i += len(item.key)
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			out.WriteByte(format[i])
+			i++
+		}
+	}
+	result := out.String()
+	if !strings.Contains(f.customFormat, "{request_id}") {
+		result += " request_id=" + entry.RequestID
+	}
+	return result
+}
+
 // escapeCSF escapes special characters for CEF format
 func escapeCEF(s string) string {
 	s = strings.ReplaceAll(s, "\\", "\\\\")
@@ -413,6 +458,8 @@ func ExtractLogEntry(r *http.Request, startTime time.Time, statusCode int, bytes
 		RemoteAddr:  util.TrustedGetClientIP(r),
 		Method:      r.Method,
 		Path:        r.URL.Path,
+		Query:       redactQuery(r.URL.RawQuery),
+		FQDN:        r.Host,
 		Protocol:    r.Proto,
 		StatusCode:  statusCode,
 		BytesSent:   bytesWritten,
@@ -420,6 +467,11 @@ func ExtractLogEntry(r *http.Request, startTime time.Time, statusCode int, bytes
 		UserAgent:   r.UserAgent(),
 		RequestTime: time.Since(startTime).Seconds(),
 	}
+	if r.TLS != nil {
+		entry.TLSVersion = fmt.Sprintf("0x%04x", r.TLS.Version)
+	}
+	entry.Country = reqctx.GetString(r.Context(), "geoip_country")
+	entry.ASN = reqctx.GetString(r.Context(), "geoip_asn")
 
 	// Extract request ID if available
 	if requestID, exists := reqctx.GetValue(r.Context(), "request_id"); exists {
@@ -436,4 +488,18 @@ func ExtractLogEntry(r *http.Request, startTime time.Time, statusCode int, bytes
 	}
 
 	return entry
+}
+
+func redactQuery(raw string) string {
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return "[redacted]"
+	}
+	for key := range values {
+		switch strings.ToLower(key) {
+		case "token", "key", "password", "code", "secret", "auth", "access_token", "api_key":
+			values.Set(key, "[redacted]")
+		}
+	}
+	return values.Encode()
 }

@@ -1,23 +1,164 @@
-{{template "head" .}}
-{{template "admin_header" .}}
-{{- $lang := "en" -}}
-{{- if .lang}}{{$lang = .lang}}{{end -}}
-{{- $ap := "/server/administration" -}}
-{{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.audit.title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.audit.intro"}}</p>
-  </div>
+{{define "content"}}
+{{- $lang := .lang -}}
+{{- $ap := .admin_path -}}
+<header class="page-header">
+  <h1 class="page-title">{{t $lang "admin.audit.title"}}</h1>
+  <p class="page-lead">{{t $lang "admin.audit.intro"}}</p>
+</header>
 
-  <section class="admin-section" aria-labelledby="audit-entries-heading">
-    <div class="section-header">
-      <h2 id="audit-entries-heading" class="section-header-title">{{t $lang "admin.audit.entries_heading"}}</h2>
+<section class="section-card" aria-labelledby="audit-stats-heading">
+  <h2 id="audit-stats-heading" class="section-card-title">{{t $lang "admin.audit.stats_heading"}}</h2>
+  <dl class="stats-grid grid">
+    <div class="stat"><dt class="stat-label">{{t $lang "admin.audit.stats_total"}}</dt><dd class="stat-value">{{.stats.Total}}</dd></div>
+    {{range .stats.Categories}}
+    <div class="stat"><dt class="stat-label">{{.Label}}</dt><dd class="stat-value">{{.Count}}</dd></div>
+    {{end}}
+    {{range .stats.Severities}}
+    <div class="stat"><dt class="stat-label">{{.Label}}</dt><dd class="stat-value">{{.Count}}</dd></div>
+    {{end}}
+  </dl>
+</section>
+
+<section class="section-card" aria-labelledby="audit-retention-heading">
+  <h2 id="audit-retention-heading" class="section-card-title">{{t $lang "admin.audit.retention_heading"}}</h2>
+  <p>{{if .retention}}{{.retention}}{{else}}{{t $lang "admin.audit.retention_unavailable"}}{{end}}</p>
+</section>
+
+<section class="section-card" aria-labelledby="audit-filters-heading">
+  <h2 id="audit-filters-heading" class="section-card-title">{{t $lang "admin.audit.filters_heading"}}</h2>
+  <form class="filter-bar" method="get" action="{{path (printf "%s/logs/audit" $ap)}}">
+    <div class="form-grid">
+      <div class="form-group filter-bar-field">
+        <label class="form-group-label" for="audit-category">{{t $lang "admin.audit.filter_category"}}</label>
+        <select class="input" id="audit-category" name="category">
+          <option value="">{{t $lang "admin.audit.category_all"}}</option>
+          {{range .category_options}}<option value="{{.Value}}"{{if eq .Value $.filters.Category}} selected{{end}}>{{.Label}}</option>{{end}}
+        </select>
+      </div>
+      <div class="form-group filter-bar-field">
+        <label class="form-group-label" for="audit-severity">{{t $lang "admin.audit.filter_severity"}}</label>
+        <select class="input" id="audit-severity" name="severity">
+          <option value="">{{t $lang "admin.audit.severity_all"}}</option>
+          <option value="info"{{if eq .filters.Severity "info"}} selected{{end}}>{{t $lang "admin.audit.severity_info"}}</option>
+          <option value="warn"{{if eq .filters.Severity "warn"}} selected{{end}}>{{t $lang "admin.audit.severity_warn"}}</option>
+          <option value="error"{{if eq .filters.Severity "error"}} selected{{end}}>{{t $lang "admin.audit.severity_error"}}</option>
+          <option value="critical"{{if eq .filters.Severity "critical"}} selected{{end}}>{{t $lang "admin.audit.severity_critical"}}</option>
+        </select>
+      </div>
+      <div class="form-group filter-bar-field">
+        <label class="form-group-label" for="audit-result">{{t $lang "admin.audit.filter_result"}}</label>
+        <select class="input" id="audit-result" name="result">
+          <option value="">{{t $lang "admin.audit.result_all"}}</option>
+          <option value="success"{{if eq .filters.Result "success"}} selected{{end}}>{{t $lang "admin.audit.result_success"}}</option>
+          <option value="failure"{{if eq .filters.Result "failure"}} selected{{end}}>{{t $lang "admin.audit.result_failure"}}</option>
+        </select>
+      </div>
+      <div class="form-group filter-bar-field">
+        <label class="form-group-label" for="audit-date-range">{{t $lang "admin.audit.date_range"}}</label>
+        <select class="input" id="audit-date-range" name="date_range">
+          <option value="today"{{if eq .filters.DateRange "today"}} selected{{end}}>{{t $lang "admin.audit.range_today"}}</option>
+          <option value="7d"{{if eq .filters.DateRange "7d"}} selected{{end}}>{{t $lang "admin.audit.range_7d"}}</option>
+          <option value="30d"{{if eq .filters.DateRange "30d"}} selected{{end}}>{{t $lang "admin.audit.range_30d"}}</option>
+          <option value="custom"{{if eq .filters.DateRange "custom"}} selected{{end}}>{{t $lang "admin.audit.range_custom"}}</option>
+        </select>
+      </div>
+      <div class="form-group filter-bar-field">
+        <label class="form-group-label" for="audit-from">{{t $lang "admin.audit.from_date"}}</label>
+        <input class="input" id="audit-from" name="from" type="date" value="{{.filters.From}}">
+      </div>
+      <div class="form-group filter-bar-field">
+        <label class="form-group-label" for="audit-to">{{t $lang "admin.audit.to_date"}}</label>
+        <input class="input" id="audit-to" name="to" type="date" value="{{.filters.To}}">
+      </div>
+      <div class="form-group filter-bar-field">
+        <label class="form-group-label" for="audit-actor">{{t $lang "admin.audit.filter_actor"}}</label>
+        <input class="input" id="audit-actor" name="actor" type="search" value="{{.filters.Actor}}">
+      </div>
+      <div class="form-group filter-bar-field">
+        <label class="form-group-label" for="audit-ip">{{t $lang "admin.audit.filter_ip"}}</label>
+        <input class="input ip-address" id="audit-ip" name="ip" type="search" value="{{.filters.IP}}">
+      </div>
+      <div class="form-group filter-bar-field">
+        <label class="form-group-label" for="audit-event">{{t $lang "admin.audit.filter_event"}}</label>
+        <input class="input" id="audit-event" name="event" type="search" value="{{.filters.Event}}">
+      </div>
     </div>
-    <div class="empty-state">
-      <p class="empty-state-icon" aria-hidden="true">&#128203;</p>
-      <h3 class="empty-state-title">{{t $lang "admin.audit.empty_title"}}</h3>
-      <p class="empty-state-message">{{t $lang "admin.audit.empty_message"}}</p>
-      <a class="btn btn-primary" href="{{$ap}}/logs">{{t $lang "admin.audit.empty_action"}}</a>
+    <div class="form-actions">
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.audit.apply_filters"}}</button>
+      <a class="btn btn-secondary" href="{{path (printf "%s/logs/audit" $ap)}}">{{t $lang "admin.audit.clear_filters"}}</a>
     </div>
-  </section>
-{{template "admin_footer" .}}
+  </form>
+</section>
+
+<section class="section-card" aria-labelledby="audit-export-heading">
+  <h2 id="audit-export-heading" class="section-card-title">{{t $lang "admin.audit.export_heading"}}</h2>
+  <div class="stack">
+    <section aria-labelledby="audit-export-current-heading">
+      <h3 id="audit-export-current-heading">{{t $lang "admin.audit.export_current"}}</h3>
+      <p><a class="btn btn-secondary" href="{{path .export_current_json_url}}">{{t $lang "admin.audit.export_json"}}</a> <a class="btn btn-secondary" href="{{path .export_current_csv_url}}">{{t $lang "admin.audit.export_csv"}}</a></p>
+    </section>
+    <section aria-labelledby="audit-export-matching-heading">
+      <h3 id="audit-export-matching-heading">{{t $lang "admin.audit.export_matching"}}</h3>
+      <p><a class="btn btn-secondary" href="{{path .export_matching_json_url}}">{{t $lang "admin.audit.export_json"}}</a> <a class="btn btn-secondary" href="{{path .export_matching_csv_url}}">{{t $lang "admin.audit.export_csv"}}</a></p>
+    </section>
+    <section aria-labelledby="audit-export-full-heading">
+      <h3 id="audit-export-full-heading">{{t $lang "admin.audit.export_full"}}</h3>
+      <p><a class="btn btn-secondary" href="{{path .export_full_json_url}}">{{t $lang "admin.audit.export_json"}}</a> <a class="btn btn-secondary" href="{{path .export_full_csv_url}}">{{t $lang "admin.audit.export_csv"}}</a></p>
+    </section>
+  </div>
+</section>
+
+<section class="section-card" aria-labelledby="audit-entries-heading">
+  <h2 id="audit-entries-heading" class="section-card-title">{{t $lang "admin.audit.entries_heading"}}</h2>
+  {{if .entries}}
+  <div class="table-wrapper">
+    <table class="data-table">
+      <caption class="visually-hidden">{{t $lang "admin.audit.entries_heading"}}</caption>
+      <thead><tr>
+        <th scope="col">{{t $lang "admin.audit.column_time"}}</th>
+        <th scope="col">{{t $lang "admin.audit.column_event"}}</th>
+        <th scope="col">{{t $lang "admin.audit.column_actor"}}</th>
+        <th scope="col">{{t $lang "admin.audit.column_target"}}</th>
+        <th scope="col">{{t $lang "admin.audit.column_ip"}}</th>
+        <th scope="col">{{t $lang "admin.audit.column_result"}}</th>
+        <th scope="col">{{t $lang "admin.audit.column_details"}}</th>
+      </tr></thead>
+      <tbody>
+        {{range .entries}}
+        <tr>
+          <td><time datetime="{{.Time.Format "2006-01-02T15:04:05.999Z07:00"}}">{{call $.formatTimestamp .Time "datetime-zone"}}</time></td>
+          <td>
+            <span aria-hidden="true">{{if eq .Severity "critical"}}!{{else if eq .Severity "error"}}×{{else if eq .Severity "warn"}}⚠{{else}}●{{end}}</span>
+            <span>{{.Event}}</span><small class="text-muted">{{.Category}}</small>
+          </td>
+          <td>{{if .Actor.ID}}{{.Actor.ID}}{{else if eq .Actor.Type "system"}}{{t $lang "admin.audit.actor_system"}}{{else if eq .Actor.Type "anonymous"}}{{t $lang "admin.audit.actor_anonymous"}}{{else}}{{.Actor.Type}}{{end}}</td>
+          <td>{{if .Target}}{{.Target.Type}}: <span class="text-mono break-anywhere">{{.Target.ID}}</span>{{else}}—{{end}}</td>
+          <td>{{if .Actor.IP}}<span class="ip-address">{{.Actor.IP}}</span>{{else}}—{{end}}</td>
+          <td>{{if eq .Result "success"}}<span class="badge badge-ok">{{t $lang "admin.audit.result_success"}}</span>{{else}}<span class="badge badge-error">{{t $lang "admin.audit.result_failure"}}</span>{{end}}</td>
+          <td>
+            {{if .Details}}
+            <details><summary>{{t $lang "admin.audit.details_expand"}}</summary><dl class="info-list">{{range $key, $value := .Details}}<div><dt class="info-label">{{$key}}</dt><dd class="info-value">{{$value}}</dd></div>{{end}}</dl></details>
+            {{else}}{{t $lang "admin.audit.details_empty"}}{{end}}
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty-state">
+    <p class="empty-state-icon" aria-hidden="true">&#128203;</p>
+    <h3 class="empty-state-title">{{t $lang "admin.audit.empty_title"}}</h3>
+    <p class="empty-state-message">{{if .filters.Active}}{{t $lang "admin.audit.empty_filtered_message"}}{{else}}{{t $lang "admin.audit.empty_message"}}{{end}}</p>
+  </div>
+  {{end}}
+  <p class="text-muted">{{t $lang "admin.audit.pagination_total"}}: {{.pagination.Total}}</p>
+  {{if gt .pagination.TotalPages 1}}
+  <nav class="pagination" aria-label="{{t $lang "admin.audit.pagination_label"}}">
+    {{if .pagination.PrevURL}}<a class="pagination-link" href="{{path .pagination.PrevURL}}" rel="prev">{{t $lang "admin.audit.previous"}}</a>{{else}}<span class="pagination-link" aria-disabled="true">{{t $lang "admin.audit.previous"}}</span>{{end}}
+    <span class="pagination-info text-muted">{{tf $lang "admin.audit.page_of" "page" (printf "%d" .pagination.Page) "pages" (printf "%d" .pagination.TotalPages)}}</span>
+    {{if .pagination.NextURL}}<a class="pagination-link" href="{{path .pagination.NextURL}}" rel="next">{{t $lang "admin.audit.next"}}</a>{{else}}<span class="pagination-link" aria-disabled="true">{{t $lang "admin.audit.next"}}</span>{{end}}
+  </nav>
+  {{end}}
+</section>
+{{end}}

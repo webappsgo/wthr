@@ -25,7 +25,7 @@ func SetClientEmojiPreference(preference *bool) {
 }
 
 // EmojiEnabled reports whether emoji output should be used.
-// Per AI.md PART 8 / PART 33, non-TTY stdout, TERM=dumb and non-empty NO_COLOR
+// Per AI.md requirements /, non-TTY stdout, TERM=dumb and non-empty NO_COLOR
 // disable emojis absolutely. This shared gate keeps server, CLI and agent
 // behavior consistent. lipgloss strips ANSI color, but not emoji runes.
 func EmojiEnabled() bool {

@@ -19,6 +19,7 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -27,10 +28,14 @@ const adminSecurityPath = "/security"
 
 // renderAdminSecurity renders one admin disclosure page.
 func renderAdminSecurity(w http.ResponseWriter, r *http.Request, tmpl, page string, data map[string]interface{}) {
+	renderAdminSecurityStatus(w, r, http.StatusOK, tmpl, page, data)
+}
+
+func renderAdminSecurityStatus(w http.ResponseWriter, r *http.Request, status int, tmpl, page string, data map[string]interface{}) {
 	data["page"] = page
 	data["flash"] = TakeFlash(w, r)
 	data["title"] = Translate(r, "admin.security_reports.nav_"+page)
-	middleware.RenderHTML(w, r, http.StatusOK, tmpl, AdminTemplateData(r, data))
+	middleware.RenderHTML(w, r, status, tmpl, AdminTemplateData(r, data))
 }
 
 // ShowSecurityReports lists reports, filterable by status.
@@ -53,6 +58,10 @@ func ShowSecurityReports(w http.ResponseWriter, r *http.Request) {
 // ShowSecurityReport shows one report with its decrypted body. Every view is audited, never logged with content.
 // GET /server/{admin_path}/security/reports/{tracking_id}
 func ShowSecurityReport(w http.ResponseWriter, r *http.Request) {
+	renderSecurityReport(w, r, http.StatusOK, "")
+}
+
+func renderSecurityReport(w http.ResponseWriter, r *http.Request, status int, errorKey string) {
 	store := newSecurityStore()
 	if store == nil {
 		http.NotFound(w, r)
@@ -66,10 +75,14 @@ func ShowSecurityReport(w http.ResponseWriter, r *http.Request) {
 	}
 	body, contact, bodyErr := store.Body(id)
 	logSecurityAudit(r, "security.report_viewed", id, "")
-	renderAdminSecurity(w, r, "admin/admin_security_report.tmpl", "reports", map[string]interface{}{
+	data := map[string]interface{}{
 		"Report": row, "Body": body, "Contact": contact, "BodyUnreadable": bodyErr != nil,
-		"Statuses": []string{"received", "triaged", "confirmed", "patching", "disclosed", "wont_fix"},
-	})
+		"Statuses": []string{"received", "triaged", "confirmed", "patching", "disclosed", "wont_fix"}, "Severities": []string{"critical", "high", "medium", "low", "informational"},
+	}
+	if errorKey != "" {
+		data["form_error"] = Translate(r, errorKey)
+	}
+	renderAdminSecurityStatus(w, r, status, "admin/admin_security_report.tmpl", "reports", data)
 }
 
 // ListSecurityReportsAPI returns paginated report metadata and never reads encrypted bodies.
@@ -78,7 +91,7 @@ func ListSecurityReportsAPI(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("page"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 {
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "page must be positive")
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 			return
 		}
 		page = n
@@ -86,76 +99,94 @@ func ListSecurityReportsAPI(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > 250 {
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "limit must be between 1 and 250")
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 			return
 		}
 		limit = n
 	}
 	status := r.URL.Query().Get("status")
 	if status != "" && !service.ValidStatus(status) {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "invalid status")
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	store := newSecurityStore()
 	if store == nil {
-		InternalError(w, r, "security report store is unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	rows, total, err := store.ListPage(status, limit, (page-1)*limit)
 	if err != nil {
-		InternalError(w, r, err.Error())
+		InternalErrorCause(w, r, "process admin security report", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": rows, "pagination": map[string]interface{}{"page": page, "limit": limit, "total": total, "total_pages": (total + limit - 1) / limit}})
+	items := make([]route.SecurityReport, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, securityReportResponse(row))
+	}
+	writeJSON(w, http.StatusOK, route.SecurityReportsResponse{
+		OK: true, Data: items,
+		Pagination: route.SecurityReportPagination{Page: page, Limit: limit, Total: total, TotalPages: (total + limit - 1) / limit},
+	})
 }
 
 // GetSecurityReportAPI decrypts and audits one report view.
 func GetSecurityReportAPI(w http.ResponseWriter, r *http.Request) {
 	store := newSecurityStore()
 	if store == nil {
-		InternalError(w, r, "security report store is unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	id := chi.URLParam(r, "tracking_id")
 	row, err := store.Get(id)
 	if err != nil {
-		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "security report not found")
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", Translate(r, "errors.not_found"))
 		return
 	}
 	body, contact, err := store.Body(id)
 	if err != nil {
-		InternalError(w, r, "security report body could not be decrypted")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	logSecurityAudit(r, "security.report_viewed", id, "")
-	RespondData(w, r, map[string]interface{}{"report": row, "body": body, "contact": contact})
+	var contactResponse *route.SecurityReportContact
+	if contact != nil {
+		contactResponse = &route.SecurityReportContact{Name: contact.Name, Email: contact.Email, PGPKey: contact.PGPKey}
+	}
+	RespondData(w, r, route.SecurityReportDetailResponse{Report: securityReportResponse(row), Body: securityReportBodyResponse(body), Contact: contactResponse})
+}
+
+func securityReportBodyResponse(body *service.SecurityReport) route.SecurityReportBody {
+	if body == nil {
+		return route.SecurityReportBody{}
+	}
+	return route.SecurityReportBody{
+		ResearcherName: body.ResearcherName, Component: body.Component, Endpoint: body.Endpoint,
+		Severity: body.Severity, Summary: body.Summary, Steps: body.Steps, Impact: body.Impact,
+		SuggestedFix: body.SuggestedFix, CVERequested: body.CVERequested, DisclosureDays: body.DisclosureDays,
+		CreditPreference: body.CreditPreference, CreditHandle: body.CreditHandle, AppVersion: body.AppVersion,
+		CommitHash: body.CommitHash, RequestUserAgent: body.RequestUserAgent, SubmittedAt: body.SubmittedAt,
+	}
 }
 
 // UpdateSecurityReportAPI updates report triage metadata without exposing encrypted content.
 func UpdateSecurityReportAPI(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Status            string `json:"status"`
-		Severity          string `json:"severity"`
-		ResearcherComment string `json:"researcher_comment"`
-		DisclosureDate    string `json:"disclosure_date"`
-		CVEID             string `json:"cve_id"`
-	}
+	var input route.SecurityReportUpdateRequest
 	if !DecodeAndValidate(w, r, &input) {
 		return
 	}
 	if input.CVEID != "" && !regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`).MatchString(input.CVEID) {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "invalid CVE identifier")
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	store := newSecurityStore()
 	if store == nil {
-		InternalError(w, r, "security report store is unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	id := chi.URLParam(r, "tracking_id")
 	row, err := store.Get(id)
 	if err != nil {
-		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "security report not found")
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", Translate(r, "errors.not_found"))
 		return
 	}
 	if input.Severity == "" {
@@ -165,7 +196,7 @@ func UpdateSecurityReportAPI(w http.ResponseWriter, r *http.Request) {
 		input.CVEID = row.CVEID
 	}
 	if input.Severity != "critical" && input.Severity != "high" && input.Severity != "medium" && input.Severity != "low" && input.Severity != "informational" {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "invalid severity")
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	if input.Status == "" {
@@ -179,7 +210,7 @@ func UpdateSecurityReportAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	old, err := store.UpdateDetails(id, input.Status, input.ResearcherComment, input.DisclosureDate, input.Severity, input.CVEID)
 	if err != nil {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	if input.Status == "disclosed" && old != "disclosed" {
@@ -194,10 +225,23 @@ func UpdateSecurityReportAPI(w http.ResponseWriter, r *http.Request) {
 	logSecurityAudit(r, "security.report_updated", id, "old_status="+old+" new_status="+input.Status)
 	updated, err := store.Get(id)
 	if err != nil {
-		InternalError(w, r, err.Error())
+		InternalErrorCause(w, r, "process admin security report", err)
 		return
 	}
-	RespondData(w, r, updated)
+	RespondData(w, r, securityReportResponse(updated))
+}
+
+func securityReportResponse(row *service.SecurityReportRow) route.SecurityReport {
+	if row == nil {
+		return route.SecurityReport{}
+	}
+	return route.SecurityReport{
+		TrackingID: row.TrackingID, Severity: row.Severity, Component: row.Component,
+		Status: row.Status, ResearcherComment: row.ResearcherComment,
+		DisclosureDate: row.DisclosureDate, CVERequested: row.CVERequested,
+		CVEID: row.CVEID, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		ClosedAt: row.ClosedAt, BodyAlg: row.BodyAlg,
+	}
 }
 
 func notifyResearcherCVE(r *http.Request, store *service.SecurityReportStore, id, cveID string) {
@@ -225,13 +269,36 @@ func UpdateSecurityReport(w http.ResponseWriter, r *http.Request) {
 	store := newSecurityStore()
 	id := chi.URLParam(r, "tracking_id")
 	back := adminPagePath(r, adminSecurityPath+"/reports/"+id)
-	if store == nil || r.ParseForm() != nil {
-		redirectAdminForm(w, r, back, "flash.security_report_updated", "flash.security_report_update_failed", errors.New("bad request"))
+	if store == nil {
+		renderSecurityReport(w, r, http.StatusInternalServerError, "errors.common.internal_error")
 		return
 	}
-	old, err := store.Update(id, r.PostFormValue("status"), strings.TrimSpace(r.PostFormValue("researcher_comment")), strings.TrimSpace(r.PostFormValue("disclosure_date")))
+	if err := r.ParseForm(); err != nil {
+		renderSecurityReport(w, r, http.StatusBadRequest, "errors.invalid_request")
+		return
+	}
+	if !middleware.ValidateCSRFRequest(r) {
+		renderSecurityReport(w, r, http.StatusForbidden, "errors.forbidden")
+		return
+	}
+	for name := range r.PostForm {
+		if name != "csrf_token" && name != "status" && name != "severity" && name != "researcher_comment" && name != "disclosure_date" && name != "cve_id" {
+			renderSecurityReport(w, r, http.StatusBadRequest, "errors.invalid_request")
+			return
+		}
+	}
+	row, err := store.Get(id)
+	if err != nil {
+		renderSecurityReport(w, r, http.StatusNotFound, "error.not_found")
+		return
+	}
+	newStatus := strings.TrimSpace(r.PostFormValue("status"))
+	severity := strings.TrimSpace(r.PostFormValue("severity"))
+	cveID := strings.TrimSpace(r.PostFormValue("cve_id"))
+	comment := strings.TrimSpace(r.PostFormValue("researcher_comment"))
+	disclosureDate := strings.TrimSpace(r.PostFormValue("disclosure_date"))
+	old, err := store.UpdateDetails(id, newStatus, comment, disclosureDate, severity, cveID)
 	if err == nil {
-		newStatus := r.PostFormValue("status")
 		logSecurityEvent(r, "security.report_updated", fmt.Sprintf("tracking_id=%s old=%s new=%s", id, old, newStatus))
 		if newStatus == "disclosed" && old != "disclosed" {
 			_ = store.AddThanks(id)
@@ -239,8 +306,20 @@ func UpdateSecurityReport(w http.ResponseWriter, r *http.Request) {
 		if newStatus != old {
 			notifyResearcherStatus(r, store, id, newStatus)
 		}
+		if cveID != "" && cveID != row.CVEID {
+			notifyResearcherCVE(r, store, id, cveID)
+		}
 	}
-	redirectAdminForm(w, r, back, "flash.security_report_updated", "flash.security_report_update_failed", err)
+	if err != nil {
+		status := http.StatusUnprocessableEntity
+		if errors.Is(err, service.ErrReportNotFound) {
+			status = http.StatusNotFound
+		}
+		renderSecurityReport(w, r, status, "errors.validation_failed")
+		return
+	}
+	SetFlash(w, r, "success", "flash.security_report_updated")
+	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
 // notifyResearcherStatus sends the status-change notice; it never carries report content.
@@ -270,61 +349,90 @@ func ShowSecurityPolicyEditor(w http.ResponseWriter, r *http.Request) {
 	renderAdminSecurity(w, r, "admin/admin_security_policy.tmpl", "policy", map[string]interface{}{"Policy": securityPolicyText()})
 }
 
+func renderSecurityPolicyEditor(w http.ResponseWriter, r *http.Request, status int, errorKey string) {
+	data := map[string]interface{}{"Policy": securityPolicyText()}
+	if errorKey != "" {
+		data["form_error"] = Translate(r, errorKey)
+	}
+	renderAdminSecurityStatus(w, r, status, "admin/admin_security_policy.tmpl", "policy", data)
+}
+
 // UpdateSecurityPolicy saves the disclosure policy (Markdown, at most 65536 bytes).
 // POST /server/{admin_path}/security/policy
 func UpdateSecurityPolicy(w http.ResponseWriter, r *http.Request) {
 	back := adminPagePath(r, adminSecurityPath+"/policy")
+	if err := r.ParseForm(); err != nil {
+		renderSecurityPolicyEditor(w, r, http.StatusBadRequest, "errors.invalid_request")
+		return
+	}
 	text := r.PostFormValue("policy")
-	if r.PostFormValue("reset") == "true" {
-		text = ""
+	if !utf8.ValidString(text) || len(text) > 65536 {
+		renderSecurityPolicyEditor(w, r, http.StatusUnprocessableEntity, "errors.validation_failed")
+		return
 	}
-	var err error
-	switch db := database.GetServerStore(); {
-	case db == nil, !utf8.ValidString(text), len(text) > 65536:
-		err = errors.New("invalid policy")
-	default:
-		err = (&model.SettingsModel{Store: db}).SetString("web.security.policy", text)
-		if err == nil {
-			auditSecurityPolicyUpdated(r, text)
-		}
+	db := database.GetServerStore()
+	if db == nil {
+		renderSecurityPolicyEditor(w, r, http.StatusInternalServerError, "errors.common.internal_error")
+		return
 	}
-	redirectAdminForm(w, r, back, "flash.settings_saved", "flash.settings_save_failed", err)
+	if err := (&model.SettingsModel{Store: db}).SetString("web.security.policy", text); err != nil {
+		renderSecurityPolicyEditor(w, r, http.StatusInternalServerError, "flash.settings_save_failed")
+		return
+	}
+	auditSecurityPolicyUpdated(r, text)
+	SetFlash(w, r, "success", "flash.settings_saved")
+	http.Redirect(w, r, back, http.StatusSeeOther)
+}
+
+// ResetSecurityPolicyForm restores the built-in disclosure policy.
+func ResetSecurityPolicyForm(w http.ResponseWriter, r *http.Request) {
+	back := adminPagePath(r, adminSecurityPath+"/policy")
+	db := database.GetServerStore()
+	if db == nil {
+		renderSecurityPolicyEditor(w, r, http.StatusInternalServerError, "errors.common.internal_error")
+		return
+	}
+	if err := (&model.SettingsModel{Store: db}).SetString("web.security.policy", ""); err != nil {
+		renderSecurityPolicyEditor(w, r, http.StatusInternalServerError, "flash.settings_save_failed")
+		return
+	}
+	auditSecurityPolicyUpdated(r, "")
+	SetFlash(w, r, "success", "flash.settings_saved")
+	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
 // GetSecurityPolicyAPI returns the effective operator disclosure policy.
 func GetAdminSecurityPolicyAPI(w http.ResponseWriter, r *http.Request) {
 	policy := securityPolicyText()
-	writeJSON(w, http.StatusOK, APIResponse{OK: true, Data: map[string]interface{}{"policy": policy, "is_default": securityPolicyIsDefault()}})
+	writeJSON(w, http.StatusOK, route.SecurityPolicyResponse{OK: true, Data: route.SecurityPolicyData{Policy: policy, IsDefault: securityPolicyIsDefault()}})
 }
 
 // PutAdminSecurityPolicyAPI replaces the operator disclosure policy.
 func PutAdminSecurityPolicyAPI(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 393316)
-	var request struct {
-		Policy *string `json:"policy"`
-	}
+	var request route.SecurityPolicyRequest
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil || request.Policy == nil {
-		RespondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "A policy string is required")
+		RespondError(w, r, http.StatusBadRequest, "INVALID_INPUT", Translate(r, "errors.validation_failed"))
 		return
 	}
 	var extra interface{}
 	if decoder.Decode(&extra) != io.EOF {
-		RespondError(w, r, http.StatusBadRequest, "INVALID_INPUT", "Invalid request body")
+		RespondError(w, r, http.StatusBadRequest, "INVALID_INPUT", Translate(r, "errors.validation_failed"))
 		return
 	}
 	if !utf8.ValidString(*request.Policy) || len(*request.Policy) > 65536 {
-		RespondError(w, r, http.StatusUnprocessableEntity, "INVALID_INPUT", "Policy must be valid UTF-8 and at most 65,536 bytes")
+		RespondError(w, r, http.StatusUnprocessableEntity, "INVALID_INPUT", Translate(r, "errors.validation_failed"))
 		return
 	}
 	db := database.GetServerStore()
 	if db == nil {
-		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", "Could not persist the policy")
+		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", Translate(r, "errors.common.internal_error"))
 		return
 	}
 	if err := (&model.SettingsModel{Store: db}).SetString("web.security.policy", *request.Policy); err != nil {
-		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", "Could not persist the policy")
+		RespondErrorCause(w, r, http.StatusInternalServerError, "DATABASE_ERROR", "save security policy", err)
 		return
 	}
 	auditSecurityPolicyUpdated(r, *request.Policy)
@@ -335,11 +443,11 @@ func PutAdminSecurityPolicyAPI(w http.ResponseWriter, r *http.Request) {
 func DeleteAdminSecurityPolicyAPI(w http.ResponseWriter, r *http.Request) {
 	db := database.GetServerStore()
 	if db == nil {
-		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", "Could not reset the policy")
+		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", Translate(r, "errors.common.internal_error"))
 		return
 	}
 	if err := (&model.SettingsModel{Store: db}).SetString("web.security.policy", ""); err != nil {
-		RespondError(w, r, http.StatusInternalServerError, "DATABASE_ERROR", "Could not reset the policy")
+		RespondErrorCause(w, r, http.StatusInternalServerError, "DATABASE_ERROR", "reset security policy", err)
 		return
 	}
 	auditSecurityPolicyUpdated(r, "")
@@ -356,23 +464,52 @@ func ShowSecurityThanksEditor(w http.ResponseWriter, r *http.Request) {
 	renderAdminSecurity(w, r, "admin/admin_security_thanks.tmpl", "thanks", map[string]interface{}{"Entries": entries})
 }
 
+func renderSecurityThanksEditor(w http.ResponseWriter, r *http.Request, status int, errorKey string) {
+	var entries []service.ThanksEntry
+	if store := newSecurityStore(); store != nil {
+		entries, _ = store.Thanks(false)
+	}
+	data := map[string]interface{}{"Entries": entries}
+	if errorKey != "" {
+		data["form_error"] = Translate(r, errorKey)
+	}
+	renderAdminSecurityStatus(w, r, status, "admin/admin_security_thanks.tmpl", "thanks", data)
+}
+
 // UpdateSecurityThanks edits one entry (credit, visibility, sort order).
 // POST /server/{admin_path}/security/thanks
 func UpdateSecurityThanks(w http.ResponseWriter, r *http.Request) {
 	back := adminPagePath(r, adminSecurityPath+"/thanks")
-	store := newSecurityStore()
-	id, _ := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
-	order, _ := strconv.Atoi(r.PostFormValue("sort_order"))
-	err := errors.New("unavailable")
-	if store != nil && id > 0 {
-		err = store.UpdateThanks(id, strings.TrimSpace(r.PostFormValue("credit")), config.IsTruthy(r.PostFormValue("visible")), order)
+	if err := r.ParseForm(); err != nil {
+		renderSecurityThanksEditor(w, r, http.StatusBadRequest, "errors.invalid_request")
+		return
 	}
-	redirectAdminForm(w, r, back, "flash.settings_saved", "flash.settings_save_failed", err)
+	store := newSecurityStore()
+	id, idErr := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
+	order, orderErr := strconv.Atoi(r.PostFormValue("sort_order"))
+	if idErr != nil || id <= 0 || orderErr != nil {
+		renderSecurityThanksEditor(w, r, http.StatusUnprocessableEntity, "errors.validation_failed")
+		return
+	}
+	if store == nil {
+		renderSecurityThanksEditor(w, r, http.StatusInternalServerError, "errors.common.internal_error")
+		return
+	}
+	if err := store.UpdateThanks(id, strings.TrimSpace(r.PostFormValue("credit")), config.IsTruthy(r.PostFormValue("visible")), order); err != nil {
+		renderSecurityThanksEditor(w, r, http.StatusUnprocessableEntity, "errors.validation_failed")
+		return
+	}
+	SetFlash(w, r, "success", "flash.settings_saved")
+	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
 // ShowSecurityKeypair shows the keypair state and its actions.
 // GET /server/{admin_path}/security/keypair
 func ShowSecurityKeypair(w http.ResponseWriter, r *http.Request) {
+	renderSecurityKeypair(w, r, http.StatusOK, "")
+}
+
+func renderSecurityKeypair(w http.ResponseWriter, r *http.Request, status int, errorKey string) {
 	data := map[string]interface{}{"HasKey": false}
 	if store := newSecurityStore(); store != nil {
 		if store.PGP.Exists() {
@@ -382,22 +519,19 @@ func ShowSecurityKeypair(w http.ResponseWriter, r *http.Request) {
 		}
 		data["Keyservers"] = keyserverList()
 	}
-	renderAdminSecurity(w, r, "admin/admin_security_keypair.tmpl", "keypair", data)
+	if errorKey != "" {
+		data["form_error"] = Translate(r, errorKey)
+	}
+	renderAdminSecurityStatus(w, r, status, "admin/admin_security_keypair.tmpl", "keypair", data)
 }
 
-// keyserverList returns web.security.keyservers (comma separated), defaulting to keys.openpgp.org.
+// keyserverList returns the shared web.security.keyservers configuration.
 func keyserverList() []string {
-	raw := "https://keys.openpgp.org"
-	if db := database.GetServerStore(); db != nil {
-		raw = (&model.SettingsModel{Store: db}).GetString("web.security.keyservers", raw)
+	cfg := config.GetGlobalConfig()
+	if cfg == nil {
+		return append([]string(nil), config.DefaultAppConfig().Web.Security.Keyservers...)
 	}
-	var out []string
-	for _, ks := range strings.Split(raw, ",") {
-		if ks = strings.TrimSpace(ks); ks != "" {
-			out = append(out, ks)
-		}
-	}
-	return out
+	return append([]string(nil), cfg.Web.Security.Keyservers...)
 }
 
 // verifyAdminPassword re-prompts the signed-in admin's password for a sensitive operation.
@@ -424,17 +558,44 @@ func SecurityKeypairAction(w http.ResponseWriter, r *http.Request) {
 	back := adminPagePath(r, adminSecurityPath+"/keypair")
 	store := newSecurityStore()
 	cfg := config.GetGlobalConfig()
-	if store == nil || cfg == nil || r.ParseForm() != nil {
-		redirectAdminForm(w, r, back, "flash.keypair_done", "flash.keypair_failed", errors.New("unavailable"))
+	actionPath := strings.Trim(strings.TrimPrefix(r.URL.Path, back), "/")
+	action := map[string]string{
+		"generate": "generate", "publish": "publish", "rotate": "rotate", "export": "export_private",
+		"import": "import_private", "delete": "delete",
+	}[actionPath]
+	if store == nil || cfg == nil || action == "" {
+		status := http.StatusServiceUnavailable
+		if action == "" {
+			status = http.StatusBadRequest
+		}
+		renderSecurityKeypair(w, r, status, "flash.keypair_failed")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+		if r.ParseMultipartForm(64*1024) != nil {
+			renderSecurityKeypair(w, r, http.StatusBadRequest, "errors.invalid_request")
+			return
+		}
+	} else if r.ParseForm() != nil {
+		renderSecurityKeypair(w, r, http.StatusBadRequest, "errors.invalid_request")
 		return
 	}
 	appName := cfg.Server.Branding.Title
 	email := cfg.Server.Contact.ResolveContactEmail("security")
-	action := r.PostFormValue("action")
-	sensitive := action == "delete" || action == "export_private" || action == "import_private" || action == "rotate_installation_secret"
+	sensitive := action == "delete" || action == "export_private" || action == "import_private" || action == "rotate"
+	confirmations := map[string]string{"rotate": "ROTATE PGP KEY", "export_private": "EXPORT PGP KEY", "import_private": "IMPORT PGP KEY", "delete": "DELETE PGP KEY"}
+	reason := strings.TrimSpace(r.PostFormValue("reason"))
+	if expected := confirmations[action]; expected != "" {
+		if r.PostFormValue("confirm") != expected || len([]rune(reason)) < 10 || len([]rune(reason)) > 500 {
+			logSecurityAudit(r, "security.keypair_"+action+"_denied", "pgp", "typed confirmation or reason invalid")
+			renderSecurityKeypair(w, r, http.StatusUnprocessableEntity, "flash.keypair_failed")
+			return
+		}
+	}
 	if sensitive && !verifyAdminPassword(r, r.PostFormValue("password")) {
 		logSecurityAudit(r, "security.keypair_"+action+"_denied", "pgp", "password re-prompt failed")
-		redirectAdminForm(w, r, back, "flash.keypair_done", "flash.keypair_password_invalid", errors.New("password"))
+		renderSecurityKeypair(w, r, http.StatusForbidden, "flash.keypair_password_invalid")
 		return
 	}
 	var err error
@@ -442,26 +603,33 @@ func SecurityKeypairAction(w http.ResponseWriter, r *http.Request) {
 	case "generate", "rotate":
 		if _, err = store.PGP.Generate(appName, email, action == "rotate"); err == nil {
 			_, _ = store.PGP.PublishToKeyservers(r.Context(), keyserverList())
-			logSecurityAudit(r, "security.keypair_"+action, "pgp", "")
+			logSecurityAudit(r, "security.keypair_"+action, "pgp", "reason="+sanitizeLogToken(reason))
 		}
 	case "publish":
 		_, err = store.PGP.PublishToKeyservers(r.Context(), keyserverList())
 	case "delete":
-		if r.PostFormValue("confirm") != "DELETE" {
-			err = errors.New("confirmation missing")
-		} else if err = store.PGP.Delete(); err == nil {
-			logSecurityAudit(r, "security.keypair_deleted", "pgp", "")
+		if err = store.PGP.Delete(); err == nil {
+			logSecurityAudit(r, "security.keypair_deleted", "pgp", "reason="+sanitizeLogToken(reason))
 		}
 	case "import_private":
-		var warning string
-		if warning, err = store.PGP.ImportPrivate(r.PostFormValue("private_key"), appName+" Security"); err == nil {
-			logSecurityAudit(r, "security.keypair_imported", "pgp", warning)
+		privateKey := r.PostFormValue("private_key")
+		if file, _, fileErr := r.FormFile("private_key"); fileErr == nil {
+			defer func() { _ = file.Close() }()
+			data, readErr := io.ReadAll(io.LimitReader(file, 32769))
+			if readErr != nil || len(data) > 32768 {
+				err = errors.New("invalid private key file")
+			} else {
+				privateKey = string(data)
+			}
+		} else if privateKey == "" {
+			err = errors.New("private key file is required")
 		}
-	case "rotate_installation_secret":
-		// PART 11 "installation_secret": the PGP private key is re-encrypted under the new secret and
-		// the previous secret stays valid for 7 days so in-flight {security_id} URLs keep working
-		if err = service.RotateInstallationSecret(store.Store, store.PGP); err == nil {
-			logSecurityAudit(r, "security.installation_secret_rotated", "installation_secret", "")
+		if err == nil {
+			var warning string
+			warning, err = store.PGP.ImportPrivate(privateKey, appName+" Security")
+			if err == nil {
+				logSecurityAudit(r, "security.keypair_imported", "pgp", "reason="+sanitizeLogToken(reason)+" "+warning)
+			}
 		}
 	case "export_private":
 		if exportPrivateKey(w, r, store) {
@@ -471,7 +639,16 @@ func SecurityKeypairAction(w http.ResponseWriter, r *http.Request) {
 	default:
 		err = errors.New("unknown action")
 	}
-	redirectAdminForm(w, r, back, "flash.keypair_done", "flash.keypair_failed", err)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if action == "import_private" || action == "export_private" {
+			status = http.StatusUnprocessableEntity
+		}
+		renderSecurityKeypair(w, r, status, "flash.keypair_failed")
+		return
+	}
+	SetFlash(w, r, "success", "flash.keypair_done")
+	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
 // exportPrivateKey streams the decrypted private key once per hour per admin, with a typed reason.

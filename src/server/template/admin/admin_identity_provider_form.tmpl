@@ -1,14 +1,13 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-<div class="admin-header"><header class="page-header"><h1 class="page-title">{{.title}}</h1></header></div>
+<header class="page-header"><h1 class="page-title">{{if eq .kind "ldap"}}{{t $lang "admin.auth.ldap_heading"}}{{else}}{{t $lang "admin.auth.oidc_heading"}}{{end}}</h1></header>
 {{if .flash}}<div class="alert alert-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</div>{{end}}
-<section class="admin-section" aria-labelledby="provider-form-heading">
+<section class="section-card" aria-labelledby="provider-form-heading">
   <h2 id="provider-form-heading">{{t $lang "admin.auth.identity_provider_settings"}}</h2>
-  <form method="post" action="{{.provider_url}}">
+  <form method="post" action="{{path .provider_url}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
     <label for="provider-name">{{t $lang "admin.auth.oidc_provider_name_label"}}</label><input id="provider-name" name="name" value="{{.provider.Name}}" pattern="[a-z][a-z0-9_-]{0,47}" maxlength="48" {{if .provider.Name}}readonly{{else}}required{{end}}>
     <label for="provider-display-name">{{t $lang "admin.auth.saml_provider_display_name"}}</label><input id="provider-display-name" name="display_name" value="{{.provider.DisplayName}}" maxlength="128">
@@ -18,13 +17,35 @@
       <label for="provider-client-secret">{{t $lang "admin.auth.oidc_client_secret_label"}}</label><input id="provider-client-secret" type="password" name="client_secret" autocomplete="new-password" {{if not .provider.Name}}required{{end}}><small>{{t $lang "admin.auth.oidc_secret_saved_hint"}}</small>
       <label for="provider-issuer">{{t $lang "admin.auth.oidc_issuer_url_label"}}</label><input id="provider-issuer" type="url" name="issuer_url" value="{{.provider.IssuerURL}}" maxlength="2048" required>
       <label for="provider-redirect">{{t $lang "admin.auth.oidc_redirect_url_label"}}</label><input id="provider-redirect" type="url" name="redirect_url" value="{{.provider.RedirectURL}}" maxlength="2048" required>
-      <label for="provider-scopes">{{t $lang "admin.auth.oidc_scopes_label"}}</label><input id="provider-scopes" name="scopes" value="{{.provider.Scopes}}">
+      <label for="provider-scopes">{{t $lang "admin.auth.oidc_scopes_label"}}</label><input id="provider-scopes" name="scopes" value="{{.provider.ScopesText}}">
       <label><input type="hidden" name="auto_register" value="0"><input type="checkbox" name="auto_register" value="1" {{if .provider.AutoRegister}}checked{{end}}> {{t $lang "admin.auth.saml_auto_register"}}</label>
       <label for="provider-groups">{{t $lang "admin.auth.provider_admin_groups_lines"}}</label><textarea id="provider-groups" name="admin_groups">{{.provider.AdminGroups}}</textarea>
-      <label for="provider-groups-claim">{{t $lang "admin.auth.oidc_groups_claim_label"}}</label><input id="provider-groups-claim" name="groups_claim" value="{{.provider.GroupsClaim}}">
-      <label for="provider-username-claim">{{t $lang "admin.auth.oidc_username_claim_label"}}</label><input id="provider-username-claim" name="username_claim" value="{{.provider.UsernameClaim}}">
-      <label for="provider-email-claim">{{t $lang "admin.auth.oidc_email_claim_label"}}</label><input id="provider-email-claim" name="email_claim" value="{{.provider.EmailClaim}}">
-      <label for="provider-name-claim">{{t $lang "admin.auth.oidc_name_claim_label"}}</label><input id="provider-name-claim" name="name_claim" value="{{.provider.NameClaim}}">
+      <fieldset class="stack"><legend>{{t $lang "admin.auth.claims_mapping_heading"}}</legend>
+        <label for="provider-username-claim">{{t $lang "admin.auth.oidc_username_claim_label"}}</label><input id="provider-username-claim" name="claims_mapping.username" value="{{.provider.ClaimsMapping.Username}}">
+        <label for="provider-email-claim">{{t $lang "admin.auth.oidc_email_claim_label"}}</label><input id="provider-email-claim" name="claims_mapping.email" value="{{.provider.ClaimsMapping.Email}}">
+        <label for="provider-name-claim">{{t $lang "admin.auth.oidc_name_claim_label"}}</label><input id="provider-name-claim" name="claims_mapping.name" value="{{.provider.ClaimsMapping.Name}}">
+        <label for="provider-groups-claim">{{t $lang "admin.auth.oidc_groups_claim_label"}}</label><input id="provider-groups-claim" name="claims_mapping.groups" value="{{.provider.ClaimsMapping.Groups}}">
+      </fieldset>
+      <fieldset class="stack"><legend>{{t $lang "admin.auth.role_mapping_heading"}}</legend>
+        <label for="provider-role-admin">{{t $lang "admin.auth.saml_role_admin"}}</label><textarea id="provider-role-admin" name="role_mapping.admin">{{.provider.RoleAdminCSV}}</textarea>
+        <label for="provider-role-moderator">{{t $lang "admin.auth.saml_role_moderator"}}</label><textarea id="provider-role-moderator" name="role_mapping.moderator">{{.provider.RoleModeratorCSV}}</textarea>
+        <label for="provider-role-user">{{t $lang "admin.auth.saml_role_user"}}</label><textarea id="provider-role-user" name="role_mapping.user">{{.provider.RoleUserCSV}}</textarea>
+      </fieldset>
+      <fieldset class="stack"><legend>{{t $lang "admin.auth.username_resolution_heading"}}</legend>
+        <label for="oidc-username-resolution-mode">{{t $lang "admin.auth.username_resolution_mode"}}</label>
+        <select id="oidc-username-resolution-mode" name="username_resolution.mode"><option value="prompt_on_first_login" {{if eq .provider.UsernameResolution.Mode "prompt_on_first_login"}}selected{{end}}>{{t $lang "admin.auth.username_resolution_prompt"}}</option><option value="reject_if_conflict" {{if eq .provider.UsernameResolution.Mode "reject_if_conflict"}}selected{{end}}>{{t $lang "admin.auth.username_resolution_reject"}}</option></select>
+        <label><input type="hidden" name="username_resolution.allow_custom_on_first_login" value="0"><input type="checkbox" name="username_resolution.allow_custom_on_first_login" value="1" {{if .provider.AllowCustomOnFirstLogin}}checked{{end}}> {{t $lang "admin.auth.allow_custom_on_first_login"}}</label>
+      </fieldset>
+      <fieldset class="stack"><legend>{{t $lang "admin.auth.oidc_lifecycle_heading"}}</legend>
+        <label for="oidc-discovery-cache-ttl">{{t $lang "admin.auth.oidc_discovery_cache_ttl"}}</label><input id="oidc-discovery-cache-ttl" name="discovery_cache_ttl" value="{{.provider.DiscoveryCacheTTL}}" placeholder="1h">
+        <label for="oidc-clock-skew">{{t $lang "admin.auth.oidc_clock_skew"}}</label><input id="oidc-clock-skew" name="clock_skew" value="{{.provider.ClockSkew}}" placeholder="2m">
+        <label for="oidc-token-refresh-interval">{{t $lang "admin.auth.oidc_token_refresh_interval"}}</label><input id="oidc-token-refresh-interval" name="token_refresh_interval" value="{{.provider.TokenRefreshInterval}}" placeholder="15m">
+        <label><input type="hidden" name="rp_initiated_logout" value="0"><input type="checkbox" name="rp_initiated_logout" value="1" {{if .provider.RPInitiatedLogoutEnabled}}checked{{end}}> {{t $lang "admin.auth.oidc_rp_initiated_logout"}}</label>
+        <label><input type="hidden" name="backchannel_logout" value="0"><input type="checkbox" name="backchannel_logout" value="1" {{if .provider.BackchannelLogoutEnabled}}checked{{end}}> {{t $lang "admin.auth.oidc_backchannel_logout"}}</label>
+        <label><input type="hidden" name="revoke_sessions_on_delete" value="0"><input type="checkbox" name="revoke_sessions_on_delete" value="1" {{if .provider.RevokeSessionsOnDeleteEnabled}}checked{{end}}> {{t $lang "admin.auth.oidc_revoke_sessions_on_delete"}}</label>
+        <p class="form-group-help">{{t $lang "admin.auth.oidc_security_required"}}</p>
+        <p>{{t $lang "admin.auth.oidc_pkce_required"}}</p>
+      </fieldset>
     {{else}}
       <label for="provider-server">{{t $lang "admin.auth.ldap_server_label"}}</label><input id="provider-server" name="server" value="{{.provider.Server}}" maxlength="255" required>
       <label for="provider-port">{{t $lang "admin.auth.ldap_port_label"}}</label><input id="provider-port" type="number" min="1" max="65535" name="port" value="{{.provider.Port}}" required>
@@ -39,11 +60,21 @@
       <label for="provider-name-attribute">{{t $lang "admin.auth.saml_name_attribute"}}</label><input id="provider-name-attribute" name="name_attribute" value="{{.provider.NameAttribute}}">
       <label for="provider-groups-attribute">{{t $lang "admin.auth.saml_groups_attribute"}}</label><input id="provider-groups-attribute" name="groups_attribute" value="{{.provider.GroupsAttribute}}">
       <label for="provider-unique-id">{{t $lang "admin.auth.ldap_unique_id_attribute"}}</label><input id="provider-unique-id" name="unique_id_attribute" value="{{.provider.UniqueIDAttribute}}">
-      <label for="provider-admin-groups">{{t $lang "admin.auth.provider_admin_groups_lines"}}</label><textarea id="provider-admin-groups" name="admin_groups">{{.provider.AdminGroups}}</textarea>
+      <label for="provider-admin-groups">{{t $lang "admin.auth.provider_admin_groups_lines"}}</label><textarea id="provider-admin-groups" name="admin_groups">{{.provider.AdminGroupsCSV}}</textarea>
+      <fieldset class="stack"><legend>{{t $lang "admin.auth.role_mapping_heading"}}</legend>
+        <label for="ldap-provider-role-admin">{{t $lang "admin.auth.saml_role_admin"}}</label><textarea id="ldap-provider-role-admin" name="role_mapping.admin">{{.provider.RoleAdminCSV}}</textarea>
+        <label for="ldap-provider-role-moderator">{{t $lang "admin.auth.saml_role_moderator"}}</label><textarea id="ldap-provider-role-moderator" name="role_mapping.moderator">{{.provider.RoleModeratorCSV}}</textarea>
+        <label for="ldap-provider-role-user">{{t $lang "admin.auth.saml_role_user"}}</label><textarea id="ldap-provider-role-user" name="role_mapping.user">{{.provider.RoleUserCSV}}</textarea>
+      </fieldset>
+      <fieldset class="stack"><legend>{{t $lang "admin.auth.username_resolution_heading"}}</legend>
+        <label for="ldap-username-resolution-mode">{{t $lang "admin.auth.username_resolution_mode"}}</label>
+        <select id="ldap-username-resolution-mode" name="username_resolution.mode"><option value="prompt_on_first_login" {{if eq .provider.UsernameResolution.Mode "prompt_on_first_login"}}selected{{end}}>{{t $lang "admin.auth.username_resolution_prompt"}}</option><option value="reject_if_conflict" {{if eq .provider.UsernameResolution.Mode "reject_if_conflict"}}selected{{end}}>{{t $lang "admin.auth.username_resolution_reject"}}</option></select>
+        <label><input type="hidden" name="username_resolution.allow_custom_on_first_login" value="0"><input type="checkbox" name="username_resolution.allow_custom_on_first_login" value="1" {{if .provider.AllowCustomOnFirstLogin}}checked{{end}}> {{t $lang "admin.auth.allow_custom_on_first_login"}}</label>
+      </fieldset>
     {{end}}
     <button class="btn btn-primary" type="submit" data-loading-text="{{t $lang "action.submitting"}}">{{t $lang "action.save"}}</button>
-    <a class="btn btn-secondary" href="{{$ap}}/security/auth/{{.kind}}">{{t $lang "action.cancel"}}</a>
+    <a class="btn btn-secondary" href="{{path (printf "%s/security/auth/%s" $ap (urlquery .kind))}}">{{t $lang "action.cancel"}}</a>
   </form>
-  {{if .provider.Name}}<form method="post" action="{{$ap}}/security/auth/{{.kind}}/{{.provider.Name}}/remove"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><label for="provider-confirm">{{t $lang "admin.auth.provider_remove_confirm"}}</label><input id="provider-confirm" name="confirm" required><button class="btn btn-danger" type="submit" data-loading-text="{{t $lang "action.submitting"}}">{{t $lang "admin.auth.oidc_remove_provider"}}</button></form>{{end}}
+  {{if .provider.Name}}<form method="post" action="{{path (printf "%s/security/auth/%s/%s/remove" $ap (urlquery .kind) (urlquery .provider.Name))}}"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><label for="provider-confirm">{{t $lang "admin.auth.provider_remove_confirm"}}</label><input id="provider-confirm" name="confirm" required><button class="btn btn-danger" type="submit" data-loading-text="{{t $lang "action.submitting"}}">{{t $lang "admin.auth.oidc_remove_provider"}}</button></form>{{end}}
 </section>
-{{template "admin_footer" .}}
+{{end}}

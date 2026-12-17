@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/privilege"
 )
 
 func TestDefaultDirectories(t *testing.T) {
@@ -111,8 +113,10 @@ func TestAppDirectoryHelpersAndCleanup(t *testing.T) {
 	if got, want := GetWeatherCachePath(paths), "/app/cache/wthr"; got != want {
 		t.Errorf("GetWeatherCachePath() = %q, want %q", got, want)
 	}
-	if got := GetTempPath(); got != os.TempDir() {
-		t.Errorf("GetTempPath() = %q, want %q", got, os.TempDir())
+	tempRoot := filepath.Join(t.TempDir(), privilege.InternalOrg, privilege.InternalName)
+	t.Setenv("PROJECT_TMP_DIR", tempRoot)
+	if got := GetTempPath(); got != tempRoot {
+		t.Errorf("GetTempPath() = %q, want %q", got, tempRoot)
 	}
 
 	base := t.TempDir()

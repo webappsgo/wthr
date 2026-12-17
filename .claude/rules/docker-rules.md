@@ -18,6 +18,7 @@
 - Build and smoke-test images in the documented isolated workflow.
 - Keep build contexts free of runtime state and credentials; preserve required labels, non-root runtime identity, and signal-forwarding init behavior.
 - Keep raw TCP/UDP services on their standard ports outside HTTP proxies and HTTP middleware.
+- Run builds and tests in named, resource-limited, bounded containers with the required cache mounts and an isolated test network; remove task-created containers and networks afterward.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

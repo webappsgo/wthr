@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -152,20 +153,22 @@ func TestUserNotificationAPI_GetNotifications(t *testing.T) {
 		t.Errorf("Status code = %v, want %v. Body: %s", w.Code, http.StatusOK, w.Body.String())
 	}
 
-	// API returns: {"notifications": [...], "limit": N, "offset": N, "count": N}
-	var response map[string]interface{}
+	var response struct {
+		Data struct {
+			Notifications []interface{} `json:"notifications"`
+		} `json:"data"`
+	}
 	err := json.Unmarshal(w.Body.Bytes(), &response)
 	if err != nil {
 		t.Fatalf("Failed to unmarshal response: %v", err)
 	}
 
-	notifications, ok := response["notifications"].([]interface{})
-	if !ok {
-		t.Fatalf("Response missing 'notifications' array. Got: %v", response)
+	if len(response.Data.Notifications) == 0 && !strings.Contains(w.Body.String(), `"notifications": []`) {
+		t.Fatalf("response is missing the notifications array: %s", w.Body.String())
 	}
 
-	if len(notifications) != 2 {
-		t.Errorf("Notifications length = %v, want 2", len(notifications))
+	if len(response.Data.Notifications) != 2 {
+		t.Errorf("Notifications length = %v, want 2", len(response.Data.Notifications))
 	}
 }
 
@@ -190,20 +193,18 @@ func TestUserNotificationAPI_GetUnreadCount(t *testing.T) {
 		t.Errorf("Status code = %v, want %v. Body: %s", w.Code, http.StatusOK, w.Body.String())
 	}
 
-	// API returns: {"count": N}
-	var response map[string]interface{}
+	var response struct {
+		Data struct {
+			Count int `json:"count"`
+		} `json:"data"`
+	}
 	err := json.Unmarshal(w.Body.Bytes(), &response)
 	if err != nil {
 		t.Fatalf("Failed to unmarshal response: %v", err)
 	}
 
-	count, ok := response["count"].(float64)
-	if !ok {
-		t.Fatalf("Response missing 'count' field. Got: %v", response)
-	}
-
-	if int(count) != 1 {
-		t.Errorf("Unread count = %v, want 1", int(count))
+	if response.Data.Count != 1 {
+		t.Errorf("Unread count = %v, want 1", response.Data.Count)
 	}
 }
 
@@ -319,17 +320,19 @@ func TestUserNotificationAPI_GetPreferences(t *testing.T) {
 	}
 
 	var response struct {
-		Notifications models.NotificationEventPreferences `json:"notifications"`
+		Data struct {
+			Notifications models.NotificationEventPreferences `json:"notifications"`
+		} `json:"data"`
 	}
 	err := json.Unmarshal(w.Body.Bytes(), &response)
 	if err != nil {
 		t.Fatalf("Failed to unmarshal response: %v", err)
 	}
 
-	if !response.Notifications.WebUI["api_token_created"] {
+	if !response.Data.Notifications.WebUI["api_token_created"] {
 		t.Error("optional account notifications should default to WebUI enabled")
 	}
-	if !response.Notifications.WebUI["login_alert"] || !response.Notifications.Email["login_alert"] {
+	if !response.Data.Notifications.WebUI["login_alert"] || !response.Data.Notifications.Email["login_alert"] {
 		t.Error("required security notifications must be synthesized as enabled")
 	}
 }
@@ -409,20 +412,22 @@ func TestUserNotificationAPI_GetStatistics(t *testing.T) {
 		t.Errorf("Status code = %v, want %v", w.Code, http.StatusOK)
 	}
 
-	var stats models.NotificationStatistics
-	err := json.Unmarshal(w.Body.Bytes(), &stats)
+	var response struct {
+		Data models.NotificationStatistics `json:"data"`
+	}
+	err := json.Unmarshal(w.Body.Bytes(), &response)
 	if err != nil {
 		t.Fatalf("Failed to unmarshal response: %v", err)
 	}
 
-	if stats.Total != 3 {
-		t.Errorf("Total = %v, want 3", stats.Total)
+	if response.Data.Total != 3 {
+		t.Errorf("Total = %v, want 3", response.Data.Total)
 	}
-	if stats.Unread != 2 {
-		t.Errorf("Unread = %v, want 2", stats.Unread)
+	if response.Data.Unread != 2 {
+		t.Errorf("Unread = %v, want 2", response.Data.Unread)
 	}
-	if stats.Read != 1 {
-		t.Errorf("Read = %v, want 1", stats.Read)
+	if response.Data.Read != 1 {
+		t.Errorf("Read = %v, want 1", response.Data.Read)
 	}
 }
 

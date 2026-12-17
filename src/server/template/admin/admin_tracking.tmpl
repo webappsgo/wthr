@@ -1,0 +1,35 @@
+{{define "content"}}
+{{$lang := .lang}}
+{{$ap := .admin_path}}
+<div>
+  <header class="page-header">
+    <h1 class="page-title">{{t $lang "admin.tracking.title"}}</h1>
+    <p class="page-lead">{{t $lang "admin.tracking.description"}}</p>
+  </header>
+  {{template "flash" .}}
+  <section class="section-card" aria-labelledby="tracking-settings-heading">
+    <h2 id="tracking-settings-heading">{{t $lang "admin.tracking.settings_heading"}}</h2>
+    <p class="form-group-help">{{t $lang "admin.tracking.privacy_notice"}}</p>
+    <form method="post" action="{{path (printf "%s/tracking" $ap)}}" class="stack">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <div class="form-group">
+        <label class="form-group-label" for="tracking-type">{{t $lang "admin.tracking.provider_label"}}</label>
+        <select class="input" id="tracking-type" name="type" required>
+          <option value="none" {{if eq .Tracking.Type ""}}selected{{end}}>{{t $lang "admin.tracking.disabled"}}</option>
+          {{range .ProviderOptions}}<option value="{{.Value}}" {{if eq $.Tracking.Type .Value}}selected{{end}}>{{t $lang .Label}}</option>{{end}}
+        </select>
+      </div>
+      <div class="form-group"><label class="form-group-label" for="tracking-site-id">{{t $lang "admin.tracking.site_id_label"}}</label><input class="input" id="tracking-site-id" name="site_id" value="{{.Tracking.ID}}" maxlength="256" autocomplete="off"></div>
+      <div class="form-group"><label class="form-group-label" for="tracking-url">{{t $lang "admin.tracking.url_label"}}</label><input class="input" type="url" id="tracking-url" name="url" value="{{.Tracking.URL}}" maxlength="2048" autocomplete="url" aria-describedby="tracking-url-help"><small class="form-text form-group-help" id="tracking-url-help">{{t $lang "admin.tracking.url_help"}}</small></div>
+      <div class="button-group">
+        <button class="btn btn-primary" type="submit">{{t $lang "admin.tracking.save"}}</button>
+      </div>
+    </form>
+    <form method="post" action="{{path (printf "%s/tracking/test" $ap)}}" class="button-group">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <button class="btn btn-secondary" type="submit">{{t $lang "admin.tracking.test"}}</button>
+      <p class="form-group-help">{{t $lang "admin.tracking.test_help"}}</p>
+    </form>
+  </section>
+</div>
+{{end}}

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestCLI_Parse_LangFlag covers the AI.md PART 31 --lang flag on the server
+// TestCLI_Parse_LangFlag covers the AI.md requirements --lang flag on the server
 // binary: it accepts both --lang=value and --lang value, and exports the
 // resolved value as CLI_LANG for the i18n bootstrap in main.go.
 func TestCLI_Parse_LangFlag(t *testing.T) {

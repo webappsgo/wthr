@@ -6,6 +6,8 @@ import (
 
 	gqlruntime "github.com/99designs/gqlgen/graphql"
 	"github.com/vektah/gqlparser/v2/gqlerror"
+	"github.com/webappsgo/wthr/src/common/i18n"
+	"github.com/webappsgo/wthr/src/server/reqctx"
 )
 
 // RESTFailure carries the code and status of an equivalent REST failure into a
@@ -37,6 +39,9 @@ func presentGraphQLError(ctx context.Context, err error) *gqlerror.Error {
 		presented.Extensions = ensureExtensions(presented.Extensions)
 		presented.Extensions["code"] = restFailure.Code
 		presented.Extensions["status"] = restFailure.Status
+		if restFailure.Status >= 500 {
+			presented.Message = internalGraphQLErrorMessage(ctx)
+		}
 		return presented
 	}
 	presented.Extensions = ensureExtensions(presented.Extensions)
@@ -59,7 +64,15 @@ func presentGraphQLError(ctx context.Context, err error) *gqlerror.Error {
 	if _, exists := presented.Extensions["status"]; !exists {
 		presented.Extensions["status"] = 500
 	}
+	presented.Message = internalGraphQLErrorMessage(ctx)
 	return presented
+}
+
+func internalGraphQLErrorMessage(ctx context.Context) string {
+	if translations := i18n.GetGlobalI18n(); translations != nil {
+		return translations.T(reqctx.GetString(ctx, "lang"), "errors.internal_error")
+	}
+	return "Internal server error"
 }
 
 func ensureExtensions(extensions map[string]interface{}) map[string]interface{} {

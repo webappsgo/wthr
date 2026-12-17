@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -148,6 +149,13 @@ func TestUserModelCreateAndGet(t *testing.T) {
 		}
 		if got.Username != "carol" {
 			t.Fatalf("expected username carol, got %q", got.Username)
+		}
+		byID, err := m.GetByIdentifier(strconv.FormatInt(created.ID, 10))
+		if err != nil {
+			t.Fatalf("GetByIdentifier(user id): %v", err)
+		}
+		if byID.ID != created.ID {
+			t.Fatalf("GetByIdentifier(user id) = %d, want %d", byID.ID, created.ID)
 		}
 	})
 
@@ -993,6 +1001,47 @@ func TestUserInviteModel(t *testing.T) {
 		}
 	})
 
+	t.Run("completion atomically binds fixed username and pending verification", func(t *testing.T) {
+		invite, err := invites.CreateInviteUntil("fixedname", "user", time.Now().UTC().Add(time.Hour))
+		if err != nil {
+			t.Fatalf("CreateInviteUntil: %v", err)
+		}
+		user, verification, err := invites.CompleteInvite(invite.Token, "Person@Example.test", "correcthorse123", true)
+		if err != nil {
+			t.Fatalf("CompleteInvite: %v", err)
+		}
+		if user.Username != "fixedname" || user.Email != "person@example.test" || user.EmailVerified || user.AccountStatus != "pending_verification" {
+			t.Fatalf("created user does not match pending invite contract: %+v", user)
+		}
+		if verification == nil || verification.UserID != user.ID || verification.Email != user.Email || verification.Token == "" {
+			t.Fatalf("verification token not created for invited account: %+v", verification)
+		}
+		stored, err := invites.GetByToken(invite.Token)
+		if err != nil || stored == nil || stored.UsedAt == nil || stored.UseCount != 1 {
+			t.Fatalf("invite was not consumed atomically: invite=%+v err=%v", stored, err)
+		}
+		if _, _, err := invites.CompleteInvite(invite.Token, "replay@example.test", "correcthorse123", false); err == nil {
+			t.Fatal("replayed invite was accepted")
+		}
+	})
+
+	t.Run("failed account insert leaves invite unconsumed", func(t *testing.T) {
+		if _, err := (&UserModel{}).CreateUserAccount("existinginviteuser", "taken@example.test", "correcthorse123", "user"); err != nil {
+			t.Fatalf("create existing account: %v", err)
+		}
+		invite, err := invites.CreateInviteUntil("newinviteuser", "user", time.Now().UTC().Add(time.Hour))
+		if err != nil {
+			t.Fatalf("CreateInviteUntil: %v", err)
+		}
+		if _, _, err := invites.CompleteInvite(invite.Token, "TAKEN@example.test", "correcthorse123", false); err == nil {
+			t.Fatal("duplicate email was accepted")
+		}
+		stored, err := invites.GetByToken(invite.Token)
+		if err != nil || stored == nil || stored.UsedAt != nil || stored.UseCount != 0 {
+			t.Fatalf("failed account creation consumed invite: invite=%+v err=%v", stored, err)
+		}
+	})
+
 	t.Run("verify invalid token", func(t *testing.T) {
 		if _, err := invites.VerifyInvite("no-such-token"); err == nil {
 			t.Fatal("expected error for invalid token")
@@ -1020,6 +1069,11 @@ func TestUserInviteModel(t *testing.T) {
 		if len(all) == 0 {
 			t.Fatal("expected at least one invite in list")
 		}
+		for _, invite := range all {
+			if invite.Token != "" {
+				t.Fatalf("listed invite %d exposed its stored token hash", invite.ID)
+			}
+		}
 
 		pending, err := invites.GetPendingInvites()
 		if err != nil {
@@ -1032,26 +1086,51 @@ func TestUserInviteModel(t *testing.T) {
 		}
 	})
 
-	t.Run("delete expired invites cleanup", func(t *testing.T) {
+	t.Run("expired invite history is retained", func(t *testing.T) {
+		result, err := usersDB.Exec(`INSERT INTO invites (kind, code_hash, username, role, max_uses, use_count, status, expires_at) VALUES ('user', ?, 'expireduser', 'user', 1, 0, 'expired', '2000-01-01 00:00:00')`, HashAPIToken("expired-history-token"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := invites.DeleteExpiredInvites(); err != nil {
 			t.Fatalf("DeleteExpiredInvites: %v", err)
 		}
+		var retained int
+		if err := usersDB.QueryRow(`SELECT COUNT(*) FROM invites WHERE id = ?`, id).Scan(&retained); err != nil {
+			t.Fatal(err)
+		}
+		if retained != 1 {
+			t.Fatal("expired invite was deleted from history")
+		}
 	})
 
-	t.Run("delete invite by id", func(t *testing.T) {
+	t.Run("revoking invite preserves the audit row", func(t *testing.T) {
 		inv, err := invites.CreateInvite("quinn", "quinn@example.com", "user", 7)
 		if err != nil {
 			t.Fatalf("CreateInvite: %v", err)
 		}
-		if err := invites.DeleteInvite(inv.ID); err != nil {
-			t.Fatalf("DeleteInvite: %v", err)
+		if err := invites.RevokeInvite(inv.ID); err != nil {
+			t.Fatalf("RevokeInvite: %v", err)
 		}
-		got, err := invites.GetByToken(inv.Token)
+		got, err := invites.GetByID(inv.ID)
 		if err != nil {
-			t.Fatalf("GetByToken after delete: %v", err)
+			t.Fatalf("GetByID after revoke: %v", err)
 		}
-		if got != nil {
-			t.Fatal("expected invite to be gone after delete")
+		if got == nil || got.RevokedAt == nil {
+			t.Fatalf("revoked invite record = %#v, want retained row and revoked timestamp", got)
+		}
+		if _, err := invites.VerifyInvite(inv.Token); err == nil {
+			t.Fatal("revoked invite remained usable")
+		}
+		var count int
+		if err := usersDB.QueryRow(`SELECT COUNT(*) FROM invites WHERE id = ? AND kind = 'user'`, inv.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Fatalf("revoked invite row count = %d, want 1", count)
 		}
 	})
 }

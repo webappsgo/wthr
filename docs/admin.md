@@ -383,16 +383,20 @@ a restart and have no environment-variable override.
   message, optional start/end times, and dismissible setting. Messages apply immediately; a
   dismissal remains in effect while the announcement ID is unchanged.
 
-### Web (robots.txt, security.txt, feeds)
+### Web Settings
 
-`/server/{admin_path}/web` manages:
+`/server/{admin_path}/web` is the Web section overview. Its dedicated pages are:
 
-- **robots.txt** - one allowed path and one denied path per line; `{admin_path}` stands for the
+- **`/web/robots`** - one allowed path and one denied path per line; `{admin_path}` stands for the
   configured admin path. A read-only preview shows the generated file. The sitemap never lists a
   path that `robots.txt` disallows.
+- **`/web/security`** - the security reporting URL, security email, RFC 3339 expiry date and bare
+  keyserver host names. The preview shows the generated `security.txt`; an empty keyserver list
+  disables public-key publication.
+- **`/web/well-known`** - read-only metadata and previews for supported `/.well-known/` entries.
+  Required, feature-gated and optional entries are identified; unknown paths return `404`.
 - **Syndication feeds** - entries per feed (1 to 200) and the feed title for `/feed.xml` and
   `/rss.xml`, which are always served.
-- **security.txt** - Contact, preferred languages, policy URL, and encryption key URL.
 - **MCP endpoint** - Always available at the displayed endpoint URL and authenticated with the
   same Bearer tokens as the API. AI.md does not define an admin toggle for MCP.
 
@@ -500,6 +504,12 @@ shown in the scheduler timezone. It works without JavaScript: every button is a 
 and the catch-up window (default `1h`): a run missed while the server was down is executed at
 startup when it was due inside that window. Changes are saved to `server.yml` and applied
 immediately, without a restart.
+
+Scheduled task failure emails are limited per task: one is sent when a task starts failing, then
+at most one every 24 hours while it continues to fail. A successful run resets the limit, and
+retries do not send separate emails. Every run remains in scheduler history, the audit log, and
+the server log. The in-memory limit may reset after a restart or when a cluster task moves to
+another node.
 
 ### Backup & Restore
 

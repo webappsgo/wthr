@@ -10,7 +10,7 @@ import (
 )
 
 // IsContainer reports whether the process runs inside an application
-// container (AI.md PART 8 Container Detection). It is a variable so tests can
+// container (AI.md requirements Container Detection). It is a variable so tests can
 // pin the answer.
 var IsContainer = detectContainer
 
@@ -46,7 +46,7 @@ func detectContainer() bool {
 // DetectServiceManager names the service manager that launched the process:
 // systemd, openrc, launchd, runit, s6, container, sysv, rcd or manual. A systemd
 // launch (INVOCATION_ID set) wins over generic container detection, so Incus,
-// LXC and nspawn system containers still report systemd (AI.md PART 8).
+// LXC and nspawn system containers still report systemd (AI.md requirements).
 func DetectServiceManager() string {
 	if os.Getenv("INVOCATION_ID") != "" {
 		return "systemd"
@@ -94,7 +94,7 @@ func DetectServiceManager() string {
 
 // ShouldDaemonize decides whether to detach: a service start follows the
 // detected manager and ignores config; a manual start honors the flag and
-// config (AI.md PART 8).
+// config (AI.md requirements).
 func ShouldDaemonize(isServiceStart, daemonFlag, configDaemonize bool) bool {
 	if isServiceStart {
 		switch DetectServiceManager() {

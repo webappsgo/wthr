@@ -16,6 +16,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -32,6 +33,35 @@ func newSAMLHandlerTest(t *testing.T, enabled bool) *SAMLAuthHandler {
 		t.Fatalf("configure SAML: %v", err)
 	}
 	return &SAMLAuthHandler{DB: storeForDB(serverDB), Service: service.NewSAMLService()}
+}
+
+func TestSAMLUsernamePolicyDefaultsAndExplicitRestriction(t *testing.T) {
+	if !samlAllowsCustomUsername(nil) {
+		t.Fatal("missing SAML username policy must default to allowing custom usernames")
+	}
+	allow := false
+	if samlAllowsCustomUsername(&service.SAMLProviderConfig{UsernameResolution: service.SAMLUsernameConfig{AllowCustomOnFirstLogin: &allow}}) {
+		t.Fatal("explicitly disabled custom usernames must remain disabled")
+	}
+}
+
+func TestOIDCAdminMFAHandoffPreservesOIDCSessionState(t *testing.T) {
+	h := &SAMLAuthHandler{identities: make(map[string]pendingSAMLIdentity)}
+	state := &service.OIDCSessionState{Provider: "corp", Subject: "subject-1", SID: "sid-1", IDToken: "id-token", RefreshToken: "refresh-token"}
+	r := httptest.NewRequest(http.MethodGet, "/server/auth/external/username", nil)
+	w := httptest.NewRecorder()
+	h.beginSAMLAdminMFA(w, r, pendingSAMLIdentity{Provider: "corp", ProviderType: "oidc", OIDCSessionState: state})
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("beginSAMLAdminMFA status = %d, want %d", w.Code, http.StatusSeeOther)
+	}
+	if len(h.identities) != 1 {
+		t.Fatalf("pending identities = %d, want 1", len(h.identities))
+	}
+	for _, pending := range h.identities {
+		if pending.OIDCSessionState == nil || pending.OIDCSessionState.Provider != state.Provider || pending.OIDCSessionState.Subject != state.Subject || pending.OIDCSessionState.SID != state.SID || pending.OIDCSessionState.IDToken != state.IDToken || pending.OIDCSessionState.RefreshToken != state.RefreshToken {
+			t.Fatalf("OIDC state did not survive MFA handoff: %#v", pending.OIDCSessionState)
+		}
+	}
 }
 
 func samlProviderRequest(method string) *http.Request {
@@ -138,13 +168,39 @@ func TestSAMLAuthHandlerRejectsUnknownProviderAndMalformedExchange(t *testing.T)
 	})
 }
 
+func TestSAMLAPIExchangeResponseRequiresSecondFactorForPendingSession(t *testing.T) {
+	newSAMLHandlerTest(t, true)
+	db := database.GetUsersStore()
+	user, err := (&models.UserModel{Store: db}).CreateUserAccount("saml-mfa", "saml-mfa@example.test", "Correct-horse-123!")
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	pending, err := createPendingTwoFactorSession(db, user.ID, "saml:test")
+	if err != nil {
+		t.Fatalf("create pending session: %v", err)
+	}
+	pending.Data["saml_provider"] = "test"
+	pending.Data["saml_external_id"] = "subject"
+	if err := (&models.SessionModel{Store: db}).UpdateData(pending.ID, pending.Data); err != nil {
+		t.Fatalf("persist SAML pending metadata: %v", err)
+	}
+
+	response, err := samlAPIExchangeResponse(db, pending.ID)
+	if err != nil {
+		t.Fatalf("samlAPIExchangeResponse() error = %v", err)
+	}
+	if !response.RequiresTwoFactor || response.PartialToken != pending.ID || response.ExpiresIn != 300 || response.SessionToken != "" {
+		t.Fatalf("samlAPIExchangeResponse() = %#v, want a 300-second 2FA challenge", response)
+	}
+}
+
 func TestSAMLAuthHandlerCompletesPendingUserIdentity(t *testing.T) {
 	h := newSAMLHandlerTest(t, true)
 	const pendingToken = "pending-saml-user"
 	h.identities = map[string]pendingSAMLIdentity{
 		pendingToken: {
 			Provider: "idp", ExternalID: "subject-42", Email: "samluser@example.test",
-			Name: "SAML User", Groups: []string{"members"}, Role: "user", Expires: time.Now().Add(time.Minute),
+			Name: "SAML User", Groups: []string{"members"}, Role: "user", AllowCustomUsername: true, Expires: time.Now().Add(time.Minute),
 		},
 	}
 	form := url.Values{"username": {"samluser"}}

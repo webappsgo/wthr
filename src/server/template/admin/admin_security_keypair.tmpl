@@ -1,15 +1,12 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.security_reports.keypair_title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.security_reports.keypair_intro"}}</p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.security_reports.keypair_title"}}</h1><p class="page-lead">{{t $lang "admin.security_reports.keypair_intro"}}</p></header>
   {{template "flash" .}}
-  <section class="admin-section" aria-labelledby="key-state-heading">
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+  <section class="section-card" aria-labelledby="key-state-heading">
     <h2 id="key-state-heading">{{t $lang "admin.security_reports.keypair_state"}}</h2>
     {{if .HasKey}}
     <dl>
@@ -18,7 +15,7 @@
       <dt>{{t $lang "admin.security_reports.expires"}}</dt><dd>{{call $.formatTimestamp .Info.ExpiresAt "date"}}</dd>
       {{range $server, $when := .Info.KeyserversPublished}}<dt>{{t $lang "admin.security_reports.published"}}</dt><dd>{{$server}} ({{call $.formatTimestamp $when "date"}})</dd>{{end}}
     </dl>
-    <p><a class="btn btn-secondary" href="{{$ap}}/security/keypair/public">{{t $lang "admin.security_reports.download_public"}}</a></p>
+    <p><a class="btn btn-secondary" href="{{path (printf "%s/security/keypair/public" $ap)}}">{{t $lang "admin.security_reports.download_public"}}</a></p>
     {{else}}
     <div class="empty-state">
       <p class="empty-state-icon" aria-hidden="true">&#128273;</p>
@@ -27,22 +24,21 @@
     </div>
     {{end}}
   </section>
-  <section class="admin-section" aria-labelledby="key-actions-heading">
+  <section class="section-card" aria-labelledby="key-actions-heading">
     <h2 id="key-actions-heading">{{t $lang "admin.security_reports.actions"}}</h2>
-    <form method="post" action="{{$ap}}/security/keypair" class="cluster">
+    <form method="post" action="{{path (printf "%s/security/keypair/generate" $ap)}}" class="cluster">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       {{if .HasKey}}
-      <button type="submit" name="action" value="rotate" class="btn btn-secondary">{{t $lang "admin.security_reports.rotate"}}</button>
-      <button type="submit" name="action" value="publish" class="btn btn-secondary">{{t $lang "admin.security_reports.publish"}}</button>
+      <button type="submit" formaction="{{path (printf "%s/security/keypair/publish" $ap)}}" class="btn btn-secondary">{{t $lang "admin.security_reports.publish"}}</button>
       {{else}}
-      <button type="submit" name="action" value="generate" class="btn btn-primary">{{t $lang "admin.security_reports.generate"}}</button>
+      <button type="submit" class="btn btn-primary">{{t $lang "admin.security_reports.generate"}}</button>
       {{end}}
     </form>
   </section>
-  <section class="admin-section" aria-labelledby="key-sensitive-heading">
+  <section class="section-card" aria-labelledby="key-sensitive-heading">
     <h2 id="key-sensitive-heading">{{t $lang "admin.security_reports.sensitive"}}</h2>
     <p>{{t $lang "admin.security_reports.sensitive_help"}}</p>
-    <form method="post" action="{{$ap}}/security/keypair">
+    <form method="post" enctype="multipart/form-data" action="{{path (printf "%s/security/keypair/export" $ap)}}">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       <div class="form-group">
         <label for="key-password" class="form-label form-group-label">{{t $lang "admin.security_reports.password"}}</label>
@@ -51,33 +47,39 @@
       {{if .HasKey}}
       <div class="form-group">
         <label for="key-reason" class="form-label form-group-label">{{t $lang "admin.security_reports.reason"}}</label>
-        <input type="text" id="key-reason" name="reason" class="form-input input" maxlength="500" aria-describedby="key-reason-help">
+        <input type="text" id="key-reason" name="reason" class="form-input input" minlength="10" maxlength="500" required aria-describedby="key-reason-help">
         <small id="key-reason-help" class="form-help form-group-help">{{t $lang "admin.security_reports.reason_help"}}</small>
       </div>
-      <button type="submit" name="action" value="export_private" class="btn btn-secondary">{{t $lang "admin.security_reports.export_private"}}</button>
       <div class="form-group">
-        <label for="key-confirm" class="form-label form-group-label">{{t $lang "admin.security_reports.confirm_delete"}}</label>
-        <input type="text" id="key-confirm" name="confirm" class="form-input input" autocomplete="off">
+        <label for="key-confirm" class="form-label form-group-label">{{t $lang "admin.security_reports.confirm_action"}}</label>
+        <input type="text" id="key-confirm" name="confirm" class="form-input input" autocomplete="off" required>
       </div>
-      <button type="submit" name="action" value="delete" class="btn btn-danger">{{t $lang "admin.security_reports.delete"}}</button>
+      <button type="submit" formaction="{{path (printf "%s/security/keypair/rotate" $ap)}}" class="btn btn-secondary">{{t $lang "admin.security_reports.rotate"}}</button>
+      <button type="submit" formaction="{{path (printf "%s/security/keypair/export" $ap)}}" class="btn btn-secondary">{{t $lang "admin.security_reports.export_private"}}</button>
+      <button type="submit" formaction="{{path (printf "%s/security/keypair/delete" $ap)}}" class="btn btn-danger">{{t $lang "admin.security_reports.delete"}}</button>
       {{end}}
       <div class="form-group">
         <label for="key-private" class="form-label form-group-label">{{t $lang "admin.security_reports.import_label"}}</label>
-        <textarea id="key-private" name="private_key" class="form-input input" rows="6" maxlength="32768" spellcheck="false"></textarea>
+        <input id="key-private" name="private_key" class="form-input input" type="file" accept=".asc,application/pgp-keys">
       </div>
-      <button type="submit" name="action" value="import_private" class="btn btn-secondary">{{t $lang "admin.security_reports.import_private"}}</button>
+      <input type="text" name="confirm" value="" autocomplete="off" aria-label="{{t $lang "admin.security_reports.import_private"}} confirmation">
+      <button type="submit" formaction="{{path (printf "%s/security/keypair/import" $ap)}}" class="btn btn-secondary">{{t $lang "admin.security_reports.import_private"}}</button>
     </form>
   </section>
-  <section class="admin-section" aria-labelledby="key-installation-heading">
+  <section class="section-card" aria-labelledby="key-installation-heading">
     <h2 id="key-installation-heading">{{t $lang "admin.security_reports.installation_secret_heading"}}</h2>
     <p>{{t $lang "admin.security_reports.installation_secret_help"}}</p>
-    <form method="post" action="{{$ap}}/security/keypair">
+    <form method="post" action="{{path (printf "%s/security/secrets/installation_secret/rotate" $ap)}}">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       <div class="form-group">
         <label for="installation-password" class="form-label form-group-label">{{t $lang "admin.security_reports.password"}}</label>
         <input type="password" id="installation-password" name="password" class="form-input input" autocomplete="current-password" required>
       </div>
-      <button type="submit" name="action" value="rotate_installation_secret" class="btn btn-danger">{{t $lang "admin.security_reports.installation_secret_rotate"}}</button>
+      <label for="installation-confirm">{{t $lang "admin.security_reports.rotate_confirm"}}</label>
+      <input type="text" id="installation-confirm" name="confirm" autocomplete="off" required>
+      <label for="installation-reason">{{t $lang "admin.security_reports.reason"}}</label>
+      <input type="text" id="installation-reason" name="reason" maxlength="500" required>
+      <button type="submit" class="btn btn-danger">{{t $lang "admin.security_reports.installation_secret_rotate"}}</button>
     </form>
   </section>
-{{template "admin_footer" .}}
+{{end}}

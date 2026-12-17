@@ -3,8 +3,14 @@ package util
 import (
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/webappsgo/wthr/src/paths"
+	"github.com/webappsgo/wthr/src/privilege"
 )
 
 const (
@@ -18,12 +24,16 @@ const (
 func privatePaths(configDir, dataDir string) []string {
 	return []string{
 		filepath.Join(configDir, "server.yml"),
+		filepath.Join(configDir, "secrets.yml"),
+		filepath.Join(configDir, "server.d"),
 		filepath.Join(configDir, "yaml.d"),
 		filepath.Join(configDir, "ssl"),
 		filepath.Join(configDir, "tor"),
 		filepath.Join(configDir, "i2p"),
+		filepath.Join(configDir, "assets"),
 		filepath.Join(dataDir, "security"),
 		filepath.Join(dataDir, "tor"),
+		filepath.Join(dataDir, "assets"),
 	}
 }
 
@@ -52,11 +62,66 @@ func EnforcePrivatePaths(configDir, dataDir string) error {
 			if entry.IsDir() {
 				mode = privateDirMode
 			}
-			return os.Chmod(path, mode)
+			if runtime.GOOS == "windows" {
+				if !paths.IsPrivileged() {
+					return nil
+				}
+				if err := enforceWindowsPrivateACL(path, entry.IsDir()); err != nil {
+					return fmt.Errorf("protect private path ACL %s: %w", path, err)
+				}
+				return nil
+			}
+			if err := os.Chmod(path, mode); err != nil {
+				info, statErr := os.Lstat(path)
+				if statErr == nil && info.Mode().Perm() == mode.Perm() {
+					log.Printf("WARNING: private path %s already has required mode %04o but its mode could not be changed: %v", path, mode.Perm(), err)
+					return nil
+				}
+				if mode == privateFileMode && isConfigLayerPath(configDir, path) {
+					return fmt.Errorf("%s is not private and cannot be changed to mode 0600: %w", path, err)
+				}
+				return fmt.Errorf("chmod %s to %04o: %w", path, mode, err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			if info.Mode().Perm() != mode.Perm() {
+				return fmt.Errorf("%s has mode %04o after enforcing %04o", path, info.Mode().Perm(), mode.Perm())
+			}
+			return nil
 		})
 		if err != nil {
 			return fmt.Errorf("private path %s cannot be made private: %w", root, err)
 		}
 	}
 	return nil
+}
+
+func isConfigLayerPath(configDir, path string) bool {
+	relative, err := filepath.Rel(configDir, path)
+	if err != nil {
+		return false
+	}
+	if relative == "server.yml" || relative == "secrets.yml" {
+		return true
+	}
+	parent := filepath.Dir(relative)
+	base := filepath.Base(relative)
+	return (parent == "server.d" || parent == "yaml.d") && (strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml"))
+}
+
+func windowsPrivateACLArgs(path string, directory bool) []string {
+	fullControl := "F"
+	if directory {
+		fullControl = "(OI)(CI)F"
+	}
+	return []string{
+		path,
+		"/inheritance:r",
+		"/grant:r",
+		"NT SERVICE\\" + privilege.InternalName + ":" + fullControl,
+		"NT AUTHORITY\\SYSTEM:" + fullControl,
+		"BUILTIN\\Administrators:" + fullControl,
+	}
 }

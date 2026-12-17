@@ -2,7 +2,9 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -12,8 +14,11 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
+
+const redactedSecretSettingValue = "********"
 
 // AdminSettingsHandler handles admin settings API
 type AdminSettingsHandler struct {
@@ -30,7 +35,7 @@ func (h *AdminSettingsHandler) GetAllSettings(w http.ResponseWriter, r *http.Req
 	}
 
 	settings := make(map[string]interface{})
-	categories := make(map[string][]map[string]interface{})
+	categories := make(map[string][]route.AdminSettingsCategoryItem)
 	for _, setting := range listed {
 		if isRemovedGeoIPSetting(setting.Key) {
 			continue
@@ -42,29 +47,26 @@ func (h *AdminSettingsHandler) GetAllSettings(w http.ResponseWriter, r *http.Req
 			category = "other"
 		}
 		if categories[category] == nil {
-			categories[category] = make([]map[string]interface{}, 0)
+			categories[category] = make([]route.AdminSettingsCategoryItem, 0)
 		}
-		categories[category] = append(categories[category], map[string]interface{}{
-			"key":         setting.Key,
-			"value":       parsedValue,
-			"type":        setting.Type,
-			"description": setting.Description,
+		categories[category] = append(categories[category], route.AdminSettingsCategoryItem{
+			Key:         setting.Key,
+			Value:       parsedValue,
+			Type:        setting.Type,
+			Description: setting.Description,
 		})
 	}
 
-	RespondSuccess(w, r, "", map[string]interface{}{
-		"settings":   settings,
-		"categories": categories,
+	RespondSuccessData(w, r, route.AdminSettingsAllResponse{
+		Settings:   settings,
+		Categories: categories,
 	})
 }
 
 // UpdateSettings updates multiple settings at once
 func (h *AdminSettingsHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Settings map[string]interface{} `json:"settings"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var req route.AdminSettingsBulkRequest
+	if err := decodeAdminSettingsJSON(w, r, &req); err != nil {
 		BadRequest(w, r, "Invalid request body")
 		return
 	}
@@ -108,7 +110,7 @@ func (h *AdminSettingsHandler) UpdateSettings(w http.ResponseWriter, r *http.Req
 		applied = append(applied, key)
 	}
 
-	// Send success notification to admin (AI.md PART 18 - WebUI Notifications)
+	// Send success notification to admin (AI.md requirements - WebUI Notifications)
 	if h.NotificationService != nil && len(applied) > 0 {
 		adminIDInterface, exists := reqctx.GetValue(r.Context(), "admin_id")
 		if exists {
@@ -132,11 +134,11 @@ func (h *AdminSettingsHandler) UpdateSettings(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	RespondSuccess(w, r, "Settings applied successfully. Changes are live.", map[string]interface{}{
-		"applied": applied,
-		"failed":  failed,
-		// All settings apply live
-		"requires_restart": []string{},
+	RespondSuccessData(w, r, route.AdminSettingsBulkResponse{
+		Message:         "Settings applied successfully. Changes are live.",
+		Applied:         applied,
+		Failed:          failed,
+		RequiresRestart: []string{},
 	})
 }
 
@@ -147,7 +149,7 @@ func (h *AdminSettingsHandler) ResetSettings(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	RespondSuccess(w, r, "Settings reset to defaults")
+	RespondSuccessData(w, r, route.AdminSettingsResetResponse{Message: "Settings reset to defaults"})
 }
 
 // ExportSettings exports configuration as JSON
@@ -159,27 +161,24 @@ func (h *AdminSettingsHandler) ExportSettings(w http.ResponseWriter, r *http.Req
 	}
 	settings := make(map[string]interface{}, len(listed))
 	for _, setting := range listed {
-		if isRemovedGeoIPSetting(setting.Key) {
+		if isRemovedGeoIPSetting(setting.Key) || config.CanonicalConfigOwner(setting.Key) == "secrets.yml" {
 			continue
 		}
 		settings[setting.Key] = adminSettingValue(setting)
 	}
 
 	w.Header().Set("Content-Disposition", "attachment; filename=weather-settings.json")
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"version":     readVersion(),
-		"exported_at": time.Now().UTC().Format(time.RFC3339),
-		"settings":    settings,
+	writeJSON(w, http.StatusOK, route.AdminSettingsExportResponse{
+		Version:    readVersion(),
+		ExportedAt: time.Now().UTC().Format(time.RFC3339),
+		Settings:   settings,
 	})
 }
 
 // ImportSettings imports configuration from JSON
 func (h *AdminSettingsHandler) ImportSettings(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Settings map[string]any `json:"settings"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var req route.AdminSettingsImportRequest
+	if err := decodeAdminSettingsJSON(w, r, &req); err != nil {
 		BadRequest(w, r, "Invalid request body")
 		return
 	}
@@ -212,10 +211,24 @@ func (h *AdminSettingsHandler) ImportSettings(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	RespondSuccess(w, r, "Settings imported successfully", map[string]interface{}{
-		"imported": imported,
-		"total":    len(req.Settings),
+	RespondSuccessData(w, r, route.AdminSettingsImportResponse{
+		Message:  "Settings imported successfully",
+		Imported: imported,
+		Total:    len(req.Settings),
 	})
+}
+
+func decodeAdminSettingsJSON(w http.ResponseWriter, r *http.Request, dst interface{}) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	var trailing interface{}
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return errors.New("request body must contain one JSON object")
+	}
+	return nil
 }
 
 func isRemovedGeoIPSetting(key string) bool {
@@ -237,12 +250,16 @@ func (h *AdminSettingsHandler) ReloadConfig(w http.ResponseWriter, r *http.Reque
 	}
 	config.SetGlobalConfig(cfg)
 
-	RespondSuccess(w, r, "Configuration reload triggered", map[string]interface{}{
-		"note": "Settings are reloaded from the configuration files",
+	RespondSuccessData(w, r, route.AdminSettingsReloadResponse{
+		Message: "Configuration reload triggered",
+		Note:    "Settings are reloaded from the configuration files",
 	})
 }
 
 func adminSettingValue(setting *models.Setting) any {
+	if config.CanonicalConfigOwner(setting.Key) == "secrets.yml" {
+		return redactedSecretSettingValue
+	}
 	switch setting.Type {
 	case "boolean":
 		return config.IsTruthy(setting.Value)

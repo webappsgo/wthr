@@ -1,10 +1,7 @@
-{{template "head" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-
-<main id="main-content" class="site-main">
   <div class="container container-md">
-    <header class="page-header"><h1 class="page-title">{{t .server.Lang "terms.page_title"}}</h1></header>
+    <header class="page-header"><h1 class="page-title">{{t .server.Lang "terms.page_title"}}</h1><p class="page-lead text-muted"><small>{{t .server.Lang "terms.last_updated_label"}} {{call $.formatBuildDatetime .server.BuildDate}}</small></p></header>
 
     {{if .operator_terms}}
     <section class="section-card" aria-labelledby="terms-operator-content">
@@ -14,7 +11,12 @@
     {{else}}
     <section class="section-card" aria-labelledby="terms-card-8">
         <h2 class="text-muted" id="terms-card-8">{{t .server.Lang "terms.acceptance_title"}}</h2>
-        <p>{{t .server.Lang "terms.acceptance_text"}}</p>
+        <p>{{tf .server.Lang "terms.acceptance_text" "app_name" .server.Title}}</p>
+    </section>
+
+    <section class="section-card" aria-labelledby="terms-account-heading">
+        <h2 id="terms-account-heading">{{t .server.Lang "terms.account_title"}}</h2>
+        <p>{{t .server.Lang "terms.account_text"}}</p>
     </section>
 
     <section class="section-card" aria-labelledby="terms-card-7">
@@ -32,6 +34,11 @@
             <li>{{t .server.Lang "terms.acceptable_use_scrape"}}</li>
             <li>{{t .server.Lang "terms.acceptable_use_misrepresent"}}</li>
         </ul>
+    </section>
+
+    <section class="section-card" aria-labelledby="terms-content-heading">
+        <h2 id="terms-content-heading">{{t .server.Lang "terms.content_title"}}</h2>
+        <p>{{t .server.Lang "terms.content_text"}}</p>
     </section>
 
     <section class="section-card" aria-labelledby="terms-card-5">
@@ -61,9 +68,19 @@
         </ul>
     </section>
 
+    <section class="section-card" aria-labelledby="terms-termination-heading">
+        <h2 id="terms-termination-heading">{{t .server.Lang "terms.termination_title"}}</h2>
+        <p>{{t .server.Lang "terms.termination_text"}}</p>
+    </section>
+
     <section class="section-card" aria-labelledby="terms-card-2">
         <h2 class="text-muted" id="terms-card-2">{{t .server.Lang "terms.changes_title"}}</h2>
         <p>{{t .server.Lang "terms.changes_text"}}</p>
+    </section>
+
+    <section class="section-card" aria-labelledby="terms-law-heading">
+        <h2 id="terms-law-heading">{{t .server.Lang "terms.governing_law_title"}}</h2>
+        <p>{{t .server.Lang "terms.governing_law_text"}}</p>
     </section>
 
     <section class="section-card" aria-labelledby="terms-card-1">
@@ -74,10 +91,6 @@
         </div>
     </section>
 
-    <p class="text-muted"><small>{{t .server.Lang "terms.last_updated_label"}} {{.server.BuildDate}}</small></p>
     {{end}}
-</div></main>
-
-{{template "nav-panel" .}}
-
-{{template "footer" .}}
+</div>
+{{end}}

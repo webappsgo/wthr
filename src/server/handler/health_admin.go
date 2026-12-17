@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"runtime"
 	"time"
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
@@ -16,126 +15,8 @@ import (
 // AdminServerStatus handles admin API server status/health requests with JSON-only output.
 func AdminServerStatus(db *database.Store, httpPort string, httpsPort int, sslManager interface{}) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		httpStatus, response := buildAdminServerStatusResponse(db, r, httpPort, httpsPort, sslManager)
-		writeJSON(w, httpStatus, response)
+		RespondData(w, r, buildAdminRuntimeStatusResponse())
 	}
-}
-
-func buildAdminServerStatusResponse(db *database.Store, r *http.Request, httpPort string, httpsPort int, sslManager interface{}) (int, map[string]interface{}) {
-	status := GetInitStatus()
-	startTime := status.Started
-	version := readVersion()
-
-	overallStatus := "healthy"
-	httpStatus := http.StatusOK
-
-	dbStatus, dbLatency, dbErr := db.HealthCheck()
-	if dbErr != nil || dbStatus != "connected" {
-		overallStatus = "unhealthy"
-		httpStatus = http.StatusServiceUnavailable
-	}
-
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-	memUsedBytes := int64(m.Alloc)
-	memTotalBytes := int64(m.Sys)
-	memUsedPercent := 0
-	if memTotalBytes > 0 {
-		memUsedPercent = int(float64(memUsedBytes) / float64(memTotalBytes) * 100)
-	}
-
-	memStatus := "ok"
-	if memUsedPercent > 95 {
-		memStatus = "critical"
-		overallStatus = "unhealthy"
-		httpStatus = http.StatusServiceUnavailable
-	} else if memUsedPercent > 80 {
-		memStatus = "warning"
-		if overallStatus == "healthy" {
-			overallStatus = "degraded"
-		}
-	}
-
-	dataDir := getDataDir()
-	logDir := getLogDir()
-	dataDiskUsage := getDiskUsage(dataDir)
-	logDiskUsage := getDiskUsage(logDir)
-
-	diskStatus := "ok"
-	if dataDiskUsage.UsedPercent > 95 || logDiskUsage.UsedPercent > 95 {
-		diskStatus = "critical"
-		overallStatus = "unhealthy"
-		httpStatus = http.StatusServiceUnavailable
-	} else if dataDiskUsage.UsedPercent > 80 || logDiskUsage.UsedPercent > 80 {
-		diskStatus = "warning"
-		if overallStatus == "healthy" {
-			overallStatus = "degraded"
-		}
-	}
-
-	sessionCount, _ := db.GetSessionCount()
-	sslStatus := getSSLStatus(sslManager)
-	schedulerStatus := getSchedulerStatus()
-	requestStats := getRequestStats()
-	serverInfo := getServerInfo(r, httpPort, httpsPort, sslManager)
-	databaseType := "sqlite"
-	if store := database.GetServerStore(); store != nil && !store.IsSQLite() {
-		databaseType = store.Dialect()
-	}
-
-	response := map[string]interface{}{
-		"status":         overallStatus,
-		"timestamp":      time.Now().Format(time.RFC3339),
-		"version":        version,
-		"uptime_seconds": int64(time.Since(startTime).Seconds()),
-		"checks": map[string]interface{}{
-			"database": map[string]interface{}{
-				"status":     dbStatus,
-				"type":       databaseType,
-				"latency_ms": dbLatency,
-			},
-			"initialization": map[string]interface{}{
-				"countries": status.Countries,
-				"cities":    status.Cities,
-				"weather":   status.Weather,
-				"ready":     IsInitialized(),
-			},
-			"disk": map[string]interface{}{
-				"status": diskStatus,
-				"data_dir": map[string]interface{}{
-					"path":         dataDir,
-					"used_bytes":   dataDiskUsage.UsedBytes,
-					"free_bytes":   dataDiskUsage.FreeBytes,
-					"total_bytes":  dataDiskUsage.TotalBytes,
-					"used_percent": dataDiskUsage.UsedPercent,
-				},
-				"log_dir": map[string]interface{}{
-					"path":         logDir,
-					"used_bytes":   logDiskUsage.UsedBytes,
-					"free_bytes":   logDiskUsage.FreeBytes,
-					"total_bytes":  logDiskUsage.TotalBytes,
-					"used_percent": logDiskUsage.UsedPercent,
-				},
-			},
-			"memory": map[string]interface{}{
-				"status":       memStatus,
-				"used_bytes":   memUsedBytes,
-				"total_bytes":  memTotalBytes,
-				"used_percent": memUsedPercent,
-				"heap_bytes":   int64(m.HeapAlloc),
-				"gc_runs":      m.NumGC,
-			},
-			"ssl":       sslStatus,
-			"scheduler": schedulerStatus,
-			"sessions": map[string]interface{}{
-				"active": sessionCount,
-			},
-			"requests": requestStats,
-		},
-		"server": serverInfo,
-	}
-
-	return httpStatus, response
 }
 
 // Helper functions
@@ -143,7 +24,7 @@ func buildAdminServerStatusResponse(db *database.Store, r *http.Request, httpPor
 // readVersion returns the application version resolved at build time via
 // ldflags (-X main.Version), propagated into this package by
 // handler.SetBuildInfo at startup. It never reads a file at runtime, keeping
-// the binary self-contained per AI.md PART 1/8; the package-level Version
+// the binary self-contained per AI.md requirements/8; the package-level Version
 // defaults to "dev" when no ldflags value was injected.
 func readVersion() string {
 	return Version

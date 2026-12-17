@@ -1,0 +1,132 @@
+{{define "admin_header"}}
+{{- /* AI.md requirements admin shell: header + collapsible sidebar + breadcrumb. */ -}}
+{{- /* Every href is built from the configurable admin path, never hardcoded. */ -}}
+{{- $ap := "/server/administration" -}}
+{{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
+{{- /* AI.md requirements: the admin's own account lives under {admin_path}/{admin_username}. */ -}}
+{{- $self := $ap -}}
+{{- if .admin_self_path}}{{$self = .admin_self_path}}{{end -}}
+{{- $lang := "en" -}}
+{{- if .lang}}{{$lang = .lang}}{{end -}}
+{{- $page := "" -}}
+{{- if .page}}{{$page = .page}}{{end -}}
+{{- $crumb := "" -}}
+{{- if .title}}{{$crumb = .title}}{{else if .Title}}{{$crumb = .Title}}{{end -}}
+{{- $status := "ok" -}}
+{{- if .server_status}}{{$status = .server_status}}{{end -}}
+<input class="admin-drawer-state" type="checkbox" id="admin-drawer" aria-label="{{t $lang "admin.menu.toggle"}}">
+{{- /* head emits the skip-to-main link; this adds skip-to-navigation next to it. */}}
+<div class="admin-shell">
+  <header class="admin-topbar">
+    <label class="admin-drawer-btn" for="admin-drawer">
+      <span class="admin-drawer-btn-icon" aria-hidden="true">&#9776;</span>
+      <span class="admin-drawer-btn-label">{{t $lang "admin.menu.toggle"}}</span>
+    </label>
+    <a class="admin-brand" href="{{path $ap}}">
+      <span class="admin-brand-mark" aria-hidden="true">&#9729;</span>
+      <span class="admin-brand-text">{{if .server}}{{.server.Title}}{{else}}{{t $lang "app.name"}}{{end}}</span>
+      <span class="admin-brand-suffix">{{t $lang "admin.title"}}</span>
+    </a>
+    <p class="admin-status admin-status--{{$status}}">
+      <span class="admin-status-dot" aria-hidden="true">{{if eq $status "error"}}&#10007;{{else if eq $status "warning"}}&#9888;{{else}}&#10003;{{end}}</span>
+      <span class="admin-status-text">{{if eq $status "error"}}{{t $lang "admin.status.error"}}{{else if eq $status "warning"}}{{t $lang "admin.status.warning"}}{{else}}{{t $lang "admin.status.ok"}}{{end}}</span>
+    </p>
+    {{if .admin_online_available}}
+    <details class="profile-avatar">
+      <summary class="admin-account" aria-label="{{.admin_online_count}} {{tp $lang "admin.chrome.admins_online" .admin_online_count}}">
+        <span class="admin-status-dot" aria-hidden="true">&#9679;</span>
+        <span class="admin-account-name">{{.admin_online_count}} {{tp $lang "admin.chrome.admins_online" .admin_online_count}}</span>
+      </summary>
+      <div class="profile-dropdown">
+        <div class="profile-dropdown-header">
+          <div class="profile-dropdown-name">{{t $lang "admin.chrome.online_admins_heading"}}</div>
+          <div class="profile-dropdown-role">{{.admin_online_count}} {{tp $lang "admin.chrome.admins_online" .admin_online_count}}</div>
+        </div>
+        <ul class="notification-list">
+          {{range .admin_online_names}}
+          <li class="notification-item"><span class="notification-dot" aria-hidden="true"></span><span class="notification-title break-anywhere">{{.}}</span></li>
+          {{else}}
+          <li class="notification-empty">{{t $lang "admin.chrome.no_admins_online"}}</li>
+          {{end}}
+        </ul>
+      </div>
+    </details>
+    {{else}}
+    <p class="admin-status" role="status"><span class="admin-status-dot" aria-hidden="true">&#9888;</span><span class="admin-status-text">{{t $lang "admin.chrome.online_status_unavailable"}}</span></p>
+    {{end}}
+    <details class="notification-bell">
+      <summary class="bell-button" aria-label="{{t $lang "admin.chrome.notifications"}}">
+        <svg class="bell-icon" width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M10 2a6 6 0 00-6 6v3.586l-.707.707A1 1 0 004 14h12a1 1 0 00.707-1.707L16 11.586V8a6 6 0 00-6-6zM10 18a3 3 0 01-3-3h6a3 3 0 01-3 3z"/></svg>
+        {{if gt .admin_unread_notification_count 0}}<span class="badge" aria-label="{{.admin_unread_notification_count}} {{tp $lang "admin.chrome.unread_notifications" .admin_unread_notification_count}}">{{if gt .admin_unread_notification_count 9}}9+{{else}}{{.admin_unread_notification_count}}{{end}}</span>{{end}}
+      </summary>
+      <div class="notification-dropdown">
+        <div class="dropdown-header">
+          <span>{{t $lang "admin.chrome.notifications"}}</span>
+          {{if .admin_notifications_available}}
+          <form class="settings-form" method="post" action="{{path (printf "%s/notifications/read-all" $self)}}">
+            <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+            <button class="mark-all-read" type="submit" aria-label="{{t $lang "notifications.mark_all_read"}}">{{t $lang "notifications.mark_all_read"}}</button>
+          </form>
+          {{end}}
+        </div>
+        <div class="notification-list">
+          {{if .admin_notifications_available}}
+            {{if .admin_notifications}}
+              {{range .admin_notifications}}
+              <div class="notification-item{{if not .read}} notification-item--unread{{end}}">
+                <span class="notification-dot" aria-hidden="true"></span>
+                <span class="notification-icon" aria-hidden="true">{{if eq .type "success"}}&#10003;{{else if eq .type "warning"}}&#9888;{{else if or (eq .type "error") (eq .type "security")}}&#9888;{{else}}&#8505;{{end}}</span>
+                <div class="notification-content">
+                  <span class="notification-title">{{.title}}</span>
+                  <span class="notification-message">{{.message}}</span>
+                  <time class="notification-time" datetime="{{call $.timestampRFC3339 .created_at}}">{{call $.formatTimestamp .created_at "datetime-zone"}}</time>
+                  <form class="notification-actions" method="post" action="{{path (printf "%s/notifications/%s/read" $self .id)}}">
+                    <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+                    <input type="hidden" name="redirect_to" value="{{if .action_url}}{{path .action_url}}{{else}}{{path (printf "%s/notifications" $self)}}{{end}}">
+                    <button class="btn btn-secondary" type="submit">{{if .action_label}}{{.action_label}}{{else}}{{t $lang "notifications.mark_read"}}{{end}}</button>
+                  </form>
+                </div>
+              </div>
+              {{end}}
+            {{else}}
+              <p class="notification-empty">{{t $lang "admin.chrome.no_notifications"}}</p>
+            {{end}}
+          {{else}}
+            <p class="notification-empty" role="status">{{t $lang "admin.chrome.notifications_unavailable"}}</p>
+          {{end}}
+        </div>
+        <a class="dropdown-footer" href="{{path (printf "%s/notifications" $self)}}">{{t $lang "admin.chrome.view_notifications"}}</a>
+      </div>
+    </details>
+    {{if .AdminSignedIn}}
+    <details class="profile-avatar">
+      <summary class="avatar admin-account" aria-label="{{t $lang "admin.chrome.menu"}}: {{.admin_username}}"><span aria-hidden="true">&#128100;</span><span class="admin-account-name">{{.admin_username}}</span></summary>
+      <div class="profile-dropdown">
+        <div class="profile-dropdown-header">
+          <div class="profile-dropdown-name">{{.admin_username}}</div>
+          <div class="profile-dropdown-role">{{t $lang "admin.title"}}</div>
+        </div>
+        {{template "admin_profile_menu" .}}
+      </div>
+    </details>
+    {{end}}
+    <form class="admin-logout-form" action="{{path "/server/auth/logout"}}" method="post">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <button class="admin-logout" type="submit"><span aria-hidden="true">&#9099;</span><span>{{t $lang "nav.logout"}}</span></button>
+    </form>
+  </header>
+  {{if .database_degraded_message}}
+  <div class="admin-alert admin-alert-error" role="alert">{{.database_degraded_message}}</div>
+  {{end}}
+  <div class="admin-body">
+    <div class="admin-main-col">
+      <main class="site-main{{if $page}} page-{{$page}}{{end}}" id="main-content" role="main">
+        <div class="admin-content container">
+        <nav class="admin-breadcrumb" aria-label="{{t $lang "admin.breadcrumb.label"}}">
+          <ol class="admin-breadcrumb-list">
+            <li class="admin-breadcrumb-item"><a class="admin-breadcrumb-link" href="{{path $ap}}">{{t $lang "admin.breadcrumb.home"}}</a></li>
+            {{if $crumb}}<li class="admin-breadcrumb-item" aria-current="page">{{$crumb}}</li>{{end}}
+          </ol>
+        </nav>
+{{end}}
+

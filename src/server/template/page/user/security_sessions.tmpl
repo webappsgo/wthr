@@ -1,0 +1,43 @@
+{{define "content"}}
+
+  <div class="container container-md">
+    <section class="profile-container" aria-labelledby="sessions-heading">
+      {{template "flash" .}}
+      <header class="page-header">
+        <h1 id="sessions-heading" class="page-title">{{t .server.Lang "admin.user_detail.sessions_heading"}}</h1>
+        <p class="text-muted">{{t .server.Lang "security.subtitle"}}</p>
+      </header>
+      <nav class="settings-nav" aria-label="{{t .server.Lang "admin.user_detail.sessions_heading"}}">
+        <a href="{{path "/users/security"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_security"}}</a>
+      </nav>
+      {{if .sessions}}
+        <div class="stack">
+          {{range .sessions}}
+            <article class="section-card profile-card stack" aria-labelledby="session-{{.ID}}-heading">
+              <header class="cluster">
+                <h2 id="session-{{.ID}}-heading" class="profile-card-header-title">{{t $.server.Lang "admin.user_detail.user_agent"}}: <span class="long-string">{{if .UserAgent}}{{.UserAgent}}{{else}}—{{end}}</span></h2>
+                {{if .IsCurrent}}<span class="badge">{{t $.server.Lang "security.current_session_label"}}</span>{{end}}
+              </header>
+              <div class="stack">
+                <p>{{t $.server.Lang "admin.user_detail.ip_address"}}: <span class="ip-address">{{if .IPAddress}}{{.IPAddress}}{{else}}—{{end}}</span></p>
+                <p>{{t $.server.Lang "security.created_label"}}: {{call $.formatTimestamp .CreatedAt "datetime-zone"}}</p>
+                <p>{{t $.server.Lang "security.last_used_label"}}: {{call $.formatTimestamp .LastUsedAt "datetime-zone"}}</p>
+                <form method="post" action="{{path (printf "/users/security/sessions/%s/revoke" (urlquery .ID))}}">
+                  <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+                  <button type="submit" class="btn btn-danger">{{t $.server.Lang "settings.tokens_revoke"}}</button>
+                </form>
+              </div>
+            </article>
+          {{end}}
+        </div>
+      {{else}}
+        <div class="empty-state">
+          <p class="empty-state-icon" aria-hidden="true">&#128274;</p>
+          <h2 class="empty-state-title">{{t .server.Lang "admin.user_detail.no_sessions"}}</h2>
+          <p class="empty-state-message">{{t .server.Lang "security.subtitle"}}</p>
+        </div>
+      {{end}}
+    </section>
+  </div>
+
+{{end}}

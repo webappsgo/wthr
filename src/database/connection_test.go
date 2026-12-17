@@ -36,6 +36,42 @@ func TestRewriteRemoteSQLiteExpressions(t *testing.T) {
 	}
 }
 
+func TestResolveSQLiteDatabaseURL(t *testing.T) {
+	databaseDir := t.TempDir()
+	t.Setenv("DATABASE_DIR", databaseDir)
+
+	t.Run("relative path stays under database directory", func(t *testing.T) {
+		got, err := ResolveSQLiteDatabaseURL("nested/server.db")
+		if err != nil {
+			t.Fatalf("ResolveSQLiteDatabaseURL() error = %v", err)
+		}
+		want := filepath.Join(databaseDir, "nested", "server.db")
+		if got != want {
+			t.Fatalf("ResolveSQLiteDatabaseURL() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("file URL decodes to absolute path", func(t *testing.T) {
+		path := filepath.Join(databaseDir, "space name.db")
+		fileURL := (&url.URL{Scheme: "file", Path: path}).String()
+		got, err := ResolveSQLiteDatabaseURL(fileURL)
+		if err != nil {
+			t.Fatalf("ResolveSQLiteDatabaseURL() error = %v", err)
+		}
+		if got != path {
+			t.Fatalf("ResolveSQLiteDatabaseURL() = %q, want %q", got, path)
+		}
+	})
+
+	for _, raw := range []string{"../outside.db", "nested/../../outside.db", "server.db?mode=ro", "file:///tmp/server.db?mode=ro", ":memory:"} {
+		t.Run(raw, func(t *testing.T) {
+			if _, err := ResolveSQLiteDatabaseURL(raw); err == nil {
+				t.Fatalf("ResolveSQLiteDatabaseURL(%q) succeeded, want rejection", raw)
+			}
+		})
+	}
+}
+
 func TestParseConnectionString(t *testing.T) {
 	tests := []struct {
 		name       string

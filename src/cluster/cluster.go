@@ -14,11 +14,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oklog/ulid/v2"
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/secret"
 	"github.com/webappsgo/wthr/src/server/metric"
+	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -41,7 +43,7 @@ func SetLearnedCORSHostsLoader(loader func(context.Context, *database.Store) err
 // zone and one layout.
 const sqlTimestampLayout = dbtime.SQLTimestampLayout
 
-// heartbeatDegradedThreshold is AI.md PART 10's 90-second (3 missed heartbeats)
+// heartbeatDegradedThreshold is AI.md requirements's 90-second (3 missed heartbeats)
 // window after which a node stops counting as healthy.
 const heartbeatDegradedThreshold = 90 * time.Second
 
@@ -51,11 +53,160 @@ const updateChunkSize = 500
 const deletedConfigSentinel = `"__wthr_config_deleted__"`
 const clusterAssetPrefix = "__wthr_asset_v1__:"
 
+type staleClusterNode struct{ id, heartbeat string }
+
 // parseStoredTimestamp converts a value scanned from a TIMESTAMP column into a
 // UTC time.Time, reporting false for NULL and for layouts the project never
 // writes so an unrecognised value can never mark a live node unhealthy.
 func parseStoredTimestamp(value interface{}) (time.Time, bool) {
 	return dbtime.ParseStoredTimestamp(value)
+}
+
+// PruneStaleNodes removes members whose last heartbeat exceeds the configured
+// shared retention period. It only acts when this node is the recorded primary.
+func PruneStaleNodes(ctx context.Context, nodeID string) error {
+	store := database.GetServerStore()
+	if store == nil || !store.IsClusterPrimary() {
+		return nil
+	}
+	var primaryID string
+	if err := database.QueryRowContext(ctx, store, database.TimeoutSimpleSelect, `SELECT node_id FROM cluster_nodes WHERE state = 'primary'`).Scan(&primaryID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if primaryID != nodeID {
+		return nil
+	}
+	threshold := config.ClusterPruneAfter()
+	if threshold == 0 {
+		return nil
+	}
+	cutoff := time.Now().UTC().Add(-threshold)
+	rows, err := database.QueryContext(ctx, store, database.TimeoutSimpleSelect, `SELECT node_id, last_heartbeat FROM cluster_nodes WHERE node_id <> ?`, nodeID)
+	if err != nil {
+		return err
+	}
+	var stale []staleClusterNode
+	for rows.Next() {
+		var node staleClusterNode
+		if err := rows.Scan(&node.id, &node.heartbeat); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		stamp, ok := parseStoredTimestamp(node.heartbeat)
+		if ok && stamp.Before(cutoff) {
+			stale = append(stale, node)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return errors.Join(err, rows.Close())
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, node := range stale {
+		removed, err := pruneNode(ctx, store, node, cutoff, threshold)
+		if err != nil {
+			return err
+		}
+		if !removed {
+			continue
+		}
+		paths, err := util.GetDirectoryPaths()
+		if err != nil {
+			return err
+		}
+		logger, err := service.NewAuditLogger(paths.Log)
+		if err != nil {
+			return err
+		}
+		err = logger.Log(service.AuditEvent{Event: "cluster.node_pruned", Category: "configuration", Actor: service.Actor{Type: "system", ID: "cluster_prune"}, NodeID: node.id, Details: map[string]any{"node_id": node.id, "last_heartbeat": node.heartbeat, "threshold": threshold.String()}, Result: "success"})
+		closeErr := logger.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
+}
+
+func pruneNode(ctx context.Context, store *database.Store, node staleClusterNode, cutoff time.Time, threshold time.Duration) (bool, error) {
+	removed := false
+	err := store.Write(ctx, func(tx *sql.Tx) error {
+		var heartbeat string
+		var state string
+		if err := tx.QueryRowContext(ctx, `SELECT last_heartbeat, state FROM cluster_nodes WHERE node_id = ?`, node.id).Scan(&heartbeat, &state); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if state == string(NodeStatePrimary) {
+			return nil
+		}
+		stamp, ok := parseStoredTimestamp(heartbeat)
+		if !ok || !stamp.Before(cutoff) {
+			return nil
+		}
+		var held [3]int64
+		rowErr := tx.QueryRowContext(ctx, `SELECT installation_secret_version, cookie_signing_key_version, csrf_token_secret_version FROM server_nodes WHERE node_id = ?`, node.id).Scan(&held[0], &held[1], &held[2])
+		if rowErr != nil && !errors.Is(rowErr, sql.ErrNoRows) {
+			return rowErr
+		}
+		names := []string{secret.InstallationSecret, secret.CookieSigningKey, secret.CSRFTokenSecret}
+		now := dbtime.FormatSQLTimestamp(time.Now())
+		for i, name := range names {
+			versions := map[int64]struct{}{}
+			if rowErr == nil {
+				versions[held[i]] = struct{}{}
+			}
+			var current int64
+			err := tx.QueryRowContext(ctx, `SELECT version FROM app_secrets WHERE name = ?`, name).Scan(&current)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if err == nil {
+				if rowErr != nil || current > held[i] {
+					versions[current] = struct{}{}
+				}
+			}
+			for version := range versions {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO app_secret_revocations (node_id, name, version, revoked_at) VALUES (?, ?, ?, ?) ON CONFLICT(node_id, name, version) DO NOTHING`, node.id, name, version, now); err != nil {
+					return err
+				}
+			}
+		}
+		details, err := json.Marshal(map[string]string{"node_id": node.id, "last_heartbeat": heartbeat, "threshold": threshold.String()})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO audit_log (ulid, timestamp, actor_type, actor_id, action, resource_type, resource_id, details, source, status) VALUES (?, ?, 'system', 'cluster_prune', 'cluster.node_pruned', 'node', ?, ?, 'cluster', 'success')`, ulid.Make().String(), now, node.id, string(details)); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM cluster_nodes WHERE node_id = ? AND state <> 'primary' AND last_heartbeat < ?`, node.id, dbtime.FormatSQLTimestamp(cutoff))
+		if err != nil {
+			return err
+		}
+		deleted, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if deleted != 1 {
+			return sql.ErrNoRows
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM server_nodes WHERE node_id = ?`, node.id); err != nil {
+			return err
+		}
+		removed = true
+		return nil
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return removed, err
 }
 
 // NodeState represents the state of a cluster node
@@ -77,7 +228,7 @@ type Node struct {
 }
 
 // ClusterManager manages cluster operations
-// TEMPLATE.md PART 23: Cluster support with heartbeat, primary election, config sync
+// AI.md requirements: Cluster support with heartbeat, primary election, config sync
 type ClusterManager struct {
 	mu              sync.RWMutex
 	db              *database.Store
@@ -130,7 +281,7 @@ func (cm *ClusterManager) SetNodeDetails(displayName, version, commit string) {
 }
 
 // StartClusterManager initializes and starts the cluster manager
-// TEMPLATE.md PART 23: Starts heartbeat, election, and config sync processes
+// AI.md requirements: Starts heartbeat, election, and config sync processes
 func (cm *ClusterManager) StartClusterManager() error {
 	if !cm.enabled {
 		util.LogInfo("Cluster mode disabled - running in standalone mode")
@@ -147,6 +298,9 @@ func (cm *ClusterManager) StartClusterManager() error {
 	if err := cm.initializeConfigSyncTables(); err != nil {
 		return fmt.Errorf("failed to initialize cluster config tables: %w", err)
 	}
+	if _, err := getOrCreateClusterID(context.Background(), cm.db); err != nil {
+		return fmt.Errorf("initialize cluster identity in the primary database: %w", err)
+	}
 	config.SetSharedConfigSyncHooks(cm.writeSharedSetting, cm.deleteSharedSetting, cm.writeConfigToSharedDatabase)
 	var registered int
 	if err := database.QueryRowContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `SELECT COUNT(*) FROM cluster_nodes WHERE node_id = ?`, cm.nodeID).Scan(&registered); err != nil {
@@ -159,7 +313,7 @@ func (cm *ClusterManager) StartClusterManager() error {
 		return fmt.Errorf("failed to register node: %w", err)
 	}
 
-	// Start heartbeat (30 second interval per TEMPLATE.md)
+	// Start heartbeat (30 second interval per AI.md)
 	cm.heartbeatTick = time.NewTicker(30 * time.Second)
 	go cm.heartbeatLoop()
 
@@ -212,7 +366,7 @@ func (cm *ClusterManager) GetState() NodeState {
 }
 
 // heartbeatLoop sends periodic heartbeats
-// TEMPLATE.md PART 23: Heartbeat every 30 seconds
+// AI.md requirements: Heartbeat every 30 seconds
 func (cm *ClusterManager) heartbeatLoop() {
 	for {
 		select {
@@ -268,7 +422,7 @@ func (cm *ClusterManager) sendHeartbeat() error {
 
 // checkClusterHealth checks if nodes are healthy and triggers election if primary is dead
 func (cm *ClusterManager) checkClusterHealth() error {
-	// AI.md PART 10: a node whose last heartbeat is older than 90 seconds (3x the
+	// AI.md requirements: a node whose last heartbeat is older than 90 seconds (3x the
 	// heartbeat interval) stops counting as healthy. The freshness test runs in Go
 	// against a UTC cutoff rather than as an SQL text comparison, because
 	// last_heartbeat has more than one producer and a lexicographic comparison
@@ -368,7 +522,7 @@ func (cm *ClusterManager) markNodesUnhealthy(nodeIDs []string) error {
 }
 
 // electPrimary performs primary node election
-// TEMPLATE.md PART 23: Simple primary election (first healthy node wins)
+// AI.md requirements: Simple primary election (first healthy node wins)
 func (cm *ClusterManager) electPrimary() error {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
@@ -434,7 +588,7 @@ func (cm *ClusterManager) electPrimary() error {
 }
 
 // SyncConfig synchronizes configuration from primary to secondaries
-// TEMPLATE.md PART 23: Config sync across cluster nodes
+// AI.md requirements: Config sync across cluster nodes
 func (cm *ClusterManager) SyncConfig() error {
 	if !cm.enabled {
 		return nil
@@ -456,7 +610,7 @@ func (cm *ClusterManager) SyncConfig() error {
 }
 
 func (cm *ClusterManager) initializeConfigSyncTables() error {
-	_, release, err := cm.acquireConfigSyncLock()
+	conn, release, err := cm.acquireConfigSyncLock()
 	if err != nil {
 		return err
 	}
@@ -516,6 +670,88 @@ func (cm *ClusterManager) initializeConfigSyncTables() error {
 		if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `INSERT INTO srv_config_meta (id, version) VALUES (1, 0)`); err != nil {
 			return err
 		}
+	}
+	if err := cm.removeLegacyClusterConfig(conn); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (cm *ClusterManager) removeLegacyClusterConfig(conn *sql.Conn) error {
+	legacyConfigID, _, err := config.ReadLegacyClusterID()
+	if err != nil {
+		return fmt.Errorf("read legacy file-backed cluster identity: %w", err)
+	}
+	legacyKeys := []string{
+		"cluster.enabled", "server.cluster.enabled", "cluster.id", "server.cluster.id",
+		"cluster.node_id", "cluster.display_name", "cluster.public_url",
+		"server.cluster.node_id", "server.cluster.display_name", "server.cluster.public_url",
+	}
+	for _, key := range legacyKeys {
+		if err := config.DeleteSyncedSetting(key); err != nil {
+			return fmt.Errorf("remove legacy cluster setting %s from local sync file: %w", key, err)
+		}
+	}
+	tx, err := conn.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return fmt.Errorf("begin legacy cluster setting cleanup: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	placeholders := strings.TrimRight(strings.Repeat("?,", len(legacyKeys)), ",")
+	args := make([]any, len(legacyKeys))
+	for index, key := range legacyKeys {
+		args[index] = key
+	}
+	var clusterID string
+	if err := tx.QueryRowContext(context.Background(), `SELECT cluster_id FROM srv_config_meta WHERE id = 1`).Scan(&clusterID); err != nil {
+		return fmt.Errorf("read primary database cluster identity: %w", err)
+	}
+	if strings.TrimSpace(clusterID) == "" {
+		candidateID := ""
+		for _, key := range []string{"cluster.id", "server.cluster.id"} {
+			var raw string
+			if err := tx.QueryRowContext(context.Background(), `SELECT value FROM srv_config WHERE key = ?`, key).Scan(&raw); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				return fmt.Errorf("read legacy cluster identity %s: %w", key, err)
+			}
+			var candidate string
+			if err := json.Unmarshal([]byte(raw), &candidate); err != nil {
+				candidate = strings.Trim(strings.TrimSpace(raw), `"`)
+			}
+			if candidate = strings.TrimSpace(candidate); candidate != "" && len(candidate) <= 64 {
+				candidateID = candidate
+				break
+			}
+		}
+		if candidateID == "" {
+			candidateID = legacyConfigID
+		}
+		if candidateID != "" && len(candidateID) <= 64 {
+			if _, err := tx.ExecContext(context.Background(), `UPDATE srv_config_meta SET cluster_id = ? WHERE id = 1 AND cluster_id = ''`, candidateID); err != nil {
+				return fmt.Errorf("migrate legacy cluster identity: %w", err)
+			}
+		}
+	}
+	result, err := tx.ExecContext(context.Background(), `DELETE FROM srv_config WHERE key IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return fmt.Errorf("remove legacy cluster settings from shared database: %w", err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count removed legacy cluster settings: %w", err)
+	}
+	if removed > 0 {
+		if _, err := tx.ExecContext(context.Background(), `UPDATE srv_config_meta SET version = version + 1, updated_at = ? WHERE id = 1`, dbtime.FormatSQLTimestamp(time.Now().UTC())); err != nil {
+			return fmt.Errorf("publish legacy cluster setting cleanup: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit legacy cluster setting cleanup: %w", err)
+	}
+	if err := config.DeleteLegacyClusterID(); err != nil {
+		return err
 	}
 	return nil
 }
@@ -599,9 +835,7 @@ func (cm *ClusterManager) writeConfigToSharedDatabase() (returnErr error) {
 	}
 	cm.mu.RUnlock()
 	nextRevisions := make(map[string]int64)
-	sharedKeys := make(map[string]struct{}, len(keys))
 	for _, key := range keys {
-		sharedKeys[key] = struct{}{}
 		value, err := json.Marshal(settings[key])
 		if err != nil {
 			return fmt.Errorf("encode cluster setting %s: %w", key, err)
@@ -646,58 +880,6 @@ func (cm *ClusterManager) writeConfigToSharedDatabase() (returnErr error) {
 			}
 			nextRevisions[key] = revision + 1
 		}
-		changed = true
-	}
-	rows, err := tx.QueryContext(context.Background(), `SELECT key, revision, value FROM srv_config`)
-	if err != nil {
-		return err
-	}
-	var staleKeys []struct {
-		key      string
-		revision int64
-		value    string
-	}
-	for rows.Next() {
-		var item struct {
-			key      string
-			revision int64
-			value    string
-		}
-		if err := rows.Scan(&item.key, &item.revision, &item.value); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		if _, exists := sharedKeys[item.key]; !exists && item.value != deletedConfigSentinel {
-			staleKeys = append(staleKeys, item)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	for _, item := range staleKeys {
-		observed, wasObserved := observedRevisions[item.key]
-		if !wasObserved || observed != item.revision {
-			conflicted = true
-			continue
-		}
-		updatedAt := dbtime.FormatSQLTimestamp(time.Now().UTC())
-		result, err := tx.ExecContext(context.Background(), `UPDATE srv_config SET value = ?, revision = revision + 1, updated_at = ?, updated_by = ? WHERE key = ? AND revision = ?`, deletedConfigSentinel, updatedAt, "node:"+cm.nodeID, item.key, observed)
-		if err != nil {
-			return err
-		}
-		updated, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if updated != 1 {
-			conflicted = true
-			continue
-		}
-		nextRevisions[item.key] = item.revision + 1
 		changed = true
 	}
 	if changed {
@@ -872,63 +1054,17 @@ func (cm *ClusterManager) deleteSharedSetting(key string) error {
 	if cm.db == nil || !cm.enabled {
 		return nil
 	}
-	conn, release, lockErr := cm.acquireConfigSyncLock()
-	if lockErr != nil {
-		cm.markPendingConfigSync()
-		return lockErr
-	}
-	defer release()
-	tx, err := conn.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
+	value, err := config.DefaultSettingValue(key)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-	updatedAt := dbtime.FormatSQLTimestamp(time.Now())
-	var existing string
-	var revision int64
-	queryErr := tx.QueryRowContext(context.Background(), `SELECT value, revision FROM srv_config WHERE key = ?`, key).Scan(&existing, &revision)
-	if queryErr != nil && queryErr != sql.ErrNoRows {
-		return queryErr
+	if err := cm.writeSharedSetting(key, value); err != nil {
+		return err
 	}
-	if queryErr == nil && existing == deletedConfigSentinel {
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		cm.rememberConfigRevision(key, revision)
-		return nil
-	}
-	nextRevision := int64(1)
-	if queryErr == sql.ErrNoRows {
-		if _, err := tx.ExecContext(context.Background(), `INSERT INTO srv_config (key, value, revision, updated_at, updated_by) VALUES (?, ?, 1, ?, ?)`, key, deletedConfigSentinel, updatedAt, "node:"+cm.nodeID); err != nil {
-			cm.markPendingConfigSync()
-			return err
-		}
-	} else {
-		nextRevision = revision + 1
-		result, err := tx.ExecContext(context.Background(), `UPDATE srv_config SET value = ?, revision = revision + 1, updated_at = ?, updated_by = ? WHERE key = ? AND revision = ?`, deletedConfigSentinel, updatedAt, "node:"+cm.nodeID, key, revision)
-		if err != nil {
-			cm.markPendingConfigSync()
-			return err
-		}
-		updated, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if updated != 1 {
-			cm.mu.Lock()
-			cm.lastConfigVersion = -1
-			cm.mu.Unlock()
-			return fmt.Errorf("cluster config conflict for %s", key)
-		}
-	}
-	if _, err := tx.ExecContext(context.Background(), `UPDATE srv_config_meta SET version = version + 1, updated_at = ? WHERE id = 1`, updatedAt); err != nil {
+	if err := config.WriteSyncedSetting(key, value); err != nil {
 		cm.markPendingConfigSync()
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	cm.rememberConfigRevision(key, nextRevision)
 	return nil
 }
 
@@ -970,7 +1106,9 @@ func (cm *ClusterManager) pullConfigFromSharedDatabase() (returnErr error) {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	for _, item := range entries {
+	legacyConfigReset := false
+	for index := range entries {
+		item := entries[index]
 		if item.raw == deletedConfigSentinel {
 			if strings.HasPrefix(item.key, "assets.") {
 				if err := config.DeleteBrandingAsset(strings.TrimPrefix(item.key, "assets.")); err != nil {
@@ -978,9 +1116,24 @@ func (cm *ClusterManager) pullConfigFromSharedDatabase() (returnErr error) {
 				}
 				continue
 			}
-			if err := config.DeleteSyncedSetting(item.key); err != nil {
-				return fmt.Errorf("remove synced setting %s: %w", item.key, err)
+			defaultValue, err := config.DefaultSettingValue(item.key)
+			if err != nil {
+				return fmt.Errorf("reset legacy deleted setting %s: %w", item.key, err)
 			}
+			if err := cm.writeSharedSetting(item.key, defaultValue); err != nil {
+				return fmt.Errorf("write default for legacy deleted setting %s: %w", item.key, err)
+			}
+			if err := config.WriteSyncedSetting(item.key, defaultValue); err != nil {
+				return fmt.Errorf("apply default for legacy deleted setting %s: %w", item.key, err)
+			}
+			encoded, err := json.Marshal(defaultValue)
+			if err != nil {
+				return fmt.Errorf("encode default for legacy deleted setting %s: %w", item.key, err)
+			}
+			item.raw = string(encoded)
+			item.revision++
+			entries[index] = item
+			legacyConfigReset = true
 			continue
 		}
 		var value any
@@ -1005,6 +1158,11 @@ func (cm *ClusterManager) pullConfigFromSharedDatabase() (returnErr error) {
 			return fmt.Errorf("write synced setting %s: %w", item.key, err)
 		}
 	}
+	if legacyConfigReset {
+		if err := database.QueryRowContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `SELECT version FROM srv_config_meta WHERE id = 1`).Scan(&version); err != nil {
+			return err
+		}
+	}
 	cm.mu.Lock()
 	cm.lastConfigVersion = version
 	cm.configRevisions = make(map[string]int64, len(entries))
@@ -1022,8 +1180,10 @@ func sortedSharedConfigKeys(settings map[string]any) []string {
 			keys = append(keys, key)
 			continue
 		}
-		owner := config.CanonicalConfigOwner(key)
-		if owner == "server.yml" || owner == "secrets.yml" {
+		if key == "cluster.enabled" || key == "server.cluster.enabled" || key == "cluster.id" || key == "server.cluster.id" {
+			continue
+		}
+		if config.IsNodeLocalConfigKey(key) || config.CanonicalConfigOwner(key) == "secrets.yml" {
 			continue
 		}
 		keys = append(keys, key)
@@ -1319,7 +1479,7 @@ func (cm *ClusterManager) checkSecretVersionDrift() error {
 		}
 		if len(mismatches) == 0 {
 			if state.driftSince.Valid {
-				if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE server_nodes SET secret_drift_since = NULL, status = 'healthy' WHERE node_id = ?`, state.nodeID); err != nil {
+				if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE server_nodes SET secret_drift_since = NULL WHERE node_id = ?`, state.nodeID); err != nil {
 					return err
 				}
 				if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE cluster_nodes SET is_healthy = 1 WHERE node_id = ?`, state.nodeID); err != nil {
@@ -1327,6 +1487,11 @@ func (cm *ClusterManager) checkSecretVersionDrift() error {
 				}
 			}
 			continue
+		}
+		// Any version lag makes the node stale for quorum purposes. Keep the
+		// stored heartbeat status healthy; stale is a derived condition.
+		if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE cluster_nodes SET is_healthy = 0 WHERE node_id = ?`, state.nodeID); err != nil {
+			return err
 		}
 		if !state.driftSince.Valid {
 			for _, mismatch := range mismatches {
@@ -1339,12 +1504,7 @@ func (cm *ClusterManager) checkSecretVersionDrift() error {
 		}
 		driftStarted, ok := dbtime.ParseStoredTimestamp(state.driftSince.String)
 		if ok && now.Sub(driftStarted) > secret.InstallationGrace {
-			if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE server_nodes SET status = 'stale' WHERE node_id = ?`, state.nodeID); err != nil {
-				return err
-			}
-			if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE cluster_nodes SET is_healthy = 0 WHERE node_id = ?`, state.nodeID); err != nil {
-				return err
-			}
+			util.LogWarn("cluster.secret_version_drift_degraded node=%s", state.nodeID)
 		}
 	}
 	return nil
@@ -1361,8 +1521,8 @@ func parseLearnedOriginsVersion(value string) (time.Time, bool) {
 // version the node held when it left the cluster.
 func RevokeNodeSecretVersions(ctx context.Context, db *database.Store, nodeID string) error {
 	return db.Write(ctx, func(tx *sql.Tx) error {
-		var installation, encryption, cookie, csrf int64
-		if err := tx.QueryRowContext(ctx, `SELECT installation_secret_version, server_security_encryption_key_version, cookie_signing_key_version, csrf_token_secret_version FROM server_nodes WHERE node_id = ?`, nodeID).Scan(&installation, &encryption, &cookie, &csrf); err != nil {
+		var installation, cookie, csrf int64
+		if err := tx.QueryRowContext(ctx, `SELECT installation_secret_version, cookie_signing_key_version, csrf_token_secret_version FROM server_nodes WHERE node_id = ?`, nodeID).Scan(&installation, &cookie, &csrf); err != nil {
 			return err
 		}
 		versions := []struct {
@@ -1370,13 +1530,23 @@ func RevokeNodeSecretVersions(ctx context.Context, db *database.Store, nodeID st
 			version int64
 		}{
 			{secret.InstallationSecret, installation},
-			{"server.security.encryption_key", encryption},
 			{secret.CookieSigningKey, cookie},
 			{secret.CSRFTokenSecret, csrf},
 		}
 		for _, item := range versions {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO app_secret_revocations (node_id, name, version, revoked_at) VALUES (?, ?, ?, ?) ON CONFLICT(node_id, name, version) DO NOTHING`, nodeID, item.name, item.version, dbtime.FormatSQLTimestamp(time.Now())); err != nil {
+			seen := map[int64]struct{}{item.version: {}}
+			var current int64
+			err := tx.QueryRowContext(ctx, `SELECT version FROM app_secrets WHERE name = ?`, item.name).Scan(&current)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
+			}
+			if err == nil && current > item.version {
+				seen[current] = struct{}{}
+			}
+			for version := range seen {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO app_secret_revocations (node_id, name, version, revoked_at) VALUES (?, ?, ?, ?) ON CONFLICT(node_id, name, version) DO NOTHING`, nodeID, item.name, version, dbtime.FormatSQLTimestamp(time.Now())); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

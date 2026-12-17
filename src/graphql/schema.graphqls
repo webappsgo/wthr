@@ -1,246 +1,957 @@
-# GraphQL Schema for Weather API
-# Public read schema derived from the GraphQL field inventory in IDEA.md.
-# Only types reachable from the query root belong in this schema.
-
-# ============================================================================
-# SCALARS
-# ============================================================================
-
+# Authoritative gqlgen schema source; schema.graphql is generated from this file.
 scalar Time
-scalar Any
+scalar Int64
 
-# ============================================================================
-# NATURAL DISASTERS TYPES
-# ============================================================================
+type APIDiscoveryResponse {
+  api: APIVersionInfo!
+  cliMinVersion: String!
+  cliVersions: [KeyValueOfCLIReleaseVersion]!
+  i2p: String
+  name: String!
+  onion: String
+  urls: [String]!
+  version: String!
+}
 
-type Earthquake {
-  id: String!
-  magnitude: Float!
-  place: String!
-  time: Time!
+type APIDocsResponse {
+  baseUrl: String!
+  description: String!
+  endpoints: APIEndpointDocs!
+  examples: [String]!
+  parameters: [KeyValueOfString]!
+  service: String!
+  version: String!
+}
+
+type APIEndpointDocs {
+  forecasts: [KeyValueOfString]!
+  locations: [KeyValueOfString]!
+  utility: [KeyValueOfString]!
+  weather: [KeyValueOfString]!
+}
+
+type APIVersionInfo {
+  currentVersion: String!
+}
+
+type AboutAttribution {
+  heading: String!
+  link: String!
+  text: String!
+}
+
+type AboutDataSource {
+  description: String!
+  title: String!
+}
+
+type AboutLinks {
+  docs: String!
+  github: String!
+  graphql: String!
+}
+
+type AboutOverlay {
+  address: String
+  enabled: Boolean!
+  expose: Boolean!
+  onionAddress: String
+  running: Boolean!
+}
+
+type AboutResponse {
+  attribution: AboutAttribution!
+  buildDate: String!
+  content: String!
+  dataSources: [AboutDataSource]!
+  description: String!
+  features: [String]!
+  format: String!
+  i2p: AboutOverlay!
+  links: AboutLinks!
+  title: String!
+  tor: AboutOverlay!
+  version: String!
+}
+
+type AirQuality {
+  aqi: Float!
+  carbonMonoxide: Float!
+  category: String!
+  hourly: [AirQualityHour]!
+  nitrogenDioxide: Float!
+  ozone: Float!
+  pm10: Float!
+  pm25: Float!
+  sulphurDioxide: Float!
+  time: String!
+  timezone: String!
+}
+
+type AirQualityHour {
+  aqi: Float!
+  carbonMonoxide: Float!
+  nitrogenDioxide: Float!
+  ozone: Float!
+  pm10: Float!
+  pm25: Float!
+  sulphurDioxide: Float!
+  time: String!
+}
+
+type CLIReleaseVersion {
+  sha256: String!
+  version: String!
+}
+
+type ContactCaptcha {
+  captchaId: String
+  fallback: ContactCaptchaFallback
+  provider: String!
+  question: String
+  siteKey: String
+}
+
+type ContactCaptchaFallback {
+  captchaId: String!
+  provider: String!
+  question: String!
+}
+
+type ContactField {
+  maxLength: Int
+  maxLengthWhen: [ContactMaxLengthWhen]!
+  name: String!
+  required: Boolean!
+  requiredWhen: ContactRequiredWhen
+  type: String!
+}
+
+type ContactFormResponse {
+  abuseEmail: String!
+  captcha: ContactCaptcha!
+  fields: [ContactField]!
+  formToken: String!
+  securityUrl: String!
+  types: [String]!
+}
+
+type ContactMaxLengthWhen {
+  maxLength: Int!
+  prefix: String!
+}
+
+type ContactRequiredWhen {
+  equals: String
+  field: String!
+  in: [String]
+}
+
+type CurrentConditions {
+  cloudCover: Int!
+  description: String!
+  feelsLike: Float!
+  humidity: Int!
+  icon: String!
+  isDay: Int!
+  precipitation: Float!
+  pressure: Float!
+  temperature: Float!
+  time: String!
+  timezone: String!
+  weatherCode: Int!
+  windDirection: Int!
+  windGusts: Float!
+  windSpeed: Float!
+}
+
+type DPOResponse {
+  email: String!
+  name: String!
+  privacyUrl: String
+}
+
+type DetectedCoordinates {
   latitude: Float!
   longitude: Float!
-  depth: Float!
-  type: String!
-  url: String!
-  tsunami: Int!
-  status: String!
+}
+
+type DetectedLocation {
+  city: String!
+  coordinates: DetectedCoordinates!
+  country: String!
+  countryCode: String!
+  fullName: String!
+  population: Int!
+  shortName: String!
+  state: String!
+  timezone: String!
+  units: String!
+}
+
+type Earthquake {
   alert: String
-  felt: Int
   cdi: Float
-  mmi: Float
-  magnitudeType: String!
-  network: String!
-  updated: Time!
+  depth: Float!
   distance: Float
   distanceFmt: String
-}
-
-# ============================================================================
-# USER TYPES
-# ============================================================================
-
-type PublicAvatar {
-  type: String!
-  urls: Any!
-}
-
-# ============================================================================
-# GENERIC TYPES
-# ============================================================================
-
-# Public API payloads. These model the unwrapped `data` member returned by
-# each public REST read; the common `{ok, data}` envelope is not exposed.
-type APIConfigDatabase { drivers: [String!]!, aliases: Any!, sslModes: [String!]! }
-type APIConfigCache { types: [String!]! }
-type APIConfigFormats { duration: [String!]!, size: [String!]! }
-type APIConfigLogging { levels: [String!]! }
-type APIConfigSMTP { tlsModes: [String!]! }
-type APIConfigFeatures { clustering: Boolean!, tor: Boolean!, webauthn: Boolean!, oauth: [String!]! }
-type APIConfiguration { database: APIConfigDatabase!, cache: APIConfigCache!, formats: APIConfigFormats!, logging: APIConfigLogging!, smtp: APIConfigSMTP!, features: APIConfigFeatures! }
-type APIDiscoveryData {
-  primary: String!
-  cluster: [String!]!
-  apiVersion: String!
-  cliVersions: Any!
-  agentVersions: Any!
-  cliMinVersion: String!
-  agentMinVersion: String!
-  timeout: Int!
-  retry: Int!
-  retryDelay: Int!
-  config: APIConfiguration!
-}
-
-type PublicHealthData {
-  project: PublicHealthProject!
+  felt: Int
+  id: String!
+  latitude: Float!
+  longitude: Float!
+  magnitude: Float!
+  magnitudeType: String!
+  mmi: Float
+  network: String!
+  place: String!
   status: String!
-  pendingRestart: Boolean
-  restartReason: [String!]
-  version: String!
-  goVersion: String!
-  build: PublicBuildData!
-  uptime: String!
-  mode: String!
-  timestamp: String!
-  cluster: PublicClusterData!
-  features: PublicFeaturesData!
-  checks: [HealthCheckEntry!]!
-  stats: [HealthStatEntry!]!
-  maintenance: HealthMaintenanceData
+  time: Time!
+  tsunami: Int!
+  type: String!
+  updated: Time!
+  url: String!
 }
 
-type PublicHealthProject { name: String!, tagline: String!, description: String! }
-type PublicBuildData { commit: String!, date: String! }
-type PublicClusterData { enabled: Boolean!, status: String, primary: String, nodes: [String!], nodeCount: Int, role: String }
-type PublicFeaturesData { tor: PublicFeatureStatus!, i2p: PublicFeatureStatus!, geoip: String!, multiUser: Boolean! }
-type PublicFeatureStatus { enabled: Boolean!, running: Boolean!, status: String!, hostname: String, provider: String }
-type HealthCheckEntry { name: String!, status: String!, message: String }
-type HealthStatEntry { name: String!, value: Float! }
-type HealthMaintenanceData { reason: String!, message: String! }
+type EarthquakeCollection {
+  earthquakes: [Earthquake]!
+  metadata: EarthquakeMetadata!
+}
 
-type OpenAPIDocument { openapi: String!, info: OpenAPIInfo!, servers: [OpenAPIServer!], paths: Any!, components: Any }
-type OpenAPIInfo { title: String!, version: String!, description: String }
-type OpenAPIServer { url: String!, description: String }
-type APIIndexData { version: String!, endpoints: [String!]!, documentation: String! }
-type BlocklistData { blocklist: [String!]!, count: Int!, public: Boolean!, note: String! }
-type APIDocsData { service: String!, version: String!, description: String!, baseUrl: String!, endpoints: Any!, parameters: Any!, examples: [String!]! }
-type EarthquakeMetadata { generated: Float!, url: String!, title: String!, count: Int!, status: Int!, api: String! }
-type EarthquakeCollectionData { earthquakes: [Earthquake!]!, metadata: EarthquakeMetadata! }
-type EarthquakeDetailData { ok: Boolean!, earthquake: Earthquake! }
-type APIWeatherLocation { name: String!, shortName: String!, fullName: String!, country: String!, countryCode: String!, latitude: Float!, longitude: Float!, timezone: String! }
-type APIWeatherMeta { source: String!, timestamp: Time!, apiVersion: String!, units: String! }
-type APIForecastTemperature { min: Float!, max: Float! }
-type APIForecastPrecipitation { sum: Float!, hours: Float, probability: Int! }
-type APIForecastFeelsLike { min: Float!, max: Float! }
-type APIForecastWind { speedMax: Float!, gustsMax: Float!, direction: Int! }
-type WeatherForecastHour { time: String!, temperature: Float!, feelsLike: Float!, humidity: Int!, precipitation: Float!, precipitationProbability: Int!, weatherCode: Int!, cloudCover: Int!, windSpeed: Float!, windDirection: Int!, windGusts: Float!, visibility: Float!, uvIndex: Float!, description: String, icon: String }
-type AirQualityHour { time: String!, aqi: Float!, pm2_5: Float!, pm10: Float!, ozone: Float!, nitrogenDioxide: Float!, sulphurDioxide: Float!, carbonMonoxide: Float! }
-type AirQualityData { time: String!, aqi: Float!, category: String!, pm2_5: Float!, pm10: Float!, ozone: Float!, nitrogenDioxide: Float!, sulphurDioxide: Float!, carbonMonoxide: Float!, hourly: [AirQualityHour!]!, timezone: String! }
-type APIForecastDay { date: String!, weatherCode: Int!, description: String!, icon: String!, temperature: APIForecastTemperature!, feelsLike: APIForecastFeelsLike!, precipitation: APIForecastPrecipitation!, wind: APIForecastWind!, solarRadiation: Float!, hourly: [WeatherForecastHour!] }
-type ForecastPayload { days: [APIForecastDay!]! }
-type ForecastData { location: APIWeatherLocation!, forecast: ForecastPayload!, airQuality: AirQualityData, meta: APIWeatherMeta! }
-type HistoricalCoordinates { latitude: Float!, longitude: Float!, name: String!, country: String!, countryCode: String!, timezone: String!, admin1: String, admin2: String, population: Int, fullName: String!, shortName: String! }
-type HistoricalDayData { date: String!, year: Int!, month: Int!, day: Int!, weatherCode: Int!, tempMax: Float!, tempMin: Float!, tempAvg: Float!, apparentTempMax: Float!, apparentTempMin: Float!, precipitation: Float!, rain: Float!, snowfall: Float!, snowDepth: Float!, precipitationHours: Float!, windSpeedMax: Float!, windGustsMax: Float!, windDirection: Int!, sunshineDuration: Float!, daylightDuration: Float!, pressureMean: Float!, humidityMean: Int!, cloudCoverMean: Int!, solarRadiation: Float!, et0Evapotranspiration: Float! }
-type HistoricalStatsData { warmestYear: Int!, coldestYear: Int!, wettestYear: Int!, driestYear: Int!, avgTempMax: Float!, avgTempMin: Float!, avgPrecipitation: Float!, maxTempEver: Float!, minTempEver: Float!, maxPrecipitation: Float!, totalYears: Int! }
-type HistoricalWeatherData { date: String!, month: Int!, day: Int!, startYear: Int!, years: [HistoricalDayData!]!, location: HistoricalCoordinates!, stats: HistoricalStatsData! }
-type HistoricalData { historical: HistoricalWeatherData!, location: WeatherHistoryLocation! }
-type ClientIPHeaders { xForwardedFor: String!, xRealIp: String!, cfConnectingIp: String! }
-type ClientIPData { ip: String!, timestamp: Time!, headers: ClientIPHeaders! }
-type CoordinateLocationData { name: String!, latitude: Float!, longitude: Float!, timezone: String, country: String!, admin1: String }
-type LocationSearchAPIData { name: String!, latitude: Float!, longitude: Float!, country: String!, admin1: String, timezone: String, display: String! }
-type MoonAPIData { location: APIWeatherLocation!, moon: MoonPayload!, sun: SunPayload! }
-type MoonPayload { phase: String!, illumination: Float!, icon: String!, age: Float!, rise: String!, set: String!, nextNewMoon: String!, nextFullMoon: String!, distanceKm: Float!, angularSize: Float! }
-type SunPayload { sunrise: String, sunset: String, solarNoon: String!, dayLength: String!, note: String }
-type MoonCalendarDay { date: String!, phase: String!, illumination: Float!, icon: String!, age: Float! }
-type MoonCalendarPayload { year: Int!, month: Int!, days: [MoonCalendarDay!]! }
-type MoonCalendarLocation { name: String!, shortName: String!, latitude: Float!, longitude: Float! }
-type MoonCalendarData { ok: Boolean!, location: MoonCalendarLocation!, calendar: MoonCalendarPayload! }
-type PublicUserAPIProfile { username: String!, displayName: String, avatar: PublicAvatar!, bio: String, location: String, website: String, verified: Boolean!, createdAt: Time! }
-type ServerDataSource { title: String!, description: String! }
-type ServerAttribution { heading: String!, link: String!, text: String! }
-type ServerLinks { github: String!, docs: String!, graphql: String! }
-type ServerTorInfo { enabled: Boolean!, onionAddress: String! }
-type ServerAboutData { title: String!, description: String!, version: String!, buildDate: String!, features: [String!]!, dataSources: [ServerDataSource!]!, attribution: ServerAttribution!, links: ServerLinks!, tor: ServerTorInfo! }
-type ContactRequiredWhen { field: String!, equals: String, in: [String!] }
-type ContactMaxLengthWhen { prefix: String!, maxLength: Int! }
-type ContactFieldData { name: String!, type: String!, required: Boolean!, maxLength: Int, requiredWhen: ContactRequiredWhen, maxLengthWhen: [ContactMaxLengthWhen!], options: [String!] }
-type ContactCaptcha { provider: String!, captchaId: String, question: String, siteKey: String, fallback: ContactCaptcha }
-type ServerContactData { fields: [ContactFieldData!]!, types: [String!]!, captcha: ContactCaptcha!, formToken: String!, securityUrl: String!, abuseEmail: String! }
-type ServerDPOData { name: String!, email: String!, privacyUrl: String! }
-type HelpGettingStarted { description: String!, examples: [String!]! }
-type HelpAPIDocumentation { swagger: String!, graphql: String! }
-type HelpRateLimits { anonymous: String!, authenticated: String! }
-type HelpFAQ { question: String!, answer: String! }
-type HelpTorAccess { enabled: Boolean!, onionAddress: String! }
-type ServerHelpData { title: String!, gettingStarted: HelpGettingStarted!, features: [String!]!, apiDocumentation: HelpAPIDocumentation!, rateLimits: HelpRateLimits!, faq: [HelpFAQ!]!, torAccess: HelpTorAccess }
-type MCPAuth { scheme: String! }
-type ServerMCPHelpData { enabled: Boolean!, url: String!, aliases: [String!]!, auth: MCPAuth!, tools: [MCPTool!]!, project: String! }
-type MCPTool { name: String!, description: String! }
-type PrivacySummary { dataStoredOnServer: Boolean!, dataSold: Boolean!, userControl: Boolean! }
-type PrivacyCookieCategory { enabled: Boolean!, description: String! }
-type PrivacyAnalyticsCookie { enabled: Boolean!, description: String! }
-type PrivacyCookies { essential: PrivacyCookieCategory!, preferences: PrivacyCookieCategory!, analytics: PrivacyAnalyticsCookie! }
-type PrivacySharing { condition: String!, when: String!, data: String! }
-type PrivacyData { sold: Boolean!, storedOnServer: Boolean!, sharing: [PrivacySharing!]! }
-type PrivacyTracking { enabled: Boolean!, type: String!, typeName: String! }
-type PrivacyRetention { period: String!, exportAvailable: Boolean!, deletionAvailable: Boolean! }
-type PrivacyThirdPartyService { name: String!, purpose: String!, dataSent: String!, policyUrl: String! }
-type PrivacyThirdParty { services: [PrivacyThirdPartyService!]! }
-type PrivacyContent { dataCollection: String!, dataUsage: String!, dataSecurity: String!, consentMessage: String! }
-type PrivacyCCPA { applicable: Boolean!, optOutUrl: String!, userOptedOut: Boolean! }
-type ServerPrivacyData { title: String!, lastUpdated: String!, summary: PrivacySummary!, cookies: PrivacyCookies!, data: PrivacyData!, tracking: PrivacyTracking!, retention: PrivacyRetention!, thirdParty: PrivacyThirdParty!, content: PrivacyContent!, contact: String!, ccpa: PrivacyCCPA }
-type SecurityContact { type: String!, url: String, address: String }
-type SecurityPGP { available: Boolean!, url: String!, fingerprint: String! }
-type SecurityOverviewData { contacts: [SecurityContact!]!, expires: String!, pgp: SecurityPGP!, policyUrl: String!, thanksUrl: String! }
-type SecurityPolicyData { policy: String! }
-type SecurityThanksEntry { credit: String!, date: String!, severity: String! }
-type SecurityThanksData { entries: [SecurityThanksEntry!]! }
-type ServerTermsData { title: String!, lastUpdated: String!, sections: [TermsSection!]! }
-type TermsSection { title: String!, content: String! }
-type SevereStormData { id: String!, binNumber: Int!, name: String!, classification: String!, intensity: String!, pressure: Int!, windSpeed: Int!, movementSpeed: Int!, movementDir: String!, latitude: Float!, longitude: Float!, lastUpdate: String!, basin: String!, distanceMiles: Float, publicAdvisory: String, forecastAdvisory: String, discussionLink: String }
-type SevereAlertData { id: String!, country: String, event: String!, headline: String!, description: String!, severity: String!, urgency: String!, status: String!, messageType: String!, category: String!, areaDesc: String!, sent: String!, effective: String!, expires: String!, senderName: String!, instruction: String, response: String, parameters: Any, geometry: Any, magnitudeType: String, network: String, updated: Time, distance: Float, distanceMiles: Float, distanceFmt: String }
-type SevereWeatherAPIData { hurricanes: [SevereStormData!]!, tornadoWarnings: [SevereAlertData!]!, severeStorms: [SevereAlertData!]!, winterStorms: [SevereAlertData!]!, floodWarnings: [SevereAlertData!]!, otherAlerts: [SevereAlertData!]!, lastUpdate: String! }
-type SevereWeatherDetailData { ok: Boolean!, alert: SevereAlertData! }
-type SunAPIData { ok: Boolean!, location: APIWeatherLocation!, date: String!, sun: SunPayload! }
-type CurrentWeatherAPIData { temperature: Float!, feelsLike: Float!, humidity: Int!, pressure: Float!, windSpeed: Float!, windDirection: Int!, windGusts: Float!, precipitation: Float!, cloudCover: Int!, weatherCode: Int!, description: String!, icon: String!, isDay: Int!, time: String!, timezone: String! }
-type APIWeatherTemperatureRange { min: Float!, max: Float! }
-type APIWeatherPrecipitation { sum: Float!, probability: Int! }
-type TodayWeatherWind { speedMax: Float!, gustsMax: Float!, direction: Int! }
-type TodayWeatherData { date: String!, weatherCode: Int!, description: String!, icon: String!, temperature: APIWeatherTemperatureRange!, feelsLike: APIForecastFeelsLike!, precipitation: APIForecastPrecipitation!, wind: TodayWeatherWind!, solarRadiation: Float!, hourly: [WeatherForecastHour!] }
-type WeatherAPIData { location: APIWeatherLocation!, current: CurrentWeatherAPIData!, airQuality: AirQualityData, meta: APIWeatherMeta!, today: TodayWeatherData }
-type WeatherAlertsAPIData { hurricanes: [SevereStormData!]!, tornadoWarnings: [SevereAlertData!]!, severeStorms: [SevereAlertData!]!, winterStorms: [SevereAlertData!]!, floodWarnings: [SevereAlertData!]!, otherAlerts: [SevereAlertData!]!, lastUpdate: String! }
-type WeatherHistoryAPIData { historical: HistoricalWeatherData!, location: WeatherHistoryLocation! }
-type WeatherHistoryLocation { latitude: Float!, longitude: Float! }
-type WeatherLocationsCoordinates { latitude: Float!, longitude: Float! }
-type WeatherLocationsLocation { city: String!, shortName: String!, fullName: String!, country: String!, countryCode: String!, state: String!, units: String!, coordinates: WeatherLocationsCoordinates!, population: Int!, timezone: String! }
-type WeatherLocationsAPIData { ip: String!, location: WeatherLocationsLocation!, timestamp: Time!, source: String! }
-type WeatherMoonAPIData { location: APIWeatherLocation!, moon: MoonPayload!, sun: SunPayload! }
-type WeatherLocationAPIData { location: APIWeatherLocation!, current: CurrentWeatherAPIData!, today: TodayWeatherData, airQuality: AirQualityData, meta: APIWeatherMeta! }
+type EarthquakeMetadata {
+  api: String!
+  count: Int!
+  generated: Int64!
+  status: Int!
+  title: String!
+  url: String!
+}
 
-# ============================================================================
-# QUERY TYPE
-# ============================================================================
+type EarthquakeResponse {
+  earthquake: Earthquake!
+  ok: Boolean!
+}
+
+type ForecastDays {
+  days: [WeatherForecastDay]!
+}
+
+type ForecastResponse {
+  airQuality: AirQuality
+  forecast: ForecastDays!
+  location: WeatherLocation!
+  meta: WeatherMeta!
+}
+
+type GeoJSONCoordinate {
+  children: [GeoJSONCoordinate]
+  value: Float
+}
+
+type GeoJSONGeometry {
+  coordinates: [GeoJSONCoordinate]
+  geometries: [GeoJSONGeometry]
+  type: String!
+}
+
+type HealthCheckEntry {
+  name: String!
+  status: String!
+  message: String
+}
+
+type HealthStatEntry {
+  name: String!
+  value: Float!
+}
+
+type HelpAPIDocumentation {
+  graphql: String!
+  swagger: String!
+}
+
+type HelpFAQEntry {
+  answer: String!
+  question: String!
+}
+
+type HelpGettingStarted {
+  description: String!
+  examples: [String]!
+}
+
+type HelpOverlayAccess {
+  address: String
+  enabled: Boolean!
+  onionAddress: String
+}
+
+type HelpRateLimits {
+  anonymous: String!
+  authenticated: String!
+}
+
+type HelpResponse {
+  apiDocumentation: HelpAPIDocumentation!
+  content: String!
+  faq: [HelpFAQEntry]!
+  features: [String]!
+  format: String!
+  gettingStarted: HelpGettingStarted!
+  i2pAccess: HelpOverlayAccess
+  rateLimits: HelpRateLimits!
+  title: String!
+  torAccess: HelpOverlayAccess
+}
+
+type HistoricalCoordinates {
+  latitude: Float!
+  longitude: Float!
+}
+
+type HistoricalDay {
+  apparentTempMax: Float!
+  apparentTempMin: Float!
+  cloudCoverMean: Int!
+  date: String!
+  day: Int!
+  daylightDuration: Float!
+  et0Evapotranspiration: Float!
+  humidityMean: Int!
+  month: Int!
+  precipitation: Float!
+  precipitationHours: Float!
+  pressureMean: Float!
+  rain: Float!
+  snowDepth: Float!
+  snowfall: Float!
+  solarRadiation: Float!
+  sunshineDuration: Float!
+  tempAvg: Float!
+  tempMax: Float!
+  tempMin: Float!
+  weatherCode: Int!
+  windDirection: Int!
+  windGustsMax: Float!
+  windSpeedMax: Float!
+  year: Int!
+}
+
+type HistoricalResponse {
+  historical: HistoricalWeather!
+  location: HistoricalCoordinates!
+}
+
+type HistoricalStats {
+  avgPrecipitation: Float!
+  avgTempMax: Float!
+  avgTempMin: Float!
+  coldestYear: Int!
+  driestYear: Int!
+  maxPrecipitation: Float!
+  maxTempEver: Float!
+  minTempEver: Float!
+  totalYears: Int!
+  warmestYear: Int!
+  wettestYear: Int!
+}
+
+type HistoricalWeather {
+  date: String!
+  day: Int!
+  location: LocationSearchResult!
+  month: Int!
+  startYear: Int!
+  stats: HistoricalStats!
+  years: [HistoricalDay]!
+}
+
+type HurricaneStorm {
+  basin: String!
+  binNumber: Int!
+  classification: String!
+  discussionLink: String
+  distanceMiles: Float
+  forecastAdvisory: String
+  id: String!
+  intensity: String!
+  lastUpdate: String!
+  latitude: Float!
+  longitude: Float!
+  movementDir: String!
+  movementSpeed: Int!
+  name: String!
+  pressure: Int!
+  publicAdvisory: String
+  windSpeed: Int!
+}
+
+type IPHeaders {
+  cfConnectingIp: String!
+  xForwardedFor: String!
+  xRealIp: String!
+}
+
+type IPResponse {
+  headers: IPHeaders!
+  ip: String!
+  timestamp: String!
+}
+
+type KeyValueOfCLIReleaseVersion {
+  key: String!
+  value: CLIReleaseVersion
+}
+
+type KeyValueOfListOfString {
+  key: String!
+  value: [String]
+}
+
+type KeyValueOfString {
+  key: String!
+  value: String
+}
+
+type KeyValueOfValue {
+  key: String!
+  value: [Int]
+}
+
+type LocationFromIPResponse {
+  ip: String!
+  location: DetectedLocation!
+  source: String!
+  timestamp: String!
+}
+
+type LocationLookupResponse {
+  admin1: String!
+  country: String!
+  latitude: Float!
+  longitude: Float!
+  name: String!
+  timezone: String!
+}
+
+type LocationSearchResult {
+  admin1: String
+  admin2: String
+  country: String!
+  countryCode: String!
+  fullName: String!
+  latitude: Float!
+  longitude: Float!
+  name: String!
+  population: Int
+  shortName: String!
+  timezone: String!
+}
+
+type LocationsSearchResponse {
+  meta: WeatherMeta!
+  query: String!
+  results: [LocationSearchResult]!
+}
+
+type MCPHelpAuth {
+  scheme: String!
+}
+
+type MCPHelpResponse {
+  aliases: [String]!
+  auth: MCPHelpAuth!
+  enabled: Boolean!
+  project: String!
+  tools: [MCPHelpTool]!
+  url: String!
+}
+
+type MCPHelpTool {
+  description: String!
+  name: String!
+}
+
+type MoonCalendar {
+  days: [MoonCalendarDay]!
+  month: Int!
+  year: Int!
+}
+
+type MoonCalendarDay {
+  age: Float!
+  date: String!
+  icon: String!
+  illumination: Float!
+  phase: String!
+}
+
+type MoonCalendarResponse {
+  calendar: MoonCalendar!
+  location: MoonLocation!
+  ok: Boolean!
+}
+
+type MoonLocation {
+  country: String
+  countryCode: String
+  fullName: String
+  latitude: Float!
+  longitude: Float!
+  name: String!
+  shortName: String!
+  timezone: String
+}
+
+type MoonPhase {
+  age: Float!
+  angularSize: Float
+  distanceKm: Float
+  icon: String!
+  illumination: Float!
+  nextFullMoon: String
+  nextNewMoon: String
+  phase: String!
+  rise: String!
+  set: String!
+}
+
+type MoonResponse {
+  location: MoonLocation!
+  moon: MoonPhase!
+  sun: SunTimes!
+}
+
+type OpenAPIComponents {
+  schemas: [KeyValueOfValue]
+  securitySchemes: [KeyValueOfValue]
+}
+
+type OpenAPIDocumentResponse {
+  components: OpenAPIComponents
+  info: OpenAPIInfo!
+  openapi: String!
+  paths: [KeyValueOfValue]!
+  servers: [OpenAPIServer]
+  tags: [[Int]]
+}
+
+type OpenAPIInfo {
+  description: String
+  title: String!
+  version: String!
+}
+
+type OpenAPIServer {
+  description: String
+  url: String!
+}
+
+type PrecipitationSummary {
+  hours: Float
+  probability: Int!
+  sum: Float!
+}
+
+type PrivacyCCPA {
+  applicable: Boolean!
+  optOutUrl: String!
+  userOptedOut: Boolean!
+}
+
+type PrivacyContent {
+  consentMessage: String!
+  dataCollection: String!
+  dataSecurity: String!
+  dataUsage: String!
+}
+
+type PrivacyCookieAnalytics {
+  description: String!
+  enabled: Boolean!
+}
+
+type PrivacyCookieCategory {
+  description: String!
+  enabled: Boolean!
+}
+
+type PrivacyCookies {
+  analytics: PrivacyCookieAnalytics!
+  essential: PrivacyCookieCategory!
+  preferences: PrivacyCookieCategory!
+}
+
+type PrivacyData {
+  sharing: [PrivacyDataSharing]!
+  sold: Boolean!
+  storedOnServer: Boolean!
+}
+
+type PrivacyDataSharing {
+  condition: String!
+  data: String!
+  when: String!
+}
+
+type PrivacyResponse {
+  ccpa: PrivacyCCPA
+  contact: String!
+  content: PrivacyContent!
+  cookies: PrivacyCookies!
+  data: PrivacyData!
+  lastUpdated: String!
+  operatorContent: String!
+  operatorFormat: String!
+  retention: PrivacyRetention!
+  summary: PrivacySummary!
+  thirdParty: PrivacyThirdParty!
+  title: String!
+  tracking: PrivacyTracking!
+}
+
+type PrivacyRetention {
+  deletionAvailable: Boolean!
+  exportAvailable: Boolean!
+  period: String!
+}
+
+type PrivacySummary {
+  dataSold: Boolean!
+  dataStoredOnServer: Boolean!
+  userControl: Boolean!
+}
+
+type PrivacyThirdParty {
+  services: [PrivacyThirdPartyService]!
+}
+
+type PrivacyThirdPartyService {
+  dataSent: String!
+  name: String!
+  policyUrl: String!
+  purpose: String!
+}
+
+type PrivacyTracking {
+  enabled: Boolean!
+  type: String!
+  typeName: String!
+}
+
+type PublicBlocklistResponse {
+  blocklist: [String]!
+  count: Int!
+  note: String!
+  public: Boolean!
+}
+
+type PublicHealthBuild {
+  commit: String!
+  date: String!
+}
+
+type PublicHealthCluster {
+  enabled: Boolean!
+  nodeCount: Int
+  nodes: [String]
+  primary: String
+  role: String
+  status: String
+}
+
+type PublicHealthDatabase {
+  fallback: Boolean!
+}
+
+type PublicHealthFeatures {
+  database: PublicHealthDatabase
+  geoip: String!
+  i2p: PublicHealthI2P!
+  multiUser: Boolean!
+  tor: PublicHealthTor!
+}
+
+type PublicHealthI2P {
+  enabled: Boolean!
+  hostname: String!
+  provider: String!
+  running: Boolean!
+  status: String!
+}
+
+type PublicHealthIPs {
+  ipv4: String
+  ipv6: String
+  lastChecked: String!
+}
+
+type PublicHealthMaintenance {
+  message: String!
+  reason: String!
+}
+
+type PublicHealthProject {
+  description: String!
+  name: String!
+  tagline: String!
+}
+
+type PublicHealthResponse {
+  build: PublicHealthBuild!
+  checks: [HealthCheckEntry!]!
+  cluster: PublicHealthCluster!
+  degradedReasons: [String]
+  features: PublicHealthFeatures!
+  goVersion: String!
+  maintenance: PublicHealthMaintenance
+  mode: String!
+  pendingRestart: Boolean
+  project: PublicHealthProject!
+  publicIps: PublicHealthIPs
+  restartReason: [String]
+  stats: [HealthStatEntry!]!
+  status: String!
+  timestamp: String!
+  uptime: String!
+  version: String!
+}
+
+type PublicHealthTor {
+  enabled: Boolean!
+  hostname: String!
+  running: Boolean!
+  status: String!
+}
+
+type PublicSecurityPolicyResponse {
+  policy: String!
+}
+
+type PublicUserAPIProfile {
+  avatarUrl: String
+  bio: String
+  createdAt: Time!
+  displayName: String
+  email: String
+  location: String
+  username: String!
+  website: String
+}
+
+type SecurityContact {
+  address: String
+  type: String!
+  url: String
+}
+
+type SecurityOverviewResponse {
+  contacts: [SecurityContact]!
+  expires: String!
+  pgp: SecurityPGPInfo!
+  policyUrl: String!
+  thanksUrl: String!
+}
+
+type SecurityPGPInfo {
+  available: Boolean!
+  fingerprint: String!
+  url: String!
+}
+
+type SecurityThanksEntry {
+  credit: String!
+  date: String!
+  severity: String!
+}
+
+type SecurityThanksResponse {
+  entries: [SecurityThanksEntry]!
+}
+
+type SevereWeatherAlert {
+  areaDesc: String!
+  category: String!
+  country: String
+  description: String!
+  distanceMiles: Float
+  effective: String!
+  event: String!
+  expires: String!
+  geometry: GeoJSONGeometry
+  headline: String!
+  id: String!
+  instruction: String!
+  messageType: String!
+  parameters: [KeyValueOfListOfString]!
+  response: String!
+  senderName: String!
+  sent: String!
+  severity: String!
+  status: String!
+  urgency: String!
+}
+
+type SevereWeatherAlertResponse {
+  alert: SevereWeatherAlert!
+  ok: Boolean!
+}
+
+type SevereWeatherData {
+  floodWarnings: [SevereWeatherAlert]!
+  hurricanes: [HurricaneStorm]!
+  lastUpdate: String!
+  otherAlerts: [SevereWeatherAlert]!
+  severeStorms: [SevereWeatherAlert]!
+  tornadoWarnings: [SevereWeatherAlert]!
+  winterStorms: [SevereWeatherAlert]!
+}
+
+type SunResponse {
+  date: String!
+  location: MoonLocation!
+  ok: Boolean!
+  sun: SunTimes!
+}
+
+type SunTimes {
+  dayLength: String!
+  note: String
+  solarNoon: String!
+  sunrise: String
+  sunset: String
+}
+
+type TemperatureRange {
+  max: Float!
+  min: Float!
+}
+
+type TermsResponse {
+  content: String!
+  format: String!
+  lastUpdated: String!
+  sections: [TermsSection]!
+  title: String!
+}
+
+type TermsSection {
+  content: String!
+  title: String!
+}
+
+type WeatherForecastDay {
+  date: String!
+  description: String!
+  feelsLike: TemperatureRange!
+  hourly: [WeatherForecastHour]!
+  icon: String!
+  precipitation: PrecipitationSummary!
+  solarRadiation: Float!
+  temperature: TemperatureRange!
+  weatherCode: Int!
+  wind: WindSummary!
+}
+
+type WeatherForecastHour {
+  cloudCover: Int!
+  description: String
+  feelsLike: Float!
+  humidity: Int!
+  icon: String
+  precipitation: Float!
+  precipitationProbability: Int!
+  temperature: Float!
+  time: String!
+  uvIndex: Float!
+  visibility: Float!
+  weatherCode: Int!
+  windDirection: Int!
+  windGusts: Float!
+  windSpeed: Float!
+}
+
+type WeatherLocation {
+  country: String!
+  countryCode: String!
+  fullName: String!
+  latitude: Float!
+  longitude: Float!
+  name: String!
+  shortName: String!
+  timezone: String!
+}
+
+type WeatherMeta {
+  apiVersion: String!
+  source: String!
+  timestamp: String!
+  units: String
+}
+
+type WeatherResponse {
+  airQuality: AirQuality
+  current: CurrentConditions!
+  location: WeatherLocation!
+  meta: WeatherMeta!
+  today: WeatherForecastDay
+}
+
+type WindSummary {
+  direction: Int!
+  gustsMax: Float!
+  speedMax: Float!
+}
 
 type Query {
-  autodiscover: APIDiscoveryData!
-  health: PublicHealthData!
-  swagger: OpenAPIDocument!
-  api(apiVersion: String!): APIIndexData!
-  blocklist(apiVersion: String!): BlocklistData!
-  docs(apiVersion: String!): APIDocsData!
-  earthquakes(apiVersion: String!, feed: String): EarthquakeCollectionData!
-  earthquakesId(apiVersion: String!, id: String!): EarthquakeDetailData!
-  forecasts(apiVersion: String!, location: String, lat: Float, lon: Float, days: Int, units: String): ForecastData!
-  forecastsLocation(apiVersion: String!, location: String!, days: Int, units: String): ForecastData!
-  history(apiVersion: String!, location: String, lat: Float, lon: Float, date: String, years: Int): HistoricalData!
-  ip(apiVersion: String!): ClientIPData!
-  locationsLookupCoords(apiVersion: String!, lat: Float!, lon: Float!): CoordinateLocationData!
-  locationsLookupZipCode(apiVersion: String!, code: String!): CoordinateLocationData!
-  locationsSearch(apiVersion: String!, q: String!): [LocationSearchAPIData!]!
-  moon(apiVersion: String!, location: String, lat: Float, lon: Float): MoonAPIData!
-  moonCalendar(apiVersion: String!, location: String, lat: Float, lon: Float, year: Int, month: Int): MoonCalendarData!
-  publicUsersUsername(apiVersion: String!, username: String!): PublicUserAPIProfile
-  serverAbout(apiVersion: String!): ServerAboutData!
-  serverContact(apiVersion: String!): ServerContactData!
-  serverDpo(apiVersion: String!): ServerDPOData!
-  serverHealthz(apiVersion: String!): PublicHealthData!
-  serverHelp(apiVersion: String!): ServerHelpData!
-  serverHelpMcp(apiVersion: String!): ServerMCPHelpData!
-  serverPrivacy(apiVersion: String!): ServerPrivacyData!
-  serverSecurity(apiVersion: String!): SecurityOverviewData!
-  serverSecurityPolicy(apiVersion: String!): SecurityPolicyData!
-  serverSecurityThanks(apiVersion: String!): SecurityThanksData!
-  serverSwagger(apiVersion: String!): OpenAPIDocument!
-  serverTerms(apiVersion: String!): ServerTermsData!
-  severeWeather(apiVersion: String!, location: String): SevereWeatherAPIData!
-  severeWeatherId(apiVersion: String!, id: String!): SevereWeatherDetailData!
-  sun(apiVersion: String!, location: String, lat: Float, lon: Float, date: String): SunAPIData!
-  weather(apiVersion: String!, location: String, lat: Float, lon: Float, cityId: Int, nearest: Boolean, units: String): WeatherAPIData!
-  weatherAlerts(apiVersion: String!, location: String): WeatherAlertsAPIData!
-  weatherForecast(apiVersion: String!, location: String, lat: Float, lon: Float, days: Int, units: String): ForecastData!
-  weatherHistory(apiVersion: String!, location: String, lat: Float, lon: Float, date: String, years: Int): WeatherHistoryAPIData!
-  weatherLocations(apiVersion: String!): WeatherLocationsAPIData!
-  weatherMoon(apiVersion: String!, location: String, lat: Float, lon: Float): WeatherMoonAPIData!
-  weatherLocation(apiVersion: String!, location: String!, units: String): WeatherLocationAPIData!
+  api(apiVersion: String!): APIDiscoveryResponse
+  blocklist(apiVersion: String!): PublicBlocklistResponse
+  docs(apiVersion: String!): APIDocsResponse
+  earthquakes(apiVersion: String!, feed: String): EarthquakeCollection
+  earthquakesId(apiVersion: String!, id: String!): EarthquakeResponse
+  forecasts(apiVersion: String!, days: Int, lat: Float, location: String, lon: Float, units: String): ForecastResponse
+  forecastsLocation(apiVersion: String!, days: Int, location: String!, units: String): ForecastResponse
+  health(apiVersion: String!): PublicHealthResponse
+  history(apiVersion: String!, date: String, lat: Float, location: String, lon: Float, years: Int): HistoricalResponse
+  ip(apiVersion: String!): IPResponse
+  lDAPProviders(apiVersion: String!): LDAPLoginProvidersResponse
+  lookupLocationCoordinates(apiVersion: String!, lat: Float!, lon: Float!): LocationLookupResponse
+  lookupLocationZip(apiVersion: String!, code: String!): LocationLookupResponse
+  moon(apiVersion: String!, lat: Float, location: String, lon: Float): MoonResponse
+  moonCalendar(apiVersion: String!, lat: Float, location: String, lon: Float, month: Int, year: Int): MoonCalendarResponse
+  publicUserProfile(apiVersion: String!, username: String!): PublicUserAPIProfile
+  searchLocations(apiVersion: String!, q: String!): LocationsSearchResponse
+  serverAbout(apiVersion: String!): AboutResponse
+  serverAuthSaml(apiVersion: String!): [SAMLAPIProvider!]!
+  serverDpo(apiVersion: String!): DPOResponse
+  serverHelp(apiVersion: String!): HelpResponse
+  serverHelpMcp(apiVersion: String!): MCPHelpResponse
+  serverPrivacy(apiVersion: String!): PrivacyResponse
+  serverSecurity(apiVersion: String!): SecurityOverviewResponse
+  serverSecurityPolicy(apiVersion: String!): PublicSecurityPolicyResponse
+  serverSecurityThanks(apiVersion: String!): SecurityThanksResponse
+  serverTerms(apiVersion: String!): TermsResponse
+  severeWeather(apiVersion: String!, location: String): SevereWeatherData
+  severeWeatherId(apiVersion: String!, id: String!): SevereWeatherAlertResponse
+  sun(apiVersion: String!, date: String, lat: Float, location: String, lon: Float): SunResponse
+  weather(apiVersion: String!, cityId: Int, lat: Float, location: String, lon: Float, nearest: Boolean, units: String): WeatherResponse
+  weatherAlerts(apiVersion: String!, location: String): SevereWeatherData
+  weatherForecast(apiVersion: String!, days: Int, lat: Float, location: String, lon: Float, units: String): ForecastResponse
+  weatherHistory(apiVersion: String!, date: String, lat: Float, location: String, lon: Float, years: Int): HistoricalResponse
+  weatherLocation(apiVersion: String!, location: String!, units: String): WeatherResponse
+  weatherLocations(apiVersion: String!): LocationFromIPResponse
+  weatherMoon(apiVersion: String!, lat: Float, location: String, lon: Float): MoonResponse
+}
+
+type SAMLAPIProvider {
+  name: String!
+  displayName: String!
+}
+
+type LDAPLoginProvider {
+  id: String!
+  displayName: String!
+}
+
+type LDAPLoginProvidersResponse {
+  providers: [LDAPLoginProvider!]!
 }

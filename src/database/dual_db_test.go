@@ -15,7 +15,109 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/webappsgo/wthr/src/config"
 )
+
+func TestSeedDatabaseSeparateEnvironmentSettingsAndProtectSecrets(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("DATABASE_DRIVER", "postgresql")
+	t.Setenv("DB_TYPE", "postgres")
+	t.Setenv("DB_HOST", "unix:///run/postgresql")
+	t.Setenv("DB_PORT", "5432")
+	t.Setenv("DB_NAME", "weather")
+	t.Setenv("DB_USER", "wthr")
+	t.Setenv("DB_PASSWORD", "private-db-password")
+	t.Setenv("DB_TOKEN", "private-db-token")
+	if err := seedDatabaseEnvironmentOnFirstRun(t.TempDir()); err != nil {
+		t.Fatalf("seedDatabaseEnvironmentOnFirstRun(): %v", err)
+	}
+	for key, want := range map[string]string{
+		"db.driver": "postgres", "db.host": "unix:///run/postgresql", "db.port": "5432",
+		"db.name": "weather", "db.username": "wthr", "db.password": "private-db-password", "db.token": "private-db-token",
+	} {
+		got, exists, err := config.ReadSetting(key)
+		if err != nil || !exists || settingText(got) != want {
+			t.Errorf("ReadSetting(%q) = (%v, %v, %v), want %q", key, got, exists, err, want)
+		}
+	}
+	secretBytes, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	if err != nil {
+		t.Fatalf("read secrets.yml: %v", err)
+	}
+	if !strings.Contains(string(secretBytes), "private-db-password") || !strings.Contains(string(secretBytes), "private-db-token") {
+		t.Fatal("database credentials were not persisted in secrets.yml")
+	}
+	serverBytes, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
+	if err != nil {
+		t.Fatalf("read server.yml: %v", err)
+	}
+	if strings.Contains(string(serverBytes), "private-db-password") || strings.Contains(string(serverBytes), "private-db-token") {
+		t.Fatal("database credentials leaked into server.yml")
+	}
+}
+
+func TestDatabaseURLPrecedesSeparateEnvironmentSettings(t *testing.T) {
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	t.Setenv("DATABASE_URL", "postgres://url-user:url-pass@db.example/weather")
+	t.Setenv("DB_TYPE", "mysql")
+	t.Setenv("DB_HOST", "ignored.example")
+	if err := seedDatabaseEnvironmentOnFirstRun(t.TempDir()); err != nil {
+		t.Fatalf("seedDatabaseEnvironmentOnFirstRun(): %v", err)
+	}
+	got, exists, err := config.ReadSetting("db.url")
+	if err != nil || !exists || settingText(got) != "postgres://url-user:url-pass@db.example/weather" {
+		t.Fatalf("saved URL = (%v, %v, %v)", got, exists, err)
+	}
+	driver, _, err := config.ReadSetting("db.driver")
+	if err != nil || settingText(driver) != "postgres" {
+		t.Fatalf("saved driver = (%v, %v), want postgres", driver, err)
+	}
+	host, hostExists, err := config.ReadSetting("db.host")
+	if err != nil || hostExists && settingText(host) == "ignored.example" {
+		t.Fatalf("separate DB_HOST unexpectedly won: (%v, %v, %v)", host, hostExists, err)
+	}
+}
+
+func TestMissingDatabaseTypeEntersMaintenanceInsteadOfStoppingStartup(t *testing.T) {
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("DATABASE_DRIVER", "")
+	t.Setenv("DB_TYPE", "")
+	t.Setenv("DB_HOST", "db.internal")
+	t.Setenv("DB_PORT", "5432")
+	dataDir := t.TempDir()
+	ddb, err := InitDualDB(dataDir)
+	if err != nil {
+		t.Fatalf("InitDualDB() should return a maintenance database, got error: %v", err)
+	}
+	defer func() { _ = ddb.Close() }()
+	if !ddb.GetServerStore().InMaintenance() {
+		t.Fatal("missing DB_TYPE did not enter maintenance mode")
+	}
+}
+
+func TestRejectedDatabaseURLEntersMaintenanceInsteadOfFallingBackToSQLite(t *testing.T) {
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("DB_TYPE", "")
+	t.Setenv("DB_HOST", "")
+	if err := config.WriteSetting("db.driver", "sqlite"); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteSetting("db.url", "jdbc:unsupported://db.example/weather"); err != nil {
+		t.Fatal(err)
+	}
+	ddb, err := InitDualDB(t.TempDir())
+	if err != nil {
+		t.Fatalf("InitDualDB() should return a maintenance database, got error: %v", err)
+	}
+	defer func() { _ = ddb.Close() }()
+	if !ddb.GetServerStore().InMaintenance() {
+		t.Fatal("rejected database URL fell back instead of entering maintenance mode")
+	}
+}
 
 func memDSN(prefix string) string {
 	return fmt.Sprintf("file:%s_%d?mode=memory&cache=shared", prefix, time.Now().UnixNano())
@@ -51,7 +153,7 @@ func TestInitServerDB_NewDatabase(t *testing.T) {
 		t.Errorf("admin_sessions table missing: %v", err)
 	}
 
-	// Server Admin accounts live in users.db (AI.md PART 12), never in server.db.
+	// Server Admin accounts live in users.db (AI.md requirements), never in server.db.
 	if _, err := db.Exec("SELECT COUNT(*) FROM admins"); err == nil {
 		t.Error("admins table exists in server.db, want it only in users.db")
 	}
@@ -273,7 +375,7 @@ func TestApplySchemaUpdates_AddsMissingColumns(t *testing.T) {
 		);
 		CREATE TABLE user_activity (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, event_type TEXT NOT NULL, occurred_at DATETIME NOT NULL, result TEXT NOT NULL DEFAULT 'success');
 		CREATE TABLE user_activity_log (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, activity_type TEXT NOT NULL, created_at DATETIME, status TEXT);
-		CREATE TABLE admin_invites (token TEXT PRIMARY KEY, invited_email TEXT NOT NULL, invited_by INTEGER NOT NULL, created_at DATETIME, expires_at DATETIME, used_by INTEGER, used_at DATETIME);
+		CREATE TABLE admin_invites (token TEXT PRIMARY KEY, invited_by INTEGER NOT NULL, created_at DATETIME, expires_at DATETIME, used_by INTEGER, used_at DATETIME);
 	`); err != nil {
 		t.Fatalf("create legacy users schema: %v", err)
 	}
@@ -293,7 +395,7 @@ func TestApplySchemaUpdates_AddsMissingColumns(t *testing.T) {
 		}
 	}
 
-	// AI.md PART 10: schema updates run on every startup, so a second pass
+	// AI.md requirements: schema updates run on every startup, so a second pass
 	// must be a no-op rather than a duplicate-column failure.
 	if err := applySchemaUpdates(db.DB, usersSchemaUpdates); err != nil {
 		t.Errorf("applySchemaUpdates run twice: %v", err)
@@ -314,6 +416,108 @@ func TestApplySchemaUpdates_CurrentSchemaIsNoOp(t *testing.T) {
 	}
 	if err := applySchemaUpdates(db.DB, serverSchemaUpdates); err != nil {
 		t.Fatalf("applySchemaUpdates(serverSchemaUpdates): %v", err)
+	}
+}
+
+func TestApplySchemaUpdatesAddsColumnsBeforeIndexes(t *testing.T) {
+	db := newSchemaDB(t, "schema_update_order")
+	if _, err := db.Exec(`CREATE TABLE schema_order_probe (id INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	updates := []string{
+		`CREATE INDEX IF NOT EXISTS idx_schema_order_probe_value ON schema_order_probe(value)`,
+		`ALTER TABLE schema_order_probe ADD COLUMN value TEXT NOT NULL DEFAULT ''`,
+	}
+	if err := applySchemaUpdates(db.DB, updates); err != nil {
+		t.Fatalf("apply out-of-order schema updates: %v", err)
+	}
+}
+
+func TestApplySchemaUpdatesAddsAdminSessionAuthMethod(t *testing.T) {
+	db := newSchemaDB(t, "adminauthmethodmigration")
+	legacy := strings.Replace(ServerSchema, ",\n\tauth_method TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token'))", "", 1)
+	legacy = strings.Replace(legacy, "CREATE INDEX IF NOT EXISTS idx_admin_sessions_auth_method ON admin_sessions(auth_method);\n", "", 1)
+	if _, err := db.Exec(legacy); err != nil {
+		t.Fatalf("create legacy server schema: %v", err)
+	}
+	if err := applySchemaUpdates(db.DB, serverSchemaUpdates); err != nil {
+		t.Fatalf("apply server schema updates: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admin_sessions (id, token_hash, admin_id, expires_at) VALUES ('session', 'hash', 1, '2099-01-01')`); err != nil {
+		t.Fatalf("insert migrated admin session: %v", err)
+	}
+	var method string
+	if err := db.QueryRow(`SELECT auth_method FROM admin_sessions WHERE id = 'session'`).Scan(&method); err != nil || method != "password" {
+		t.Fatalf("migrated auth_method = (%q, %v), want password", method, err)
+	}
+	if _, err := db.Exec(`UPDATE admin_sessions SET auth_method = 'server_token' WHERE id = 'session'`); err != nil {
+		t.Fatalf("set operator auth method: %v", err)
+	}
+	if err := applySchemaUpdates(db.DB, serverSchemaUpdates); err != nil {
+		t.Fatalf("repeat server schema updates: %v", err)
+	}
+}
+
+func TestMigrateLegacyInvitesMovesAndHashesBothKinds(t *testing.T) {
+	store, err := OpenSQLite(filepath.Join(t.TempDir(), "users.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.DB().Exec(UsersSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO admins (id, username, email, password_hash) VALUES (1, 'operator', 'operator@example.test', 'hash')`); err != nil {
+		t.Fatal(err)
+	}
+	userRaw := "one-time-user-raw-code"
+	adminRaw := "one-time-admin-raw-token"
+	if _, err := store.DB().Exec(`INSERT INTO user_invites (code, username, email, role, created_at, expires_at, max_uses, use_count) VALUES (?, 'invitee', 'private@example.test', 'user', '2026-01-01 00:00:00', '2099-01-01 00:00:00', 1, 0)`, userRaw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO admin_invites (token, invited_by, created_at, expires_at, max_uses, use_count) VALUES (?, 1, '2026-01-01 00:00:00', '2099-01-01 00:00:00', 1, 0)`, adminRaw); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyInvites(store.DB()); err != nil {
+		t.Fatalf("migrateLegacyInvites: %v", err)
+	}
+	if err := migrateLegacyInvites(store.DB()); err != nil {
+		t.Fatalf("repeat migrateLegacyInvites: %v", err)
+	}
+	var count int
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM invites`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("canonical invite count = %d, want 2", count)
+	}
+	for _, test := range []struct {
+		kind string
+		raw  string
+		by   sql.NullInt64
+	}{{"user", userRaw, sql.NullInt64{}}, {"server_admin", adminRaw, sql.NullInt64{Int64: 1, Valid: true}}} {
+		var storedHash string
+		var createdBy sql.NullInt64
+		if err := store.DB().QueryRow(`SELECT code_hash, created_by FROM invites WHERE kind = ?`, test.kind).Scan(&storedHash, &createdBy); err != nil {
+			t.Fatal(err)
+		}
+		if storedHash != inviteCodeHash(test.raw) || createdBy != test.by {
+			t.Fatalf("%s invite migration = (%q, %+v), want (%q, %+v)", test.kind, storedHash, createdBy, inviteCodeHash(test.raw), test.by)
+		}
+	}
+	var legacyUserCode, legacyAdminToken string
+	var legacyEmail sql.NullString
+	if err := store.DB().QueryRow(`SELECT code, email FROM user_invites`).Scan(&legacyUserCode, &legacyEmail); err != nil {
+		t.Fatal(err)
+	}
+	if legacyUserCode == userRaw || legacyUserCode != inviteCodeHash(userRaw) || legacyEmail.Valid {
+		t.Fatal("legacy user invite retained plaintext code or email")
+	}
+	if err := store.DB().QueryRow(`SELECT token FROM admin_invites`).Scan(&legacyAdminToken); err != nil {
+		t.Fatal(err)
+	}
+	if legacyAdminToken == adminRaw || legacyAdminToken != inviteCodeHash(adminRaw) {
+		t.Fatal("legacy admin invite retained plaintext token")
 	}
 }
 

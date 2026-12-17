@@ -1,18 +1,15 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.security_reports.thanks_title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.security_reports.thanks_intro"}}</p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.security_reports.thanks_title"}}</h1><p class="page-lead">{{t $lang "admin.security_reports.thanks_intro"}}</p></header>
   {{template "flash" .}}
-  <section class="admin-section">
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+  <section class="section-card">
     {{if .Entries}}
     {{range .Entries}}
-    <form method="post" action="{{$ap}}/security/thanks" class="cluster">
+    <form method="post" action="{{path (printf "%s/security/thanks" $ap)}}" class="cluster">
       <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
       <input type="hidden" name="id" value="{{.ID}}">
       <label for="credit-{{.ID}}">{{t $lang "admin.security_reports.credit"}}</label>
@@ -31,4 +28,4 @@
     </div>
     {{end}}
   </section>
-{{template "admin_footer" .}}
+{{end}}

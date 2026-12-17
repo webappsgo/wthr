@@ -1,27 +1,25 @@
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "header" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
-  <div class="container container-md">
-    <div class="register-container">
-        <div class="register-header">
-            <header class="page-header"><h1 class="page-title">🌤️ {{t .server.Lang "login.brand_heading"}}</h1></header>
-            <p class="register-header-description">{{t .server.Lang "register.create_account_subtitle"}}</p>
-        </div>
+  <div class="container container-sm">
+    <header class="page-header">
+        <h1 class="page-title">🌤️ {{t .server.Lang "login.brand_heading"}}</h1>
+        <p class="page-lead">{{t .server.Lang "register.create_account_subtitle"}}</p>
+    </header>
+    <section class="section-card" aria-labelledby="register-form-heading">
+        <h2 id="register-form-heading">{{t .server.Lang "register.form_aria"}}</h2>
 
         {{ if .error }}
         <div class="error-message" role="alert" aria-live="assertive">{{ .error }}</div>
         {{ end }}
 
-        <form method="POST" action="/server/auth/register" id="registerForm" role="form" aria-label="{{t .server.Lang "register.form_aria"}}">
+        <form method="POST" action="{{path "/server/auth/register"}}" id="registerForm" role="form" aria-label="{{t .server.Lang "register.form_aria"}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <div class="form-group">
                 <label for="username" class="form-group-label">{{t .server.Lang "register.username_label"}}</label>
                 <input type="text"
                        id="username"
                        name="username"
+                       autocomplete="username"
                        required
                        autofocus
                        minlength="2"
@@ -39,6 +37,7 @@
                 <input type="email"
                        id="email"
                        name="email"
+                       autocomplete="email"
                        required
                        aria-label="{{t .server.Lang "register.email_aria"}}"
                        aria-required="true"
@@ -50,16 +49,27 @@
                 <input type="password"
                        id="password"
                        name="password"
+                       autocomplete="new-password"
                        required
-                       minlength="8"
+                       minlength="{{index .PasswordPolicy "security.password.min_length"}}"
+                       pattern="{{if index .PasswordPolicy "security.password.require_uppercase"}}(?=.*\p{Lu}){{end}}{{if index .PasswordPolicy "security.password.require_lowercase"}}(?=.*\p{Ll}){{end}}{{if index .PasswordPolicy "security.password.require_number"}}(?=.*\p{N}){{end}}{{if index .PasswordPolicy "security.password.require_special"}}(?=.*[^\p{L}\p{N}]){{end}}\S(?:[\s\S]*\S)?"
                        aria-label="{{t .server.Lang "login.password_label"}}"
                        aria-required="true"
                        aria-describedby="password-requirements password-strength-indicator"
                        title="{{t .server.Lang "register.password_title"}}" class="input">
-                <small id="password-requirements" class="form-group-help">{{t .server.Lang "register.password_requirements"}}</small>
+                <small id="password-requirements" class="form-group-help">{{t .server.Lang "auth.password_change_required_minimum"}}: {{index .PasswordPolicy "security.password.min_length"}}. {{t .server.Lang "auth.password_change_required_whitespace"}}</small>
+                <ul class="form-group-help">
+                    {{if index .PasswordPolicy "security.password.require_uppercase"}}<li>{{t .server.Lang "admin.security.password_require_uppercase_label"}}</li>{{end}}
+                    {{if index .PasswordPolicy "security.password.require_lowercase"}}<li>{{t .server.Lang "admin.security.password_require_lowercase_label"}}</li>{{end}}
+                    {{if index .PasswordPolicy "security.password.require_number"}}<li>{{t .server.Lang "admin.security.password_require_number_label"}}</li>{{end}}
+                    {{if index .PasswordPolicy "security.password.require_special"}}<li>{{t .server.Lang "admin.security.password_require_special_label"}}</li>{{end}}
+                </ul>
                 <div class="password-strength">
                     <div class="password-strength-bar"
                          id="strengthBar"
+                         data-weak-label="{{t .server.Lang "register.js_strength_weak"}}"
+                         data-medium-label="{{t .server.Lang "register.js_strength_medium"}}"
+                         data-strong-label="{{t .server.Lang "register.js_strength_strong"}}"
                          role="progressbar"
                          aria-label="{{t .server.Lang "register.password_strength_aria"}}"
                          aria-live="polite"
@@ -75,6 +85,7 @@
                 <input type="password"
                        id="confirm_password"
                        name="confirm_password"
+                       autocomplete="new-password"
                        required
                        data-match-with="#password"
                        data-mismatch-message="{{t .server.Lang "register.js_passwords_no_match"}}"
@@ -87,7 +98,7 @@
             </div>
 
             <button type="submit"
-                    class="btn-primary"
+                    class="btn btn-primary"
                     aria-label="{{t .server.Lang "register.submit_aria"}}"
                     title="{{t .server.Lang "register.submit_title"}}">
                 {{t .server.Lang "register.submit_button"}}
@@ -95,20 +106,11 @@
         </form>
 
         <div class="form-footer">
-            <p>{{t .server.Lang "register.already_have_account"}} <a href="/server/auth/login" class="form-footer-link">{{t .server.Lang "register.sign_in_link"}}</a></p>
+            <p>{{t .server.Lang "register.already_have_account"}} <a href="{{path "/server/auth/login"}}" class="form-footer-link">{{t .server.Lang "register.sign_in_link"}}</a></p>
         </div>
 
-    </div>
+    </section>
 
-    <textarea hidden id="register-data">
-        {
- "weak": "{{t .server.Lang "register.js_strength_weak"}}",
- "medium": "{{t .server.Lang "register.js_strength_medium"}}",
- "strong": "{{t .server.Lang "register.js_strength_strong"}}"
-        }
-    </textarea>
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

@@ -14,20 +14,25 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
 
 // ShowClusterAddPage renders the one-time join token form for an existing node.
 func ShowClusterAddPage(w http.ResponseWriter, r *http.Request) {
-	cfg, _ := config.CurrentConfig()
+	cfg, err := config.CurrentConfig()
+	if err != nil {
+		renderClusterAddError(w, r, http.StatusInternalServerError, "Could not load local server configuration.")
+		return
+	}
 	remoteDatabase := database.RemoteDatabaseConfigured()
 	clusterDatabase := clusterDatabaseAvailable()
 	sharedCache := cfg != nil && (strings.EqualFold(cfg.Server.Cache.Type, "valkey") || strings.EqualFold(cfg.Server.Cache.Type, "redis"))
 	data := map[string]interface{}{
-		"title":              "Add Cluster Node - Admin",
+		"title":              Translate(r, "admin.pages.add_cluster_node_admin"),
 		"page":               "server-cluster-add",
-		"cluster_enabled":    cfg != nil && cfg.Server.Cluster.Enabled,
+		"cluster_enabled":    database.GetServerStore().IsClusterPrimary(),
 		"remote_database":    remoteDatabase,
 		"shared_cache":       sharedCache,
 		"needs_conversion":   !clusterDatabase || !sharedCache,
@@ -122,7 +127,7 @@ func EnableClusterMode(w http.ResponseWriter, r *http.Request) {
 		renderClusterAddError(w, r, http.StatusBadRequest, "Enter a valid Valkey or Redis connection URL.")
 		return
 	}
-	keys := []string{"server.database.driver", "server.database.url", "server.cache.type", "server.cache.url", "server.cluster.enabled", "server.cluster.id"}
+	keys := []string{"server.database.driver", "server.database.url", "server.cache.type", "server.cache.url"}
 	saved := make(map[string]settingSnapshot, len(keys))
 	for _, key := range keys {
 		value, exists, readErr := config.ReadSetting(key)
@@ -144,7 +149,7 @@ func EnableClusterMode(w http.ResponseWriter, r *http.Request) {
 	settings := []struct {
 		key   string
 		value any
-	}{{"server.cache.type", cacheTypeForURL(cacheParsed.Scheme)}, {"server.cache.url", cacheURL}, {"server.cluster.enabled", true}}
+	}{{"server.cache.type", cacheTypeForURL(cacheParsed.Scheme)}, {"server.cache.url", cacheURL}}
 	if databaseURL != "" {
 		settings = append(settings, struct {
 			key   string
@@ -227,10 +232,38 @@ func cacheTypeForURL(scheme string) string {
 }
 
 func renderClusterAddError(w http.ResponseWriter, r *http.Request, status int, message string) {
-	cfg, _ := config.CurrentConfig()
+	cfg, configErr := config.CurrentConfig()
+	if configErr != nil {
+		status = http.StatusInternalServerError
+		message = "Could not load local server configuration."
+	}
 	remoteDatabase := database.RemoteDatabaseConfigured()
 	sharedCache := cfg != nil && (strings.EqualFold(cfg.Server.Cache.Type, "valkey") || strings.EqualFold(cfg.Server.Cache.Type, "redis"))
-	middleware.RenderHTML(w, r, status, "admin/admin_cluster_add.tmpl", AdminTemplateData(r, map[string]interface{}{"title": "Add Cluster Node - Admin", "page": "server-cluster-add", "error": message, "cluster_enabled": cfg != nil && cfg.Server.Cluster.Enabled, "remote_database": remoteDatabase, "shared_cache": sharedCache, "needs_conversion": !clusterDatabaseAvailable() || !sharedCache}))
+	messageKey := "errors.common.internal_error"
+	switch message {
+	case "Invalid form data":
+		messageKey = "errors.setup.invalid_form_data"
+	case "Enter a valid primary admin path.":
+		messageKey = "admin.cluster_add.error_admin_path"
+	case "Enter a valid primary server URL.":
+		messageKey = "admin.cluster_add.error_primary_url"
+	case "Cluster enrollment failed. Check the primary URL, matching version, token, and this node's public URL.":
+		messageKey = "admin.cluster_add.error_enrollment"
+	case "Enter a valid hostname and a label of at most 80 characters.":
+		messageKey = "admin.cluster_add.error_hostname_label"
+	case "A libSQL database is supported for Single Instance mode and cannot be converted to cluster mode without migrating its data to PostgreSQL or MySQL.":
+		messageKey = "admin.cluster_add.error_libsql_conversion"
+	case "Enter a valid PostgreSQL or MySQL connection URL.":
+		messageKey = "admin.cluster_add.error_database_url"
+	case "Enter a valid Valkey or Redis connection URL.":
+		messageKey = "admin.cluster_add.error_cache_url"
+	case "Cluster configuration is invalid.":
+		messageKey = "admin.cluster_add.error_configuration"
+	case "Could not connect to the shared cache.", "Could not connect to the shared database or migrate local data.", "A shared PostgreSQL or MySQL database and Valkey or Redis cache are required before a node can join.":
+		messageKey = "admin.cluster_add.error_shared_services"
+	}
+	store := database.GetServerStore()
+	middleware.RenderHTML(w, r, status, "admin/admin_cluster_add.tmpl", AdminTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.add_cluster_node_admin"), "page": "server-cluster-add", "error": Translate(r, messageKey), "cluster_enabled": store != nil && store.IsClusterPrimary(), "remote_database": remoteDatabase, "shared_cache": sharedCache, "needs_conversion": !clusterDatabaseAvailable() || !sharedCache}))
 }
 
 func clusterDatabaseAvailable() bool {
@@ -249,7 +282,7 @@ func isClusterDatabaseDialect(dialect string) bool {
 
 // ShowClusterRemovePage confirms removal of this node only.
 func ShowClusterRemovePage(w http.ResponseWriter, r *http.Request) {
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_cluster_remove.tmpl", AdminTemplateData(r, map[string]interface{}{"title": "Remove This Node - Admin", "page": "server-cluster-remove"}))
+	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_cluster_remove.tmpl", AdminTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.remove_this_node_admin"), "page": "server-cluster-remove"}))
 }
 
 // LeaveClusterForm removes this node from shared membership and configures its next startup as standalone.
@@ -288,28 +321,26 @@ func LeaveClusterAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		RespondError(w, r, http.StatusConflict, "CLUSTER_LEAVE_FAILED", "This node could not leave the cluster")
+		RespondErrorCause(w, r, http.StatusConflict, "CLUSTER_LEAVE_FAILED", "leave cluster", err)
 		return
 	}
-	RespondSuccess(w, r, "This node was removed from the cluster; restart to create fresh local databases", map[string]any{"restart_required": true})
+	RespondSuccess(w, r, "This node was removed from the cluster; restart to create fresh local databases", serverroute.ClusterLeaveResponse{RestartRequired: true})
 }
 
 // SetClusterAPIKeyAPI stores only the hash of the global automation credential.
 func SetClusterAPIKeyAPI(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Key string `json:"key"`
-	}
+	var input serverroute.ClusterAPIKeyRequest
 	r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		RespondError(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		RespondError(w, r, http.StatusBadRequest, "INVALID_REQUEST", Translate(r, "errors.validation_failed"))
 		return
 	}
 	if err := cluster.ValidateClusterAPIKey(input.Key); err != nil {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", "Key must contain 64 to 512 printable ASCII characters")
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_ERROR", Translate(r, "errors.validation_failed"))
 		return
 	}
 	if err := cluster.StoreClusterAPIKey(r.Context(), database.GetServerStore(), input.Key); err != nil {
-		RespondError(w, r, http.StatusInternalServerError, "PERSISTENCE_ERROR", "Could not save cluster API key")
+		RespondErrorCause(w, r, http.StatusInternalServerError, "PERSISTENCE_ERROR", "store cluster API key", err)
 		return
 	}
 	logSecurityAudit(r, "cluster.api_key_set", "cluster", "")
@@ -319,7 +350,7 @@ func SetClusterAPIKeyAPI(w http.ResponseWriter, r *http.Request) {
 // RemoveClusterAPIKeyAPI removes the global automation credential.
 func RemoveClusterAPIKeyAPI(w http.ResponseWriter, r *http.Request) {
 	if err := cluster.RemoveClusterAPIKey(r.Context(), database.GetServerStore()); err != nil {
-		RespondError(w, r, http.StatusInternalServerError, "PERSISTENCE_ERROR", "Could not remove cluster API key")
+		RespondErrorCause(w, r, http.StatusInternalServerError, "PERSISTENCE_ERROR", "remove cluster API key", err)
 		return
 	}
 	logSecurityAudit(r, "cluster.api_key_removed", "cluster", "")
@@ -348,7 +379,7 @@ func hostnameOrEmpty() string {
 func GenerateClusterJoinTokenForm(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
 	if err := r.ParseForm(); err != nil {
-		middleware.RenderHTML(w, r, http.StatusBadRequest, "admin/admin_cluster_add.tmpl", AdminTemplateData(r, map[string]interface{}{"title": "Add Cluster Node - Admin", "page": "server-cluster-add", "error": "Invalid form data"}))
+		middleware.RenderHTML(w, r, http.StatusBadRequest, "admin/admin_cluster_add.tmpl", AdminTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.add_cluster_node_admin"), "page": "server-cluster-add", "error": Translate(r, "errors.setup.invalid_form_data")}))
 		return
 	}
 	createClusterJoinTokenPage(w, r)
@@ -389,26 +420,23 @@ func clearClusterJoinTokenCookie(w http.ResponseWriter, r *http.Request) {
 // GenerateClusterJoinTokenAPI issues a one-time token to an authenticated admin.
 func GenerateClusterJoinTokenAPI(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
-	var request struct {
-		Hostname string `json:"hostname"`
-		Label    string `json:"label"`
-	}
+	var request serverroute.ClusterJoinTokenRequest
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil {
-		RespondError(w, r, http.StatusBadRequest, "INVALID_BODY", "Invalid join token request")
+		RespondError(w, r, http.StatusBadRequest, "INVALID_BODY", Translate(r, "errors.validation_failed"))
 		return
 	}
 	hostname, err := cluster.NormalizeJoinHostname(request.Hostname)
 	if err != nil || len([]rune(strings.TrimSpace(request.Label))) > 80 {
-		RespondError(w, r, http.StatusUnprocessableEntity, "INVALID_HOSTNAME", "A valid join hostname is required")
+		RespondError(w, r, http.StatusUnprocessableEntity, "INVALID_HOSTNAME", Translate(r, "errors.validation_failed"))
 		return
 	}
 	label := strings.TrimSpace(request.Label)
 	token, expires, err := cluster.CreateJoinToken(r.Context(), database.GetServerStore(), AdminUsername(r), hostname, label)
 	if err != nil {
-		RespondError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Cluster joining is unavailable")
+		RespondError(w, r, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", Translate(r, "errors.common.internal_error"))
 		return
 	}
-	RespondCreated(w, r, "", "", map[string]interface{}{"token": token, "hostname": hostname, "label": label, "expires_at": expires.UTC().Format(time.RFC3339)})
+	RespondCreated(w, r, "", "", serverroute.ClusterJoinTokenResponse{Token: token, Hostname: hostname, Label: label, ExpiresAt: expires.UTC()})
 }

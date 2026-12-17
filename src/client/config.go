@@ -16,7 +16,7 @@ import (
 var invalidClientColorEnvironment sync.Once
 
 // CLIConfig represents the CLI client configuration
-// Per AI.md PART 33 lines 45267-45326: Nested YAML structure
+// Per AI.md requirements: Nested YAML structure
 type CLIConfig struct {
 	// Server connection settings
 	Server ServerConfig `yaml:"server,omitempty"`
@@ -59,7 +59,7 @@ type ClientUpdateConfig struct {
 }
 
 // ServerConfig holds server connection settings
-// Per AI.md line 45269-45279
+// Per AI.md requirements
 type ServerConfig struct {
 	Primary    string   `yaml:"primary,omitempty"`
 	Cluster    []string `yaml:"cluster,omitempty"`
@@ -71,14 +71,14 @@ type ServerConfig struct {
 }
 
 // AuthConfig holds authentication settings
-// Per AI.md line 45282-45285
+// Per AI.md requirements
 type AuthConfig struct {
 	Token     string `yaml:"token,omitempty"`
 	TokenFile string `yaml:"token_file,omitempty"`
 }
 
 // OutputConfig holds output preferences
-// Per AI.md line 45288-45294
+// Per AI.md requirements
 type OutputConfig struct {
 	Format  string `yaml:"format,omitempty"`
 	Color   string `yaml:"color,omitempty"`
@@ -89,7 +89,7 @@ type OutputConfig struct {
 }
 
 // TUIConfig holds TUI preferences
-// Per AI.md line 45297-45302
+// Per AI.md requirements
 type TUIConfig struct {
 	Enabled bool   `yaml:"enabled,omitempty"`
 	Theme   string `yaml:"theme,omitempty"`
@@ -98,7 +98,7 @@ type TUIConfig struct {
 }
 
 // LoggingConfig holds logging settings
-// Per AI.md line 45305-45310
+// Per AI.md requirements
 type LoggingConfig struct {
 	Level    string `yaml:"level,omitempty"`
 	File     string `yaml:"file,omitempty"`
@@ -107,7 +107,7 @@ type LoggingConfig struct {
 }
 
 // CacheConfig holds cache settings
-// Per AI.md line 45313-45316
+// Per AI.md requirements
 type CacheConfig struct {
 	Enabled bool   `yaml:"enabled,omitempty"`
 	TTL     string `yaml:"ttl,omitempty"`
@@ -124,7 +124,7 @@ func (c *CLIConfig) GetAPIPath() string {
 }
 
 // GetPrimaryServer returns the primary server URL
-// Per AI.md PART 33 line 45376-45395: Priority order for server resolution
+// Per AI.md requirements: Priority order for server resolution
 func (c *CLIConfig) GetPrimaryServer() string {
 	if c.resolvedServer != "" {
 		return c.resolvedServer
@@ -133,7 +133,7 @@ func (c *CLIConfig) GetPrimaryServer() string {
 }
 
 // GetAllServers returns all available servers (primary + cluster) for failover
-// Per AI.md PART 33: CLI cluster failover support
+// Per AI.md requirements: CLI cluster failover support
 func (c *CLIConfig) GetAllServers() []string {
 	servers := []string{}
 
@@ -159,7 +159,7 @@ func (c *CLIConfig) GetDefaultLocation() string {
 // projectName is defined in paths.go
 
 // DefaultConfig returns the default configuration
-// Per AI.md line 45267-45326
+// Per AI.md requirements
 func DefaultConfig() *CLIConfig {
 	return &CLIConfig{
 		Server: ServerConfig{
@@ -212,7 +212,7 @@ func TokenPath() (string, error) {
 }
 
 // checkSensitiveFilePerms checks that a file containing credentials is not
-// world- or group-readable. Per AI.md PART 33: if perms are too loose, warn
+// world- or group-readable. Per AI.md requirements: if perms are too loose, warn
 // on stderr and return an error so the caller skips using the token.
 // On Windows the mode bits are not meaningful; ACL inheritance handles access.
 func checkSensitiveFilePerms(path string) error {
@@ -235,7 +235,7 @@ func LoadConfig() (*CLIConfig, error) {
 }
 
 // LoadConfigFromProfile loads configuration from a named profile or default
-// Per AI.md PART 33 line 45181-45195: --config NAME resolves to {config_dir}/{name}.yml
+// Per AI.md requirements: --config NAME resolves to {config_dir}/{name}.yml
 func LoadConfigFromProfile(profile string) (*CLIConfig, error) {
 	configPath, err := ConfigPath()
 	if err != nil {
@@ -255,7 +255,7 @@ func LoadConfigFromProfile(profile string) (*CLIConfig, error) {
 	config := DefaultConfig()
 	config.configProfile = profile
 
-	// If config exists, load it — but check permissions first per AI.md PART 33
+	// If config exists, load it — but check permissions first per AI.md requirements
 	if _, err := os.Stat(configPath); err == nil {
 		if permErr := checkSensitiveFilePerms(configPath); permErr != nil {
 			// Permissions too loose: skip loading token from config, warn already printed
@@ -272,7 +272,7 @@ func LoadConfigFromProfile(profile string) (*CLIConfig, error) {
 		}
 	}
 
-	// Apply only the client environment variables listed in AI.md PART 33.
+	// Apply only the client environment variables listed in AI.md requirements.
 	if v := os.Getenv("WTHR_SERVER_PRIMARY"); v != "" {
 		config.Server.Primary = v
 		config.serverPrimaryFromEnvironment = true
@@ -321,7 +321,7 @@ func LoadConfigFromProfile(profile string) (*CLIConfig, error) {
 	return config, nil
 }
 
-// GetToken returns the API token using priority order per AI.md line 43367-43372
+// GetToken returns the API token using priority order per AI.md requirements
 // Priority: 1. explicit flag, 2. token-file flag, 3. project/generic env var, 4. config, 5. token file
 func GetToken(flagToken, flagTokenFile string, config *CLIConfig) string {
 	// 1. Explicit --token flag
@@ -349,7 +349,7 @@ func GetToken(flagToken, flagTokenFile string, config *CLIConfig) string {
 		return config.Auth.Token
 	}
 
-	// 5. Default token file: {config_dir}/token (check perms per AI.md PART 33)
+	// 5. Default token file: {config_dir}/token (check perms per AI.md requirements)
 	tokenPath, err := TokenPath()
 	if err == nil {
 		if checkSensitiveFilePerms(tokenPath) == nil {
@@ -600,7 +600,7 @@ func SetConfigValue(key, value string) error {
 }
 
 // parseBoolValue parses a boolean string value
-// Supports: true/false, yes/no, 1/0, on/off, enable/disable per AI.md PART 5
+// Supports: true/false, yes/no, 1/0, on/off, enable/disable per AI.md requirements
 func parseBoolValue(value string) bool {
 	v := strings.ToLower(strings.TrimSpace(value))
 	switch v {

@@ -280,6 +280,36 @@ func TestTokenAuthMiddleware_UserTokenValidatesAgainstRealSchema(t *testing.T) {
 	}
 }
 
+func TestTokenAuthMiddlewareHeadAndOptionsDoNotMutateTokenState(t *testing.T) {
+	for _, method := range []string{http.MethodHead, http.MethodOptions} {
+		t.Run(method, func(t *testing.T) {
+			serverDB, usersDB := openTokenAuthTestDBs(t)
+			if _, err := usersDB.Exec(`INSERT INTO users (id, username, email, password_hash) VALUES (71, 'probe-token-user', 'probe-token@example.com', 'argon2id$placeholder')`); err != nil {
+				t.Fatalf("insert user: %v", err)
+			}
+			created, err := (&model.TokenModelV2{Store: storeForDB(usersDB)}).CreateToken(model.OwnerTypeUser, 71, "probe", model.ScopeRead, 0)
+			if err != nil {
+				t.Fatalf("create token: %v", err)
+			}
+			handler := TokenAuthMiddleware(storeForDB(serverDB), storeForDB(usersDB))(stubOKHandler)
+			request := httptest.NewRequest(method, "/api/v1/protected", nil)
+			request.Header.Set("Authorization", "Bearer "+created.Token)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
+			}
+			var lastUsed sql.NullString
+			if err := usersDB.QueryRow(`SELECT last_used_at FROM tokens WHERE id = ?`, created.ID).Scan(&lastUsed); err != nil {
+				t.Fatalf("read token activity: %v", err)
+			}
+			if lastUsed.Valid {
+				t.Errorf("last_used_at = %q, want unchanged NULL", lastUsed.String)
+			}
+		})
+	}
+}
+
 // TestRequireAdminToken covers the admin-only gate that must sit behind
 // TokenAuthMiddleware on every admin route group. TokenAuthMiddleware accepts
 // both adm_ and usr_ tokens, so without this gate a regular user token would

@@ -2,21 +2,23 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"strconv"
+	"net/http/httptest"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
-
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 
 	"github.com/go-chi/chi/v5"
@@ -33,7 +35,6 @@ const (
 	passkeyKindLogin          = "login"
 	passkeyKindTwoFactor      = "two_factor"
 	passkeyKindRegistration   = "registration"
-	passkeyUserHandlePrefix   = "usr:"
 )
 
 var passkeyCeremonyCache = cache.New(passkeyCeremonyTTL, 30*time.Minute)
@@ -44,36 +45,42 @@ type PasskeyHandler struct {
 
 type passkeyCeremonyState struct {
 	Kind                string
+	OwnerType           string
 	UserID              int64
 	PendingSessionToken string
 	Name                string
+	RPID                string
 	SessionData         webauthn.SessionData
 }
 
-type passkeyRegistrationStartRequest struct {
-	Name            string `json:"name,omitempty"`
-	CurrentPassword string `json:"current_password"`
+type passkeyWebSessionContextKey struct{}
+
+type passkeyWebAuthMethodContextKey struct{}
+
+func isPasskeyWebSessionRequest(r *http.Request) bool {
+	webSession, _ := r.Context().Value(passkeyWebSessionContextKey{}).(bool)
+	return webSession
 }
 
-type passkeyChallengeRequest struct {
-	SessionToken string `json:"session_token"`
+func createPasskeyUserLoginResponse(db *database.Store, user *models.User, webSession bool) (*AuthLoginResponse, error) {
+	if webSession {
+		return createFullAuthSession(db, user)
+	}
+	return createFullAPIAuthToken(db, user)
 }
 
-type passkeySummary struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	CreatedAt  time.Time  `json:"created_at"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-	PendingAck bool       `json:"pending_ack,omitempty"`
-}
+type passkeyRegistrationStartRequest = route.PasskeyRegistrationStartRequest
+type passkeyChallengeRequest = route.PasskeyChallengeRequest
+type passkeySummary = route.PasskeySummary
 
 type passkeyUser struct {
 	user        *models.User
 	credentials []webauthn.Credential
+	userHandle  []byte
 }
 
 func (u *passkeyUser) WebAuthnID() []byte {
-	return []byte(fmt.Sprintf("%s%d", passkeyUserHandlePrefix, u.user.ID))
+	return append([]byte(nil), u.userHandle...)
 }
 
 func (u *passkeyUser) WebAuthnName() string {
@@ -98,49 +105,36 @@ func NewPasskeyHandler(db *database.Store) *PasskeyHandler {
 	return &PasskeyHandler{DB: db}
 }
 
-func (h *PasskeyHandler) loadWebAuthnUser(user *models.User) (*passkeyUser, error) {
+func (h *PasskeyHandler) loadWebAuthnUser(user *models.User, rpIDs ...string) (*passkeyUser, error) {
+	rpID := ""
+	if len(rpIDs) != 0 {
+		rpID = rpIDs[0]
+	} else {
+		var err error
+		rpID, err = models.DefaultPasskeyRPID()
+		if err != nil {
+			return nil, err
+		}
+	}
 	passkeyModel := &models.UserPasskeyModel{Store: h.DB}
-	credentials, err := passkeyModel.ListCredentialsByUserID(user.ID)
+	credentials, err := passkeyModel.ListCredentialsByUserIDForRPID(user.ID, rpID)
 	if err != nil {
 		return nil, err
 	}
-
-	return &passkeyUser{user: user, credentials: credentials}, nil
+	handle, err := models.EnsureWebAuthnUserHandle(h.DB, "user", user.ID, rpID)
+	if err != nil {
+		return nil, err
+	}
+	return &passkeyUser{user: user, credentials: credentials, userHandle: handle}, nil
 }
 
 func (h *PasskeyHandler) buildWebAuthn(r *http.Request) (*webauthn.WebAuthn, error) {
-	host := strings.TrimSpace(r.Host)
-	if host == "" {
-		return nil, fmt.Errorf("missing request host")
-	}
+	return buildWebAuthnFromEnvelope(passkeyEnvelopeFromRequest(r))
+}
 
-	rpID := host
-	if parsedHost, _, err := net.SplitHostPort(host); err == nil {
-		rpID = parsedHost
-	}
-	rpID = strings.TrimPrefix(strings.TrimSuffix(rpID, "]"), "[")
-
-	scheme := "http"
-	if requestUsesHTTPS(r) {
-		scheme = "https"
-	}
-
-	return webauthn.New(&webauthn.Config{
-		RPID:          rpID,
-		RPDisplayName: "Weather",
-		RPOrigins:     []string{fmt.Sprintf("%s://%s", scheme, host)},
-		AuthenticatorSelection: protocol.AuthenticatorSelection{
-			UserVerification: protocol.VerificationRequired,
-		},
-		Timeouts: webauthn.TimeoutsConfig{
-			Login: webauthn.TimeoutConfig{
-				Enforce: true,
-			},
-			Registration: webauthn.TimeoutConfig{
-				Enforce: true,
-			},
-		},
-	})
+func passkeyRequestRPID(r *http.Request) (string, error) {
+	_, rpID, err := passkeyOriginParts(passkeyEnvelopeFromRequest(r))
+	return rpID, err
 }
 
 func setPasskeyCeremonyCookie(w http.ResponseWriter, r *http.Request, token string, ttl time.Duration) {
@@ -217,20 +211,6 @@ func hasControlCharacters(value string) bool {
 	return false
 }
 
-func parsePasskeyUserHandle(userHandle []byte) (int64, error) {
-	raw := string(userHandle)
-	if !strings.HasPrefix(raw, passkeyUserHandlePrefix) {
-		return 0, fmt.Errorf("invalid user handle")
-	}
-
-	userID, err := strconv.ParseInt(strings.TrimPrefix(raw, passkeyUserHandlePrefix), 10, 64)
-	if err != nil || userID <= 0 {
-		return 0, fmt.Errorf("invalid user handle")
-	}
-
-	return userID, nil
-}
-
 func cloneRequestWithBody(r *http.Request, body []byte) *http.Request {
 	req := r.Clone(r.Context())
 	req.Body = io.NopCloser(bytes.NewReader(body))
@@ -238,33 +218,23 @@ func cloneRequestWithBody(r *http.Request, body []byte) *http.Request {
 	return req
 }
 
-func (h *PasskeyHandler) passkeyLookup(rawID []byte, userHandle []byte) (webauthn.User, error) {
-	userID, err := parsePasskeyUserHandle(userHandle)
+func (h *PasskeyHandler) passkeyLookupForRP(rawID []byte, rpID string) (webauthn.User, error) {
+	ownerType, ownerID, err := models.FindPasskeyCredentialOwner(h.DB, rpID, rawID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("credential not found")
 	}
-
-	userModel := &models.UserModel{Store: h.DB}
-	user, err := userModel.GetByID(userID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load user")
-	}
-	if err := validateAuthUser(user); err != nil {
-		return nil, err
-	}
-
-	waUser, err := h.loadWebAuthnUser(user)
-	if err != nil {
-		return nil, err
-	}
-
-	for _, credential := range waUser.credentials {
-		if bytes.Equal(credential.ID, rawID) {
-			return waUser, nil
+	if ownerType == "admin" {
+		admin, err := (&models.AdminModel{Store: h.DB}).GetByID(ownerID)
+		if err != nil || admin == nil || !admin.IsActive {
+			return nil, fmt.Errorf("credential not found")
 		}
+		return loadWebAuthnAdminUser(h.DB, admin, rpID)
 	}
-
-	return nil, fmt.Errorf("credential not found")
+	user, err := (&models.UserModel{Store: h.DB}).GetByID(ownerID)
+	if err != nil || validateAuthUser(user) != nil {
+		return nil, fmt.Errorf("credential not found")
+	}
+	return h.loadWebAuthnUser(user, rpID)
 }
 
 // @Summary List passkeys
@@ -278,18 +248,18 @@ func (h *PasskeyHandler) passkeyLookup(rawID []byte, userHandle []byte) (webauth
 func (h *PasskeyHandler) ListPasskeys(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetCurrentUser(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.not_authenticated")})
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.not_authenticated")
 		return
 	}
 
 	passkeyModel := &models.UserPasskeyModel{Store: h.DB}
 	passkeys, err := passkeyModel.ListByUserID(user.ID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_load_passkeys")})
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_load_passkeys")
 		return
 	}
 
-	summaries := make([]passkeySummary, 0, len(passkeys))
+	summaries := make([]route.PasskeySummary, 0, len(passkeys))
 	for _, passkey := range passkeys {
 		summaries = append(summaries, passkeySummary{
 			ID:         passkey.ID,
@@ -300,10 +270,7 @@ func (h *PasskeyHandler) ListPasskeys(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":       true,
-		"passkeys": summaries,
-	})
+	writeJSON(w, http.StatusOK, route.PasskeyListResponse{Passkeys: summaries})
 }
 
 // AcknowledgeRecoveryKeys activates the pending passkey after the user confirms
@@ -311,7 +278,7 @@ func (h *PasskeyHandler) ListPasskeys(w http.ResponseWriter, r *http.Request) {
 func (h *PasskeyHandler) AcknowledgeRecoveryKeys(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetCurrentUser(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.not_authenticated")})
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.not_authenticated")
 		return
 	}
 	var acknowledgementID string
@@ -324,30 +291,27 @@ func (h *PasskeyHandler) AcknowledgeRecoveryKeys(w http.ResponseWriter, r *http.
 		acknowledgementID = strings.TrimSpace(r.FormValue("acknowledgement_id"))
 		acknowledged = r.FormValue("acknowledged") == "true" || r.FormValue("acknowledged") == "on"
 	} else {
-		var req struct {
-			AcknowledgementID string `json:"acknowledgement_id"`
-			Acknowledged      bool   `json:"acknowledged"`
-		}
+		var req route.PasskeyRecoveryAcknowledgeRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+			writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
 			return
 		}
 		acknowledgementID = strings.TrimSpace(req.AcknowledgementID)
 		acknowledged = req.Acknowledged
 	}
 	if !acknowledged {
-		writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "error": "Recovery key acknowledgement is required"})
+		writeTranslatedAPIError(w, r, http.StatusConflict, "errors.server.recovery_key_acknowledgement_is_required")
 		return
 	}
 	if err := models.AcknowledgePendingUserMFA(h.DB, user.ID, acknowledgementID); err != nil {
-		writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "error": "Invalid or expired acknowledgement"})
+		writeTranslatedAPIError(w, r, http.StatusConflict, "errors.server.invalid_or_expired_acknowledgement")
 		return
 	}
 	if isPasskeyFormRequest(r) {
 		http.Redirect(w, r, "/users/security", http.StatusSeeOther)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "status": "active"})
+	writeJSON(w, http.StatusOK, route.PasskeyRecoveryAcknowledgeResponse{Status: "active"})
 }
 
 // StartPasskeyRegistration begins a single-use WebAuthn challenge bound to
@@ -356,7 +320,7 @@ func (h *PasskeyHandler) AcknowledgeRecoveryKeys(w http.ResponseWriter, r *http.
 func (h *PasskeyHandler) StartPasskeyRegistration(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetCurrentUser(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.not_authenticated")})
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.not_authenticated")
 		return
 	}
 	var req passkeyRegistrationStartRequest
@@ -368,7 +332,7 @@ func (h *PasskeyHandler) StartPasskeyRegistration(w http.ResponseWriter, r *http
 		req.CurrentPassword = strings.TrimSpace(r.FormValue("current_password"))
 		req.Name = strings.TrimSpace(r.FormValue("name"))
 	} else if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
 		return
 	}
 	h.startPasskeyRegistration(w, r, user, req)
@@ -376,40 +340,44 @@ func (h *PasskeyHandler) StartPasskeyRegistration(w http.ResponseWriter, r *http
 
 func (h *PasskeyHandler) startPasskeyRegistration(w http.ResponseWriter, r *http.Request, user *models.User, req passkeyRegistrationStartRequest) {
 	if strings.TrimSpace(req.CurrentPassword) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.name_and_password_are_required")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.name_and_password_are_required")
 		return
 	}
 
 	userModel := &models.UserModel{Store: h.DB}
 	if !userModel.CheckPassword(user, req.CurrentPassword) {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_password")})
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.invalid_password")
 		return
 	}
 	invalidateUserPasskeyRegistration(user.ID)
 	if err := models.CancelPendingUserTOTP(h.DB, user.ID); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_load_passkeys")})
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_load_passkeys")
 		return
 	}
 	if err := models.CancelPendingUserPasskey(h.DB, user.ID); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_load_passkeys")})
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_load_passkeys")
 		return
 	}
 
-	waUser, err := h.loadWebAuthnUser(user)
+	rpID, err := passkeyRequestRPID(r)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_load_passkeys")})
+		writePasskeyError(w, r, http.StatusBadRequest, err)
+		return
+	}
+	wa, err := h.buildWebAuthn(r)
+	if err != nil {
+		writePasskeyError(w, r, http.StatusBadRequest, err)
+		return
+	}
+	waUser, err := h.loadWebAuthnUser(user, rpID)
+	if err != nil {
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_load_passkeys")
 		return
 	}
 
 	exclusions := make([]protocol.CredentialDescriptor, 0, len(waUser.credentials))
 	for _, credential := range waUser.credentials {
 		exclusions = append(exclusions, credential.Descriptor())
-	}
-
-	wa, err := h.buildWebAuthn(r)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_initialize_passkeys")})
-		return
 	}
 
 	options, sessionData, err := wa.BeginRegistration(
@@ -428,20 +396,18 @@ func (h *PasskeyHandler) startPasskeyRegistration(w http.ResponseWriter, r *http
 
 	challengeID, err := storePasskeyCeremonyState(w, r, &passkeyCeremonyState{
 		Kind:        passkeyKindRegistration,
+		OwnerType:   models.OwnerTypeUser,
 		UserID:      user.ID,
+		RPID:        rpID,
 		Name:        req.Name,
 		SessionData: *sessionData,
 	})
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_start_registration")})
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_start_registration")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":           true,
-		"challenge_id": challengeID,
-		"options":      options,
-	})
+	writeJSON(w, http.StatusOK, route.PasskeyRegistrationStartResponse{ChallengeID: challengeID, Options: options})
 }
 
 // CompletePasskeyRegistration consumes the ceremony challenge and stores a
@@ -449,7 +415,7 @@ func (h *PasskeyHandler) startPasskeyRegistration(w http.ResponseWriter, r *http
 func (h *PasskeyHandler) CompletePasskeyRegistration(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetCurrentUser(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.not_authenticated")})
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.not_authenticated")
 		return
 	}
 	var req struct {
@@ -466,11 +432,11 @@ func (h *PasskeyHandler) CompletePasskeyRegistration(w http.ResponseWriter, r *h
 		req.Name = strings.TrimSpace(r.FormValue("name"))
 		req.Credential = json.RawMessage(r.FormValue("credential"))
 	} else if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
 		return
 	}
 	if strings.TrimSpace(req.ChallengeID) == "" || len(req.Credential) == 0 || !json.Valid(req.Credential) || strings.TrimSpace(req.Name) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
 		return
 	}
 	h.finishPasskeyRegistration(w, r, user, req.ChallengeID, req.Name, req.Credential)
@@ -482,16 +448,17 @@ func (h *PasskeyHandler) finishPasskeyRegistration(w http.ResponseWriter, r *htt
 		writePasskeyError(w, r, http.StatusBadRequest, err)
 		return
 	}
-	if state.Kind != passkeyKindRegistration || state.UserID != user.ID {
+	rpID, rpErr := passkeyRequestRPID(r)
+	if rpErr != nil || state.Kind != passkeyKindRegistration || state.OwnerType != models.OwnerTypeUser || state.UserID != user.ID || state.RPID != rpID {
 		consumePasskeyCeremonyToken(token, state)
 		clearPasskeyCeremonyCookie(w, r)
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_registration_session")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_registration_session")
 		return
 	}
 	if challengeID != "" && subtle.ConstantTimeCompare([]byte(token), []byte(challengeID)) != 1 {
 		consumePasskeyCeremonyToken(token, state)
 		clearPasskeyCeremonyCookie(w, r)
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_registration_session")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_registration_session")
 		return
 	}
 	consumePasskeyCeremonyToken(token, state)
@@ -501,19 +468,19 @@ func (h *PasskeyHandler) finishPasskeyRegistration(w http.ResponseWriter, r *htt
 	}
 	name = strings.TrimSpace(name)
 	if name == "" || len([]rune(name)) > 64 || hasControlCharacters(name) {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_name")})
+		writeTranslatedAPIError(w, r, http.StatusUnprocessableEntity, "errors.passkey.invalid_name")
 		return
 	}
 
-	waUser, err := h.loadWebAuthnUser(user)
+	waUser, err := h.loadWebAuthnUser(user, rpID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_load_passkeys")})
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_load_passkeys")
 		return
 	}
 
 	wa, err := h.buildWebAuthn(r)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_initialize_passkeys")})
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_initialize_passkeys")
 		return
 	}
 
@@ -526,19 +493,18 @@ func (h *PasskeyHandler) finishPasskeyRegistration(w http.ResponseWriter, r *htt
 	}
 
 	passkeyModel := &models.UserPasskeyModel{Store: h.DB}
-	passkey, recoveryKeys, acknowledgementID, err := passkeyModel.CreatePendingUserPasskey(user.ID, name, credential)
+	passkey, recoveryKeys, acknowledgementID, err := passkeyModel.CreatePendingUserPasskeyForRPID(user.ID, name, rpID, credential)
 	if err != nil {
 		writePasskeyError(w, r, http.StatusBadRequest, err)
 		return
 	}
 
-	response := map[string]interface{}{
-		"ok":                 true,
-		"message":            Translate(r, "success.auth.passkey_registered"),
-		"status":             "pending_ack",
-		"recovery_keys":      recoveryKeys,
-		"acknowledgement_id": acknowledgementID,
-		"passkey": passkeySummary{
+	response := route.PasskeyRegistrationCompleteResponse{
+		Message:           Translate(r, "success.auth.passkey_registered"),
+		Status:            "pending_ack",
+		RecoveryKeys:      recoveryKeys,
+		AcknowledgementID: acknowledgementID,
+		Passkey: route.PasskeySummary{
 			ID:         passkey.ID,
 			Name:       passkey.Name,
 			CreatedAt:  passkey.CreatedAt,
@@ -562,7 +528,7 @@ func (h *PasskeyHandler) finishPasskeyRegistration(w http.ResponseWriter, r *htt
 func (h *PasskeyHandler) DeletePasskey(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetCurrentUser(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.not_authenticated")})
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.not_authenticated")
 		return
 	}
 	var currentPassword string
@@ -593,7 +559,7 @@ func (h *PasskeyHandler) DeletePasskey(w http.ResponseWriter, r *http.Request) {
 
 	passkeyID := strings.TrimSpace(chi.URLParam(r, "passkey_id"))
 	if _, err := uuid.Parse(passkeyID); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_passkey_id")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_passkey_id")
 		return
 	}
 
@@ -615,75 +581,102 @@ func (h *PasskeyHandler) DeletePasskey(w http.ResponseWriter, r *http.Request) {
 }
 
 // @Summary Begin passkey auth challenge
-// @Description Start WebAuthn authentication ceremony (login via passkey).
+// @Description Start a passwordless passkey login challenge or continue a password login with its single-use partial_token.
 // @Tags Auth
 // @Accept json
 // @Produce json
-// @Param body body object false "Optional username hint"
+// @Param body body route.PasskeyChallengeRequest false "Optional partial token for passkey MFA after password login"
 // @Success 200 {object} map[string]interface{} "WebAuthn request options"
 // @Failure 500 {object} map[string]interface{} "Server error"
 // @Router /api/v1/server/auth/passkey/challenge [post]
 func (h *PasskeyHandler) BeginPasskeyChallenge(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/server/auth/passkey/challenge" {
+		if !middleware.ValidateCSRFRequest(r) {
+			http.Error(w, Translate(r, "errors.forbidden"), http.StatusForbidden)
+			return
+		}
+	}
 	var req passkeyChallengeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !strings.Contains(err.Error(), "EOF") {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
 		return
 	}
+	if r.URL.Path == "/server/auth/passkey/challenge" && strings.TrimSpace(req.PartialToken) == "" {
+		if partialCookie, cookieErr := r.Cookie(authPartialSessionCookieName); cookieErr == nil {
+			req.PartialToken = partialCookie.Value
+		}
+	}
 
+	rpID, err := passkeyRequestRPID(r)
+	if err != nil {
+		writePasskeyError(w, r, http.StatusBadRequest, err)
+		return
+	}
 	wa, err := h.buildWebAuthn(r)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_initialize_passkeys")})
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_initialize_passkeys")
 		return
 	}
 
-	if strings.TrimSpace(req.SessionToken) != "" {
-		pendingSession, err := loadPendingTwoFactorSession(h.DB, req.SessionToken)
+	if strings.TrimSpace(req.PartialToken) != "" {
+		partial, err := (&models.PartialSessionModel{Store: h.DB}).Get(req.PartialToken)
 		if err != nil {
 			writePasskeyError(w, r, http.StatusUnauthorized, err)
 			return
 		}
-
-		userModel := &models.UserModel{Store: h.DB}
-		user, err := userModel.GetByID(int64(pendingSession.UserID))
-		if err != nil {
-			writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_session_token")})
+		var owner webauthn.User
+		var ownerErr error
+		switch partial.OwnerType {
+		case models.OwnerTypeUser:
+			user, loadErr := (&models.UserModel{Store: h.DB}).GetByID(partial.OwnerID)
+			if loadErr != nil || validateAuthUser(user) != nil {
+				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.invalid_session_token")
+				return
+			}
+			owner, ownerErr = h.loadWebAuthnUser(user, rpID)
+		case models.OwnerTypeAdmin:
+			_, allowed := adminMFASettings()
+			if !allowed["passkeys"] {
+				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.invalid_session_token")
+				return
+			}
+			admin, loadErr := (&models.AdminModel{Store: h.DB}).GetByID(partial.OwnerID)
+			if loadErr != nil || admin == nil || !admin.IsActive {
+				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.invalid_session_token")
+				return
+			}
+			owner, ownerErr = loadWebAuthnAdminUser(h.DB, admin, rpID)
+		default:
+			ownerErr = fmt.Errorf("invalid partial-session owner")
+		}
+		if ownerErr != nil {
+			writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_load_passkeys")
 			return
 		}
-		if err := validateAuthUser(user); err != nil {
-			writePasskeyError(w, r, http.StatusUnauthorized, err)
+		if len(owner.WebAuthnCredentials()) == 0 {
+			writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.no_passkeys_registered")
 			return
 		}
-
-		waUser, err := h.loadWebAuthnUser(user)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_load_passkeys")})
-			return
-		}
-		if len(waUser.credentials) == 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.no_passkeys_registered")})
-			return
-		}
-
-		options, sessionData, err := wa.BeginLogin(waUser, webauthn.WithUserVerification(protocol.VerificationRequired))
+		options, sessionData, err := wa.BeginLogin(owner, webauthn.WithUserVerification(protocol.VerificationRequired))
 		if err != nil {
 			writePasskeyError(w, r, http.StatusBadRequest, err)
 			return
 		}
 
-		if _, err := storePasskeyCeremonyState(w, r, &passkeyCeremonyState{
+		challengeID, err := issuePasskeyCeremonyToken(&passkeyCeremonyState{
 			Kind:                passkeyKindTwoFactor,
-			UserID:              user.ID,
-			PendingSessionToken: pendingSession.ID,
+			OwnerType:           partial.OwnerType,
+			UserID:              partial.OwnerID,
+			RPID:                rpID,
+			PendingSessionToken: req.PartialToken,
 			SessionData:         *sessionData,
-		}); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_start_challenge")})
+		})
+		if err != nil {
+			writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_start_challenge")
 			return
 		}
 
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"ok":      true,
-			"options": options,
-		})
+		writeJSON(w, http.StatusOK, route.PasskeyChallengeResponse{Options: options, ChallengeID: challengeID})
 		return
 	}
 
@@ -693,45 +686,59 @@ func (h *PasskeyHandler) BeginPasskeyChallenge(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	if _, err := storePasskeyCeremonyState(w, r, &passkeyCeremonyState{
+	challengeID, err := issuePasskeyCeremonyToken(&passkeyCeremonyState{
 		Kind:        passkeyKindLogin,
+		RPID:        rpID,
 		SessionData: *sessionData,
-	}); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_start_challenge")})
+	})
+	if err != nil {
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_start_challenge")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":      true,
-		"options": options,
-	})
+	writeJSON(w, http.StatusOK, route.PasskeyChallengeResponse{Options: options, ChallengeID: challengeID})
 }
 
 // @Summary Verify passkey auth
-// @Description Complete WebAuthn authentication ceremony and return a session token.
+// @Description Complete WebAuthn authentication and return the resolved account's 24-hour login Bearer token.
 // @Tags Auth
 // @Accept json
 // @Produce json
-// @Success 200 {object} map[string]interface{} "Session token returned"
+// @Param body body route.PasskeyVerifyRequest true "Challenge ID and WebAuthn assertion"
+// @Success 200 {object} map[string]interface{} "24-hour login Bearer token returned in data.token"
 // @Failure 400 {object} map[string]interface{} "Bad request"
 // @Failure 401 {object} map[string]interface{} "Verification failed"
 // @Router /api/v1/server/auth/passkey/verify [post]
 func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
-	if err != nil || len(body) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_request_body")})
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request route.PasskeyVerifyRequest
+	if err := decoder.Decode(&request); err != nil || strings.TrimSpace(request.ChallengeID) == "" || len(request.Credential) == 0 || !json.Valid(request.Credential) {
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
 		return
 	}
-
-	state, token, err := loadPasskeyCeremonyState(r)
+	var trailing interface{}
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_request_body")
+		return
+	}
+	body := request.Credential
+	token := strings.TrimSpace(request.ChallengeID)
+	state, err := loadPasskeyCeremonyByToken(token)
 	if err != nil {
-		writePasskeyError(w, r, http.StatusBadRequest, err)
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.server.passkey_sign_in_failed")
+		return
+	}
+	rpID, rpErr := passkeyRequestRPID(r)
+	if rpErr != nil || state.RPID != rpID {
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.server.passkey_sign_in_failed")
 		return
 	}
 
 	wa, err := h.buildWebAuthn(r)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_initialize_passkeys")})
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_initialize_passkeys")
 		return
 	}
 
@@ -740,6 +747,7 @@ func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 
 	var (
 		user       *models.User
+		admin      *models.Admin
 		credential *webauthn.Credential
 		response   *AuthLoginResponse
 	)
@@ -752,26 +760,73 @@ func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		waResolvedUser, resolvedCredential, validateErr := wa.ValidatePasskeyLogin(h.passkeyLookup, state.SessionData, parsed)
+		waResolvedUser, resolvedCredential, validateErr := wa.ValidatePasskeyLogin(func(rawID, userHandle []byte) (webauthn.User, error) {
+			return h.passkeyLookupForRP(rawID, rpID)
+		}, state.SessionData, parsed)
 		if validateErr != nil {
 			writePasskeyError(w, r, http.StatusUnauthorized, validateErr)
 			return
 		}
 
-		resolvedUser, ok := waResolvedUser.(*passkeyUser)
-		if !ok {
-			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_resolve_user")})
+		credential = resolvedCredential
+		switch resolvedOwner := waResolvedUser.(type) {
+		case *passkeyUser:
+			user = resolvedOwner.user
+			response, err = createPasskeyUserLoginResponse(h.DB, user, isPasskeyWebSessionRequest(r))
+		case *adminPasskeyUser:
+			admin = resolvedOwner.admin
+			if required, _ := adminMFASettings(); required {
+				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.server.reauthentication_required")
+				return
+			}
+			response, err = createFullAPIAdminToken(h.DB, admin)
+		default:
+			writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_resolve_user")
 			return
 		}
-
-		user = resolvedUser.user
-		credential = resolvedCredential
-		response, err = createFullAuthSession(h.DB, user)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_create_session")})
+			writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_create_session")
 			return
 		}
 	case passkeyKindTwoFactor:
+		if state.OwnerType == models.OwnerTypeAdmin {
+			_, allowed := adminMFASettings()
+			if !allowed["passkeys"] {
+				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.invalid_session_token")
+				return
+			}
+			partial, partialErr := (&models.PartialSessionModel{Store: h.DB}).Get(state.PendingSessionToken)
+			if partialErr != nil || partial.OwnerType != models.OwnerTypeAdmin || partial.OwnerID != state.UserID {
+				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.invalid_session_token")
+				return
+			}
+			if isPasskeyWebSessionRequest(r) {
+				if authMethod, ok := r.Context().Value(passkeyWebAuthMethodContextKey{}).(*string); ok && authMethod != nil {
+					*authMethod = partial.Source
+				}
+			}
+			admin, adminErr := (&models.AdminModel{Store: h.DB}).GetByID(partial.OwnerID)
+			if adminErr != nil || admin == nil || !admin.IsActive {
+				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.invalid_session_token")
+				return
+			}
+			waAdmin, loadErr := loadWebAuthnAdminUser(h.DB, admin, rpID)
+			if loadErr != nil {
+				writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_load_passkeys")
+				return
+			}
+			credential, err = wa.FinishLogin(waAdmin, state.SessionData, cloneRequestWithBody(r, body))
+			if err != nil {
+				writePasskeyError(w, r, http.StatusUnauthorized, err)
+				return
+			}
+			response, err = completePasskeyTwoFactorAdminAPILogin(h.DB, partial, admin)
+			if err != nil {
+				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.invalid_session_token")
+				return
+			}
+			break
+		}
 		pendingSession, sessionErr := loadPendingTwoFactorSession(h.DB, state.PendingSessionToken)
 		if sessionErr != nil {
 			writePasskeyError(w, r, http.StatusUnauthorized, sessionErr)
@@ -780,7 +835,7 @@ func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 
 		user, err = userModel.GetByID(int64(pendingSession.UserID))
 		if err != nil {
-			writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_session_token")})
+			writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.invalid_session_token")
 			return
 		}
 		if err := validateAuthUser(user); err != nil {
@@ -788,9 +843,9 @@ func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		waUser, loadErr := h.loadWebAuthnUser(user)
+		waUser, loadErr := h.loadWebAuthnUser(user, rpID)
 		if loadErr != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_load_passkeys")})
+			writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_load_passkeys")
 			return
 		}
 
@@ -799,33 +854,185 @@ func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 			writePasskeyError(w, r, http.StatusUnauthorized, err)
 			return
 		}
-
-		response, err = createFullAuthSession(h.DB, user)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_create_session")})
+		if err := passkeyModel.UpdateCredentialForRPID(user.ID, rpID, credential); err != nil {
+			writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_update_passkey")
 			return
 		}
 
-		sessionModel := &models.SessionModel{Store: h.DB}
-		_ = sessionModel.DeleteSession(pendingSession.ID)
+		if isPasskeyWebSessionRequest(r) {
+			response, err = completePasskeyTwoFactorSession(h.DB, pendingSession, user, attachSAMLMappingAfterTwoFactor)
+		} else {
+			response, err = completePasskeyTwoFactorAPILogin(h.DB, pendingSession, user)
+		}
+		if err != nil {
+			writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_create_session")
+			return
+		}
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.invalid_session")})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "errors.passkey.invalid_session")
 		return
 	}
 
-	if err := passkeyModel.UpdateCredential(user.ID, credential); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": Translate(r, "errors.passkey.failed_to_update_passkey")})
-		return
+	if state.Kind == passkeyKindLogin && user != nil {
+		if err := passkeyModel.UpdateCredentialForRPID(user.ID, rpID, credential); err != nil {
+			if response.LoginTokenID > 0 {
+				_ = (&models.TokenModelV2{Store: h.DB}).DeleteToken(response.LoginTokenID, models.OwnerTypeUser, user.ID)
+			} else {
+				_ = (&models.SessionModel{Store: h.DB}).DeleteSession(response.Token)
+			}
+			writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_update_passkey")
+			return
+		}
 	}
 
-	_ = userModel.UpdateLastLogin(user.ID, util.TrustedGetClientIP(r))
+	if user != nil {
+		_ = userModel.UpdateLastLogin(user.ID, util.TrustedGetClientIP(r))
+	} else if admin != nil {
+		_ = (&models.AdminModel{Store: h.DB}).UpdateLastLogin(admin.ID)
+		if err := (&models.AdminPasskeyModel{Store: h.DB}).UpdateCredentialForRPID(admin.ID, rpID, credential); err != nil {
+			if response.LoginTokenID > 0 {
+				_ = (&models.TokenModelV2{Store: h.DB}).DeleteToken(response.LoginTokenID, models.OwnerTypeAdmin, admin.ID)
+			}
+			writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_update_passkey")
+			return
+		}
+	}
 	passkeyCeremonyCache.Delete(token)
-	clearPasskeyCeremonyCookie(w, r)
-	setUserSessionCookie(w, r, response.Token, *response.ExpiresAt)
+	writeJSON(w, http.StatusOK, response)
+}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":      true,
-		"message": Translate(r, "success.passkey.authentication_successful"),
-		"result":  response,
-	})
+func (h *PasskeyHandler) VerifyPasskeyWeb(w http.ResponseWriter, r *http.Request) {
+	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": Translate(r, "errors.server.passkey_sign_in_failed")})
+		return
+	}
+	if !middleware.ValidateCSRFRequest(r) {
+		http.Error(w, Translate(r, "errors.forbidden"), http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request route.PasskeyVerifyRequest
+	if err := decoder.Decode(&request); err != nil || strings.TrimSpace(request.ChallengeID) == "" || len(request.Credential) == 0 || !json.Valid(request.Credential) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": Translate(r, "errors.server.passkey_sign_in_failed")})
+		return
+	}
+	var trailing interface{}
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": Translate(r, "errors.server.passkey_sign_in_failed")})
+		return
+	}
+	apiBody, err := json.Marshal(request)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": Translate(r, "errors.server.passkey_sign_in_failed")})
+		return
+	}
+	authMethod := "password"
+	apiRequest := cloneRequestWithBody(r, apiBody)
+	apiRequest.Header.Set("Content-Type", "application/json")
+	apiContext := context.WithValue(apiRequest.Context(), passkeyWebSessionContextKey{}, true)
+	apiContext = context.WithValue(apiContext, passkeyWebAuthMethodContextKey{}, &authMethod)
+	apiRequest = apiRequest.WithContext(apiContext)
+	recorder := httptest.NewRecorder()
+	h.VerifyPasskey(recorder, apiRequest)
+	if recorder.Code != http.StatusOK {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": Translate(r, "errors.server.passkey_sign_in_failed")})
+		return
+	}
+	var envelope struct {
+		OK   bool                    `json:"ok"`
+		Data route.AuthLoginResponse `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &envelope); err != nil || !envelope.OK {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": Translate(r, "errors.server.passkey_sign_in_failed")})
+		return
+	}
+	if envelope.Data.ExpiresAt == nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": Translate(r, "errors.server.passkey_sign_in_failed")})
+		return
+	}
+	redirect := envelope.Data.Redirect
+	if summary := envelope.Data.User; summary != nil && summary.Role == "server_admin" {
+		duration := middleware.SessionSettingsFor(middleware.SessionAccountAdmin).MaxAge
+		sessions := &models.AdminSessionModel{Store: database.GetServerStore()}
+		session, err := sessions.CreateSessionWithAuthMethod(summary.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration, "local", authMethod)
+		if err != nil {
+			_ = (&models.TokenModelV2{Store: h.DB}).DeleteTokenByValue(envelope.Data.Token, models.OwnerTypeAdmin, summary.ID)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": Translate(r, "errors.passkey.failed_to_create_session")})
+			return
+		}
+		if err := (&models.TokenModelV2{Store: h.DB}).DeleteTokenByValue(envelope.Data.Token, models.OwnerTypeAdmin, summary.ID); err != nil {
+			_ = sessions.DeleteSession(session.SessionID)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": Translate(r, "errors.passkey.failed_to_create_session")})
+			return
+		}
+		cfg := config.GetGlobalConfig()
+		if cfg == nil {
+			_ = sessions.DeleteSession(session.SessionID)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": Translate(r, "errors.passkey.failed_to_create_session")})
+			return
+		}
+		http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountAdmin, session.SessionID, duration))
+		redirect = "/server/" + cfg.GetAdminPath()
+	} else {
+		setUserSessionCookie(w, r, envelope.Data.Token, *envelope.Data.ExpiresAt)
+		if redirect == "" {
+			redirect = "/users/dashboard"
+		}
+	}
+	clearPasskeyCeremonyCookie(w, r)
+	clearAuthPartialSessionCookie(w, r)
+	writeJSON(w, http.StatusOK, map[string]string{"redirect": redirect})
+}
+
+func completePasskeyTwoFactorSession(db *database.Store, pending *models.Session, user *models.User, attachMapping func(*database.Store, *models.Session, string) error) (*AuthLoginResponse, error) {
+	source, _ := pending.Data["session_source"].(string)
+	response, err := createFullAuthSession(db, user, source)
+	if err != nil {
+		return nil, err
+	}
+	sessions := &models.SessionModel{Store: db}
+	if err := attachMapping(db, pending, response.Token); err != nil {
+		if rollbackErr := sessions.DeleteSession(response.Token); rollbackErr != nil {
+			return nil, errors.Join(fmt.Errorf("failed to attach external session mapping: %w", err), fmt.Errorf("failed to revoke new session: %w", rollbackErr))
+		}
+		return nil, fmt.Errorf("failed to attach external session mapping: %w", err)
+	}
+	if err := consumePendingTwoFactorSession(db, pending); err != nil {
+		if rollbackErr := sessions.DeleteSession(response.Token); rollbackErr != nil {
+			return nil, errors.Join(fmt.Errorf("failed to consume pending session: %w", err), fmt.Errorf("failed to revoke new session: %w", rollbackErr))
+		}
+		return nil, fmt.Errorf("failed to consume pending session: %w", err)
+	}
+	return response, nil
+}
+
+func completePasskeyTwoFactorAPILogin(db *database.Store, pending *models.Session, user *models.User) (*AuthLoginResponse, error) {
+	response, err := createFullAPIAuthToken(db, user)
+	if err != nil {
+		return nil, err
+	}
+	if err := consumePendingTwoFactorSession(db, pending); err != nil {
+		if rollbackErr := (&models.TokenModelV2{Store: db}).DeleteToken(response.LoginTokenID, models.OwnerTypeUser, user.ID); rollbackErr != nil {
+			return nil, errors.Join(fmt.Errorf("failed to consume pending session: %w", err), fmt.Errorf("failed to revoke new login token: %w", rollbackErr))
+		}
+		return nil, fmt.Errorf("failed to consume pending session: %w", err)
+	}
+	return response, nil
+}
+
+func completePasskeyTwoFactorAdminAPILogin(db *database.Store, partial *models.PartialSession, admin *models.Admin) (*AuthLoginResponse, error) {
+	response, err := createFullAPIAdminToken(db, admin)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := (&models.PartialSessionModel{Store: db}).Consume(partial.Token); err != nil {
+		if rollbackErr := (&models.TokenModelV2{Store: db}).DeleteToken(response.LoginTokenID, models.OwnerTypeAdmin, admin.ID); rollbackErr != nil {
+			return nil, errors.Join(fmt.Errorf("failed to consume partial session: %w", err), fmt.Errorf("failed to revoke new login token: %w", rollbackErr))
+		}
+		return nil, fmt.Errorf("failed to consume partial session: %w", err)
+	}
+	adminPendingSessionCache.Delete(partial.Token)
+	return response, nil
 }

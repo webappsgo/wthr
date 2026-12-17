@@ -3,6 +3,7 @@ package util
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -20,13 +21,15 @@ func writeTreeFile(t *testing.T, path string, mode os.FileMode) {
 }
 
 // TestEnforcePrivatePathsFixesAWorldReadableTree builds the tree at 0755/0644 and asserts
-// every private path ends 0700/0600, tor/site and server.yml included (AI.md PART 8).
+// every private path ends 0700/0600, tor/site and server.yml included (AI.md requirements).
 func TestEnforcePrivatePathsFixesAWorldReadableTree(t *testing.T) {
 	config := t.TempDir()
 	data := t.TempDir()
 
 	files := []string{
 		filepath.Join(config, "server.yml"),
+		filepath.Join(config, "secrets.yml"),
+		filepath.Join(config, "server.d", "10-extra.yml"),
 		filepath.Join(config, "yaml.d", "10-extra.yml"),
 		filepath.Join(config, "ssl", "local", "host", "cert.pem"),
 		filepath.Join(config, "tor", "torrc"),
@@ -38,7 +41,7 @@ func TestEnforcePrivatePathsFixesAWorldReadableTree(t *testing.T) {
 		writeTreeFile(t, file, 0o644)
 	}
 	for _, dir := range []string{
-		filepath.Join(config, "yaml.d"), filepath.Join(config, "ssl"), filepath.Join(config, "tor"),
+		filepath.Join(config, "server.d"), filepath.Join(config, "yaml.d"), filepath.Join(config, "ssl"), filepath.Join(config, "tor"),
 		filepath.Join(config, "i2p"), filepath.Join(data, "security"), filepath.Join(data, "tor"),
 		filepath.Join(data, "tor", "site"),
 	} {
@@ -113,5 +116,36 @@ func TestEnforcePrivatePathsDoesNotFollowSymlinks(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o644 {
 		t.Errorf("a file behind a symlink was changed to %o", info.Mode().Perm())
+	}
+}
+
+func TestWindowsPrivateACLArgumentsRestrictAccess(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		directory bool
+		inherit   string
+	}{
+		{name: "directory", directory: true, inherit: "(OI)(CI)F"},
+		{name: "file", directory: false, inherit: "F"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			args := windowsPrivateACLArgs(`C:\ProgramData\webappsgo\wthr\server.yml`, test.directory)
+			joined := strings.Join(args, " ")
+			for _, expected := range []string{
+				`C:\ProgramData\webappsgo\wthr\server.yml`,
+				"/inheritance:r",
+				"/grant:r",
+				"NT SERVICE\\wthr:" + test.inherit,
+				"NT AUTHORITY\\SYSTEM:" + test.inherit,
+				"BUILTIN\\Administrators:" + test.inherit,
+			} {
+				if !strings.Contains(joined, expected) {
+					t.Errorf("ACL arguments %q do not include %q", joined, expected)
+				}
+			}
+			if strings.Contains(joined, `BUILTIN\Users`) {
+				t.Fatalf("ACL arguments retain broad Users access: %q", joined)
+			}
+		})
 	}
 }

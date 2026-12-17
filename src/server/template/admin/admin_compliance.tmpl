@@ -1,22 +1,24 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $path := .admin_path -}}
 <div class="page-admin">
-  <header class="page-header"><h1 class="page-title">Compliance</h1><p class="admin-page-intro">Implementation checklist and incident response. Scores describe implemented controls; they are not a certification.</p></header>
+  <header class="page-header"><h1 class="page-title">{{t .server.Lang "admin.compliance.page_title"}}</h1><p class="page-lead">{{t .server.Lang "admin.compliance.intro"}}</p></header>
   {{template "flash" .}}
-  <section class="admin-section" aria-labelledby="standards-heading">
-    <h2 id="standards-heading">Enabled standards</h2>
-    <ul class="grid">
-      {{range .standards}}<li class="section-card"><h3>{{.Name}}</h3><p>{{if .Enabled}}Enabled{{else}}Disabled{{end}}</p><form method="post" action="{{$path}}/compliance/standards"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><input type="hidden" name="standard" value="{{.ID}}"><input type="hidden" name="enabled" value="{{if .Enabled}}false{{else}}true{{end}}"><button class="btn btn-secondary" type="submit">{{if .Enabled}}Disable{{else}}Enable{{end}}</button></form></li>{{end}}
-    </ul>
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{t .server.Lang .form_error}}</p>{{end}}
+  <section class="section-card" aria-labelledby="standards-heading">
+    <h2 id="standards-heading" class="section-card-title">{{t .server.Lang "admin.compliance.enabled_standards"}}</h2>
+    {{if .standards}}<ul class="grid">
+      {{range .standards}}<li><h3><code>{{t $.server.Lang (printf "admin.compliance.standard.%s" .ID)}}</code></h3><p>{{if .Enabled}}{{t $.server.Lang "admin.dashboard.enabled_word"}}{{else}}{{t $.server.Lang "admin.common.disabled"}}{{end}}</p><form method="post" action="{{path (printf "%s/compliance/standards" $path)}}"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><input type="hidden" name="standard" value="{{.ID}}"><input type="hidden" name="enabled" value="{{if and $.form_active (eq $.form_standard .ID)}}{{$.form_enabled}}{{else if .Enabled}}false{{else}}true{{end}}"><button class="btn btn-secondary" type="submit">{{if .Enabled}}{{t $.server.Lang "admin.channels.op_disable"}}{{else}}{{t $.server.Lang "admin.channels.op_enable"}}{{end}}</button></form></li>{{end}}
+    </ul>{{else}}<div class="empty-state"><p class="empty-state-icon" aria-hidden="true">&#128737;</p><h3 class="empty-state-title">{{t .server.Lang "admin.compliance.enabled_standards"}}</h3><p class="empty-state-message">{{t .server.Lang "admin.backup.compliance_required"}}</p></div>{{end}}
   </section>
-  <section class="admin-section" aria-labelledby="assessment-heading">
-    <h2 id="assessment-heading">Control assessment</h2>
-    {{range .assessment}}{{if .Enabled}}<section class="section-card"><h3>{{.Standard}} — score {{if .Score}}{{.Score}}%{{else}}not scored{{end}}</h3><ul>{{range .Controls}}<li><strong>{{.Requirement}}</strong>: {{.Status}} <small>Evidence: {{.Evidence}}</small></li>{{end}}</ul>{{if .Findings}}<h4>Findings</h4><ul>{{range .Findings}}<li>{{.Severity}} — {{.ControlID}}: {{.Remediation}}</li>{{end}}</ul>{{end}}</section>{{end}}{{end}}
+  <section class="section-card" aria-labelledby="assessment-heading">
+    <h2 id="assessment-heading" class="section-card-title">{{t .server.Lang "admin.compliance.assessment"}}</h2>
+    {{$hasAssessment := false}}
+    {{range .assessment}}{{if .Enabled}}{{$hasAssessment = true}}<article class="stack"><h3><code>{{t $.server.Lang (printf "admin.compliance.standard.%s" .Standard)}}</code></h3>{{if .Score}}<p><strong>{{t $.server.Lang "admin.compliance.score_label"}}</strong> {{.Score}}%</p>{{else}}<p>{{t $.server.Lang "admin.compliance.not_scored"}}</p>{{end}}<ul>{{range .Controls}}<li><strong>{{.Requirement}}</strong>: {{if eq .Status "pass"}}{{t $.server.Lang "admin.compliance.control_status.pass"}}{{else if eq .Status "partial"}}{{t $.server.Lang "admin.compliance.control_status.partial"}}{{else if eq .Status "fail"}}{{t $.server.Lang "admin.compliance.control_status.fail"}}{{else if eq .Status "not_assessed"}}{{t $.server.Lang "admin.compliance.control_status.not_assessed"}}{{else if eq .Status "operator"}}{{t $.server.Lang "admin.compliance.control_status.operator"}}{{else if eq .Status "not_applicable"}}{{t $.server.Lang "admin.compliance.control_status.not_applicable"}}{{else}}{{t $.server.Lang "admin.compliance.control_status.not_assessed"}}{{end}} <small>{{t $.server.Lang "admin.compliance.evidence"}}: {{.Evidence}}</small></li>{{end}}</ul>{{if .Findings}}<h4>{{t $.server.Lang "admin.compliance.findings"}}</h4><ul>{{range .Findings}}<li>{{if eq .Severity "high"}}{{t $.server.Lang "admin.compliance.severity.high"}}{{else}}{{t $.server.Lang "admin.compliance.severity.medium"}}{{end}} — <code>{{.ControlID}}</code>: {{.Remediation}}</li>{{end}}</ul>{{end}}</article>{{end}}{{end}}
+    {{if not $hasAssessment}}<div class="empty-state"><p class="empty-state-icon" aria-hidden="true">&#128737;</p><h3 class="empty-state-title">{{t .server.Lang "admin.compliance.assessment_empty_title"}}</h3><p class="empty-state-message">{{t .server.Lang "admin.compliance.assessment_empty_message"}}</p><a class="btn btn-secondary" href="#standards-heading">{{t .server.Lang "admin.compliance.enabled_standards"}}</a></div>{{end}}
   </section>
-  <section class="admin-section" aria-labelledby="report-heading">
-    <h2 id="report-heading">Reports</h2><form method="post" action="{{$path}}/compliance/report"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><label for="report-standard">Standard</label><select id="report-standard" name="standard"><option value="">All enabled standards</option>{{range .standards}}{{if .Enabled}}<option value="{{.ID}}">{{.Name}}</option>{{end}}{{end}}</select><button class="btn btn-primary" type="submit">Generate report</button></form>
+  <section class="section-card stack" aria-labelledby="report-heading">
+    <h2 id="report-heading" class="section-card-title">{{t .server.Lang "admin.compliance.reports"}}</h2><form method="post" action="{{path (printf "%s/compliance/report" $path)}}" class="stack"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><div class="form-group"><label class="form-group-label" for="report-standard">{{t .server.Lang "admin.compliance.standard"}}</label><select id="report-standard" name="standard" class="input"><option value="" {{if and .form_active (eq .form_standard "")}}selected{{end}}>{{t $.server.Lang "admin.compliance.all_enabled"}}</option>{{range .standards}}{{if .Enabled}}<option value="{{.ID}}" {{if eq $.form_standard .ID}}selected{{end}}>{{t $.server.Lang (printf "admin.compliance.standard.%s" .ID)}}</option>{{end}}{{end}}</select></div><button class="btn btn-primary" type="submit">{{t .server.Lang "admin.compliance.generate_report"}}</button></form>
   </section>
-  <section class="admin-section" aria-labelledby="breach-heading"><h2 id="breach-heading">Breach management</h2><p><a class="btn btn-secondary" href="{{$path}}/compliance/breaches">View breach history</a></p><p>{{len .breaches}} recorded breaches</p></section>
+  <section class="section-card" aria-labelledby="breach-heading"><h2 id="breach-heading" class="section-card-title">{{t .server.Lang "admin.compliance.breach_management"}}</h2><p><a class="btn btn-secondary" href="{{path (printf "%s/compliance/breaches" $path)}}">{{t .server.Lang "admin.compliance.history_link"}}</a></p><p>{{tf .server.Lang "admin.compliance.recorded_breaches" "count" (printf "%d" (len .breaches))}}</p></section>
 </div>
-{{template "admin_footer" .}}
+{{end}}

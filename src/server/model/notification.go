@@ -858,7 +858,7 @@ func (m *AdminNotificationModel) scanUnexpiredNotifications(rows *sql.Rows, now 
 type NotificationPreferencesModel struct {
 	UserStore *database.Store
 	// UserDB is the users.db handle holding both user_notification_preferences and
-	// admin_notification_preferences (Server Admins live in users.db, AI.md PART 12)
+	// admin_notification_preferences (Server Admins live in users.db, AI.md requirements)
 	testUserDB *sql.DB
 }
 
@@ -882,7 +882,7 @@ func (m *NotificationPreferencesModel) getUserDB() *database.Store {
 func (m *NotificationPreferencesModel) GetUserPreferences(userID int) (*NotificationPreferences, error) {
 	prefs := &NotificationPreferences{
 		UserID: &userID,
-		// Defaults per TEMPLATE.md Part 25
+		// Defaults per AI.md requirements
 		EnableToast:          true,
 		EnableBanner:         true,
 		EnableCenter:         true,
@@ -947,7 +947,7 @@ func (m *NotificationPreferencesModel) UpdateUserPreferences(userID int, prefs *
 func (m *NotificationPreferencesModel) GetAdminPreferences(adminID int) (*NotificationPreferences, error) {
 	prefs := &NotificationPreferences{
 		AdminID: &adminID,
-		// Defaults per TEMPLATE.md Part 25
+		// Defaults per AI.md requirements
 		EnableToast:          true,
 		EnableBanner:         true,
 		EnableCenter:         true,

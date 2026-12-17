@@ -1,4 +1,4 @@
-// Package service provides LDAP authentication per AI.md PART 11.
+// Package service provides LDAP authentication per AI.md requirements.
 package service
 
 import (
@@ -19,24 +19,26 @@ import (
 
 // LDAPConfig holds LDAP connection settings read from the accounts.yml area file.
 type LDAPConfig struct {
-	Enabled           bool              `json:"enabled"`
-	AutoRegister      bool              `json:"auto_register"`
-	Name              string            `json:"name"`
-	DisplayName       string            `json:"display_name"`
-	Server            string            `json:"server"`
-	Port              int               `json:"port"`
-	TLSMode           string            `json:"tls_mode"`
-	BindDN            string            `json:"bind_dn"`
-	BindPass          string            `json:"-"`
-	BaseDN            string            `json:"base_dn"`
-	UserFilter        string            `json:"user_filter"`
-	UsernameAttribute string            `json:"username_attribute"`
-	EmailAttribute    string            `json:"email_attribute"`
-	NameAttribute     string            `json:"name_attribute"`
-	GroupsAttribute   string            `json:"groups_attribute"`
-	UniqueIDAttribute string            `json:"unique_id_attribute"`
-	AdminGroups       []string          `json:"admin_groups"`
-	AttributeMapping  map[string]string `json:"attribute_mapping,omitempty"`
+	Enabled            bool                   `json:"enabled"`
+	AutoRegister       bool                   `json:"auto_register"`
+	Name               string                 `json:"name"`
+	DisplayName        string                 `json:"display_name"`
+	Server             string                 `json:"server"`
+	Port               int                    `json:"port"`
+	TLSMode            string                 `json:"tls_mode"`
+	BindDN             string                 `json:"bind_dn"`
+	BindPass           string                 `json:"-"`
+	BaseDN             string                 `json:"base_dn"`
+	UserFilter         string                 `json:"user_filter"`
+	UsernameAttribute  string                 `json:"username_attribute"`
+	EmailAttribute     string                 `json:"email_attribute"`
+	NameAttribute      string                 `json:"name_attribute"`
+	GroupsAttribute    string                 `json:"groups_attribute"`
+	UniqueIDAttribute  string                 `json:"unique_id_attribute"`
+	AdminGroups        []string               `json:"admin_groups"`
+	RoleMapping        map[string][]string    `json:"role_mapping"`
+	UsernameResolution OIDCUsernameResolution `json:"username_resolution"`
+	AttributeMapping   map[string]string      `json:"attribute_mapping,omitempty"`
 }
 
 // LDAPProviderTestResult contains only safe connection-test details.
@@ -154,8 +156,23 @@ func (s *LDAPService) ProviderConfigs() []LDAPConfig {
 	if raw == "" || json.Unmarshal([]byte(raw), &providers) != nil {
 		return nil
 	}
+	var stored []map[string]json.RawMessage
+	_ = json.Unmarshal([]byte(raw), &stored)
 	validProviders := make([]LDAPConfig, 0, len(providers))
-	for _, provider := range providers {
+	for i, provider := range providers {
+		if i >= len(stored) || stored[i]["enabled"] == nil {
+			provider.Enabled = true
+		}
+		if provider.UsernameResolution.Mode == "" {
+			provider.UsernameResolution.Mode = "prompt_on_first_login"
+		}
+		if provider.UsernameResolution.AllowCustomOnFirstLogin == nil {
+			allow := true
+			provider.UsernameResolution.AllowCustomOnFirstLogin = &allow
+		}
+		if provider.RoleMapping == nil {
+			provider.RoleMapping = map[string][]string{}
+		}
 		if !validLDAPProviderName(provider.Name) {
 			continue
 		}

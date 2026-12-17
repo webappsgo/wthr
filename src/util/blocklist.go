@@ -4,7 +4,7 @@ import (
 	"strings"
 )
 
-// UsernameBlocklist contains reserved usernames per AI.md PART 34
+// UsernameBlocklist contains reserved usernames per AI.md requirements
 // This list prevents users from registering common system usernames, admin terms,
 // and potentially confusing identifiers
 var UsernameBlocklist = []string{
@@ -96,13 +96,13 @@ var UsernameBlocklist = []string{
 	"wthr", "webappsgo",
 }
 
-// Critical terms that block substrings per AI.md PART 34
+// Critical terms that block substrings per AI.md requirements
 // These terms are blocked even if they appear anywhere in the username
 var criticalSubstringTerms = []string{
 	"admin", "root", "system", "mod", "official", "verified",
 }
 
-// IsUsernameBlocked checks if a username (email local part) is on the blocklist per AI.md PART 22
+// IsUsernameBlocked checks if a username (email local part) is on the blocklist per AI.md requirements
 // Returns true if the username is blocked, false otherwise
 func IsUsernameBlocked(email string) bool {
 	// Extract username from email (everything before @)
@@ -126,7 +126,7 @@ func IsUsernameBlocked(email string) bool {
 		}
 	}
 
-	// Check for critical terms as substrings per AI.md PART 34
+	// Check for critical terms as substrings per AI.md requirements
 	// Block usernames containing "admin", "root", "system", "mod", "official", "verified"
 	for _, critical := range criticalSubstringTerms {
 		if strings.Contains(username, critical) {

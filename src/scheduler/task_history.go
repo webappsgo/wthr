@@ -170,8 +170,8 @@ func (s *Scheduler) GetTaskStats(taskName string) (total, success, errors int, e
 	err = database.QueryRowContext(context.Background(), database.GetServerStore(), database.TimeoutSimpleSelect, `
 		SELECT
 			COUNT(*) as total,
-			SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as success,
-			SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) as errors
+			COALESCE(SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END), 0) as success,
+			COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0) as errors
 		FROM scheduler_history
 		WHERE task_id = ?
 	`, taskName).Scan(&total, &success, &errors)
@@ -205,11 +205,17 @@ func (s *Scheduler) GetAllTaskInfo() ([]TaskInfo, error) {
 		task.mu.Unlock()
 
 		// Get last run from database
-		lastRun, _ := s.GetLastTaskRun(task.Name)
+		lastRun, err := s.GetLastTaskRun(task.Name)
+		if err != nil {
+			return nil, fmt.Errorf("get last run for scheduler task %q: %w", task.Name, err)
+		}
 		taskInfo.LastRun = lastRun
 
 		// Get stats
-		total, success, errors, _ := s.GetTaskStats(task.Name)
+		total, success, errors, err := s.GetTaskStats(task.Name)
+		if err != nil {
+			return nil, fmt.Errorf("get statistics for scheduler task %q: %w", task.Name, err)
+		}
 		taskInfo.RunCount = total
 		taskInfo.SuccessCount = success
 		taskInfo.ErrorCount = errors

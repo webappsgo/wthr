@@ -106,7 +106,7 @@ func TestSetThemeCookie(t *testing.T) {
 }
 
 func TestSetThemeCookieSkipsGPCRequest(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/theme", nil)
+	req := httptest.NewRequest(http.MethodPost, "/server/preferences", nil)
 	req.Header.Set("Sec-GPC", "1")
 	rec := httptest.NewRecorder()
 	SetThemeCookie(rec, req, "light")
@@ -135,65 +135,7 @@ func TestThemeClass(t *testing.T) {
 	}
 }
 
-func TestSetThemeHandler(t *testing.T) {
-	t.Run("invalid theme is rejected", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/theme?theme=bogus", nil)
-		SetThemeHandler(rec, req)
-
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("SetThemeHandler() status = %d, want %d", rec.Code, http.StatusBadRequest)
-		}
-	})
-
-	t.Run("valid theme sets cookie and redirects to root by default", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/theme?theme=light", nil)
-		SetThemeHandler(rec, req)
-
-		if rec.Code != http.StatusSeeOther {
-			t.Fatalf("SetThemeHandler() status = %d, want %d", rec.Code, http.StatusSeeOther)
-		}
-		if loc := rec.Header().Get("Location"); loc != "/" {
-			t.Fatalf("SetThemeHandler() Location = %q, want %q", loc, "/")
-		}
-		if len(rec.Result().Cookies()) != 1 {
-			t.Fatalf("SetThemeHandler() cookies = %+v, want exactly one", rec.Result().Cookies())
-		}
-	})
-
-	t.Run("same-site path redirect is honored", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/theme?theme=light&redirect=/settings", nil)
-		SetThemeHandler(rec, req)
-
-		if loc := rec.Header().Get("Location"); loc != "/settings" {
-			t.Fatalf("SetThemeHandler() Location = %q, want %q", loc, "/settings")
-		}
-	})
-
-	t.Run("protocol-relative redirect is rejected as an open-redirect vector", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/theme?theme=light&redirect=//evil.com", nil)
-		SetThemeHandler(rec, req)
-
-		if loc := rec.Header().Get("Location"); loc != "/" {
-			t.Fatalf("SetThemeHandler() Location = %q, want %q (open redirect rejected)", loc, "/")
-		}
-	})
-
-	t.Run("backslash redirect is rejected as an open-redirect vector", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, `/theme?theme=light&redirect=/\evil.com`, nil)
-		SetThemeHandler(rec, req)
-
-		if loc := rec.Header().Get("Location"); loc != "/" {
-			t.Fatalf("SetThemeHandler() Location = %q, want %q (open redirect rejected)", loc, "/")
-		}
-	})
-}
-
-// TestNextTheme locks the AI.md PART 16 toggle cycle dark -> light -> auto ->
+// TestNextTheme locks the AI.md requirements toggle cycle dark -> light -> auto ->
 // dark, including full wraparound, so a repeated click keeps cycling instead
 // of resubmitting a fixed value.
 func TestNextTheme(t *testing.T) {

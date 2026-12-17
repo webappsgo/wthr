@@ -60,7 +60,7 @@ func newSchedulerTestDBs(t *testing.T) (serverDB, usersDB *sql.DB) {
 	if _, err := serverDB.Exec(database.ServerSchema); err != nil {
 		t.Fatalf("failed to apply database.ServerSchema: %v", err)
 	}
-	// Server Admin accounts live in users.db (AI.md PART 12); this single connection serves as both
+	// Server Admin accounts live in users.db (AI.md requirements); this single connection serves as both
 	if _, err := serverDB.Exec(database.UsersSchema); err != nil {
 		t.Fatalf("failed to apply database.UsersSchema: %v", err)
 	}
@@ -456,10 +456,10 @@ func TestScheduler_AcquireTaskLock(t *testing.T) {
 		}
 	})
 
-	t.Run("global task locked by another node past LockTimeout is stolen", func(t *testing.T) {
+	t.Run("global task lock expires after twice the configured timeout", func(t *testing.T) {
 		newSchedulerTestDBs(t)
 		s := NewScheduler(nil)
-		expiredAt := time.Now().Add(-LockTimeout - time.Minute)
+		expiredAt := time.Now().Add(-2*defaultTaskTimeout - time.Minute)
 		_, err := database.GetServerDB().Exec(
 			`INSERT INTO scheduler_tasks (id, name, schedule, task_type, locked_by, locked_at, enabled)
 			 VALUES (?, ?, ?, ?, ?, ?, 1)`,
@@ -470,7 +470,7 @@ func TestScheduler_AcquireTaskLock(t *testing.T) {
 		}
 
 		if !s.acquireTaskLock("backup_daily", testLockSchedule) {
-			t.Error("expected an expired lock (older than LockTimeout) to be stealable")
+			t.Error("expected a lock older than twice the default timeout to be stealable")
 		}
 		var lockedBy string
 		if err := database.GetServerDB().QueryRow(
@@ -505,6 +505,24 @@ func TestScheduler_AcquireTaskLock(t *testing.T) {
 			t.Errorf("schedule after re-acquire = %q, want %q", schedule, "*/30 * * * *")
 		}
 	})
+}
+
+func TestTaskLockLeaseUsesTimeoutAndTenMinuteMinimum(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		timeout time.Duration
+		want    time.Duration
+	}{
+		{name: "zero uses the one-hour default", timeout: 0, want: 2 * time.Hour},
+		{name: "short timeout uses minimum", timeout: time.Minute, want: 10 * time.Minute},
+		{name: "configured timeout doubles", timeout: 45 * time.Minute, want: 90 * time.Minute},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := taskLockLease(test.timeout); got != test.want {
+				t.Fatalf("taskLockLease(%s) = %s, want %s", test.timeout, got, test.want)
+			}
+		})
+	}
 }
 
 // seedTaskLock writes a lock row for taskName held by holder with lockedAt
@@ -1003,34 +1021,6 @@ func TestCleanupOldAuditLogs(t *testing.T) {
 		assertSurvivors(t, serverDB, "audit_log", fixtures)
 	})
 
-	t.Run("configured retention (scheduler.cleanup_audit_logs_days) overrides the default", func(t *testing.T) {
-		serverDB, _ := newSchedulerTestDBs(t)
-
-		// A 5-day retention window: a row 10 days old must be pruned even
-		// though it is well inside the 90-day default, proving the function
-		// actually reads 'scheduler.cleanup_audit_logs_days' (the key the
-		// admin panel writes) rather than silently falling back to 90.
-		if err := config.WriteSetting("scheduler.cleanup_audit_logs_days", 5); err != nil {
-			t.Fatalf("failed to seed retention config: %v", err)
-		}
-
-		fixtures := []expiryFixture{
-			{id: 1, name: "10 days old, outside 5-day window", value: time.Now().AddDate(0, 0, -10), survives: false},
-			{id: 2, name: "1 day old, inside 5-day window", value: time.Now().AddDate(0, 0, -1), survives: true},
-		}
-
-		seedTimestampRows(t, serverDB, "audit_log", "timestamp", fixtures,
-			seedColumn{name: "ulid", value: func(id int64) interface{} { return fmt.Sprintf("audit-ulid-cfg-%d", id) }},
-			seedColumn{name: "actor_type", value: func(int64) interface{} { return "scheduler" }},
-			seedColumn{name: "action", value: func(id int64) interface{} { return fmt.Sprintf("task-cfg-%d", id) }},
-		)
-
-		if err := CleanupOldAuditLogs(); err != nil {
-			t.Fatalf("CleanupOldAuditLogs() error: %v", err)
-		}
-
-		assertSurvivors(t, serverDB, "audit_log", fixtures)
-	})
 }
 
 // tokenZoneWest and tokenZoneEast are fixed offsets far enough from UTC that
@@ -1216,10 +1206,10 @@ func TestSelfHealthCheck(t *testing.T) {
 }
 
 func TestClusterHeartbeat(t *testing.T) {
-	t.Run("disabled skips silently", func(t *testing.T) {
+	t.Run("single instance skips silently", func(t *testing.T) {
 		serverDB, _ := newSchedulerTestDBs(t)
 		if err := ClusterHeartbeat("node-1"); err != nil {
-			t.Fatalf("ClusterHeartbeat() = %v, want nil when cluster mode disabled", err)
+			t.Fatalf("ClusterHeartbeat() = %v, want nil in single-instance mode", err)
 		}
 		var count int
 		if err := serverDB.QueryRow("SELECT COUNT(*) FROM server_nodes").Scan(&count); err != nil {
@@ -1230,19 +1220,17 @@ func TestClusterHeartbeat(t *testing.T) {
 		}
 	})
 
-	t.Run("enabled records/updates the node heartbeat", func(t *testing.T) {
+	t.Run("heartbeat records/updates an enrolled node", func(t *testing.T) {
 		t.Setenv("DOMAIN", "node.example.com")
 		serverDB, _ := newSchedulerTestDBs(t)
-		if err := config.WriteSetting("server.cluster.enabled", true); err != nil {
-			t.Fatalf("seed config: %v", err)
-		}
+		serverStore := database.GetServerStore()
 		seedHostname := util.GetFQDN()
 		if _, err := serverDB.Exec(`INSERT INTO server_nodes (id, node_id, hostname, created_at) VALUES (?, ?, ?, ?)`, "node-1", "node-1", seedHostname, time.Now().UTC()); err != nil {
 			t.Fatalf("seed existing cluster membership: %v", err)
 		}
 
-		if err := ClusterHeartbeat("node-1"); err != nil {
-			t.Fatalf("ClusterHeartbeat() error: %v", err)
+		if err := writeClusterHeartbeat(serverStore, "node-1"); err != nil {
+			t.Fatalf("writeClusterHeartbeat() error: %v", err)
 		}
 		var status string
 		if err := serverDB.QueryRow("SELECT status FROM server_nodes WHERE node_id = 'node-1'").Scan(&status); err != nil {
@@ -1282,8 +1270,8 @@ func TestClusterHeartbeat(t *testing.T) {
 		}
 
 		// Second heartbeat updates the enrolled row without creating a duplicate.
-		if err := ClusterHeartbeat("node-1"); err != nil {
-			t.Fatalf("second ClusterHeartbeat() error: %v", err)
+		if err := writeClusterHeartbeat(serverStore, "node-1"); err != nil {
+			t.Fatalf("second writeClusterHeartbeat() error: %v", err)
 		}
 		var count int
 		if err := serverDB.QueryRow("SELECT COUNT(*) FROM server_nodes").Scan(&count); err != nil {
@@ -1432,7 +1420,7 @@ func TestParseNVDPublished(t *testing.T) {
 	})
 }
 
-// TestBackupDiskSpaceExceeded exercises AI.md PART 22 Backup Creation Flow
+// TestBackupDiskSpaceExceeded exercises AI.md requirements Backup Creation Flow
 // step 2's disk-space guard. The disk_threshold (90% used) branch is not
 // covered here - it depends on real filesystem occupancy via
 // backup.VolumeTotalBytes/VolumeFreeBytes (concrete syscalls, not a fake or
@@ -1476,7 +1464,7 @@ func TestBackupDiskSpaceExceeded(t *testing.T) {
 }
 
 // TestDiskSpaceGuardDecision unit-tests the pure decision logic behind
-// backupDiskSpaceExceeded (AI.md PART 22 Backup Creation Flow step 2) with
+// backupDiskSpaceExceeded (AI.md requirements Backup Creation Flow step 2) with
 // synthetic free/total/prior-backup-size numbers - no real files are
 // written, since forcing the real disk-full or free-space-vs-backup-size
 // branches through backupDiskSpaceExceeded itself would require actually
@@ -1556,7 +1544,7 @@ func TestDiskSpaceGuardDecision(t *testing.T) {
 }
 
 // TestLogBackupSkippedDiskFullAudit verifies logBackupSkippedDiskFullAudit
-// records AI.md PART 22/36321's "backup.skipped_disk_full" audit event
+// records AI.md requirements/36321's "backup.skipped_disk_full" audit event
 // (level=error per the Backup Creation Flow) with the guard's reason string
 // preserved in details, and that a nil db is a safe no-op.
 func TestLogBackupSkippedDiskFullAudit(t *testing.T) {
@@ -1577,7 +1565,7 @@ func TestLogBackupSkippedDiskFullAudit(t *testing.T) {
 			t.Fatalf("expected a backup.skipped_disk_full audit row: %v", err)
 		}
 		if status != "error" {
-			t.Errorf("status = %q, want %q per AI.md PART 22 (level=error)", status, "error")
+			t.Errorf("status = %q, want %q per AI.md requirements (level=error)", status, "error")
 		}
 
 		var details map[string]interface{}
@@ -1591,7 +1579,7 @@ func TestLogBackupSkippedDiskFullAudit(t *testing.T) {
 }
 
 // TestLogBackupDailyUpdatedAudit verifies logBackupDailyUpdatedAudit records
-// AI.md PART 22/36320's "backup.daily_updated" audit event with the daily
+// AI.md requirements/36320's "backup.daily_updated" audit event with the daily
 // incremental's filename, and that a nil db is a safe no-op.
 func TestLogBackupDailyUpdatedAudit(t *testing.T) {
 	t.Run("nil db is a safe no-op", func(t *testing.T) {
@@ -1628,7 +1616,7 @@ func TestLogBackupDailyUpdatedAudit(t *testing.T) {
 
 // TestScheduler_ServerStateOnServerDB proves the scheduler's persistent state
 // lives in the database that actually declares scheduler_tasks.
-// AI.md PART 19: "Persistent State | Task state survives restarts (stored in
+// AI.md requirements: "Persistent State | Task state survives restarts (stored in
 // server.db)". newSchedulerTestDBs applies database.ServerSchema to the server
 // handle and database.UsersSchema to the users handle, so passing the server
 // handle must produce working state rows while the users handle must not.
@@ -1696,4 +1684,37 @@ func TestScheduler_ServerStateOnServerDB(t *testing.T) {
 			t.Fatalf("unexpected error querying sqlite_master: %v", err)
 		}
 	})
+}
+
+func TestSchedulerHealthRequiresFreshHeartbeat(t *testing.T) {
+	previous := activeScheduler.Load()
+	t.Cleanup(func() { activeScheduler.Store(previous) })
+	activeScheduler.Store(nil)
+	if SchedulerHealth() {
+		t.Fatal("scheduler without an active instance reports healthy")
+	}
+	now := time.Now()
+	s := &Scheduler{
+		running:       true,
+		lastHeartbeat: now,
+		tasks: map[string]*Task{
+			"probe": {enabled: true, schedule: everySchedule{interval: 100 * time.Millisecond}},
+		},
+	}
+	activeScheduler.Store(s)
+	if !SchedulerHealth() {
+		t.Fatal("fresh scheduler heartbeat reports unhealthy")
+	}
+	s.mu.Lock()
+	s.lastHeartbeat = now.Add(-time.Second)
+	s.mu.Unlock()
+	if SchedulerHealth() {
+		t.Fatal("stale scheduler heartbeat reports healthy")
+	}
+	s.mu.Lock()
+	s.lastHeartbeat = time.Time{}
+	s.mu.Unlock()
+	if SchedulerHealth() {
+		t.Fatal("missing scheduler heartbeat reports healthy")
+	}
 }

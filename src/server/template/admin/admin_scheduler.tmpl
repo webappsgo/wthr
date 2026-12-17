@@ -1,17 +1,14 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
 {{- $csrf := .csrf_token -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.scheduler.page_title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.scheduler.intro"}}</p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.scheduler.page_title"}}</h1><p class="page-lead">{{t $lang "admin.scheduler.intro"}}</p></header>
   {{template "flash" .}}
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{t $lang .form_error}}</p>{{end}}
 
-  <section class="admin-section" aria-labelledby="scheduler-tasks-heading">
+  <section class="section-card" aria-labelledby="scheduler-tasks-heading">
     <div class="section-header">
       <h2 id="scheduler-tasks-heading" class="section-header-title">{{t $lang "admin.scheduler.task_list_heading"}}</h2>
     </div>
@@ -34,7 +31,7 @@
           {{range .tasks}}
           <tr class="admin-table-body-row">
             <th scope="row" class="admin-table-body-cell scheduler-task-name">
-              <a class="admin-table-link scheduler-task-link" href="{{$ap}}/scheduler/{{.Name}}">{{t $lang (printf "admin.scheduler.task.%s" .Name)}}</a>
+              <a class="admin-table-link scheduler-task-link" href="{{path (printf "%s/scheduler/%s" $ap (urlquery .Name))}}">{{t $lang (printf "admin.scheduler.task.%s" .Name)}}</a>
               <code class="scheduler-task-id">{{.Name}}</code>
             </th>
             <td class="admin-table-body-cell">
@@ -45,17 +42,16 @@
             <td class="admin-table-body-cell">{{if and .NextRun .Enabled}}{{.NextRun}}{{else}}{{t $lang "admin.scheduler.none"}}{{end}}</td>
             <td class="admin-table-body-cell">{{if .Global}}{{t $lang "admin.scheduler.scope_global"}}{{else}}{{t $lang "admin.scheduler.scope_local"}}{{end}}</td>
             <td class="admin-table-body-cell scheduler-actions">
-              <form method="POST" action="{{$ap}}/scheduler" class="scheduler-inline-form">
+              <form method="POST" action="{{path (printf "%s/scheduler/%s/run" $ap (urlquery .Name))}}" class="scheduler-inline-form">
                 <input type="hidden" name="csrf_token" value="{{$csrf}}">
-                <input type="hidden" name="task" value="{{.Name}}">
-                <button type="submit" name="action" value="run" class="btn btn-primary btn-sm">{{t $lang "admin.scheduler.action_run"}}</button>
-                {{if .Enabled}}
-                  {{if not .Critical}}<button type="submit" name="action" value="disable" class="btn btn-secondary btn-sm">{{t $lang "admin.scheduler.action_disable"}}</button>{{end}}
-                {{else}}
-                  <button type="submit" name="action" value="enable" class="btn btn-secondary btn-sm">{{t $lang "admin.scheduler.action_enable"}}</button>
-                {{end}}
-                <a class="btn btn-secondary btn-sm" href="{{$ap}}/scheduler/{{.Name}}">{{t $lang "admin.scheduler.action_details"}}</a>
+                <button type="submit" class="btn btn-primary btn-sm">{{t $lang "admin.scheduler.action_run"}}</button>
               </form>
+              {{if .Enabled}}
+                {{if not .Critical}}<form method="POST" action="{{path (printf "%s/scheduler/%s/disable" $ap (urlquery .Name))}}" class="scheduler-inline-form"><input type="hidden" name="csrf_token" value="{{$csrf}}"><button type="submit" class="btn btn-secondary btn-sm">{{t $lang "admin.scheduler.action_disable"}}</button></form>{{end}}
+              {{else}}
+                <form method="POST" action="{{path (printf "%s/scheduler/%s/enable" $ap (urlquery .Name))}}" class="scheduler-inline-form"><input type="hidden" name="csrf_token" value="{{$csrf}}"><button type="submit" class="btn btn-secondary btn-sm">{{t $lang "admin.scheduler.action_enable"}}</button></form>
+              {{end}}
+              <a class="btn btn-secondary btn-sm" href="{{path (printf "%s/scheduler/%s" $ap (urlquery .Name))}}">{{t $lang "admin.scheduler.action_details"}}</a>
             </td>
           </tr>
           {{end}}
@@ -72,16 +68,16 @@
     {{end}}
   </section>
 
-  <section class="admin-section" aria-labelledby="scheduler-settings-heading">
+  <section class="section-card" aria-labelledby="scheduler-settings-heading">
     <div class="section-header">
       <h2 id="scheduler-settings-heading" class="section-header-title">{{t $lang "admin.scheduler.global_settings_heading"}}</h2>
     </div>
-    <form method="POST" action="{{$ap}}/scheduler" class="stack">
+    <form method="POST" action="{{path (printf "%s/scheduler" $ap)}}" class="stack">
       <input type="hidden" name="csrf_token" value="{{$csrf}}">
       <input type="hidden" name="action" value="settings">
       <div class="form-group">
         <label for="scheduler-timezone" class="form-group-label">{{t $lang "admin.scheduler.timezone_label"}}</label>
-        <input type="text" id="scheduler-timezone" name="timezone" value="{{.timezone}}" list="scheduler-timezones" required aria-describedby="scheduler-timezone-help" class="input">
+        <input type="text" id="scheduler-timezone" name="timezone" value="{{if .form_active}}{{.form_timezone}}{{else}}{{.timezone}}{{end}}" list="scheduler-timezones" required aria-describedby="scheduler-timezone-help" class="input">
         <datalist id="scheduler-timezones">
           {{range .timezones}}<option value="{{.}}"></option>{{end}}
         </datalist>
@@ -89,10 +85,10 @@
       </div>
       <div class="form-group">
         <label for="scheduler-catch-up" class="form-group-label">{{t $lang "admin.scheduler.catch_up_window_label"}}</label>
-        <input type="text" id="scheduler-catch-up" name="catch_up_window" value="{{.catch_up}}" required aria-describedby="scheduler-catch-up-help" class="input">
+        <input type="text" id="scheduler-catch-up" name="catch_up_window" value="{{if .form_active}}{{.form_catch_up}}{{else}}{{.catch_up}}{{end}}" required aria-describedby="scheduler-catch-up-help" class="input">
         <p class="help-text" id="scheduler-catch-up-help">{{t $lang "admin.scheduler.catch_up_window_help"}}</p>
       </div>
       <button type="submit" class="btn btn-primary">{{t $lang "admin.scheduler.save_action"}}</button>
     </form>
   </section>
-{{template "admin_footer" .}}
+{{end}}

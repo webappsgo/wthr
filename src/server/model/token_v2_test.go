@@ -362,3 +362,46 @@ func TestTokenModelV2_UpdateLastUsedListDeleteRotate(t *testing.T) {
 		}
 	})
 }
+
+func TestTokenModelV2_DeleteTokenByValue(t *testing.T) {
+	db := newTokenV2UsersDB(t)
+	model := &TokenModelV2{testDB: db}
+	token, err := model.CreateToken(OwnerTypeAdmin, 7, "login", ScopeGlobal, 24*time.Hour)
+	if err != nil {
+		t.Fatalf("CreateToken() error = %v", err)
+	}
+	if err := model.DeleteTokenByValue(token.Token, OwnerTypeAdmin, 7); err != nil {
+		t.Fatalf("DeleteTokenByValue() error = %v", err)
+	}
+	if _, err := model.ValidateToken(token.Token); err == nil {
+		t.Fatal("ValidateToken() succeeded after revocation")
+	}
+}
+
+func TestTokenModelV2LoginTokensAreUniqueAndMarked(t *testing.T) {
+	db := newTokenV2UsersDB(t)
+	model := &TokenModelV2{testDB: db}
+	first, err := model.CreateToken(OwnerTypeAdmin, 7, "login", ScopeGlobal, 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := model.CreateToken(OwnerTypeAdmin, 7, "login", ScopeGlobal, 24*time.Hour)
+	if err != nil {
+		t.Fatalf("second API login token: %v", err)
+	}
+	if first.ID == second.ID || first.Name != "login" || second.Name != "login" || !first.IsLoginToken || !second.IsLoginToken {
+		t.Fatalf("login tokens = (%+v, %+v), want distinct rows marked login", first, second)
+	}
+	listed, err := model.ListTokens(OwnerTypeAdmin, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 2 {
+		t.Fatalf("listed login tokens = %d, want 2", len(listed))
+	}
+	for _, token := range listed {
+		if token.Name != "login" || !token.IsLoginToken {
+			t.Errorf("listed token = %+v, want a marked login token", token)
+		}
+	}
+}

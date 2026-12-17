@@ -36,7 +36,7 @@ var rateLimitStateStore struct {
 	overflow     bool
 }
 
-// Rate limit constants per AI.md PART 1: Security-First Design
+// Rate limit constants per AI.md requirements: Security-First Design
 const (
 	// Login attempts: 5 per 15 minutes
 	LoginRequestsPerWindow = 5
@@ -46,11 +46,11 @@ const (
 	PasswordResetRequestsPerWindow = 3
 	PasswordResetWindowDuration    = 1 * time.Hour
 
-	// API (authenticated): 100 per 1 minute per AI.md PART 1
+	// API (authenticated): 100 per 1 minute per AI.md requirements
 	APIAuthRequestsPerWindow = 100
 	APIAuthWindowDuration    = 1 * time.Minute
 
-	// API (unauthenticated): 20 per 1 minute per AI.md PART 1
+	// API (unauthenticated): 20 per 1 minute per AI.md requirements
 	APIUnauthRequestsPerWindow = 20
 	APIUnauthWindowDuration    = 1 * time.Minute
 
@@ -63,13 +63,13 @@ const (
 	FileUploadWindowDuration    = 1 * time.Hour
 
 	// Global rate limit (DDoS protection) - absolute ceiling across all
-	// request types, per AI.md PART 12's rate limit table.
+	// request types, per AI.md requirements's rate limit table.
 	GlobalRPS   = 100
 	GlobalBurst = 240
 )
 
 // rateLimitBuckets holds the effective limits for every limiter, resolved once
-// from the loaded configuration per AI.md PART 12 ("All limits are
+// from the loaded configuration per AI.md requirements ("All limits are
 // configurable under `server.rate_limit.*` in `server.yml` and via the admin
 // panel"). Classes the schema does not cover (file upload) keep their
 // PART 1 defaults.
@@ -80,6 +80,8 @@ type rateLimitBuckets struct {
 	StrictWindow       time.Duration
 	AuthFailuresLimit  int
 	AuthFailuresWindow time.Duration
+	AuthPrefixLimit    int
+	AuthGlobalLimit    int
 	ReadLimit          int
 	ReadWindow         time.Duration
 	HealthLimit        int
@@ -117,9 +119,9 @@ func resolveRateLimitBuckets() rateLimitBuckets {
 	readLimit, readWindow := bucket(limits.Read.Requests, limits.Read.Window, 120, 60)
 	healthLimit, healthWindow := bucket(limits.Health.Requests, limits.Health.Window, 120, 60)
 	writeLimit, writeWindow := bucket(limits.Write.Requests, limits.Write.Window, 10, 60)
-	loginLimit, loginWindow := bucket(limits.Auth.Login.Requests, limits.Auth.Login.Window, LoginRequestsPerWindow, 900)
-	resetLimit, resetWindow := bucket(limits.Auth.PasswordReset.Requests, limits.Auth.PasswordReset.Window, PasswordResetRequestsPerWindow, 3600)
-	regLimit, regWindow := bucket(limits.Auth.Registration.Requests, limits.Auth.Registration.Window, RegistrationRequestsPerWindow, 3600)
+	loginLimit, loginWindow := LoginRequestsPerWindow, LoginWindowDuration
+	resetLimit, resetWindow := PasswordResetRequestsPerWindow, PasswordResetWindowDuration
+	regLimit, regWindow := RegistrationRequestsPerWindow, RegistrationWindowDuration
 
 	globalLimit := limits.GlobalBurst
 	if globalLimit <= 0 {
@@ -127,6 +129,15 @@ func resolveRateLimitBuckets() rateLimitBuckets {
 	}
 	strictLimit, strictWindow := bucket(limits.Strict.Requests, limits.Strict.Window, 10, 900)
 	authFailuresLimit, authFailuresWindow := bucket(limits.AuthFailures.Requests, limits.AuthFailures.Window, 5, 900)
+	authPrefixLimit := limits.AuthFailures.PrefixRequests
+	if authPrefixLimit <= 0 {
+		authPrefixLimit = 20
+	}
+	authGlobalLimit := limits.AuthFailures.GlobalRequests
+	if authGlobalLimit <= 0 {
+		authGlobalLimit = 1000
+	}
+	fileUploadLimit, fileUploadWindow := bucket(limits.FileUpload.Requests, limits.FileUpload.Window, FileUploadRequestsPerWindow, int(FileUploadWindowDuration/time.Second))
 
 	return rateLimitBuckets{
 		GlobalLimit:        globalLimit,
@@ -135,6 +146,8 @@ func resolveRateLimitBuckets() rateLimitBuckets {
 		StrictWindow:       strictWindow,
 		AuthFailuresLimit:  authFailuresLimit,
 		AuthFailuresWindow: authFailuresWindow,
+		AuthPrefixLimit:    authPrefixLimit,
+		AuthGlobalLimit:    authGlobalLimit,
 		ReadLimit:          readLimit,
 		ReadWindow:         readWindow,
 		HealthLimit:        healthLimit,
@@ -147,8 +160,8 @@ func resolveRateLimitBuckets() rateLimitBuckets {
 		PasswordResetT:     resetWindow,
 		Registration:       regLimit,
 		RegistrationT:      regWindow,
-		FileUpload:         FileUploadRequestsPerWindow,
-		FileUploadT:        FileUploadWindowDuration,
+		FileUpload:         fileUploadLimit,
+		FileUploadT:        fileUploadWindow,
 	}
 }
 
@@ -419,7 +432,36 @@ func recordAuthenticationFailure(r *http.Request) (bool, time.Duration) {
 		weight = float64(sharedCount)
 		retryAfter = sharedRetryAfter
 	}
-	return !ok || weight >= float64(buckets.AuthFailuresLimit), retryAfter
+	locked := !ok || weight >= float64(buckets.AuthFailuresLimit)
+	globalLocked, globalRetry := recordFailureBudget(r, "failure-global", buckets.AuthGlobalLimit, buckets.AuthFailuresWindow, now)
+	if globalLocked {
+		locked = true
+		retryAfter = max(retryAfter, globalRetry)
+	}
+	if prefix := existingBearerTokenPrefix(r); prefix != "" {
+		prefixLocked, prefixRetry := recordFailureBudget(r, "failure-prefix:"+prefix, buckets.AuthPrefixLimit, buckets.AuthFailuresWindow, now)
+		if prefixLocked {
+			locked = true
+			retryAfter = max(retryAfter, prefixRetry)
+		}
+	}
+	return locked, retryAfter
+}
+
+// RecordAuthenticationFailure counts a failed credential proof at a route
+// that already has an authenticated browser or token context.
+func RecordAuthenticationFailure(r *http.Request) {
+	_, _ = recordAuthenticationFailure(r)
+}
+
+func recordFailureBudget(r *http.Request, key string, limit int, window time.Duration, now time.Time) (bool, time.Duration) {
+	state, weight, ok := recordSlidingRateLimit(rateLimitAuthFailures, key, window, now)
+	retryAfter := max(state.windowFrom.Add(window).Sub(now), 0)
+	if sharedCount, sharedRetryAfter, sharedOK := sharedRateLimitIncrement(r, rateLimitAuthFailures, key, window); sharedOK && sharedCount > int64(weight) {
+		weight = float64(sharedCount)
+		retryAfter = sharedRetryAfter
+	}
+	return !ok || weight >= float64(limit), retryAfter
 }
 
 func sharedRateLimitCount(r *http.Request, name rateLimiterName, key string, window time.Duration) (int64, time.Duration, bool) {
@@ -576,7 +618,7 @@ func StrictRateLimitMiddleware() func(http.Handler) http.Handler {
 		limitedNext := limited(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			path := strings.TrimRight(r.URL.Path, "/")
-			strictAction := (path == "/security/operator-token" || strings.HasSuffix(path, "/security/operator-token") || path == "/backup/restore" || strings.HasSuffix(path, "/backup/restore"))
+			strictAction := (path == "/security/token/regenerate" || strings.HasSuffix(path, "/security/token/regenerate") || path == "/backup/restore" || strings.HasSuffix(path, "/backup/restore"))
 			if !strictAction || (r.Method != http.MethodGet && r.Method != http.MethodPost) {
 				next.ServeHTTP(w, r)
 				return
@@ -592,13 +634,13 @@ func HealthRateLimitMiddleware() func(http.Handler) http.Handler {
 }
 
 // ReadRateLimitMiddleware applies the configured read rate limit to safe
-// requests (GET, HEAD, OPTIONS), per AI.md PART 12's Read endpoint class.
+// requests (GET, HEAD, OPTIONS), per AI.md requirements's Read endpoint class.
 func ReadRateLimitMiddleware() func(http.Handler) http.Handler {
 	return newMethodRateLimitMiddleware(rateLimitRead, http.MethodGet, http.MethodHead, http.MethodOptions)
 }
 
 // WriteRateLimitMiddleware applies the configured write rate limit to
-// mutating requests (POST, PUT, PATCH, DELETE) per AI.md PART 12; safe
+// mutating requests (POST, PUT, PATCH, DELETE) per AI.md requirements; safe
 // methods pass through to the read bucket's budget.
 func WriteRateLimitMiddleware() func(http.Handler) http.Handler {
 	return newMethodRateLimitMiddleware(rateLimitWrite, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete)

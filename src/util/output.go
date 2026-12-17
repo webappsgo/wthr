@@ -5,7 +5,7 @@ import (
 )
 
 // ColorEnabled reports whether ANSI color output should be used.
-// AI.md PART 8 mandates a single color gate shared by every binary, so this
+// AI.md requirements mandates a single color gate shared by every binary, so this
 // delegates to display.ColorEnabled rather than re-reading the environment.
 // Precedence: TTY, NO_COLOR, CLI flag, TERM, environment, config, then automatic.
 func ColorEnabled() bool {
@@ -13,7 +13,7 @@ func ColorEnabled() bool {
 }
 
 // EmojiEnabled reports whether console emoji output should be used.
-// AI.md PART 8 mandates a single emoji gate shared by every binary, so this
+// AI.md requirements mandates a single emoji gate shared by every binary, so this
 // delegates to display.EmojiEnabled rather than re-reading the environment.
 // Only console output is gated — weather icons, moon-phase glyphs, ASCII-art
 // table content, template content and API payload values are data, never gated.
@@ -28,7 +28,7 @@ func Emoji(emoji, fallback string) string {
 }
 
 // Emoji constants with fallbacks
-// AI.md PART 8: Emoji fallbacks for non-TTY, NO_COLOR, TERM=dumb, or disabled output.
+// AI.md requirements: Emoji fallbacks for non-TTY, NO_COLOR, TERM=dumb, or disabled output.
 const (
 	EmojiOK      = "✅"
 	EmojiError   = "❌"
@@ -104,7 +104,7 @@ func GetDocker() string {
 	return Emoji(EmojiDocker, PlainDocker)
 }
 
-// GetLink returns the appropriate I2P eepsite indicator per AI.md PART 32.2
+// GetLink returns the appropriate I2P eepsite indicator per AI.md requirements
 func GetLink() string {
 	return Emoji(EmojiLink, PlainLink)
 }

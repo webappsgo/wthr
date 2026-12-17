@@ -248,9 +248,45 @@ func TestAdminSessionCreateReadRoundTrip(t *testing.T) {
 	if !fetched.ExpiresAt.Equal(parsed) {
 		t.Fatalf("GetSession expires_at = %s, want %s", fetched.ExpiresAt, parsed)
 	}
+	if fetched.Source != "local" || fetched.AuthMethod != "password" {
+		t.Fatalf("default session auth = (%q, %q), want (local, password)", fetched.Source, fetched.AuthMethod)
+	}
 }
 
-// adminInviteFixture describes one row planted in admin_invites.
+func TestAdminSessionAuthMethodSeparatesOperatorSessionsFromSource(t *testing.T) {
+	serverDB := newModelServerDB(t)
+	usersDB := newModelUsersDB(t)
+	setModelGlobalDualDB(t, serverDB, usersDB)
+	model := &AdminSessionModel{testDB: serverDB}
+
+	operatorSession, err := model.CreateSessionWithAuthMethod(1, "203.0.113.11", "operator-test", time.Hour, "local", "server_token")
+	if err != nil {
+		t.Fatalf("CreateSessionWithAuthMethod: %v", err)
+	}
+	fetched, err := model.GetSession(operatorSession.SessionID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if fetched.Source != "local" || fetched.AuthMethod != "server_token" {
+		t.Fatalf("operator session auth = (%q, %q), want (local, server_token)", fetched.Source, fetched.AuthMethod)
+	}
+
+	passwordSession, err := model.CreateSession(1, "203.0.113.12", "password-test", time.Hour)
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if err := model.DeleteSessionsByAuthMethod("server_token"); err != nil {
+		t.Fatalf("DeleteSessionsByAuthMethod: %v", err)
+	}
+	if _, err := model.GetSession(operatorSession.SessionID); err == nil {
+		t.Fatal("operator-token session remained after rotation")
+	}
+	if stillActive, err := model.GetSession(passwordSession.SessionID); err != nil || stillActive.AuthMethod != "password" {
+		t.Fatalf("password session after token rotation = (%+v, %v), want active password session", stillActive, err)
+	}
+}
+
+// adminInviteFixture describes one row planted in the shared invites table.
 type adminInviteFixture struct {
 	token string
 	// storedExpiresAt is written verbatim so each case pins its on-disk layout.
@@ -260,8 +296,7 @@ type adminInviteFixture struct {
 	wantPending     bool
 }
 
-// adminInviteFixtures mirrors the session fixture set, adding the used-invite
-// case that DeleteExpiredInvites handles with a separate statement.
+// adminInviteFixtures covers live, expired, used and unparseable history rows.
 func adminInviteFixtures(now time.Time) []adminInviteFixture {
 	return []adminInviteFixture{
 		{
@@ -290,7 +325,7 @@ func adminInviteFixtures(now time.Time) []adminInviteFixture {
 			token:           "invite-used",
 			storedExpiresAt: sqlTimestamp(now.Add(time.Hour)),
 			used:            true,
-			wantSurvives:    false,
+			wantSurvives:    true,
 		},
 		{
 			token:           "invite-unparseable",
@@ -300,7 +335,7 @@ func adminInviteFixtures(now time.Time) []adminInviteFixture {
 	}
 }
 
-// insertAdminInviteFixtures plants the invite rows, writing expires_at as
+// insertAdminInviteFixtures plants invite rows, writing expires_at as
 // literal text so the stored layout is exactly what the case intends.
 func insertAdminInviteFixtures(t *testing.T, db *sql.DB, fixtures []adminInviteFixture) {
 	t.Helper()
@@ -313,21 +348,27 @@ func insertAdminInviteFixtures(t *testing.T, db *sql.DB, fixtures []adminInviteF
 			usedBy = int64(2)
 		}
 
+		status := "active"
+		useCount := 0
+		if fixture.used {
+			status = "used"
+			useCount = 1
+		}
 		_, err := db.Exec(`
-			INSERT INTO admin_invites (token, invited_email, invited_by, created_at, expires_at, used_by, used_at)
-			VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)
-		`, fixture.token, fixture.token+"@example.com", int64(1), fixture.storedExpiresAt, usedBy, usedAt)
+			INSERT INTO invites (kind, code_hash, role, max_uses, use_count, status, created_by, created_at, expires_at, used_by, used_at)
+			VALUES ('server_admin', ?, 'admin', 1, ?, ?, 1, CURRENT_TIMESTAMP, ?, ?, ?)
+		`, HashAPIToken(fixture.token), useCount, status, fixture.storedExpiresAt, usedBy, usedAt)
 		if err != nil {
 			t.Fatalf("insert admin invite fixture %q: %v", fixture.token, err)
 		}
 	}
 }
 
-// remainingAdminInviteTokens returns the sorted tokens still present.
+// remainingAdminInviteTokens returns the sorted invite hashes still present.
 func remainingAdminInviteTokens(t *testing.T, db *sql.DB) []string {
 	t.Helper()
 
-	rows, err := db.Query("SELECT token FROM admin_invites ORDER BY token")
+	rows, err := db.Query("SELECT code_hash FROM invites WHERE kind = 'server_admin' ORDER BY code_hash")
 	if err != nil {
 		t.Fatalf("query remaining admin invites: %v", err)
 	}
@@ -353,15 +394,9 @@ func remainingAdminInviteTokens(t *testing.T, db *sql.DB) []string {
 	return tokens
 }
 
-// TestAdminInviteDeleteExpiredHonorsStoredZone proves DeleteExpiredInvites
-// prunes by absolute instant while still removing used invites.
-//
-// Against the pre-fix statement
-// "DELETE FROM admin_invites WHERE datetime(expires_at) < datetime('now') OR used_at IS NOT NULL"
-// this test fails on "invite-expired-east-zone-text-reads-as-future": SQLite's
-// datetime() returns NULL for the driver's local-zone layout, so an invite that
-// expired an hour ago was never pruned and stayed redeemable forever.
-func TestAdminInviteDeleteExpiredHonorsStoredZone(t *testing.T) {
+// TestAdminInviteDeleteExpiredRetainsHistory confirms expiry cleanup no longer
+// removes shared invite rows.
+func TestAdminInviteDeleteExpiredRetainsHistory(t *testing.T) {
 	serverDB := newModelServerDB(t)
 	usersDB := newModelUsersDB(t)
 	setModelGlobalDualDB(t, serverDB, usersDB)
@@ -376,88 +411,9 @@ func TestAdminInviteDeleteExpiredHonorsStoredZone(t *testing.T) {
 
 	var want []string
 	for _, fixture := range fixtures {
-		if fixture.wantSurvives {
-			want = append(want, fixture.token)
-		}
+		want = append(want, HashAPIToken(fixture.token))
 	}
 	sort.Strings(want)
 
 	assertSameStrings(t, "surviving admin invites", remainingAdminInviteTokens(t, usersDB), want)
-}
-
-// TestAdminInviteGetPendingHonorsStoredZone proves GetPendingInvites lists an
-// invite by the instant it really expires at.
-//
-// Against the pre-fix predicate
-// "WHERE used_at IS NULL AND datetime(expires_at) > datetime('now')" this test
-// fails on "invite-live-west-zone-text-reads-as-past": the invite is valid for
-// another hour, but datetime() cannot parse its stored layout, so the admin
-// panel showed no pending invitation at all for it.
-func TestAdminInviteGetPendingHonorsStoredZone(t *testing.T) {
-	serverDB := newModelServerDB(t)
-	usersDB := newModelUsersDB(t)
-	setModelGlobalDualDB(t, serverDB, usersDB)
-
-	fixtures := adminInviteFixtures(time.Now())
-	insertAdminInviteFixtures(t, usersDB, fixtures)
-
-	model := &AdminInviteModel{testDB: usersDB}
-	invites, err := model.GetPendingInvites()
-	if err != nil {
-		t.Fatalf("GetPendingInvites: %v", err)
-	}
-
-	var got []string
-	for _, invite := range invites {
-		got = append(got, invite.Token)
-	}
-	sort.Strings(got)
-
-	var want []string
-	for _, fixture := range fixtures {
-		if fixture.wantPending {
-			want = append(want, fixture.token)
-		}
-	}
-	sort.Strings(want)
-
-	assertSameStrings(t, "pending admin invites", got, want)
-}
-
-// TestAdminInviteCreateStoresCanonicalLayout proves CreateInvite writes
-// expires_at in the one layout every reader in the project expects.
-func TestAdminInviteCreateStoresCanonicalLayout(t *testing.T) {
-	serverDB := newModelServerDB(t)
-	usersDB := newModelUsersDB(t)
-	setModelGlobalDualDB(t, serverDB, usersDB)
-
-	model := &AdminInviteModel{testDB: usersDB}
-	invite, err := model.CreateInvite("invitee@example.com", 1, 15*time.Minute)
-	if err != nil {
-		t.Fatalf("CreateInvite: %v", err)
-	}
-
-	var stored string
-	err = usersDB.QueryRow("SELECT CAST(expires_at AS TEXT) FROM admin_invites WHERE rowid = ?", invite.ID).Scan(&stored)
-	if err != nil {
-		t.Fatalf("read stored expires_at: %v", err)
-	}
-
-	parsed, err := time.Parse(sqlTimestampLayout, stored)
-	if err != nil {
-		t.Fatalf("stored expires_at %q is not canonical UTC text: %v", stored, err)
-	}
-	if want := invite.ExpiresAt.UTC().Truncate(time.Second); !parsed.Equal(want) {
-		t.Fatalf("stored expires_at = %s, want %s", parsed, want)
-	}
-
-	// The freshly created invite must be visible as pending, which only holds
-	// if the writer's layout and the reader's parser agree.
-	pending, err := model.GetPendingInvites()
-	if err != nil {
-		t.Fatalf("GetPendingInvites: %v", err)
-	}
-	if len(pending) != 1 {
-		t.Fatalf("pending invites = %d, want 1", len(pending))
-	}
 }

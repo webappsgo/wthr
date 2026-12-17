@@ -54,7 +54,7 @@ func BlocklistMiddleware(store *database.Store) func(http.Handler) http.Handler 
 }
 
 func writeIPBlockError(w http.ResponseWriter, r *http.Request) {
-	const message = "Request is blocked by the server security policy"
+	message := setupTranslate(r, "errors.forbidden")
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		if strings.Contains(r.Header.Get("Accept"), "text/plain") {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -79,7 +79,7 @@ func writeIPBlockError(w http.ResponseWriter, r *http.Request) {
 		RenderHTML(w, r, http.StatusForbidden, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{"error": message}))
 		return
 	}
-	http.Error(w, message, http.StatusForbidden)
+	http.Error(w, setupTranslate(r, "errors.forbidden"), http.StatusForbidden)
 }
 
 func ipAddressBlocked(ctx context.Context, store *database.Store, address netip.Addr) (bool, error) {

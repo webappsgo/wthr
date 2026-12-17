@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
+
+	"github.com/webappsgo/wthr/src/server/middleware"
 )
 
 func TestUserConsentHandlerUpdateIsAppendOnlyAndOwnerScoped(t *testing.T) {
@@ -82,5 +85,45 @@ func TestUserConsentHandlerImportsEncodedCookieSnapshot(t *testing.T) {
 	}
 	if imported != 3 {
 		t.Fatalf("imported rows = %d, want 3", imported)
+	}
+}
+
+func TestUserConsentPageRendersLatestHistoryAndRedirectsGuests(t *testing.T) {
+	usersDB := newTestUsersDB(t)
+	seedUserAccountRow(t, usersDB, 41, "one@example.test", "one")
+	setGlobalTestDualDB(t, newTestServerDB(t), usersDB)
+	handler := NewUserConsentHandler(storeForDB(usersDB))
+	request, response := newUSTestRequest(t, http.MethodGet, "/users/consents", nil)
+	request = withUSCurrentUser(request, 41)
+	previous := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, page string, data map[string]interface{}) {
+		w.WriteHeader(status)
+		latest, _ := data["latest"].(map[string]bool)
+		history, _ := data["history"].([]consentHistoryEntry)
+		if page != "page/user/consents.tmpl" || !latest["essential"] || !latest["preferences"] || len(history) != 2 {
+			t.Errorf("consent template data: page=%q latest=%v history=%#v", page, latest, history)
+		}
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previous })
+	if err := handler.appendConsentChoices(request.Context(), 41, map[string]bool{"essential": true, "preferences": true}, "account_update", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	handler.ShowConsentPage(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("consent page status = %d", response.Code)
+	}
+	guest, guestResponse := newUSTestRequest(t, http.MethodGet, "/users/consents", nil)
+	handler.ShowConsentPage(guestResponse, guest)
+	if guestResponse.Code != http.StatusSeeOther || guestResponse.Header().Get("Location") != "/server/auth/login" {
+		t.Fatalf("guest response = %d to %q", guestResponse.Code, guestResponse.Header().Get("Location"))
+	}
+}
+
+func TestUserConsentFormRequiresCSRF(t *testing.T) {
+	handler := NewUserConsentHandler(storeForDB(newTestUsersDB(t)))
+	request, response := newUSTestRequest(t, http.MethodPost, "/users/consents", "preferences=on")
+	handler.UpdateConsentForm(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("consent form without CSRF status = %d", response.Code)
 	}
 }

@@ -10,11 +10,14 @@ import (
 // Sentinel errors returned by the passkey ceremony helpers. Handlers map these
 // to translation keys instead of surfacing err.Error(), so no internal error
 // chain, SQL text, or WebAuthn library message ever reaches an API response
-// (AI.md PART 11 / backend-rules: never expose internal error chains).
+// (AI.md requirements / backend-rules: never expose internal error chains).
 var (
 	// ErrPasskeyMissingRequestHost is returned when the WebAuthn relying-party
 	// host cannot be resolved from the request.
 	ErrPasskeyMissingRequestHost = errors.New("missing request host")
+	// ErrPasskeyHostnameRequired is returned when the resolved URL uses an IP
+	// address, which cannot be a WebAuthn relying-party ID.
+	ErrPasskeyHostnameRequired = errors.New("passkey relying-party ID requires a hostname")
 	// ErrPasskeySessionNotFound is returned when the ceremony cookie references
 	// a session that is no longer in the in-memory ceremony cache.
 	ErrPasskeySessionNotFound = errors.New("passkey session not found")
@@ -77,7 +80,7 @@ func writePasskeyError(w http.ResponseWriter, r *http.Request, status int, err e
 	} else {
 		log.Printf("WARN: passkey request rejected (status %d): %v", status, err)
 	}
-	writeJSON(w, status, map[string]interface{}{"ok": false, "error": Translate(r, key)})
+	writeTranslatedAPIError(w, r, status, key)
 }
 
 // errPasskeyLoadKeys maps the internal "failed to ..." error strings that the
@@ -133,6 +136,7 @@ func passkeyErrorKey(err error) (string, bool) {
 		ErrPasskeyCredentialNotFound,
 		ErrPasskeyCeremonyTokenRequired,
 		ErrPasskeyMissingRequestHost,
+		ErrPasskeyHostnameRequired,
 	} {
 		if errors.Is(err, sentinel) {
 			return passkeySentinelKey(sentinel), true
@@ -180,6 +184,8 @@ func passkeySentinelKey(sentinel error) string {
 		return "errors.passkey.ceremony_token_required"
 	case ErrPasskeyMissingRequestHost:
 		return "errors.passkey.missing_request_host"
+	case ErrPasskeyHostnameRequired:
+		return "errors.passkey.hostname_required"
 	}
 	return "errors.internal_error"
 }

@@ -1,4 +1,4 @@
-// Package secret holds the project-level cryptographic secrets of AI.md PART 11
+// Package secret holds the project-level cryptographic secrets of AI.md requirements
 // "Cryptographic Keys": installation_secret, cookie_signing_key and csrf_token_secret.
 // They live in server.db (table app_secrets), are included in every backup and are
 // never logged or returned in plaintext by any API; cluster enrollment carries
@@ -12,14 +12,15 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
-	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 )
 
@@ -60,10 +61,30 @@ var ErrRotationNoQuorum = errors.New("cluster secret rotation requires a healthy
 
 // Store reads and rotates the secrets in app_secrets.
 type Store struct {
-	db    *database.Store
-	now   func() time.Time
-	mutex sync.Mutex
+	db          *database.Store
+	now         func() time.Time
+	mutex       sync.Mutex
+	clusterMode func() bool
 }
+
+// RotationIntent contains the non-secret audit context that must survive an
+// interrupted app-secret rotation.
+type RotationIntent struct {
+	Name      string `json:"name"`
+	Actor     string `json:"actor"`
+	Reason    string `json:"reason"`
+	Source    string `json:"source"`
+	StartedAt string `json:"started_at"`
+	Event     string `json:"event"`
+}
+
+// RotationAuditHook writes a completed or recovered secret-rotation audit event.
+type RotationAuditHook func(RotationIntent, bool) error
+
+var rotationAuditHook RotationAuditHook
+
+// SetRotationAuditHook configures the process audit sink for app-secret rotations.
+func SetRotationAuditHook(hook RotationAuditHook) { rotationAuditHook = hook }
 
 // NewStore returns a store over the server database.
 func NewStore(db *database.Store) *Store {
@@ -223,6 +244,10 @@ type RotateOptions struct {
 	// Rebase re-encrypts or re-bases every dependent row from the old value to the new
 	// one, eagerly. It must be safe to run again: a row already done is skipped.
 	Rebase func(oldValue, newValue []byte) error
+	Actor  string
+	Reason string
+	Source string
+	Event  string
 }
 
 // Rotate replaces a secret following the PART 11 "Rotation contract": (1) write the
@@ -242,12 +267,13 @@ func (s *Store) Rotate(name string, options RotateOptions) error {
 	}
 	var oldValue []byte
 	err = s.db.Write(context.Background(), func(tx *sql.Tx) error {
-		releaseLock, err := acquireRotationLock(context.Background(), tx, s.db, name)
+		clusterMode := s.isClusterMode()
+		releaseLock, err := acquireRotationLock(context.Background(), tx, s.db, name, clusterMode)
 		if err != nil {
 			return err
 		}
 		return rotationLockScope(releaseLock, func() error {
-			if err := verifyRotationQuorum(context.Background(), tx, name); err != nil {
+			if err := verifyRotationQuorum(context.Background(), tx, s.db, name, clusterMode); err != nil {
 				return err
 			}
 			var encoded string
@@ -280,6 +306,25 @@ func (s *Store) Rotate(name string, options RotateOptions) error {
 					return err
 				}
 			}
+			if name != CSRFTokenSecret {
+				intent := RotationIntent{Name: name, Actor: options.Actor, Reason: options.Reason, Source: options.Source, StartedAt: s.now().UTC().Format(time.RFC3339), Event: options.Event}
+				if intent.Actor == "" {
+					intent.Actor = "local"
+				}
+				if intent.Reason == "" {
+					intent.Reason = "secret rotation"
+				}
+				if intent.Source == "" {
+					intent.Source = "local"
+				}
+				encodedIntent, marshalErr := json.Marshal(intent)
+				if marshalErr != nil {
+					return marshalErr
+				}
+				if err := writeSecretTextTx(context.Background(), tx, name+"_rotation_audit", string(encodedIntent), s.timestamp()); err != nil {
+					return err
+				}
+			}
 			_, err = tx.ExecContext(context.Background(), `UPDATE app_secrets SET value = ?, version = ?, updated_at = ? WHERE name = ?`,
 				base64.StdEncoding.EncodeToString(newValue), version+1, s.timestamp(), name)
 			return err
@@ -293,7 +338,78 @@ func (s *Store) Rotate(name string, options RotateOptions) error {
 			return fmt.Errorf("rebasing rows after rotating %s: %w", name, err)
 		}
 	}
+	if err := s.finishRotationAudit(name, options.Event, false); err != nil {
+		return err
+	}
 	return nil
+}
+
+// RecoverRotationAudits emits retained rotation intents as recovered events,
+// then removes each intent only after the audit sink accepts it.
+func (s *Store) RecoverRotationAudits() error {
+	rows, err := database.QueryContext(context.Background(), s.db, database.TimeoutSimpleSelect, `SELECT name, value FROM app_secrets`)
+	if err != nil {
+		return err
+	}
+	type pendingIntent struct{ name, value string }
+	var pending []pendingIntent
+	for rows.Next() {
+		var rowName, raw string
+		if err := rows.Scan(&rowName, &raw); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if strings.HasSuffix(rowName, "_rotation_audit") {
+			pending = append(pending, pendingIntent{rowName, raw})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, row := range pending {
+		var intent RotationIntent
+		if err := json.Unmarshal([]byte(row.value), &intent); err != nil {
+			return fmt.Errorf("decode rotation audit intent %s: %w", row.name, err)
+		}
+		if err := s.finishRotationAudit(intent.Name, "", true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) finishRotationAudit(name, event string, recovered bool) error {
+	if rotationAuditHook != nil {
+		var raw string
+		if err := database.QueryRowContext(context.Background(), s.db, database.TimeoutSimpleSelect, `SELECT value FROM app_secrets WHERE name = ?`, name+"_rotation_audit").Scan(&raw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		var intent RotationIntent
+		if err := json.Unmarshal([]byte(raw), &intent); err != nil {
+			return err
+		}
+		if event != "" {
+			intent.Event = event
+		}
+		if err := rotationAuditHook(intent, recovered); err != nil {
+			return err
+		}
+	}
+	return s.remove(name + "_rotation_audit")
+}
+
+// CompleteRotationAudit emits the durable intent for a non-app-secret key
+// rotation after its key-specific rebase protocol has completed.
+func (s *Store) CompleteRotationAudit(name, event string, recovered ...bool) error {
+	wasRecovered := len(recovered) > 0 && recovered[0]
+	return s.finishRotationAudit(name, event, wasRecovered)
 }
 
 // WithRotationLock runs operation while holding the cluster-wide rotation lock and
@@ -307,7 +423,8 @@ func (s *Store) WithRotationLock(name string, operation func(*sql.Tx) error) err
 		return errors.New("secret rotation operation is required")
 	}
 	return s.db.Write(context.Background(), func(tx *sql.Tx) error {
-		releaseLock, err := acquireRotationLock(context.Background(), tx, s.db, name)
+		clusterMode := s.isClusterMode()
+		releaseLock, err := acquireRotationLock(context.Background(), tx, s.db, name, clusterMode)
 		if err != nil {
 			if errors.Is(err, ErrRotationNoQuorum) {
 				return failRotationQuorum(name, 0, 0)
@@ -315,7 +432,7 @@ func (s *Store) WithRotationLock(name string, operation func(*sql.Tx) error) err
 			return err
 		}
 		return rotationLockScope(releaseLock, func() error {
-			if err := verifyRotationQuorum(context.Background(), tx, name); err != nil {
+			if err := verifyRotationQuorum(context.Background(), tx, s.db, name, clusterMode); err != nil {
 				return err
 			}
 			return operation(tx)
@@ -345,12 +462,15 @@ func writeSecretTextTx(ctx context.Context, tx *sql.Tx, name, value, now string)
 	return err
 }
 
-func acquireRotationLock(ctx context.Context, tx *sql.Tx, db *database.Store, name string) (func() error, error) {
-	cfg, err := config.CurrentConfig()
-	if err != nil {
-		return nil, fmt.Errorf("load cluster settings before rotating a secret: %w", err)
+func (s *Store) isClusterMode() bool {
+	if s.clusterMode != nil {
+		return s.clusterMode()
 	}
-	if cfg == nil || !cfg.Server.Cluster.Enabled {
+	return s.db != nil && s.db.IsClusterPrimary()
+}
+
+func acquireRotationLock(ctx context.Context, tx *sql.Tx, db *database.Store, name string, clusterMode bool) (func() error, error) {
+	if !clusterMode {
 		return nil, nil
 	}
 	lockName := "rotate:" + name
@@ -409,12 +529,8 @@ func advisoryLockKey(name string) int64 {
 	return int64(binary.BigEndian.Uint64(digest[:8]))
 }
 
-func verifyRotationQuorum(ctx context.Context, tx *sql.Tx, name string) error {
-	cfg, err := config.CurrentConfig()
-	if err != nil {
-		return fmt.Errorf("load cluster settings before rotating a secret: %w", err)
-	}
-	if cfg == nil || !cfg.Server.Cluster.Enabled {
+func verifyRotationQuorum(ctx context.Context, tx *sql.Tx, db *database.Store, name string, clusterMode bool) error {
+	if !clusterMode {
 		return nil
 	}
 	var clusterRows int
@@ -424,7 +540,7 @@ func verifyRotationQuorum(ctx context.Context, tx *sql.Tx, name string) error {
 	if clusterRows == 0 {
 		return failRotationQuorum(name, 0, 0)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT s.status, s.last_heartbeat FROM server_nodes s INNER JOIN cluster_nodes c ON c.node_id = s.node_id`)
+	rows, err := tx.QueryContext(ctx, `SELECT s.status, s.last_heartbeat, c.is_healthy FROM server_nodes s INNER JOIN cluster_nodes c ON c.node_id = s.node_id`)
 	if err != nil {
 		return fmt.Errorf("read cluster health before secret rotation: %w", err)
 	}
@@ -434,11 +550,12 @@ func verifyRotationQuorum(ctx context.Context, tx *sql.Tx, name string) error {
 	for rows.Next() {
 		var status string
 		var heartbeat interface{}
-		if err := rows.Scan(&status, &heartbeat); err != nil {
+		var isHealthy bool
+		if err := rows.Scan(&status, &heartbeat, &isHealthy); err != nil {
 			return err
 		}
 		last, ok := dbtime.ParseStoredTimestamp(heartbeat)
-		if ok && !last.Before(cutoff) && (status == "healthy" || status == "online") {
+		if isHealthy && ok && !last.Before(cutoff) && (status == "healthy" || status == "online") {
 			healthy++
 		}
 	}
@@ -517,14 +634,13 @@ func (s *Store) Age(name string) (time.Duration, error) {
 	return s.now().Sub(since), nil
 }
 
-// Maintain is the periodic upkeep: it retires expired previous values and rotates the
-// keys that reached their automatic interval (cookie_signing_key every 90 days,
-// csrf_token_secret every 180 days). It returns the names it rotated.
+// Maintain retires expired previous values and rotates csrf_token_secret after
+// its 180-day automatic interval. Cookie rotation has its own daily task.
 func (s *Store) Maintain() (rotated []string, err error) {
 	if _, err := s.RetireExpired(); err != nil {
 		return nil, err
 	}
-	for name, maxAge := range map[string]time.Duration{CookieSigningKey: CookieMaxAge, CSRFTokenSecret: CSRFMaxAge} {
+	for name, maxAge := range map[string]time.Duration{CSRFTokenSecret: CSRFMaxAge} {
 		age, ageErr := s.Age(name)
 		if ageErr != nil {
 			return rotated, ageErr
@@ -538,4 +654,28 @@ func (s *Store) Maintain() (rotated []string, err error) {
 		rotated = append(rotated, name)
 	}
 	return rotated, nil
+}
+
+// RotateCookieIfDue rotates the shared cookie key only after its scheduled age
+// and only when no previous key is still in its overlap period.
+func (s *Store) RotateCookieIfDue() (bool, error) {
+	age, err := s.Age(CookieSigningKey)
+	if err != nil {
+		return false, err
+	}
+	if age < CookieMaxAge {
+		return false, nil
+	}
+	if _, err := s.read(CookieSigningKey + previousSuffix); err == nil {
+		return false, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if err := s.Rotate(CookieSigningKey, RotateOptions{
+		Actor: "scheduler", Reason: "scheduled 90-day rotation", Source: "local",
+		Event: "security.cookie_signing_key_rotated",
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }

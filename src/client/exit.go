@@ -1,6 +1,6 @@
 package main
 
-// Exit codes as specified in TEMPLATE.md PART 33
+// Exit codes as specified in AI.md requirements
 const (
 	// Success
 	ExitSuccess = 0

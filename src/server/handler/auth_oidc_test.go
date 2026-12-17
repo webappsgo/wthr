@@ -4,14 +4,18 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -52,11 +56,31 @@ func TestOIDCAPIARequestLifecycle(t *testing.T) {
 	if _, ok := h.completeOIDCAPIRequest(id, "session-token", false); !ok {
 		t.Fatal("could not complete OIDC API transaction")
 	}
-	if got := poll(`{"request_id":"` + id + `"}`); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"token":"session-token"`) {
+	if got := poll(`{"request_id":"` + id + `"}`); got.Code != http.StatusOK {
 		t.Fatalf("completed exchange = %d %s", got.Code, got.Body)
+	} else {
+		var response struct {
+			OK   bool `json:"ok"`
+			Data struct {
+				Token string `json:"token"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(got.Body.Bytes(), &response); err != nil || !response.OK || response.Data.Token != "session-token" {
+			t.Fatalf("completed exchange payload = %+v, err=%v", response, err)
+		}
 	}
 	if got := poll(`{"request_id":"` + id + `"}`); got.Code != http.StatusBadRequest {
 		t.Fatalf("replayed exchange status = %d, want %d", got.Code, http.StatusBadRequest)
+	}
+}
+
+func TestOIDCUsernamePolicyDefaultsAndExplicitRestriction(t *testing.T) {
+	if !oidcAllowsCustomUsername(nil) {
+		t.Fatal("missing OIDC username policy must default to allowing custom usernames")
+	}
+	allow := false
+	if oidcAllowsCustomUsername(&service.OIDCProviderConfig{UsernameResolution: service.OIDCUsernameResolution{AllowCustomOnFirstLogin: &allow}}) {
+		t.Fatal("explicitly disabled custom usernames must remain disabled")
 	}
 }
 
@@ -128,8 +152,8 @@ func TestOIDCAPILoginDisabledReturnsJSON(t *testing.T) {
 	h := &OIDCAuthHandler{OIDCService: service.NewOIDCService()}
 	r, w := newOIDCTestRequest("/api/v1/server/auth/oidc/okta", "okta")
 	h.StartAPILogin(w, r)
-	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "OIDC_UNAVAILABLE") {
-		t.Fatalf("disabled API login = %d %s, want 503 OIDC_UNAVAILABLE", w.Code, w.Body)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "MAINTENANCE") {
+		t.Fatalf("disabled API login = %d %s, want 503 MAINTENANCE", w.Code, w.Body)
 	}
 }
 
@@ -151,8 +175,16 @@ func TestOIDCAPITwoFactorExchangeShape(t *testing.T) {
 	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
 	w := httptest.NewRecorder()
 	h.ExchangeAPILogin(w, r)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"requires_2fa":true`) || !strings.Contains(w.Body.String(), `"session_token":"pending-session"`) {
-		t.Fatalf("2FA exchange = %d %s, want temporary login challenge", w.Code, w.Body)
+	var response struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			RequiresTwoFactor bool   `json:"requires_2fa"`
+			PartialToken      string `json:"partial_token"`
+			SessionToken      string `json:"session_token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != http.StatusOK || !response.OK || !response.Data.RequiresTwoFactor || response.Data.PartialToken != "pending-session" || response.Data.SessionToken != "" {
+		t.Fatalf("2FA exchange = %d %+v, err=%v; want temporary login challenge", w.Code, response, err)
 	}
 }
 
@@ -162,7 +194,7 @@ func TestCreateOIDCAPIAuthSessionHonorsTwoFactor(t *testing.T) {
 	userID := seedAuthUser(t, db, "oidc-api-user", "oidc-api@example.com", "test-password")
 	store := storeForDB(db)
 
-	sessionID, required, err := createOIDCAPIAuthSession(store, userID, "127.0.0.1", "test-agent", "oidc")
+	sessionID, required, err := createOIDCAPIAuthSession(store, userID, "127.0.0.1", "test-agent", "oidc", "oidc", nil)
 	if err != nil || required || sessionID == "" {
 		t.Fatalf("regular OIDC session = (%q, %t, %v), want session without challenge", sessionID, required, err)
 	}
@@ -172,7 +204,7 @@ func TestCreateOIDCAPIAuthSessionHonorsTwoFactor(t *testing.T) {
 	}
 
 	seedActiveUserTOTP(t, db, userID, "JBSWY3DPEHPK3PXP")
-	pendingID, required, err := createOIDCAPIAuthSession(store, userID, "127.0.0.1", "test-agent", "oidc")
+	pendingID, required, err := createOIDCAPIAuthSession(store, userID, "127.0.0.1", "test-agent", "oidc", "oidc", nil)
 	if err != nil || !required || pendingID == "" {
 		t.Fatalf("two-factor OIDC session = (%q, %t, %v), want pending challenge", pendingID, required, err)
 	}
@@ -342,6 +374,51 @@ func TestOIDCPendingIdentityExpiresAndIsConsumed(t *testing.T) {
 	expired.AddCookie(&http.Cookie{Name: oidcPendingCookie, Value: "expired"})
 	if _, ok := h.getPendingIdentity(expired); ok {
 		t.Fatal("expired pending identity was accepted")
+	}
+}
+
+func TestOIDCExternalUsernamePageSuggestsAndBlocksConflictingNames(t *testing.T) {
+	store, err := database.OpenSQLite(filepath.Join(t.TempDir(), "users.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.DB().Exec(database.UsersSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO server_roles (id,name) VALUES (3,'user')`); err != nil {
+		t.Fatal(err)
+	}
+	setGlobalTestDualDB(t, newTestServerDB(t), store.DB())
+	handler := &OIDCAuthHandler{pending: map[string]pendingOIDCIdentity{}}
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
+		if name != "page/external_username.tmpl" {
+			t.Errorf("external username template = %q", name)
+		}
+		w.Header().Set("X-Username", fmt.Sprint(data["username"]))
+		w.Header().Set("X-Username-Blocked", fmt.Sprint(data["UsernameBlocked"]))
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	show := func(token string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/server/auth/external/username", nil)
+		r.AddCookie(&http.Cookie{Name: oidcPendingCookie, Value: token})
+		w := httptest.NewRecorder()
+		handler.ShowExternalUsername(w, r)
+		return w
+	}
+	handler.pending["available"] = pendingOIDCIdentity{provider: "example", claims: service.OIDCClaims{PreferredUsername: "Alice.Example"}, expires: time.Now().Add(time.Minute)}
+	if got := show("available"); got.Code != http.StatusOK || got.Header().Get("X-Username") != "aliceexample" || got.Header().Get("X-Username-Blocked") != "false" {
+		t.Fatalf("available username page = %d headers=%v", got.Code, got.Header())
+	}
+	if _, err := store.DB().Exec(`INSERT INTO users (username,email,password_hash) VALUES ('aliceexample','alice@example.test','hash')`); err != nil {
+		t.Fatal(err)
+	}
+	handler.pending["conflict"] = pendingOIDCIdentity{provider: "example", usernameMode: "reject_if_conflict", claims: service.OIDCClaims{PreferredUsername: "Alice.Example"}, expires: time.Now().Add(time.Minute)}
+	if got := show("conflict"); got.Code != http.StatusOK || got.Header().Get("X-Username") != "" || got.Header().Get("X-Username-Blocked") != "true" {
+		t.Fatalf("conflicting username page = %d headers=%v", got.Code, got.Header())
 	}
 }
 

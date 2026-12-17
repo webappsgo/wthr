@@ -1,0 +1,54 @@
+{{define "content"}}
+{{$lang := .lang}}
+{{$ap := .admin_path}}
+{{$page := .page_name}}
+<div>
+  <header class="page-header">
+    <nav class="admin-breadcrumb" aria-label="{{t $lang "admin.breadcrumb.label"}}"><ol class="admin-breadcrumb-list"><li class="admin-breadcrumb-item"><a class="admin-breadcrumb-link" href="{{path (printf "%s/pages" $ap)}}">{{t $lang "admin.pages.title"}}</a></li><li class="admin-breadcrumb-item" aria-current="page">{{t $lang (printf "admin.pages.link_%s" $page)}}</li></ol></nav>
+    <h1 class="page-title">{{t $lang "admin.pages.editor_title"}}: {{t $lang (printf "admin.pages.link_%s" $page)}}</h1>
+  </header>
+  {{template "flash" .}}
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+  {{if eq $page "contact"}}
+  <section class="section-card" aria-labelledby="contact-page-settings-heading">
+    <h2 id="contact-page-settings-heading">{{t $lang "admin.pages.contact_settings"}}</h2>
+    <form method="post" action="{{path (printf "%s/pages/contact" $ap)}}" class="stack">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <label class="checkbox-label" for="contact-enabled"><input type="hidden" name="enabled" value="false"><input type="checkbox" id="contact-enabled" name="enabled" value="true" {{if .contact_page.Enabled}}checked{{end}}>{{t $lang "admin.pages.contact_enabled"}}</label>
+      <div class="form-group"><label class="form-group-label" for="contact-recipient">{{t $lang "admin.pages.contact_recipient"}}</label><input class="input" type="email" id="contact-recipient" name="recipient_email" value="{{.contact_page.RecipientEmail}}"></div>
+      <div class="form-group"><label class="form-group-label" for="contact-captcha">{{t $lang "admin.pages.contact_captcha"}}</label><select class="input" id="contact-captcha" name="captcha"><option value="simple" {{if eq .contact_page.Captcha "simple"}}selected{{end}}>{{t $lang "admin.pages.captcha_simple"}}</option><option value="recaptcha" {{if eq .contact_page.Captcha "recaptcha"}}selected{{end}}>{{t $lang "admin.pages.captcha_recaptcha"}}</option><option value="hcaptcha" {{if eq .contact_page.Captcha "hcaptcha"}}selected{{end}}>{{t $lang "admin.pages.captcha_hcaptcha"}}</option></select></div>
+      <div class="form-group"><label class="form-group-label" for="contact-success-message">{{t $lang "admin.pages.contact_success_message"}}</label><textarea class="input" id="contact-success-message" name="success_message" rows="4" maxlength="2000">{{.contact_page.SuccessMessage}}</textarea></div>
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.pages.save"}}</button>
+    </form>
+  </section>
+  {{else}}
+  <section class="section-card" aria-labelledby="page-content-heading">
+    <h2 id="page-content-heading">{{t $lang "admin.pages.content_heading"}}</h2>
+    <form id="page-content-form" method="post" action="{{path (printf "%s/pages/%s" $ap (urlquery $page))}}" class="stack">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      {{if ne $page "help"}}
+      <div class="form-group"><label class="form-group-label" for="page-format">{{t $lang "admin.pages.format"}}</label><select class="input" id="page-format" name="format"><option value="md" {{if or (eq .page_format "md") (eq .page_format "markdown")}}selected{{end}}>{{t $lang "admin.pages.format_markdown"}}</option><option value="html" {{if eq .page_format "html"}}selected{{end}}>{{t $lang "admin.pages.format_html"}}</option><option value="txt" {{if or (eq .page_format "txt") (eq .page_format "text")}}selected{{end}}>{{t $lang "admin.pages.format_text"}}</option></select></div>
+      <div class="form-group"><label class="form-group-label" for="page-body">{{t $lang "admin.pages.content_label"}}</label><textarea class="input code-editor" id="page-body" name="body" rows="18" maxlength="262144" spellcheck="false">{{.page_body}}</textarea></div>
+      {{else}}
+      <input type="hidden" name="format" value="markdown">
+      <div class="form-group"><label class="form-group-label" for="page-body">{{t $lang "admin.pages.content_label"}}</label><textarea class="input code-editor" id="page-body" name="content" rows="18" maxlength="262144" spellcheck="false">{{.page_body}}</textarea></div>
+      {{end}}
+      <div class="button-group">
+        <button class="btn btn-primary" type="submit">{{t $lang "admin.pages.save"}}</button>
+        {{if ne $page "contact"}}<button class="btn btn-secondary" type="submit" formaction="{{path (printf "%s/pages/%s/preview" $ap (urlquery $page))}}">{{t $lang "admin.pages.preview"}}</button>{{end}}
+      </div>
+    </form>
+  </section>
+  {{if .PreviewHTML}}
+  <section class="section-card" aria-labelledby="page-preview-heading"><h2 id="page-preview-heading">{{t $lang "admin.pages.preview_result"}}</h2><div>{{.PreviewHTML}}</div></section>
+  {{end}}
+  {{if ne $page "contact"}}
+  <section class="section-card" aria-labelledby="page-reset-heading">
+    <h2 id="page-reset-heading">{{t $lang "admin.pages.reset_heading"}}</h2>
+    <p>{{t $lang "admin.pages.reset_description"}}</p>
+    <form method="post" action="{{path (printf "%s/pages/%s/delete" $ap (urlquery $page))}}"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><div class="form-group"><label class="form-group-label" for="page-reset-confirm">{{t $lang "admin.pages.reset_confirm_label"}}</label><input class="input" id="page-reset-confirm" name="confirm" required autocomplete="off"></div><button class="btn btn-danger" type="submit">{{t $lang "admin.pages.reset_default"}}</button></form>
+  </section>
+  {{end}}
+  {{end}}
+</div>
+{{end}}

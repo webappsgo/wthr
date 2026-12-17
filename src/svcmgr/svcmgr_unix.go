@@ -115,7 +115,7 @@ func ReadPIDFile(path string) int {
 }
 
 // ReloadByPID reloads a service by sending SIGHUP to its main process. The server ignores
-// SIGHUP because its config reloads automatically through the file watcher (AI.md PART 8),
+// SIGHUP because its config reloads automatically through the file watcher (AI.md requirements),
 // so the signal is the harmless "reload via init system" for managers with no reload verb.
 func ReloadByPID(manager Manager) error {
 	status := manager.Status()

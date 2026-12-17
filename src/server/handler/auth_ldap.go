@@ -1,4 +1,4 @@
-// Package handler provides HTTP handlers for LDAP authentication per AI.md PART 11.
+// Package handler provides HTTP handlers for LDAP authentication per AI.md requirements.
 package handler
 
 import (
@@ -14,6 +14,7 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -26,10 +27,7 @@ type LDAPAuthHandler struct {
 }
 
 // LDAPLoginRequest is the POST body for /auth/ldap.
-type LDAPLoginRequest struct {
-	Username string `json:"username" binding:"required"`
-	Password string `json:"password" binding:"required"`
-}
+type LDAPLoginRequest = route.LDAPLoginRequest
 
 // Login authenticates a user via LDAP and creates a session.
 //
@@ -106,8 +104,16 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if err.Error() == "invalid credentials" {
 			if candidateUserID > 0 {
-				_ = models.RecordAccountLoginFailure(usersDB, models.OwnerTypeUser, candidateUserID, time.Now())
-				_ = models.RecordAccountLoginEvent(usersDB, candidateUserID, "failed", time.Now())
+				if persistErr := accountLoginFailureRecorder(usersDB, models.OwnerTypeUser, candidateUserID, time.Now()); persistErr != nil {
+					logLoginPersistenceFailure("record_failure", persistErr)
+					InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
+					return
+				}
+				if persistErr := accountLoginEventRecorder(usersDB, candidateUserID, "failed", time.Now()); persistErr != nil {
+					logLoginPersistenceFailure("record_failure_event", persistErr)
+					InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
+					return
+				}
 			}
 			Unauthorized(w, r, Translate(r, "errors.auth.ldap.invalid_credentials"))
 			return
@@ -170,7 +176,7 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			if apiRequestID != "" {
 				pendingExpiry = time.Now().Add(5 * time.Minute)
 			}
-			h.OIDC.pending[pendingToken] = pendingOIDCIdentity{provider: provider, identityKind: "ldap", externalID: externalID, ldapDN: identity.DN, issuer: provider, claims: service.OIDCClaims{Sub: externalID, Email: email, Name: displayName, PreferredUsername: candidate}, expires: pendingExpiry, groups: append([]string(nil), identity.Groups...), apiRequestID: apiRequestID}
+			h.OIDC.pending[pendingToken] = pendingOIDCIdentity{provider: provider, identityKind: "ldap", externalID: externalID, ldapDN: identity.DN, issuer: provider, claims: service.OIDCClaims{Sub: externalID, Email: email, Name: displayName, PreferredUsername: candidate}, expires: pendingExpiry, groups: append([]string(nil), identity.Groups...), apiRequestID: apiRequestID, usernameMode: providerConfig.UsernameResolution.Mode, allowCustomUsername: oidcAllowsLDAPCustomUsername(providerConfig), role: service.MapExternalRole(identity.Groups, providerConfig.RoleMapping)}
 			h.OIDC.pendingMu.Unlock()
 			http.SetCookie(w, &http.Cookie{Name: oidcPendingCookie, Value: pendingToken, Path: "/server/auth/external/username", MaxAge: 600, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
 			if apiRequestID != "" {
@@ -231,6 +237,10 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
 			return
 		}
+		if roleErr := updateExternalUserRole(r.Context(), usersDB, userID, service.MapExternalRole(identity.Groups, providerConfig.RoleMapping)); roleErr != nil {
+			InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
+			return
+		}
 	}
 	locked, lockErr := models.AccountLocked(usersDB, models.OwnerTypeUser, userID, time.Now())
 	if lockErr != nil {
@@ -248,12 +258,15 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if requires2FA {
-			writeJSON(w, http.StatusAccepted, map[string]interface{}{"requires_2fa": true, "partial_token": sessionToken, "expires_in": authPendingSessionTTLSeconds})
+			writeJSON(w, http.StatusAccepted, route.LDAPLoginResponse{RequiresTwoFA: true, PartialToken: sessionToken, ExpiresIn: authPendingSessionTTLSeconds})
 			return
 		}
-		_ = models.ClearAccountLoginFailures(usersDB, models.OwnerTypeUser, userID, time.Now())
-		_ = models.RecordAccountLoginEvent(usersDB, userID, "success", time.Now())
-		writeJSON(w, http.StatusOK, map[string]interface{}{"token_type": "Bearer", "session_token": sessionToken, "expires_in": authSessionTTLSeconds})
+		if persistErr := persistLoginSuccess(usersDB, userID); persistErr != nil {
+			logLoginPersistenceFailure("record_success", persistErr)
+			InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
+			return
+		}
+		writeJSON(w, http.StatusOK, route.LDAPLoginResponse{TokenType: "Bearer", SessionToken: sessionToken, ExpiresIn: authSessionTTLSeconds})
 		return
 	}
 
@@ -267,11 +280,22 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, r, Translate(r, "errors.auth.ldap.failed_to_create_session"))
 		return
 	}
-	_ = models.ClearAccountLoginFailures(usersDB, models.OwnerTypeUser, userID, time.Now())
-	_ = models.RecordAccountLoginEvent(usersDB, userID, "success", time.Now())
+	if persistErr := persistLoginSuccess(usersDB, userID); persistErr != nil {
+		_ = (&models.UserSessionModel{Store: usersDB}).DeleteSession(session.SessionID)
+		logLoginPersistenceFailure("record_success", persistErr)
+		InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
+		return
+	}
 
 	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, session.SessionID, middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge))
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+}
+
+func oidcAllowsLDAPCustomUsername(cfg service.LDAPConfig) bool {
+	if cfg.UsernameResolution.AllowCustomOnFirstLogin == nil {
+		return true
+	}
+	return *cfg.UsernameResolution.AllowCustomOnFirstLogin
 }
 
 func createLDAPAPIAuthSession(db *database.Store, userID int64, clientIP, userAgent, source string) (string, bool, error) {

@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/backup"
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 func TestValidateBackupCount(t *testing.T) {
@@ -80,6 +82,44 @@ func TestBackupSettingsPatchRejectsInvalidBeforeWriting(t *testing.T) {
 	value, exists, err := config.ReadSetting("server.backup.retention.max_backups")
 	if err != nil || exists && value != 1 {
 		t.Fatalf("invalid PATCH changed setting: value=%v exists=%t err=%v", value, exists, err)
+	}
+}
+
+func TestBackupSettingsResponseUsesTypedNonSecretFields(t *testing.T) {
+	response := route.BackupSettingsResponse{Settings: backupSettingsFromValues(map[string]interface{}{
+		"backup.enabled": true, "backup.hourly_enabled": false, "backup.schedule": "0 2 * * *",
+		"backup.retention.max_backups": 3, "backup.retention.keep_weekly": 2,
+		"backup.retention.keep_monthly": 1, "backup.retention.keep_yearly": 1,
+		"backup.retention.max_total_size": "10%", "backup.encryption.enabled": true,
+		"backup.encryption.password": "must-not-be-returned",
+	})}
+	encoded, err := json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]interface{}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "must-not-be-returned") || strings.Contains(string(encoded), "password\"") {
+		t.Fatalf("typed backup settings exposed a password: %s", encoded)
+	}
+	settings := decoded["settings"].(map[string]interface{})
+	backupValues := settings["backup"].(map[string]interface{})
+	if backupValues["schedule"] != "0 2 * * *" || backupValues["enabled"] != true {
+		t.Fatalf("typed settings lost configured values: %s", encoded)
+	}
+}
+
+func TestBackupFormBoolUsesSubmittedCheckboxValue(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/backup/settings", strings.NewReader("backup.enabled=0&backup.enabled=on"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if err := request.ParseForm(); err != nil {
+		t.Fatal(err)
+	}
+	value, err := backupFormBool(request, "backup.enabled")
+	if err != nil || value == nil || !*value {
+		t.Fatalf("checkbox value = %v, error=%v; want true", value, err)
 	}
 }
 

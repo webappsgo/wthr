@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-// ChownTree gives the account ownership of root and everything below it (AI.md PART 8
+// ChownTree gives the account ownership of root and everything below it (AI.md requirements
 // step 8c). Symbolic links are changed themselves, never followed, so a link inside a
 // service directory can never move ownership of a file elsewhere on the system.
 func ChownTree(root string, account *Account) error {

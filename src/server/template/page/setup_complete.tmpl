@@ -1,15 +1,13 @@
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-sm">
     <div class="login-container">
-        <div class="login-card">
+        <section class="section-card" aria-labelledby="setup-step-heading">
             <div class="login-header">
                 <header class="page-header"><h1 class="page-title">{{t .server.Lang "setup.complete_title"}}</h1></header>
-                <p class="login-subtitle login-header-description">{{t .server.Lang "setup.complete_step_subtitle"}}</p>
+                <p class="login-subtitle">{{t .server.Lang "setup.complete_step_subtitle"}}</p>
             </div>
+            <h2 id="setup-step-heading">{{t .server.Lang "setup.step_complete"}}</h2>
 
             <div class="setup-progress">
                 <div class="progress-bar">
@@ -30,17 +28,14 @@
                 <p class="login-info-text">{{t .server.Lang "setup.complete_success_line2"}}</p>
             </div>
 
-            <form method="POST" action="{{.admin_path}}/setup/complete" class="button-group">
+            <form method="POST" action="{{path (printf "%s/setup/complete" .admin_path)}}" class="button-group">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <input type="hidden" name="setup_token" value="{{.SetupToken}}">
-                <button type="submit" class="btn-login">
-                    {{t .server.Lang "setup.complete_go_to_dashboard"}}
+                <button type="submit" class="btn btn-primary btn--block">
+                    {{t .server.Lang "setup.complete_continue_to_login"}}
                 </button>
-                <a href="/" class="btn-secondary">
-                    {{t .server.Lang "setup.complete_go_to_homepage"}}
-                </a>
             </form>
-        </div>
+        </section>
 
         {{ if .version }}
         <div class="login-footer">
@@ -49,7 +44,5 @@
         {{ end }}
     </div>
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

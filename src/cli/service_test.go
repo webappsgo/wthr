@@ -1,4 +1,4 @@
-// Tests for service.go per AI.md PART 24 (Service Management) / PART 29 (Testing).
+// Tests for service.go per AI.md requirements (Service Management) /.
 //
 // Deliberately NOT covered here: installService/uninstallService/disableService
 // and startService/stopService/restartService/reloadService. Those either
@@ -160,8 +160,9 @@ func TestRemoveServiceDirs(t *testing.T) {
 		t.Setenv("TMPDIR", filepath.Dir(projectTmpDir))
 	}
 	root := t.TempDir()
+	t.Chdir(root)
 	owned := filepath.Join(root, serviceOrg, serviceName, "data")
-	foreign := filepath.Join(root, "unrelated", "foreign")
+	foreign := filepath.Join("unrelated", "foreign")
 	for _, dir := range []string{owned, foreign} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)

@@ -220,7 +220,7 @@ func TestCreateOrRotateProfileAPITokenPreservesItsSettings(t *testing.T) {
 // AdminSessionModel, all of which read via database.GetServerStore().
 func newAdminTestDB(t *testing.T) {
 	t.Helper()
-	// admins live in users.db and admin_sessions in server.db (AI.md PART 12)
+	// admins live in users.db and admin_sessions in server.db (AI.md requirements)
 	setModelGlobalDualDB(t, newModelServerDB(t), newModelUsersDB(t))
 }
 
@@ -491,110 +491,6 @@ func TestAdminModelDelete(t *testing.T) {
 }
 
 // TestAdminInviteModel covers the create/get/mark-used/expire lifecycle.
-func TestAdminInviteModel(t *testing.T) {
-	newAdminTestDB(t)
-	adminModel := &AdminModel{}
-	inviter, err := adminModel.CreateAdminAccount("inviter", "inviter@example.com", testAdminPassword, true)
-	if err != nil {
-		t.Fatalf("Create inviter: %v", err)
-	}
-
-	im := &AdminInviteModel{}
-
-	t.Run("create and get invite", func(t *testing.T) {
-		inv, err := im.CreateInvite("invitee@example.com", inviter.ID, 15*time.Minute)
-		if err != nil {
-			t.Fatalf("CreateInvite: %v", err)
-		}
-		if inv.Token == "" {
-			t.Fatal("expected non-empty token")
-		}
-
-		got, err := im.GetInvite(inv.Token)
-		if err != nil {
-			t.Fatalf("GetInvite: %v", err)
-		}
-		if got.InvitedEmail != "invitee@example.com" {
-			t.Fatalf("unexpected invited email: %s", got.InvitedEmail)
-		}
-		if got.IsUsed() {
-			t.Fatal("expected fresh invite to be unused")
-		}
-	})
-
-	t.Run("zero duration errors", func(t *testing.T) {
-		if _, err := im.CreateInvite("bad@example.com", inviter.ID, 0); err == nil {
-			t.Fatal("expected error for zero expiration")
-		}
-	})
-
-	t.Run("unknown token errors", func(t *testing.T) {
-		if _, err := im.GetInvite("does-not-exist"); err == nil {
-			t.Fatal("expected error for unknown invite token")
-		}
-	})
-
-	t.Run("mark used then reflected in GetInvite", func(t *testing.T) {
-		inv, err := im.CreateInvite("useme@example.com", inviter.ID, 15*time.Minute)
-		if err != nil {
-			t.Fatalf("CreateInvite: %v", err)
-		}
-		if err := im.MarkInviteUsed(inv.Token, inviter.ID); err != nil {
-			t.Fatalf("MarkInviteUsed: %v", err)
-		}
-		got, err := im.GetInvite(inv.Token)
-		if err != nil {
-			t.Fatalf("GetInvite: %v", err)
-		}
-		if !got.IsUsed() {
-			t.Fatal("expected invite to be marked used")
-		}
-	})
-
-	t.Run("pending invites excludes used and expired", func(t *testing.T) {
-		expired, err := im.CreateInvite("expired@example.com", inviter.ID, time.Nanosecond)
-		if err != nil {
-			t.Fatalf("CreateInvite: %v", err)
-		}
-		_ = expired
-		time.Sleep(2 * time.Millisecond)
-
-		pending, err := im.CreateInvite("pending@example.com", inviter.ID, time.Hour)
-		if err != nil {
-			t.Fatalf("CreateInvite: %v", err)
-		}
-
-		list, err := im.GetPendingInvites()
-		if err != nil {
-			t.Fatalf("GetPendingInvites: %v", err)
-		}
-		// GetPendingInvites scans the raw "token" column, which stores
-		// HashAPIToken(rawToken) -- not the raw token -- mirroring the
-		// documented UserSessionModel.GetSession behavior elsewhere in
-		// this package. Compare against the hash, not the raw token.
-		pendingHash := HashAPIToken(pending.Token)
-		expiredHash := HashAPIToken(expired.Token)
-		foundPending := false
-		for _, inv := range list {
-			if inv.Token == pendingHash {
-				foundPending = true
-			}
-			if inv.Token == expiredHash {
-				t.Fatal("expired invite should not be in pending list")
-			}
-		}
-		if !foundPending {
-			t.Fatal("expected pending invite to be in list")
-		}
-	})
-
-	t.Run("DeleteExpiredInvites removes expired and used", func(t *testing.T) {
-		if err := im.DeleteExpiredInvites(); err != nil {
-			t.Fatalf("DeleteExpiredInvites: %v", err)
-		}
-	})
-}
-
 // TestAdminSessionModel covers session create/get/delete/expire lifecycle,
 // including the store-raw-id-as-primary-key behavior documented in GetSession.
 func TestAdminSessionModel(t *testing.T) {
@@ -663,6 +559,45 @@ func TestAdminSessionModel(t *testing.T) {
 		}
 		if _, err := sm.GetSession(sess.SessionID); err == nil {
 			t.Fatal("expected session to be gone after delete")
+		}
+	})
+
+	t.Run("password change retains only current browser session", func(t *testing.T) {
+		current, err := sm.CreateSession(admin.ID, "127.0.0.1", "current-agent", time.Hour)
+		if err != nil {
+			t.Fatalf("CreateSession current: %v", err)
+		}
+		if _, err := sm.CreateSession(admin.ID, "127.0.0.2", "other-agent", time.Hour); err != nil {
+			t.Fatalf("CreateSession other: %v", err)
+		}
+		if err := sm.DeleteOtherSessionsForAdmin(admin.ID, HashAdminSessionToken(current.SessionID)); err != nil {
+			t.Fatalf("DeleteOtherSessionsForAdmin: %v", err)
+		}
+		active, err := sm.GetActiveSessions(admin.ID)
+		if err != nil {
+			t.Fatalf("GetActiveSessions: %v", err)
+		}
+		if len(active) != 1 || active[0].ID != current.ID {
+			t.Fatalf("active sessions = %#v, want only %q", active, current.ID)
+		}
+	})
+
+	t.Run("token password change revokes every session", func(t *testing.T) {
+		if _, err := sm.CreateSession(admin.ID, "127.0.0.1", "first-agent", time.Hour); err != nil {
+			t.Fatalf("CreateSession first: %v", err)
+		}
+		if _, err := sm.CreateSession(admin.ID, "127.0.0.2", "second-agent", time.Hour); err != nil {
+			t.Fatalf("CreateSession second: %v", err)
+		}
+		if err := sm.DeleteOtherSessionsForAdmin(admin.ID, ""); err != nil {
+			t.Fatalf("DeleteOtherSessionsForAdmin: %v", err)
+		}
+		active, err := sm.GetActiveSessions(admin.ID)
+		if err != nil {
+			t.Fatalf("GetActiveSessions: %v", err)
+		}
+		if len(active) != 0 {
+			t.Fatalf("active sessions = %#v, want none", active)
 		}
 	})
 

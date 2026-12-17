@@ -10,7 +10,7 @@ import (
 )
 
 // SessionAccount names the account type a session cookie belongs to. Server Admin and
-// regular user sessions are separate cookies with separate lifetimes (AI.md PART 12).
+// regular user sessions are separate cookies with separate lifetimes (AI.md requirements).
 type SessionAccount int
 
 const (
@@ -30,7 +30,7 @@ type SessionSettings struct {
 	IdleTimeout time.Duration
 }
 
-// sessionConfig returns the live server.session block, or the AI.md PART 12 defaults when no
+// sessionConfig returns the live server.session block, or the AI.md requirements defaults when no
 // configuration is loaded yet.
 func sessionConfig() config.SessionConfig {
 	if cfg := config.GetGlobalConfig(); cfg != nil {

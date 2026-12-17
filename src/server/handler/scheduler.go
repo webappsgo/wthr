@@ -10,6 +10,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/scheduler"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 // SchedulerHandler handles scheduler-related requests
@@ -38,10 +39,14 @@ func (h *SchedulerHandler) GetAllTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	RespondPaginated(w, r, tasks, 1, len(tasks), len(tasks))
+	response := make(route.AdminSchedulerTasksResponse, 0, len(tasks))
+	for _, task := range tasks {
+		response = append(response, schedulerTaskResponse(task))
+	}
+	RespondPaginated(w, r, response, 1, len(response), len(response))
 }
 
-// schedulerLimit reads the ?limit query value, defaulting to 50 and capped at 100 per AI.md PART 19.
+// schedulerLimit reads the ?limit query value, defaulting to 50 and capped at 100 per AI.md requirements.
 func schedulerLimit(r *http.Request) int {
 	limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
 	if err != nil || limit <= 0 {
@@ -53,32 +58,56 @@ func schedulerLimit(r *http.Request) int {
 	return limit
 }
 
-// schedulerTaskView is one task as the admin API returns it: its live state
-// and its effective settings from server.scheduler.tasks.
-type schedulerTaskView struct {
-	scheduler.TaskInfo
-	Title    string               `json:"title"`
-	Critical bool                 `json:"critical"`
-	Global   bool                 `json:"global"`
-	Settings config.SchedulerTask `json:"settings"`
+// schedulerTaskResponse converts live scheduler state to its API response DTO.
+func schedulerTaskResponse(info scheduler.TaskInfo) route.AdminSchedulerTaskResponse {
+	var lastRun *route.AdminSchedulerTaskRun
+	if info.LastRun != nil {
+		run := schedulerRunResponse(*info.LastRun)
+		lastRun = &run
+	}
+	return route.AdminSchedulerTaskResponse{
+		Name: info.Name, Schedule: info.Schedule, Enabled: info.Enabled,
+		Running: info.Running, NextRun: info.NextRun, LastRun: lastRun,
+		RunCount: info.RunCount, SuccessCount: info.SuccessCount,
+		ErrorCount: info.ErrorCount,
+	}
 }
 
-// schedulerTaskDetail is a task plus its recent execution history.
-type schedulerTaskDetail struct {
-	schedulerTaskView
-	History []scheduler.TaskRun `json:"history"`
+func schedulerRunResponse(run scheduler.TaskRun) route.AdminSchedulerTaskRun {
+	return route.AdminSchedulerTaskRun{
+		ID: run.ID, TaskName: run.TaskName, StartTime: run.StartTime,
+		EndTime: run.EndTime, Duration: run.Duration, Status: run.Status,
+		Error: run.Error,
+	}
+}
+
+func schedulerHistoryResponse(runs []scheduler.TaskRun) route.AdminSchedulerTaskHistoryResponse {
+	response := make(route.AdminSchedulerTaskHistoryResponse, 0, len(runs))
+	for _, run := range runs {
+		response = append(response, schedulerRunResponse(run))
+	}
+	return response
 }
 
 // buildSchedulerTaskView joins the scheduler's live task info with the task's
 // built-in definition and its configured settings.
-func (h *SchedulerHandler) buildSchedulerTaskView(info scheduler.TaskInfo) schedulerTaskView {
-	view := schedulerTaskView{TaskInfo: info, Title: info.Name}
+func (h *SchedulerHandler) buildSchedulerTaskView(info scheduler.TaskInfo, history []scheduler.TaskRun) route.AdminSchedulerTaskDetailResponse {
+	view := route.AdminSchedulerTaskDetailResponse{
+		AdminSchedulerTaskResponse: schedulerTaskResponse(info),
+		Title:                      info.Name,
+		History:                    schedulerHistoryResponse(history),
+	}
 	if def, ok := config.SchedulerTaskDefFor(info.Name); ok {
 		view.Critical = def.Critical
 		view.Global = def.Global
 	}
 	if cfg := config.GetGlobalConfig(); cfg != nil {
-		view.Settings = cfg.Server.Scheduler.SchedulerTaskSettings(info.Name)
+		settings := cfg.Server.Scheduler.SchedulerTaskSettings(info.Name)
+		view.Settings = route.AdminSchedulerTaskSettings{
+			Enabled: settings.Enabled, Schedule: settings.Schedule,
+			RetryOnFail: settings.RetryOnFail, RetryDelay: settings.RetryDelay,
+			Timeout: settings.Timeout,
+		}
 	}
 	return view
 }
@@ -103,7 +132,7 @@ func (h *SchedulerHandler) GetTask(w http.ResponseWriter, r *http.Request) {
 			RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", Translate(r, "errors.scheduler.history_failed"))
 			return
 		}
-		RespondData(w, r, schedulerTaskDetail{schedulerTaskView: h.buildSchedulerTaskView(info), History: history})
+		RespondData(w, r, h.buildSchedulerTaskView(info, history))
 		return
 	}
 
@@ -126,7 +155,8 @@ func (h *SchedulerHandler) GetTaskHistory(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	RespondPaginated(w, r, history, 1, len(history), len(history))
+	response := schedulerHistoryResponse(history)
+	RespondPaginated(w, r, response, 1, len(response), len(response))
 }
 
 // setTaskEnabled persists a task's enabled flag in server.yml and applies it to the running scheduler.
@@ -160,7 +190,9 @@ func (h *SchedulerHandler) EnableTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	RespondSuccess(w, r, Translate(r, "success.scheduler.task_enabled"), map[string]interface{}{"task_name": taskName})
+	RespondSuccessData(w, r, route.AdminSchedulerTaskActionResponse{
+		TaskName: taskName, Message: Translate(r, "success.scheduler.task_enabled"),
+	})
 }
 
 // DisableTask disables a specific task
@@ -176,7 +208,9 @@ func (h *SchedulerHandler) DisableTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	RespondSuccess(w, r, Translate(r, "success.scheduler.task_disabled"), map[string]interface{}{"task_name": taskName})
+	RespondSuccessData(w, r, route.AdminSchedulerTaskActionResponse{
+		TaskName: taskName, Message: Translate(r, "success.scheduler.task_disabled"),
+	})
 }
 
 // UpdateTask updates a task's settings (PATCH .../scheduler/{id}). Only the
@@ -190,16 +224,10 @@ func (h *SchedulerHandler) UpdateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Enabled     *bool   `json:"enabled"`
-		Schedule    *string `json:"schedule"`
-		RetryOnFail *bool   `json:"retry_on_fail"`
-		RetryDelay  *string `json:"retry_delay"`
-		MaxAge      *string `json:"max_age"`
-		MaxSize     *string `json:"max_size"`
-		Compress    *bool   `json:"compress"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var req route.AdminSchedulerTaskUpdateRequest
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
 		RespondError(w, r, http.StatusBadRequest, "INVALID_REQUEST", Translate(r, "errors.common.invalid_request_body"))
 		return
 	}
@@ -222,14 +250,8 @@ func (h *SchedulerHandler) UpdateTask(w http.ResponseWriter, r *http.Request) {
 	if req.RetryDelay != nil {
 		task.RetryDelay = *req.RetryDelay
 	}
-	if req.MaxAge != nil {
-		task.MaxAge = *req.MaxAge
-	}
-	if req.MaxSize != nil {
-		task.MaxSize = *req.MaxSize
-	}
-	if req.Compress != nil {
-		task.Compress = *req.Compress
+	if req.Timeout != nil {
+		task.Timeout = *req.Timeout
 	}
 	if errs := config.UpdateSchedulerTask(taskName, task, scheduler.ValidSchedule); len(errs) > 0 {
 		details := make(map[string]string, len(errs))
@@ -243,7 +265,9 @@ func (h *SchedulerHandler) UpdateTask(w http.ResponseWriter, r *http.Request) {
 		h.Scheduler.Configure(updated.Server.Scheduler)
 	}
 
-	RespondSuccess(w, r, Translate(r, "success.scheduler.task_updated"), map[string]interface{}{"task_name": taskName})
+	RespondSuccessData(w, r, route.AdminSchedulerTaskActionResponse{
+		TaskName: taskName, Message: Translate(r, "success.scheduler.task_updated"),
+	})
 }
 
 // TriggerTask manually triggers a task to run immediately
@@ -256,5 +280,7 @@ func (h *SchedulerHandler) TriggerTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	RespondSuccess(w, r, Translate(r, "success.scheduler.task_triggered"), map[string]interface{}{"task_name": taskName})
+	RespondSuccessData(w, r, route.AdminSchedulerTaskActionResponse{
+		TaskName: taskName, Message: Translate(r, "success.scheduler.task_triggered"),
+	})
 }

@@ -13,7 +13,7 @@ theme:
     # AI.md PART 16/30: Dark theme is DEFAULT (first in list)
     - scheme: slate
       primary: deep purple
-      accent: purple
+      accent: pink
       toggle:
         icon: material/brightness-4
         name: Switch to light mode
@@ -106,8 +106,8 @@ nav:
     - API Reference: api.md
     - CLI Reference: cli.md
     - Admin Panel: admin.md
+    - Security: security.md
     - Integrations: integrations.md
-  - Security: security.md
   - Development:
     - Contributing: development.md
     - Translating: translating.md

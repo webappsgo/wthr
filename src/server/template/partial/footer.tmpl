@@ -1,32 +1,36 @@
 {{define "footer"}}
-{{if .operator_footer}}
-<div class="container">
-    <div class="section-card stack">{{.operator_footer}}</div>
-</div>
-{{end}}
 <footer class="site-footer">
-    <p class="page-footer-text">{{t .lang "app.name"}} · {{t .lang "app.tagline"}}</p>
-    <p class="page-footer-links">
-        <a href="https://github.com/webappsgo/wthr" target="_blank" rel="noopener">GitHub</a>
-        <span class="page-footer-divider">•</span>
-        <a href="/server/privacy">{{t .lang "footer.privacy"}}</a>
-        <span class="page-footer-divider">•</span>
-        <a href="/server/terms">{{t .lang "footer.terms"}}</a>
-        <span class="page-footer-divider">•</span>
-        <a href="/server/about">{{t .lang "footer.about"}}</a>
-        <span class="page-footer-divider">•</span>
-        <a href="/server/help">{{t .lang "nav.help"}}</a>
-        <span class="page-footer-divider">•</span>
-        <a href="/server/preferences">{{t .lang "footer.preferences"}}</a>
-        <span class="page-footer-divider">•</span>
-        <a href="/server/preferences#language">{{range .available_languages}}{{if eq .Code $.lang}}{{.NativeName}}{{end}}{{end}}</a>
-        {{if .i2p}}{{if .i2p.Show}}
-        <span class="page-footer-divider">•</span>
-        <a href="http://{{.i2p.Address}}" rel="noopener">{{t .lang "footer.i2p_support"}}</a>
-        {{end}}{{end}}
+    {{if .operator_footer}}{{.operator_footer}}{{end}}
+    {{if and .server.Tor.Enabled .server.Tor.Running .server.Tor.Expose .server.Tor.OnionAddress}}
+    <p class="footer-onion">
+        <a href="{{path "/server/help#tor-access"}}" aria-label="{{t .lang "footer.tor_support"}}">🧅</a>
+        <code class="onion-address">{{.server.Tor.OnionAddress}}</code>
+        <button type="button" class="copy-btn" data-js-copy data-copy="{{.server.Tor.OnionAddress}}" data-copied-label="{{t .lang "copied"}}" aria-live="polite" aria-label="{{t .lang "admin.tor.copy_address_aria"}}">📋</button>
     </p>
+    {{end}}
+    {{if .i2p}}{{if and .i2p.Show .i2p.Expose .i2p.Address}}
+    <p class="footer-i2p">
+        <a href="{{path "/server/help#i2p-access"}}" aria-label="{{t .lang "footer.i2p_support"}}">🔗</a>
+        <code class="i2p-address">{{.i2p.Address}}</code>
+        <button type="button" class="copy-btn" data-js-copy data-copy="{{.i2p.Address}}" data-copied-label="{{t .lang "copied"}}" aria-live="polite" aria-label="{{t .lang "admin.i2p.copy_address_aria"}}">📋</button>
+    </p>
+    {{end}}{{end}}
+    <p class="page-footer-links">
+        <a href="{{path "/server/about"}}">{{t .lang "footer.about"}}</a>
+        <span>•</span>
+        <a href="{{path "/server/privacy"}}">{{t .lang "footer.privacy"}}</a>
+        <span>•</span>
+        <a href="{{path "/server/terms"}}">{{t .lang "footer.terms"}}</a>
+        <span>•</span>
+        <a href="{{path "/server/help"}}">{{t .lang "nav.help"}}</a>
+        <span>•</span>
+        <a href="{{path "/server/docs/swagger"}}">{{t .lang "footer.api"}}</a>
+        <span>•</span>
+        <a href="{{path "/server/preferences"}}">{{t .lang "footer.preferences"}}</a>
+        <span>•</span>
+        <a href="{{path "/server/preferences#language"}}" lang="{{.lang}}">{{range .available_languages}}{{if eq .Code $.lang}}{{.NativeName}}{{end}}{{end}}</a>
+    </p>
+    <p class="page-footer-branding"><a href="https://github.com/webappsgo/wthr" target="_blank" rel="noopener">{{t .lang "footer.made_with"}}</a> ❤️ <span>•</span> <span>{{.server.Version}}</span></p>
+    <p class="page-footer-updated"><a href="{{path "/server/healthz"}}">{{t .lang "footer.last_update"}}: {{call $.formatBuildDatetime .server.BuildDate}}</a></p>
 </footer>
-<div id="toast-container" class="toast-container" role="status" aria-label="{{t .lang "aria.notifications"}}" data-toast-duration="{{.server.ToastDuration}}" data-toast-warning-duration="{{.server.ToastWarningDuration}}"></div>
-</body>
-</html>
 {{end}}

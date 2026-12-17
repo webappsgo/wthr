@@ -1,7 +1,5 @@
-{{template "head" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-md">
 
 
@@ -14,20 +12,20 @@
 
     <!-- Settings Navigation -->
     <div class="settings-nav">
-        <a href="/users/settings" class="settings-nav-item">{{t .server.Lang "settings.nav_account"}}</a>
-        <a href="/users/settings/privacy" class="settings-nav-item">{{t .server.Lang "settings.nav_privacy"}}</a>
-        <a href="/users/settings/notifications" class="settings-nav-item" aria-current="page">{{t .server.Lang "settings.nav_notifications"}}</a>
-        <a href="/users/settings/appearance" class="settings-nav-item">{{t .server.Lang "settings.nav_appearance"}}</a>
-        <a href="/users/security" class="settings-nav-item">{{t .server.Lang "settings.nav_security"}}</a>
-        <a href="/users/tokens" class="settings-nav-item">{{t .server.Lang "settings.nav_api_tokens"}}</a>
+        <a href="{{path "/users/settings"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_account"}}</a>
+        <a href="{{path "/users/settings/privacy"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_privacy"}}</a>
+        <a href="{{path "/users/settings/notifications"}}" class="settings-nav-item" aria-current="page">{{t .server.Lang "settings.nav_notifications"}}</a>
+        <a href="{{path "/users/settings/appearance"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_appearance"}}</a>
+        <a href="{{path "/users/security"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_security"}}</a>
+        <a href="{{path "/users/tokens"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_api_tokens"}}</a>
     </div>
 
-    <div class="card profile-card">
-        <div class="card-header">
+    <div class="section-card profile-card">
+        <div >
             <h2 class="profile-card-header-title">{{t .server.Lang "notifications.preferences.heading"}}</h2>
         </div>
-        <div class="card-body">
-            <form id="notificationSettingsForm" method="post" action="/users/settings/notifications">
+        <div >
+            <form id="notificationSettingsForm" method="post" action="{{path "/users/settings/notifications"}}">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="table-scroll">
                     <div class="table-wrapper"><table class="data-table">
@@ -54,7 +52,5 @@
 
 
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

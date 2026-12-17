@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -18,11 +19,12 @@ import (
 	"github.com/webappsgo/wthr/src/common/i18n"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/dnsprovider"
 	"github.com/webappsgo/wthr/src/util"
 )
 
 // dnsValidatedRow is the app_secrets row that holds when a certificate was last issued or renewed
-// through the configured DNS provider (AI.md PART 15 "validated_at").
+// through the configured DNS provider (AI.md requirements "validated_at").
 const dnsValidatedRow = "dns_validated_at"
 
 // dnsEnvMutex serialises the process environment changes of one provider construction.
@@ -56,14 +58,12 @@ func forbiddenDNSVariable(name string) bool {
 
 // DNSProviderNames returns the lego DNS-01 providers the admin page offers, sorted.
 func DNSProviderNames() []string {
-	names := slices.Clone(dnsProviderNames)
-	sort.Strings(names)
-	return names
+	return dnsprovider.Names()
 }
 
 // IsDNSProviderName reports whether name is a provider the server accepts.
 func IsDNSProviderName(name string) bool {
-	return slices.Contains(dnsProviderNames, name)
+	return dnsprovider.IsName(name)
 }
 
 // DNSProviderError is a provider construction failure. It carries the credential variable NAMES
@@ -119,7 +119,7 @@ func variablesNamedIn(message string, credentials map[string]string) []string {
 // NewDNSProvider builds the lego DNS-01 solver for a provider from its credential map (plaintext).
 // The map is the provider's environment for the one constructor call, under a mutex, and the
 // previous environment is restored before returning, so nothing stays in the process environment
-// (AI.md PART 15 "Field discovery" and "Passing to lego"). No DNS record is touched.
+// (AI.md requirements "Field discovery" and "Passing to lego"). No DNS record is touched.
 func NewDNSProvider(name string, credentials map[string]string) (challenge.Provider, error) {
 	if !IsDNSProviderName(name) {
 		return nil, fmt.Errorf("dns provider %q is not supported", name)
@@ -225,5 +225,48 @@ func ConfiguredDNSSolver(settings config.LetsEncryptConfig, encryptionKey string
 	if err != nil {
 		return nil, err
 	}
+	if name == "rfc2136" || name == "dnsupdate" {
+		credentials, err = canonicalRFC2136Credentials(credentials)
+		if err != nil {
+			return nil, err
+		}
+		if value := credentials["DNSUPDATE_TSIG_FILE"]; value != "" {
+			path, resolveErr := resolveDNSUpdateTSIGFile(value)
+			if resolveErr != nil {
+				return nil, errors.New("dns credential DNSUPDATE_TSIG_FILE is invalid")
+			}
+			credentials["DNSUPDATE_TSIG_FILE"] = path
+		}
+	}
 	return NewDNSProvider(name, credentials)
+}
+
+func canonicalRFC2136Credentials(credentials map[string]string) (map[string]string, error) {
+	canonical := make(map[string]string, len(credentials))
+	for name, value := range credentials {
+		canonicalName := strings.TrimPrefix(name, "RFC2136_")
+		if canonicalName != name {
+			canonicalName = "DNSUPDATE_" + canonicalName
+		}
+		if previous, exists := canonical[canonicalName]; exists && previous != value {
+			return nil, fmt.Errorf("conflicting DNS credential aliases for %s", canonicalName)
+		}
+		canonical[canonicalName] = value
+	}
+	return canonical, nil
+}
+
+func resolveDNSUpdateTSIGFile(name string) (string, error) {
+	if filepath.Base(name) != name || name == "." || name == ".." || strings.ContainsAny(name, `/\\`) {
+		return "", errors.New("invalid TSIG key filename")
+	}
+	path := filepath.Join(config.CurrentConfigDir(), "ssl", name)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o077 != 0 {
+		return "", errors.New("TSIG key file must be a private regular file")
+	}
+	return path, nil
 }

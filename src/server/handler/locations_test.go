@@ -4,6 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/webappsgo/wthr/src/server/middleware"
@@ -16,6 +19,86 @@ func newLocationTestHandler(t *testing.T) (*LocationHandler, *sql.DB) {
 	t.Helper()
 	db := newTestUsersDB(t)
 	return &LocationHandler{DB: storeForDB(db)}, db
+}
+
+func TestCreateLocationForm(t *testing.T) {
+	t.Run("requires an authenticated user", func(t *testing.T) {
+		h, _ := newLocationTestHandler(t)
+		r := httptest.NewRequest(http.MethodPost, "/users/locations/new", strings.NewReader("name=Paris&latitude=48.85&longitude=2.35"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+
+		h.CreateLocationForm(w, r)
+
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", w.Code)
+		}
+	})
+
+	t.Run("creates a location and redirects with post redirect get", func(t *testing.T) {
+		h, db := newLocationTestHandler(t)
+		form := url.Values{"name": {"Paris"}, "latitude": {"48.85"}, "longitude": {"2.35"}, "timezone": {"Europe/Paris"}}
+		r := httptest.NewRequest(http.MethodPost, "/users/locations/new", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r = setCurrentUser(r, 1)
+		w := httptest.NewRecorder()
+
+		h.CreateLocationForm(w, r)
+
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/users/dashboard" {
+			t.Fatalf("response = %d Location %q, want 303 /users/dashboard", w.Code, w.Header().Get("Location"))
+		}
+		var count int
+		if err := db.QueryRow("SELECT COUNT(*) FROM user_saved_locations WHERE user_id = 1 AND name = 'Paris'").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Fatalf("saved location count = %d, want 1", count)
+		}
+	})
+}
+
+func TestUpdateLocationFormDelete(t *testing.T) {
+	t.Run("deletes only the authenticated user's location", func(t *testing.T) {
+		h, db := newLocationTestHandler(t)
+		id := seedLocation(t, db, 1, "Paris", 48.85, 2.35)
+		form := url.Values{"_action": {"delete"}}
+		r := httptest.NewRequest(http.MethodPost, "/users/locations/"+itoa(id)+"/edit", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r = setCurrentUser(r, 1)
+		r = setURLParam(r, "id", itoa(id))
+		w := httptest.NewRecorder()
+
+		h.UpdateLocationForm(w, r)
+
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/users/dashboard" {
+			t.Fatalf("response = %d Location %q, want 303 /users/dashboard", w.Code, w.Header().Get("Location"))
+		}
+		var count int
+		if err := db.QueryRow("SELECT COUNT(*) FROM user_saved_locations WHERE id = ?", id).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("location count = %d, want 0", count)
+		}
+	})
+
+	t.Run("cannot delete another user's location", func(t *testing.T) {
+		h, db := newLocationTestHandler(t)
+		id := seedLocation(t, db, 2, "Private", 48.85, 2.35)
+		form := url.Values{"_action": {"delete"}}
+		r := httptest.NewRequest(http.MethodPost, "/users/locations/"+itoa(id)+"/edit", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r = setCurrentUser(r, 1)
+		r = setURLParam(r, "id", itoa(id))
+		w := httptest.NewRecorder()
+
+		h.UpdateLocationForm(w, r)
+
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", w.Code)
+		}
+	})
 }
 
 // setCurrentUser injects a fake authenticated user into the context the way
@@ -73,12 +156,23 @@ func TestListLocations(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
-		var locations []map[string]interface{}
-		if err := json.Unmarshal(w.Body.Bytes(), &locations); err != nil {
+		var envelope struct {
+			Data []map[string]interface{} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
+		locations := envelope.Data
 		if len(locations) != 2 {
 			t.Fatalf("len(locations) = %d, want 2 (only user 1's rows); body=%s", len(locations), w.Body.String())
+		}
+		if _, exists := locations[0]["user_id"]; exists {
+			t.Error("saved-location response exposed user_id")
+		}
+		for _, field := range []string{"id", "name", "latitude", "longitude", "alerts_enabled", "created_at", "updated_at"} {
+			if _, exists := locations[0][field]; !exists {
+				t.Errorf("saved-location response omitted %q", field)
+			}
 		}
 	})
 

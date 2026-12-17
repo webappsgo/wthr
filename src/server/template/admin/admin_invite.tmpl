@@ -1,21 +1,17 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.invite.title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.invite.intro"}}</p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.invite.title"}}</h1><p class="page-lead">{{t $lang "admin.invite.intro"}}</p></header>
 
   {{template "flash" .}}
 
-  <section class="admin-section" aria-labelledby="invite-form-heading">
+  <section class="section-card" aria-labelledby="invite-form-heading">
     <div class="section-header">
       <h2 id="invite-form-heading" class="section-header-title">{{t $lang "admin.invite.form_heading"}}</h2>
     </div>
-    <form class="stack" method="post" action="{{$ap}}/admins/invite">
+    <form class="stack" method="post" action="{{path (printf "%s/admins/invite" $ap)}}">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       <label for="invite-email">{{t $lang "admin.invite.field_email"}}</label>
       <input id="invite-email" name="email" type="email" autocomplete="email" required>
@@ -31,7 +27,7 @@
     </form>
   </section>
 
-  <section class="admin-section" aria-labelledby="invite-endpoint-heading">
+  <section class="section-card" aria-labelledby="invite-endpoint-heading">
     <div class="section-header">
       <h2 id="invite-endpoint-heading" class="section-header-title">{{t $lang "admin.invite.endpoint_heading"}}</h2>
     </div>
@@ -45,7 +41,7 @@
     </dl>
   </section>
 
-  <section class="admin-section" aria-labelledby="invite-pending-heading">
+  <section class="section-card" aria-labelledby="invite-pending-heading">
     <div class="section-header">
       <h2 id="invite-pending-heading" class="section-header-title">{{t $lang "admin.invite.pending_heading"}}</h2>
     </div>
@@ -64,8 +60,8 @@
       <p class="empty-state-icon" aria-hidden="true">&#9993;</p>
       <h3 class="empty-state-title">{{t $lang "admin.invite.empty_title"}}</h3>
       <p class="empty-state-message">{{t $lang "admin.invite.empty_message"}}</p>
-      <a class="btn btn-primary" href="{{$ap}}/admins">{{t $lang "admin.invite.empty_action"}}</a>
+      <a class="btn btn-primary" href="{{path (printf "%s/admins" $ap)}}">{{t $lang "admin.invite.empty_action"}}</a>
     </div>
     {{end}}
   </section>
-{{template "admin_footer" .}}
+{{end}}

@@ -5,17 +5,29 @@ import (
 	"path/filepath"
 	"testing"
 
+	projectpaths "github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/privilege"
 )
 
-// TestGetTestDirectoryPaths verifies the test-only path builder returns
-// paths rooted under os.TempDir(), never touching real system directories.
+// TestGetTestDirectoryPaths verifies test paths use a private project-scoped run directory.
 func TestGetTestDirectoryPaths(t *testing.T) {
 	paths, err := GetTestDirectoryPaths()
 	if err != nil {
 		t.Fatalf("GetTestDirectoryPaths: %v", err)
 	}
-	tempBase := filepath.Join(os.TempDir(), "webappsgo", "wthr-test")
+	tempBase := filepath.Dir(paths.Config)
+	t.Cleanup(func() {
+		if err := CleanupTestDirectories(paths); err != nil {
+			t.Errorf("CleanupTestDirectories: %v", err)
+		}
+	})
+	root, err := projectpaths.ProjectTempPath()
+	if err != nil {
+		t.Fatalf("ProjectTempPath: %v", err)
+	}
+	if filepath.Dir(tempBase) != filepath.Join(root, "runs") {
+		t.Fatalf("test directory %q is outside project run directory %q", tempBase, filepath.Join(root, "runs"))
+	}
 	tests := []struct {
 		name string
 		got  string
@@ -122,10 +134,14 @@ func TestPathHelpers(t *testing.T) {
 	}
 }
 
-// TestGetTempPath verifies it returns os.TempDir() directly.
+// TestGetTempPath verifies the stable project-scoped temporary root.
 func TestGetTempPath(t *testing.T) {
-	if got := GetTempPath(); got != os.TempDir() {
-		t.Errorf("GetTempPath() = %q, want %q", got, os.TempDir())
+	want, err := projectpaths.ProjectTempPath()
+	if err != nil {
+		t.Fatalf("ProjectTempPath: %v", err)
+	}
+	if got := GetTempPath(); got != want {
+		t.Errorf("GetTempPath() = %q, want %q", got, want)
 	}
 }
 

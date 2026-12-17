@@ -22,11 +22,11 @@ import (
 const acmeTLSALPNProtocol = "acme-tls/1"
 
 // appCertRenewalDays is how many days before expiry an app-managed certificate is renewed
-// (AI.md PART 15 renewal rules).
+// (AI.md requirements renewal rules).
 const appCertRenewalDays = 30
 
 // systemLetsEncryptDir is where certbot keeps its certificates; the app reads them and
-// never renews them (AI.md PART 15 certificate ownership). A variable so tests can point
+// never renews them (AI.md requirements certificate ownership). A variable so tests can point
 // it at a temporary directory.
 var systemLetsEncryptDir = "/etc/letsencrypt/live"
 
@@ -40,6 +40,8 @@ const (
 	CertOwnerApp CertOwner = "app"
 	// CertOwnerUser is a self-signed or user-provided certificate: never renewed by the app
 	CertOwnerUser CertOwner = "user"
+	// CertOwnerTemporary is an in-memory startup certificate used only while ACME provisions one.
+	CertOwnerTemporary CertOwner = "temporary"
 )
 
 // CertLocation names a certificate and key pair on disk and who manages it.
@@ -80,7 +82,7 @@ func LocalCertDir(sslDir, fqdn string) string {
 	return filepath.Join(sslDir, "local", CertDirName(fqdn))
 }
 
-// certCandidates lists the places a certificate for fqdn may live, in AI.md PART 15 lookup order.
+// certCandidates lists the places a certificate for fqdn may live, in AI.md requirements lookup order.
 func certCandidates(sslDir, fqdn string) []CertLocation {
 	name := CertDirName(fqdn)
 	live := func(dir string) CertLocation {
@@ -101,7 +103,7 @@ func certCandidates(sslDir, fqdn string) []CertLocation {
 }
 
 // loadCertificate reads and checks a certificate: both files readable, the leaf valid now
-// and naming fqdn in its CN or SAN (AI.md PART 15 certificate validation).
+// and naming fqdn in its CN or SAN (AI.md requirements certificate validation).
 func loadCertificate(location CertLocation, fqdn string, now time.Time) (*tls.Certificate, *x509.Certificate, error) {
 	pair, err := tls.LoadX509KeyPair(location.CertPath, location.KeyPath)
 	if err != nil {
@@ -126,7 +128,7 @@ func loadCertificate(location CertLocation, fqdn string, now time.Time) (*tls.Ce
 	return &pair, leaf, nil
 }
 
-// FindCertificate walks the AI.md PART 15 lookup order and returns the first usable
+// FindCertificate walks the AI.md requirements lookup order and returns the first usable
 // certificate for fqdn, or nil when there is none. skipped explains each candidate that
 // exists but was rejected, so the caller can log why.
 func FindCertificate(sslDir, fqdn string, now time.Time) (found *CertLocation, skipped []string) {
@@ -188,7 +190,7 @@ func (sm *SSLManager) install(pair *tls.Certificate, leaf *x509.Certificate, loc
 	sm.fqdn = fqdn
 }
 
-// CheckExistingCerts looks for a usable certificate in the AI.md PART 15 lookup order and,
+// CheckExistingCerts looks for a usable certificate in the AI.md requirements lookup order and,
 // when one is found, makes it the served certificate. A missing certificate is not an error.
 func (sm *SSLManager) CheckExistingCerts(fqdn string) (bool, error) {
 	location, _ := FindCertificate(sm.sslDir, fqdn, time.Now())
@@ -250,15 +252,58 @@ func (sm *SSLManager) GenerateSelfSignedCert(fqdn string) error {
 		return fmt.Errorf("failed to create certs directory: %w", err)
 	}
 
+	certPEM, keyPEM, err := generateSelfSignedPEM(fqdn)
+	if err != nil {
+		return err
+	}
+
+	certPath := filepath.Join(dir, "cert.pem")
+	keyPath := filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
+		return fmt.Errorf("failed to write cert: %w", err)
+	}
+	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+		return fmt.Errorf("failed to write key: %w", err)
+	}
+
+	location := CertLocation{CertPath: certPath, KeyPath: keyPath, Owner: CertOwnerUser}
+	pair, leaf, err := loadCertificate(location, fqdn, time.Now())
+	if err != nil {
+		return err
+	}
+	sm.install(pair, leaf, location, fqdn)
+	return nil
+}
+
+// GenerateTemporarySelfSignedCert installs an in-memory certificate while ACME obtains the
+// first managed certificate. It writes no local certificate that could outlive the ACME setting.
+func (sm *SSLManager) GenerateTemporarySelfSignedCert(fqdn string) error {
+	certPEM, keyPEM, err := generateSelfSignedPEM(fqdn)
+	if err != nil {
+		return err
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return err
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return err
+	}
+	pair.Leaf = leaf
+	sm.install(&pair, leaf, CertLocation{Owner: CertOwnerTemporary}, fqdn)
+	return nil
+}
+
+func generateSelfSignedPEM(fqdn string) ([]byte, []byte, error) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return fmt.Errorf("failed to generate private key: %w", err)
+		return nil, nil, fmt.Errorf("failed to generate private key: %w", err)
 	}
 	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
-		return fmt.Errorf("failed to generate serial number: %w", err)
+		return nil, nil, fmt.Errorf("failed to generate serial number: %w", err)
 	}
-
 	template := x509.Certificate{
 		SerialNumber:          serialNumber,
 		Subject:               pkix.Name{Organization: []string{"Weather"}, CommonName: fqdn},
@@ -275,32 +320,15 @@ func (sm *SSLManager) GenerateSelfSignedCert(fqdn string) error {
 	}
 	template.DNSNames = append(template.DNSNames, "localhost")
 	template.IPAddresses = append(template.IPAddresses, net.ParseIP("127.0.0.1"), net.ParseIP("::1"))
-
 	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &privateKey.PublicKey, privateKey)
 	if err != nil {
-		return fmt.Errorf("failed to create certificate: %w", err)
+		return nil, nil, fmt.Errorf("failed to create certificate: %w", err)
 	}
 	keyBytes, err := x509.MarshalECPrivateKey(privateKey)
 	if err != nil {
-		return fmt.Errorf("failed to marshal private key: %w", err)
+		return nil, nil, fmt.Errorf("failed to marshal private key: %w", err)
 	}
-
-	certPath := filepath.Join(dir, "cert.pem")
-	keyPath := filepath.Join(dir, "key.pem")
-	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
-		return fmt.Errorf("failed to write cert: %w", err)
-	}
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyBytes}), 0o600); err != nil {
-		return fmt.Errorf("failed to write key: %w", err)
-	}
-
-	location := CertLocation{CertPath: certPath, KeyPath: keyPath, Owner: CertOwnerUser}
-	pair, leaf, err := loadCertificate(location, fqdn, time.Now())
-	if err != nil {
-		return err
-	}
-	sm.install(pair, leaf, location, fqdn)
-	return nil
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyBytes}), nil
 }
 
 // SetChallengeCertificate stores the certificate a TLS-ALPN-01 validation handshake must
@@ -392,6 +420,17 @@ func (sm *SSLManager) IsHTTPSEnabled() bool {
 	return sm.cert != nil
 }
 
+// ActiveCertificate returns the leaf certificate currently served by HTTPS.
+func (sm *SSLManager) ActiveCertificate() *x509.Certificate {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	if sm.leaf == nil {
+		return nil
+	}
+	leaf := *sm.leaf
+	return &leaf
+}
+
 // GetCertPaths returns the served certificate and key paths.
 func (sm *SSLManager) GetCertPaths() (string, string) {
 	sm.mu.RLock()
@@ -407,7 +446,7 @@ func (sm *SSLManager) Owner() CertOwner {
 }
 
 // CheckRenewal reports whether the served certificate is app-managed and within 30 days of
-// expiry (AI.md PART 15). A system or user certificate is never renewed by the app.
+// expiry (AI.md requirements). A system or user certificate is never renewed by the app.
 func (sm *SSLManager) CheckRenewal() bool {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()

@@ -1,34 +1,42 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.dashboard.title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.dashboard.intro"}}</p>
-  </div>
-  <section class="stats-grid" aria-label="{{t $lang "admin.dashboard.overview"}}">
-    <article class="stat-card"><h2>{{t $lang "admin.dashboard.total_users"}}</h2><p class="stat-value">{{.totalUsers}}</p><a class="stat-card-link" href="{{$ap}}/moderation/users">{{t $lang "admin.dashboard.user_management"}}</a></article>
-    <article class="stat-card"><h2>{{t $lang "admin.dashboard.admin_users"}}</h2><p class="stat-value">{{.adminCount}}</p><a class="stat-card-link" href="{{$ap}}/admins">{{t $lang "admin.admins.title"}}</a></article>
-    <article class="stat-card"><h2>{{t $lang "admin.dashboard.total_locations"}}</h2><p class="stat-value">{{.totalLocations}}</p></article>
-    <article class="stat-card"><h2>{{t $lang "admin.dashboard.system_status"}}</h2><p class="stat-value">✓ {{t $lang "admin.dashboard.online"}}</p></article>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.dashboard.title"}}</h1><p class="page-lead">{{t $lang "admin.dashboard.intro"}}</p></header>
+  <section class="grid" aria-label="{{t $lang "admin.dashboard.overview"}}">
+    <article class="panel" aria-labelledby="dashboard-users-heading">
+      <header class="panel-header"><h2 class="panel-title" id="dashboard-users-heading">{{t $lang "admin.dashboard.total_users"}}</h2></header>
+      <div class="panel-body"><p class="stat-value">{{.totalUsers}}</p><a class="btn btn-secondary" href="{{path (printf "%s/moderation/users" $ap)}}">{{t $lang "admin.dashboard.user_management"}}</a></div>
+    </article>
+    <article class="panel" aria-labelledby="dashboard-admins-heading">
+      <header class="panel-header"><h2 class="panel-title" id="dashboard-admins-heading">{{t $lang "admin.dashboard.admin_users"}}</h2></header>
+      <div class="panel-body"><p class="stat-value">{{.adminCount}}</p><a class="btn btn-secondary" href="{{path (printf "%s/admins" $ap)}}">{{t $lang "admin.admins.title"}}</a></div>
+    </article>
+    <article class="panel" aria-labelledby="dashboard-locations-heading">
+      <header class="panel-header"><h2 class="panel-title" id="dashboard-locations-heading">{{t $lang "admin.dashboard.total_locations"}}</h2></header>
+      <div class="panel-body"><p class="stat-value">{{.totalLocations}}</p></div>
+    </article>
+    <article class="panel" aria-labelledby="dashboard-status-heading">
+      <header class="panel-header"><h2 class="panel-title" id="dashboard-status-heading">{{t $lang "admin.dashboard.system_status"}}</h2></header>
+      <div class="panel-body"><span class="status status-ok">{{t $lang "admin.dashboard.online"}}</span></div>
+    </article>
   </section>
-  <section class="admin-section" aria-labelledby="admin-quick-links-heading">
+  <section class="section-card" aria-labelledby="admin-quick-links-heading">
     <div class="section-header"><h2 id="admin-quick-links-heading" class="section-header-title">{{t $lang "admin.dashboard.quick_links"}}</h2></div>
     <nav class="admin-link-grid" aria-label="{{t $lang "admin.dashboard.quick_links"}}">
-      <a class="admin-link-card" href="{{$ap}}/moderation/users"><h3>{{t $lang "admin.dashboard.user_management"}}</h3></a>
-      <a class="admin-link-card" href="{{$ap}}/users/invites"><h3>{{t $lang "admin.user_invites.title"}}</h3></a>
-      <a class="admin-link-card" href="{{$ap}}/settings"><h3>{{t $lang "admin.dashboard.server_settings"}}</h3></a>
-      <a class="admin-link-card" href="{{$ap}}/web"><h3>{{t $lang "admin.dashboard.web_settings"}}</h3></a>
-      <a class="admin-link-card" href="{{$ap}}/security"><h3>{{t $lang "admin.dashboard.security_settings"}}</h3></a>
-      <a class="admin-link-card" href="{{$ap}}/database"><h3>{{t $lang "admin.dashboard.database_cache"}}</h3></a>
-      <a class="admin-link-card" href="{{$ap}}/ssl"><h3>{{t $lang "admin.nav.ssl"}}</h3></a>
-      <a class="admin-link-card" href="{{$ap}}/backup"><h3>{{t $lang "admin.dashboard.backup_restore"}}</h3></a>
-      <a class="admin-link-card" href="{{$ap}}/security/tokens"><h3>{{t $lang "admin.dashboard.tab_tokens"}}</h3></a>
-      <a class="admin-link-card" href="{{$ap}}/logs"><h3>{{t $lang "admin.dashboard.tab_logs"}}</h3></a>
-      <a class="admin-link-card" href="{{$ap}}/scheduler"><h3>{{t $lang "admin.nav.scheduler"}}</h3></a>
-      <a class="admin-link-card" href="{{$ap}}/admins"><h3>{{t $lang "admin.admins.title"}}</h3></a>
+      <a class="admin-link-card" href="{{path (printf "%s/moderation/users" $ap)}}"><h3>{{t $lang "admin.dashboard.user_management"}}</h3></a>
+      <a class="admin-link-card" href="{{path (printf "%s/users/invites" $ap)}}"><h3>{{t $lang "admin.user_invites.title"}}</h3></a>
+      <a class="admin-link-card" href="{{path (printf "%s/settings" $ap)}}"><h3>{{t $lang "admin.dashboard.server_settings"}}</h3></a>
+      <a class="admin-link-card" href="{{path (printf "%s/web" $ap)}}"><h3>{{t $lang "admin.dashboard.web_settings"}}</h3></a>
+      <a class="admin-link-card" href="{{path (printf "%s/security" $ap)}}"><h3>{{t $lang "admin.dashboard.security_settings"}}</h3></a>
+      <a class="admin-link-card" href="{{path (printf "%s/database" $ap)}}"><h3>{{t $lang "admin.dashboard.database_cache"}}</h3></a>
+      <a class="admin-link-card" href="{{path (printf "%s/ssl" $ap)}}"><h3>{{t $lang "admin.nav.ssl"}}</h3></a>
+      <a class="admin-link-card" href="{{path (printf "%s/backup" $ap)}}"><h3>{{t $lang "admin.dashboard.backup_restore"}}</h3></a>
+      <a class="admin-link-card" href="{{path (printf "%s/security/tokens" $ap)}}"><h3>{{t $lang "admin.dashboard.tab_tokens"}}</h3></a>
+      <a class="admin-link-card" href="{{path (printf "%s/logs" $ap)}}"><h3>{{t $lang "admin.dashboard.tab_logs"}}</h3></a>
+      <a class="admin-link-card" href="{{path (printf "%s/scheduler" $ap)}}"><h3>{{t $lang "admin.nav.scheduler"}}</h3></a>
+      <a class="admin-link-card" href="{{path (printf "%s/admins" $ap)}}"><h3>{{t $lang "admin.admins.title"}}</h3></a>
     </nav>
   </section>
-{{template "admin_footer" .}}
+{{end}}

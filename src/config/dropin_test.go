@@ -52,11 +52,14 @@ func TestLoadLayersMergeOrderAndPrecedence(t *testing.T) {
 	if cfg.Server.Address != "127.0.0.1" {
 		t.Errorf("address = %q, want drop-in value", cfg.Server.Address)
 	}
-	if got := strings.Join(report.Files, ","); got != "yaml.d/10-tls.yml,yaml.d/20-mail.yml" {
+	if got := strings.Join(report.Files, ","); got != "server.d/10-tls.yml,server.d/20-mail.yml" {
 		t.Errorf("loaded files = %q, want both drop-ins in order", got)
 	}
-	if report.Sources["server.fqdn"] != "yaml.d/20-mail.yml" {
-		t.Errorf("source of server.fqdn = %q, want yaml.d/20-mail.yml", report.Sources["server.fqdn"])
+	if report.Sources["server.fqdn"] != "server.d/20-mail.yml" {
+		t.Errorf("source of server.fqdn = %q, want server.d/20-mail.yml", report.Sources["server.fqdn"])
+	}
+	if report.SourceLines["server.fqdn"] != 2 {
+		t.Errorf("source line of server.fqdn = %d, want 2", report.SourceLines["server.fqdn"])
 	}
 	overrides := 0
 	for _, o := range report.Overrides {
@@ -66,6 +69,42 @@ func TestLoadLayersMergeOrderAndPrecedence(t *testing.T) {
 	}
 	if overrides != 2 {
 		t.Errorf("server.fqdn override count = %d, want 2 (server.yml then 10-tls, 10-tls then 20-mail)", overrides)
+	}
+}
+
+func TestLoadLayersTracksLegacyConfigAliasConflict(t *testing.T) {
+	tests := []struct {
+		name       string
+		base       string
+		dropins    map[string]string
+		wantHealth bool
+	}{
+		{
+			name:       "conflict within base file",
+			base:       "server:\n  rate_limit:\n    read:\n      requests: 10\n  limits:\n    read:\n      requests: 20\n",
+			wantHealth: true,
+		},
+		{
+			name:       "conflict across layers",
+			base:       "server:\n  rate_limit:\n    read:\n      requests: 10\n",
+			dropins:    map[string]string{"10-limits.yml": "server:\n  limits:\n    read:\n      requests: 20\n"},
+			wantHealth: true,
+		},
+		{
+			name: "canonical value resolves conflict",
+			base: "server:\n  rate_limit:\n    read:\n      requests: 10\n  limits:\n    read:\n      requests: 20\nlimit:\n  read:\n    requests: 30\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := layeredFixture(t, tt.base, tt.dropins)
+			if _, _, err := loadLayers(path, true); err != nil {
+				t.Fatalf("loadLayers() error = %v", err)
+			}
+			if got := LegacyConfigAliasConflict(); got != tt.wantHealth {
+				t.Errorf("LegacyConfigAliasConflict() = %t, want %t", got, tt.wantHealth)
+			}
+		})
 	}
 }
 
@@ -103,8 +142,8 @@ func TestLoadLayersIgnoresNonDropinEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadLayers: %v", err)
 	}
-	if len(report.Files) != 1 || report.Files[0] != "yaml.d/10-ok.yml" {
-		t.Errorf("loaded = %v, want only yaml.d/10-ok.yml", report.Files)
+	if len(report.Files) != 1 || report.Files[0] != "server.d/10-ok.yml" {
+		t.Errorf("loaded = %v, want only server.d/10-ok.yml", report.Files)
 	}
 }
 
@@ -136,7 +175,7 @@ func TestLoadLayersDuplicateKeyIsError(t *testing.T) {
 		"10-dup.yml": "server:\n  fqdn: a.example\n  fqdn: b.example\n",
 	})
 	_, _, err := loadLayers(path, true)
-	if err == nil || !strings.Contains(err.Error(), "yaml.d/10-dup.yml") {
+	if err == nil || !strings.Contains(err.Error(), "server.d/10-dup.yml") {
 		t.Fatalf("error = %v, want a duplicate key error naming the file", err)
 	}
 }
@@ -206,6 +245,38 @@ func TestListDropinFilesRepairsPermissionsAndRejectsEscapingSymlink(t *testing.T
 	}
 }
 
+func TestLoadLayersRepairsConfigPermissionsBeforeReading(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  port: 8080\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dropinDir := filepath.Join(dir, DropinDirName)
+	if err := os.Mkdir(dropinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dropinPath := filepath.Join(dropinDir, "10-port.yml")
+	if err := os.WriteFile(dropinPath, []byte("server:\n  port: 8081\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadLayers(configPath, true); err != nil {
+		t.Fatalf("loadLayers() = %v", err)
+	}
+	for path, want := range map[string]os.FileMode{
+		configPath: 0o600,
+		dropinDir:  0o700,
+		dropinPath: 0o600,
+	} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s mode = %04o, want %04o", path, got, want)
+		}
+	}
+}
+
 func TestSaveConfigLeavesDropinOwnedKeysOutOfServerYML(t *testing.T) {
 	path := layeredFixture(t, "server:\n  port: 8080\n", map[string]string{
 		"10-x.yml": "server:\n  fqdn: owned.example\n",
@@ -235,10 +306,54 @@ func TestSaveConfigLeavesDropinOwnedKeysOutOfServerYML(t *testing.T) {
 	if !strings.Contains(text, "9091") {
 		t.Errorf("server.yml lost the panel-edited port:\n%s", text)
 	}
-	if DropinSource("server.fqdn") != "yaml.d/10-x.yml" {
+	if DropinSource("server.fqdn") != "server.d/10-x.yml" {
 		t.Errorf("DropinSource(server.fqdn) = %q", DropinSource("server.fqdn"))
 	}
 	if DropinSource("server.port") != "" {
 		t.Errorf("DropinSource(server.port) = %q, want empty", DropinSource("server.port"))
+	}
+}
+
+func TestPrepareDropinDirMigratesLegacyLayout(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	legacyDir := filepath.Join(filepath.Dir(configPath), LegacyDropinDirName)
+	legacyFile := filepath.Join(legacyDir, "branding.yml")
+	writeLayerFile(t, legacyFile, "server:\n  fqdn: weather.example\n", 0o600)
+
+	dropinDir, warnings := prepareDropinDir(configPath)
+	if dropinDir != DropinDir(configPath) {
+		t.Fatalf("dropin directory = %q, want %q", dropinDir, DropinDir(configPath))
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("migration warnings = %v, want none", warnings)
+	}
+	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {
+		t.Fatalf("legacy directory still exists after migration: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dropinDir, "branding.yml"))
+	if err != nil {
+		t.Fatalf("read migrated file: %v", err)
+	}
+	if string(data) != "server:\n  fqdn: weather.example\n" {
+		t.Fatalf("migrated contents = %q, want original contents", data)
+	}
+}
+
+func TestPrepareDropinDirPrefersCanonicalWhenBothExist(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "server.yml")
+	canonicalDir := DropinDir(configPath)
+	legacyDir := filepath.Join(filepath.Dir(configPath), LegacyDropinDirName)
+	writeLayerFile(t, filepath.Join(canonicalDir, "10-new.yml"), "server:\n  port: 8081\n", 0o600)
+	writeLayerFile(t, filepath.Join(legacyDir, "10-old.yml"), "server:\n  port: 8082\n", 0o600)
+
+	dropinDir, warnings := prepareDropinDir(configPath)
+	if dropinDir != canonicalDir {
+		t.Fatalf("dropin directory = %q, want canonical %q", dropinDir, canonicalDir)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "ignoring legacy yaml.d") {
+		t.Fatalf("migration warnings = %v, want one warning that yaml.d is ignored", warnings)
+	}
+	if _, err := os.Stat(filepath.Join(legacyDir, "10-old.yml")); err != nil {
+		t.Fatalf("legacy file was modified or removed: %v", err)
 	}
 }

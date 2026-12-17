@@ -5,7 +5,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/server/middleware"
-	"github.com/webappsgo/wthr/src/util"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 func (h *LDAPAuthHandler) ShowProviders(w http.ResponseWriter, r *http.Request) {
@@ -27,11 +27,11 @@ func (h *LDAPAuthHandler) ShowProviders(w http.ResponseWriter, r *http.Request) 
 		http.NotFound(w, r)
 		return
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "page/ldap_providers.tmpl", util.TemplateData(r, map[string]interface{}{"providers": providers}))
+	middleware.RenderHTML(w, r, http.StatusOK, "page/ldap_providers.tmpl", PublicTemplateData(r, map[string]interface{}{"providers": providers}))
 }
 
 func (h *LDAPAuthHandler) ListProvidersAPI(w http.ResponseWriter, r *http.Request) {
-	providers := make([]map[string]string, 0)
+	providers := make([]route.LDAPLoginProvider, 0)
 	if h.LDAPService != nil && h.LDAPService.Enabled() {
 		for _, provider := range h.LDAPService.ProviderConfigs() {
 			if !provider.Enabled {
@@ -41,15 +41,15 @@ func (h *LDAPAuthHandler) ListProvidersAPI(w http.ResponseWriter, r *http.Reques
 			if label == "" {
 				label = provider.Name
 			}
-			providers = append(providers, map[string]string{"id": provider.Name, "display_name": label})
+			providers = append(providers, route.LDAPLoginProvider{ID: provider.Name, DisplayName: label})
 		}
 	}
-	RespondData(w, r, map[string]interface{}{"providers": providers})
+	RespondData(w, r, route.LDAPLoginProvidersResponse{Providers: providers})
 }
 
 func (h *LDAPAuthHandler) ExchangeAPILogin(w http.ResponseWriter, r *http.Request) {
 	if h.OIDC == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"error": "INVALID_REQUEST"})
+		RespondError(w, r, http.StatusServiceUnavailable, ErrServiceUnavail, Translate(r, "errors.service_unavailable"))
 		return
 	}
 	h.OIDC.ExchangeAPILogin(w, r)
@@ -69,5 +69,5 @@ func (h *LDAPAuthHandler) ShowProviderLogin(w http.ResponseWriter, r *http.Reque
 	if label == "" {
 		label = provider.Name
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "page/ldap_login.tmpl", util.TemplateData(r, map[string]interface{}{"provider": provider.Name, "display_name": label}))
+	middleware.RenderHTML(w, r, http.StatusOK, "page/ldap_login.tmpl", PublicTemplateData(r, map[string]interface{}{"provider": provider.Name, "display_name": label}))
 }

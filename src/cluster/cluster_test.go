@@ -1,4 +1,4 @@
-// Tests for cluster.go per AI.md PART 23 (Cluster) / PART 29 (Testing)
+// Tests for cluster.go per AI.md requirements (Cluster) /
 package cluster
 
 import (
@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +65,11 @@ func TestUpdateServerNodeHeartbeatRejectsRevokedMembership(t *testing.T) {
 func TestRevokeNodeSecretVersionsRecordsCurrentVersionsIdempotently(t *testing.T) {
 	cm := newReadyManager(t, "node-revoke", "127.0.0.1:8080")
 	ctx := context.Background()
+	for _, name := range []string{secret.InstallationSecret, secret.CookieSigningKey, secret.CSRFTokenSecret} {
+		if _, err := cm.db.DB().Exec(`UPDATE app_secrets SET version = version + 1 WHERE name = ?`, name); err != nil {
+			t.Fatalf("rotate shared secret version %s: %v", name, err)
+		}
+	}
 	if err := RevokeNodeSecretVersions(ctx, cm.db, cm.nodeID); err != nil {
 		t.Fatalf("RevokeNodeSecretVersions(): %v", err)
 	}
@@ -71,8 +77,8 @@ func TestRevokeNodeSecretVersionsRecordsCurrentVersionsIdempotently(t *testing.T
 	if err := cm.db.DB().QueryRow(`SELECT COUNT(*) FROM app_secret_revocations WHERE node_id = ?`, cm.nodeID).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 4 {
-		t.Fatalf("revocation row count = %d, want 4", count)
+	if count != 6 {
+		t.Fatalf("revocation row count = %d, want held and current versions for 3 shared secrets", count)
 	}
 	if err := RevokeNodeSecretVersions(ctx, cm.db, cm.nodeID); err != nil {
 		t.Fatalf("repeat RevokeNodeSecretVersions(): %v", err)
@@ -80,8 +86,47 @@ func TestRevokeNodeSecretVersionsRecordsCurrentVersionsIdempotently(t *testing.T
 	if err := cm.db.DB().QueryRow(`SELECT COUNT(*) FROM app_secret_revocations WHERE node_id = ?`, cm.nodeID).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 4 {
-		t.Fatalf("revocation row count after retry = %d, want 4", count)
+	if count != 6 {
+		t.Fatalf("revocation row count after retry = %d, want 6", count)
+	}
+}
+
+func TestPruneNodeDeletesOnlyStillStaleMemberAndRecordsSecretVersions(t *testing.T) {
+	cm := newReadyManager(t, "node-primary", "127.0.0.1:8080")
+	ctx := context.Background()
+	if _, err := cm.db.DB().Exec(`UPDATE cluster_nodes SET state = 'primary' WHERE node_id = 'node-primary'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cm.db.DB().Exec(`INSERT INTO cluster_nodes (node_id, address, state, last_heartbeat, is_healthy) VALUES ('node-stale', 'stale', 'secondary', ?, 0)`, time.Now().UTC().Add(-2*time.Hour).Format(sqlTimestampLayout)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cm.db.DB().Exec(`INSERT INTO server_nodes (id, node_id, hostname, status, last_heartbeat) VALUES ('node-stale', 'node-stale', 'node-stale', 'offline', ?)`, time.Now().UTC().Add(-2*time.Hour).Format(sqlTimestampLayout)); err != nil {
+		t.Fatal(err)
+	}
+	var primaryID string
+	if err := cm.db.DB().QueryRow(`SELECT node_id FROM cluster_nodes WHERE state = 'primary'`).Scan(&primaryID); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := pruneNode(ctx, cm.db, staleClusterNode{id: "node-stale"}, time.Now().UTC().Add(-time.Hour), time.Hour)
+	if err != nil || !removed {
+		t.Fatalf("pruneNode() = %v, %v; want removal", removed, err)
+	}
+	for _, table := range []string{"cluster_nodes", "server_nodes"} {
+		var count int
+		if err := cm.db.DB().QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE node_id = 'node-stale'`).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s stale membership count = %d, %v; want 0", table, count, err)
+		}
+	}
+	var revocations int
+	if err := cm.db.DB().QueryRow(`SELECT COUNT(*) FROM app_secret_revocations WHERE node_id = 'node-stale'`).Scan(&revocations); err != nil || revocations < 3 {
+		t.Fatalf("stale node revocations = %d, %v; want at least 3", revocations, err)
+	}
+	var auditEvents int
+	if err := cm.db.DB().QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action = 'cluster.node_pruned' AND resource_id = 'node-stale'`).Scan(&auditEvents); err != nil || auditEvents != 1 {
+		t.Fatalf("prune audit event count = %d, %v; want 1", auditEvents, err)
+	}
+	if err := cm.db.DB().QueryRow(`SELECT COUNT(*) FROM cluster_nodes WHERE node_id = ?`, primaryID).Scan(&revocations); err != nil || revocations != 1 {
+		t.Fatalf("primary membership count = %d, %v; want 1", revocations, err)
 	}
 }
 
@@ -101,13 +146,6 @@ func TestCheckSecretVersionDriftMarksStaleAndRecovers(t *testing.T) {
 	if err := cm.db.DB().QueryRow(`SELECT secret_drift_since FROM server_nodes WHERE node_id = ?`, cm.nodeID).Scan(&driftSince); err != nil || !driftSince.Valid {
 		t.Fatalf("secret_drift_since = %v, %v; want a timestamp", driftSince, err)
 	}
-	oldDrift := time.Now().UTC().Add(-secret.InstallationGrace - time.Minute).Format(sqlTimestampLayout)
-	if _, err := cm.db.DB().Exec(`UPDATE server_nodes SET secret_drift_since = ? WHERE node_id = ?`, oldDrift, cm.nodeID); err != nil {
-		t.Fatalf("age secret drift: %v", err)
-	}
-	if err := cm.checkSecretVersionDrift(); err != nil {
-		t.Fatalf("check expired secret drift: %v", err)
-	}
 	var status string
 	var healthy bool
 	if err := cm.db.DB().QueryRow(`SELECT status FROM server_nodes WHERE node_id = ?`, cm.nodeID).Scan(&status); err != nil {
@@ -116,8 +154,24 @@ func TestCheckSecretVersionDriftMarksStaleAndRecovers(t *testing.T) {
 	if err := cm.db.DB().QueryRow(`SELECT is_healthy FROM cluster_nodes WHERE node_id = ?`, cm.nodeID).Scan(&healthy); err != nil {
 		t.Fatal(err)
 	}
-	if status != "stale" || healthy {
-		t.Fatalf("expired drift state = status %q, healthy %t; want stale and unhealthy", status, healthy)
+	if status != "healthy" || healthy {
+		t.Fatalf("initial drift state = status %q, healthy %t; want healthy and excluded from quorum", status, healthy)
+	}
+	oldDrift := time.Now().UTC().Add(-secret.InstallationGrace - time.Minute).Format(sqlTimestampLayout)
+	if _, err := cm.db.DB().Exec(`UPDATE server_nodes SET secret_drift_since = ? WHERE node_id = ?`, oldDrift, cm.nodeID); err != nil {
+		t.Fatalf("age secret drift: %v", err)
+	}
+	if err := cm.checkSecretVersionDrift(); err != nil {
+		t.Fatalf("check expired secret drift: %v", err)
+	}
+	if err := cm.db.DB().QueryRow(`SELECT status FROM server_nodes WHERE node_id = ?`, cm.nodeID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if err := cm.db.DB().QueryRow(`SELECT is_healthy FROM cluster_nodes WHERE node_id = ?`, cm.nodeID).Scan(&healthy); err != nil {
+		t.Fatal(err)
+	}
+	if status != "healthy" || healthy {
+		t.Fatalf("expired drift state = status %q, healthy %t; want stored healthy and excluded from quorum", status, healthy)
 	}
 	if _, err := cm.db.DB().Exec(`UPDATE server_nodes SET installation_secret_version = ? WHERE node_id = ?`, currentVersion, cm.nodeID); err != nil {
 		t.Fatalf("repair secret version: %v", err)
@@ -215,9 +269,6 @@ func TestCleanupRemovedNodeLocalWipesClusterState(t *testing.T) {
 			t.Errorf("%s = %v, %v; want %q", key, value, err, want)
 		}
 	}
-	if value, _, err := config.ReadSetting("server.cluster.enabled"); err != nil || value != false {
-		t.Errorf("cluster enabled = %v, %v; want false", value, err)
-	}
 	if value, _, err := config.ReadSetting("server.database.password"); err != nil || settingText(value) != "" {
 		t.Errorf("database password after cleanup = %q, %v; want empty", settingText(value), err)
 	}
@@ -271,8 +322,8 @@ func TestLeaveClusterRevokesMembershipAndPreservesLocalDatabaseFiles(t *testing.
 	if err := db.QueryRow(`SELECT COUNT(*) FROM app_secret_revocations WHERE node_id = ?`, cm.nodeID).Scan(&revocationCount); err != nil {
 		t.Fatal(err)
 	}
-	if revocationCount != 4 {
-		t.Errorf("revocation row count = %d, want 4", revocationCount)
+	if revocationCount != 3 {
+		t.Errorf("revocation row count = %d, want one version row for each of the three app secrets", revocationCount)
 	}
 	for _, base := range []string{"server.db", "users.db"} {
 		matches, err := filepath.Glob(filepath.Join(dataDir, "db", "removed-nodes", "node-leave-*", base))
@@ -357,12 +408,16 @@ func TestStart_EnabledRegistersAndStopsNode(t *testing.T) {
 
 func TestSharedConfigHelpers(t *testing.T) {
 	keys := sortedSharedConfigKeys(map[string]any{
-		"server.database.password": "secret",
-		"server.cluster.node_id":   "node-a",
-		"assets.logo":              "logo.png",
-		"app.theme":                "dark",
+		"server.database.password":    "secret",
+		"server.cluster.node_id":      "node-a",
+		"server.cluster.display_name": "Node A",
+		"server.cluster.public_url":   "https://node-a.example.test",
+		"cluster.enabled":             true,
+		"cluster.prune_after":         "2h",
+		"assets.logo":                 "logo.png",
+		"app.theme":                   "dark",
 	})
-	wantKeys := []string{"app.theme", "assets.logo"}
+	wantKeys := []string{"app.theme", "assets.logo", "cluster.prune_after"}
 	if fmt.Sprint(keys) != fmt.Sprint(wantKeys) {
 		t.Fatalf("sortedSharedConfigKeys() = %v, want %v", keys, wantKeys)
 	}
@@ -377,36 +432,106 @@ func TestSharedConfigHelpers(t *testing.T) {
 	}
 }
 
-func TestSharedConfigWriteAndDelete(t *testing.T) {
+func TestInitializeConfigSyncTablesRemovesLegacyClusterState(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(configDir, config.DropinDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyFile := []byte("cluster:\n  enabled: true\n  id: old-cluster\n  node_id: wrong-node\n  display_name: Wrong node\n  public_url: https://wrong.example.test\n  prune_after: 2h\n")
+	if err := os.WriteFile(filepath.Join(configDir, config.DropinDirName, "cluster.yml"), legacyFile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cm := newReadyManager(t, "node-legacy-config", "127.0.0.1:8080")
+	if err := cm.initializeConfigSyncTables(); err != nil {
+		t.Fatalf("initializeConfigSyncTables(): %v", err)
+	}
+	var clusterID string
+	if err := cm.db.DB().QueryRow(`SELECT cluster_id FROM srv_config_meta WHERE id = 1`).Scan(&clusterID); err != nil || clusterID != "old-cluster" {
+		t.Fatalf("migrated cluster identity = %q, %v; want old-cluster", clusterID, err)
+	}
+	legacyKeys := []string{
+		"cluster.enabled", "server.cluster.enabled", "cluster.id", "server.cluster.id",
+		"cluster.node_id", "cluster.display_name", "cluster.public_url",
+		"server.cluster.node_id", "server.cluster.display_name", "server.cluster.public_url",
+	}
+	for _, key := range legacyKeys {
+		if _, err := cm.db.DB().Exec(`INSERT INTO srv_config (key, value) VALUES (?, ?)`, key, `"legacy"`); err != nil {
+			t.Fatalf("insert legacy setting %s: %v", key, err)
+		}
+	}
+	if _, err := cm.db.DB().Exec(`INSERT INTO srv_config (key, value) VALUES (?, ?)`, "cluster.prune_after", `"2h"`); err != nil {
+		t.Fatalf("insert shared prune setting: %v", err)
+	}
+	if err := cm.initializeConfigSyncTables(); err != nil {
+		t.Fatalf("repeat initializeConfigSyncTables(): %v", err)
+	}
+	for _, key := range legacyKeys {
+		var count int
+		if err := cm.db.DB().QueryRow(`SELECT COUNT(*) FROM srv_config WHERE key = ?`, key).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Errorf("legacy shared key %q remains in srv_config", key)
+		}
+	}
+	var pruneValue string
+	if err := cm.db.DB().QueryRow(`SELECT value FROM srv_config WHERE key = ?`, "cluster.prune_after").Scan(&pruneValue); err != nil || pruneValue != `"2h"` {
+		t.Errorf("shared cluster.prune_after = %q, %v; want preserved row", pruneValue, err)
+	}
+	var clusterYAML string
+	data, err := os.ReadFile(filepath.Join(configDir, config.DropinDirName, "cluster.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clusterYAML = string(data)
+	for _, obsolete := range []string{"enabled:", "id:", "node_id:", "display_name:", "public_url:"} {
+		if strings.Contains(clusterYAML, obsolete) {
+			t.Errorf("legacy cluster file still contains %q: %s", obsolete, clusterYAML)
+		}
+	}
+}
+
+func TestSharedConfigWriteAndReset(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cm := newReadyManager(t, "node-config-write", "127.0.0.1:8080")
 	if err := cm.initializeConfigSyncTables(); err != nil {
 		t.Fatalf("initializeConfigSyncTables(): %v", err)
 	}
-	if err := cm.writeSharedSetting("app.theme", "dark"); err != nil {
+	config.SetSharedConfigSyncHooks(cm.writeSharedSetting, cm.deleteSharedSetting)
+	t.Cleanup(func() { config.SetSharedConfigSyncHooks(nil, nil) })
+	if err := cm.writeSharedSetting("web.ui.theme", "light"); err != nil {
 		t.Fatalf("writeSharedSetting(): %v", err)
 	}
 	var stored string
-	if err := cm.db.DB().QueryRow(`SELECT value FROM srv_config WHERE key = ?`, "app.theme").Scan(&stored); err != nil {
+	if err := cm.db.DB().QueryRow(`SELECT value FROM srv_config WHERE key = ?`, "web.ui.theme").Scan(&stored); err != nil {
 		t.Fatalf("read shared setting: %v", err)
 	}
-	if stored != `"dark"` {
+	if stored != `"light"` {
 		t.Fatalf("stored shared setting = %q, want JSON string", stored)
 	}
 	var revision int64
-	if err := cm.db.DB().QueryRow(`SELECT revision FROM srv_config WHERE key = ?`, "app.theme").Scan(&revision); err != nil || revision != 1 {
+	if err := cm.db.DB().QueryRow(`SELECT revision FROM srv_config WHERE key = ?`, "web.ui.theme").Scan(&revision); err != nil || revision != 1 {
 		t.Fatalf("initial shared setting revision = %d, %v; want 1", revision, err)
 	}
-	if err := cm.deleteSharedSetting("app.theme"); err != nil {
-		t.Fatalf("deleteSharedSetting(): %v", err)
+	if err := config.DeleteSetting("web.ui.theme"); err != nil {
+		t.Fatalf("DeleteSetting(): %v", err)
 	}
-	if err := cm.db.DB().QueryRow(`SELECT value FROM srv_config WHERE key = ?`, "app.theme").Scan(&stored); err != nil {
-		t.Fatalf("read deleted shared setting: %v", err)
+	if err := cm.db.DB().QueryRow(`SELECT value FROM srv_config WHERE key = ?`, "web.ui.theme").Scan(&stored); err != nil {
+		t.Fatalf("read reset shared setting: %v", err)
 	}
-	if stored != deletedConfigSentinel {
-		t.Fatalf("deleted shared setting = %q, want sentinel", stored)
+	if stored != `"dark"` {
+		t.Fatalf("reset shared setting = %q, want default dark", stored)
 	}
-	if err := cm.db.DB().QueryRow(`SELECT revision FROM srv_config WHERE key = ?`, "app.theme").Scan(&revision); err != nil || revision != 2 {
-		t.Fatalf("deleted shared setting revision = %d, %v; want 2", revision, err)
+	if err := cm.db.DB().QueryRow(`SELECT revision FROM srv_config WHERE key = ?`, "web.ui.theme").Scan(&revision); err != nil || revision != 2 {
+		t.Fatalf("reset shared setting revision = %d, %v; want 2", revision, err)
 	}
 }
 
@@ -485,14 +610,14 @@ func TestPullConfigFromSharedDatabaseAppliesChanges(t *testing.T) {
 	}
 	if _, err := cm.db.DB().Exec(`INSERT INTO srv_config (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?), (?, ?, ?, ?)`,
 		"app.theme", `"dark"`, "2025-01-01 00:00:00", "node:primary",
-		"app.removed", deletedConfigSentinel, "2025-01-01 00:00:00", "node:primary"); err != nil {
+		"web.ui.theme", deletedConfigSentinel, "2025-01-01 00:00:00", "node:primary"); err != nil {
 		t.Fatalf("seed shared settings: %v", err)
 	}
 	if _, err := cm.db.DB().Exec(`UPDATE srv_config_meta SET version = 1 WHERE id = 1`); err != nil {
 		t.Fatalf("advance shared config version: %v", err)
 	}
-	if err := config.WriteSetting("app.removed", "local"); err != nil {
-		t.Fatalf("seed setting to delete: %v", err)
+	if err := config.WriteSetting("web.ui.theme", "light"); err != nil {
+		t.Fatalf("seed lower local value: %v", err)
 	}
 	if err := cm.pullConfigFromSharedDatabase(); err != nil {
 		t.Fatalf("pullConfigFromSharedDatabase(): %v", err)
@@ -500,8 +625,16 @@ func TestPullConfigFromSharedDatabaseAppliesChanges(t *testing.T) {
 	if value, _, err := config.ReadSetting("app.theme"); err != nil || value != "dark" {
 		t.Fatalf("pulled app.theme = %v, %v; want dark", value, err)
 	}
-	if value, _, err := config.ReadSetting("app.removed"); err != nil || value != nil {
-		t.Fatalf("deleted app.removed = %v, %v; want nil", value, err)
+	if value, _, err := config.ReadSetting("web.ui.theme"); err != nil || value != "dark" {
+		t.Fatalf("shared web.ui.theme = %v, %v; want dark despite lower local light", value, err)
+	}
+	var stored string
+	var revision int64
+	if err := cm.db.DB().QueryRow(`SELECT value, revision FROM srv_config WHERE key = ?`, "web.ui.theme").Scan(&stored, &revision); err != nil {
+		t.Fatalf("read migrated shared default: %v", err)
+	}
+	if stored != `"dark"` || revision != 2 {
+		t.Fatalf("legacy deleted shared setting = (%q, revision %d), want default dark at revision 2", stored, revision)
 	}
 }
 

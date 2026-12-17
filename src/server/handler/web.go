@@ -261,7 +261,7 @@ func (h *WebHandler) ServeMoonInterface(w http.ResponseWriter, r *http.Request) 
 	coords, err = h.weatherService.ParseAndResolveLocation(location, clientIP, r.Context())
 
 	if err != nil {
-		// AI.md PART 11: internal error details go to the log only, never to
+		// AI.md requirements: internal error details go to the log only, never to
 		// the response body, which carries the translated user-facing message.
 		log.Printf("ERROR: moon location resolution failed for %q: %v", location, err)
 		NegotiateErrorResponse(w, r, http.StatusInternalServerError, "page/moon.tmpl", ErrInternal, Translate(r, "errors.moon_location_failed"), map[string]interface{}{
@@ -331,7 +331,7 @@ func (h *WebHandler) ServeMoonInterface(w http.ResponseWriter, r *http.Request) 
 	// This shows "Albany, NY" instead of just "Albany"
 	displayLocation := enhanced.ShortName
 
-	// AI.md PART 14: the success path must negotiate like the error paths
+	// AI.md requirements: the success path must negotiate like the error paths
 	// above, so Accept: text/html gets the page and Accept: text/plain gets
 	// the pretty-printed data instead of a hardcoded HTML response.
 	NegotiateResponse(w, r, "page/moon.tmpl", map[string]interface{}{

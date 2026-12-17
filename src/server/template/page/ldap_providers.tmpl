@@ -1,9 +1,11 @@
-{{template "head" .}}
-{{template "header" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main"><div class="container container-md">
-  <header class="page-header"><h1 class="page-title">Sign in with your organization</h1></header>
-  <ul>{{range .providers}}<li><a href="/server/auth/ldap/{{.Name}}">{{.DisplayName}}</a></li>{{end}}</ul>
-</div></main>
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{define "content"}}
+<div class="container container-md stack">
+  <header class="page-header"><h1 class="page-title">{{t .server.Lang "ldap.providers_heading"}}</h1></header>
+  <section class="section-card" aria-labelledby="ldap-providers-heading">
+    <h2 id="ldap-providers-heading" class="section-card-title">{{t .server.Lang "login.sign_in_subtitle"}}</h2>
+    {{if .providers}}<ul class="hub-list">{{range .providers}}<li><a class="hub-link" href="{{path (printf "/server/auth/ldap/%s" (urlquery .Name))}}">{{.DisplayName}}</a></li>{{end}}</ul>{{else}}
+    <div class="empty-state"><p class="empty-state-icon" aria-hidden="true">&#128274;</p><h3 class="empty-state-title">{{t .server.Lang "ldap.no_providers_title"}}</h3><p class="empty-state-message">{{t .server.Lang "ldap.no_providers"}}</p></div>
+    {{end}}
+  </section>
+</div>
+{{end}}

@@ -23,7 +23,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// BackupManifest represents metadata for a backup archive per AI.md PART 22
+// BackupManifest represents metadata for a backup archive per AI.md requirements
 type BackupManifest struct {
 	Version       string    `json:"version"`
 	CreatedAt     time.Time `json:"created_at"`
@@ -41,7 +41,7 @@ type BackupManifest struct {
 	Checksum string `json:"checksum"`
 }
 
-// MaintenanceCommand handles maintenance operations per AI.md PART 22
+// MaintenanceCommand handles maintenance operations per AI.md requirements
 func MaintenanceCommand(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("no maintenance command specified. Use: backup, restore, verify, admin-recovery")
@@ -56,15 +56,15 @@ func MaintenanceCommand(args []string) error {
 		return nil
 
 	case "backup":
-		// Per AI.md PART 22 (Backup & Restore)
+		// Per AI.md requirements (Backup & Restore)
 		return MaintenanceBackupCommand(remainingArgs)
 
 	case "restore":
-		// Per AI.md PART 22 (Backup & Restore)
+		// Per AI.md requirements (Backup & Restore)
 		return MaintenanceRestoreCommand(remainingArgs)
 
 	case "verify":
-		// AI.md PART 22: Verify system integrity
+		// AI.md requirements: Verify system integrity
 		return verifySystem()
 
 	case "setup-token":
@@ -74,8 +74,8 @@ func MaintenanceCommand(args []string) error {
 		return rotateSetupToken(os.Geteuid() == 0, term.IsTerminal(int(os.Stdout.Fd())))
 
 	case "admin-recovery", "setup":
-		// AI.md PART 8: Setup token authentication for authorized setup operations
-		// AI.md PART 22: sole recovery path for a lost admin password/token
+		// AI.md requirements: Setup token authentication for authorized setup operations
+		// AI.md requirements: sole recovery path for a lost admin password/token
 		token := ""
 		for _, arg := range remainingArgs {
 			if strings.HasPrefix(arg, "--token=") {
@@ -270,7 +270,7 @@ func adminRecoverySetup(setupToken string) (retErr error) {
 		configDir = "/etc/webappsgo/wthr"
 	}
 
-	// Server Admin accounts live in users.db (AI.md PART 12)
+	// Server Admin accounts live in users.db (AI.md requirements)
 	usersDBPath := filepath.Join(dataDir, "db", "users.db")
 
 	// Check if database exists
@@ -292,7 +292,7 @@ func adminRecoverySetup(setupToken string) (retErr error) {
 		return fmt.Errorf("failed to check admin accounts: %w", err)
 	}
 
-	// AI.md PART 8: Setup authorization flow
+	// AI.md requirements: Setup authorization flow
 	// Check authorization in order:
 	// 1. Is database empty (no admins exist)?
 	// 2. Is user root/admin?
@@ -362,7 +362,7 @@ func adminRecoverySetup(setupToken string) (retErr error) {
 		fmt.Println(T("cli.maintenance.token_accepted"))
 	}
 
-	// AI.md PART 22: clear the admin password, API token and passkeys; user data is untouched
+	// AI.md requirements: clear the admin password, API token and passkeys; user data is untouched
 	if err := clearAdminCredentials(db, filepath.Join(dataDir, "db", "server.db")); err != nil {
 		return fmt.Errorf("failed to clear admin credentials: %w", err)
 	}
@@ -385,7 +385,7 @@ func adminRecoverySetup(setupToken string) (retErr error) {
 
 // clearAdminCredentials removes every Server Admin account together with its API
 // tokens, passkeys, preferences, notifications and login sessions, which resets the
-// installation to the setup wizard (AI.md PART 22 admin recovery). usersDB is the
+// installation to the setup wizard (AI.md requirements admin recovery). usersDB is the
 // users.db handle; the admin sessions live in server.db at serverDBPath. Regular
 // users, their data and the configuration are not touched. The action is written
 // to the audit log when server.db is available.
@@ -448,13 +448,13 @@ func clearAdminCredentials(usersDB *database.Store, serverDBPath string) error {
 // openDatabase opens a SQLite database connection
 func openDatabase(dbPath string) (*database.Store, error) {
 	// Driver name must be "sqlite" (modernc.org/sqlite, the mandated CGO-free
-	// driver per AI.md PART 3) — "sqlite3" is only registered by the CGO
+	// driver per AI.md requirements) — "sqlite3" is only registered by the CGO
 	// mattn/go-sqlite3 driver, which this project never imports.
 	store, err := database.OpenSQLite(dbPath, 1)
 	if err != nil {
 		return nil, err
 	}
-	// Test connection with a timeout per AI.md PART 10 (Query Timeouts)
+	// Test connection with a timeout per AI.md requirements (Query Timeouts)
 	if err := store.Probe(context.Background()); err != nil {
 		return nil, errors.Join(err, store.Close())
 	}
@@ -463,7 +463,7 @@ func openDatabase(dbPath string) (*database.Store, error) {
 }
 
 // hashPasswordArgon2id hashes a password using Argon2id
-// AI.md PART 3: Argon2id parameters (time=3, memory=64*1024, threads=4, keyLen=32)
+// AI.md requirements: Argon2id parameters (time=3, memory=64*1024, threads=4, keyLen=32)
 func hashPasswordArgon2id(password string) (string, error) {
 	// Generate random salt (16 bytes)
 	salt := make([]byte, 16)
@@ -471,7 +471,7 @@ func hashPasswordArgon2id(password string) (string, error) {
 		return "", fmt.Errorf("failed to generate salt: %w", err)
 	}
 
-	// Argon2id parameters from AI.md PART 3
+	// Argon2id parameters from AI.md requirements
 	const (
 		time = 3
 		// 64 MB
@@ -491,7 +491,7 @@ func hashPasswordArgon2id(password string) (string, error) {
 		memory, time, threads, b64Salt, b64Hash), nil
 }
 
-// verifySystem verifies system integrity per AI.md PART 22
+// verifySystem verifies system integrity per AI.md requirements
 func verifySystem() error {
 	fmt.Printf(T("cli.maintenance.verify_title")+"\n", display.Emoji("🔍", "[..]"))
 	fmt.Println()
@@ -615,7 +615,7 @@ func verifyDatabaseFile(dbPath string) (retErr error) {
 		return fmt.Errorf("cannot open: %w", err)
 	}
 	defer func() { retErr = errors.Join(retErr, store.Close()) }()
-	// Try to ping, with a timeout per AI.md PART 10 (Query Timeouts)
+	// Try to ping, with a timeout per AI.md requirements (Query Timeouts)
 	if err := store.Probe(context.Background()); err != nil {
 		return fmt.Errorf("database corrupted: %w", err)
 	}

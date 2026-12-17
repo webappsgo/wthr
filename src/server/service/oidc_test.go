@@ -2,11 +2,20 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	jwt "github.com/golang-jwt/jwt/v5"
 
 	oidc "github.com/coreos/go-oidc/v3/oidc"
 	"github.com/webappsgo/wthr/src/config"
@@ -49,6 +58,69 @@ func setupOIDCTestDB(t *testing.T) *sql.DB {
 	database.SetGlobalDualDB(&database.DualDB{Server: db})
 	t.Cleanup(func() { database.SetGlobalDualDB(nil) })
 	return db
+}
+
+func TestVerifyBackchannelLogoutValidatesAndReturnsLogoutClaims(t *testing.T) {
+	db := setupOIDCTestDB(t)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token",
+				"jwks_uri": issuer + "/jwks", "response_types_supported": []string{"code"},
+				"subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"},
+			})
+		case "/jwks":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"keys": []map[string]string{{
+				"kty": "RSA", "kid": "key-1", "use": "sig", "alg": "RS256",
+				"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+				"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+			}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	issuer = server.URL
+	setConfig(t, db, "server.auth.oidc.enabled", "true", "boolean")
+	setConfig(t, db, "server.auth.oidc.providers", `[ {"name":"test","issuer_url":"`+issuer+`","client_id":"client-1","enabled":true,"backchannel_logout":true,"clock_skew":"1m"} ]`, "json")
+	setOIDCTestSecret(t, "test", "secret")
+
+	makeToken := func(extra map[string]interface{}) string {
+		claims := jwt.MapClaims{
+			"iss": issuer, "aud": []string{"client-1"}, "sub": "subject-1", "sid": "session-1",
+			"jti": "logout-1", "iat": time.Now().Unix(), "exp": time.Now().Add(time.Minute).Unix(),
+			"events": map[string]interface{}{"http://schemas.openid.net/event/backchannel-logout": map[string]interface{}{}},
+		}
+		for name, value := range extra {
+			claims[name] = value
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+		token.Header["kid"] = "key-1"
+		raw, signErr := token.SignedString(key)
+		if signErr != nil {
+			t.Fatal(signErr)
+		}
+		return raw
+	}
+
+	service := NewOIDCService()
+	claims, err := service.VerifyBackchannelLogout(context.Background(), "test", makeToken(nil))
+	if err != nil {
+		t.Fatalf("VerifyBackchannelLogout() error = %v", err)
+	}
+	if claims.JTI != "logout-1" || claims.SID != "session-1" || claims.Sub != "subject-1" {
+		t.Fatalf("validated logout claims = %+v", claims)
+	}
+	if _, err := service.VerifyBackchannelLogout(context.Background(), "test", makeToken(map[string]interface{}{"nonce": "unexpected"})); err == nil {
+		t.Fatal("logout token containing nonce was accepted")
+	}
 }
 
 func setOIDCTestSecret(t *testing.T, provider, secret string) {
@@ -228,7 +300,7 @@ func TestOIDC_GetProviderConfigs(t *testing.T) {
 
 	t.Run("decodes valid provider list", func(t *testing.T) {
 		db := setupOIDCTestDB(t)
-		raw := `[{"name":"google","display_name":"Google","issuer_url":"https://accounts.google.com","client_id":"cid","client_secret":"secret","scopes":["openid","email"]}]`
+		raw := `[{"name":"google","display_name":"Google","issuer_url":"https://accounts.google.com","client_id":"cid","client_secret":"secret","scopes":["openid","email"],"claims_mapping":{"username":"login","email":"mail","name":"display","groups":"roles"},"discovery_cache_ttl":"45m","clock_skew":"3m"}]`
 		setConfig(t, db, "server.auth.oidc.providers", raw, "json")
 		setOIDCTestSecret(t, "google", "secret-file-value")
 		s := NewOIDCService()
@@ -241,6 +313,12 @@ func TestOIDC_GetProviderConfigs(t *testing.T) {
 		}
 		if got[0].ClientSecret != "secret-file-value" {
 			t.Errorf("ClientSecret = %q, want value from secrets.yml", got[0].ClientSecret)
+		}
+		if got[0].ClaimsMapping.Username != "login" || got[0].ClaimsMapping.Email != "mail" || got[0].ClaimsMapping.Name != "display" || got[0].ClaimsMapping.Groups != "roles" {
+			t.Errorf("ClaimsMapping = %+v, want configured claim names", got[0].ClaimsMapping)
+		}
+		if got[0].DiscoveryCacheTTL != "45m0s" || got[0].ClockSkew != "3m0s" {
+			t.Errorf("discovery/cache settings = (%q, %q), want configured values", got[0].DiscoveryCacheTTL, got[0].ClockSkew)
 		}
 	})
 
@@ -262,6 +340,63 @@ func TestOIDC_GetProviderConfigs(t *testing.T) {
 			t.Errorf("len(GetProviderConfigs()) = %d, want 0", len(got))
 		}
 	})
+}
+
+func TestMapExternalRoleUsesPrecedenceAndDefaultsToUser(t *testing.T) {
+	mapping := map[string][]string{
+		"admin":     {"admins"},
+		"moderator": {"support"},
+		"user":      {"members"},
+	}
+	for _, test := range []struct {
+		name   string
+		groups []string
+		want   string
+	}{
+		{name: "highest matching role", groups: []string{"members", "support", "admins"}, want: "admin"},
+		{name: "moderator before user", groups: []string{"members", "support"}, want: "moderator"},
+		{name: "user mapping", groups: []string{"members"}, want: "user"},
+		{name: "default user", groups: []string{"other"}, want: "user"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := MapExternalRole(test.groups, mapping); got != test.want {
+				t.Errorf("MapExternalRole(%v) = %q, want %q", test.groups, got, test.want)
+			}
+		})
+	}
+}
+
+func TestOIDCSessionStateEncryptionBindsStateToLocalSession(t *testing.T) {
+	state := OIDCSessionState{Provider: "corp", Subject: "subject-1", SID: "sid-1", IDToken: "id-token", RefreshToken: "refresh-token", RefreshedAt: time.Now().UTC()}
+	sealed, err := SealOIDCSessionState("session-secret", state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := OpenOIDCSessionState("session-secret", sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.Provider != state.Provider || opened.Subject != state.Subject || opened.SID != state.SID || opened.IDToken != state.IDToken || opened.RefreshToken != state.RefreshToken {
+		t.Fatalf("opened state = %#v, want original values", opened)
+	}
+	if _, err := OpenOIDCSessionState("different-session", sealed); err == nil {
+		t.Fatal("OpenOIDCSessionState accepted state encrypted for another session")
+	}
+}
+
+func TestRefreshSessionStateSkipsAbsentRefreshToken(t *testing.T) {
+	state := OIDCSessionState{Provider: "corp", Subject: "subject-1", IDToken: "id-token", RefreshedAt: time.Now().UTC()}
+	sealed, err := SealOIDCSessionState("session-secret", state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, refreshed, err := NewOIDCService().RefreshSessionState(context.Background(), "session-secret", "corp", sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refreshed || updated != sealed {
+		t.Fatalf("RefreshSessionState() = (%q, %t), want unchanged state", updated, refreshed)
+	}
 }
 
 // TestOIDC_GetProviderConfig covers found and not-found (including the
@@ -390,6 +525,9 @@ func TestOIDC_GetOIDCProvider_CacheHit(t *testing.T) {
 		cacheExpiry: map[string]time.Time{
 			"https://issuer.example.com": time.Now().Add(5 * time.Minute),
 		},
+		cacheTTL: map[string]time.Duration{
+			"https://issuer.example.com": time.Hour,
+		},
 	}
 
 	got, err := s.getOIDCProvider(context.Background(), "https://issuer.example.com")
@@ -413,6 +551,9 @@ func TestOIDC_GetOIDCProvider_ExpiredCache_FailsWithoutNetwork(t *testing.T) {
 		},
 		cacheExpiry: map[string]time.Time{
 			"https://issuer.example.com": time.Now().Add(-1 * time.Minute),
+		},
+		cacheTTL: map[string]time.Duration{
+			"https://issuer.example.com": time.Hour,
 		},
 	}
 

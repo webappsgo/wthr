@@ -11,6 +11,7 @@ import (
 
 	"github.com/oschwald/maxminddb-golang"
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 var geoIPPresetNamePattern = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
@@ -40,34 +41,31 @@ func (h *AdminGeoIPHandler) GetGeoIPSettingsAPI(w http.ResponseWriter, r *http.R
 	if geoip.Presets == nil {
 		geoip.Presets = map[string][]string{}
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{
-		"deny_countries":       geoip.DenyCountries,
-		"allow_countries":      geoip.AllowCountries,
-		"unknown_behavior":     geoip.UnknownBehavior,
-		"tor_behavior":         geoip.TorBehavior,
-		"content_restrictions": geoip.ContentRestrictions,
-		"presets":              geoip.Presets,
-		"databases":            geoIPDatabaseStates(h.DataDir),
+	respondGeoIPSettings(w, r, route.GeoIPSettings{
+		DenyCountries:       geoip.DenyCountries,
+		AllowCountries:      geoip.AllowCountries,
+		UnknownBehavior:     geoip.UnknownBehavior,
+		TorBehavior:         geoip.TorBehavior,
+		ContentRestrictions: geoip.ContentRestrictions,
+		Presets:             geoip.Presets,
+		Databases:           geoIPDatabaseStates(h.DataDir),
 	})
 }
 
-type geoIPDatabaseState struct {
-	File         string `json:"file"`
-	DatabaseType string `json:"database_type"`
-	BuildEpoch   uint64 `json:"build_epoch"`
-	Size         int64  `json:"size"`
+func respondGeoIPSettings(w http.ResponseWriter, r *http.Request, settings route.GeoIPSettings) {
+	RespondSuccessData(w, r, settings)
 }
 
-func geoIPDatabaseStates(dataDir string) []geoIPDatabaseState {
+func geoIPDatabaseStates(dataDir string) []route.GeoIPDatabaseState {
 	files := []string{
 		"origin-asn.mmdb",
 		"user-country.mmdb",
 		"dbip-city-ipv4.mmdb",
 		"dbip-city-ipv6.mmdb",
 	}
-	states := make([]geoIPDatabaseState, 0, len(files))
+	states := make([]route.GeoIPDatabaseState, 0, len(files))
 	for _, name := range files {
-		state := geoIPDatabaseState{File: name}
+		state := route.GeoIPDatabaseState{File: name}
 		if dataDir != "" {
 			path := filepath.Join(dataDir, "security", "geoip", name)
 			info, err := os.Lstat(path)
@@ -86,26 +84,17 @@ func geoIPDatabaseStates(dataDir string) []geoIPDatabaseState {
 	return states
 }
 
-type geoIPPolicyPatch struct {
-	DenyCountries       *[]string            `json:"deny_countries"`
-	AllowCountries      *[]string            `json:"allow_countries"`
-	UnknownBehavior     *string              `json:"unknown_behavior"`
-	TorBehavior         *string              `json:"tor_behavior"`
-	ContentRestrictions *map[string][]string `json:"content_restrictions"`
-	Presets             *map[string][]string `json:"presets"`
-}
-
 // PatchGeoIPSettingsAPI applies only the documented GeoIP policy fields.
 func (h *AdminGeoIPHandler) PatchGeoIPSettingsAPI(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	decoder.DisallowUnknownFields()
-	var patch geoIPPolicyPatch
+	var patch route.GeoIPPolicyPatch
 	if err := decoder.Decode(&patch); err != nil {
-		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, "Invalid GeoIP policy body")
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.invalid_request_body"))
 		return
 	}
 	if err := decoder.Decode(new(interface{})); err != io.EOF {
-		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, "GeoIP policy body must contain one JSON object")
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.invalid_request_body"))
 		return
 	}
 
@@ -114,28 +103,28 @@ func (h *AdminGeoIPHandler) PatchGeoIPSettingsAPI(w http.ResponseWriter, r *http
 		current = app.Server.GeoIP
 	}
 	if err := applyGeoIPPolicyPatch(&current, patch); err != nil {
-		RespondError(w, r, http.StatusUnprocessableEntity, ErrValidationFailed, err.Error())
+		RespondValidationError(w, r, http.StatusUnprocessableEntity, ErrInvalidInput, err)
 		return
 	}
 	if err := config.SaveGeoIPArea(current); err != nil {
-		InternalError(w, r, "Could not save GeoIP policy")
+		InternalErrorCause(w, r, "save admin GeoIP policy", err)
 		return
 	}
 	if app := config.GetGlobalConfig(); app != nil {
 		app.Server.GeoIP = current
 		config.SetGlobalConfig(app)
 	}
-	RespondSuccess(w, r, "GeoIP policy updated", map[string]interface{}{
-		"deny_countries":       current.DenyCountries,
-		"allow_countries":      current.AllowCountries,
-		"unknown_behavior":     current.UnknownBehavior,
-		"tor_behavior":         current.TorBehavior,
-		"content_restrictions": current.ContentRestrictions,
-		"presets":              current.Presets,
+	respondGeoIPSettings(w, r, route.GeoIPSettings{
+		DenyCountries:       current.DenyCountries,
+		AllowCountries:      current.AllowCountries,
+		UnknownBehavior:     current.UnknownBehavior,
+		TorBehavior:         current.TorBehavior,
+		ContentRestrictions: current.ContentRestrictions,
+		Presets:             current.Presets,
 	})
 }
 
-func applyGeoIPPolicyPatch(current *config.GeoIPConfig, patch geoIPPolicyPatch) error {
+func applyGeoIPPolicyPatch(current *config.GeoIPConfig, patch route.GeoIPPolicyPatch) error {
 	if patch.DenyCountries != nil {
 		if err := validateGeoIPCountryList(*patch.DenyCountries, "deny_countries"); err != nil {
 			return err
@@ -223,18 +212,22 @@ func cloneGeoIPPresetMap(presets map[string][]string) map[string][]string {
 // TriggerGeoIPUpdateAPI schedules an immediate refresh of the GeoIP databases.
 func (h *AdminGeoIPHandler) TriggerGeoIPUpdateAPI(w http.ResponseWriter, r *http.Request) {
 	if h.Scheduler == nil {
-		InternalError(w, r, "GeoIP scheduler is unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	if h.Scheduler.GetTask("geoip_update") == nil {
-		InternalError(w, r, "GeoIP update task is unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	if err := h.Scheduler.TriggerTask("geoip_update"); err != nil {
-		InternalError(w, r, "Could not start the GeoIP update")
+		InternalErrorCause(w, r, "start GeoIP update", err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, APIResponse{OK: true, Data: map[string]interface{}{"started": true}})
+	respondGeoIPUpdateAccepted(w)
+}
+
+func respondGeoIPUpdateAccepted(w http.ResponseWriter) {
+	writeJSON(w, http.StatusAccepted, APIResponse{OK: true, Data: route.GeoIPUpdateResponse{Started: true}})
 }
 
 // TriggerGeoIPUpdateForm starts a GeoIP refresh from the no-JavaScript admin page.

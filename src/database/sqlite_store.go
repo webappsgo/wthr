@@ -34,20 +34,73 @@ type Store struct {
 	readDB  *sql.DB
 	db      *sql.DB
 
-	closeOnce   sync.Once
-	closeErr    error
-	owned       bool
-	sqlite      bool
-	maintenance atomic.Bool
+	closeOnce          sync.Once
+	closeErr           error
+	owned              bool
+	sqlite             bool
+	maintenanceMu      sync.Mutex
+	maintenance        atomic.Bool
+	maintenanceSince   atomic.Int64
+	maintenanceVersion uint64
 }
 
 func (s *Store) EnterMaintenance() {
+	if s == nil {
+		return
+	}
+	s.maintenanceMu.Lock()
+	s.maintenanceVersion++
+	if s.maintenance.CompareAndSwap(false, true) {
+		s.maintenanceSince.Store(time.Now().UTC().UnixNano())
+	}
+	s.maintenanceMu.Unlock()
+}
+
+func (s *Store) ExitMaintenance() {
 	if s != nil {
-		s.maintenance.Store(true)
+		s.maintenanceMu.Lock()
+		s.maintenance.Store(false)
+		s.maintenanceSince.Store(0)
+		s.maintenanceMu.Unlock()
 	}
 }
 
+func (s *Store) maintenanceSnapshot() (uint64, bool) {
+	if s == nil {
+		return 0, false
+	}
+	s.maintenanceMu.Lock()
+	version, active := s.maintenanceVersion, s.maintenance.Load()
+	s.maintenanceMu.Unlock()
+	return version, active
+}
+
+func (s *Store) exitMaintenanceIfUnchanged(version uint64) bool {
+	if s == nil {
+		return false
+	}
+	s.maintenanceMu.Lock()
+	defer s.maintenanceMu.Unlock()
+	if s.maintenanceVersion != version || !s.maintenance.Load() {
+		return false
+	}
+	s.maintenance.Store(false)
+	s.maintenanceSince.Store(0)
+	return true
+}
+
 func (s *Store) InMaintenance() bool { return s != nil && s.maintenance.Load() }
+
+func (s *Store) MaintenanceSince() time.Time {
+	if s == nil {
+		return time.Time{}
+	}
+	started := s.maintenanceSince.Load()
+	if started == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, started).UTC()
+}
 
 // ReadSession holds a query-only connection checked out from a Store.
 type ReadSession struct {
@@ -214,7 +267,24 @@ func (s *Store) Dialect() string {
 	if s.sqlite {
 		return "sqlite"
 	}
+	if s.writeDB != nil && strings.Contains(strings.ToLower(fmt.Sprintf("%T", s.writeDB.Driver())), "sqlite") {
+		return "sqlite"
+	}
 	return RemoteDatabaseDialect(s.writeDB)
+}
+
+// IsClusterPrimary reports whether this store uses a supported remote SQL
+// primary. Local SQLite and libSQL are single-instance database modes.
+func (s *Store) IsClusterPrimary() bool {
+	if s == nil || s.sqlite || !IsRemoteDatabase(s.writeDB) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(s.Dialect())) {
+	case "postgres", "mysql", "mariadb", "mssql":
+		return true
+	default:
+		return false
+	}
 }
 
 // Stats returns the reader pool statistics for health and diagnostics pages.
@@ -239,10 +309,17 @@ func (s *Store) QueryContext(ctx context.Context, query string, args ...any) (*s
 	if s == nil || s.readDB == nil {
 		return nil, errors.New("database read store is unavailable")
 	}
+	var rows *sql.Rows
+	var err error
 	if s.sqlite && s.db != nil {
-		return s.db.QueryContext(ctx, query, args...)
+		rows, err = s.db.QueryContext(ctx, query, args...)
+	} else {
+		rows, err = s.readDB.QueryContext(ctx, query, args...)
 	}
-	return s.readDB.QueryContext(ctx, query, args...)
+	if IsDatabaseCriticalFailure(err, s.Dialect()) {
+		s.EnterMaintenance()
+	}
+	return rows, err
 }
 
 // Query runs a read statement with a background context through the reader pool.
@@ -293,6 +370,9 @@ func (s *Store) Read(ctx context.Context) (*ReadSession, error) {
 	}
 	conn, err := s.readDB.Conn(ctx)
 	if err != nil {
+		if IsDatabaseCriticalFailure(err, s.Dialect()) {
+			s.EnterMaintenance()
+		}
 		return nil, err
 	}
 	return &ReadSession{conn: conn}, nil
@@ -300,7 +380,12 @@ func (s *Store) Read(ctx context.Context) (*ReadSession, error) {
 
 // Probe verifies the read-only pool and immediate-write transaction can each
 // reach the database without leaving statements or transactions open.
-func (s *Store) Probe(ctx context.Context) error {
+func (s *Store) Probe(ctx context.Context) (probeErr error) {
+	defer func() {
+		if IsDatabaseCriticalFailure(probeErr, s.Dialect()) {
+			s.EnterMaintenance()
+		}
+	}()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -335,7 +420,7 @@ func (s *Store) Probe(ctx context.Context) error {
 	if readerCloseErr != nil {
 		return fmt.Errorf("close read probe connection: %w", readerCloseErr)
 	}
-	return s.Write(probeCtx, func(tx *sql.Tx) error {
+	return s.writeOnce(probeCtx, func(tx *sql.Tx) error {
 		var result int
 		if err := tx.QueryRowContext(probeCtx, "SELECT 1").Scan(&result); err != nil {
 			return fmt.Errorf("write SELECT 1: %w", err)
@@ -495,8 +580,8 @@ func (s *Store) Write(ctx context.Context, fn func(*sql.Tx) error) error {
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
 		err = s.writeOnce(ctx, fn)
-		if IsDatabaseAnomalyError(err, s.Dialect()) {
-			s.maintenance.Store(true)
+		if IsDatabaseCriticalFailure(err, s.Dialect()) {
+			s.EnterMaintenance()
 			return err
 		}
 		if !isSQLiteBusyError(err) {
@@ -524,11 +609,18 @@ func (s *Store) writeOnce(ctx context.Context, fn func(*sql.Tx) error) error {
 		_ = tx.Rollback()
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		if s.sqlite {
+			s.writeDB.SetMaxIdleConns(0)
+			s.writeDB.SetMaxIdleConns(1)
+		}
+		return err
+	}
+	return nil
 }
 
-// Close releases the facade and reader pool before checkpointing WAL and
-// closing the writer, so no pooled reader can keep the checkpoint busy.
+// Close checkpoints WAL after in-flight work drains, then closes the reader
+// pool and writer in the documented shutdown order.
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
@@ -544,19 +636,51 @@ func (s *Store) Close() error {
 			}
 		}
 		if s.readDB != nil {
-			if err := s.readDB.Close(); err != nil {
-				errs = append(errs, fmt.Errorf("close SQLite read handle: %w", err))
-			}
+			s.readDB.SetMaxIdleConns(0)
 		}
 		if s.writeDB != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), TimeoutPing)
-			var busy, logFrames, checkpointed int
-			err := s.writeDB.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed)
+			s.writeDB.SetMaxIdleConns(0)
+			ctx, cancel := context.WithTimeout(context.Background(), TimeoutCheckpoint)
+			var err error
+			for s.readDB != nil && s.readDB.Stats().InUse > 0 || s.writeDB.Stats().InUse > 0 {
+				timer := time.NewTimer(25 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					readInUse := 0
+					if s.readDB != nil {
+						readInUse = s.readDB.Stats().InUse
+					}
+					err = fmt.Errorf("drain SQLite handles before checkpoint: read in use %d, write in use %d: %w", readInUse, s.writeDB.Stats().InUse, ctx.Err())
+				case <-timer.C:
+					continue
+				}
+				break
+			}
+			for err == nil {
+				var busy, logFrames, checkpointed int
+				err = s.writeDB.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &checkpointed)
+				if err != nil || busy == 0 {
+					break
+				}
+				timer := time.NewTimer(25 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					err = fmt.Errorf("checkpoint SQLite WAL is busy: %d frames remain: %w", logFrames-checkpointed, ctx.Err())
+				case <-timer.C:
+					continue
+				}
+				break
+			}
 			cancel()
 			if err != nil {
 				errs = append(errs, fmt.Errorf("checkpoint SQLite WAL: %w", err))
-			} else if busy != 0 {
-				errs = append(errs, fmt.Errorf("checkpoint SQLite WAL is busy: %d frames remain", logFrames-checkpointed))
+			}
+		}
+		if s.readDB != nil {
+			if err := s.readDB.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close SQLite read handle: %w", err))
 			}
 		}
 		if s.writeDB != nil {
@@ -596,6 +720,12 @@ type sqliteStoreConn struct {
 	txCancel context.CancelFunc
 }
 
+func (c *sqliteStoreConn) recordDatabaseFailure(err error) {
+	if c != nil && c.store != nil && IsDatabaseCriticalFailure(err, c.store.Dialect()) {
+		c.store.EnterMaintenance()
+	}
+}
+
 func (c *sqliteStoreConn) Prepare(query string) (driver.Stmt, error) {
 	return &sqliteStoreStmt{conn: c, query: query}, nil
 }
@@ -620,6 +750,7 @@ func (c *sqliteStoreConn) BeginTx(ctx context.Context, _ driver.TxOptions) (driv
 	tx, cancel, err := c.store.beginTransaction(ctx)
 	recordSQLiteWriteWait(started)
 	if err != nil {
+		c.recordDatabaseFailure(err)
 		return nil, err
 	}
 	c.tx = tx
@@ -679,37 +810,44 @@ func (c *sqliteStoreConn) QueryContext(ctx context.Context, query string, args [
 	if c.tx != nil {
 		rows, err := c.tx.QueryContext(ctx, query, values...)
 		if err != nil {
+			c.recordDatabaseFailure(err)
 			return nil, err
 		}
-		return &sqliteStoreRows{rows: rows}, nil
+		return &sqliteStoreRows{store: c.store, rows: rows}, nil
 	}
 	if isSQLiteReadQuery(query) {
 		conn, err := c.store.readDB.Conn(ctx)
 		if err != nil {
+			c.recordDatabaseFailure(err)
 			return nil, err
 		}
 		rows, err := conn.QueryContext(ctx, query, values...)
 		if err != nil {
 			_ = conn.Close()
+			c.recordDatabaseFailure(err)
 			return nil, err
 		}
-		return &sqliteStoreRows{rows: rows, conn: conn}, nil
+		return &sqliteStoreRows{store: c.store, rows: rows, conn: conn}, nil
 	}
 	tx, cancel, err := c.store.beginTransaction(ctx)
 	if err != nil {
+		c.recordDatabaseFailure(err)
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, query, values...)
 	if err != nil {
 		_ = tx.Rollback()
 		cancel()
+		c.recordDatabaseFailure(err)
 		return nil, err
 	}
-	return &sqliteStoreRows{rows: rows, tx: tx, txCancel: cancel}, nil
+	return &sqliteStoreRows{store: c.store, rows: rows, tx: tx, txCancel: cancel}, nil
 }
 
 func (c *sqliteStoreConn) Ping(ctx context.Context) error {
-	return c.store.readDB.PingContext(ctx)
+	err := c.store.readDB.PingContext(ctx)
+	c.recordDatabaseFailure(err)
+	return err
 }
 
 type sqliteStoreTx struct {
@@ -720,6 +858,7 @@ type sqliteStoreTx struct {
 
 func (t *sqliteStoreTx) Commit() error {
 	err := t.tx.Commit()
+	t.conn.recordDatabaseFailure(err)
 	t.conn.tx = nil
 	t.conn.txCancel = nil
 	t.cancel()
@@ -728,6 +867,7 @@ func (t *sqliteStoreTx) Commit() error {
 
 func (t *sqliteStoreTx) Rollback() error {
 	err := t.tx.Rollback()
+	t.conn.recordDatabaseFailure(err)
 	t.conn.tx = nil
 	t.conn.txCancel = nil
 	t.cancel()
@@ -764,6 +904,7 @@ func (s *sqliteStoreStmt) QueryContext(ctx context.Context, args []driver.NamedV
 }
 
 type sqliteStoreRows struct {
+	store    *Store
 	rows     *sql.Rows
 	conn     *sql.Conn
 	tx       *sql.Tx
@@ -776,6 +917,7 @@ func (r *sqliteStoreRows) Columns() []string {
 	columns, err := r.rows.Columns()
 	if err != nil {
 		r.err = err
+		r.recordDatabaseFailure(err)
 		return nil
 	}
 	return columns
@@ -785,6 +927,7 @@ func (r *sqliteStoreRows) Close() error {
 	r.close.Do(func() {
 		if err := r.rows.Close(); err != nil {
 			r.err = err
+			r.recordDatabaseFailure(err)
 		}
 		if r.tx != nil {
 			if r.err != nil {
@@ -792,6 +935,7 @@ func (r *sqliteStoreRows) Close() error {
 			} else {
 				r.err = r.tx.Commit()
 			}
+			r.recordDatabaseFailure(r.err)
 			r.txCancel()
 		}
 		if r.conn != nil {
@@ -805,6 +949,7 @@ func (r *sqliteStoreRows) Next(dest []driver.Value) error {
 	if !r.rows.Next() {
 		if err := r.rows.Err(); err != nil {
 			r.err = err
+			r.recordDatabaseFailure(err)
 			return err
 		}
 		return io.EOF
@@ -815,6 +960,7 @@ func (r *sqliteStoreRows) Next(dest []driver.Value) error {
 	}
 	if err := r.rows.Scan(values...); err != nil {
 		r.err = err
+		r.recordDatabaseFailure(err)
 		return err
 	}
 	for index, value := range values {
@@ -822,11 +968,18 @@ func (r *sqliteStoreRows) Next(dest []driver.Value) error {
 		converted, err := driver.DefaultParameterConverter.ConvertValue(scanned)
 		if err != nil {
 			r.err = err
+			r.recordDatabaseFailure(err)
 			return err
 		}
 		dest[index] = converted
 	}
 	return nil
+}
+
+func (r *sqliteStoreRows) recordDatabaseFailure(err error) {
+	if r != nil && r.store != nil && IsDatabaseCriticalFailure(err, r.store.Dialect()) {
+		r.store.EnterMaintenance()
+	}
 }
 
 func sqliteDriverResult(result sql.Result, err error) (driver.Result, error) {

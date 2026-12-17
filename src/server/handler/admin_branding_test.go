@@ -12,6 +12,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	serverpkg "github.com/webappsgo/wthr/src/server"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 func setupAdminBrandingConfig(t *testing.T) *config.AppConfig {
@@ -40,22 +41,24 @@ func TestAdminBrandingGetUsesAPIFieldNames(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
-	var got map[string]json.RawMessage
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+	var response struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
 	var branding map[string]interface{}
-	if err := json.Unmarshal(got["branding"], &branding); err != nil {
+	if err := json.Unmarshal(response.Data["branding"], &branding); err != nil {
 		t.Fatalf("decode branding: %v", err)
 	}
 	if branding["title"] != cfg.Server.Branding.Title {
-		t.Fatalf("branding title = %#v, response=%s", branding["title"], got["branding"])
+		t.Fatalf("branding title = %#v, response=%s", branding["title"], response.Data["branding"])
 	}
 	if _, found := branding["Title"]; found {
-		t.Fatalf("branding response uses Go field names: %s", got["branding"])
+		t.Fatalf("branding response uses Go field names: %s", response.Data["branding"])
 	}
 	var web map[string]interface{}
-	if err := json.Unmarshal(got["web"], &web); err != nil {
+	if err := json.Unmarshal(response.Data["web"], &web); err != nil {
 		t.Fatalf("decode web settings: %v", err)
 	}
 	ui, ok := web["ui"].(map[string]interface{})
@@ -118,14 +121,15 @@ func TestAdminBrandingUpdateValidatesPatchShapeAndValues(t *testing.T) {
 
 func TestAdminBrandingPageRendersSpecUploadFields(t *testing.T) {
 	setupAdminBrandingConfig(t)
-	templates, err := serverpkg.LoadTemplates()
-	if err != nil {
-		t.Fatalf("load templates: %v", err)
-	}
 	previousRenderer := middleware.RenderHTML
-	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
+	middleware.RenderHTML = func(w http.ResponseWriter, r *http.Request, status int, name string, data map[string]interface{}) {
 		w.WriteHeader(status)
-		if err := templates.ExecuteTemplate(w, name, data); err != nil {
+		templates, err := serverpkg.LoadTemplateSet(name)
+		if err != nil {
+			t.Errorf("load template %s: %v", name, err)
+			return
+		}
+		if err := templates.ExecuteTemplate(w, "base", util.TemplateData(r, data)); err != nil {
 			t.Errorf("render %s: %v", name, err)
 		}
 	}

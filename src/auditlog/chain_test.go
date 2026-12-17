@@ -13,7 +13,7 @@ import (
 
 func auditTestDir(t *testing.T) string {
 	t.Helper()
-	root := filepath.Join(os.TempDir(), "webappsgo")
+	root := filepath.Join(os.TempDir(), "webappsgo", "wthr", "runs")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +86,24 @@ func TestOpenAppendReopenAndClose(t *testing.T) {
 	_ = json.Unmarshal(entries[1]["prev"], &secondPrev)
 	if firstPrev != genesisHash || secondPrev != hashLine(mustMarshal(t, entries[0])) {
 		t.Fatalf("broken chain predecessors: first=%q second=%q", firstPrev, secondPrev)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("audit permissions = %o, want 600", info.Mode().Perm())
+	}
+}
+
+func TestOpenUsesConfiguredGroupMode(t *testing.T) {
+	path := filepath.Join(auditTestDir(t), "audit.log")
+	logger, err := Open(path, Options{FileMode: 0o640})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := logger.Close(); err != nil {
+		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
 	if err != nil {

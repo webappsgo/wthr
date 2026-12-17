@@ -684,11 +684,12 @@ func i2pProviderHealthy(service *I2PService) bool {
 // enabled AND a provider is available.
 type I2PManager struct {
 	// opMu serializes start, restart and stop. mu only guards the fields and is never held while
-	// a provider bootstraps, so the health endpoint can always read the state (AI.md PART 13).
+	// a provider bootstraps, so the health endpoint can always read the state (AI.md requirements).
 	opMu sync.Mutex
 	mu   sync.Mutex
 	// starting is true while a provider bootstraps; startingProvider is the provider it uses
 	starting         bool
+	building         bool
 	startingProvider I2PProvider
 	service          *I2PService
 	config           *config.I2PConfig
@@ -703,7 +704,7 @@ type I2PManager struct {
 // starts its background health monitor, which restarts an unresponsive
 // eepsite the same way the Tor hidden service is kept running - I2P is
 // opt-in, but once enabled it must never treat a provider crash as fatal to
-// the server (AI.md PART 32).
+// the server (AI.md requirements).
 func NewI2PManager(ctx context.Context, cfg *config.I2PConfig) *I2PManager {
 	// Close cancels this context, which also stops a provider that is still bootstrapping
 	ctx, cancel := context.WithCancel(ctx)
@@ -807,6 +808,7 @@ func (im *I2PManager) startLocked() error {
 	cfg, backendPort, ctx := im.config, im.backendPort, im.ctx
 
 	im.starting = true
+	im.building = true
 	im.startingProvider = resolveI2PProvider(cfg)
 	im.lastErr = nil
 	im.mu.Unlock()
@@ -815,6 +817,7 @@ func (im *I2PManager) startLocked() error {
 
 	im.mu.Lock()
 	im.starting = false
+	im.building = false
 	if err != nil {
 		im.lastErr = err
 		return err
@@ -882,7 +885,7 @@ func (im *I2PManager) EepsiteAddress() string {
 }
 
 // I2PCLIStatus reports the eepsite state for the `--status` CLI output
-// (AI.md PART 32.2 CLI table) without starting anything.
+// (AI.md requirements CLI table) without starting anything.
 // The returned status is "Running ({provider})", "Disabled", "No Provider", or
 // "Error"; address is the persisted .b32.i2p address, empty when none exists.
 func I2PCLIStatus(cfg *config.I2PConfig) (string, string) {
@@ -955,6 +958,31 @@ func (im *I2PManager) Status() string {
 	}
 	if im.lastErr != nil || im.service != nil {
 		return "unavailable"
+	}
+	return "starting"
+}
+
+// LifecycleState exposes the safe lifecycle value used by public health output.
+func (im *I2PManager) LifecycleState() string {
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	if im.config == nil || !im.config.Enabled {
+		return "disabled"
+	}
+	if im.building {
+		return "building"
+	}
+	if im.starting {
+		return "starting"
+	}
+	if im.service != nil && i2pProviderHealthy(im.service) {
+		return "running"
+	}
+	if errors.Is(im.lastErr, errI2PNoProvider) || im.service == nil && resolveI2PProvider(im.config) == I2PProviderNone {
+		return "no_provider"
+	}
+	if im.lastErr != nil || im.service != nil {
+		return "error"
 	}
 	return "starting"
 }
@@ -1032,7 +1060,7 @@ func (im *I2PManager) Close() error {
 }
 
 // I2P config validation lives solely in config.ValidateI2PConfig (src/config/config.go)
-// per AI.md PART 32.2 — that is the version production code (admin_i2p.go, config.go's
+// per AI.md requirements — that is the version production code (admin_i2p.go, config.go's
 // own save path) actually calls. A duplicate validator used to live here but only its
 // own test ever called it, so it was removed to eliminate the drift risk of two
 // independently-maintained copies of the same validation rules.

@@ -92,7 +92,7 @@ func NewLocationEnhancer(db *database.Store) *LocationEnhancer {
 }
 
 // registerLocationHealthChecks registers the embedded country and city data
-// sets with the health registry (AI.md PART 13). A set that has not finished
+// sets with the health registry (AI.md requirements). A set that has not finished
 // loading reports degraded; an empty set after loading is an error.
 func registerLocationHealthChecks(le *LocationEnhancer) {
 	status := func(count func() int, ready func() bool) func() health.Status {

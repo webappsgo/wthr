@@ -51,6 +51,7 @@ type graphQLRouteInventory struct {
 type openAPISchema struct {
 	Type                 string                   `json:"type"`
 	Format               string                   `json:"format"`
+	GoType               string                   `json:"x-go-type"`
 	Items                *openAPISchema           `json:"items"`
 	Ref                  string                   `json:"$ref"`
 	Properties           map[string]openAPISchema `json:"properties"`
@@ -101,6 +102,9 @@ func TestOpenAPIReadOperationsMatchGraphQLQuery(t *testing.T) {
 		if !inventoried || !entry.Public || strings.HasPrefix(entry.Field, "-") || operation.OperationID == "" {
 			continue
 		}
+		if isGraphQLHealthRead(path) {
+			continue
+		}
 		fieldCollisionCounts[graphqlFieldName(operation.OperationID)]++
 	}
 	for path, methods := range document.Paths {
@@ -127,6 +131,19 @@ func TestOpenAPIReadOperationsMatchGraphQLQuery(t *testing.T) {
 			}
 			if operation.OperationID == "" {
 				t.Errorf("public read %s %s has no operationId", method, path)
+				continue
+			}
+			if isGraphQLHealthRead(path) {
+				if entry.Field != "health" {
+					failures = append(failures, fmt.Sprintf("public health read GET %s must map to Query.health, got %q", path, entry.Field))
+					continue
+				}
+				// Aliases share the canonical health field. Validate them against
+				// the inventory, but compare the schema and response only once.
+				if path == "/api/healthz" {
+					continue
+				}
+				operations["health"] = append(operations["health"], method+" "+path)
 				continue
 			}
 			baseFieldName := graphqlFieldName(operation.OperationID)
@@ -195,6 +212,10 @@ func TestOpenAPIReadOperationsMatchGraphQLQuery(t *testing.T) {
 	}
 }
 
+func isGraphQLHealthRead(path string) bool {
+	return path == "/api/healthz" || path == "/api/{api_version}/server/healthz"
+}
+
 func isBinaryGraphQLRead(operation openAPIOperation) bool {
 	for _, response := range operation.Responses {
 		for _, content := range response.Content {
@@ -212,7 +233,7 @@ func isInternalGraphQLRead(path string) bool {
 
 func validGraphQLExclusionReason(value string) bool {
 	lower := strings.ToLower(value)
-	for _, reason := range []string{"binary", "service auth", "internal", "authenticated", "token-gated", "transport", "cookie write", "personalized", "redirect"} {
+	for _, reason := range []string{"binary", "service auth", "internal", "authenticated", "token-gated", "transport", "cookie write", "personalized", "redirect", "stateful", "document"} {
 		if strings.Contains(lower, reason) {
 			return true
 		}
@@ -426,6 +447,9 @@ func compatibleOpenAPISchema(want, got openAPISchema) bool {
 }
 
 func graphQLTypeName(schema openAPISchema) string {
+	if schema.GoType == "number" {
+		return "Float"
+	}
 	if schema.Ref != "" {
 		name := schema.Ref[strings.LastIndex(schema.Ref, "/")+1:]
 		return name

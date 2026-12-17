@@ -190,7 +190,7 @@ func TestLetsEncryptService_SaveAndLoadCertificate(t *testing.T) {
 		t.Fatalf("saveCertificate returned error: %v", err)
 	}
 
-	// AI.md PART 15: {config_dir}/ssl/letsencrypt/{fqdn}/{fullchain,privkey}.pem
+	// AI.md requirements: {config_dir}/ssl/letsencrypt/{fqdn}/{fullchain,privkey}.pem
 	if _, err := os.Stat(filepath.Join(dir, "example.com", "fullchain.pem")); err != nil {
 		t.Errorf("expected fullchain.pem to exist: %v", err)
 	}

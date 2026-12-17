@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,50 @@ func TestCacheManagerDefaultsToMemory(t *testing.T) {
 	got, err := cm.GetCachedValue("weather")
 	if err != nil || got != "sunny" {
 		t.Fatalf("GetCachedValue() = %q, %v; want sunny, nil", got, err)
+	}
+	got, err = cm.TakeCachedValue("weather")
+	if err != nil || got != "sunny" {
+		t.Fatalf("TakeCachedValue() = %q, %v; want sunny, nil", got, err)
+	}
+	if _, err := cm.TakeCachedValue("weather"); !errors.Is(err, redis.Nil) {
+		t.Fatalf("TakeCachedValue() replay error = %v, want redis.Nil", err)
+	}
+}
+
+func TestCacheHealthProbeChecksAndRemovesMemoryEntry(t *testing.T) {
+	manager := NewCacheManager(config.CacheConfig{Type: "memory", Prefix: "test:"})
+	if err := manager.HealthProbe(); err != nil {
+		t.Fatalf("memory health probe failed: %v", err)
+	}
+	manager.mu.Lock()
+	_, retained := manager.entries[manager.cacheKey("healthz:probe")]
+	manager.mu.Unlock()
+	if retained {
+		t.Fatal("health probe left its temporary cache value behind")
+	}
+	if err := NewCacheManager(config.CacheConfig{Type: "none"}).HealthProbe(); err != nil {
+		t.Fatalf("disabled backend health probe = %v, want nil", err)
+	}
+}
+
+func TestCacheManagerIgnoresInitOnlyURLAfterSavedConfigExists(t *testing.T) {
+	t.Setenv("CACHE_URL", "valkey://cache.example:6379/0")
+	cfg := config.DefaultCacheConfig()
+	cm := NewCacheManager(cfg)
+	if cm.BackendType() != "memory" {
+		t.Fatalf("backend = %q, want saved memory config despite CACHE_URL", cm.BackendType())
+	}
+}
+
+func TestCacheManagerSetCachedValueIfAbsent(t *testing.T) {
+	cm := NewCacheManager()
+	first, err := cm.SetCachedValueIfAbsent("oidc:bcl:provider:jti", "1", time.Minute)
+	if err != nil || !first {
+		t.Fatalf("first SetCachedValueIfAbsent() = %t, %v; want true, nil", first, err)
+	}
+	second, err := cm.SetCachedValueIfAbsent("oidc:bcl:provider:jti", "1", time.Minute)
+	if err != nil || second {
+		t.Fatalf("replay SetCachedValueIfAbsent() = %t, %v; want false, nil", second, err)
 	}
 }
 
@@ -149,27 +194,58 @@ func TestCacheManagerUnavailableExternalBackendFailsHealthCheck(t *testing.T) {
 	}
 }
 
-func TestCacheConfigPartialDefaultsAndEnvironmentURL(t *testing.T) {
+func TestCacheConfigPartialDefaultsIgnoreEveryStartEnvironment(t *testing.T) {
 	t.Setenv("CACHE_URL", "valkey://env-user:env-pass@cache.example:6380/2")
 	cfg := mergeCacheConfig(config.CacheConfig{Password: "configured-password"})
 	if cfg.Type != "memory" || cfg.Prefix != "wthr:" || cfg.TTL != "1h" || cfg.Host != "localhost" || cfg.Port != 6379 || cfg.PoolSize != 10 || cfg.MinIdle != 2 {
 		t.Fatalf("partial config defaults not preserved: %#v", cfg)
 	}
-	cfg = cacheURLFromEnvironment(cfg)
-	if cfg.URL != "valkey://env-user:env-pass@cache.example:6380/2" || cfg.Type != "valkey" {
-		t.Fatalf("environment URL should activate valkey: %#v", cfg)
+	cfg.URL = "redis://config-user:config-pass@configured.example:6379/4"
+	if cfg.URL != "redis://config-user:config-pass@configured.example:6379/4" {
+		t.Fatalf("saved URL should remain authoritative: %q", cfg.URL)
 	}
 	opts, err := redisOptions(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opts.Addrs[0] != "cache.example:6380" || opts.Username != "env-user" || opts.Password != "env-pass" || opts.DB != 2 {
-		t.Fatalf("environment URL options = %#v", opts)
+	if opts.Addrs[0] != "configured.example:6379" || opts.Username != "config-user" || opts.Password != "config-pass" || opts.DB != 4 {
+		t.Fatalf("saved URL options = %#v", opts)
 	}
-	cfg.URL = "redis://config-user:config-pass@configured.example:6379/4"
-	cfg = cacheURLFromEnvironment(cfg)
-	if cfg.URL != "redis://config-user:config-pass@configured.example:6379/4" {
-		t.Fatalf("configured URL should take precedence: %q", cfg.URL)
+}
+
+func TestRedisOptionsSupportsValkeysAndUnixSocketURLs(t *testing.T) {
+	for _, test := range []struct {
+		name, raw, wantAddr string
+		wantUnix, wantTLS   bool
+	}{
+		{name: "valkeys", raw: "valkeys://cache.example:6380/2", wantAddr: "cache.example:6380", wantTLS: true},
+		{name: "unix", raw: "unix:///run/valkey/valkey.sock?db=3", wantAddr: "/run/valkey/valkey.sock", wantUnix: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			opts, err := redisOptions(config.CacheConfig{URL: test.raw})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.Addrs[0] != test.wantAddr || (opts.Dialer != nil) != test.wantUnix {
+				t.Fatalf("options address/custom dialer = %q/%v", opts.Addrs[0], opts.Dialer != nil)
+			}
+			if opts.TLSConfig != nil != test.wantTLS {
+				t.Fatalf("TLS config = %#v, want TLS %v", opts.TLSConfig, test.wantTLS)
+			}
+			if test.wantUnix && opts.DB != 3 {
+				t.Fatalf("unix DB = %d, want 3", opts.DB)
+			}
+		})
+	}
+}
+
+func TestRedisOptionsSupportsUnixSocketHostWithSeparateCredentials(t *testing.T) {
+	opts, err := redisOptions(config.CacheConfig{Host: "unix:///run/valkey/valkey.sock", Username: "acl", Password: "secret", DB: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.Addrs[0] != "/run/valkey/valkey.sock" || opts.Dialer == nil || opts.Username != "acl" || opts.Password != "secret" || opts.DB != 2 {
+		t.Fatalf("Unix socket options = %#v", opts)
 	}
 }
 
@@ -397,6 +473,68 @@ func TestDatabasePublisherLeaseHasSingleRenewableOwner(t *testing.T) {
 	}
 	if err := cm.ReleaseDatabasePublisherLease(t.Context(), key, "node-b:process-2"); err != nil {
 		t.Fatalf("release second owner: %v", err)
+	}
+}
+
+func TestCacheManagerRedisTakeIsSharedAndAtomic(t *testing.T) {
+	redisURL := strings.TrimSpace(os.Getenv("WTHR_TEST_REDIS_URL"))
+	if redisURL == "" {
+		t.Skip("WTHR_TEST_REDIS_URL is not configured")
+	}
+	prefix := fmt.Sprintf("wthr:test:take:%d:", time.Now().UnixNano())
+	cfg := config.CacheConfig{Type: "redis", URL: redisURL, Prefix: prefix, Timeout: "2s"}
+	first := NewCacheManager(cfg)
+	second := NewCacheManager(cfg)
+	if !first.IsDistributed() || !second.IsDistributed() {
+		_ = first.Close()
+		_ = second.Close()
+		t.Fatal("test Redis cache did not initialize for both managers")
+	}
+	t.Cleanup(func() {
+		if err := first.Close(); err != nil {
+			t.Errorf("close first Redis test cache: %v", err)
+		}
+		if err := second.Close(); err != nil {
+			t.Errorf("close second Redis test cache: %v", err)
+		}
+	})
+	if err := first.SetCachedValue("secret", "one-time", time.Minute); err != nil {
+		t.Fatalf("set shared value: %v", err)
+	}
+
+	start := make(chan struct{})
+	results := make(chan struct {
+		value string
+		err   error
+	}, 2)
+	var workers sync.WaitGroup
+	for _, manager := range []*CacheManager{first, second} {
+		workers.Add(1)
+		go func(manager *CacheManager) {
+			defer workers.Done()
+			<-start
+			value, err := manager.TakeCachedValue("secret")
+			results <- struct {
+				value string
+				err   error
+			}{value: value, err: err}
+		}(manager)
+	}
+	close(start)
+	workers.Wait()
+	close(results)
+	consumed := 0
+	for result := range results {
+		if result.err == nil && result.value == "one-time" {
+			consumed++
+			continue
+		}
+		if !errors.Is(result.err, redis.Nil) {
+			t.Fatalf("TakeCachedValue() = %q, %v; expected one value and one miss", result.value, result.err)
+		}
+	}
+	if consumed != 1 {
+		t.Fatalf("shared value was consumed %d times, want exactly once", consumed)
 	}
 }
 

@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/util"
@@ -76,24 +76,24 @@ func (h *PrivacyRequestHandler) CleanupPrivacyRequests(ctx context.Context) erro
 func (h *PrivacyRequestHandler) recoverPrivacyLeases(ctx context.Context, now time.Time) error {
 	stale := now.Add(-privacyJobLease)
 	_, err := database.ExecContext(ctx, h.Users, database.TimeoutWrite,
-		`UPDATE privacy_data_requests SET status='queued',claimed_at=NULL,claimed_by=''
-		 WHERE status='processing' AND claimed_at < ? AND attempts < ?`, stale, privacyMaxAttempts)
+		`UPDATE privacy_requests SET status='queued',claimed_at=NULL,claimed_by=''
+		 WHERE status='processing' AND claimed_at < ? AND attempts < ?`, stale.Unix(), privacyMaxAttempts)
 	if err != nil {
 		return err
 	}
 	_, err = database.ExecContext(ctx, h.Users, database.TimeoutWrite,
-		`UPDATE privacy_data_requests SET status='failed',error_code='worker_lost',terminal_at=?,status_capability_expires_at=?
-		 WHERE status='processing' AND claimed_at < ? AND attempts >= ?`, now, now.Add(privacyMetadataKeep), stale, privacyMaxAttempts)
+		`UPDATE privacy_requests SET status='failed',error_code='worker_lost',finished_at=?,status_expires_at=?,updated_at=?
+		 WHERE status='processing' AND claimed_at < ? AND attempts >= ?`, now.Unix(), now.Add(privacyMetadataKeep).Unix(), now.Unix(), stale.Unix(), privacyMaxAttempts)
 	return err
 }
 
 func (h *PrivacyRequestHandler) pendingPrivacyRequests(ctx context.Context, now time.Time, limit int) ([]string, error) {
-	query := `SELECT id FROM privacy_data_requests WHERE status='queued' AND available_at <= ? ORDER BY queued_at LIMIT ?`
+	query := `SELECT id FROM privacy_requests WHERE status='queued' AND run_after <= ? ORDER BY created_at LIMIT ?`
 	if privacyIsMSSQL(h.Users.Dialect()) {
-		query = `SELECT id FROM privacy_data_requests WHERE status='queued' AND available_at <= ? ORDER BY queued_at OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY`
+		query = `SELECT id FROM privacy_requests WHERE status='queued' AND run_after <= ? ORDER BY created_at OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY`
 	}
 	rows, err := database.QueryContext(ctx, h.Users, database.TimeoutSimpleSelect,
-		query, now, limit)
+		query, now.Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -112,16 +112,19 @@ func (h *PrivacyRequestHandler) pendingPrivacyRequests(ctx context.Context, now 
 func (h *PrivacyRequestHandler) claimPrivacyRequest(ctx context.Context, id, workerID string, now time.Time) (privacyRequest, bool, error) {
 	var item privacyRequest
 	err := database.WithTransaction(ctx, h.Users, func(tx *sql.Tx) error {
-		var userID int64
+		var userID sql.NullInt64
 		var kind, status string
-		if err := tx.QueryRowContext(ctx, `SELECT user_id,kind,status,subject_id,queued_at,available_at,attempts FROM privacy_data_requests WHERE id=?`, id).
-			Scan(&userID, &kind, &status, &item.SubjectID, &item.QueuedAt, &item.AvailableAt, &item.Attempts); err != nil {
+		var createdAt, runAfter int64
+		if err := tx.QueryRowContext(ctx, `SELECT user_id,kind,status,subject_ref,created_at,run_after,attempts FROM privacy_requests WHERE id=?`, id).
+			Scan(&userID, &kind, &status, &item.SubjectID, &createdAt, &runAfter, &item.Attempts); err != nil {
 			return err
 		}
+		item.QueuedAt = time.Unix(createdAt, 0).UTC()
+		item.AvailableAt = time.Unix(runAfter, 0).UTC()
 		if status != "queued" || item.AvailableAt.After(now) {
 			return sql.ErrNoRows
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE privacy_data_requests SET status='processing',claimed_at=?,claimed_by=?,attempts=attempts+1 WHERE id=? AND status='queued' AND available_at<=?`, now, workerID, id, now)
+		result, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET status='processing',claimed_at=?,claimed_by=?,attempts=attempts+1,updated_at=? WHERE id=? AND status='queued' AND run_after<=?`, now.Unix(), workerID, now.Unix(), id, now.Unix())
 		if err != nil {
 			return err
 		}
@@ -129,9 +132,10 @@ func (h *PrivacyRequestHandler) claimPrivacyRequest(ctx context.Context, id, wor
 		if err != nil || count != 1 {
 			return sql.ErrNoRows
 		}
-		item.ID, item.Kind, item.Status, item.UserID, item.Attempts, item.ClaimedBy = id, kind, "processing", userID, item.Attempts+1, workerID
-		item.QueuedAt = item.QueuedAt.UTC()
-		item.AvailableAt = item.AvailableAt.UTC()
+		item.ID, item.Kind, item.Status, item.Attempts, item.ClaimedBy = id, kind, "processing", item.Attempts+1, workerID
+		if userID.Valid {
+			item.UserID = userID.Int64
+		}
 		return nil
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -157,13 +161,13 @@ func (h *PrivacyRequestHandler) runPrivacyRequest(ctx context.Context, request p
 func (h *PrivacyRequestHandler) failOrRetryPrivacyRequest(ctx context.Context, request privacyRequest, code string, now time.Time) error {
 	if request.Attempts < privacyMaxAttempts {
 		_, err := database.ExecContext(ctx, h.Users, database.TimeoutWrite,
-			`UPDATE privacy_data_requests SET status='queued',available_at=?,claimed_at=NULL,claimed_by='',error_code=? WHERE id=? AND status='processing' AND claimed_by=?`,
-			now.Add(privacyRetryDelay(request.Attempts)), code, request.ID, request.ClaimedBy)
+			`UPDATE privacy_requests SET status='queued',run_after=?,claimed_at=NULL,claimed_by='',error_code=?,updated_at=? WHERE id=? AND status='processing' AND claimed_by=?`,
+			now.Add(privacyRetryDelay(request.Attempts)).Unix(), code, now.Unix(), request.ID, request.ClaimedBy)
 		return err
 	}
 	_, err := database.ExecContext(ctx, h.Users, database.TimeoutWrite,
-		`UPDATE privacy_data_requests SET status='failed',error_code=?,terminal_at=?,status_capability_expires_at=?,claimed_at=NULL,claimed_by='' WHERE id=? AND status='processing' AND claimed_by=?`,
-		code, now, now.Add(privacyMetadataKeep), request.ID, request.ClaimedBy)
+		`UPDATE privacy_requests SET status='failed',error_code=?,finished_at=?,status_expires_at=?,claimed_at=NULL,claimed_by='',updated_at=? WHERE id=? AND status='processing' AND claimed_by=?`,
+		code, now.Unix(), now.Add(privacyMetadataKeep).Unix(), now.Unix(), request.ID, request.ClaimedBy)
 	if err == nil {
 		logPrivacyEvent(nil, request.SubjectID, "compliance.data_request_failed", request.ID, "failed", 0)
 	}
@@ -190,76 +194,232 @@ func privacyRetryDelay(attempt int) time.Duration {
 func (h *PrivacyRequestHandler) processPrivacyDeletion(ctx context.Context, request privacyRequest) error {
 	now := time.Now().UTC()
 	var deletedCount int64
-	var deletedUserID int64
 	err := database.WithTransaction(ctx, h.Users, func(tx *sql.Tx) error {
-		var userID int64
-		if err := tx.QueryRowContext(ctx, `SELECT user_id FROM privacy_data_requests WHERE id=? AND kind='delete' AND status='processing' AND claimed_by=?`, request.ID, request.ClaimedBy).Scan(&userID); err != nil {
+		var userID sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT user_id FROM privacy_requests WHERE id=? AND kind='delete' AND status='processing' AND claimed_by=?`, request.ID, request.ClaimedBy).Scan(&userID); err != nil {
 			return err
 		}
-		deletedUserID = userID
-		queries := []struct {
-			query string
-			args  []interface{}
-		}{
-			{`UPDATE user_invites SET invited_by=NULL WHERE invited_by=?`, []interface{}{userID}},
-			{`UPDATE user_invites SET used_by=NULL WHERE used_by=?`, []interface{}{userID}},
-			{`DELETE FROM user_saml_sessions WHERE session_id IN (SELECT id FROM user_sessions WHERE user_id=?)`, []interface{}{userID}},
-			{`DELETE FROM user_sessions WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM user_weather_alert_history WHERE user_id=? OR location_id IN (SELECT id FROM user_saved_locations WHERE user_id=?)`, []interface{}{userID, userID}},
-			{`DELETE FROM user_weather_alerts WHERE location_id IN (SELECT id FROM user_saved_locations WHERE user_id=?)`, []interface{}{userID}},
-			{`DELETE FROM user_saved_locations WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM user_notifications WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM user_notification_preferences WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM user_notification_channel_preferences WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM notification_subscriptions WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM recovery_keys WHERE user_type='user' AND user_id=?`, []interface{}{userID}},
-			{`DELETE FROM recovery_acknowledgements WHERE user_type='user' AND user_id=?`, []interface{}{userID}},
-			{`DELETE FROM totp_secrets WHERE user_type='user' AND user_id=?`, []interface{}{userID}},
-			{`DELETE FROM user_consents WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM user_preferences WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM user_oidc_mappings WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM user_ldap_mappings WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM user_saml_mappings WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM email_verifications WHERE user_type='user' AND user_id=?`, []interface{}{userID}},
-			{`DELETE FROM user_activations WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM password_resets WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM user_activity_log WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM privacy_reauth_proofs WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM privacy_reauth_challenges WHERE user_id=?`, []interface{}{userID}},
-			{`DELETE FROM passkey_public_ids WHERE passkey_id IN (SELECT id FROM passkeys WHERE user_type='user' AND user_id=?)`, []interface{}{userID}},
-			{`DELETE FROM passkeys WHERE user_type='user' AND user_id=?`, []interface{}{userID}},
-			{`DELETE FROM tokens WHERE owner_type='user' AND owner_id=?`, []interface{}{userID}},
-			{`DELETE FROM users WHERE id=?`, []interface{}{userID}},
-		}
-		for _, item := range queries {
-			result, err := tx.ExecContext(ctx, item.query, item.args...)
+		if userID.Valid {
+			var err error
+			deletedCount, err = h.deleteRegisteredUserRows(ctx, tx, userID.Int64, request)
 			if err != nil {
 				return err
 			}
-			count, err := result.RowsAffected()
-			if err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET user_id=NULL WHERE user_id=? AND id<>?`, userID.Int64, request.ID); err != nil {
 				return err
 			}
-			deletedCount += count
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE privacy_data_requests SET user_id=0 WHERE user_id=? AND id<>?`, userID, request.ID); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx,
-			`UPDATE privacy_data_requests SET user_id=0,status='completed',terminal_at=?,status_capability_expires_at=?,claimed_at=NULL,claimed_by='',error_code='' WHERE id=? AND status='processing' AND claimed_by=?`,
-			now, now.Add(privacyMetadataKeep), request.ID, request.ClaimedBy)
-		if err != nil {
-			return err
+			if _, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET user_id=NULL,active_key=?,updated_at=? WHERE user_id=? AND id=?`, request.SubjectID+":delete:"+request.ID, now.Unix(), userID.Int64, request.ID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM privacy_subjects WHERE user_id=? AND subject_ref=?`, userID.Int64, request.SubjectID); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
-	if err == nil {
-		if cleanupErr := removeUserAvatarAssets(h.avatarStorageDirectory(), deletedUserID); cleanupErr != nil {
-			log.Printf("WARNING: failed to remove avatar assets after privacy deletion request %s: %v", request.ID, cleanupErr)
-		}
-		logPrivacyEvent(nil, request.SubjectID, "compliance.data_deletion_completed", request.ID, "completed", deletedCount)
+	if err != nil {
+		return err
 	}
-	return err
+	if err := h.drainPrivacyOutbox(ctx, request.ID); err != nil {
+		return err
+	}
+	finished := time.Now().UTC()
+	result, err := database.ExecContext(ctx, h.Users, database.TimeoutWrite,
+		`UPDATE privacy_requests SET status='completed',finished_at=?,status_expires_at=?,updated_at=?,claimed_at=NULL,claimed_by=NULL,error_code=NULL WHERE id=? AND status='processing' AND claimed_by=? AND NOT EXISTS (SELECT 1 FROM privacy_request_outbox WHERE request_id=?)`,
+		finished.Unix(), finished.Add(privacyMetadataKeep).Unix(), finished.Unix(), request.ID, request.ClaimedBy, request.ID)
+	if err != nil {
+		return err
+	}
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		return errors.New("privacy deletion request state changed before completion")
+	}
+	logPrivacyEvent(nil, request.SubjectID, "compliance.data_deletion_completed", request.ID, "completed", deletedCount)
+	return nil
+}
+
+type privacyOutboxPayload struct {
+	UserID int64  `json:"user_id"`
+	Table  string `json:"table,omitempty"`
+}
+
+func (h *PrivacyRequestHandler) deleteRegisteredUserRows(ctx context.Context, tx *sql.Tx, userID int64, request privacyRequest) (int64, error) {
+	var deleted int64
+	for _, item := range privacyOwnershipRegistry {
+		switch item.DeletionOperation {
+		case "delete":
+			if item.Database != "users" || item.Table == "privacy_requests" || item.Table == "privacy_subjects" {
+				continue
+			}
+			table := h.quotePrivacyIdentifier(h.privacyPhysicalTable(item.Table))
+			owner := h.quotePrivacyIdentifier(item.OwnerColumn)
+			query := `DELETE FROM ` + table + ` WHERE ` + owner + `=?`
+			args := []interface{}{userID}
+			if item.OwnerTypeColumn != "" && item.OwnerTypeColumn != "passkeys.user_type" {
+				query += ` AND ` + h.quotePrivacyIdentifier(item.OwnerTypeColumn) + `=?`
+				args = append(args, item.OwnerType)
+			}
+			result, err := tx.ExecContext(ctx, query, args...)
+			if err != nil {
+				return deleted, fmt.Errorf("delete registered user data %s: %w", item.Table, err)
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return deleted, fmt.Errorf("count deleted user data %s: %w", item.Table, err)
+			}
+			deleted += count
+		case "clear_owner":
+			query := `UPDATE ` + h.quotePrivacyIdentifier(h.privacyPhysicalTable(item.Table)) + ` SET ` + h.quotePrivacyIdentifier(item.OwnerColumn) + `=NULL WHERE ` + h.quotePrivacyIdentifier(item.OwnerColumn) + `=?`
+			result, err := tx.ExecContext(ctx, query, userID)
+			if err != nil {
+				return deleted, fmt.Errorf("clear user ownership in %s: %w", item.Table, err)
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return deleted, fmt.Errorf("count cleared ownership in %s: %w", item.Table, err)
+			}
+			deleted += count
+		case "delete_by_saved_location":
+			query := `DELETE FROM ` + h.quotePrivacyIdentifier(h.privacyPhysicalTable(item.Table)) + ` WHERE location_id IN (SELECT id FROM ` + h.quotePrivacyIdentifier(h.privacyPhysicalTable("user_saved_locations")) + ` WHERE user_id=?)`
+			result, err := tx.ExecContext(ctx, query, userID)
+			if err != nil {
+				return deleted, fmt.Errorf("delete registered user data %s: %w", item.Table, err)
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return deleted, fmt.Errorf("count deleted user data %s: %w", item.Table, err)
+			}
+			deleted += count
+		case "delete_by_passkey":
+			query := `DELETE FROM ` + h.quotePrivacyIdentifier(h.privacyPhysicalTable(item.Table)) + ` WHERE passkey_id IN (SELECT id FROM ` + h.quotePrivacyIdentifier(h.privacyPhysicalTable("passkeys")) + ` WHERE user_type='user' AND user_id=?)`
+			result, err := tx.ExecContext(ctx, query, userID)
+			if err != nil {
+				return deleted, fmt.Errorf("delete passkey identifiers: %w", err)
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return deleted, fmt.Errorf("count deleted passkey identifiers: %w", err)
+			}
+			deleted += count
+		case "delete_by_user_session":
+			query := `DELETE FROM ` + h.quotePrivacyIdentifier(h.privacyPhysicalTable(item.Table)) + ` WHERE session_id IN (SELECT id FROM ` + h.quotePrivacyIdentifier(h.privacyPhysicalTable("user_sessions")) + ` WHERE user_id=?)`
+			result, err := tx.ExecContext(ctx, query, userID)
+			if err != nil {
+				return deleted, fmt.Errorf("delete SAML session state: %w", err)
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return deleted, fmt.Errorf("count deleted SAML session state: %w", err)
+			}
+			deleted += count
+		case "outbox_delete":
+			payload := privacyOutboxPayload{UserID: userID, Table: item.Table}
+			action := ""
+			switch item.Database {
+			case "server":
+				action = "delete_server_user_rows"
+			case "filesystem":
+				action = "remove_user_avatars"
+			default:
+				return deleted, fmt.Errorf("registered cleanup store %q has no outbox action", item.Database)
+			}
+			if err := h.enqueuePrivacyOutboxTx(ctx, tx, request, action, payload, time.Now().UTC()); err != nil {
+				return deleted, err
+			}
+		case "delete_account":
+			result, err := tx.ExecContext(ctx, `DELETE FROM `+h.quotePrivacyIdentifier(h.privacyPhysicalTable("users"))+` WHERE id=?`, userID)
+			if err != nil {
+				return deleted, fmt.Errorf("delete user account: %w", err)
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return deleted, fmt.Errorf("count deleted user account: %w", err)
+			}
+			deleted += count
+		}
+	}
+	return deleted, nil
+}
+
+func (h *PrivacyRequestHandler) enqueuePrivacyOutboxTx(ctx context.Context, tx *sql.Tx, request privacyRequest, action string, value interface{}, now time.Time) error {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("encode privacy cleanup action: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO privacy_request_outbox (id,request_id,subject_ref,action,payload,status,attempts,run_after,created_at) VALUES (?,?,?,?,?,'queued',0,?,?)`,
+		uuid.NewString(), request.ID, request.SubjectID, action, string(payload), now.Unix(), now.Unix())
+	if err != nil {
+		return fmt.Errorf("queue privacy cleanup action: %w", err)
+	}
+	return nil
+}
+
+func (h *PrivacyRequestHandler) drainPrivacyOutbox(ctx context.Context, requestID string) error {
+	for {
+		var id, action, raw string
+		var attempts int
+		err := database.QueryRowContext(ctx, h.Users, database.TimeoutSimpleSelect,
+			`SELECT id,action,payload,attempts FROM privacy_request_outbox WHERE request_id=? AND status='queued' ORDER BY created_at LIMIT 1`, requestID).
+			Scan(&id, &action, &raw, &attempts)
+		if errors.Is(err, sql.ErrNoRows) {
+			var remaining int
+			if err := database.QueryRowContext(ctx, h.Users, database.TimeoutSimpleSelect,
+				`SELECT COUNT(*) FROM privacy_request_outbox WHERE request_id=?`, requestID).Scan(&remaining); err != nil {
+				return fmt.Errorf("verify privacy cleanup queue is drained: %w", err)
+			}
+			if remaining != 0 {
+				return errors.New("privacy cleanup remains after bounded retries")
+			}
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read privacy cleanup queue: %w", err)
+		}
+		payload := privacyOutboxPayload{}
+		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+			return fmt.Errorf("decode privacy cleanup action: %w", err)
+		}
+		if _, err := database.ExecContext(ctx, h.Users, database.TimeoutWrite,
+			`UPDATE privacy_request_outbox SET status='processing',claimed_at=?,claimed_by=? WHERE id=? AND status='queued'`, time.Now().UTC().Unix(), requestID, id); err != nil {
+			return fmt.Errorf("claim privacy cleanup action: %w", err)
+		}
+		var actionErr error
+		switch action {
+		case "remove_user_avatars":
+			if payload.UserID <= 0 {
+				actionErr = errors.New("privacy avatar cleanup has no user id")
+			} else {
+				actionErr = removeUserAvatarAssets(h.avatarStorageDirectory(), payload.UserID)
+			}
+		case "delete_server_user_rows":
+			if payload.Table != "notification_queue" && payload.Table != "notification_history" {
+				actionErr = errors.New("privacy cleanup table is not registered")
+			} else if server := database.GetServerStore(); server == nil {
+				actionErr = errors.New("server database is unavailable for privacy cleanup")
+			} else {
+				physical := privacyPhysicalTableForStore(server, payload.Table)
+				query := `DELETE FROM ` + privacyQuoteIdentifier(server.Dialect(), physical) + ` WHERE user_id=?`
+				_, actionErr = database.ExecContext(ctx, server, database.TimeoutWrite, query, payload.UserID)
+			}
+		default:
+			actionErr = errors.New("privacy cleanup action is not registered")
+		}
+		if actionErr != nil {
+			code := "cleanup_failed"
+			state := "queued"
+			if attempts+1 >= privacyMaxAttempts {
+				state = "failed"
+			}
+			if _, err := database.ExecContext(ctx, h.Users, database.TimeoutWrite,
+				`UPDATE privacy_request_outbox SET status=?,attempts=attempts+1,run_after=?,error_code=?,claimed_at=NULL,claimed_by=NULL WHERE id=?`,
+				state, time.Now().UTC().Add(privacyRetryDelay(attempts+1)).Unix(), code, id); err != nil {
+				return fmt.Errorf("record privacy cleanup failure: %w", err)
+			}
+			return fmt.Errorf("privacy cleanup action failed: %w", actionErr)
+		}
+		if _, err := database.ExecContext(ctx, h.Users, database.TimeoutWrite, `DELETE FROM privacy_request_outbox WHERE id=? AND status='processing'`, id); err != nil {
+			return fmt.Errorf("finish privacy cleanup action: %w", err)
+		}
+	}
 }
 
 func (h *PrivacyRequestHandler) cleanupPrivacyRequests(ctx context.Context, now time.Time) error {
@@ -269,7 +429,7 @@ func (h *PrivacyRequestHandler) cleanupPrivacyRequests(ctx context.Context, now 
 func (h *PrivacyRequestHandler) cleanupPrivacyRequestsAt(ctx context.Context, now time.Time, root string) error {
 	cutoff := now.Add(-privacyExportRetention)
 	rows, err := database.QueryContext(ctx, h.Users, database.TimeoutSimpleSelect,
-		`SELECT id,file_path FROM privacy_data_requests WHERE kind='export' AND status='ready' AND ready_at <= ?`, cutoff)
+		`SELECT id,file_path FROM privacy_requests WHERE kind='export' AND status='ready' AND finished_at <= ?`, cutoff.Unix())
 	if err != nil {
 		return err
 	}
@@ -297,12 +457,12 @@ func (h *PrivacyRequestHandler) cleanupPrivacyRequestsAt(ctx context.Context, no
 			}
 		}
 		if _, err := database.ExecContext(ctx, h.Users, database.TimeoutWrite,
-			`UPDATE privacy_data_requests SET status='expired',file_path='',terminal_at=?,status_capability_expires_at=? WHERE id=? AND status='ready'`, now, now.Add(privacyMetadataKeep), file.id); err != nil {
+			`UPDATE privacy_requests SET status='expired',file_path='',finished_at=?,status_expires_at=?,updated_at=? WHERE id=? AND status='ready'`, now.Unix(), now.Add(privacyMetadataKeep).Unix(), now.Unix(), file.id); err != nil {
 			return err
 		}
 	}
 	if _, err := database.ExecContext(ctx, h.Users, database.TimeoutWrite,
-		`DELETE FROM privacy_data_requests WHERE terminal_at IS NOT NULL AND terminal_at <= ?`, now.Add(-privacyMetadataKeep)); err != nil {
+		`DELETE FROM privacy_requests WHERE finished_at IS NOT NULL AND finished_at <= ?`, now.Add(-privacyMetadataKeep).Unix()); err != nil {
 		return err
 	}
 	if _, err := database.ExecContext(ctx, h.Users, database.TimeoutWrite,
@@ -355,8 +515,8 @@ func (h *PrivacyRequestHandler) processPrivacyExport(ctx context.Context, reques
 	}
 	now := time.Now().UTC()
 	if _, err := database.ExecContext(ctx, h.Users, database.TimeoutWrite,
-		`UPDATE privacy_data_requests SET status='ready',file_path=?,export_bytes=?,ready_at=?,claimed_at=NULL,claimed_by='',error_code='' WHERE id=? AND status='processing' AND claimed_by=?`,
-		path, len(plaintext), now, now, request.ID, request.ClaimedBy); err != nil {
+		`UPDATE privacy_requests SET status='ready',file_path=?,file_size=?,finished_at=?,updated_at=?,claimed_at=NULL,claimed_by='',error_code=NULL WHERE id=? AND status='processing' AND claimed_by=?`,
+		path, len(plaintext), now.Unix(), now.Unix(), request.ID, request.ClaimedBy); err != nil {
 		_ = os.Remove(path)
 		return err
 	}
@@ -378,7 +538,7 @@ func (h *PrivacyRequestHandler) collectPrivacyExport(ctx context.Context, userID
 	if err := database.QueryRowContext(ctx, h.Users, database.TimeoutSimpleSelect, `SELECT avatar_type,avatar_url FROM users WHERE id=?`, userID).Scan(&avatarType, &avatarURL); err != nil {
 		return privacyExportDocument{}, err
 	}
-	if avatarType.Valid && avatarType.String == "upload" {
+	if privacyOwnershipExportRegistered("filesystem", "user_avatars") && avatarType.Valid && avatarType.String == "upload" {
 		expectedURL := fmt.Sprintf("/uploads/avatars/user_%d_original.png", userID)
 		if !avatarURL.Valid || avatarURL.String != expectedURL {
 			return privacyExportDocument{}, errors.New("stored user avatar path is invalid")
@@ -410,9 +570,20 @@ func (h *PrivacyRequestHandler) collectPrivacyExport(ctx context.Context, userID
 	return doc, nil
 }
 
+func privacyOwnershipExportRegistered(databaseName, table string) bool {
+	for _, item := range privacyOwnershipRegistry {
+		if item.Database == databaseName && item.Table == table && item.Exportable {
+			return true
+		}
+	}
+	return false
+}
+
 type privacyOwnedTable struct {
-	Table        string
-	OwnerColumns []string
+	Table         string
+	OwnerColumns  []string
+	OwnerRelation string
+	Store         *database.Store
 }
 
 func (h *PrivacyRequestHandler) readPrivacyAccount(ctx context.Context, userID int64) (map[string]interface{}, error) {
@@ -450,26 +621,26 @@ func privacySafeColumns(columns []string) []string {
 }
 
 func (h *PrivacyRequestHandler) privacyOwnedTables(ctx context.Context) ([]privacyOwnedTable, error) {
-	tableNames, err := h.privacyTableNames(ctx)
-	if err != nil {
-		return nil, err
-	}
 	owned := make([]privacyOwnedTable, 0)
-	for _, table := range tableNames {
-		logicalTable := h.privacyLogicalTable(table)
-		if logicalTable == "users" || strings.Contains(strings.ToLower(logicalTable), "security_report") || strings.Contains(strings.ToLower(logicalTable), "abuse_report") || logicalTable == "audit_log" || strings.HasPrefix(logicalTable, "privacy_") {
+	for _, item := range privacyOwnershipRegistry {
+		if !item.Exportable || item.Table == "users" || item.OwnerColumn == "" {
 			continue
 		}
-		columns, err := h.privacyColumns(ctx, table)
-		if err != nil {
-			return nil, err
+		store := h.Users
+		switch item.Database {
+		case "users":
+		case "server":
+			store = database.GetServerStore()
+			if store == nil {
+				return nil, errors.New("server database unavailable for registered privacy export")
+			}
+		default:
+			continue
 		}
-		ownerColumns, err := h.privacyOwnerColumns(ctx, table, columns)
-		if err != nil {
-			return nil, err
-		}
-		if len(ownerColumns) > 0 {
-			owned = append(owned, privacyOwnedTable{Table: table, OwnerColumns: ownerColumns})
+		if item.OwnerRelation != "" {
+			owned = append(owned, privacyOwnedTable{Table: item.Table, OwnerColumns: []string{item.OwnerColumn}, OwnerRelation: item.OwnerRelation, Store: store})
+		} else {
+			owned = append(owned, privacyOwnedTable{Table: item.Table, OwnerColumns: []string{item.OwnerColumn}, Store: store})
 		}
 	}
 	sort.Slice(owned, func(i, j int) bool { return owned[i].Table < owned[j].Table })
@@ -484,39 +655,77 @@ func (h *PrivacyRequestHandler) privacyLogicalTable(table string) string {
 	return table
 }
 
-func privacyIsMSSQL(dialect string) bool {
-	dialect = strings.ToLower(dialect)
-	return dialect == "mssql" || dialect == "sqlserver"
+func privacyPhysicalTableForStore(store *database.Store, logical string) string {
+	prefix := database.RemoteDatabaseTablePrefix(store.DB())
+	if prefix == "" || strings.HasPrefix(strings.ToLower(logical), prefix) {
+		return logical
+	}
+	return prefix + logical
 }
 
-func (h *PrivacyRequestHandler) privacyTableNames(ctx context.Context) ([]string, error) {
-	query := ""
-	switch strings.ToLower(h.Users.Dialect()) {
-	case "sqlite", "sqlite3":
-		query = `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`
+func privacyQuoteIdentifier(dialect, identifier string) string {
+	identifier = strings.ReplaceAll(identifier, `"`, `""`)
+	switch strings.ToLower(dialect) {
 	case "mysql", "mariadb":
-		query = `SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()`
-	case "postgres", "postgresql":
-		query = `SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema()`
+		return "`" + strings.ReplaceAll(identifier, "`", "``") + "`"
 	case "mssql", "sqlserver":
-		query = `SELECT table_name FROM information_schema.tables WHERE table_schema=SCHEMA_NAME()`
+		return "[" + strings.ReplaceAll(identifier, "]", "]]") + "]"
 	default:
-		return nil, fmt.Errorf("unsupported database dialect for personal data export")
+		return `"` + identifier + `"`
 	}
-	rows, err := database.QueryContext(ctx, h.Users, database.TimeoutSimpleSelect, query)
+}
+
+func privacyColumnsForStore(ctx context.Context, store *database.Store, logical string) ([]string, error) {
+	physical := privacyPhysicalTableForStore(store, logical)
+	dialect := strings.ToLower(store.Dialect())
+	query := ""
+	switch dialect {
+	case "sqlite", "sqlite3":
+		query = `PRAGMA table_info(` + privacyQuoteIdentifier(dialect, physical) + `)`
+	case "mysql", "mariadb":
+		query = `SELECT column_name FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? ORDER BY ordinal_position`
+	case "postgres", "postgresql":
+		query = `SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=? ORDER BY ordinal_position`
+	case "mssql", "sqlserver":
+		query = `SELECT column_name FROM information_schema.columns WHERE table_schema=SCHEMA_NAME() AND table_name=? ORDER BY ordinal_position`
+	default:
+		return nil, errors.New("unsupported database dialect for personal data export")
+	}
+	var rows *sql.Rows
+	var err error
+	if dialect == "sqlite" || dialect == "sqlite3" {
+		rows, err = database.QueryContext(ctx, store, database.TimeoutSimpleSelect, query)
+	} else {
+		rows, err = database.QueryContext(ctx, store, database.TimeoutSimpleSelect, query, physical)
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var tables []string
+	columns := make([]string, 0)
 	for rows.Next() {
-		var table string
-		if err := rows.Scan(&table); err != nil {
-			return nil, err
+		if dialect == "sqlite" || dialect == "sqlite3" {
+			var cid, notNull, primary int
+			var name, dataType string
+			var defaultValue interface{}
+			if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primary); err != nil {
+				return nil, err
+			}
+			columns = append(columns, name)
+		} else {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				return nil, err
+			}
+			columns = append(columns, name)
 		}
-		tables = append(tables, table)
 	}
-	return tables, rows.Err()
+	return columns, rows.Err()
+}
+
+func privacyIsMSSQL(dialect string) bool {
+	dialect = strings.ToLower(dialect)
+	return dialect == "mssql" || dialect == "sqlserver"
 }
 
 func (h *PrivacyRequestHandler) privacyColumns(ctx context.Context, table string) ([]string, error) {
@@ -566,53 +775,6 @@ func (h *PrivacyRequestHandler) privacyColumns(ctx context.Context, table string
 		}
 	}
 	return columns, rows.Err()
-}
-
-func (h *PrivacyRequestHandler) privacyOwnerColumns(ctx context.Context, table string, columns []string) ([]string, error) {
-	if strings.HasPrefix(strings.ToLower(h.Users.Dialect()), "sqlite") {
-		rows, err := database.QueryContext(ctx, h.Users, database.TimeoutSimpleSelect, `PRAGMA foreign_key_list(`+h.quotePrivacyIdentifier(table)+`)`)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = rows.Close() }()
-		var owners []string
-		for rows.Next() {
-			var id, sequence int
-			var referenced, from, to, onUpdate, onDelete, match string
-			if err := rows.Scan(&id, &sequence, &referenced, &from, &to, &onUpdate, &onDelete, &match); err != nil {
-				return nil, err
-			}
-			if referenced == "users" && to == "id" {
-				owners = append(owners, from)
-			}
-		}
-		return owners, rows.Err()
-	}
-	// Explicit owner columns are included only when the database catalog confirms
-	// an actual foreign key back to users.id.
-	dialect := strings.ToLower(h.Users.Dialect())
-	query, err := privacyOwnerColumnsQuery(dialect)
-	if err != nil {
-		return nil, err
-	}
-	userTable := h.privacyPhysicalTable("users")
-	rows, err := database.QueryContext(ctx, h.Users, database.TimeoutComplexSelect, query, h.privacyPhysicalTable(table), userTable)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var owners []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		owners = append(owners, name)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return owners, nil
 }
 
 func privacyOwnerColumnsQuery(dialect string) (string, error) {
@@ -668,7 +830,7 @@ func (h *PrivacyRequestHandler) quotePrivacyIdentifier(identifier string) string
 }
 
 func (h *PrivacyRequestHandler) readOwnedRows(ctx context.Context, owned privacyOwnedTable, userID int64) ([]map[string]interface{}, error) {
-	columns, err := h.privacyColumns(ctx, owned.Table)
+	columns, err := privacyColumnsForStore(ctx, owned.Store, owned.Table)
 	if err != nil {
 		return nil, err
 	}
@@ -678,16 +840,27 @@ func (h *PrivacyRequestHandler) readOwnedRows(ctx context.Context, owned privacy
 	}
 	selectColumns := make([]string, len(columns))
 	for index, column := range columns {
-		selectColumns[index] = h.quotePrivacyIdentifier(column)
+		selectColumns[index] = privacyQuoteIdentifier(owned.Store.Dialect(), column)
 	}
 	conditions := make([]string, len(owned.OwnerColumns))
 	args := make([]interface{}, len(owned.OwnerColumns))
 	for index, column := range owned.OwnerColumns {
-		conditions[index] = h.quotePrivacyIdentifier(column) + "=?"
+		conditions[index] = privacyQuoteIdentifier(owned.Store.Dialect(), column) + "=?"
 		args[index] = userID
 	}
-	query := `SELECT ` + strings.Join(selectColumns, ",") + ` FROM ` + h.quotePrivacyIdentifier(owned.Table) + ` WHERE ` + strings.Join(conditions, " OR ")
-	rows, err := database.QueryContext(ctx, h.Users, database.TimeoutComplexSelect, query, args...)
+	from := privacyQuoteIdentifier(owned.Store.Dialect(), privacyPhysicalTableForStore(owned.Store, owned.Table))
+	where := strings.Join(conditions, " OR ")
+	if owned.OwnerRelation != "" {
+		relation := strings.SplitN(owned.OwnerRelation, ".", 2)
+		if len(relation) != 2 || len(owned.OwnerColumns) != 1 {
+			return nil, errors.New("registered privacy owner relation is invalid")
+		}
+		parent := privacyQuoteIdentifier(owned.Store.Dialect(), privacyPhysicalTableForStore(owned.Store, relation[0]))
+		where = privacyQuoteIdentifier(owned.Store.Dialect(), owned.OwnerColumns[0]) + " IN (SELECT " + privacyQuoteIdentifier(owned.Store.Dialect(), relation[1]) + " FROM " + parent + " WHERE user_id=?)"
+		args = []interface{}{userID}
+	}
+	query := `SELECT ` + strings.Join(selectColumns, ",") + ` FROM ` + from + ` WHERE ` + where
+	rows, err := database.QueryContext(ctx, owned.Store, database.TimeoutComplexSelect, query, args...)
 	if err != nil {
 		return nil, err
 	}

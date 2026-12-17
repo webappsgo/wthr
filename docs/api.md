@@ -172,12 +172,12 @@ client address; access is controlled through log permissions and retention.
 | Route | Content type | Log event and file |
 |-------|--------------|--------------------|
 | `POST /api/v1/server/reports/csp` | `application/csp-report` or `application/reports+json` | `security.csp_violation` in `security.log` |
-| `POST /api/v1/server/reports/nel` | `application/reports+json` | `security.browser_report_received` in `security.log` |
-| `POST /api/v1/server/reports/deprecation` | `application/reports+json` | `security.browser_report_received` in `server.log` |
-| `POST /api/v1/server/reports/intervention` | `application/reports+json` | `security.browser_report_received` in `server.log` |
-| `POST /api/v1/server/reports/crash` | `application/reports+json` | `security.browser_report_received` in `server.log` |
-| `POST /api/v1/server/reports/error` | `application/json` | `security.browser_report_received` in `security.log` |
-| `POST /api/v1/server/reports/default` | `application/reports+json` | `security.browser_report_received` in `server.log` |
+| `POST /api/v1/server/reports/nel` | `application/reports+json` | `security.browser_report` in `security.log` |
+| `POST /api/v1/server/reports/deprecation` | `application/reports+json` | `security.browser_report` in `server.log` |
+| `POST /api/v1/server/reports/intervention` | `application/reports+json` | `security.browser_report` in `server.log` |
+| `POST /api/v1/server/reports/crash` | `application/reports+json` | `security.browser_report` in `server.log` |
+| `POST /api/v1/server/reports/error` | `application/json` | `security.browser_report` in `security.log` |
+| `POST /api/v1/server/reports/default` | `application/reports+json` | `security.browser_report` in `server.log` |
 
 Operators review sanitized entries in the authenticated Admin Log Viewer using the `q`,
 `since`, and `until` filters. There is no separate reports page.

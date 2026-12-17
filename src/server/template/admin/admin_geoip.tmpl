@@ -1,10 +1,9 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
-<div class="admin-header"><header class="page-header"><h1 class="page-title">🌍 {{t $lang "admin.geoip.title"}}</h1></header></div>
+<header class="page-header"><h1 class="page-title">🌍 {{t $lang "admin.geoip.title"}}</h1></header>
 {{if .flash}}<p class="flash-alert flash-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</p>{{end}}
-<form method="post" action="/server/{{.admin_path}}/network/geoip">
+<form method="post" action="{{path (printf "%s/network/geoip" .admin_path)}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
     <section class="section-card" aria-labelledby="admin_geoip-section-1">
         <h2 id="admin_geoip-section-1">{{t $lang "admin.geoip.config_heading"}}</h2>
@@ -49,7 +48,7 @@
         <dt>{{t $lang "admin.geoip.database_files"}}</dt>
         <dd>{{.GeoIPDatabasesPresent}} / 4</dd>
     </dl>
-    <form method="post" action="/server/{{.admin_path}}/network/geoip/update">
+    <form method="post" action="{{path (printf "%s/network/geoip/update" .admin_path)}}">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
         <button type="submit">{{t $lang "admin.geoip.update_now"}}</button>
     </form>
@@ -62,7 +61,7 @@
         <li>{{.}} —
             <a class="admin-action-link" href="?preset={{urlquery .}}&amp;mode=deny">{{t $lang "admin.geoip.apply_to_deny"}}</a> ·
             <a class="admin-action-link" href="?preset={{urlquery .}}&amp;mode=allow">{{t $lang "admin.geoip.apply_to_allow"}}</a>
-            <form method="post" action="/server/{{$.admin_path}}/network/geoip">
+            <form method="post" action="{{path (printf "%s/network/geoip" $.admin_path)}}">
                 <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
                 <input type="hidden" name="deny_countries" value="{{$.DenyCountries}}">
                 <input type="hidden" name="allow_countries" value="{{$.AllowCountries}}">
@@ -80,7 +79,7 @@
     {{else}}
     <p>{{t $lang "admin.geoip.no_presets"}}</p>
     {{end}}
-    <form method="post" action="/server/{{.admin_path}}/network/geoip">
+    <form method="post" action="{{path (printf "%s/network/geoip" .admin_path)}}">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
         <label for="preset-name">{{t $lang "admin.geoip.preset_name_label"}}</label>
         <input id="preset-name" name="preset_name" required maxlength="64">
@@ -98,4 +97,4 @@
         <button type="submit">{{t $lang "admin.geoip.save_preset"}}</button>
     </form>
 </section>
-{{template "admin_footer" .}}
+{{end}}

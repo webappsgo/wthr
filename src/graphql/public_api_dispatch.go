@@ -10,82 +10,26 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
-
-type publicRoute struct {
-	path       string
-	queryNames map[string]string
-}
-
-var publicRoutes = map[string]publicRoute{
-	"autodiscover":           {path: "/api/autodiscover"},
-	"health":                 {path: "/api/healthz"},
-	"swagger":                {path: "/api/swagger"},
-	"api":                    {path: "/api/{apiVersion}/"},
-	"blocklist":              {path: "/api/{apiVersion}/blocklist"},
-	"docs":                   {path: "/api/{apiVersion}/docs"},
-	"earthquakes":            {path: "/api/{apiVersion}/earthquakes", queryNames: map[string]string{"feed": "feed"}},
-	"earthquakesId":          {path: "/api/{apiVersion}/earthquakes/{id}"},
-	"forecasts":              {path: "/api/{apiVersion}/forecasts", queryNames: map[string]string{"location": "location", "lat": "lat", "lon": "lon", "days": "days", "units": "units"}},
-	"forecastsLocation":      {path: "/api/{apiVersion}/forecasts/{location}", queryNames: map[string]string{"days": "days", "units": "units"}},
-	"history":                {path: "/api/{apiVersion}/history", queryNames: map[string]string{"location": "location", "lat": "lat", "lon": "lon", "date": "date", "years": "years"}},
-	"ip":                     {path: "/api/{apiVersion}/ip"},
-	"locationsLookupCoords":  {path: "/api/{apiVersion}/locations/lookup/coords", queryNames: map[string]string{"lat": "lat", "lon": "lon"}},
-	"locationsLookupZipCode": {path: "/api/{apiVersion}/locations/lookup/zip/{code}"},
-	"locationsSearch":        {path: "/api/{apiVersion}/locations/search", queryNames: map[string]string{"q": "q"}},
-	"moon":                   {path: "/api/{apiVersion}/moon", queryNames: map[string]string{"location": "location", "lat": "lat", "lon": "lon"}},
-	"moonCalendar":           {path: "/api/{apiVersion}/moon/calendar", queryNames: map[string]string{"location": "location", "lat": "lat", "lon": "lon", "year": "year", "month": "month"}},
-	"publicUsersUsername":    {path: "/api/{apiVersion}/public/users/{username}"},
-	"serverAbout":            {path: "/api/{apiVersion}/server/about"},
-	"serverContact":          {path: "/api/{apiVersion}/server/contact"},
-	"serverDpo":              {path: "/api/{apiVersion}/server/dpo"},
-	"serverHealthz":          {path: "/api/{apiVersion}/server/healthz"},
-	"serverHelp":             {path: "/api/{apiVersion}/server/help"},
-	"serverHelpMcp":          {path: "/api/{apiVersion}/server/help/mcp"},
-	"serverPrivacy":          {path: "/api/{apiVersion}/server/privacy"},
-	"serverSecurity":         {path: "/api/{apiVersion}/server/security"},
-	"serverSecurityPolicy":   {path: "/api/{apiVersion}/server/security/policy"},
-	"serverSecurityThanks":   {path: "/api/{apiVersion}/server/security/thanks"},
-	"serverSwagger":          {path: "/api/{apiVersion}/server/swagger"},
-	"serverTerms":            {path: "/api/{apiVersion}/server/terms"},
-	"severeWeather":          {path: "/api/{apiVersion}/severe-weather", queryNames: map[string]string{"location": "location"}},
-	"severeWeatherId":        {path: "/api/{apiVersion}/severe-weather/{id}"},
-	"sun":                    {path: "/api/{apiVersion}/sun", queryNames: map[string]string{"location": "location", "lat": "lat", "lon": "lon", "date": "date"}},
-	"weather":                {path: "/api/{apiVersion}/weather", queryNames: map[string]string{"location": "location", "lat": "lat", "lon": "lon", "cityId": "city_id", "nearest": "nearest", "units": "units"}},
-	"weatherAlerts":          {path: "/api/{apiVersion}/weather/alerts", queryNames: map[string]string{"location": "location"}},
-	"weatherForecast":        {path: "/api/{apiVersion}/weather/forecast", queryNames: map[string]string{"location": "location", "lat": "lat", "lon": "lon", "days": "days", "units": "units"}},
-	"weatherHistory":         {path: "/api/{apiVersion}/weather/history", queryNames: map[string]string{"location": "location", "lat": "lat", "lon": "lon", "date": "date", "years": "years"}},
-	"weatherLocations":       {path: "/api/{apiVersion}/weather/locations"},
-	"weatherMoon":            {path: "/api/{apiVersion}/weather/moon", queryNames: map[string]string{"location": "location", "lat": "lat", "lon": "lon"}},
-	"weatherLocation":        {path: "/api/{apiVersion}/weather/{location}", queryNames: map[string]string{"units": "units"}},
-}
 
 func (r *Resolver) dispatchPublicAPI(ctx context.Context, field string, args map[string]interface{}, destination interface{}) error {
 	if r.PublicAPIRouter == nil {
 		return fmt.Errorf("public API router is unavailable")
 	}
-	route, ok := publicRoutes[field]
+	route, ok := publicRouteForGraphQLField(field)
 	if !ok {
 		return fmt.Errorf("public API route %q is not registered for GraphQL", field)
 	}
-	apiVersion, _ := args["apiVersion"].(string)
-	path := route.path
-	escapedPath := route.path
-	if apiVersion != "" {
-		path = strings.ReplaceAll(path, "{apiVersion}", apiVersion)
-		escapedPath = strings.ReplaceAll(escapedPath, "{apiVersion}", url.PathEscape(apiVersion))
-	}
-	for _, key := range []string{"id", "code", "username", "location"} {
-		if value, ok := args[key]; ok && value != nil {
-			if strings.Contains(path, "{"+key+"}") {
-				parameter := fmt.Sprint(dereferencePublicArgument(value))
-				path = strings.ReplaceAll(path, "{"+key+"}", parameter)
-				escapedPath = strings.ReplaceAll(escapedPath, "{"+key+"}", url.PathEscape(parameter))
-			}
-		}
+	path, escapedPath, err := graphQLRoutePath(route.Path, args)
+	if err != nil {
+		return err
 	}
 	query := url.Values{}
-	for argName, paramName := range route.queryNames {
+	for _, parameter := range route.QueryParameters {
+		argName := lowerCamelPublicKey(parameter.Name)
+		paramName := parameter.Name
 		if value, ok := args[argName]; ok && value != nil {
 			value = dereferencePublicArgument(value)
 			if value != nil {
@@ -140,6 +84,83 @@ func (r *Resolver) dispatchPublicAPI(ctx context.Context, field string, args map
 		return fmt.Errorf("decode public API %s data: %w", field, err)
 	}
 	return nil
+}
+
+func publicRouteForGraphQLField(field string) (serverroute.Route, bool) {
+	catalog := serverroute.Catalog()
+	baseNames := make(map[string]string)
+	counts := make(map[string]int)
+	for _, definition := range catalog {
+		route := definition.Route
+		if !isGraphQLPublicRoute(route) {
+			continue
+		}
+		name := operationIDGraphQLField(route.OperationID)
+		if route.Path == "/api/{api_version}/server/healthz" {
+			name = "health"
+		}
+		baseNames[route.OperationID] = name
+		counts[name]++
+	}
+	for _, definition := range catalog {
+		route := definition.Route
+		if !isGraphQLPublicRoute(route) {
+			continue
+		}
+		name := baseNames[route.OperationID]
+		if name != "health" && counts[name] > 1 {
+			name = strings.ToLower(route.OperationID[:1]) + route.OperationID[1:]
+		}
+		if name == field {
+			return route, true
+		}
+	}
+	return serverroute.Route{}, false
+}
+
+func isGraphQLPublicRoute(route serverroute.Route) bool {
+	if route.Kind != serverroute.KindAPI || route.Method != http.MethodGet || route.Auth != "none" || !route.Listed {
+		return false
+	}
+	if route.Path == "/api/healthz" || route.Path == "/api/{api_version}/server/healthz.txt" {
+		return false
+	}
+	return !strings.HasSuffix(route.Path, "/server/graphql") && !strings.HasSuffix(route.Path, "/server/mcp")
+}
+
+func operationIDGraphQLField(operationID string) string {
+	for _, prefix := range []string{"get", "list", "read", "fetch"} {
+		if strings.HasPrefix(operationID, prefix) && len(operationID) > len(prefix) {
+			return strings.ToLower(operationID[len(prefix):len(prefix)+1]) + operationID[len(prefix)+1:]
+		}
+	}
+	return operationID
+}
+
+func graphQLRoutePath(routePath string, args map[string]interface{}) (string, string, error) {
+	path := routePath
+	escapedPath := routePath
+	for {
+		start := strings.IndexByte(path, '{')
+		if start < 0 {
+			break
+		}
+		end := strings.IndexByte(path[start:], '}')
+		if end < 0 {
+			return "", "", fmt.Errorf("invalid route template %q", routePath)
+		}
+		end += start
+		placeholder := path[start+1 : end]
+		argumentName := lowerCamelPublicKey(placeholder)
+		value, exists := args[argumentName]
+		if !exists || value == nil {
+			return "", "", fmt.Errorf("GraphQL route argument %q is missing", argumentName)
+		}
+		parameter := fmt.Sprint(dereferencePublicArgument(value))
+		path = strings.Replace(path, "{"+placeholder+"}", parameter, 1)
+		escapedPath = strings.Replace(escapedPath, "{"+placeholder+"}", url.PathEscape(parameter), 1)
+	}
+	return path, escapedPath, nil
 }
 
 func dereferencePublicArgument(value interface{}) interface{} {

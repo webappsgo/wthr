@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -49,6 +50,28 @@ func TestCommandHelpRecognizesSubcommandHelpForms(t *testing.T) {
 		if got != tc.want || ok != tc.ok {
 			t.Errorf("commandHelp(%v) = %q,%v want %q,%v", tc.args, got, ok, tc.want, tc.ok)
 		}
+	}
+}
+
+func TestLoadExplicitDebugFlagOverridesModeDefault(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		args  []string
+		debug string
+	}{
+		{"explicit false", []string{"--mode=debug", "--debug=false", "--help"}, "false"},
+		{"explicit true", []string{"--mode=production", "--debug", "--help"}, "true"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("MODE", "")
+			t.Setenv("DEBUG", "")
+			if _, err := Load(test.args); err != nil {
+				t.Fatalf("Load(%v) error = %v", test.args, err)
+			}
+			if got := os.Getenv("DEBUG"); got != test.debug {
+				t.Errorf("DEBUG = %q, want %q", got, test.debug)
+			}
+		})
 	}
 }
 
@@ -260,15 +283,15 @@ func TestFindConfigFile(t *testing.T) {
 		}
 	})
 
-	t.Run("CONFIG_DIR set but file missing does not use it", func(t *testing.T) {
+	t.Run("CONFIG_DIR locates a first-run file that is not created yet", func(t *testing.T) {
 		dir := t.TempDir()
 
 		t.Setenv("CONFIG_DIR", dir)
 
 		got := findConfigFile()
 		missing := filepath.Join(dir, "server.yml")
-		if got == missing {
-			t.Errorf("findConfigFile() = %q, should not return nonexistent path", got)
+		if got != missing {
+			t.Errorf("findConfigFile() = %q, want configured first-run path %q", got, missing)
 		}
 	})
 
@@ -306,6 +329,8 @@ func TestFindConfigFile(t *testing.T) {
 
 func TestCreateDefaultConfig(t *testing.T) {
 	t.Run("creates config file with header", func(t *testing.T) {
+		t.Setenv("DOMAIN", "")
+		t.Setenv("HOSTNAME", "")
 		dir := t.TempDir()
 		path := filepath.Join(dir, "nested", "server.yml")
 
@@ -321,7 +346,7 @@ func TestCreateDefaultConfig(t *testing.T) {
 		if len(data) == 0 {
 			t.Error("created config file is empty")
 		}
-		if !containsBytes(data, []byte("This node only")) {
+		if !containsBytes(data, []byte("Base configuration. Files in server.d/ override it")) {
 			t.Error("created config file missing header comment")
 		}
 		if !containsBytes(data, []byte("example.com")) {
@@ -343,6 +368,16 @@ func TestCreateDefaultConfig(t *testing.T) {
 			t.Error("createDefaultConfig() expected error for unwritable path, got nil")
 		}
 	})
+}
+
+func TestDefaultUserConfig(t *testing.T) {
+	cfg := DefaultAppConfig()
+	if cfg.Users.Enabled {
+		t.Fatal("multi-user mode defaults to enabled, want admin-only mode")
+	}
+	if cfg.Users.Registration.Mode != "open" {
+		t.Fatalf("registration mode default = %q, want open when multi-user is enabled", cfg.Users.Registration.Mode)
+	}
 }
 
 func TestInfrastructureNotificationDefaults(t *testing.T) {
@@ -385,7 +420,7 @@ func TestLoadConfig_ExistingValidFile(t *testing.T) {
 server:
   fqdn: weather.example.com
   mode: production
-users:
+user:
   enabled: true
   registration:
     mode: open
@@ -408,7 +443,7 @@ users:
 	}
 }
 
-// AI.md PART 12: an unknown key is not a startup failure - the known keys
+// AI.md requirements: an unknown key is not a startup failure - the known keys
 // still apply and the rest of the config falls back to its defaults.
 func TestLoadConfig_UnknownFieldIgnored(t *testing.T) {
 	dir := t.TempDir()
@@ -433,7 +468,7 @@ not_a_real_field: true
 	}
 }
 
-// AI.md PART 12: "Never crash on config - server must start with sane
+// AI.md requirements: "Never crash on config - server must start with sane
 // defaults." A file that cannot be parsed warns and yields the defaults.
 func TestLoadConfig_MalformedYAMLFallsBackToDefaults(t *testing.T) {
 	dir := t.TempDir()
@@ -485,6 +520,8 @@ func TestLoadConfig_DefaultsWhenNoFileFound(t *testing.T) {
 }
 
 func TestSaveConfig(t *testing.T) {
+	t.Setenv("DOMAIN", "")
+	t.Setenv("HOSTNAME", "")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
 	if err := os.WriteFile(path, []byte("server:\n  fqdn: placeholder.example.com\n"), 0644); err != nil {
@@ -547,18 +584,18 @@ func TestUpdateWebRobots(t *testing.T) {
 		cfg := &AppConfig{}
 		withGlobalConfig(t, cfg)
 
-		if errs := UpdateWebRobots([]string{"/", "/api"}, []string{"/private"}); len(errs) != 0 {
+		if errs := UpdateWebRobots([]string{"/", "/api", "/health"}, []string{"/private"}); len(errs) != 0 {
 			t.Fatalf("UpdateWebRobots() unexpected errors: %v", errs)
 		}
-		if len(cfg.Web.Robots.Allow) != 2 || len(cfg.Web.Robots.Deny) != 1 || cfg.Web.Robots.Deny[0] != "/private" {
+		if len(cfg.Web.Robots.Allow) != 3 || len(cfg.Web.Robots.Deny) != 1 || cfg.Web.Robots.Deny[0] != "/private" {
 			t.Errorf("Web.Robots = %+v, not updated", cfg.Web.Robots)
 		}
-		saved, err := os.ReadFile(filepath.Join(DropinDir(path), "web.yml"))
+		saved, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read saved web area config: %v", err)
 		}
-		if !strings.Contains(string(saved), "/private") || !strings.Contains(string(saved), "/api") {
-			t.Errorf("yaml.d/web.yml does not hold the saved allow and deny paths:\n%s", saved)
+		if !strings.Contains(string(saved), "/private") || !strings.Contains(string(saved), "/health") {
+			t.Errorf("server.yml does not hold the saved allow and deny paths:\n%s", saved)
 		}
 	})
 }
@@ -593,10 +630,10 @@ func TestUpdateWebSecurityTxt(t *testing.T) {
 }
 
 func TestIsMultiUserEnabled(t *testing.T) {
-	t.Run("nil global config defaults true", func(t *testing.T) {
+	t.Run("nil global config defaults to admin-only", func(t *testing.T) {
 		withGlobalConfig(t, nil)
-		if !IsMultiUserEnabled() {
-			t.Error("IsMultiUserEnabled() = false, want true when global config is nil")
+		if IsMultiUserEnabled() {
+			t.Error("IsMultiUserEnabled() = true, want false when global config is nil")
 		}
 	})
 
@@ -642,23 +679,27 @@ func TestGetRegistrationMode(t *testing.T) {
 	}
 }
 
-func TestGetUserInviteExpirationDays(t *testing.T) {
+func TestGetUserInviteExpiration(t *testing.T) {
 	tests := []struct {
 		name string
 		cfg  *AppConfig
-		want int
+		want time.Duration
 	}{
-		{"nil config defaults to 7", nil, 7},
-		{"zero value defaults to 7", &AppConfig{Users: UsersConfig{Registration: RegistrationConfig{InviteExpirationDays: 0}}}, 7},
-		{"negative value defaults to 7", &AppConfig{Users: UsersConfig{Registration: RegistrationConfig{InviteExpirationDays: -5}}}, 7},
-		{"positive value kept", &AppConfig{Users: UsersConfig{Registration: RegistrationConfig{InviteExpirationDays: 14}}}, 14},
+		{"nil config defaults to 7d", nil, 7 * 24 * time.Hour},
+		{"empty value defaults to 7d", &AppConfig{Users: UsersConfig{Registration: RegistrationConfig{}}}, 7 * 24 * time.Hour},
+		{"1h", &AppConfig{Users: UsersConfig{Registration: RegistrationConfig{InviteExpiration: "1h"}}}, time.Hour},
+		{"6h", &AppConfig{Users: UsersConfig{Registration: RegistrationConfig{InviteExpiration: "6h"}}}, 6 * time.Hour},
+		{"24h", &AppConfig{Users: UsersConfig{Registration: RegistrationConfig{InviteExpiration: "24h"}}}, 24 * time.Hour},
+		{"48h", &AppConfig{Users: UsersConfig{Registration: RegistrationConfig{InviteExpiration: "48h"}}}, 48 * time.Hour},
+		{"7d", &AppConfig{Users: UsersConfig{Registration: RegistrationConfig{InviteExpiration: "7d"}}}, 7 * 24 * time.Hour},
+		{"unsupported duration defaults to 7d", &AppConfig{Users: UsersConfig{Registration: RegistrationConfig{InviteExpiration: "2d"}}}, 7 * 24 * time.Hour},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			withGlobalConfig(t, tt.cfg)
-			if got := GetUserInviteExpirationDays(); got != tt.want {
-				t.Errorf("GetUserInviteExpirationDays() = %d, want %d", got, tt.want)
+			if got := GetUserInviteExpiration(); got != tt.want {
+				t.Errorf("GetUserInviteExpiration() = %s, want %s", got, tt.want)
 			}
 		})
 	}
@@ -693,11 +734,14 @@ func TestRegistrationModeQueries(t *testing.T) {
 	}
 }
 
-// TestDefaultI2PConfig verifies the opt-in defaults per AI.md PART 32.2
+// TestDefaultI2PConfig verifies the opt-in defaults per AI.md requirements
 func TestDefaultI2PConfig(t *testing.T) {
 	cfg := DefaultI2PConfig()
 	if cfg.Enabled {
 		t.Error("DefaultI2PConfig().Enabled must be false: I2P is strictly opt-in")
+	}
+	if cfg.Expose {
+		t.Error("DefaultI2PConfig().Expose must be false: overlay addresses are private by default")
 	}
 	if cfg.SAMAddress != "127.0.0.1:7656" {
 		t.Errorf("SAMAddress = %q, want 127.0.0.1:7656", cfg.SAMAddress)
@@ -716,7 +760,7 @@ func TestDefaultI2PConfig(t *testing.T) {
 	}
 }
 
-// TestValidateI2PConfig covers every documented boundary per AI.md PART 32.2
+// TestValidateI2PConfig covers every documented boundary per AI.md requirements
 func TestValidateI2PConfig(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -771,7 +815,7 @@ func TestValidateI2PConfig(t *testing.T) {
 	}
 }
 
-// TestNormalizeI2PConfig verifies AI.md PART 5's warn-and-default behavior:
+// TestNormalizeI2PConfig verifies AI.md requirements's warn-and-default behavior:
 // a bad value is replaced, never a startup failure
 func TestNormalizeI2PConfig(t *testing.T) {
 	cfg := I2PConfig{
@@ -848,5 +892,84 @@ func TestI2PInitEnvironmentRejectsInvalidValueAndHonorsFalse(t *testing.T) {
 	t.Setenv("I2P_ENABLED", "sometimes")
 	if seeded, err := SeedInitOnlyEnvironment(cfg, true); err == nil || seeded {
 		t.Fatalf("invalid I2P_ENABLED seed = (%v, %v), want (false, error)", seeded, err)
+	}
+}
+
+func TestSMTPInitEnvironmentSeedsCanonicalFieldsOnlyOnFirstRun(t *testing.T) {
+	for name, value := range map[string]string{
+		"SMTP_HOST": "mail.example.test", "SMTP_PORT": "465", "SMTP_USERNAME": "mailer",
+		"SMTP_PASSWORD": "smtp-init-secret", "SMTP_TLS": "tls", "SMTP_FROM_NAME": "Weather",
+		"SMTP_FROM_EMAIL": "weather@example.test", "I2P_ENABLED": "", "CACHE_URL": "",
+		"CACHE_TYPE": "", "CACHE_HOST": "", "CACHE_PORT": "", "CACHE_DB": "",
+		"CACHE_USER": "", "CACHE_PASSWORD": "",
+	} {
+		t.Setenv(name, value)
+	}
+	cfg := DefaultAppConfig()
+	if seeded, err := SeedInitOnlyEnvironment(cfg, false); err != nil || seeded {
+		t.Fatalf("later-start SMTP seed = (%v, %v), want (false, nil)", seeded, err)
+	}
+	if seeded, err := SeedInitOnlyEnvironment(cfg, true); err != nil || !seeded {
+		t.Fatalf("first-run SMTP seed = (%v, %v), want (true, nil)", seeded, err)
+	}
+	got := cfg.Notify.Email
+	if got.Host != "mail.example.test" || got.Port != 465 || got.Username != "mailer" || got.TLS != "tls" || got.FromName != "Weather" || got.FromEmail != "weather@example.test" {
+		t.Fatalf("SMTP config seed = %#v", got)
+	}
+	if got.Password != "" {
+		t.Fatal("SMTP password was placed in ordinary configuration instead of secrets.yml")
+	}
+}
+
+func TestCacheConnectionEnvironmentSeedsOnceAndStoresPasswordAsSecret(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	t.Setenv("CACHE_URL", "")
+	t.Setenv("CACHE_TYPE", "REDIS")
+	t.Setenv("CACHE_HOST", "cache.internal")
+	t.Setenv("CACHE_PORT", "6380")
+	t.Setenv("CACHE_DB", "4")
+	t.Setenv("CACHE_USER", "operator")
+	t.Setenv("CACHE_PASSWORD", "private-cache-value")
+	cfg := DefaultAppConfig()
+	if seeded, err := SeedInitOnlyEnvironment(cfg, false); err != nil || seeded {
+		t.Fatalf("later-start seed = (%v, %v), want (false, nil)", seeded, err)
+	}
+	if seeded, err := SeedInitOnlyEnvironment(cfg, true); err != nil || !seeded {
+		t.Fatalf("first-run seed = (%v, %v), want (true, nil)", seeded, err)
+	}
+	if cfg.Server.Cache.Type != "redis" || cfg.Server.Cache.Host != "cache.internal" || cfg.Server.Cache.Port != 6380 || cfg.Server.Cache.DB != 4 || cfg.Server.Cache.Username != "operator" || cfg.Server.Cache.Password != "private-cache-value" {
+		t.Fatalf("seeded cache settings = %#v", cfg.Server.Cache)
+	}
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig(): %v", err)
+	}
+	secretData, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
+	if err != nil {
+		t.Fatalf("read secrets.yml: %v", err)
+	}
+	if !strings.Contains(string(secretData), "private-cache-value") {
+		t.Fatal("cache password was not persisted to secrets.yml")
+	}
+	serverData, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
+	if err != nil {
+		t.Fatalf("read server.yml: %v", err)
+	}
+	if strings.Contains(string(serverData), "private-cache-value") {
+		t.Fatal("cache password leaked into server.yml")
+	}
+}
+
+func TestCacheURLPrecedesSeparateEnvironmentSettings(t *testing.T) {
+	t.Setenv("CACHE_URL", "valkeys://cache.example:6380/2")
+	t.Setenv("CACHE_TYPE", "redis")
+	t.Setenv("CACHE_HOST", "ignored.example")
+	cfg := DefaultAppConfig()
+	seeded, err := SeedInitOnlyEnvironment(cfg, true)
+	if err != nil || !seeded {
+		t.Fatalf("first-run seed = (%v, %v), want (true, nil)", seeded, err)
+	}
+	if cfg.Server.Cache.URL != "valkeys://cache.example:6380/2" || cfg.Server.Cache.Type != "valkey" || cfg.Server.Cache.Host == "ignored.example" {
+		t.Fatalf("CACHE_URL did not take precedence: %#v", cfg.Server.Cache)
 	}
 }

@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/webappsgo/wthr/src/config"
-	"gopkg.in/yaml.v3"
 )
 
 func TestUpdateRateLimitConfigAPIPartialUpdatePersistsAndPreservesValues(t *testing.T) {
@@ -19,7 +18,7 @@ func TestUpdateRateLimitConfigAPIPartialUpdatePersistsAndPreservesValues(t *test
 	current.Write.Requests = 23
 	config.GetGlobalConfig().Server.RateLimit = current
 
-	request := httptest.NewRequest(http.MethodPatch, "/api/v1/server/administration/security/ratelimit", strings.NewReader(`{"read":{"requests":240}}`))
+	request := httptest.NewRequest(http.MethodPatch, "/api/v1/server/administration/security/ratelimit", strings.NewReader(`{"limit":{"read":{"requests":240}}}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	response := httptest.NewRecorder()
@@ -31,16 +30,8 @@ func TestUpdateRateLimitConfigAPIPartialUpdatePersistsAndPreservesValues(t *test
 	if updated.Read.Requests != 240 || updated.Read.Window != current.Read.Window || updated.Write != current.Write {
 		t.Fatalf("updated config = %+v, want only read.requests changed from %+v", updated, current)
 	}
-	var saved struct {
-		Server struct {
-			RateLimit config.RateLimitConfig `yaml:"rate_limit"`
-		} `yaml:"server"`
-	}
-	data, err := os.ReadFile(filepath.Join(config.CurrentConfigDir(), "yaml.d", "security.yml"))
+	saved, err := config.LoadConfig()
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := yaml.Unmarshal(data, &saved); err != nil {
 		t.Fatal(err)
 	}
 	if saved.Server.RateLimit.Read.Requests != 240 || saved.Server.RateLimit.Write != current.Write {
@@ -49,14 +40,18 @@ func TestUpdateRateLimitConfigAPIPartialUpdatePersistsAndPreservesValues(t *test
 	var envelope struct {
 		OK   bool `json:"ok"`
 		Data struct {
-			RateLimit map[string]json.RawMessage `json:"rate_limit"`
+			Settings map[string]json.RawMessage `json:"settings"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
 		t.Fatal(err)
 	}
 	var read map[string]int
-	if err := json.Unmarshal(envelope.Data.RateLimit["read"], &read); err != nil {
+	if err := json.Unmarshal(func() json.RawMessage {
+		var settings map[string]json.RawMessage
+		_ = json.Unmarshal(envelope.Data.Settings["limit"], &settings)
+		return settings["read"]
+	}(), &read); err != nil {
 		t.Fatal(err)
 	}
 	if !envelope.OK || read["requests"] != 240 {
@@ -71,9 +66,9 @@ func TestUpdateRateLimitConfigAPIUsesCanonicalErrors(t *testing.T) {
 		status int
 		code   string
 	}{
-		{name: "malformed JSON", body: `{"read":`, status: http.StatusBadRequest, code: "INVALID_JSON"},
-		{name: "unknown field", body: `{"unknown":1}`, status: http.StatusBadRequest, code: "UNKNOWN_FIELD"},
-		{name: "invalid value", body: `{"read":{"window":0}}`, status: http.StatusUnprocessableEntity, code: "VALIDATION_FAILED"},
+		{name: "malformed JSON", body: `{"limit":{"read":`, status: http.StatusBadRequest, code: "INVALID_JSON"},
+		{name: "unknown field", body: `{"limit":{"unknown":1}}`, status: http.StatusBadRequest, code: "UNKNOWN_FIELD"},
+		{name: "invalid value", body: `{"limit":{"read":{"window":0}}}`, status: http.StatusUnprocessableEntity, code: "VALIDATION_FAILED"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			configureIsolatedRateLimitConfig(t)

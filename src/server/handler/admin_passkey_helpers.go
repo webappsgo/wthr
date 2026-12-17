@@ -60,13 +60,27 @@ func DeleteAdminPasskey(store *database.Store, adminID int64, passkeyID string) 
 	return model.DeleteByID(adminID, passkeyID)
 }
 
-func loadWebAuthnAdminUser(store *database.Store, admin *models.Admin) (*adminPasskeyUser, error) {
+func loadWebAuthnAdminUser(store *database.Store, admin *models.Admin, rpIDs ...string) (*adminPasskeyUser, error) {
+	rpID := ""
+	if len(rpIDs) > 0 {
+		rpID = rpIDs[0]
+	} else {
+		var err error
+		rpID, err = models.DefaultPasskeyRPID()
+		if err != nil {
+			return nil, err
+		}
+	}
 	model := &models.AdminPasskeyModel{Store: store}
-	credentials, err := model.ListCredentialsByAdminID(admin.ID)
+	credentials, err := model.ListCredentialsByAdminIDForRPID(admin.ID, rpID)
 	if err != nil {
 		return nil, err
 	}
-	return &adminPasskeyUser{admin: admin, credentials: credentials}, nil
+	handle, err := models.EnsureWebAuthnUserHandle(store, models.OwnerTypeAdmin, admin.ID, rpID)
+	if err != nil {
+		return nil, err
+	}
+	return &adminPasskeyUser{admin: admin, credentials: credentials, userHandle: handle}, nil
 }
 
 // adminPasskeyUser is a local adapter (kept private) so the user-side passkey
@@ -74,10 +88,11 @@ func loadWebAuthnAdminUser(store *database.Store, admin *models.Admin) (*adminPa
 type adminPasskeyUser struct {
 	admin       *models.Admin
 	credentials []webauthn.Credential
+	userHandle  []byte
 }
 
 func (u *adminPasskeyUser) WebAuthnID() []byte {
-	return []byte(fmt.Sprintf("%s%d", models.AdminPasskeyUserHandlePrefix, u.admin.ID))
+	return append([]byte(nil), u.userHandle...)
 }
 
 func (u *adminPasskeyUser) WebAuthnName() string {
@@ -103,8 +118,7 @@ type AdminPasskeyRegistrationOptionsResult struct {
 // ceremony. Mirrors BeginPasskeyRegistrationToken (user-side) but verifies
 // against admin credentials and stores against passkeys (user_type admin). The
 // ceremony state goes through the same `passkeyCeremonyCache` as the user
-// side — entries carry the kind (`registration`) plus a separate user-handle
-// prefix (`adm:`) so the two sides cannot be confused at verify time.
+// side and carries the account kind and request-resolved RP ID.
 func BeginAdminPasskeyRegistrationToken(store *database.Store, admin *models.Admin, env PasskeyEnvelope, name, password string) (*AdminPasskeyRegistrationOptionsResult, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || password == "" {
@@ -119,7 +133,11 @@ func BeginAdminPasskeyRegistrationToken(store *database.Store, admin *models.Adm
 		return nil, ErrPasskeyInvalidPassword
 	}
 
-	waUser, err := loadWebAuthnAdminUser(store, admin)
+	_, rpID, err := passkeyOriginParts(env)
+	if err != nil {
+		return nil, err
+	}
+	waUser, err := loadWebAuthnAdminUser(store, admin, rpID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load admin passkeys: %w", err)
 	}
@@ -149,13 +167,11 @@ func BeginAdminPasskeyRegistrationToken(store *database.Store, admin *models.Adm
 
 	token, err := issuePasskeyCeremonyToken(&passkeyCeremonyState{
 		Kind:        passkeyKindRegistration,
+		OwnerType:   models.OwnerTypeAdmin,
 		UserID:      admin.ID,
+		RPID:        rpID,
 		Name:        name,
 		SessionData: *sessionData,
-		// Admin flag is recorded by reusing the user-handle prefix on the
-		// SessionData so verify-time rejects cross-side matches; we also
-		// double-check `Kind == passkeyKindRegistration && admin context`
-		// explicitly in FinishAdminPasskeyRegistrationToken below.
 	})
 	if err != nil {
 		return nil, err
@@ -180,12 +196,13 @@ func FinishAdminPasskeyRegistrationToken(store *database.Store, admin *models.Ad
 	if err != nil {
 		return nil, err
 	}
-	if state.Kind != passkeyKindRegistration || state.UserID != admin.ID {
+	_, rpID, rpErr := passkeyOriginParts(env)
+	if rpErr != nil || state.Kind != passkeyKindRegistration || state.OwnerType != models.OwnerTypeAdmin || state.UserID != admin.ID || state.RPID != rpID {
 		return nil, ErrPasskeyInvalidRegistrationSession
 	}
 	passkeyCeremonyCache.Delete(ceremonyToken)
 
-	waUser, err := loadWebAuthnAdminUser(store, admin)
+	waUser, err := loadWebAuthnAdminUser(store, admin, rpID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load admin passkeys: %w", err)
 	}
@@ -201,7 +218,7 @@ func FinishAdminPasskeyRegistrationToken(store *database.Store, admin *models.Ad
 	}
 
 	passkeyModel := &models.AdminPasskeyModel{Store: store}
-	passkey, err := passkeyModel.CreateAdminPasskey(admin.ID, state.Name, credential)
+	passkey, err := passkeyModel.CreateAdminPasskeyForRPID(admin.ID, state.Name, rpID, credential)
 	if err != nil {
 		return nil, err
 	}

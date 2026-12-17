@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	// simpleCaptchaTTL is how long a built-in challenge stays valid (AI.md PART 16)
+	// simpleCaptchaTTL is how long a built-in challenge stays valid (AI.md requirements)
 	simpleCaptchaTTL = 10 * time.Minute
 	// simpleCaptchaMax bounds memory: the oldest challenges are dropped first
 	simpleCaptchaMax = 5000

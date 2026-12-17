@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"golang.org/x/text/language"
 
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -142,12 +144,12 @@ func (h *SevereWeatherHandler) HandleSevereWeatherRequest(w http.ResponseWriter,
 	// Fetch severe weather data with distance filter
 	data, err := h.severeWeatherService.GetSevereWeatherWithDistanceContext(r.Context(), latitude, longitude, distance)
 	if err != nil {
-		// AI.md PART 9/11: log the internal error but never return err.Error()
+		// AI.md requirements/11: log the internal error but never return err.Error()
 		// to the client; the negotiation helpers pick the right format.
 		log.Printf("ERROR: HandleSevereWeatherRequest: failed to fetch severe weather data: %v", err)
 		NegotiateErrorResponse(w, r, http.StatusInternalServerError, "page/severe_weather.tmpl", ErrInternal,
 			Translate(r, "errors.severe_weather_fetch_failed"),
-			util.TemplateData(r, map[string]interface{}{
+			PublicTemplateData(r, map[string]interface{}{
 				"Title":        Translate(r, "severe.weather_heading"),
 				"page":         "severe-weather",
 				"Error":        Translate(r, "errors.severe_weather_fetch_failed"),
@@ -233,7 +235,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherRequest(w http.ResponseWriter,
 	// Always use full detected location for clarity
 	displayLocation := locationName
 
-	// AI.md PART 14: hand the assembled page data to the shared negotiation
+	// AI.md requirements: hand the assembled page data to the shared negotiation
 	// helper so HTML, text, and JSON clients each get their own format.
 	NegotiateResponse(w, r, "page/severe_weather.tmpl", map[string]interface{}{
 		"Title":          Translate(r, "severe.weather_heading"),
@@ -383,7 +385,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherByType(w http.ResponseWriter, 
 	wantsJSON := strings.Contains(accept, "application/json")
 
 	if wantsJSON {
-		RespondNegotiatedData(w, r, http.StatusOK, filteredData)
+		RespondNegotiatedData(w, r, http.StatusOK, severeWeatherResponse(filteredData))
 		return
 	}
 
@@ -440,7 +442,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherByType(w http.ResponseWriter, 
 		// Always use full detected location for clarity
 		displayLocation := locationName
 
-		middleware.RenderHTML(w, r, http.StatusOK, "page/severe_weather.tmpl", util.TemplateData(r, map[string]interface{}{
+		middleware.RenderHTML(w, r, http.StatusOK, "page/severe_weather.tmpl", PublicTemplateData(r, map[string]interface{}{
 			"Title":          fmt.Sprintf("%s - %s", cases.Title(language.English).String(alertType), Translate(r, "severe.weather_heading")),
 			"page":           "severe-weather",
 			"Data":           filteredData,
@@ -503,7 +505,7 @@ func (h *SevereWeatherHandler) HandleSevereWeatherAPI(w http.ResponseWriter, r *
 		return
 	}
 
-	RespondNegotiatedData(w, r, http.StatusOK, data)
+	RespondNegotiatedData(w, r, http.StatusOK, severeWeatherResponse(data))
 }
 
 // HandleAlertByIDAPI handles JSON API requests for a specific alert by ID
@@ -588,10 +590,99 @@ func (h *SevereWeatherHandler) HandleAlertByIDAPI(w http.ResponseWriter, r *http
 		return
 	}
 
-	RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{
-		"ok":    true,
-		"alert": foundAlert,
+	RespondNegotiatedData(w, r, http.StatusOK, route.SevereWeatherAlertResponse{
+		OK: true, Alert: severeWeatherAlertResponse(*foundAlert),
 	})
+}
+
+func severeWeatherResponse(data *service.SevereWeatherData) route.SevereWeatherData {
+	return route.SevereWeatherData{
+		Hurricanes:      hurricaneStormsResponse(data.Hurricanes),
+		TornadoWarnings: severeWeatherAlertsResponse(data.TornadoWarnings),
+		SevereStorms:    severeWeatherAlertsResponse(data.SevereStorms),
+		WinterStorms:    severeWeatherAlertsResponse(data.WinterStorms),
+		FloodWarnings:   severeWeatherAlertsResponse(data.FloodWarnings),
+		OtherAlerts:     severeWeatherAlertsResponse(data.OtherAlerts),
+		LastUpdate:      data.LastUpdate,
+	}
+}
+
+func hurricaneStormsResponse(storms []service.Storm) []route.HurricaneStorm {
+	response := make([]route.HurricaneStorm, 0, len(storms))
+	for _, storm := range storms {
+		response = append(response, route.HurricaneStorm{
+			ID: storm.ID, BinNumber: storm.BinNumber, Name: storm.Name,
+			Classification: storm.Classification, Intensity: storm.Intensity,
+			Pressure: storm.Pressure, WindSpeed: storm.WindSpeed,
+			MovementSpeed: storm.MovementSpeed, MovementDir: storm.MovementDir,
+			Latitude: storm.Latitude, Longitude: storm.Longitude,
+			LastUpdate: storm.LastUpdate, Basin: storm.Basin,
+			DistanceMiles: storm.DistanceMiles, PublicAdvisory: storm.PublicAdvisory,
+			ForecastAdvisory: storm.ForecastAdvisory, DiscussionLink: storm.DiscussionLink,
+		})
+	}
+	return response
+}
+
+func severeWeatherAlertsResponse(alerts []service.Alert) []route.SevereWeatherAlert {
+	response := make([]route.SevereWeatherAlert, 0, len(alerts))
+	for _, alert := range alerts {
+		response = append(response, severeWeatherAlertResponse(alert))
+	}
+	return response
+}
+
+func severeWeatherAlertResponse(alert service.Alert) route.SevereWeatherAlert {
+	return route.SevereWeatherAlert{
+		ID: alert.ID, Country: alert.Country, Event: alert.Event,
+		Headline: alert.Headline, Description: alert.Description,
+		Severity: alert.Severity, Urgency: alert.Urgency, Status: alert.Status,
+		MessageType: alert.MessageType, Category: alert.Category,
+		AreaDesc: alert.AreaDesc, Sent: alert.Sent, Effective: alert.Effective,
+		Expires: alert.Expires, SenderName: alert.SenderName,
+		Instruction: alert.Instruction, Response: alert.Response,
+		Parameters: severeWeatherParameters(alert.Parameters), Geometry: severeWeatherGeometry(alert.Geometry),
+		DistanceMiles: alert.DistanceMiles,
+	}
+}
+
+func severeWeatherParameters(parameters map[string]interface{}) map[string][]string {
+	if parameters == nil {
+		return nil
+	}
+	result := make(map[string][]string, len(parameters))
+	for name, raw := range parameters {
+		switch value := raw.(type) {
+		case []string:
+			result[name] = append([]string(nil), value...)
+		case []interface{}:
+			values := make([]string, 0, len(value))
+			for _, item := range value {
+				values = append(values, fmt.Sprint(item))
+			}
+			result[name] = values
+		case nil:
+			result[name] = []string{}
+		default:
+			result[name] = []string{fmt.Sprint(value)}
+		}
+	}
+	return result
+}
+
+func severeWeatherGeometry(geometry interface{}) *route.GeoJSONGeometry {
+	if geometry == nil {
+		return nil
+	}
+	data, err := json.Marshal(geometry)
+	if err != nil {
+		return nil
+	}
+	var result route.GeoJSONGeometry
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil
+	}
+	return &result
 }
 
 // renderConsoleOutput renders severe weather data for console/terminal

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base32"
 	"strings"
@@ -50,7 +51,7 @@ func TestTorVanity_Start_ValidatesPrefixCharacters(t *testing.T) {
 	}{
 		{"all lowercase letters", "abcxyz", false},
 		{"digits 2-7", "234567", false},
-		{"uppercase gets lowercased first", "ABCDEF", false},
+		{"uppercase is invalid", "ABCDEF", true},
 		{"digit 0 invalid", "a0b", true},
 		{"digit 1 invalid", "a1b", true},
 		{"digit 8 invalid", "a8b", true},
@@ -250,16 +251,19 @@ func TestTorVanity_GetKeys_ErrorPaths(t *testing.T) {
 // immediately and deterministically exercises the success branch of
 // tryGenerate, then verifies GetKeys returns the matching key pair.
 func TestTorVanity_GetKeys_SuccessPath(t *testing.T) {
-	vg := NewVanityGenerator()
+	vg := NewVanityGenerator(t.TempDir())
 	vg.status = &VanityGenerationStatus{
+		State:     "running",
 		Running:   true,
 		Prefix:    "a",
 		StartTime: time.Now(),
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	found := false
 	for i := 0; i < 100000; i++ {
-		if vg.tryGenerate("a") {
+		if vg.tryGenerate(ctx, "a") {
 			found = true
 			break
 		}
@@ -306,7 +310,7 @@ func TestTorVanity_tryGenerate_AttemptsIncrementsRegardlessOfMatch(t *testing.T)
 
 	const iterations = 10
 	for i := 0; i < iterations; i++ {
-		vg.tryGenerate("zzzzzz")
+		vg.tryGenerate(context.Background(), "zzzzzz")
 	}
 
 	vg.mu.RLock()

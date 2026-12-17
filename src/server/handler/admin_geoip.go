@@ -160,7 +160,7 @@ func (h *AdminGeoIPHandler) UpdateGeoIPSettings(w http.ResponseWriter, r *http.R
 			Presets             map[string][]string `json:"presets"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			BadRequest(w, r, err.Error())
+			BadRequest(w, r, "Invalid GeoIP settings request data.")
 			return
 		}
 		deny = strings.Join(request.Deny, ",")
@@ -279,9 +279,9 @@ func (h *AdminGeoIPHandler) UpdateGeoIPSettings(w http.ResponseWriter, r *http.R
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		if err != nil {
 			if saveFailed {
-				InternalError(w, r, err.Error())
+				InternalErrorCause(w, r, "save admin GeoIP settings", err)
 			} else {
-				BadRequest(w, r, err.Error())
+				BadRequest(w, r, "GeoIP settings contain an invalid country, preset, behavior, or content restriction.")
 			}
 			return
 		}

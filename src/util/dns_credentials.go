@@ -8,7 +8,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 )
 
-// DNSCredentialPrefix marks a dns_credentials value that is AES-256-GCM ciphertext (AI.md PART 15).
+// DNSCredentialPrefix marks a dns_credentials value that is AES-256-GCM ciphertext (AI.md requirements).
 const DNSCredentialPrefix = "enc:v1:"
 
 // DNSCredentialMask is what every view, API response and bundle shows instead of a value.
@@ -38,7 +38,7 @@ func OpenDNSCredential(key, stored string) (plaintext string, usedPrevious bool,
 }
 
 // SealDNSCredentials seals every plaintext value of the dns-01 credential map in place and reports
-// whether anything changed, so the caller rewrites server.yml.
+// whether anything changed, so the caller persists the map through canonical secret storage.
 func SealDNSCredentials(key string, credentials map[string]string) (changed bool, err error) {
 	for name, value := range credentials {
 		if value == "" || strings.HasPrefix(value, DNSCredentialPrefix) {
@@ -78,7 +78,8 @@ func MaskDNSCredentials(credentials map[string]string) map[string]string {
 }
 
 // SealConfigDNSCredentials seals the plaintext dns-01 credentials of cfg and, when any value was
-// sealed, rewrites server.yml atomically with mode 0600. It runs at start and after every reload.
+// sealed, persists them through SaveConfig's canonical secrets.yml routing. It runs at start and
+// after every reload.
 func SealConfigDNSCredentials(cfg *config.AppConfig) error {
 	if cfg == nil || len(cfg.Server.SSL.LetsEncrypt.DNSCredentials) == 0 {
 		return nil

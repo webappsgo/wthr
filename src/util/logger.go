@@ -1,16 +1,22 @@
 package util
 
 import (
+	"compress/gzip"
 	"crypto/rand"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/oklog/ulid/v2"
 	"github.com/webappsgo/wthr/src/auditlog"
 	"github.com/webappsgo/wthr/src/config"
@@ -23,6 +29,7 @@ type Logger struct {
 	accessLog     *log.Logger
 	serverLog     *log.Logger
 	serverFileLog *log.Logger
+	warningLog    *log.Logger
 	errorLog      *log.Logger
 	errorFileLog  *log.Logger
 	auditLog      *auditlog.Logger
@@ -33,9 +40,26 @@ type Logger struct {
 	debugFileLog  *log.Logger
 	logDir        string
 	isDebug       bool
+	syslogMu      sync.RWMutex
+	syslogSink    *remoteSyslogSink
+	lokiSink      *lokiSink
 }
 
 var consoleOutputMu sync.Mutex
+var invalidLogFormatWarnings sync.Map
+
+func globalLogCompression() bool {
+	value, exists, err := config.ReadSetting("log.compress")
+	if err != nil || !exists {
+		return false
+	}
+	parsed, ok := value.(bool)
+	if ok {
+		return parsed
+	}
+	parsed, err = config.ParseBool(fmt.Sprint(value), false)
+	return err == nil && parsed
+}
 
 type lockedConsoleWriter struct {
 	stream *os.File
@@ -84,7 +108,7 @@ func WriteConsole(p []byte) {
 // NewLogger creates a new logger instance
 func NewLogger(logDir string) (*Logger, error) {
 	// Ensure log directory exists
-	// AI.md PART 7: Permissions - root: 0755, user: 0700
+	// AI.md requirements: Permissions - root: 0755, user: 0700
 	dirPerm := os.FileMode(0700)
 	if privilege.StartedAsRoot() {
 		dirPerm = 0755
@@ -93,7 +117,7 @@ func NewLogger(logDir string) (*Logger, error) {
 		return nil, fmt.Errorf("failed to create log directory: %w", err)
 	}
 
-	// Check if debug mode per AI.md PART 5: Boolean Handling
+	// Check if debug mode per AI.md requirements: Boolean Handling
 	debugEnabled := config.ParseBoolOrDefault("DEBUG", os.Getenv("DEBUG"), false)
 	isDebug := os.Getenv("MODE") == "development" || debugEnabled
 
@@ -146,7 +170,7 @@ func NewLogger(logDir string) (*Logger, error) {
 	auditPath := filepath.Join(logDir, auditSettings.Filename)
 	var auditFile *auditlog.Logger
 	if auditSettings.Enabled {
-		auditFile, err = auditlog.Open(auditPath, auditlog.Options{Keep: auditSettings.Keep, Compress: auditSettings.Compress})
+		auditFile, err = auditlog.Open(auditPath, auditlog.Options{Keep: auditSettings.Keep, Compress: auditSettings.Compress.Or(globalLogCompression())})
 		if err != nil {
 			_ = accessFile.Close()
 			_ = serverFile.Close()
@@ -170,19 +194,12 @@ func NewLogger(logDir string) (*Logger, error) {
 		return nil, fmt.Errorf("failed to open security.log: %w", err)
 	}
 
-	// Create loggers that write to both file and stdout
-	l.accessLog = log.New(
-		io.MultiWriter(accessFile, lockedConsoleWriter{stream: os.Stdout}),
-		"",
-		0,
-	)
+	// Access records are file-only; routine HTTP requests must not pollute the console.
+	l.accessLog = log.New(accessFile, "", 0)
 
-	l.serverLog = log.New(
-		io.MultiWriter(serverFile, lockedConsoleWriter{stream: os.Stdout}),
-		"",
-		0,
-	)
+	l.serverLog = log.New(serverFile, "", 0)
 	l.serverFileLog = log.New(serverFile, "", 0)
+	l.warningLog = log.New(io.MultiWriter(serverFile, lockedConsoleWriter{stream: os.Stderr}), "", 0)
 
 	l.errorLog = log.New(
 		io.MultiWriter(errorFile, lockedConsoleWriter{stream: os.Stderr}),
@@ -210,11 +227,7 @@ func NewLogger(logDir string) (*Logger, error) {
 			0644,
 		)
 		if err == nil {
-			l.debugLog = log.New(
-				io.MultiWriter(debugFile, lockedConsoleWriter{stream: os.Stdout}),
-				"",
-				0,
-			)
+			l.debugLog = log.New(debugFile, "", 0)
 			l.debugFileLog = log.New(debugFile, "", 0)
 		}
 	}
@@ -231,25 +244,27 @@ func (l *Logger) StandardLogWriter() io.Writer {
 // Info logs an informational message
 func (l *Logger) Info(format string, v ...interface{}) {
 	msg := fmt.Sprintf(format, v...)
-	l.serverLog.Printf("[%s] [INFO] %s", time.Now().Format("2006-01-02 15:04:05"), msg)
+	l.writeConfiguredLog("server", "INFO", msg, "")
+	l.forwardSyslog("server", "info", msg)
 }
 
 // Error logs an error message
 func (l *Logger) Error(format string, v ...interface{}) {
 	msg := fmt.Sprintf(format, v...)
-	l.errorLog.Printf("[%s] [ERROR] %s", time.Now().Format("2006-01-02 15:04:05"), msg)
+	l.writeConfiguredLog("error", "ERROR", msg, msg)
+	l.forwardSyslog("error", "error", msg)
 }
 
 // Fatal logs a fatal error and exits
 func (l *Logger) Fatal(format string, v ...interface{}) {
 	msg := fmt.Sprintf(format, v...)
-	l.errorLog.Printf("[%s] [FATAL] %s", time.Now().Format("2006-01-02 15:04:05"), msg)
+	l.writeConfiguredLog("error", "FATAL", msg, msg)
+	l.forwardSyslog("error", "critical", msg)
 	os.Exit(1)
 }
 
 // Access logs an access entry (Apache Combined Log Format)
 func (l *Logger) Access(ip, user, method, path, protocol string, status int, size int64, referer, userAgent string) {
-	timestamp := time.Now().Format("02/Jan/2006:15:04:05 -0700")
 	if user == "" {
 		user = "-"
 	}
@@ -260,33 +275,49 @@ func (l *Logger) Access(ip, user, method, path, protocol string, status int, siz
 		userAgent = "-"
 	}
 
-	// Apache Combined Log Format
-	entry := fmt.Sprintf(
-		`%s - %s [%s] "%s %s %s" %d %d "%s" "%s"`,
-		ip, user, timestamp, method, path, protocol, status, size, referer, userAgent,
-	)
-	l.accessLog.Println(entry)
+	entry := formatConfiguredAccess(ip, user, method, path, protocol, status, size, referer, userAgent, uuid.NewString(), time.Now())
+	l.accessLog.Println(asciiLogText(entry))
+	l.forwardSyslog("access", "info", entry)
 }
 
 // Server logs a server event
 func (l *Logger) Server(format string, v ...interface{}) {
 	msg := fmt.Sprintf(format, v...)
-	l.serverLog.Printf("[%s] [SERVER] %s", time.Now().Format("2006-01-02 15:04:05"), msg)
+	l.writeConfiguredLog("server", "SERVER", msg, "")
+	l.forwardSyslog("server", "info", msg)
 }
 
 // Security logs a security event (fail2ban format)
 func (l *Logger) Security(ip, event, details string) {
-	timestamp := time.Now().Format("2006-01-02 15:04:05")
-	// fail2ban compatible format
-	entry := fmt.Sprintf("[%s] %s from %s: %s", timestamp, event, ip, details)
-	l.securityLog.Println(entry)
+	if value, exists, err := config.ReadSetting("log.security.type"); err == nil && exists {
+		format, _ := value.(string)
+		if !containsLogFormat([]string{"fail2ban", "syslog", "cef", "json", "text"}, format) {
+			if _, loaded := invalidLogFormatWarnings.LoadOrStore("security", struct{}{}); !loaded {
+				l.localWarning("Unsupported format for log.security.type; using fail2ban")
+			}
+		}
+	}
+	details = redactSyslogMessage(details)
+	entry := formatConfiguredSecurity(ip, event, details, time.Now())
+	l.securityLog.Println(asciiLogText(entry))
+	l.forwardSyslog("security", "warning", entry)
+}
+
+func containsLogFormat(allowed []string, value string) bool {
+	for _, candidate := range allowed {
+		if candidate == value {
+			return true
+		}
+	}
+	return false
 }
 
 // Debug logs a debug message (only in development mode)
 func (l *Logger) Debug(format string, v ...interface{}) {
 	if l.isDebug && l.debugLog != nil {
 		msg := fmt.Sprintf(format, v...)
-		l.debugLog.Printf("[%s] [DEBUG] %s", time.Now().Format("2006-01-02 15:04:05"), msg)
+		l.writeConfiguredLog("debug", "DEBUG", msg, "")
+		l.forwardSyslog("debug", "debug", msg)
 	}
 }
 
@@ -303,7 +334,7 @@ func (l *Logger) ConfigureDebug(enabled bool) error {
 	if err != nil {
 		return fmt.Errorf("failed to open debug.log: %w", err)
 	}
-	l.debugLog = log.New(io.MultiWriter(debugFile, os.Stdout), "", 0)
+	l.debugLog = log.New(debugFile, "", 0)
 	l.debugFileLog = log.New(debugFile, "", 0)
 	return nil
 }
@@ -314,19 +345,21 @@ func (l *Logger) SchedulerLog(level, format string, v ...interface{}) {
 		return
 	}
 	msg := fmt.Sprintf(format, v...)
-	line := fmt.Sprintf("[%s] [%s] %s", time.Now().Format("2006-01-02 15:04:05"), strings.ToUpper(level), msg)
 	switch strings.ToUpper(level) {
 	case "DEBUG":
 		if l.isDebug && l.debugFileLog != nil {
-			l.debugFileLog.Print(line)
+			l.writeConfiguredLogTo("debug", "DEBUG", msg, "", l.debugFileLog)
+			l.forwardSyslog("debug", "debug", msg)
 		}
 	case "ERROR", "CRITICAL":
 		if l.errorFileLog != nil {
-			l.errorFileLog.Print(line)
+			l.writeConfiguredLogTo("error", strings.ToUpper(level), msg, msg, l.errorFileLog)
+			l.forwardSyslog("error", "error", msg)
 		}
 	default:
 		if l.serverFileLog != nil {
-			l.serverFileLog.Print(line)
+			l.writeConfiguredLogTo("server", strings.ToUpper(level), msg, "", l.serverFileLog)
+			l.forwardSyslog("server", strings.ToLower(level), msg)
 		}
 	}
 }
@@ -365,6 +398,9 @@ func (l *Logger) Audit(userID, action, resource, oldValue, newValue, ip, userAge
 	if _, err := l.auditLog.AppendJSON(entry); err != nil {
 		l.Error("Failed to append audit event: %v", err)
 	}
+	if encoded, err := json.Marshal(entry); err == nil {
+		l.forwardSyslog("audit", severity, string(encoded))
+	}
 }
 
 // Print is a helper for general output (goes to access log)
@@ -382,40 +418,237 @@ func (l *Logger) Printf(format string, v ...interface{}) {
 // Write writes a pre-formatted log line to the access log (for LogFormatter)
 func (l *Logger) Write(line string) {
 	if l.accessLog != nil {
-		l.accessLog.Print(line)
+		l.accessLog.Print(asciiLogText(line))
+		l.forwardSyslog("access", "info", line)
 	}
 }
 
 // Warn logs a warning message (alias for Server with prefix)
 func (l *Logger) Warn(format string, v ...interface{}) {
-	l.Server("[WARN] "+format, v...)
+	msg := fmt.Sprintf(format, v...)
+	if l.warningLog != nil {
+		l.writeConfiguredLogTo("server", "WARN", msg, "", l.warningLog)
+		l.forwardSyslog("server", "warning", msg)
+		return
+	}
+	l.Server("[WARN] %s", msg)
+}
+
+func (l *Logger) localWarning(format string, v ...interface{}) {
+	if l == nil || l.warningLog == nil {
+		return
+	}
+	l.writeConfiguredLogTo("server", "WARN", fmt.Sprintf(format, v...), "", l.warningLog)
+}
+
+func (l *Logger) writeConfiguredLog(kind, level, message, errorMessage string) {
+	if l == nil {
+		return
+	}
+	var target *log.Logger
+	switch kind {
+	case "error":
+		target = l.errorLog
+	case "debug":
+		target = l.debugLog
+	default:
+		target = l.serverLog
+	}
+	l.writeConfiguredLogTo(kind, level, message, errorMessage, target)
+}
+
+func (l *Logger) writeConfiguredLogTo(kind, level, message, errorMessage string, target *log.Logger) {
+	if l == nil {
+		return
+	}
+	if target == nil {
+		return
+	}
+	format := l.configuredLogFormat(kind)
+	timestamp := time.Now().UTC()
+	var line string
+	if format == "json" {
+		entry := map[string]any{"time": timestamp.Format(time.RFC3339Nano), "level": level, "msg": message}
+		if errorMessage != "" {
+			entry["error"] = errorMessage
+		}
+		if encoded, err := json.Marshal(entry); err == nil {
+			line = string(encoded)
+		}
+	}
+	if line == "" {
+		line = timestamp.Format(time.RFC3339) + " [" + level + "] " + message
+	}
+	target.Print(asciiLogText(line))
+}
+
+func (l *Logger) configuredLogFormat(kind string) string {
+	allowed := map[string]map[string]bool{
+		"server": {"text": true, "json": true}, "error": {"text": true, "json": true},
+		"debug": {"text": true, "json": true},
+	}
+	value, exists, err := config.ReadSetting("log." + kind + ".type")
+	if err == nil && exists {
+		if format, ok := value.(string); ok && allowed[kind][format] {
+			return format
+		}
+		if format, ok := value.(string); ok && format == "custom" {
+			if _, loaded := invalidLogFormatWarnings.LoadOrStore(kind, struct{}{}); !loaded {
+				l.localWarning("Unsupported custom format for log.%s.type; using the default format", kind)
+			}
+		}
+	}
+	return "text"
+}
+
+func formatConfiguredAccess(ip, user, method, path, protocol string, status int, size int64, referer, userAgent, requestID string, timestamp time.Time) string {
+	formatValue, exists, err := config.ReadSetting("log.access.type")
+	format, _ := formatValue.(string)
+	if err != nil || !exists || format == "" {
+		format = "apache"
+	}
+	if format == "json" {
+		entry := map[string]any{"ip": ip, "time": timestamp.UTC().Format(time.RFC3339Nano), "method": method, "path": path, "status": status, "size": size, "request_id": requestID}
+		if userAgent != "-" {
+			entry["ua"] = userAgent
+		}
+		if user != "-" {
+			entry["username"] = user
+		}
+		encoded, _ := json.Marshal(entry)
+		return string(encoded)
+	}
+	if format == "custom" {
+		value, exists, err := config.ReadSetting("log.access.custom")
+		custom, _ := value.(string)
+		if err != nil || !exists || custom == "" {
+			value, _, _ = config.ReadSetting("log.custom")
+			custom, _ = value.(string)
+		}
+		if custom == "" {
+			format = "apache"
+		} else {
+			replacer := strings.NewReplacer("{datetime}", timestamp.Format(time.RFC3339), "{time}", timestamp.Format("15:04:05"), "{date}", timestamp.Format("2006-01-02"), "{remote_ip}", ip, "{method}", method, "{path}", path, "{status}", fmt.Sprint(status), "{bytes}", fmt.Sprint(size), "{user_agent}", userAgent, "{referer}", referer, "{protocol}", protocol, "{request_id}", requestID, "{query}", "", "{latency}", "0s", "{latency_ms}", "0", "{fqdn}", "-", "{tls_version}", "-", "{country}", "-", "{asn}", "-")
+			line := replacer.Replace(custom)
+			if !strings.Contains(custom, "{request_id}") {
+				line += " request_id=" + requestID
+			}
+			return line
+		}
+	}
+	if user == "" {
+		user = "-"
+	}
+	if referer == "" {
+		referer = "-"
+	}
+	if userAgent == "" {
+		userAgent = "-"
+	}
+	timestampFormat := timestamp.Format("02/Jan/2006:15:04:05 -0700")
+	if format == "nginx" {
+		return fmt.Sprintf("%s - %s [%s] \"%s %s %s\" %d %d \"%s\"", ip, user, timestampFormat, method, path, protocol, status, size, requestID)
+	}
+	return fmt.Sprintf("%s - %s [%s] \"%s %s %s\" %d %d \"%s\" \"%s\" \"%s\"", ip, user, timestampFormat, method, path, protocol, status, size, referer, userAgent, requestID)
+}
+
+func formatConfiguredSecurity(ip, event, details string, timestamp time.Time) string {
+	formatValue, exists, err := config.ReadSetting("log.security.type")
+	format, _ := formatValue.(string)
+	if err != nil || !exists || format == "" {
+		format = "fail2ban"
+	}
+	line := timestamp.Format(time.RFC3339) + " [security] "
+	lowerEvent := strings.ToLower(strings.ReplaceAll(event, "_", " "))
+	switch format {
+	case "json":
+		entry := map[string]any{"time": timestamp.UTC().Format(time.RFC3339Nano), "level": "warn", "event": event, "ip": ip, "msg": details}
+		encoded, _ := json.Marshal(entry)
+		return string(encoded)
+	case "syslog":
+		settings, settingsErr := readSyslogSettings()
+		if settingsErr != nil {
+			settings = syslogSettings{appName: ProjectName, facility: "user"}
+		}
+		hostname, hostErr := os.Hostname()
+		if hostErr != nil || hostname == "" {
+			hostname = "-"
+		}
+		return formatRemoteSyslog(settings, hostname, os.Getpid(), syslogEvent{kind: "security", level: "warning", time: timestamp, message: event + " from " + ip + ": " + details})
+	case "cef":
+		return fmt.Sprintf("CEF:0|webappsgo|wthr|1|security.event|%s|5|src=%s msg=%s", escapeCEFLog(event), escapeCEFLog(ip), escapeCEFLog(details))
+	case "text":
+		return line + event + " from " + ip + ": " + details
+	default:
+		if strings.Contains(lowerEvent, "rate limit") || strings.Contains(lowerEvent, "rate limited") {
+			return line + "Rate limit exceeded from " + ip
+		}
+		if strings.Contains(lowerEvent, "login") && (strings.Contains(lowerEvent, "fail") || strings.Contains(lowerEvent, "invalid")) {
+			user := "unknown"
+			if value := strings.TrimSpace(details); value != "" {
+				user = value
+			}
+			return line + "Failed login attempt from " + ip + " for user " + user
+		}
+		return line + "Security event from " + ip + ": " + event + " " + details
+	}
+}
+
+func escapeCEFLog(value string) string {
+	return strings.NewReplacer("\\", "\\\\", "|", "\\|", "=", "\\=").Replace(value)
+}
+
+func asciiLogText(value string) string {
+	var output strings.Builder
+	for _, char := range value {
+		switch {
+		case char == '\n':
+			output.WriteString(`\n`)
+		case char == '\r':
+			output.WriteString(`\r`)
+		case char == '\t':
+			output.WriteString(`\t`)
+		case char < 0x20 || char > 0x7e:
+			if char <= 0xffff {
+				fmt.Fprintf(&output, `\u%04x`, char)
+			} else {
+				value := char - 0x10000
+				fmt.Fprintf(&output, `\u%04x\u%04x`, 0xd800+(value>>10), 0xdc00+(value&0x3ff))
+			}
+		default:
+			output.WriteRune(char)
+		}
+	}
+	return output.String()
 }
 
 // RotateLogs rotates log files (called by scheduler)
 func (l *Logger) RotateLogs() error {
-	timestamp := time.Now().Format("2006-01-02")
-
-	// AI.md PART 11: Include all log files in rotation
-	logFiles := []string{"access.log", "error.log", "security.log", "debug.log"}
-
-	for _, logFile := range logFiles {
-		currentPath := filepath.Join(l.logDir, logFile)
-		archivePath := filepath.Join(l.logDir, fmt.Sprintf("%s.%s", logFile, timestamp))
-
-		// Check if file exists and has content
+	for _, kind := range []string{"access", "server", "error", "security", "debug"} {
+		name := kind + ".log"
+		if kind == "server" {
+			name = "server.log"
+		}
+		currentPath := filepath.Join(l.logDir, name)
 		info, err := os.Stat(currentPath)
 		if err != nil || info.Size() == 0 {
 			continue
 		}
-
-		// Copy current log to archive
-		if err := copyFile(currentPath, archivePath); err != nil {
-			return fmt.Errorf("failed to archive %s: %w", logFile, err)
+		policy := settingString("log.rotate", "weekly,50MB")
+		if kind == "access" {
+			policy = settingString("log.access.rotate", "monthly")
 		}
-
-		// Truncate current log
-		if err := os.Truncate(currentPath, 0); err != nil {
-			return fmt.Errorf("failed to truncate %s: %w", logFile, err)
+		policy = settingString("log."+kind+".rotate", policy)
+		if !rotationDue(currentPath, info, policy, time.Now()) {
+			continue
+		}
+		keep := settingString("log."+kind+".keep", settingString("log.keep", "none"))
+		compressed := globalLogCompression()
+		if err := rotateLogFile(currentPath, keep, compressed, policy, time.Now()); err != nil {
+			return fmt.Errorf("failed to rotate %s: %w", name, err)
+		}
+		if err := pruneRotatedLogs(l.logDir, name, keep, time.Now()); err != nil {
+			return err
 		}
 	}
 	l.auditMu.RLock()
@@ -427,13 +660,183 @@ func (l *Logger) RotateLogs() error {
 	}
 	l.auditMu.RUnlock()
 
-	// Compress old logs (older than 1 day)
-	// Delete logs older than 30 days
-	if err := l.cleanOldLogs(); err != nil {
-		return fmt.Errorf("failed to clean old logs: %w", err)
-	}
-
 	return nil
+}
+
+func settingString(key, fallback string) string {
+	value, exists, err := config.ReadSetting(key)
+	if err != nil || !exists || value == nil || fmt.Sprint(value) == "" {
+		return fallback
+	}
+	return fmt.Sprint(value)
+}
+
+func rotationDue(path string, info os.FileInfo, policy string, now time.Time) bool {
+	parts := strings.Split(policy, ",")
+	for _, part := range parts {
+		part = strings.TrimSpace(strings.ToLower(part))
+		if part == "never" {
+			continue
+		}
+		if threshold := parseLogSize(part); threshold > 0 && info.Size() >= threshold {
+			return true
+		}
+		period := rotationPeriod(part, now)
+		if period != "" {
+			pattern := path + ".*"
+			archives, _ := filepath.Glob(pattern)
+			already := false
+			for _, archive := range archives {
+				if strings.Contains(filepath.Base(archive), period) {
+					already = true
+					break
+				}
+			}
+			if !already {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rotationPeriod(policy string, now time.Time) string {
+	switch policy {
+	case "daily":
+		return now.Format("2006-01-02")
+	case "weekly":
+		year, week := now.ISOWeek()
+		return fmt.Sprintf("%04d-W%02d", year, week)
+	case "monthly":
+		return now.Format("2006-01")
+	case "yearly":
+		return now.Format("2006")
+	default:
+		return ""
+	}
+}
+
+func parseLogSize(value string) int64 {
+	value = strings.TrimSpace(strings.ToUpper(value))
+	multiplier := int64(1 << 20)
+	if strings.HasSuffix(value, "GB") {
+		multiplier = 1 << 30
+		value = strings.TrimSuffix(value, "GB")
+	} else if strings.HasSuffix(value, "MB") {
+		value = strings.TrimSuffix(value, "MB")
+	} else {
+		return 0
+	}
+	amount, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || amount <= 0 {
+		return 0
+	}
+	return amount * multiplier
+}
+
+func rotateLogFile(path, keep string, compress bool, policy string, now time.Time) error {
+	if keep == "none" {
+		return os.Truncate(path, 0)
+	}
+	tag := ""
+	for _, part := range strings.Split(policy, ",") {
+		if period := rotationPeriod(strings.TrimSpace(strings.ToLower(part)), now); period != "" {
+			tag = period
+			break
+		}
+	}
+	if tag == "" {
+		tag = now.Format("2006-01-02T150405")
+	}
+	archive := path + "." + tag + "-" + now.Format("150405")
+	if compress {
+		archive += ".gz"
+	}
+	if err := copyFile(path, archive); err != nil {
+		return err
+	}
+	if compress {
+		source, err := os.Open(archive)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = source.Close() }()
+		temporary := archive + ".tmp"
+		destination, err := os.Create(temporary)
+		if err != nil {
+			return err
+		}
+		writer := gzip.NewWriter(destination)
+		_, copyErr := io.Copy(writer, source)
+		closeErr := writer.Close()
+		fileErr := destination.Close()
+		if copyErr != nil || closeErr != nil || fileErr != nil {
+			_ = os.Remove(temporary)
+			return errors.Join(copyErr, closeErr, fileErr)
+		}
+		if err := os.Rename(temporary, archive); err != nil {
+			return err
+		}
+	}
+	if err := os.Truncate(path, 0); err != nil {
+		return err
+	}
+	return nil
+}
+
+func pruneRotatedLogs(dir, name, keep string, now time.Time) error {
+	archives, err := filepath.Glob(filepath.Join(dir, name) + ".*")
+	if err != nil {
+		return err
+	}
+	if keep == "forever" || keep == "none" {
+		return nil
+	}
+	if count, err := strconv.Atoi(keep); err == nil && count >= 0 {
+		sort.Slice(archives, func(i, j int) bool {
+			a, _ := os.Stat(archives[i])
+			b, _ := os.Stat(archives[j])
+			return a.ModTime().After(b.ModTime())
+		})
+		for _, archive := range archives[count:] {
+			if err := os.Remove(archive); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	cutoff, ok := retentionCutoff(keep, now)
+	if !ok {
+		return nil
+	}
+	for _, archive := range archives {
+		info, err := os.Stat(archive)
+		if err == nil && info.ModTime().Before(cutoff) {
+			if err := os.Remove(archive); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func retentionCutoff(value string, now time.Time) (time.Time, bool) {
+	if len(value) < 2 {
+		return time.Time{}, false
+	}
+	count, err := strconv.Atoi(value[:len(value)-1])
+	if err != nil || count < 0 {
+		return time.Time{}, false
+	}
+	switch value[len(value)-1] {
+	case 'd':
+		return now.AddDate(0, 0, -count), true
+	case 'w':
+		return now.AddDate(0, 0, -7*count), true
+	case 'm':
+		return now.AddDate(0, -count, 0), true
+	}
+	return time.Time{}, false
 }
 
 // ConfigureAudit applies the audit settings loaded at startup or by a config reload.
@@ -449,6 +852,10 @@ func (l *Logger) ConfigureAudit(settings config.AuditLogConfig) error {
 	if filepath.Base(settings.Filename) != settings.Filename || settings.Filename == "." || settings.Filename == ".." {
 		return fmt.Errorf("invalid audit log filename %q", settings.Filename)
 	}
+	fileMode := os.FileMode(0o600)
+	if settings.Group != "" && privilege.StartedAsRoot() {
+		fileMode = 0o640
+	}
 	nextPath := filepath.Join(l.logDir, settings.Filename)
 	if !settings.Enabled {
 		if l.auditLog != nil {
@@ -462,7 +869,7 @@ func (l *Logger) ConfigureAudit(settings config.AuditLogConfig) error {
 		return nil
 	}
 	if l.auditLog != nil && l.auditPath == nextPath {
-		if err := l.auditLog.Configure(auditlog.Options{Keep: settings.Keep, Compress: settings.Compress}); err != nil {
+		if err := l.auditLog.Configure(auditlog.Options{Keep: settings.Keep, Compress: settings.Compress.Or(globalLogCompression()), FileMode: fileMode}); err != nil {
 			return err
 		}
 	} else {
@@ -471,7 +878,7 @@ func (l *Logger) ConfigureAudit(settings config.AuditLogConfig) error {
 				return err
 			}
 		}
-		opened, err := auditlog.Open(nextPath, auditlog.Options{Keep: settings.Keep, Compress: settings.Compress})
+		opened, err := auditlog.Open(nextPath, auditlog.Options{Keep: settings.Keep, Compress: settings.Compress.Or(globalLogCompression()), FileMode: fileMode})
 		if err != nil {
 			return err
 		}
@@ -484,35 +891,11 @@ func (l *Logger) ConfigureAudit(settings config.AuditLogConfig) error {
 
 // cleanOldLogs removes logs older than retention period
 func (l *Logger) cleanOldLogs() error {
-	// 30 days ago
-	cutoff := time.Now().AddDate(0, 0, -30)
-
-	entries, err := os.ReadDir(l.logDir)
-	if err != nil {
-		return err
-	}
-
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		if entry.Name() == filepath.Base(l.auditPath)+".chain" || strings.HasPrefix(entry.Name(), filepath.Base(l.auditPath)+".20") {
-			continue
-		}
-
-		info, err := entry.Info()
-		if err != nil {
-			continue
-		}
-
-		if info.ModTime().Before(cutoff) {
-			logPath := filepath.Join(l.logDir, entry.Name())
-			if err := os.Remove(logPath); err != nil {
-				l.Error("Failed to remove old log %s: %v", entry.Name(), err)
-			}
+	for _, name := range []string{"access.log", "server.log", "error.log", "security.log", "debug.log"} {
+		if err := pruneRotatedLogs(l.logDir, name, settingString("log.keep", "none"), time.Now()); err != nil {
+			return err
 		}
 	}
-
 	return nil
 }
 

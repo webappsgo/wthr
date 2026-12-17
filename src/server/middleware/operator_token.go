@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	// operatorTokenPrefix starts every operator token (AI.md PART 11 "Operator Token")
+	// operatorTokenPrefix starts every operator token (AI.md requirements "Operator Token")
 	operatorTokenPrefix = "adm_"
 	// operatorTokenChars is the number of random base62 characters after the prefix
 	operatorTokenChars = 32
@@ -26,7 +26,7 @@ const (
 var operatorTokenHash atomic.Pointer[[sha256.Size]byte]
 
 // NewOperatorToken returns a new operator token: the adm_ prefix and 32 URL-safe random
-// base62 characters (AI.md PART 11 "Operator Token").
+// base62 characters (AI.md requirements "Operator Token").
 func NewOperatorToken() (string, error) {
 	// A byte above 247 is discarded so every character is equally likely (248 = 4 * 62)
 	const unbiasedLimit = 248
@@ -94,7 +94,7 @@ func MaskOperatorToken(token string) string {
 	return operatorTokenPrefix + strings.Repeat("•", 8) + token[len(token)-operatorTokenVisibleTail:]
 }
 
-// RequireOperatorToken gates the operator-only endpoints per AI.md PART 6 and 11: the
+// RequireOperatorToken gates the operator-only endpoints per AI.md requirements and 11: the
 // operator token (server.token) must be presented as a Bearer credential. It is read from
 // the live state on every request, so a regenerated token applies at once. --debug enables
 // the endpoints, it never replaces authentication.

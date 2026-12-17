@@ -33,8 +33,8 @@ func TestValidateCacheBackendForMode(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "single instance memory", driver: "file", backend: "memory"},
-		{name: "cluster rejects memory", driver: "file", cluster: true, backend: "memory", wantErr: true},
-		{name: "cluster accepts valkey", driver: "file", cluster: true, backend: "valkey"},
+		{name: "cluster rejects memory", driver: "postgres", cluster: true, backend: "memory", wantErr: true},
+		{name: "cluster accepts valkey", driver: "postgres", cluster: true, backend: "valkey"},
 		{name: "remote database rejects none", driver: "postgres", backend: "none", wantErr: true},
 		{name: "remote database accepts redis", driver: "mysql", backend: "redis"},
 	}
@@ -160,7 +160,7 @@ func TestUpdateCacheConfigAPIPersistsSafeSettings(t *testing.T) {
 	formRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	formResponse := httptest.NewRecorder()
 	UpdateCacheConfig(formResponse, formRequest)
-	if formResponse.Code != http.StatusSeeOther {
+	if formResponse.Code != http.StatusSeeOther || formResponse.Header().Get("Location") != "/server/administration/settings?section=cache" {
 		t.Fatalf("cache form update status=%d location=%q body=%s", formResponse.Code, formResponse.Header().Get("Location"), formResponse.Body.String())
 	}
 }

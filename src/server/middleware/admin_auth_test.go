@@ -33,7 +33,7 @@ func openAdminAuthTestServerDB(t *testing.T) *sql.DB {
 	if _, err := db.Exec(database.ServerSchema); err != nil {
 		t.Fatalf("apply ServerSchema: %v", err)
 	}
-	// Server Admin accounts live in users.db (AI.md PART 12); this single connection serves as both
+	// Server Admin accounts live in users.db (AI.md requirements); this single connection serves as both
 	if _, err := db.Exec(database.UsersSchema); err != nil {
 		t.Fatalf("apply UsersSchema: %v", err)
 	}
@@ -208,6 +208,39 @@ func TestRequireAdminAuth_ValidSessionReachesHandler(t *testing.T) {
 	}
 }
 
+func TestRequireAdminAuthHeadAndOptionsDoNotMutateSessionState(t *testing.T) {
+	for _, method := range []string{http.MethodHead, http.MethodOptions} {
+		t.Run(method, func(t *testing.T) {
+			setAdminTestRenderer(t)
+			serverDB := openAdminAuthTestServerDB(t)
+			adminID := seedAdminCredential(t, serverDB, "probe-admin", "hunter2-hunter2")
+			const token = "read-only-probe-admin-session"
+			created := time.Now().UTC().Add(-time.Hour)
+			lastUsed := created
+			if _, err := serverDB.Exec(`INSERT INTO admin_sessions (id, token_hash, admin_id, expires_at, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?)`, "probe-session-id", models.HashAdminSessionToken(token), adminID, dbtime.FormatSQLTimestamp(time.Now().Add(time.Hour)), dbtime.FormatSQLTimestamp(created), dbtime.FormatSQLTimestamp(lastUsed)); err != nil {
+				t.Fatalf("insert admin session: %v", err)
+			}
+			handler := withDB(serverDB, RequireAdminAuth()(okHandler))
+			request := httptest.NewRequest(method, "/server/administration/", nil)
+			request.AddCookie(&http.Cookie{Name: AdminSessionCookieName(), Value: token})
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
+			}
+			var got string
+			if err := serverDB.QueryRow(`SELECT last_used_at FROM admin_sessions WHERE id = ?`, "probe-session-id").Scan(&got); err != nil {
+				t.Fatalf("read session activity: %v", err)
+			}
+			gotTime, gotOK := dbtime.ParseStoredTimestamp(got)
+			wantTime, wantOK := dbtime.ParseStoredTimestamp(dbtime.FormatSQLTimestamp(lastUsed))
+			if !gotOK || !wantOK || !gotTime.Equal(wantTime) {
+				t.Errorf("last_used_at = %q, want unchanged stored timestamp %s", got, wantTime.Format(time.RFC3339))
+			}
+		})
+	}
+}
+
 func TestRequireAdminAuthRejectsSessionForInactiveAdmin(t *testing.T) {
 	setAdminTestRenderer(t)
 	serverDB := openAdminAuthTestServerDB(t)
@@ -367,8 +400,8 @@ func TestAdminLoginHandler(t *testing.T) {
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("status = %d, want 401 for unknown username", w.Code)
 		}
-		if !strings.Contains(w.Body.String(), "Invalid credentials") {
-			t.Errorf("body = %q, want the generic 'Invalid credentials' message (no user enumeration)", w.Body.String())
+		if !strings.Contains(w.Body.String(), "Invalid username or password") {
+			t.Errorf("body = %q, want the generic credential failure message (no user enumeration)", w.Body.String())
 		}
 	})
 
@@ -386,8 +419,8 @@ func TestAdminLoginHandler(t *testing.T) {
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("status = %d, want 401 for wrong password", w.Code)
 		}
-		if !strings.Contains(w.Body.String(), "Invalid credentials") {
-			t.Errorf("body = %q, want the generic 'Invalid credentials' message", w.Body.String())
+		if !strings.Contains(w.Body.String(), "Invalid username or password") {
+			t.Errorf("body = %q, want the generic credential failure message", w.Body.String())
 		}
 	})
 

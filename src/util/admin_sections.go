@@ -1,7 +1,7 @@
 package util
 
 // validAdminRootPaths is the closed set of first path segments allowed under
-// /server/{admin_path}/ and /api/{api_version}/server/{admin_path}/ (AI.md PART 17,
+// /server/{admin_path}/ and /api/{api_version}/server/{admin_path}/ (AI.md requirements,
 // "Route Conflict Prevention"). The empty name is the dashboard.
 var validAdminRootPaths = map[string]bool{
 	"":              true,

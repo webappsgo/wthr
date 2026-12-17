@@ -1,19 +1,22 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
-// This file holds the server.scheduler settings tree defined by AI.md PART 19.
+// This file holds the server.scheduler settings tree defined by AI.md requirements.
 
-// DefaultSchedulerTimezone is the AI.md PART 19 default timezone for scheduled tasks.
+// DefaultSchedulerTimezone is the AI.md requirements default timezone for scheduled tasks.
 const DefaultSchedulerTimezone = "America/New_York"
 
-// DefaultSchedulerCatchUpWindow is the AI.md PART 19 default catch_up_window.
+// DefaultSchedulerCatchUpWindow is the AI.md requirements default catch_up_window.
 const DefaultSchedulerCatchUpWindow = "1h"
 
-// SchedulerConfig represents the server.scheduler settings per AI.md PART 19.
+// SchedulerConfig represents the server.scheduler settings per AI.md requirements.
 // The scheduler itself is always running, so there is deliberately no
 // enabled switch for it; only individual tasks can be disabled.
 type SchedulerConfig struct {
@@ -21,10 +24,76 @@ type SchedulerConfig struct {
 	Timezone string `yaml:"timezone"`
 	// Missed runs inside this window are executed at startup
 	CatchUpWindow string                   `yaml:"catch_up_window"`
-	Tasks         map[string]SchedulerTask `yaml:"tasks"`
+	Tasks         map[string]SchedulerTask `yaml:"-"`
 }
 
-// SchedulerTask represents one scheduled task per AI.md PART 19.
+// UnmarshalYAML reads scheduler tasks directly under scheduler, matching the
+// canonical configuration shape in AI.md. The former tasks: wrapper is read
+// for compatibility with existing operator files.
+func (c *SchedulerConfig) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("scheduler must be a mapping")
+	}
+	c.Tasks = make(map[string]SchedulerTask)
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		key, value := node.Content[index].Value, node.Content[index+1]
+		switch key {
+		case "timezone":
+			if err := value.Decode(&c.Timezone); err != nil {
+				return fmt.Errorf("decode scheduler.timezone: %w", err)
+			}
+		case "catch_up_window":
+			if err := value.Decode(&c.CatchUpWindow); err != nil {
+				return fmt.Errorf("decode scheduler.catch_up_window: %w", err)
+			}
+		case "tasks":
+			var legacy map[string]SchedulerTask
+			if err := value.Decode(&legacy); err != nil {
+				return fmt.Errorf("decode legacy scheduler.tasks: %w", err)
+			}
+			for name, task := range legacy {
+				c.Tasks[name] = task
+			}
+		default:
+			warnUnknownSchedulerTaskFields(key, value)
+			var task SchedulerTask
+			if err := value.Decode(&task); err != nil {
+				return fmt.Errorf("decode scheduler.%s: %w", key, err)
+			}
+			c.Tasks[key] = task
+		}
+	}
+	return nil
+}
+
+func warnUnknownSchedulerTaskFields(taskName string, node *yaml.Node) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return
+	}
+	known := map[string]struct{}{
+		"enabled": {}, "schedule": {}, "retry_on_fail": {}, "retry_delay": {}, "timeout": {},
+	}
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		key := node.Content[index].Value
+		if _, ok := known[key]; !ok {
+			warnConfig("unknown scheduler.%s.%s ignored", taskName, key)
+		}
+	}
+}
+
+// MarshalYAML writes scheduler tasks directly under scheduler as specified by
+// the canonical configuration shape.
+func (c SchedulerConfig) MarshalYAML() (interface{}, error) {
+	values := make(map[string]interface{}, len(c.Tasks)+2)
+	values["timezone"] = c.Timezone
+	values["catch_up_window"] = c.CatchUpWindow
+	for name, task := range c.Tasks {
+		values[name] = task
+	}
+	return values, nil
+}
+
+// SchedulerTask represents one scheduled task per AI.md requirements.
 type SchedulerTask struct {
 	Enabled bool `yaml:"enabled"`
 	// Cron expression, @hourly/@daily/@weekly/@monthly, or @every {duration}
@@ -32,26 +101,22 @@ type SchedulerTask struct {
 	RetryOnFail bool   `yaml:"retry_on_fail"`
 	// Delay before the first retry, for example 1h
 	RetryDelay string `yaml:"retry_delay"`
-	// Oldest log kept by log_rotation, for example 30d
-	MaxAge string `yaml:"max_age"`
-	// Largest log kept before rotation, for example 100MB
-	MaxSize string `yaml:"max_size"`
-	// Compress rotated logs (log_rotation)
-	Compress bool `yaml:"compress"`
+	// Maximum duration of one task execution; the distributed lock lease is at least ten minutes and otherwise twice this duration.
+	Timeout string `yaml:"timeout"`
 }
 
 // SchedulerTaskDef describes one built-in scheduled task: its stable id, the
 // default settings it ships with and how it behaves in a cluster.
 type SchedulerTaskDef struct {
 	Name string
-	// Critical tasks can never be disabled (AI.md PART 19 "Skippable: No")
+	// Critical tasks can never be disabled (AI.md requirements "Skippable: No")
 	Critical bool
 	// Global tasks run on one node in cluster mode; local tasks run on every node
 	Global   bool
 	Defaults SchedulerTask
 }
 
-// SchedulerTaskDefs lists every built-in task with its AI.md PART 19 defaults,
+// SchedulerTaskDefs lists every built-in task with its AI.md requirements defaults,
 // followed by the project's own weather and notification tasks.
 func SchedulerTaskDefs() []SchedulerTaskDef {
 	return []SchedulerTaskDef{
@@ -68,7 +133,9 @@ func SchedulerTaskDefs() []SchedulerTaskDef {
 		{Name: "privacy_request_cleanup", Critical: true, Defaults: SchedulerTask{Enabled: true, Schedule: "45 3 * * *"}},
 		{Name: "moderation_user_purge", Critical: true, Defaults: SchedulerTask{Enabled: true, Schedule: "45 3 * * *"}},
 		{Name: "token_cleanup", Critical: true, Defaults: SchedulerTask{Enabled: true, Schedule: "@every 15m"}},
-		{Name: "log_rotation", Critical: true, Defaults: SchedulerTask{Enabled: true, Schedule: "0 0 * * *", MaxAge: "30d", MaxSize: "100MB", Compress: true}},
+		{Name: "cookie_key_rotation", Global: true, Defaults: SchedulerTask{Enabled: true, Schedule: "20 3 * * *"}},
+		{Name: "ip_block_cleanup", Critical: true, Defaults: SchedulerTask{Enabled: true, Schedule: "@every 1m"}},
+		{Name: "log_rotation", Critical: true, Defaults: SchedulerTask{Enabled: true, Schedule: "0 0 * * *"}},
 		{Name: "backup_daily", Global: true, Defaults: SchedulerTask{Enabled: true, Schedule: "0 2 * * *"}},
 		{Name: "backup_hourly", Global: true, Defaults: SchedulerTask{Enabled: false, Schedule: "@hourly"}},
 		{Name: "healthcheck_self", Critical: true, Defaults: SchedulerTask{Enabled: true, Schedule: "@every 5m"}},
@@ -80,9 +147,10 @@ func SchedulerTaskDefs() []SchedulerTaskDef {
 		{Name: "tor_health", Critical: true, Defaults: SchedulerTask{Enabled: true, Schedule: "@every 10m"}},
 		{Name: "i2p_health", Critical: true, Defaults: SchedulerTask{Enabled: true, Schedule: "@every 10m"}},
 		{Name: "cluster_heartbeat", Critical: true, Defaults: SchedulerTask{Enabled: true, Schedule: "@every 30s"}},
+		{Name: "cluster_prune", Critical: true, Global: true, Defaults: SchedulerTask{Enabled: true, Schedule: "@every 1m"}},
 		{Name: "rate_limit_cleanup", Defaults: SchedulerTask{Enabled: true, Schedule: "@hourly"}},
 		{Name: "audit_log_cleanup", Defaults: SchedulerTask{Enabled: true, Schedule: "@daily"}},
-		{Name: "security_report_cleanup", Defaults: SchedulerTask{Enabled: true, Schedule: "@daily"}},
+		{Name: "security_cleanup", Critical: true, Global: true, Defaults: SchedulerTask{Enabled: true, Schedule: "30 3 * * *"}},
 		{Name: "keyserver_retry", Global: true, Defaults: SchedulerTask{Enabled: true, Schedule: "@every 1m"}},
 		{Name: "weather_alert_check", Defaults: SchedulerTask{Enabled: true, Schedule: "@every 5m"}},
 		{Name: "weather_alert_expire", Defaults: SchedulerTask{Enabled: true, Schedule: "@every 5m"}},
@@ -114,7 +182,7 @@ func IsGlobalSchedulerTask(name string) bool {
 	return ok && def.Global
 }
 
-// DefaultSchedulerConfig returns the AI.md PART 19 scheduler defaults.
+// DefaultSchedulerConfig returns the AI.md requirements scheduler defaults.
 func DefaultSchedulerConfig() SchedulerConfig {
 	tasks := make(map[string]SchedulerTask)
 	for _, def := range SchedulerTaskDefs() {
@@ -133,10 +201,13 @@ func (c *SchedulerConfig) SchedulerTaskSettings(name string) SchedulerTask {
 	def, known := SchedulerTaskDefFor(name)
 	task, configured := c.Tasks[name]
 	if !configured {
-		return def.Defaults
+		task = def.Defaults
 	}
 	if strings.TrimSpace(task.Schedule) == "" {
 		task.Schedule = def.Defaults.Schedule
+	}
+	if strings.TrimSpace(task.Timeout) == "" {
+		task.Timeout = "1h"
 	}
 	if known && def.Critical {
 		task.Enabled = true
@@ -165,7 +236,7 @@ func (c *SchedulerConfig) SchedulerCatchUp() time.Duration {
 }
 
 // validateServerScheduler replaces an invalid scheduler value with its default
-// per AI.md PART 12 and adds every built-in task that the file omits. A
+// per AI.md requirements and adds every built-in task that the file omits. A
 // critical task is always enabled.
 func validateServerScheduler(cfg *AppConfig) {
 	sched := &cfg.Server.Scheduler
@@ -197,7 +268,7 @@ func validateServerScheduler(cfg *AppConfig) {
 			task.Schedule = def.Defaults.Schedule
 		}
 		if def.Critical && !task.Enabled {
-			warnConfig("scheduler.tasks.%s cannot be disabled, enabling it", def.Name)
+			warnConfig("scheduler.%s cannot be disabled, enabling it", def.Name)
 			task.Enabled = true
 		}
 		for _, field := range []struct {
@@ -206,17 +277,14 @@ func validateServerScheduler(cfg *AppConfig) {
 			def   string
 		}{
 			{"retry_delay", &task.RetryDelay, def.Defaults.RetryDelay},
-			{"max_age", &task.MaxAge, def.Defaults.MaxAge},
+			{"timeout", &task.Timeout, "1h"},
 		} {
 			if strings.TrimSpace(*field.value) == "" {
 				*field.value = field.def
-			} else if _, err := ParseDuration(*field.value); err != nil {
-				warnConfig("invalid scheduler.tasks.%s.%s %q, using default %q", def.Name, field.name, *field.value, field.def)
+			} else if duration, err := ParseDuration(*field.value); err != nil || duration <= 0 {
+				warnConfig("invalid scheduler.%s.%s %q, using default %q", def.Name, field.name, *field.value, field.def)
 				*field.value = field.def
 			}
-		}
-		if strings.TrimSpace(task.MaxSize) == "" {
-			task.MaxSize = def.Defaults.MaxSize
 		}
 		sched.Tasks[def.Name] = task
 	}
@@ -271,7 +339,7 @@ func ParseDuration(value string) (time.Duration, error) {
 }
 
 // UpdateSchedulerSettings validates and persists the scheduler timezone and
-// catch-up window (AI.md PART 19). An invalid value is rejected with a
+// catch-up window (AI.md requirements). An invalid value is rejected with a
 // ValidationError and nothing is written.
 func UpdateSchedulerSettings(timezone, catchUpWindow string) []ValidationError {
 	cfg := GetGlobalConfig()
@@ -303,7 +371,7 @@ func UpdateSchedulerSettings(timezone, catchUpWindow string) []ValidationError {
 	return nil
 }
 
-// UpdateSchedulerTask validates and persists one task's settings (AI.md PART 19).
+// UpdateSchedulerTask validates and persists one task's settings (AI.md requirements).
 // validSchedule reports whether a schedule expression can run; a critical task
 // can never be disabled. Nothing is written when any field is invalid.
 func UpdateSchedulerTask(name string, next SchedulerTask, validSchedule func(string) bool) []ValidationError {
@@ -318,8 +386,10 @@ func UpdateSchedulerTask(name string, next SchedulerTask, validSchedule func(str
 
 	next.Schedule = strings.TrimSpace(next.Schedule)
 	next.RetryDelay = strings.TrimSpace(next.RetryDelay)
-	next.MaxAge = strings.TrimSpace(next.MaxAge)
-	next.MaxSize = strings.TrimSpace(next.MaxSize)
+	next.Timeout = strings.TrimSpace(next.Timeout)
+	if next.Timeout == "" {
+		next.Timeout = "1h"
+	}
 
 	var errs []ValidationError
 	if next.Schedule == "" || (validSchedule != nil && !validSchedule(next.Schedule)) {
@@ -334,7 +404,7 @@ func UpdateSchedulerTask(name string, next SchedulerTask, validSchedule func(str
 		used  bool
 	}{
 		{"retry_delay", next.RetryDelay, def.Defaults.RetryDelay != ""},
-		{"max_age", next.MaxAge, def.Defaults.MaxAge != ""},
+		{"timeout", next.Timeout, true},
 	} {
 		if !field.used {
 			continue
@@ -342,9 +412,6 @@ func UpdateSchedulerTask(name string, next SchedulerTask, validSchedule func(str
 		if d, err := ParseDuration(field.value); err != nil || d <= 0 {
 			errs = append(errs, ValidationError{Field: field.name, Message: "errors.scheduler.invalid_duration"})
 		}
-	}
-	if def.Defaults.MaxSize != "" && !validByteSize(next.MaxSize) {
-		errs = append(errs, ValidationError{Field: "max_size", Message: "errors.scheduler.invalid_size"})
 	}
 	if len(errs) > 0 {
 		return errs
@@ -368,24 +435,4 @@ func cloneSchedulerConfig(in SchedulerConfig) SchedulerConfig {
 		out.Tasks[name] = task
 	}
 	return out
-}
-
-// validByteSize reports whether value is a positive size with a KB, MB, GB or TB suffix.
-func validByteSize(value string) bool {
-	value = strings.ToUpper(strings.TrimSpace(value))
-	for _, suffix := range []string{"KB", "MB", "GB", "TB"} {
-		if strings.HasSuffix(value, suffix) {
-			digits := strings.TrimSuffix(value, suffix)
-			if digits == "" {
-				return false
-			}
-			for _, r := range digits {
-				if r < '0' || r > '9' {
-					return false
-				}
-			}
-			return digits != "0"
-		}
-	}
-	return false
 }

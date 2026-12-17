@@ -130,7 +130,7 @@ func dispatchContactWebhook(ctx context.Context, contact config.ContactConfig, r
 	if endpoint == "" {
 		return errors.New("contact webhook is not configured")
 	}
-	secretKey := fmt.Sprintf("server.contact.%s.webhooks.%s_secret", sourceRole, transport)
+	secretKey := fmt.Sprintf("contact.%s.webhooks_%s_secret", sourceRole, transport)
 	secretValue, err := deps.readSecret(secretKey)
 	if err != nil || secretValue == "" {
 		return errors.New("contact webhook secret is unavailable")

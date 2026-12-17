@@ -15,7 +15,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
-	"github.com/webappsgo/wthr/src/util"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
 
 const consentPolicyVersion = "1"
@@ -31,20 +31,25 @@ type consentChoice struct {
 	Timestamp   int64 `json:"timestamp"`
 }
 
-type consentUpdateRequest struct {
-	Consents map[string]json.RawMessage `json:"consents"`
-}
-
-type consentHistoryEntry struct {
-	Category      string    `json:"category"`
-	Granted       bool      `json:"granted"`
-	PolicyVersion string    `json:"policy_version"`
-	Source        string    `json:"source"`
-	OccurredAt    time.Time `json:"occurred_at"`
-}
+type consentHistoryEntry = serverroute.ConsentHistoryItem
 
 func NewUserConsentHandler(db *database.Store) *UserConsentHandler {
 	return &UserConsentHandler{DB: db}
+}
+
+func setConsentChoice(choices *serverroute.ConsentChoices, category string, granted bool) {
+	switch category {
+	case "essential":
+		choices.Essential = granted
+	case "preferences":
+		choices.Preferences = granted
+	case "analytics":
+		choices.Analytics = granted
+	}
+}
+
+func consentChoiceMap(choices serverroute.ConsentChoices) map[string]bool {
+	return map[string]bool{"essential": choices.Essential, "preferences": choices.Preferences, "analytics": choices.Analytics}
 }
 
 func (h *UserConsentHandler) GetConsentHistory(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +67,7 @@ func (h *UserConsentHandler) GetConsentHistory(w http.ResponseWriter, r *http.Re
 	}
 	defer func() { _ = rows.Close() }()
 	history := make([]consentHistoryEntry, 0)
-	latest := map[string]bool{"essential": true}
+	latest := serverroute.ConsentChoices{Essential: true}
 	seen := map[string]bool{}
 	for rows.Next() {
 		var item consentHistoryEntry
@@ -80,7 +85,7 @@ func (h *UserConsentHandler) GetConsentHistory(w http.ResponseWriter, r *http.Re
 		}
 		history = append(history, item)
 		if !seen[item.Category] {
-			latest[item.Category] = item.Granted
+			setConsentChoice(&latest, item.Category, item.Granted)
 			seen[item.Category] = true
 		}
 	}
@@ -88,7 +93,7 @@ func (h *UserConsentHandler) GetConsentHistory(w http.ResponseWriter, r *http.Re
 		InternalError(w, r, "failed to read consent history")
 		return
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"latest": latest, "history": history})
+	RespondSuccess(w, r, "", serverroute.UserConsentsResponse{Latest: latest, History: history})
 }
 
 func (h *UserConsentHandler) UpdateConsentHistory(w http.ResponseWriter, r *http.Request) {
@@ -97,30 +102,24 @@ func (h *UserConsentHandler) UpdateConsentHistory(w http.ResponseWriter, r *http
 		Unauthorized(w, r, "authentication required")
 		return
 	}
-	var req consentUpdateRequest
+	var req serverroute.UpdateUserConsentsRequest
 	if err := decodeConsentRequest(w, r, &req); err != nil || len(req.Consents) == 0 {
 		BadRequest(w, r, "invalid consent request")
 		return
 	}
-	choices := make(map[string]bool, len(req.Consents)+1)
-	choices["essential"] = true
-	for category, raw := range req.Consents {
+	choices := serverroute.ConsentChoices{Essential: true}
+	for category, granted := range req.Consents {
 		if category != "preferences" && category != "analytics" {
 			BadRequest(w, r, "unknown or immutable consent category")
 			return
 		}
-		var granted bool
-		if err := json.Unmarshal(raw, &granted); err != nil {
-			BadRequest(w, r, "consent values must be JSON booleans")
-			return
-		}
-		choices[category] = granted
+		setConsentChoice(&choices, category, granted)
 	}
-	if err := h.appendConsentChoices(r.Context(), user.ID, choices, "account_update", time.Now().UTC()); err != nil {
+	if err := h.appendConsentChoices(r.Context(), user.ID, consentChoiceMap(choices), "account_update", time.Now().UTC()); err != nil {
 		InternalError(w, r, "failed to save consent history")
 		return
 	}
-	RespondSuccess(w, r, "consent preferences updated", map[string]interface{}{"consents": choices})
+	RespondSuccess(w, r, "consent preferences updated", serverroute.UserConsentsMutationResponse{Consents: choices})
 }
 
 func (h *UserConsentHandler) ImportCookieConsent(w http.ResponseWriter, r *http.Request) {
@@ -129,9 +128,7 @@ func (h *UserConsentHandler) ImportCookieConsent(w http.ResponseWriter, r *http.
 		Unauthorized(w, r, "authentication required")
 		return
 	}
-	var req struct {
-		CookieConsent string `json:"cookie_consent"`
-	}
+	var req serverroute.ImportCookieConsentRequest
 	if err := decodeConsentRequest(w, r, &req); err != nil || req.CookieConsent == "" {
 		BadRequest(w, r, "invalid cookie consent")
 		return
@@ -146,14 +143,12 @@ func (h *UserConsentHandler) ImportCookieConsent(w http.ResponseWriter, r *http.
 		BadRequest(w, r, "invalid cookie consent")
 		return
 	}
-	choices := map[string]bool{
-		"essential": true, "preferences": choice.Preferences, "analytics": choice.Analytics,
-	}
-	if err := h.appendConsentChoices(r.Context(), user.ID, choices, "user_import", time.Now().UTC()); err != nil {
+	choices := serverroute.ConsentChoices{Essential: true, Preferences: choice.Preferences, Analytics: choice.Analytics}
+	if err := h.appendConsentChoices(r.Context(), user.ID, consentChoiceMap(choices), "user_import", time.Now().UTC()); err != nil {
 		InternalError(w, r, "failed to import consent history")
 		return
 	}
-	RespondSuccess(w, r, "cookie consent imported", map[string]interface{}{"consents": choices})
+	RespondSuccess(w, r, "cookie consent imported", serverroute.UserConsentsMutationResponse{Consents: choices})
 }
 
 func (h *UserConsentHandler) ShowConsentPage(w http.ResponseWriter, r *http.Request) {
@@ -167,8 +162,8 @@ func (h *UserConsentHandler) ShowConsentPage(w http.ResponseWriter, r *http.Requ
 		InternalError(w, r, "failed to load consent history")
 		return
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "page/user/consents.tmpl", util.TemplateData(r, map[string]interface{}{
-		"title": "Privacy consents", "page": "consents", "user": user,
+	middleware.RenderHTML(w, r, http.StatusOK, "page/user/consents.tmpl", PublicTemplateData(r, map[string]interface{}{
+		"title": Translate(r, "admin.pages.privacy_consents"), "page": "consents", "user": user,
 		"history": history, "latest": latest, "flash": TakeFlash(w, r),
 	}))
 }
@@ -178,17 +173,13 @@ func (h *UserConsentHandler) UpdateConsentForm(w http.ResponseWriter, r *http.Re
 		RespondError(w, r, http.StatusForbidden, ErrForbidden, "CSRF validation failed")
 		return
 	}
-	choice := map[string]bool{
-		"essential":   true,
-		"preferences": r.FormValue("preferences") == "on",
-		"analytics":   r.FormValue("analytics") == "on",
-	}
+	choice := serverroute.ConsentChoices{Essential: true, Preferences: r.FormValue("preferences") == "on", Analytics: r.FormValue("analytics") == "on"}
 	user, ok := middleware.GetCurrentUser(r)
 	if !ok {
 		http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
 		return
 	}
-	if err := h.appendConsentChoices(r.Context(), user.ID, choice, "account_update", time.Now().UTC()); err != nil {
+	if err := h.appendConsentChoices(r.Context(), user.ID, consentChoiceMap(choice), "account_update", time.Now().UTC()); err != nil {
 		SetFlash(w, r, "error", "flash.settings_save_failed")
 	} else {
 		SetFlash(w, r, "success", "flash.settings_saved")

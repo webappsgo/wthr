@@ -49,6 +49,7 @@ https://wthr.top
 - Account security: passkeys, TOTP, one-time recovery keys, and fresh identity checks for sensitive actions
 - Privacy and compliance controls for configurable standards, audit trails, data requests, and breach response
 - Encrypted backups, scheduled retention, integrity verification, and controlled restore workflows
+- Configurable log formats, filtered exports, format previews, and generated Fail2ban rules
 - Optional asynchronous RFC 5424 syslog delivery over UDP, TCP, or verified TLS
 - Optional bounded, asynchronous Loki log delivery with redaction and Bearer or Basic authentication
 - Admin panel: dashboard, server/security/network config, users, notifications, scheduler, cluster, help
@@ -176,6 +177,10 @@ settings in Cluster Mode come from the database and are written to the generated
 `server.d/cluster.yml`. Credentials live in `secrets.yml`. Configuration files
 are reloaded when changed.
 
+The administrator's Logs pages configure log formats and optional remote sinks.
+They also provide filtered exports and generate Fail2ban filter and jail files;
+the server does not install or modify Fail2ban or firewall settings.
+
 ```yaml
 server:
   port: 64580
@@ -200,6 +205,8 @@ Full API documentation is available at `/server/docs/swagger`, with OpenAPI JSON
 The GraphQL `weather` and `weatherForecast` fields expose typed current weather, today's hourly
 forecast, multi-day hourly forecasts, and air quality when available, matching the REST data.
 The versioned API root, `/api/v1/`, returns the current API version and links to its documentation.
+The admin API also exposes validated log settings, filtered log exports, generated Fail2ban
+files, and log format previews under `/api/v1/server/{admin_path}/logs`.
 
 ### Health Endpoints
 

@@ -54,6 +54,9 @@ func TestIsGlobalSchedulerTask(t *testing.T) {
 	if !IsGlobalSchedulerTask("saml_cert_rotation") {
 		t.Error("saml_cert_rotation is a global task")
 	}
+	if !IsGlobalSchedulerTask("cookie_key_rotation") {
+		t.Error("cookie_key_rotation is a global task")
+	}
 	if IsGlobalSchedulerTask("session_cleanup") {
 		t.Error("session_cleanup is a local task")
 	}
@@ -158,7 +161,7 @@ func TestValidateServerSchedulerRepairsValues(t *testing.T) {
 		CatchUpWindow: "banana",
 		Tasks: map[string]SchedulerTask{
 			"ssl_renewal":      {Enabled: false},
-			"log_rotation":     {Enabled: true, Schedule: "0 1 * * *", MaxAge: "bogus", MaxSize: ""},
+			"log_rotation":     {Enabled: true, Schedule: "0 1 * * *"},
 			"blocklist_update": {Enabled: true, Schedule: "0 4 * * *", RetryDelay: "nonsense"},
 		},
 	}
@@ -171,8 +174,8 @@ func TestValidateServerSchedulerRepairsValues(t *testing.T) {
 	if !sched.Tasks["ssl_renewal"].Enabled || sched.Tasks["ssl_renewal"].Schedule == "" {
 		t.Errorf("critical task must be enabled with a schedule, got %+v", sched.Tasks["ssl_renewal"])
 	}
-	if got := sched.Tasks["log_rotation"]; got.MaxAge != "30d" || got.MaxSize != "100MB" {
-		t.Errorf("log_rotation not repaired: %+v", got)
+	if got := sched.SchedulerTaskSettings("log_rotation"); got.Timeout != "1h" {
+		t.Errorf("log_rotation timeout = %q, want 1h", got.Timeout)
 	}
 	if sched.Tasks["blocklist_update"].RetryDelay != "1h" {
 		t.Errorf("retry_delay not repaired: %+v", sched.Tasks["blocklist_update"])
@@ -190,19 +193,6 @@ func TestValidateServerSchedulerEmptyUsesDefaults(t *testing.T) {
 	}
 	if cfg.Server.Scheduler.CatchUpWindow != DefaultSchedulerCatchUpWindow {
 		t.Errorf("catch_up_window = %q", cfg.Server.Scheduler.CatchUpWindow)
-	}
-}
-
-func TestValidByteSize(t *testing.T) {
-	for _, v := range []string{"100MB", "1gb", "5KB", "2TB"} {
-		if !validByteSize(v) {
-			t.Errorf("validByteSize(%q) = false", v)
-		}
-	}
-	for _, v := range []string{"", "MB", "0MB", "10", "1.5GB", "tenMB", "100B"} {
-		if validByteSize(v) {
-			t.Errorf("validByteSize(%q) = true", v)
-		}
 	}
 }
 
@@ -254,8 +244,8 @@ func TestUpdateSchedulerTask(t *testing.T) {
 	if errs := UpdateSchedulerTask("geoip_update", SchedulerTask{Enabled: true, Schedule: "bad"}, accept); len(errs) != 1 || errs[0].Field != "schedule" {
 		t.Errorf("bad schedule must be rejected, got %v", errs)
 	}
-	if errs := UpdateSchedulerTask("log_rotation", SchedulerTask{Schedule: "0 0 * * *", MaxAge: "zzz", MaxSize: "big"}, accept); len(errs) != 2 {
-		t.Errorf("bad max_age and max_size must be rejected, got %v", errs)
+	if errs := UpdateSchedulerTask("log_rotation", SchedulerTask{Schedule: "0 0 * * *", Timeout: "0s"}, accept); len(errs) != 1 || errs[0].Field != "timeout" {
+		t.Errorf("a non-positive timeout must be rejected, got %v", errs)
 	}
 
 	if errs := UpdateSchedulerTask("geoip_update", SchedulerTask{Enabled: false, Schedule: "0 1 * * 1"}, accept); len(errs) != 0 {

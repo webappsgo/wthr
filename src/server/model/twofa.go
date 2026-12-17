@@ -13,10 +13,11 @@ import (
 )
 
 var (
-	ErrPendingMFASetupNotFound = errors.New("pending multi-factor setup not found")
-	ErrPendingMFASetupExpired  = errors.New("pending multi-factor setup expired")
-	ErrPendingMFAAcknowledge   = errors.New("invalid or expired multi-factor acknowledgement")
-	ErrPendingMFASetupVerified = errors.New("pending multi-factor setup was already verified")
+	ErrModeratedUserMFANotEnabled = errors.New("user has no active TOTP or recovery keys")
+	ErrPendingMFASetupNotFound    = errors.New("pending multi-factor setup not found")
+	ErrPendingMFASetupExpired     = errors.New("pending multi-factor setup expired")
+	ErrPendingMFAAcknowledge      = errors.New("invalid or expired multi-factor acknowledgement")
+	ErrPendingMFASetupVerified    = errors.New("pending multi-factor setup was already verified")
 )
 
 const userPendingTOTPSetupTTL = 15 * time.Minute
@@ -26,6 +27,47 @@ func DisableUserTwoFactor(db *database.Store, userID int64) error {
 	return database.WithTransaction(context.Background(), db, func(tx *sql.Tx) error {
 		return disableUserTwoFactorTx(tx, userID)
 	})
+}
+
+// DisableModeratedUserMFA removes a user's TOTP and recovery credentials and
+// revokes all of that user's sessions in one transaction, preserving passkeys.
+func DisableModeratedUserMFA(ctx context.Context, db *database.Store, userID int64) (int, error) {
+	if db == nil || userID <= 0 {
+		return 0, errors.New("users database and valid user id are required")
+	}
+	passkeyCount := 0
+	err := database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
+		var totpCount, recoveryCount int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM totp_secrets WHERE user_type='user' AND user_id=? AND state='active'`, userID).Scan(&totpCount); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM recovery_keys WHERE user_type='user' AND user_id=? AND state='active' AND used_at IS NULL`, userID).Scan(&recoveryCount); err != nil {
+			return err
+		}
+		if totpCount == 0 && recoveryCount == 0 {
+			return ErrModeratedUserMFANotEnabled
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM totp_secrets WHERE user_type='user' AND user_id=?`, userID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type='user' AND user_id=?`, userID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET updated_at=? WHERE id=?`, sqlTimestamp(time.Now()), userID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_saml_sessions WHERE session_id IN (SELECT id FROM user_sessions WHERE user_id=?)`, userID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM user_sessions WHERE user_id=?`, userID); err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM passkeys WHERE user_type='user' AND user_id=? AND state='active'`, userID).Scan(&passkeyCount)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return passkeyCount, nil
 }
 
 // DisableUserTwoFactorWithRecoveryKey consumes one recovery key and disables TOTP atomically.

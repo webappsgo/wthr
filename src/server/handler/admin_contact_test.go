@@ -30,7 +30,7 @@ func TestSaveAdminContactNotificationsStoresAndRemovesWebhookSecrets(t *testing.
 	if rec := post(values); rec.Code != http.StatusSeeOther {
 		t.Fatalf("save status = %d, want 303; body=%s", rec.Code, rec.Body.String())
 	}
-	urlKey := "server.contact.general.webhooks.generic"
+	urlKey := "contact.general.webhooks_generic"
 	secretKey := urlKey + "_secret"
 	if got, err := config.ReadSecret(urlKey); err != nil || got != "https://hooks.example.test/contact" {
 		t.Fatalf("saved URL secret = %q, %v", got, err)
@@ -63,7 +63,7 @@ func TestShowAdminContactNotificationsDoesNotExposeSigningSecrets(t *testing.T) 
 	}
 	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
 	configDir := os.Getenv("CONFIG_DIR")
-	if err := config.WriteSecret("server.contact.admin.webhooks.generic_secret", "signing-secret-value"); err != nil {
+	if err := config.WriteSecret("contact.admin.webhooks_generic_secret", "signing-secret-value"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
@@ -82,14 +82,23 @@ func TestShowAdminContactNotificationsDoesNotExposeSigningSecrets(t *testing.T) 
 
 func TestAdminContactWebhooksHandlesMissingConfigurationAndRole(t *testing.T) {
 	withTestGlobalConfig(t)
+	previousRenderer := middleware.RenderHTML
+	var renderedTemplate string
+	var renderedStatus int
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, template string, _ map[string]interface{}) {
+		renderedTemplate = template
+		renderedStatus = status
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
 	config.SetGlobalConfig(nil)
 	for _, role := range []string{"unknown", "general"} {
 		req := httptest.NewRequest(http.MethodPost, "/server/administration/notify/test", strings.NewReader("role="+role))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec := httptest.NewRecorder()
 		TestAdminContactWebhooks(rec, req)
-		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/server/administration/notify" {
-			t.Errorf("role %q response = %d %q", role, rec.Code, rec.Header().Get("Location"))
+		if rec.Code != http.StatusUnprocessableEntity || rec.Header().Get("Location") != "" || renderedStatus != http.StatusUnprocessableEntity || renderedTemplate != "admin/admin_notify.tmpl" {
+			t.Errorf("role %q response/render = %d/%d template=%q location=%q, want same-page 422", role, rec.Code, renderedStatus, renderedTemplate, rec.Header().Get("Location"))
 		}
 	}
 	config.SetGlobalConfig(config.DefaultAppConfig())
@@ -97,7 +106,7 @@ func TestAdminContactWebhooksHandlesMissingConfigurationAndRole(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	TestAdminContactWebhooks(rec, req)
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/server/administration/notify" {
-		t.Fatalf("unconfigured webhook response = %d %q", rec.Code, rec.Header().Get("Location"))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("unconfigured webhook response = %d, want 502", rec.Code)
 	}
 }

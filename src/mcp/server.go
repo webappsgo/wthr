@@ -2,14 +2,14 @@ package mcp
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
-	"reflect"
-	"runtime"
 	"sort"
 	"strings"
 
@@ -18,20 +18,15 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
 
-var supportedVersions = []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
+var supportedVersions = []string{"2026-07-28"}
 
 const modernVersion = "2026-07-28"
 
-type rpcRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params"`
-	Meta    json.RawMessage `json:"_meta"`
-}
+type rpcRequest = serverroute.MCPRequest
 
 type operation struct {
 	Method      string
@@ -41,6 +36,13 @@ type operation struct {
 	AdminOnly   bool
 	UserOnly    bool
 	PathParams  []string
+	Auth        string
+	Listed      bool
+	Internal    bool
+	Binary      string
+	Primary     string
+	Message     string
+	Response    any
 }
 
 type Server struct {
@@ -50,6 +52,8 @@ type Server struct {
 	UsersDB *database.Store
 	APIPath string
 	Version string
+	Routes  *serverroute.Registry
+	Auth    func(http.Handler) http.Handler
 }
 
 func NewServer(router chi.Router, cfg *config.AppConfig, db *database.Store, version string) *Server {
@@ -67,28 +71,81 @@ func (s *Server) Enabled() bool {
 	return true
 }
 
+func (s *Server) SetAuthMiddleware(auth func(http.Handler) http.Handler) {
+	s.Auth = auth
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !s.Enabled() {
 		http.NotFound(w, r)
 		return
 	}
+	if !s.validOrigin(r) {
+		s.writeRPCError(w, nil, -32000, "Forbidden origin", http.StatusForbidden)
+		return
+	}
+	if s.Auth == nil {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		var request struct {
+			ID json.RawMessage `json:"id"`
+		}
+		_ = json.Unmarshal(body, &request)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="wthr"`)
+		s.writeRPCError(w, request.ID, -32001, "Authentication required", http.StatusUnauthorized)
+		return
+	}
+	if s.Auth != nil {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		capture := newResponseCapture()
+		authenticated := false
+		next := http.HandlerFunc(func(aw http.ResponseWriter, ar *http.Request) {
+			authenticated = true
+			s.serveAuthenticated(aw, ar)
+		})
+		s.Auth(next).ServeHTTP(capture, r)
+		if !authenticated && capture.status >= http.StatusBadRequest {
+			var request struct {
+				ID json.RawMessage `json:"id"`
+			}
+			_ = json.Unmarshal(body, &request)
+			if challenge := capture.header.Get("WWW-Authenticate"); challenge != "" {
+				w.Header().Set("WWW-Authenticate", challenge)
+			}
+			code, message := -32000, "Request could not be authenticated"
+			switch capture.status {
+			case http.StatusUnauthorized:
+				code, message = -32001, "Authentication required"
+			case http.StatusForbidden:
+				code, message = -32003, "Insufficient permissions"
+			case http.StatusTooManyRequests:
+				code, message = -32029, "Rate limit exceeded"
+			case http.StatusServiceUnavailable:
+				message = "Service temporarily unavailable"
+			}
+			s.writeRPCError(w, request.ID, code, message, capture.status)
+			return
+		}
+		copyResponse(w, capture)
+		return
+	}
+	s.serveAuthenticated(w, r)
+}
+
+func (s *Server) serveAuthenticated(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		s.writeRPCError(w, nil, -32600, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	accept := r.Header.Get("Accept")
-	if !strings.Contains(accept, "application/json") || !strings.Contains(accept, "text/event-stream") {
-		http.Error(w, "not acceptable", http.StatusNotAcceptable)
+	if !strings.Contains(accept, "application/json") && !strings.Contains(accept, "text/event-stream") {
+		s.writeRPCError(w, nil, -32600, "Not acceptable", http.StatusNotAcceptable)
 		return
 	}
 	contentType, _, contentTypeErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if contentTypeErr != nil || contentType != "application/json" {
-		http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
-		return
-	}
-	if !s.validOrigin(r) {
-		s.writeRPCError(w, nil, -32000, "Forbidden origin", http.StatusForbidden)
+		s.writeRPCError(w, nil, -32600, "Unsupported media type", http.StatusUnsupportedMediaType)
 		return
 	}
 	var request rpcRequest
@@ -102,102 +159,54 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeRPCError(w, request.ID, -32600, "Invalid JSON-RPC request", http.StatusBadRequest)
 		return
 	}
-	if !s.validHeaders(r, request) {
-		s.writeRPCError(w, request.ID, -32020, "HeaderMismatch", http.StatusBadRequest)
-		return
-	}
 	protocolVersion := requestProtocolVersion(r, request)
-	modern := protocolVersion == modernVersion
-	if modern {
-		if !contains(supportedVersions, protocolVersion) {
-			s.writeUnsupportedVersion(w, request.ID, protocolVersion)
-			return
-		}
-		if err := requireModernHeaders(r, request); err != nil {
-			s.writeRPCError(w, request.ID, -32020, "HeaderMismatch", http.StatusBadRequest)
-			return
-		}
-	} else if protocolVersion != "" && !contains(supportedVersions, protocolVersion) {
-		s.writeUnsupportedVersion(w, request.ID, protocolVersion)
-		return
-	}
 	if request.Method == "initialize" {
 		var params struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
 		_ = json.Unmarshal(request.Params, &params)
-		if params.ProtocolVersion != "" && !contains(supportedVersions, params.ProtocolVersion) {
-			s.writeUnsupportedVersion(w, request.ID, params.ProtocolVersion)
-			return
-		}
-		if version := r.Header.Get("MCP-Protocol-Version"); version != "" && params.ProtocolVersion != "" && version != params.ProtocolVersion {
-			s.writeRPCError(w, request.ID, -32600, "HeaderMismatch", http.StatusBadRequest)
-			return
-		}
+		s.writeUnsupportedVersion(w, request.ID, params.ProtocolVersion)
+		return
 	}
-	if request.Method == "notifications/initialized" || request.Method == "notifications/cancelled" {
-		w.WriteHeader(http.StatusAccepted)
+	if protocolVersion != "" && !contains(supportedVersions, protocolVersion) {
+		s.writeUnsupportedVersion(w, request.ID, protocolVersion)
 		return
 	}
 	if len(request.ID) == 0 || bytes.Equal(request.ID, []byte("null")) {
-		s.writeRPCError(w, nil, -32600, "Invalid JSON-RPC request", http.StatusBadRequest)
+		if protocolVersion == "" {
+			s.writeUnsupportedVersion(w, nil, "")
+			return
+		}
+		s.writeRPCError(w, nil, -32600, "Invalid Request", http.StatusBadRequest)
+		return
+	}
+	if protocolVersion == "" || !s.validHeaders(r, request) || requireModernHeaders(r, request) != nil {
+		s.writeRPCError(w, request.ID, -32020, "HeaderMismatch", http.StatusBadRequest)
 		return
 	}
 	var result interface{}
 	switch request.Method {
 	case "server/discover":
-		if protocolVersion != "" && protocolVersion != modernVersion {
-			s.writeRPCError(w, request.ID, -32601, "Method not found", http.StatusOK)
-			return
-		}
 		result = map[string]interface{}{"supportedVersions": supportedVersions, "capabilities": map[string]interface{}{"tools": map[string]interface{}{"listChanged": false}}, "ttlMs": 0, "cacheScope": "private"}
-	case "initialize":
-		if modern {
-			s.writeRPCError(w, request.ID, -32601, "Method not found", http.StatusOK)
-			return
-		}
-		var params struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		_ = json.Unmarshal(request.Params, &params)
-		if params.ProtocolVersion == modernVersion {
-			s.writeRPCError(w, request.ID, -32601, "Method not found", http.StatusOK)
-			return
-		}
-		result = map[string]interface{}{
-			"protocolVersion": negotiatedVersion(r, request.Params),
-			"capabilities":    map[string]interface{}{"tools": map[string]interface{}{"listChanged": false}},
-			"serverInfo":      map[string]string{"name": "wthr", "version": s.Version},
-		}
-	case "ping":
-		if modern {
-			s.writeRPCError(w, request.ID, -32601, "Method not found", http.StatusOK)
-			return
-		}
-		result = map[string]interface{}{}
 	case "tools/list":
 		result = map[string]interface{}{"tools": s.tools(r)}
-		if modern {
-			result.(map[string]interface{})["ttlMs"] = 0
-			result.(map[string]interface{})["cacheScope"] = "private"
-		}
+		result.(map[string]interface{})["ttlMs"] = 0
+		result.(map[string]interface{})["cacheScope"] = "private"
 	case "tools/call":
 		result = s.callTool(r, request.Params)
 	default:
-		s.writeRPCError(w, request.ID, -32601, "Method not found", http.StatusOK)
+		s.writeRPCError(w, request.ID, -32601, "Method not found", http.StatusNotFound)
 		return
 	}
-	if modern {
-		value, ok := result.(map[string]interface{})
-		if !ok {
-			value = map[string]interface{}{"value": result}
-		}
-		value["resultType"] = "complete"
-		value["_meta"] = map[string]interface{}{"io.modelcontextprotocol/serverInfo": map[string]string{"name": "wthr", "version": s.Version}}
-		result = value
+	value, ok := result.(map[string]interface{})
+	if !ok {
+		value = map[string]interface{}{"value": result}
 	}
+	value["resultType"] = "complete"
+	value["_meta"] = map[string]interface{}{"io.modelcontextprotocol/serverInfo": map[string]string{"name": "wthr", "version": s.Version}}
+	result = value
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": request.ID, "result": result})
+	_ = json.NewEncoder(w).Encode(serverroute.MCPResponse{JSONRPC: "2.0", ID: request.ID, Result: result})
 }
 
 func requestProtocolVersion(r *http.Request, request rpcRequest) string {
@@ -222,31 +231,28 @@ func requestProtocolVersion(r *http.Request, request rpcRequest) string {
 func (s *Server) writeUnsupportedVersion(w http.ResponseWriter, id json.RawMessage, requested string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": id, "error": map[string]interface{}{"code": -32022, "message": "Unsupported protocol version", "data": map[string]interface{}{"supported": supportedVersions, "requested": requested}}})
+	_ = json.NewEncoder(w).Encode(serverroute.MCPResponse{JSONRPC: "2.0", ID: id, Error: &serverroute.MCPError{Code: -32022, Message: "Unsupported protocol version", Data: map[string]interface{}{"supported": supportedVersions, "requested": requested}}})
 }
 
 func requireModernHeaders(r *http.Request, request rpcRequest) error {
 	if r.Header.Get("Mcp-Method") == "" || r.Header.Get("MCP-Protocol-Version") == "" {
 		return fmt.Errorf("missing required MCP headers")
 	}
-	var params map[string]interface{}
-	_ = json.Unmarshal(request.Params, &params)
-	meta, ok := params["_meta"].(map[string]interface{})
-	if !ok {
+	var metadata map[string]interface{}
+	if err := json.Unmarshal(request.Meta, &metadata); err != nil {
 		return fmt.Errorf("missing protocol metadata")
 	}
-	protocolVersion, ok := meta["io.modelcontextprotocol/protocolVersion"].(string)
+	protocolVersion, ok := metadata["io.modelcontextprotocol/protocolVersion"].(string)
 	if !ok || protocolVersion != r.Header.Get("MCP-Protocol-Version") {
 		return fmt.Errorf("missing or mismatched protocol version")
 	}
-	if _, ok := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]interface{}); !ok {
-		return fmt.Errorf("missing client capabilities")
-	}
+	var params map[string]interface{}
+	_ = json.Unmarshal(request.Params, &params)
 	name, hasName := params["name"].(string)
 	if !hasName {
 		name, hasName = params["uri"].(string)
 	}
-	if hasName && (name == "" || r.Header.Get("Mcp-Name") != name) {
+	if hasName && (name == "" || decodedMCPName(r.Header.Get("Mcp-Name")) != name) {
 		return fmt.Errorf("missing or mismatched MCP name")
 	}
 	if !hasName && contains([]string{"tools/call", "resources/read", "prompts/get"}, request.Method) {
@@ -337,83 +343,97 @@ func (s *Server) validHeaders(r *http.Request, request rpcRequest) bool {
 		if name == "" {
 			name, _ = params["uri"].(string)
 		}
-		if name == "" || name != value {
+		if name == "" || name != decodedMCPName(value) {
 			return false
 		}
 	}
 	return true
 }
 
-func negotiatedVersion(r *http.Request, params json.RawMessage) string {
-	if header := r.Header.Get("MCP-Protocol-Version"); header != "" {
-		return header
+func decodedMCPName(value string) string {
+	if !strings.HasPrefix(value, "=?base64?") || !strings.HasSuffix(value, "?=") {
+		return value
 	}
-	var init struct {
-		ProtocolVersion string `json:"protocolVersion"`
+	encoded := strings.TrimSuffix(strings.TrimPrefix(value, "=?base64?"), "?=")
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(encoded)
 	}
-	_ = json.Unmarshal(params, &init)
-	if contains(supportedVersions, init.ProtocolVersion) {
-		return init.ProtocolVersion
+	if err != nil {
+		return ""
 	}
-	return "2025-11-25"
+	return string(decoded)
 }
 
 func (s *Server) writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, message string, status int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": id, "error": map[string]interface{}{"code": code, "message": message}})
+	_ = json.NewEncoder(w).Encode(serverroute.MCPResponse{JSONRPC: "2.0", ID: id, Error: &serverroute.MCPError{Code: code, Message: message}})
 }
 
-func (s *Server) operations() []operation {
-	seen := map[string]bool{}
-	var ops []operation
-	_ = chi.Walk(s.Router, func(method, route string, h http.Handler, _ ...func(http.Handler) http.Handler) error {
-		if !strings.HasPrefix(route, s.APIPath+"/") || strings.Contains(route, "/server/mcp") || strings.HasSuffix(route, "/*") {
-			return nil
-		}
-		method = strings.ToUpper(method)
-		if !contains([]string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}, method) {
-			return nil
-		}
-		key := method + " " + route
-		if seen[key] {
-			return nil
-		}
-		seen[key] = true
-		name := operationID(method, route)
-		fn := "API operation"
-		if h != nil {
-			if value := reflect.ValueOf(h); value.IsValid() && value.Kind() == reflect.Func {
-				if runtimeFn := runtime.FuncForPC(value.Pointer()); runtimeFn != nil {
-					fn = strings.TrimPrefix(runtimeFn.Name(), "github.com/webappsgo/wthr/")
-				}
+func (s *Server) SetRouteRegistry(registry *serverroute.Registry) {
+	s.Routes = registry
+}
+
+func (s *Server) mcpRoutesForRequest(r *http.Request) []serverroute.Route {
+	if s.Routes == nil {
+		return nil
+	}
+	auth := "none"
+	scope := "read"
+	if s.operator(r) {
+		auth = "operator"
+		scope = model.ScopeGlobal
+	} else if s.user(r) {
+		auth = "owner"
+		if value, ok := reqctx.GetValue(r.Context(), "token"); ok {
+			if token, valid := value.(*model.Token); valid && token != nil && token.Scope != "" {
+				scope = token.Scope
 			}
 		}
-		adminPath := "administration"
-		if s.Config != nil && s.Config.GetAdminPath() != "" {
-			adminPath = s.Config.GetAdminPath()
-		}
-		adminOnly := strings.Contains(route, "/server/"+adminPath+"/")
-		userOnly := strings.HasPrefix(route, s.APIPath+"/users/") || route == s.APIPath+"/server/auth/logout" || route == s.APIPath+"/server/auth/refresh"
-		ops = append(ops, operation{Method: method, Path: route, Name: name, Description: method + " " + route + " (" + fn + ")", AdminOnly: adminOnly, UserOnly: userOnly, PathParams: pathParams(route)})
-		return nil
-	})
-	sort.Slice(ops, func(i, j int) bool { return ops[i].Name < ops[j].Name })
-	return ops
-}
-
-func operationID(method, route string) string {
-	route = normalizeRoute(route)
-	var out strings.Builder
-	for _, part := range strings.FieldsFunc(route, func(r rune) bool { return r == '/' || r == '{' || r == '}' || r == '-' || r == '_' }) {
-		if part == "api" || part == "v1" || part == "v2" {
+	}
+	routes := s.Routes.MCPRoutes(auth)
+	filtered := make([]serverroute.Route, 0, len(routes))
+	for _, candidate := range routes {
+		switch scope {
+		case model.ScopeRead:
+			if candidate.Method != http.MethodGet {
+				continue
+			}
+		case model.ScopeReadWrite:
+			if candidate.Method == http.MethodDelete {
+				continue
+			}
+		case model.ScopeGlobal:
+		default:
 			continue
 		}
-		if len(part) > 0 {
-			out.WriteString(strings.ToUpper(part[:1]) + part[1:])
-		}
+		filtered = append(filtered, candidate)
 	}
-	return strings.ToLower(method) + out.String()
+	return filtered
+}
+
+func operationsFromRoutes(registry *serverroute.Registry, routes []serverroute.Route) []operation {
+	ops := make([]operation, 0, len(routes))
+	for _, route := range routes {
+		if route.Kind != serverroute.KindAPI || route.Internal || route.Auth == "service" || strings.Contains(route.Path, "/server/mcp") || route.Path == "/api/mcp" || route.Path == "/mcp" {
+			continue
+		}
+		path, err := registry.RuntimePath(route.Path)
+		if err != nil {
+			continue
+		}
+		ops = append(ops, operation{
+			Method: route.Method, Path: path, Name: route.OperationID,
+			Description: route.Summary, AdminOnly: route.Auth == "operator",
+			UserOnly: route.Auth == "owner", PathParams: pathParams(path),
+			Auth: route.Auth, Listed: route.Listed, Internal: route.Internal,
+			Binary: route.Binary, Primary: route.Primary, Message: route.Message,
+			Response: route.Response,
+		})
+	}
+	sort.Slice(ops, func(i, j int) bool { return ops[i].Name < ops[j].Name })
+	return ops
 }
 
 func pathParams(route string) []string {
@@ -478,13 +498,8 @@ func substitutePathParam(route, name, value string) string {
 }
 
 func (s *Server) tools(r *http.Request) []map[string]interface{} {
-	admin := s.operator(r)
-	user := s.user(r)
 	var tools []map[string]interface{}
-	for _, op := range s.operations() {
-		if op.AdminOnly && !admin || op.UserOnly && !user {
-			continue
-		}
+	for _, op := range operationsFromRoutes(s.Routes, s.mcpRoutesForRequest(r)) {
 		props := map[string]interface{}{}
 		required := []string{}
 		for _, name := range op.PathParams {
@@ -500,7 +515,11 @@ func (s *Server) tools(r *http.Request) []map[string]interface{} {
 
 func (s *Server) OpenAPI(w http.ResponseWriter, _ *http.Request) {
 	paths := make(map[string]map[string]interface{})
-	for _, op := range s.operations() {
+	var apiRoutes []serverroute.Route
+	if s.Routes != nil {
+		apiRoutes = s.Routes.ServedOpenAPIRoutes()
+	}
+	for _, op := range operationsFromRoutes(s.Routes, apiRoutes) {
 		path := strings.TrimPrefix(normalizeRoute(op.Path), s.APIPath)
 		item := paths[path]
 		if item == nil {
@@ -564,10 +583,11 @@ func (s *Server) LLMS(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&output, "MCP: %s/mcp (Streamable HTTP; same Bearer token as the API)\n\n", baseURL)
 	if s.Config == nil || s.Config.Web.LLMS.IncludeEndpoints {
 		output.WriteString("## Endpoints\n\n")
-		for _, op := range s.operations() {
-			if op.AdminOnly || strings.Contains(op.Path, "/server/metrics") || strings.Contains(op.Path, "/internal/") {
-				continue
-			}
+		var listedRoutes []serverroute.Route
+		if s.Routes != nil {
+			listedRoutes = s.Routes.LLMSRoutes()
+		}
+		for _, op := range operationsFromRoutes(s.Routes, listedRoutes) {
 			path := strings.TrimPrefix(normalizeRoute(op.Path), s.APIPath)
 			description := strings.TrimPrefix(op.Description, op.Method+" "+op.Path+" ")
 			fmt.Fprintf(&output, "- %s %s - %s\n", op.Method, path, description)
@@ -587,10 +607,11 @@ func (s *Server) LLMS(w http.ResponseWriter, r *http.Request) {
 		{"locations", "Location search and lookup"},
 	}
 	available := make(map[string]bool, len(capabilities))
-	for _, op := range s.operations() {
-		if op.AdminOnly {
-			continue
-		}
+	var listedRoutes []serverroute.Route
+	if s.Routes != nil {
+		listedRoutes = s.Routes.LLMSRoutes()
+	}
+	for _, op := range operationsFromRoutes(s.Routes, listedRoutes) {
 		for _, capability := range capabilities {
 			if strings.Contains(op.Path, "/"+capability.route) {
 				available[capability.route] = true
@@ -630,37 +651,14 @@ func (s *Server) LLMS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) operator(r *http.Request) bool {
-	parts := strings.SplitN(r.Header.Get("Authorization"), " ", 2)
-	if len(parts) != 2 || parts[0] != "Bearer" {
-		return false
-	}
-	typeOfToken := strings.TrimSpace(parts[1])
-	if !strings.HasPrefix(typeOfToken, "adm_") {
-		return false
-	}
-	usersStore := s.UsersDB
-	if usersStore == nil {
-		usersStore = s.DB
-	}
-	_, err := (&model.AdminModel{Store: usersStore}).GetByAPIToken(typeOfToken)
-	return err == nil
+	authType, ok := reqctx.GetValue(r.Context(), "auth_type")
+	return ok && (authType == "admin_token" || authType == "cluster_api_key")
 }
 
 func (s *Server) user(r *http.Request) bool {
-	parts := strings.SplitN(r.Header.Get("Authorization"), " ", 2)
-	if len(parts) != 2 || parts[0] != "Bearer" || !strings.HasPrefix(parts[1], "usr_") {
-		return false
-	}
-	usersStore := s.UsersDB
-	if usersStore == nil {
-		usersStore = s.DB
-	}
-	token, err := (&model.TokenModel{Store: usersStore}).GetByToken(strings.TrimSpace(parts[1]))
-	if err != nil {
-		return false
-	}
-	user, err := (&model.UserModel{Store: usersStore}).GetByID(int64(token.UserID))
-	return err == nil && user.Role != "admin"
+	value, ok := reqctx.GetValue(r.Context(), "user")
+	user, valid := value.(*model.User)
+	return ok && valid && user != nil && user.Role != "admin"
 }
 
 func (s *Server) callTool(r *http.Request, raw json.RawMessage) interface{} {
@@ -672,7 +670,7 @@ func (s *Server) callTool(r *http.Request, raw json.RawMessage) interface{} {
 		return map[string]interface{}{"content": []interface{}{map[string]string{"type": "text", "text": "invalid tool call"}}, "isError": true}
 	}
 	var selected *operation
-	for _, op := range s.operations() {
+	for _, op := range operationsFromRoutes(s.Routes, s.mcpRoutesForRequest(r)) {
 		if op.Name == call.Name {
 			copy := op
 			selected = &copy
@@ -749,6 +747,23 @@ func (w *responseCapture) Write(data []byte) (int, error) {
 	return w.body.Write(data)
 }
 
+func copyResponse(w http.ResponseWriter, capture *responseCapture) {
+	for key, values := range capture.header {
+		if key != "Content-Type" && key != "Allow" && key != "Retry-After" && key != "Cache-Control" {
+			continue
+		}
+		for _, value := range values {
+			w.Header().Add(key, value)
+		}
+	}
+	status := capture.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(capture.body.Bytes())
+}
+
 func toolError(message string) interface{} {
 	return map[string]interface{}{"content": []interface{}{map[string]string{"type": "text", "text": message}}, "isError": true}
 }
@@ -768,12 +783,14 @@ type ToolInfo struct {
 	Description string `json:"description"`
 }
 
-// PublicTools lists the tools an anonymous caller sees (the same registry that backs tools/list),
-// so the MCP help page never keeps a second hand-written list.
+// PublicTools lists the tools a standard authenticated account token can see,
+// using the same route registry as tools/list.
 func (s *Server) PublicTools() []ToolInfo {
-	anonymous := &http.Request{Header: make(http.Header)}
+	ctx := reqctx.SetValue(context.Background(), "user", &model.User{Role: "user"})
+	ctx = reqctx.SetValue(ctx, "auth_type", "user_token")
+	request := (&http.Request{Header: make(http.Header)}).WithContext(ctx)
 	var out []ToolInfo
-	for _, tool := range s.tools(anonymous) {
+	for _, tool := range s.tools(request) {
 		name, _ := tool["name"].(string)
 		description, _ := tool["description"].(string)
 		out = append(out, ToolInfo{Name: name, Description: description})

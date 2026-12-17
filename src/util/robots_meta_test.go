@@ -136,7 +136,6 @@ func TestRobotsMetaForPathFailsClosed(t *testing.T) {
 		"/.well-known/security.txt",
 		"/static/js/app.js",
 		"/ws/notifications",
-		"/theme",
 	}
 
 	for _, path := range paths {

@@ -79,8 +79,8 @@ func TestRunServerWithHooksStartsAndShutsDown(t *testing.T) {
 		"LOG_DIR": logDir, "DATABASE_DIR": databaseDir, "BACKUP_DIR": backupDir,
 		"MODE": "production", "DEBUG": "false", "PORT": "", "LISTEN": "",
 		"SERVER_ADDRESS": "", "CLI_COMMAND_HANDLED": "", "CLI_HEALTHCHECK_FLAG": "",
-		"CLI_STATUS_FLAG": "", "CLUSTER_JOIN_URL": "", "CLUSTER_JOIN_TOKEN": "",
-		"SMTP_HOST": "", "SMTP_PORT": "", "SMTP_USERNAME": "", "SMTP_PASSWORD": "",
+		"CLI_STATUS_FLAG": "",
+		"SMTP_HOST":       "", "SMTP_PORT": "", "SMTP_USERNAME": "", "SMTP_PASSWORD": "",
 		"SMTP_FROM_EMAIL": "", "SMTP_FROM_NAME": "", "SMTP_TLS": "",
 		"DAEMON": "", "_DAEMON_CHILD": "", "REVERSE_PROXY": "", "NO_COLOR": "1",
 	} {
@@ -158,13 +158,13 @@ func TestRunServerWithHooksStartsAndShutsDown(t *testing.T) {
 		t.Fatalf("read startup output: %v", err)
 	}
 	output := string(startupOutput)
-	bannerAt := strings.Index(output, "Server started on ")
+	bannerAt := strings.Index(output, "started on ")
 	listeningAt := strings.Index(output, "Listening on 127.0.0.1:")
 	modeAt := strings.Index(output, "Mode: production")
 	if bannerAt < 0 || listeningAt <= bannerAt || modeAt <= bannerAt {
 		t.Fatalf("startup output order is wrong (banner=%d listening=%d mode=%d):\n%s", bannerAt, listeningAt, modeAt, output)
 	}
-	if strings.Count(output, "Running in mode: production") != 1 || strings.Count(output, "Mode: production") != 1 {
+	if strings.Count(output, "mode: production") != 1 || strings.Count(output, "Mode: production") != 1 {
 		t.Fatalf("expected the banner and post-banner mode lines exactly once:\n%s", output)
 	}
 	if !lifecycle.IsShuttingDown() {

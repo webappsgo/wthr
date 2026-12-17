@@ -1,4 +1,4 @@
-// Package middleware - canonical API error response writer per AI.md PART 14
+// Package middleware - canonical API error response writer per AI.md requirements
 package middleware
 
 import (
@@ -9,7 +9,7 @@ import (
 	"github.com/webappsgo/wthr/src/util"
 )
 
-// bearerChallenge builds the RFC 6750 WWW-Authenticate value AI.md PART 14
+// bearerChallenge builds the RFC 6750 WWW-Authenticate value AI.md requirements
 // requires on 401 and on token scope failures. invalid_token is only named
 // for a token that was presented and rejected (invalid, expired, revoked).
 func bearerChallenge(code string) string {
@@ -29,7 +29,7 @@ func BearerChallenge(code string) string {
 	return bearerChallenge(code)
 }
 
-// writeAPIError writes the canonical error body from AI.md PART 14:
+// writeAPIError writes the canonical error body from AI.md requirements:
 // {"ok":false,"error":"CODE","message":"..."}. The HTTP status carries the
 // status, so it is never duplicated in the body, and operational metadata
 // belongs in headers (Retry-After) rather than ad-hoc top-level fields.
@@ -51,9 +51,13 @@ func writeAPIErrorDetails(w http.ResponseWriter, status int, code, message strin
 	if len(details) > 0 {
 		body["details"] = details
 	}
-	data, err := json.MarshalIndent(body, "", "  ")
+	encoded, err := json.Marshal(body)
 	if err != nil {
 		return
 	}
-	_, _ = w.Write(append(data, '\n'))
+	data, err := sanitizePublicJSON(encoded, false)
+	if err != nil {
+		return
+	}
+	_, _ = w.Write(data)
 }

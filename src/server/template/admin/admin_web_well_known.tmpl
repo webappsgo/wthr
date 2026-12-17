@@ -1,0 +1,59 @@
+{{define "content"}}
+{{- $lang := .lang -}}
+{{- $ap := .admin_path -}}
+<header class="page-header">
+  <h1 class="page-title">{{t $lang "admin.web.well_known_title"}}</h1>
+  <p class="page-lead">{{t $lang "admin.web.well_known_desc"}}</p>
+</header>
+<section class="section-card" aria-labelledby="well-known-entries-heading">
+  <h2 id="well-known-entries-heading" class="section-card-title">{{t $lang "admin.web.well_known_entries"}}</h2>
+  {{if .WellKnownEntries}}
+  <div class="table-wrapper">
+    <table>
+      <caption class="visually-hidden">{{t $lang "admin.web.well_known_entries"}}</caption>
+      <thead>
+        <tr>
+          <th scope="col">{{t $lang "admin.web.well_known_path"}}</th>
+          <th scope="col">{{t $lang "admin.web.well_known_source"}}</th>
+          <th scope="col">{{t $lang "admin.web.well_known_tier"}}</th>
+          <th scope="col">{{t $lang "admin.web.well_known_status"}}</th>
+          <th scope="col">{{t $lang "admin.web.preview_action"}}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .WellKnownEntries}}
+        <tr>
+          <th scope="row"><a href="{{path (printf "/.well-known/%s" .name)}}"><code class="long-string">/.well-known/{{.name}}</code></a></th>
+          <td>
+            {{if eq .source "config-backed"}}{{t $lang "admin.web.well_known_source_config"}}
+            {{else if eq .source "dynamic"}}{{t $lang "admin.web.well_known_source_dynamic"}}
+            {{else if eq .source "data-dir override"}}{{t $lang "admin.web.well_known_source_override"}}
+            {{else if eq .source "embedded default"}}{{t $lang "admin.web.well_known_source_embedded"}}
+            {{else}}{{.source}}{{end}}
+          </td>
+          <td>
+            {{if eq .tier "required"}}{{t $lang "admin.web.well_known_tier_required"}}
+            {{else if eq .tier "feature-gated"}}{{t $lang "admin.web.well_known_tier_feature_gated"}}
+            {{else if eq .tier "optional"}}{{t $lang "admin.web.well_known_tier_optional"}}
+            {{else}}{{.tier}}{{end}}
+          </td>
+          <td>{{if eq .status "present"}}{{t $lang "admin.web.well_known_status_present"}}{{else}}{{.status}}{{end}}</td>
+          <td>
+            <details>
+              <summary>{{t $lang "admin.web.well_known_show_preview"}}</summary>
+              <pre class="code-block"><code>{{.preview}}</code></pre>
+            </details>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <p class="alert alert-info" role="status">{{t $lang "admin.web.well_known_empty"}}</p>
+  {{end}}
+  <p class="alert alert-info" role="note">{{t $lang "admin.web.well_known_unsupported"}}</p>
+  <p class="text-muted">{{t $lang "admin.web.well_known_optional_none"}}</p>
+  <a class="btn btn-secondary" href="{{path (printf "%s/web" $ap)}}">{{t $lang "admin.web.title"}}</a>
+</section>
+{{end}}

@@ -1,4 +1,4 @@
-// Package display provides shared display environment detection per AI.md PART 7.
+// Package display provides shared display environment detection per AI.md requirements.
 // All binaries (server, CLI, agent) use this package to detect the display mode.
 package display
 
@@ -10,7 +10,7 @@ import (
 )
 
 // DisplayMode is the UI display mode (NOT the application runtime mode).
-// Per AI.md PART 7: Headless < CLI < TUI < GUI.
+// Per AI.md requirements: Headless < CLI < TUI < GUI.
 type DisplayMode int
 
 const (

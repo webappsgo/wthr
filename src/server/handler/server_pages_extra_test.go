@@ -12,6 +12,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 type fakeMCP struct {
@@ -37,31 +38,33 @@ func TestGetDPOAPIFallbackChain(t *testing.T) {
 
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/server/dpo", nil)
 	r.Header.Set("Accept", "application/json")
-	r.Host = "wthr.example.com"
+	r.Host = "wthr.example"
 	w := httptest.NewRecorder()
 	GetDPOAPI(cfg).ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 even without an address", w.Code)
 	}
-	body := decodeBody(t, w)
+	body := decodeBody(t, w)["data"].(map[string]interface{})
 	if body["email"] != "" {
 		t.Errorf("admin address leaked: %v", body["email"])
 	}
-	if !strings.HasSuffix(body["privacy_url"].(string), "/server/privacy") || !strings.HasPrefix(body["privacy_url"].(string), "http") {
-		t.Errorf("privacy_url must be absolute, got %v", body["privacy_url"])
+	if body["privacy_url"] != nil {
+		privacyURL, ok := body["privacy_url"].(string)
+		if !ok || !strings.HasSuffix(privacyURL, "/server/privacy") || !strings.HasPrefix(privacyURL, "http") {
+			t.Errorf("privacy_url must be absolute or null when no origin resolves, got %v", body["privacy_url"])
+		}
 	}
-
 	cfg.Server.Contact.General.Email = "general@example.com"
 	w = httptest.NewRecorder()
 	GetDPOAPI(cfg).ServeHTTP(w, r)
-	if got := decodeBody(t, w)["email"]; got != "general@example.com" {
+	if got := decodeBody(t, w)["data"].(map[string]interface{})["email"]; got != "general@example.com" {
 		t.Errorf("general fallback = %v", got)
 	}
 
 	cfg.Server.Contact.DPO = config.ContactDPOConfig{Name: "Dana", Email: "dpo@example.com"}
 	w = httptest.NewRecorder()
 	GetDPOAPI(cfg).ServeHTTP(w, r)
-	body = decodeBody(t, w)
+	body = decodeBody(t, w)["data"].(map[string]interface{})
 	if body["email"] != "dpo@example.com" || body["name"] != "Dana" {
 		t.Errorf("dpo = %v", body)
 	}
@@ -124,10 +127,46 @@ func TestMCPHelpAPIContent(t *testing.T) {
 	}
 }
 
+func TestMCPHelpAPIGeneratesNonEmptyProjectGuidance(t *testing.T) {
+	cfg := &config.AppConfig{}
+	src := fakeMCP{enabled: true, tools: []MCPToolInfo{{Name: "getWeather", Description: "Get current weather"}}}
+	response := mcpHelpData(httptest.NewRequest(http.MethodGet, "/api/v1/server/help/mcp", nil), cfg, src)
+	if !strings.Contains(response.Project, "`getWeather`") || !strings.Contains(response.Project, "Get current weather") || !strings.Contains(response.Project, "project has written no additional MCP guidance yet") {
+		t.Fatalf("generated project guidance is incomplete: %q", response.Project)
+	}
+}
+
+func TestHelpAndMCPTemplatesMatchDocumentationContract(t *testing.T) {
+	help, err := os.ReadFile("../template/page/help.tmpl")
+	if err != nil {
+		t.Fatalf("read help template: %v", err)
+	}
+	helpText := string(help)
+	for _, required := range []string{`/server/docs/swagger`, `/server/docs/graphql`, `and .server.I2P.Enabled .server.I2P.Running .server.I2P.Address`} {
+		if !strings.Contains(helpText, required) {
+			t.Errorf("help template missing %q", required)
+		}
+	}
+	mcp, err := os.ReadFile("../template/page/help_mcp.tmpl")
+	if err != nil {
+		t.Fatalf("read MCP help template: %v", err)
+	}
+	mcpText := string(mcp)
+	for _, required := range []string{`MCP-Protocol-Version: 2026-07-28`, `Mcp-Method: tools/list`, `"method":"tools/list"`, `id="project"`, `code-block`, `data-js-copy`} {
+		if !strings.Contains(mcpText, required) {
+			t.Errorf("MCP help template missing %q", required)
+		}
+	}
+	if strings.Contains(mcpText, `"method":"initialize"`) || strings.Contains(mcpText, `Anonymous access works`) {
+		t.Fatal("MCP help template documents an unsupported handshake or anonymous access")
+	}
+}
+
 func TestSecurityAPIs(t *testing.T) {
 	resetGlobalConfig(t)
 	configDir := t.TempDir()
 	t.Setenv("CONFIG_DIR", configDir)
+	t.Setenv("DOMAIN", "wthr.example.com")
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
 		t.Fatalf("write isolated config: %v", err)
 	}
@@ -139,12 +178,13 @@ func TestSecurityAPIs(t *testing.T) {
 	r.Host = "wthr.example.com"
 	w := httptest.NewRecorder()
 	GetSecurityAPI(cfg).ServeHTTP(w, r)
-	body := decodeBody(t, w)
+	body := decodeBody(t, w)["data"].(map[string]interface{})
 	contacts := body["contacts"].([]interface{})
-	if len(contacts) != 2 || contacts[0].(map[string]interface{})["type"] != "form" || contacts[1].(map[string]interface{})["address"] != "security@example.com" {
+	if len(contacts) != 1 || contacts[0].(map[string]interface{})["type"] != "email" || contacts[0].(map[string]interface{})["value"] != "security@example.com" {
 		t.Errorf("contacts = %v", contacts)
 	}
-	if body["pgp"].(map[string]interface{})["available"] != false {
+	pgp := body["pgp"].(map[string]interface{})
+	if pgp["available"] != false || pgp["url"] != nil || pgp["fingerprint"] != nil {
 		t.Errorf("pgp = %v", body["pgp"])
 	}
 	for _, key := range []string{"policy_url", "thanks_url", "expires"} {
@@ -152,19 +192,26 @@ func TestSecurityAPIs(t *testing.T) {
 			t.Errorf("missing %s", key)
 		}
 	}
+	cfg.Server.Pages.Contact.Enabled = true
+	w = httptest.NewRecorder()
+	GetSecurityAPI(cfg).ServeHTTP(w, r)
+	data := decodeBody(t, w)["data"].(map[string]interface{})
+	if reportURL, ok := data["report_url"].(string); !ok || !strings.HasSuffix(reportURL, "/server/contact") || !strings.HasPrefix(reportURL, "http://wthr.example.com") {
+		t.Errorf("report_url = %v, want an absolute request-origin URL", data["report_url"])
+	}
 
 	w = httptest.NewRecorder()
 	policyReq := httptest.NewRequest(http.MethodGet, "/api/v1/server/security/policy", nil)
 	policyReq.Header.Set("Accept", "application/json")
 	GetSecurityPolicyAPI().ServeHTTP(w, policyReq)
-	if _, ok := decodeBody(t, w)["policy"]; !ok {
+	if _, ok := decodeBody(t, w)["data"].(map[string]interface{})["policy"]; !ok {
 		t.Error("policy field missing")
 	}
 	w = httptest.NewRecorder()
 	thanksReq := httptest.NewRequest(http.MethodGet, "/api/v1/server/security/thanks", nil)
 	thanksReq.Header.Set("Accept", "application/json")
 	GetSecurityThanksAPI().ServeHTTP(w, thanksReq)
-	if _, ok := decodeBody(t, w)["entries"]; !ok {
+	if _, ok := decodeBody(t, w)["data"].(map[string]interface{})["entries"]; !ok {
 		t.Error("entries field missing")
 	}
 }
@@ -185,6 +232,10 @@ func TestDefaultSecurityPolicyTextDoesNotUseReferenceFQDN(t *testing.T) {
 func TestServeTrackingScript(t *testing.T) {
 	cfg := &config.AppConfig{}
 	cfg.Server.Tracking = config.TrackingConfig{Type: "google", ID: "G-TEST1"}
+	cfg.Server.Tor.Enabled = true
+	cfg.Server.Tor.Expose = true
+	util.SetTorAddressProvider(func() (string, bool) { return "abcdefghijklmnop.onion", true })
+	t.Cleanup(func() { util.SetTorAddressProvider(nil) })
 	config.SetGlobalConfig(cfg)
 	t.Cleanup(func() { config.SetGlobalConfig(nil) })
 
@@ -266,5 +317,16 @@ func TestContactAPIRequiresCaptcha(t *testing.T) {
 	HandleContactFormSubmission(storeForDB(db), cfg).ServeHTTP(w, r)
 	if got := decodeBody(t, w)["error"]; got != "VALIDATION_FAILED" {
 		t.Errorf("invalid form error = %v", got)
+	}
+}
+
+func TestPrivacyConfiguredMarkdownIsRenderedAndSanitized(t *testing.T) {
+	content := renderPrivacyMarkdown("# Data use\n\nSafe **formatted** text.\n\n<script>alert(1)</script>")
+	markup := string(content)
+	if !strings.Contains(markup, "<h3>Data use</h3>") || !strings.Contains(markup, "<strong>formatted</strong>") {
+		t.Fatalf("privacy Markdown was not rendered with page-safe heading levels: %s", markup)
+	}
+	if strings.Contains(markup, "<script") || strings.Contains(markup, "alert(1)") {
+		t.Fatalf("privacy Markdown retained executable content: %s", markup)
 	}
 }

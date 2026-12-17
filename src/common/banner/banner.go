@@ -30,9 +30,11 @@ func (line Line) fancy() string {
 
 // Banner contains ordered groups, a micro layout, and plain lines after the banner.
 type Banner struct {
-	Groups [][]Line
-	Micro  string
-	After  []string
+	Groups     [][]Line
+	Micro      string
+	MicroURL   string
+	MicroToken string
+	After      []string
 }
 
 // Render builds the complete banner using the current stdout terminal width and output policy.
@@ -43,21 +45,32 @@ func Render(banner Banner) string {
 		width = 80
 	}
 	plain := !term.IsTerminal(fd) || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" || !display.EmojiEnabled()
-	return renderAtWidth(banner, width, plain)
+	return renderAtWidthWithColor(banner, width, plain, display.ColorEnabled())
 }
 
 // renderAtWidth applies the four documented layouts at an explicit width.
 func renderAtWidth(banner Banner, width int, plain bool) string {
+	return renderAtWidthWithColor(banner, width, plain, false)
+}
+
+func renderAtWidthWithColor(banner Banner, width int, plain, color bool) string {
 	var out strings.Builder
 	writeLines := func(fancy bool) {
 		for _, group := range banner.Groups {
 			for _, line := range group {
+				var value string
 				if fancy {
-					out.WriteString(line.fancy())
+					value = line.fancy()
 				} else {
-					out.WriteString(line.Plain)
+					value = line.Plain
 				}
-				out.WriteByte('\n')
+				for _, wrapped := range wrapLine(value, width) {
+					if color {
+						wrapped = lipgloss.NewStyle().Foreground(lipgloss.Color("39")).Render(wrapped)
+					}
+					out.WriteString(wrapped)
+					out.WriteByte('\n')
+				}
 			}
 		}
 	}
@@ -65,14 +78,31 @@ func renderAtWidth(banner Banner, width int, plain bool) string {
 	case plain:
 		writeLines(false)
 	case width < 40:
-		out.WriteString(banner.Micro)
-		out.WriteByte('\n')
+		micro := strings.TrimSpace(banner.Micro + " " + banner.MicroURL)
+		if lipgloss.Width(micro) <= width {
+			out.WriteString(micro)
+			out.WriteByte('\n')
+		} else {
+			out.WriteString(banner.Micro)
+			out.WriteByte('\n')
+			for _, wrapped := range wrapLine(banner.MicroURL, width) {
+				out.WriteString(wrapped)
+				out.WriteByte('\n')
+			}
+		}
+		if banner.MicroToken != "" {
+			out.WriteString(banner.MicroToken)
+			out.WriteByte('\n')
+		}
 	case width < 60:
 		writeLines(false)
 	case width < 80:
 		writeLines(true)
 	default:
 		if box, ok := renderBox(banner.Groups, width); ok {
+			if color {
+				box = lipgloss.NewStyle().Foreground(lipgloss.Color("39")).Render(box)
+			}
 			out.WriteString(box)
 		} else {
 			writeLines(true)
@@ -87,9 +117,11 @@ func renderAtWidth(banner Banner, width int, plain bool) string {
 
 func renderBox(groups [][]Line, width int) (string, bool) {
 	inner := 0
+	var lines []Line
 	for _, group := range groups {
 		for _, line := range group {
 			inner = max(inner, lipgloss.Width(line.fancy()))
+			lines = append(lines, line)
 		}
 	}
 	if inner+6 > width {
@@ -98,22 +130,35 @@ func renderBox(groups [][]Line, width int) (string, bool) {
 	bar := strings.Repeat("─", inner+4)
 	var out strings.Builder
 	out.WriteString("╭" + bar + "╮\n")
-	firstGroup := true
-	for _, group := range groups {
-		if len(group) == 0 {
-			continue
-		}
-		if !firstGroup {
-			out.WriteString("├" + bar + "┤\n")
-		}
-		firstGroup = false
-		for _, line := range group {
-			fancy := line.fancy()
-			out.WriteString("│  " + fancy + strings.Repeat(" ", inner-lipgloss.Width(fancy)) + "  │\n")
-		}
+	for _, line := range lines {
+		fancy := line.fancy()
+		out.WriteString("│  " + fancy + strings.Repeat(" ", inner-lipgloss.Width(fancy)) + "  │\n")
 	}
 	out.WriteString("╰" + bar + "╯\n")
 	return out.String(), true
+}
+
+func wrapLine(value string, width int) []string {
+	if width < 1 || lipgloss.Width(value) <= width {
+		return []string{value}
+	}
+	var lines []string
+	var line strings.Builder
+	lineWidth := 0
+	for _, char := range value {
+		charWidth := lipgloss.Width(string(char))
+		if lineWidth > 0 && lineWidth+charWidth > width {
+			lines = append(lines, line.String())
+			line.Reset()
+			lineWidth = 0
+		}
+		line.WriteRune(char)
+		lineWidth += charWidth
+	}
+	if line.Len() > 0 {
+		lines = append(lines, line.String())
+	}
+	return lines
 }
 
 // Print writes the complete banner with one stdout write under the console lock.

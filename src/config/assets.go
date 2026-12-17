@@ -5,12 +5,90 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
 const maxBrandingAssetSize = 256 << 10
+
+// MigrateBrandingAssets moves legacy configuration-directory assets to dataDir.
+func MigrateBrandingAssets(configDir, dataDir string) error {
+	if strings.TrimSpace(configDir) == "" || strings.TrimSpace(dataDir) == "" {
+		return fmt.Errorf("configuration and data directories are required")
+	}
+	oldDir := filepath.Join(configDir, "assets")
+	newDir := filepath.Join(dataDir, "assets")
+	if filepath.Clean(oldDir) == filepath.Clean(newDir) {
+		return nil
+	}
+	oldInfo, err := os.Lstat(oldDir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect legacy branding assets: %w", err)
+	}
+	if !oldInfo.IsDir() && oldInfo.Mode()&os.ModeSymlink == 0 {
+		return fmt.Errorf("legacy branding assets path is not a directory")
+	}
+	if err := os.MkdirAll(newDir, 0o700); err != nil {
+		return fmt.Errorf("create branding assets directory: %w", err)
+	}
+	if err := os.Chmod(newDir, 0o700); err != nil {
+		return fmt.Errorf("secure branding assets directory: %w", err)
+	}
+	entries, err := os.ReadDir(oldDir)
+	if err != nil {
+		return fmt.Errorf("read legacy branding assets: %w", err)
+	}
+	conflicts := false
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Base(entry.Name()) != entry.Name() {
+			return fmt.Errorf("legacy branding asset %q is not a file", entry.Name())
+		}
+		source := filepath.Join(oldDir, entry.Name())
+		info, err := os.Lstat(source)
+		if err != nil {
+			return fmt.Errorf("inspect legacy branding asset %q: %w", entry.Name(), err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("legacy branding asset %q is not a regular file", entry.Name())
+		}
+		destination := filepath.Join(newDir, entry.Name())
+		if _, err := os.Lstat(destination); err == nil {
+			log.Printf("WARNING: branding asset %s already exists under the data directory; keeping the new copy and leaving the legacy copy at %s", entry.Name(), source)
+			conflicts = true
+			continue
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("inspect data branding asset %q: %w", entry.Name(), err)
+		}
+		data, err := os.ReadFile(source)
+		if err != nil {
+			return fmt.Errorf("read legacy branding asset %q: %w", entry.Name(), err)
+		}
+		if err := writeConfigAtomic(destination, data, 0o600); err != nil {
+			return fmt.Errorf("move legacy branding asset %q: %w", entry.Name(), err)
+		}
+		migrated, err := os.ReadFile(destination)
+		if err != nil {
+			return fmt.Errorf("verify migrated branding asset %q: %w", entry.Name(), err)
+		}
+		if !bytes.Equal(data, migrated) {
+			return fmt.Errorf("verify migrated branding asset %q: content mismatch", entry.Name())
+		}
+		if err := os.Remove(source); err != nil {
+			return fmt.Errorf("remove legacy branding asset %q: %w", entry.Name(), err)
+		}
+	}
+	if !conflicts {
+		if err := os.Remove(oldDir); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove legacy branding assets directory: %w", err)
+		}
+	}
+	return nil
+}
 
 // SaveBrandingAsset writes one supported image into the private assets folder.
 func SaveBrandingAsset(name string, data []byte) error {

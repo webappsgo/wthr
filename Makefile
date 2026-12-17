@@ -37,7 +37,19 @@ INTERNAL_NAME := $(shell awk '/^[[:space:]]*internal_name:/ {print $$2; exit}' I
 ifeq ($(strip $(INTERNAL_NAME)),)
 INTERNAL_NAME := $(PROJECT_NAME)
 endif
-PROJECT_TMP_DIR ?= $(shell printf '%s/%s/%s' "$${TMPDIR:-$$HOME/.local/tmp}" "$(PROJECT_ORG)" "$(INTERNAL_NAME)")
+TMP_ROOT ?= $(if $(strip $(TMPDIR)),$(TMPDIR),$(HOME)/.local/tmp)
+PROJECT_TMP_DIR ?= $(TMP_ROOT)/$(PROJECT_ORG)/$(INTERNAL_NAME)
+PROJECT_TMP_DIR := $(abspath $(PROJECT_TMP_DIR))
+PROJECT_ROOT := $(abspath $(CURDIR))
+ifneq ($(filter $(PROJECT_ROOT) $(PROJECT_ROOT)/%,$(PROJECT_TMP_DIR)),)
+$(error PROJECT_TMP_DIR must be outside the project checkout)
+endif
+ifneq ($(notdir $(PROJECT_TMP_DIR)),$(INTERNAL_NAME))
+$(error PROJECT_TMP_DIR must end in the project internal name $(INTERNAL_NAME))
+endif
+ifneq ($(notdir $(patsubst %/,%,$(dir $(PROJECT_TMP_DIR)))),$(PROJECT_ORG))
+$(error PROJECT_TMP_DIR parent must be the project organization $(PROJECT_ORG))
+endif
 # Go caches and outputs stay under the project's stable temporary root.
 GO_CACHE ?= $(PROJECT_TMP_DIR)/go/mod
 GO_BUILD ?= $(PROJECT_TMP_DIR)/go/build
@@ -54,6 +66,7 @@ REGISTRY ?= ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
 DOCKER_MEM  ?= 8g
 DOCKER_CPUS ?= 2
 DOCKER_TIMEOUT ?= 3600
+GO_TEST_PARALLELISM ?= 2
 
 # Every Go toolchain run shares these bounded resource and lifetime options.
 GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
@@ -78,11 +91,11 @@ GO_DOCKER := $(GO_DOCKER_RUN) casjaysdev/go:latest
 # =============================================================================
 # BUILD - Debug binaries for all platforms (via Docker with cached modules)
 # =============================================================================
-build:
-	@mkdir -p $(BINDIR) $(GO_CACHE) $(GO_BUILD)
+build: clean
+	@umask 077; mkdir -p $(BINDIR) $(GO_CACHE) $(GO_BUILD)
 	@echo "Building debug binaries, version $(VERSION)..."
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" casjaysdev/go:latest sh -c ' \
-		set -e; go mod tidy; go mod download; mkdir -p "$$PROJECT_TMP_DIR/runs"; API_RUN=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/wthr-build-XXXXXX"); cleanup_api() { if [ -n "$$API_RUN" ] && [ -d "$$API_RUN" ]; then rm -r -- "$$API_RUN"; fi; }; trap cleanup_api EXIT; mkdir "$$API_RUN/generated-api"; go run ./src/swagger/generate --output-dir "$$API_RUN/generated-api"; cmp src/swagger/openapi.json "$$API_RUN/generated-api/openapi.json"; cmp src/graphql/schema.graphql "$$API_RUN/generated-api/schema.graphql"; \
+		umask 077; set -e; go mod tidy; go mod download; mkdir -p "$$PROJECT_TMP_DIR/runs"; API_RUN=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); cleanup_api() { if [ -n "$$API_RUN" ] && [ -d "$$API_RUN" ]; then rm -r -- "$$API_RUN"; fi; }; trap cleanup_api EXIT; mkdir "$$API_RUN/generated-api"; go run ./src/swagger/generate --output-dir "$$API_RUN/generated-api"; cmp src/swagger/openapi.json "$$API_RUN/generated-api/openapi.json"; cmp src/graphql/schema.graphql "$$API_RUN/generated-api/schema.graphql"; \
 		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME) ./src; \
 		if [ -d src/client ]; then GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-cli ./src/client; fi; \
 		for platform in $(PLATFORMS); do \
@@ -99,11 +112,11 @@ build:
 # =============================================================================
 # Builds only; CI/CD owns tags and publishing.
 release:
-	@mkdir -p $(RELDIR) $(GO_CACHE) $(GO_BUILD)
+	@umask 077; mkdir -p $(RELDIR) $(GO_CACHE) $(GO_BUILD)
 	@find $(RELDIR) -mindepth 1 -maxdepth 1 -exec rm -r -- {} +
 	@echo "Building production binaries, version $(VERSION)..."
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" casjaysdev/go:latest sh -c ' \
-		set -e; go mod tidy; go mod download; mkdir -p "$$PROJECT_TMP_DIR/runs"; API_RUN=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/wthr-release-XXXXXX"); cleanup_api() { if [ -n "$$API_RUN" ] && [ -d "$$API_RUN" ]; then rm -r -- "$$API_RUN"; fi; }; trap cleanup_api EXIT; mkdir "$$API_RUN/generated-api"; go run ./src/swagger/generate --output-dir "$$API_RUN/generated-api"; cmp src/swagger/openapi.json "$$API_RUN/generated-api/openapi.json"; cmp src/graphql/schema.graphql "$$API_RUN/generated-api/schema.graphql"; \
+		umask 077; set -e; go mod tidy; go mod download; mkdir -p "$$PROJECT_TMP_DIR/runs"; API_RUN=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); cleanup_api() { if [ -n "$$API_RUN" ] && [ -d "$$API_RUN" ]; then rm -r -- "$$API_RUN"; fi; }; trap cleanup_api EXIT; mkdir "$$API_RUN/generated-api"; go run ./src/swagger/generate --output-dir "$$API_RUN/generated-api"; cmp src/swagger/openapi.json "$$API_RUN/generated-api/openapi.json"; cmp src/graphql/schema.graphql "$$API_RUN/generated-api/schema.graphql"; \
 		for platform in $(PLATFORMS); do \
 			OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; \
 			if [ "$$OS" = "windows" ]; then EXT=".exe"; fi; \
@@ -137,10 +150,13 @@ docker:
 		--build-arg BUILD_DATE="$(BUILD_DATE)" \
 		--build-arg BUILD_EPOCH="$(BUILD_EPOCH)" \
 		--build-arg COMMIT_ID="$(COMMIT_ID)" \
+		--build-arg PROJECT_ORG="$(PROJECT_ORG)" \
+		--build-arg INTERNAL_NAME="$(INTERNAL_NAME)" \
 		--build-arg OFFICIAL_SITE="$(OFFICIAL_SITE)" \
 		-t $(REGISTRY):$(VERSION) \
 		-t $(REGISTRY):latest \
 		.
+	@PROJECT_TMP_DIR="$(PROJECT_TMP_DIR)" ./tests/image.sh "$(REGISTRY):$(VERSION)"
 
 	@echo "Docker build complete: $(REGISTRY):$(VERSION)"
 
@@ -148,14 +164,14 @@ docker:
 # TEST - Run all tests with coverage enforcement (via Docker)
 # =============================================================================
 test:
-	@mkdir -p $(GO_CACHE) $(GO_BUILD) $(PROJECT_TMP_DIR)/runs
+	@umask 077; mkdir -p $(GO_CACHE) $(GO_BUILD) $(PROJECT_TMP_DIR)/runs
 	@echo "Running tests with coverage..."
 	@set -eu; \
 	NETWORK="$(PROJECT_NAME)-test-$$(tr -dc 'a-z0-9' </dev/urandom | head -c8)"; \
 	docker network create "$$NETWORK" >/dev/null; \
 	trap 'docker network rm "$$NETWORK" >/dev/null 2>&1 || true' EXIT INT TERM; \
 	$(GO_DOCKER_RUN) --network "$$NETWORK" casjaysdev/go:latest sh -c ' \
-		set -e; \
+		umask 077; set -e; \
 		mkdir -p "$$PROJECT_TMP_DIR/runs"; \
 		COVDIR=; \
 		cleanup() { if [ -n "$$COVDIR" ] && [ -d "$$COVDIR" ]; then rm -r -- "$$COVDIR"; fi; }; \
@@ -169,14 +185,14 @@ test:
 		go mod download; go vet ./...; staticcheck ./...; GOMEMLIMIT=4GiB govulncheck ./...; \
 		if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh; shfmt -d -i 2 -ci tests/*.sh; fi; \
 		echo "Running unit tests, including the pure-Go embedded CSS architecture lint gate..."; \
-		TMPDIR="$$COVDIR" go test -p 1 -timeout 30m -v -cover ./... -args -test.gocoverdir="$$COVDIR/data"; \
+		TMPDIR="$$COVDIR" go test -p $(GO_TEST_PARALLELISM) -timeout 30m -cover ./... -args -test.gocoverdir="$$COVDIR/data"; \
 		go tool covdata textfmt -i="$$COVDIR/data" -o="$$COVDIR/coverage.out"; \
 		COVERAGE=$$(go tool cover -func="$$COVDIR/coverage.out" | awk "/^total:/ {print \$$3}" | sed "s/%//"); \
 		echo "Coverage: $$COVERAGE%"; \
 		if [ "$$(awk -v c="$$COVERAGE" "BEGIN {print (c < 60)}")" = "1" ]; then echo "ERROR: Coverage is $$COVERAGE%, must be >= 60%" >&2; exit 1; fi; \
 		echo "Tests complete - Coverage: $$COVERAGE% (>= 60% required)"'
 	@echo "Running the binary checks (start, --help, --version, CLI)..."
-	@./tests/run_tests.sh
+	@VERSION="$(VERSION)" ./tests/run_tests.sh
 
 # =============================================================================
 # CLEAN - Remove build artifacts

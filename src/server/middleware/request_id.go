@@ -10,7 +10,7 @@ import (
 )
 
 // RequestID middleware generates or extracts a unique request ID for each HTTP request
-// Per TEMPLATE.md requirements:
+// Per AI.md requirements:
 // - Generates UUID v4 if no ID provided
 // - Checks multiple header variants (X-Request-ID, X-Request-Id, X-Correlation-ID, etc.)
 // - Sets request ID in context for logging

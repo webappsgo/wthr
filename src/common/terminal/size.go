@@ -1,4 +1,4 @@
-// Package terminal provides shared terminal size detection per AI.md PART 7.
+// Package terminal provides shared terminal size detection per AI.md requirements.
 package terminal
 
 import (
@@ -8,7 +8,7 @@ import (
 )
 
 // SizeMode categorises terminal dimensions into named breakpoints.
-// Per AI.md PART 7 — used by server banner, TUI, and CLI output.
+// Per AI.md requirements — used by server banner, TUI, and CLI output.
 type SizeMode int
 
 const (

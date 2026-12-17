@@ -1,4 +1,4 @@
-// Tests for the AI.md PART 19 resilience behaviors: panic isolation, the
+// Tests for the AI.md requirements resilience behaviors: panic isolation, the
 // retry policy (max_retries 3 with 5m/10m/20m backoff) and startup catch-up of
 // occurrences missed inside catch_up_window.
 package scheduler

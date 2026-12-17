@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611241200-git
+##@Version           :  202612150807-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
-# @@License          :  WTFPL
+# @@License          :  MIT
 # @@ReadME           :  {scriptname --help | README.md}
 # @@Copyright        :  Copyright: (c) 2026 Jason Hempstead, Casjays Developments
 # @@Created          :  Tuesday, November 24, 2026 12:00 EST
@@ -20,7 +20,9 @@
 # - - - - - - - - - - - - - - - - - - - - - - - -
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - -
-set -euo pipefail
+VERSION="202612150807-git"
+: "$VERSION"
+set -eo pipefail
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "ERROR: docker not found. Install Docker to run the browser E2E suite." >&2
@@ -44,11 +46,13 @@ GO_BUILD="${GO_BUILD:-$PROJECT_TMP_DIR/go/build}"
 mkdir -p "$PROJECT_TMP_DIR/runs" "$GO_CACHE" "$GO_BUILD"
 BUILD_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
 BUILD_DIR=$(cd -- "$BUILD_DIR" && pwd)
-chmod 0700 "$BUILD_DIR"
-BUILD_RUN_ID="${BUILD_DIR##*/}"
-CONTAINER_PROJECT_TMP="/tmp/${PROJECTORG}/${BUILD_RUN_ID}"
+chmod 0711 "$BUILD_DIR"
+CONTAINER_PROJECT_TMP=/e2e/runtime
 mkdir -p "$BUILD_DIR/artifacts"
 chmod 0711 "$BUILD_DIR/artifacts"
+mkdir -p "$BUILD_DIR/runtime"/{config,data,db,cache,log,backup,runs}
+chmod 0711 "$BUILD_DIR/runtime" "$BUILD_DIR/runtime/runs"
+chmod 0777 "$BUILD_DIR/runtime"/{config,data,db,cache,log,backup}
 
 NETWORK_NAME="${PROJECTNAME}-$(__new_suffix)"
 BROWSER_CONTAINER="${PROJECTNAME}-$(__new_suffix)"
@@ -106,7 +110,7 @@ timeout -k 30 "$WTHR_E2E_TIMEOUT" docker run --rm --no-healthcheck \
   --ip="$TEST_IP" \
   --memory=4g --cpus=2 --cpu-shares=512 \
   -v "$PWD:/app:ro" \
-  -v "$BUILD_DIR:$CONTAINER_PROJECT_TMP" \
+  -v "$BUILD_DIR:/e2e" \
   -v "$GO_CACHE:/usr/local/share/go/pkg/mod" \
   -v "$GO_BUILD:/usr/local/share/go/cache" \
   -w /app \
@@ -114,13 +118,15 @@ timeout -k 30 "$WTHR_E2E_TIMEOUT" docker run --rm --no-healthcheck \
   -e GOFLAGS=-buildvcs=false \
   -e "PROJECT_ORG=$PROJECTORG" \
   -e "INTERNAL_NAME=$INTERNAL_NAME" \
+  -e "PROJECT_TMP_DIR=$CONTAINER_PROJECT_TMP" \
+  -e "TMPDIR=$CONTAINER_PROJECT_TMP" \
   -e "CONFIG_DIR=$CONTAINER_PROJECT_TMP/config" \
   -e "DATA_DIR=$CONTAINER_PROJECT_TMP/data" \
   -e "DATABASE_DIR=$CONTAINER_PROJECT_TMP/db" \
   -e "CACHE_DIR=$CONTAINER_PROJECT_TMP/cache" \
   -e "LOG_DIR=$CONTAINER_PROJECT_TMP/log" \
   -e "BACKUP_DIR=$CONTAINER_PROJECT_TMP/backup" \
-  -e "WTHR_E2E_SERVER_BINARY=$CONTAINER_PROJECT_TMP/artifacts/$PROJECTNAME" \
+  -e "WTHR_E2E_SERVER_BINARY=/e2e/artifacts/$PROJECTNAME" \
   -e "WTHR_E2E_SERVER_PORT=64127" \
   -e "WTHR_E2E_BASE_URL=http://localhost:64127" \
   -e "WTHR_E2E_CHROME_WS_URL=ws://$BROWSER_IP:9222" \
@@ -129,7 +135,7 @@ timeout -k 30 "$WTHR_E2E_TIMEOUT" docker run --rm --no-healthcheck \
   -e "WTHR_E2E_LAYOUT_WIDTH=$WTHR_E2E_LAYOUT_WIDTH" \
   -e "WTHR_E2E_ADMIN_PATHS=$WTHR_E2E_ADMIN_PATHS" \
   casjaysdev/go:latest sh -c "set -e; \
-    go build -trimpath -ldflags '-s -w' -o $CONTAINER_PROJECT_TMP/artifacts/$PROJECTNAME ./src; \
+    go build -trimpath -ldflags '-s -w' -o \$WTHR_E2E_SERVER_BINARY ./src; \
     go test -v -tags e2e -count=1 -timeout=50m -run \"$WTHR_E2E_TEST_FILTER\" ./tests/e2e/..."
 
 echo "E2E suite completed successfully"

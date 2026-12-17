@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -20,10 +22,7 @@ type TwoFactorHandler struct {
 	DB *database.Store
 }
 
-type TwoFactorStatusResponse struct {
-	Enabled           bool `json:"enabled"`
-	RecoveryKeysCount int  `json:"recovery_keys_count"`
-}
+type TwoFactorStatusResponse = route.UserTwoFactorStatusResponse
 
 type TwoFactorSetupResponse struct {
 	Secret    string `json:"secret"`
@@ -225,11 +224,7 @@ func (h *TwoFactorHandler) GetTwoFactorStatus(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":                  true,
-		"enabled":             status.Enabled,
-		"recovery_keys_count": status.RecoveryKeysCount,
-	})
+	RespondSuccessData(w, r, *status)
 }
 
 // ShowSecurityPage renders the security settings page
@@ -258,12 +253,13 @@ func (h *TwoFactorHandler) ShowSecurityPage(w http.ResponseWriter, r *http.Reque
 	}
 
 	NegotiateResponse(w, r, "page/user/security.tmpl", map[string]interface{}{
-		"title":             Translate(r, "user.security_settings"),
-		"user":              user,
-		"recoveryKeysCount": recoveryKeysCount,
-		"passkeys":          passkeys,
-		"hasPasskeys":       hasActivePasskeys,
-		"flash":             TakeFlash(w, r),
+		"title":                    Translate(r, "user.security_settings"),
+		"user":                     user,
+		"recoveryKeysCount":        recoveryKeysCount,
+		"passkeys":                 passkeys,
+		"hasPasskeys":              hasActivePasskeys,
+		"passkeysHostnameRequired": passkeyHostnameRequired(r),
+		"flash":                    TakeFlash(w, r),
 	})
 }
 
@@ -402,7 +398,7 @@ func (h *TwoFactorHandler) RegenerateRecoveryKeysForm(w http.ResponseWriter, r *
 func (h *TwoFactorHandler) renderTwoFactorForm(w http.ResponseWriter, r *http.Request, setup *TwoFactorSetupResponse, recoveryKeys []string, acknowledgementID string, errorMessage string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	middleware.RenderHTML(w, r, http.StatusOK, "page/user/twofa_setup.tmpl", util.TemplateData(r, map[string]interface{}{
+	middleware.RenderHTML(w, r, http.StatusOK, "page/user/twofa_setup.tmpl", PublicTemplateData(r, map[string]interface{}{
 		"title":              Translate(r, "security.enable_2fa"),
 		"page":               "security",
 		"setup":              setup,
@@ -419,10 +415,8 @@ func (h *TwoFactorHandler) StartTwoFactorSetup(w http.ResponseWriter, r *http.Re
 		Unauthorized(w, r, Translate(r, "errors.admin.admins.not_authenticated"))
 		return
 	}
-	var req struct {
-		CurrentPassword string `json:"current_password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.CurrentPassword) == "" {
+	var req route.UserTOTPSetupRequest
+	if !decodeUserSecurityJSON(w, r, &req) || strings.TrimSpace(req.CurrentPassword) == "" {
 		BadRequest(w, r, Translate(r, "errors.notifications.channels.invalid_request"))
 		return
 	}
@@ -435,7 +429,7 @@ func (h *TwoFactorHandler) StartTwoFactorSetup(w http.ResponseWriter, r *http.Re
 		BadRequest(w, r, Translate(r, "errors.twofa.failed_to_prepare_setup"))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"status": "pending_setup", "secret": setup.Secret, "qr_code": setup.QRCode, "manual_url": setup.ManualURL, "account": setup.Account, "issuer": setup.Issuer})
+	RespondSuccessData(w, r, route.UserTOTPSetupResponse{Status: "pending_setup", Secret: setup.Secret, QRCode: setup.QRCode})
 }
 
 // EnableTwoFactor verifies the server-side pending TOTP setup and returns recovery keys once.
@@ -450,9 +444,7 @@ func (h *TwoFactorHandler) StartTwoFactorSetup(w http.ResponseWriter, r *http.Re
 // @Failure 401 {object} map[string]interface{} "Not authenticated"
 // @Failure 409 {object} map[string]interface{} "No pending TOTP setup"
 // @Router /api/v1/users/security/2fa/verify [post]
-type Enable2FARequest struct {
-	Code string `json:"code"`
-}
+type Enable2FARequest = route.UserTOTPVerifyRequest
 
 func (h *TwoFactorHandler) EnableTwoFactor(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetCurrentUser(r)
@@ -463,7 +455,7 @@ func (h *TwoFactorHandler) EnableTwoFactor(w http.ResponseWriter, r *http.Reques
 
 	var req Enable2FARequest
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Code) == "" {
+	if !decodeUserSecurityJSON(w, r, &req) || strings.TrimSpace(req.Code) == "" {
 		BadRequest(w, r, Translate(r, "errors.notifications.channels.invalid_request"))
 		return
 	}
@@ -482,11 +474,7 @@ func (h *TwoFactorHandler) EnableTwoFactor(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"status":             "pending_ack",
-		"recovery_keys":      response.RecoveryKeys,
-		"acknowledgement_id": response.AcknowledgementID,
-	})
+	RespondSuccessData(w, r, route.UserTOTPVerifyResponse{Status: "pending_ack", RecoveryKeys: response.RecoveryKeys, AcknowledgementID: response.AcknowledgementID})
 }
 
 // DisableTwoFactor disables TOTP after the current password and exactly one second-factor proof.
@@ -508,17 +496,13 @@ func (h *TwoFactorHandler) DisableTwoFactor(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	var req struct {
-		CurrentPassword string `json:"current_password"`
-		TOTPCode        string `json:"totp_code"`
-		RecoveryKey     string `json:"recovery_key"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.CurrentPassword == "" {
+	var req route.UserTOTPDisableRequest
+	if !decodeUserSecurityJSON(w, r, &req) || req.CurrentPassword == "" {
 		BadRequest(w, r, Translate(r, "errors.notifications.channels.invalid_request"))
 		return
 	}
 	if (strings.TrimSpace(req.TOTPCode) == "") == (strings.TrimSpace(req.RecoveryKey) == "") {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{"ok": false, "error": "INVALID_SECOND_FACTOR"})
+		writeTranslatedAPIError(w, r, http.StatusUnprocessableEntity, "errors.twofa.invalid_verification_code")
 		return
 	}
 	if err := h.disableCurrentUserTwoFactor(user, req.CurrentPassword, req.TOTPCode, req.RecoveryKey); err != nil {
@@ -533,7 +517,7 @@ func (h *TwoFactorHandler) DisableTwoFactor(w http.ResponseWriter, r *http.Reque
 			Unauthorized(w, r, Translate(r, "errors.twofa.invalid_verification_code"))
 			return
 		case "exactly one second-factor proof is required":
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{"ok": false, "error": "INVALID_SECOND_FACTOR"})
+			writeTranslatedAPIError(w, r, http.StatusUnprocessableEntity, "errors.twofa.invalid_verification_code")
 			return
 		default:
 			log.Printf("twofa disable error: %v", err)
@@ -542,9 +526,7 @@ func (h *TwoFactorHandler) DisableTwoFactor(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.twofa.two_factor_authentication_disabled_successfully"),
-	})
+	RespondSuccessData(w, r, route.UserTOTPDisableResponse{})
 }
 
 // RegenerateRecoveryKeys generates new recovery keys for a user
@@ -566,35 +548,57 @@ func (h *TwoFactorHandler) RegenerateRecoveryKeys(w http.ResponseWriter, r *http
 		return
 	}
 
-	var req struct {
-		CurrentPassword string `json:"current_password"`
-		TOTPCode        string `json:"totp_code"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.CurrentPassword == "" || (user.TwoFactorEnabled && req.TOTPCode == "") {
+	var req route.UserRecoveryRegenerateRequest
+	if !decodeUserSecurityJSON(w, r, &req) || strings.TrimSpace(req.CurrentPassword) == "" {
 		BadRequest(w, r, Translate(r, "errors.notifications.channels.invalid_request"))
 		return
 	}
-	response, err := h.regenerateCurrentUserRecoveryKeys(user, req.CurrentPassword, req.TOTPCode)
+	if !(&model.UserModel{Store: h.DB}).CheckPassword(user, req.CurrentPassword) {
+		Unauthorized(w, r, Translate(r, "errors.twofa.invalid_password"))
+		return
+	}
+	if user.TwoFactorEnabled {
+		if strings.TrimSpace(req.TOTPCode) == "" || req.ChallengeID != "" || len(req.Credential) != 0 {
+			BadRequest(w, r, Translate(r, "errors.notifications.channels.invalid_request"))
+			return
+		}
+		if err := h.verifyCurrentUserTwoFactorCode(user, req.TOTPCode); err != nil {
+			Unauthorized(w, r, Translate(r, "errors.twofa.invalid_verification_code"))
+			return
+		}
+	} else {
+		hasPasskeys, err := (&model.UserPasskeyModel{Store: h.DB}).HasPasskeys(user.ID)
+		if err != nil {
+			InternalError(w, r, Translate(r, "errors.twofa.failed_to_regenerate_recovery_keys"))
+			return
+		}
+		if hasPasskeys {
+			_, binding, identityOK := privacyIdentity(r)
+			factor := &privacySecondFactor{Type: "passkey", ChallengeID: req.ChallengeID, Proof: req.Credential}
+			if strings.TrimSpace(req.TOTPCode) != "" || !identityOK || !(&PrivacyRequestHandler{Users: h.DB}).verifyPrivacySecondFactor(r, user, binding, factor) {
+				privacyReauthFailure(w, r)
+				return
+			}
+		} else if req.TOTPCode != "" || req.ChallengeID != "" || len(req.Credential) != 0 {
+			BadRequest(w, r, Translate(r, "errors.notifications.channels.invalid_request"))
+			return
+		}
+	}
+	keys, err := (&model.RecoveryKeyModel{Store: h.DB}).GenerateRecoveryKeys(int(user.ID))
 	if err != nil {
-		if err.Error() == "two-factor authentication is not enabled" {
-			BadRequest(w, r, Translate(r, "errors.twofa.two_factor_authentication_is_not_enabled"))
-			return
-		}
-		if err.Error() == "invalid verification code" {
-			BadRequest(w, r, Translate(r, "errors.twofa.invalid_verification_code"))
-			return
-		}
-		if err.Error() == "invalid password" {
-			Unauthorized(w, r, Translate(r, "errors.twofa.invalid_password"))
-			return
-		}
 		log.Printf("twofa regenerate recovery keys error: %v", err)
 		InternalError(w, r, Translate(r, "errors.twofa.failed_to_regenerate_recovery_keys"))
 		return
 	}
+	RespondSuccessData(w, r, route.UserRecoveryKeysResponse{Message: Translate(r, "success.twofa.recovery_keys_regenerated_successfully"), RecoveryKeys: keys})
+}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message":       Translate(r, "success.twofa.recovery_keys_regenerated_successfully"),
-		"recovery_keys": response.RecoveryKeys,
-	})
+func decodeUserSecurityJSON(w http.ResponseWriter, r *http.Request, destination interface{}) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
+		return false
+	}
+	var trailing interface{}
+	return decoder.Decode(&trailing) == io.EOF
 }

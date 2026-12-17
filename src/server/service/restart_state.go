@@ -10,16 +10,22 @@ import (
 )
 
 // runtimeSettings holds the values the running process bound at startup. Per
-// AI.md PART 0 these are the only settings a live config reload cannot apply,
+// AI.md requirements these are the only settings a live config reload cannot apply,
 // so a change to any of them marks the process as needing a restart.
 type runtimeSettings struct {
-	address   string
-	port      string
-	daemonize bool
-	pidFile   interface{}
-	ssl       config.SSLConfig
-	database  config.DatabaseConfig
-	tor       config.TorConfig
+	address    string
+	port       string
+	daemonize  bool
+	pidFile    interface{}
+	ssl        config.SSLConfig
+	database   config.DatabaseConfig
+	configDir  string
+	dataDir    string
+	cacheDir   string
+	logDir     string
+	backupDir  string
+	auditFile  string
+	auditGroup string
 }
 
 var (
@@ -29,15 +35,55 @@ var (
 )
 
 func settingsFromConfig(cfg *config.AppConfig) runtimeSettings {
+	configDir := firstNonEmpty(cfg.Runtime.CLI.ConfigDir, runtimePath(cfg, "config"))
+	dataDir := firstNonEmpty(cfg.Runtime.CLI.DataDir, runtimePath(cfg, "data"))
+	cacheDir := firstNonEmpty(cfg.Runtime.CLI.CacheDir, runtimePath(cfg, "cache"))
+	logDir := firstNonEmpty(cfg.Runtime.CLI.LogDir, runtimePath(cfg, "log"))
+	backupDir := firstNonEmpty(cfg.Runtime.CLI.BackupDir, runtimePath(cfg, "backup"))
 	return runtimeSettings{
-		address:   cfg.Server.Address,
-		port:      fmt.Sprint(cfg.Server.Port),
-		daemonize: cfg.Server.Daemonize,
-		pidFile:   cfg.Server.PIDFile,
-		ssl:       cfg.Server.SSL,
-		database:  cfg.Server.Database,
-		tor:       cfg.Server.Tor,
+		address:    cfg.Server.Address,
+		port:       fmt.Sprint(cfg.Server.Port),
+		daemonize:  cfg.Server.Daemonize,
+		pidFile:    cfg.Server.PIDFile,
+		ssl:        cfg.Server.SSL,
+		database:   cfg.Server.Database,
+		configDir:  configDir,
+		dataDir:    dataDir,
+		cacheDir:   cacheDir,
+		logDir:     logDir,
+		backupDir:  backupDir,
+		auditFile:  cfg.Server.Logs.Audit.Filename,
+		auditGroup: cfg.Server.Logs.Audit.Group,
 	}
+}
+
+func runtimePath(cfg *config.AppConfig, name string) string {
+	if cfg.Runtime.Paths == nil {
+		return ""
+	}
+	switch name {
+	case "config":
+		return cfg.Runtime.Paths.Config
+	case "data":
+		return cfg.Runtime.Paths.Data
+	case "cache":
+		return cfg.Runtime.Paths.Cache
+	case "log":
+		return cfg.Runtime.Paths.Log
+	case "backup":
+		return cfg.Runtime.Paths.Backup
+	default:
+		return ""
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // RecordBootSettings captures the restart-required settings the process
@@ -88,10 +134,28 @@ func EvaluateRestartRequired(cfg *config.AppConfig) {
 		reasons["server.ssl.*"] = struct{}{}
 	}
 	if !reflect.DeepEqual(current.database, bootSettings.database) {
-		reasons["server.database.*"] = struct{}{}
+		reasons["db.*"] = struct{}{}
 	}
-	if !reflect.DeepEqual(current.tor, bootSettings.tor) {
-		reasons["server.tor.*"] = struct{}{}
+	if current.configDir != bootSettings.configDir {
+		reasons["config.dir"] = struct{}{}
+	}
+	if current.dataDir != bootSettings.dataDir {
+		reasons["data.dir"] = struct{}{}
+	}
+	if current.cacheDir != bootSettings.cacheDir {
+		reasons["cache.dir"] = struct{}{}
+	}
+	if current.logDir != bootSettings.logDir {
+		reasons["log.dir"] = struct{}{}
+	}
+	if current.backupDir != bootSettings.backupDir {
+		reasons["backup.dir"] = struct{}{}
+	}
+	if current.auditFile != bootSettings.auditFile {
+		reasons["log.audit.file"] = struct{}{}
+	}
+	if current.auditGroup != bootSettings.auditGroup {
+		reasons["log.audit.group"] = struct{}{}
 	}
 
 	restartReasons = restartReasons[:0]
@@ -102,7 +166,7 @@ func EvaluateRestartRequired(cfg *config.AppConfig) {
 }
 
 // GetRestartRequired reports whether a restart is pending and which settings
-// caused it, for AI.md PART 13 pending_restart/restart_reason.
+// caused it, for AI.md requirements pending_restart/restart_reason.
 func GetRestartRequired() (bool, []string) {
 	restartStateMu.RLock()
 	defer restartStateMu.RUnlock()

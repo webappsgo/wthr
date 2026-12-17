@@ -1,67 +1,26 @@
-{{define "admin/admin_metrics.tmpl"}}
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
-    <div class="content-header">
-        <header class="page-header"><h1 class="page-title">📊 {{t $lang "admin.metrics.title"}}</h1></header>
-    </div>
+{{- $api := .admin_api_path -}}
+<header class="page-header"><h1 class="page-title">📊 {{t $lang "admin.metrics.title"}}</h1></header>
+{{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
     {{if .flash}}<p class="flash-alert flash-{{.flash.Kind}}" role="status" aria-live="polite">{{t $lang .flash.Key}}</p>{{end}}
-    <noscript>
-        <section class="section-card" aria-labelledby="metrics-no-script-heading">
-            <h2 id="metrics-no-script-heading">{{t $lang "admin.metrics.title"}}</h2>
-            <p>{{t $lang "admin.metrics.export_formats_heading"}}</p>
-            <ul>
-                <li><a href="{{.admin_path}}/metrics/list">{{t $lang "admin.metrics.tab_registered"}}</a></li>
-                <li><a href="{{.admin_path}}/metrics/export">{{t $lang "admin.metrics.export_prometheus_action"}}</a></li>
-                <li><a href="{{.admin_path}}/metrics/export?format=json">{{t $lang "admin.metrics.export_json_action"}}</a></li>
-                <li><a href="{{.admin_path}}/metrics/export?format=openmetrics">{{t $lang "admin.metrics.export_openmetrics_action"}}</a></li>
-            </ul>
-        </section>
-    </noscript>
-
-    <div class="admin-page-container admin-page-container--wide">
+    <div class="stack">
         <div class="admin-alert admin-alert-success" id="successAlert" role="status" aria-live="polite" hidden></div>
         <div class="admin-alert admin-alert-error" id="errorAlert" role="alert" aria-live="assertive" hidden></div>
 
-        <!-- Live registry statistics -->
-        <div class="admin-page-card">
-            <h2 class="admin-page-card-title">📈 {{t $lang "admin.metrics.current_heading"}}</h2>
-            <div class="stats-grid">
-                <div class="stat-box">
-                    <div class="stat-value" id="totalMetrics">0</div>
-                    <div class="stat-label">{{t $lang "admin.metrics.total_label"}}</div>
-                </div>
-                <div class="stat-box">
-                    <div class="stat-value" id="seriesMetrics">0</div>
-                    <div class="stat-label">{{t $lang "admin.metrics.series_label"}}</div>
-                </div>
-                <div class="stat-box">
-                    <div class="stat-value" id="exportFormats">3</div>
-                    <div class="stat-label">{{t $lang "admin.metrics.export_formats_label"}}</div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Tabs -->
-        <div class="admin-tabs" role="tablist" aria-label="{{t $lang "admin.metrics.title"}}">
-            <button type="button" class="admin-tab" id="tab-settings" role="tab" aria-controls="settings" aria-selected="true" tabindex="0" data-tab="settings">{{t $lang "admin.metrics.tab_settings"}}</button>
-            <button type="button" class="admin-tab" id="tab-registered" role="tab" aria-controls="registered" aria-selected="false" tabindex="-1" data-tab="registered">{{t $lang "admin.metrics.tab_registered"}}</button>
-            <button type="button" class="admin-tab" id="tab-export" role="tab" aria-controls="export" aria-selected="false" tabindex="-1" data-tab="export">{{t $lang "admin.metrics.tab_export"}}</button>
-        </div>
-
         <!-- Settings Tab -->
-        <div class="admin-tab-content" id="settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0">
+        <div class="stack">
             <div class="metrics-grid">
-                <div class="admin-page-card">
-                    <h2 class="admin-page-card-title">⚙️ {{t $lang "admin.metrics.prometheus_config_heading"}}</h2>
-                    <form id="prometheusForm" method="post" action="{{.admin_path}}/metrics"
+                <div class="section-card">
+                    <h2 class="section-card-title">⚙️ {{t $lang "admin.metrics.prometheus_config_heading"}}</h2>
+                    <form id="prometheusForm" method="post" action="{{path (printf "%s/metrics" .admin_path)}}"
                           data-msg-saved="{{t $lang "admin.common.settings_saved"}}"
                           data-msg-error="{{t $lang "admin.common.settings_save_error"}}">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <div class="form-group">
                             <label class="form-group-label">
-                            <input type="checkbox" id="metricsEnabled" name="enabled" value="true" {{if .metrics_enabled}}checked{{end}} class="input">
+                            <input type="hidden" name="metrics.enabled" value="0"><input type="checkbox" id="metricsEnabled" name="metrics.enabled" value="1" {{if .metrics_enabled}}checked{{end}} class="input">
                                 {{t $lang "admin.metrics.enable_prometheus_label"}}
                             </label>
                             <small class="form-group-help">{{t $lang "admin.metrics.enable_prometheus_hint"}}</small>
@@ -69,7 +28,7 @@
 
                         <div class="form-group">
                             <label class="form-group-label">
-                                <input type="checkbox" id="rootAliasEnabled" name="root_alias_enabled" value="true" {{if .metrics_root_alias_enabled}}checked{{end}} class="input">
+                                <input type="hidden" name="metrics.root.enabled" value="0"><input type="checkbox" id="rootAliasEnabled" name="metrics.root.enabled" value="1" {{if .metrics_root_alias_enabled}}checked{{end}} class="input">
                                 {{t $lang "admin.metrics.root_alias_label"}}
                             </label>
                             <small class="form-group-help">{{t $lang "admin.metrics.root_alias_hint"}}</small>
@@ -77,26 +36,61 @@
 
                         <div class="form-group">
                             <label class="form-group-label">
-                                <input type="checkbox" id="includeSystem" name="include_system" value="true" {{if .metrics_include_system}}checked{{end}} class="input">
+                                <input type="hidden" name="metrics.include_system" value="0"><input type="checkbox" id="includeSystem" name="metrics.include_system" value="1" {{if .metrics_include_system}}checked{{end}} class="input">
                                 {{t $lang "admin.metrics.include_system_label"}}
                             </label>
                         </div>
 
                         <div class="form-group">
                             <label class="form-group-label">
-                                <input type="checkbox" id="includeRuntime" name="include_runtime" value="true" {{if .metrics_include_runtime}}checked{{end}} class="input">
+                                <input type="hidden" name="metrics.include_runtime" value="0"><input type="checkbox" id="includeRuntime" name="metrics.include_runtime" value="1" {{if .metrics_include_runtime}}checked{{end}} class="input">
                                 {{t $lang "admin.metrics.include_runtime_label"}}
                             </label>
                         </div>
 
                         <div class="form-group">
                             <label for="lokiMaxEntries" class="form-group-label">{{t $lang "admin.metrics.loki_max_entries_label"}}</label>
-                            <input type="number" id="lokiMaxEntries" name="loki_max_entries" min="1" step="1" value="{{.metrics_loki_max_entries}}" class="input">
+                            <input type="number" id="lokiMaxEntries" name="metrics.loki.max_entries" min="1" step="1" value="{{.metrics_loki_max_entries}}" class="input">
                         </div>
 
                         <div class="form-group">
                             <label for="lokiMaxAge" class="form-group-label">{{t $lang "admin.metrics.loki_max_age_label"}}</label>
-                            <input type="text" id="lokiMaxAge" name="loki_max_age" placeholder="1h" value="{{.metrics_loki_max_age}}" class="input">
+                            <input type="text" id="lokiMaxAge" name="metrics.loki.max_age" placeholder="1h" value="{{.metrics_loki_max_age}}" class="input">
+                        </div>
+
+                        <h3 class="mt-3 mb-2">{{t $lang "admin.metrics.loki_push_heading"}}</h3>
+                        <div class="form-group">
+                            <label class="form-group-label"><input type="hidden" name="metrics.loki.enabled" value="0"><input type="checkbox" name="metrics.loki.enabled" value="1" {{if .metrics_loki_push_enabled}}checked{{end}} class="input"> {{t $lang "admin.metrics.loki_push_enabled_label"}}</label>
+                        </div>
+                        <div class="form-group">
+                            <label for="lokiURL" class="form-group-label">{{t $lang "admin.metrics.loki_url_label"}}</label>
+                            <input type="url" id="lokiURL" name="metrics.loki.url" value="{{.metrics_loki_url}}" placeholder="https://logs.example.com/loki/api/v1/push" class="input">
+                        </div>
+                        <div class="form-group">
+                            <label for="lokiTenant" class="form-group-label">{{t $lang "admin.metrics.loki_tenant_label"}}</label>
+                            <input type="text" id="lokiTenant" name="metrics.loki.tenant" value="{{.metrics_loki_tenant}}" class="input">
+                        </div>
+                        <div class="form-group">
+                            <label for="lokiEnvironment" class="form-group-label">{{t $lang "admin.metrics.loki_environment_label"}}</label>
+                            <input type="text" id="lokiEnvironment" name="metrics.loki.environment" value="{{.metrics_loki_environment}}" class="input">
+                        </div>
+                        <div class="form-group">
+                            <label for="lokiPushToken" class="form-group-label">{{t $lang "admin.metrics.loki_push_token_label"}}</label>
+                            <input type="password" id="lokiPushToken" name="metrics.loki.token.push" autocomplete="new-password" class="input">
+                        </div>
+                        <div class="form-group">
+                            <label for="lokiUsername" class="form-group-label">{{t $lang "admin.metrics.loki_username_label"}}</label>
+                            <input type="text" id="lokiUsername" name="metrics.loki.username" autocomplete="username" class="input">
+                        </div>
+                        <div class="form-group">
+                            <label for="lokiPassword" class="form-group-label">{{t $lang "admin.metrics.loki_password_label"}}</label>
+                            <input type="password" id="lokiPassword" name="metrics.loki.password" autocomplete="new-password" class="input">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-group-label"><input type="hidden" name="metrics.loki.debug" value="0"><input type="checkbox" name="metrics.loki.debug" value="1" {{if .metrics_loki_debug}}checked{{end}} class="input"> {{t $lang "admin.metrics.loki_debug_label"}}</label>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-group-label"><input type="hidden" name="clear_loki_credentials" value="0"><input type="checkbox" name="clear_loki_credentials" value="1" class="input"> {{t $lang "admin.metrics.loki_clear_credentials_label"}}</label>
                         </div>
 
                         <h3 class="mt-3 mb-2">{{t $lang "admin.metrics.tokens_heading"}}</h3>
@@ -104,22 +98,22 @@
 
                         <div class="form-group">
                             <label for="tokenPrometheus" class="form-group-label">{{t $lang "admin.metrics.token_prometheus_label"}}</label>
-                            <input type="password" id="tokenPrometheus" name="token_prometheus" autocomplete="new-password" class="input">
+                            <input type="password" id="tokenPrometheus" name="metrics.prometheus.token" autocomplete="new-password" class="input">
                         </div>
 
                         <div class="form-group">
                             <label for="tokenGrafana" class="form-group-label">{{t $lang "admin.metrics.token_grafana_label"}}</label>
-                            <input type="password" id="tokenGrafana" name="token_grafana" autocomplete="new-password" class="input">
+                            <input type="password" id="tokenGrafana" name="metrics.grafana.token" autocomplete="new-password" class="input">
                         </div>
 
                         <div class="form-group">
                             <label for="tokenLoki" class="form-group-label">{{t $lang "admin.metrics.token_loki_label"}}</label>
-                            <input type="password" id="tokenLoki" name="token_loki" autocomplete="new-password" class="input">
+                            <input type="password" id="tokenLoki" name="metrics.loki.token.pull" autocomplete="new-password" class="input">
                         </div>
 
                         <div class="form-group">
                             <label class="form-group-label">
-                                <input type="checkbox" id="allowUnauthenticated" name="allow_unauthenticated" value="true" {{if .metrics_allow_unauthenticated}}checked{{end}} class="input">
+                                <input type="hidden" name="metrics.allow_unauthenticated" value="0"><input type="checkbox" id="allowUnauthenticated" name="metrics.allow_unauthenticated" value="1" {{if .metrics_allow_unauthenticated}}checked{{end}} class="input">
                                 {{t $lang "admin.metrics.allow_unauthenticated_label"}}
                             </label>
                             <small class="form-group-help">{{t $lang "admin.metrics.allow_unauthenticated_hint"}}</small>
@@ -131,8 +125,8 @@
                     </form>
                 </div>
 
-                <div class="admin-page-card">
-                    <h2 class="admin-page-card-title">🔗 {{t $lang "admin.metrics.integration_heading"}}</h2>
+                <div class="section-card">
+                    <h2 class="section-card-title">🔗 {{t $lang "admin.metrics.integration_heading"}}</h2>
                     <div class="form-group">
                         <label class="form-group-label">{{t $lang "admin.metrics.metrics_endpoint_label"}}</label>
                         <div class="code-block mt-1" id="metricsEndpointDisplay"></div>
@@ -144,7 +138,7 @@
                     </div>
 
                     <div class="btn-group">
-                        <button class="btn btn-success" id="testPrometheusBtn"
+                        <button class="btn btn-primary" id="testPrometheusBtn"
                                 data-msg-success="{{t $lang "admin.metrics.test_success"}}"
                                 data-msg-error="{{t $lang "admin.metrics.test_error"}}">🧪 {{t $lang "admin.metrics.test_endpoint_action"}}</button>
                     </div>
@@ -152,59 +146,24 @@
             </div>
         </div>
 
-        <!-- Registered Metrics Tab -->
-        <div class="admin-tab-content" id="registered" role="tabpanel" aria-labelledby="tab-registered" tabindex="0" hidden>
-            <div class="admin-page-card">
-                <h2 class="admin-page-card-title">📊 {{t $lang "admin.metrics.registered_heading"}}</h2>
-                <div class="table-wrapper">
-                    <div class="table-wrapper"><table class="admin-table data-table">
-                        <thead>
-                            <tr>
-                                <th scope="col">{{t $lang "admin.metrics.col_name"}}</th>
-                                <th scope="col">{{t $lang "admin.metrics.col_type"}}</th>
-                                <th scope="col">{{t $lang "admin.metrics.col_series"}}</th>
-                                <th scope="col">{{t $lang "admin.metrics.col_help"}}</th>
-                            </tr>
-                        </thead>
-                        <tbody id="registeredMetricsBody">
-                            <tr>
-                                <td colspan="4" class="text-center text-muted">{{t $lang "admin.metrics.registered_empty"}}</td>
-                            </tr>
-                        </tbody>
-                    </table></div>
-                </div>
-            </div>
-        </div>
+        <section class="section-card" aria-labelledby="metrics-current-heading">
+            <h2 id="metrics-current-heading" class="section-card-title">{{t $lang "admin.metrics.current_heading"}}</h2>
+            <p><a class="btn btn-secondary" href="{{path (printf "%s/metrics/stats" $api)}}">{{t $lang "admin.metrics.view_statistics_action"}}</a></p>
+        </section>
 
-        <!-- Export Tab -->
-        <div class="admin-tab-content" id="export" role="tabpanel" aria-labelledby="tab-export" tabindex="0" hidden>
-            <div class="metrics-grid">
-                <div class="admin-page-card">
-                    <h2 class="admin-page-card-title">📤 {{t $lang "admin.metrics.export_formats_heading"}}</h2>
-                    <div class="btn-group btn-group--vertical">
-                        <button class="btn btn-primary" id="exportPrometheusBtn">
-                            📊 {{t $lang "admin.metrics.export_prometheus_action"}}
-                        </button>
-                        <button class="btn btn-primary" id="exportJsonBtn">
-                            📋 {{t $lang "admin.metrics.export_json_action"}}
-                        </button>
-                        <button class="btn btn-primary" id="exportOpenMetricsBtn">
-                            📈 {{t $lang "admin.metrics.export_openmetrics_action"}}
-                        </button>
-                    </div>
-                </div>
+        <section class="section-card" aria-labelledby="metrics-registered-heading">
+            <h2 id="metrics-registered-heading" class="section-card-title">{{t $lang "admin.metrics.registered_heading"}}</h2>
+            <p><a class="btn btn-secondary" href="{{path (printf "%s/metrics/list" $api)}}">{{t $lang "admin.metrics.view_registered_action"}}</a></p>
+        </section>
 
-                <div class="admin-page-card">
-                    <h2 class="admin-page-card-title">👁️ {{t $lang "admin.metrics.preview_heading"}}</h2>
-                    <div class="metric-preview" id="exportPreview">
-                        <p class="text-center text-muted">{{t $lang "admin.metrics.preview_empty"}}</p>
-                    </div>
-                </div>
+        <section class="section-card" aria-labelledby="metrics-export-heading">
+            <h2 id="metrics-export-heading" class="section-card-title">{{t $lang "admin.metrics.export_formats_heading"}}</h2>
+            <div class="form-actions">
+                <a class="btn btn-secondary" href="{{path (printf "%s/metrics/export" $api)}}">{{t $lang "admin.metrics.export_prometheus_action"}}</a>
+                <a class="btn btn-secondary" href="{{path (printf "%s/metrics/export?format=json" $api)}}">{{t $lang "admin.metrics.export_json_action"}}</a>
+                <a class="btn btn-secondary" href="{{path (printf "%s/metrics/export?format=openmetrics" $api)}}">{{t $lang "admin.metrics.export_openmetrics_action"}}</a>
             </div>
-        </div>
+        </section>
+
     </div>
-
-    <textarea hidden id="admin-metrics-data">{"apiPath": {{.api_path}}, "adminApiPath": {{.admin_api_path}}, "csrfToken": {{.csrf_token}}, "msgLoadError": {{t $lang "admin.metrics.load_error"}}, "msgExportError": {{t $lang "admin.metrics.export_error"}}, "registeredEmpty": {{t $lang "admin.metrics.registered_empty"}}}</textarea>
-
-{{template "admin_footer" .}}
 {{end}}

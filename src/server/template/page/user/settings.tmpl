@@ -1,7 +1,5 @@
-{{template "head" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-md">
 
 
@@ -14,26 +12,26 @@
 
     <!-- Settings Navigation -->
     <div class="settings-nav">
-        <a href="/users/settings" class="settings-nav-item" aria-current="page">{{t .server.Lang "settings.nav_account"}}</a>
-        <a href="/users/settings/privacy" class="settings-nav-item">{{t .server.Lang "settings.nav_privacy"}}</a>
-        <a href="/users/settings/notifications" class="settings-nav-item">{{t .server.Lang "settings.nav_notifications"}}</a>
-        <a href="/users/settings/appearance" class="settings-nav-item">{{t .server.Lang "settings.nav_appearance"}}</a>
-        <a href="/users/security" class="settings-nav-item">{{t .server.Lang "settings.nav_security"}}</a>
-        <a href="/users/tokens" class="settings-nav-item">{{t .server.Lang "settings.nav_api_tokens"}}</a>
+        <a href="{{path "/users/settings"}}" class="settings-nav-item" aria-current="page">{{t .server.Lang "settings.nav_account"}}</a>
+        <a href="{{path "/users/settings/privacy"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_privacy"}}</a>
+        <a href="{{path "/users/settings/notifications"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_notifications"}}</a>
+        <a href="{{path "/users/settings/appearance"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_appearance"}}</a>
+        <a href="{{path "/users/security"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_security"}}</a>
+        <a href="{{path "/users/tokens"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_api_tokens"}}</a>
     </div>
 
     <!-- Account Settings Form -->
-    <div class="card profile-card">
-        <div class="card-header">
+    <div class="section-card profile-card">
+        <div >
             <h2 class="profile-card-header-title">{{t .server.Lang "settings.profile_information"}}</h2>
         </div>
-        <div class="card-body">
-            <form id="accountSettingsForm" method="post" action="/users/settings">
+        <div >
+            <form id="accountSettingsForm" method="post" action="{{path "/users/settings"}}">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
 
                 <div class="form-group">
                     <label for="displayName" class="form-label form-group-label">{{t .server.Lang "profile.display_name_label"}}</label>
-                    <input type="text" id="displayName" name="displayName" class="form-input input" value="{{.user.DisplayName}}" placeholder="{{.user.Username}}">
+                    <input type="text" id="displayName" name="display_name" class="form-input input" value="{{.user.DisplayName}}" placeholder="{{.user.Username}}">
                     <small class="text-muted form-group-help">{{t .server.Lang "settings.display_name_hint"}}</small>
                 </div>
 
@@ -80,19 +78,13 @@
 
                 <div class="profile-form-actions">
                     <button type="submit" class="btn btn-primary">{{t .server.Lang "profile.save_changes"}}</button>
-                    <button type="button" class="btn btn-secondary" data-action="settings-reset-form">{{t .server.Lang "profile.reset"}}</button>
+                    <button type="reset" class="btn btn-secondary">{{t .server.Lang "profile.reset"}}</button>
                 </div>
             </form>
         </div>
     </div>
 </div>
 
-<textarea hidden id="settings-data">
-{"apiPath": "{{.api_path}}"}
-</textarea>
-
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

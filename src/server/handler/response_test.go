@@ -2,11 +2,13 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/reqctx"
 )
@@ -20,12 +22,119 @@ func newTestRequest(method, target string) (*http.Request, *httptest.ResponseRec
 	return r, w
 }
 
+func TestRespondValidationErrorLocalizesAndRedactsDetails(t *testing.T) {
+	languages := []string{"en", "es", "fr", "de", "it", "ar", "ja", "zh"}
+	for _, language := range languages {
+		t.Run(language, func(t *testing.T) {
+			r, w := newTestRequest(http.MethodPatch, "/api/v1/server/settings")
+			r = r.WithContext(reqctx.SetValue(r.Context(), "lang", language))
+			RespondValidationError(w, r, http.StatusBadRequest, ErrValidationFailed, config.ValidationError{
+				Field:   "security.api_key",
+				Message: "rejected value contains private-input",
+			})
+
+			var response ErrorResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if w.Code != http.StatusBadRequest || response.OK || response.Error != ErrValidationFailed {
+				t.Fatalf("response = %d %+v", w.Code, response)
+			}
+			if response.Message != Translate(r, "errors.validation_failed") {
+				t.Errorf("message = %q, want localized validation message", response.Message)
+			}
+			if response.Details["field"] != "security.api_key" || response.Details["rule"] != "invalid" {
+				t.Errorf("details = %#v, want safe field and rule", response.Details)
+			}
+			if strings.Contains(w.Body.String(), "private-input") || strings.Contains(w.Body.String(), "rejected value") {
+				t.Errorf("response exposed raw validation message: %s", w.Body.String())
+			}
+		})
+	}
+
+	t.Run("internal failure omits validation details", func(t *testing.T) {
+		r, w := newTestRequest(http.MethodPatch, "/api/v1/server/settings")
+		RespondValidationError(w, r, http.StatusBadRequest, ErrValidationFailed, errors.New("database /private/config.db failed"))
+		if strings.Contains(w.Body.String(), "/private/config.db") || strings.Contains(w.Body.String(), "database") {
+			t.Fatalf("response exposed internal error: %s", w.Body.String())
+		}
+		var response ErrorResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if response.Details != nil {
+			t.Errorf("details = %#v, want omitted for untyped errors", response.Details)
+		}
+	})
+}
+
+func TestRespondWithErrorUsesCanonicalLocalizedAPIResponse(t *testing.T) {
+	for _, language := range []string{"en", "es", "fr", "de", "it", "ar", "ja", "zh"} {
+		t.Run(language, func(t *testing.T) {
+			r, w := newTestRequest(http.MethodPost, "/api/v1/server/auth/login")
+			r.Header.Set("Content-Type", "application/json")
+			r = r.WithContext(reqctx.SetValue(r.Context(), "lang", language))
+			respondWithError(w, r, http.StatusUnauthorized, "private database failure")
+
+			var response ErrorResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if w.Code != http.StatusUnauthorized || response.OK || response.Error != ErrUnauthorized {
+				t.Fatalf("response = %d %+v", w.Code, response)
+			}
+			if response.Message != Translate(r, "errors.auth.account_unavailable") {
+				t.Errorf("message = %q, want localized generic auth message", response.Message)
+			}
+			if strings.Contains(w.Body.String(), "private database failure") || response.Details != nil {
+				t.Errorf("response exposed unsafe error details: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+func TestRespondErrorLocalizesJSONEncodingFailure(t *testing.T) {
+	r, w := newTestRequest(http.MethodPost, "/api/v1/server/settings")
+	r = r.WithContext(reqctx.SetValue(r.Context(), "lang", "es"))
+	RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, Translate(r, "errors.validation_failed"), map[string]interface{}{
+		"unmarshalable": make(chan int),
+	})
+
+	var response ErrorResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if w.Code != http.StatusInternalServerError || response.OK || response.Error != ErrInternal {
+		t.Fatalf("response = %d %+v", w.Code, response)
+	}
+	if response.Message != Translate(r, "errors.common.internal_error") {
+		t.Errorf("message = %q, want localized internal error", response.Message)
+	}
+}
+
+func TestRespondDataLocalizesJSONEncodingFailure(t *testing.T) {
+	r, w := newTestRequest(http.MethodGet, "/api/v1/server/settings")
+	r = r.WithContext(reqctx.SetValue(r.Context(), "lang", "es"))
+	RespondData(w, r, map[string]interface{}{"unmarshalable": make(chan int)})
+
+	var response ErrorResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if w.Code != http.StatusInternalServerError || response.OK || response.Error != ErrInternal {
+		t.Fatalf("response = %d %+v", w.Code, response)
+	}
+	if response.Message != Translate(r, "errors.common.internal_error") {
+		t.Errorf("message = %q, want localized internal error", response.Message)
+	}
+}
+
 // TestRespondError covers the JSON envelope, status propagation, optional
 // details merging, and the .txt/Accept:text/plain negotiation branch.
 func TestRespondError(t *testing.T) {
 	t.Run("JSON body matches ErrorResponse shape", func(t *testing.T) {
 		r, w := newTestRequest(http.MethodGet, "/api/v1/thing")
-		RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, "bad field")
+		RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, Translate(r, "errors.validation_failed"))
 
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want %d", w.Code, http.StatusBadRequest)
@@ -34,8 +143,8 @@ func TestRespondError(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal: %v; body=%s", err, w.Body.String())
 		}
-		if resp.OK || resp.Error != ErrInvalidInput || resp.Message != "bad field" {
-			t.Errorf("resp = %+v, want OK=false Error=%s Message=bad field", resp, ErrInvalidInput)
+		if resp.OK || resp.Error != ErrInvalidInput || resp.Message != Translate(r, "errors.validation_failed") {
+			t.Errorf("resp = %+v, want localized validation error", resp)
 		}
 		if resp.Details != nil {
 			t.Errorf("Details = %v, want nil when not supplied", resp.Details)
@@ -44,7 +153,7 @@ func TestRespondError(t *testing.T) {
 
 	t.Run("details are attached when provided", func(t *testing.T) {
 		r, w := newTestRequest(http.MethodGet, "/api/v1/thing")
-		RespondError(w, r, http.StatusUnprocessableEntity, ErrValidationFailed, "invalid", map[string]interface{}{"field": "email"})
+		RespondError(w, r, http.StatusUnprocessableEntity, ErrValidationFailed, Translate(r, "errors.validation_failed"), map[string]interface{}{"field": "email"})
 
 		var resp ErrorResponse
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
@@ -57,15 +166,15 @@ func TestRespondError(t *testing.T) {
 
 	t.Run(".txt extension forces plain text with code prefix", func(t *testing.T) {
 		r, w := newTestRequest(http.MethodGet, "/api/v1/thing.txt")
-		RespondError(w, r, http.StatusNotFound, ErrNotFound, "missing")
+		RespondError(w, r, http.StatusNotFound, ErrNotFound, Translate(r, "error.not_found"))
 
 		ct := w.Header().Get("Content-Type")
 		if !strings.Contains(ct, "text/plain") && ct != "" {
 			t.Errorf("Content-Type = %q, want text/plain", ct)
 		}
 		body := w.Body.String()
-		if !strings.Contains(body, ErrNotFound) || !strings.Contains(body, "missing") {
-			t.Errorf("body = %q, want it to contain code %q and message %q", body, ErrNotFound, "missing")
+		if !strings.Contains(body, ErrNotFound) || !strings.Contains(body, Translate(r, "error.not_found")) {
+			t.Errorf("body = %q, want code %q and localized message", body, ErrNotFound)
 		}
 		// Must NOT be JSON in this branch.
 		var js map[string]interface{}
@@ -77,12 +186,49 @@ func TestRespondError(t *testing.T) {
 	t.Run("Accept text/plain header forces plain text", func(t *testing.T) {
 		r, w := newTestRequest(http.MethodGet, "/api/v1/thing")
 		r.Header.Set("Accept", "text/plain")
-		RespondError(w, r, http.StatusInternalServerError, ErrInternal, "boom")
+		RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.common.internal_error"))
 
-		if !strings.Contains(w.Body.String(), "boom") {
-			t.Errorf("body = %q, want it to contain %q", w.Body.String(), "boom")
+		if !strings.Contains(w.Body.String(), Translate(r, "errors.common.internal_error")) {
+			t.Errorf("body = %q, want localized internal error", w.Body.String())
 		}
 	})
+
+	t.Run("untranslated helper messages use the localized code fallback", func(t *testing.T) {
+		for _, language := range []string{"en", "es", "fr", "de", "it", "ar", "ja", "zh"} {
+			t.Run(language, func(t *testing.T) {
+				r, w := newTestRequest(http.MethodPost, "/api/v1/server/settings")
+				r = r.WithContext(reqctx.SetValue(r.Context(), "lang", language))
+				RespondError(w, r, http.StatusInternalServerError, ErrInternal, "database /private/config.db failed")
+				var response ErrorResponse
+				if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+				if response.Message != Translate(r, "errors.common.internal_error") {
+					t.Errorf("message = %q, want localized generic error", response.Message)
+				}
+				if strings.Contains(w.Body.String(), "/private/config.db") || response.Details != nil {
+					t.Errorf("response exposed internal details: %s", w.Body.String())
+				}
+			})
+		}
+	})
+}
+
+func TestWriteTranslatedAPIErrorUsesCanonicalEnvelope(t *testing.T) {
+	r, w := newTestRequest(http.MethodPost, "/api/v1/users/security/passkeys")
+	r = r.WithContext(reqctx.SetValue(r.Context(), "lang", "es"))
+	writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.not_authenticated")
+
+	var response ErrorResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if w.Code != http.StatusUnauthorized || response.OK || response.Error != ErrUnauthorized {
+		t.Fatalf("response = %d %+v", w.Code, response)
+	}
+	if response.Message != Translate(r, "errors.passkey.not_authenticated") {
+		t.Errorf("message = %q, want localized passkey message", response.Message)
+	}
 }
 
 // TestRespondSuccess covers the {"ok":true,...} envelope and the optional
@@ -119,6 +265,22 @@ func TestRespondSuccess(t *testing.T) {
 		}
 	})
 
+	t.Run("typed data keeps its contract shape", func(t *testing.T) {
+		r, w := newTestRequest(http.MethodPost, "/api/v1/thing")
+		RespondSuccess(w, r, "ignored for typed data", struct {
+			Count int `json:"count"`
+		}{Count: 3})
+
+		var resp APIResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		data, ok := resp.Data.(map[string]interface{})
+		if !resp.OK || !ok || data["count"] != float64(3) || data["message"] != nil {
+			t.Errorf("Data = %v, want typed count only", resp.Data)
+		}
+	})
+
 	t.Run(".txt extension responds with plain message", func(t *testing.T) {
 		r, w := newTestRequest(http.MethodPost, "/api/v1/thing.txt")
 		RespondSuccess(w, r, "saved")
@@ -147,32 +309,75 @@ func TestRespondCreated(t *testing.T) {
 	}
 }
 
-// TestRespondData covers the unwrapped-data response path (no envelope),
-// including nil.
+// TestRespondData covers the canonical JSON success envelope and text output,
+// including nil payloads.
 func TestRespondData(t *testing.T) {
-	t.Run("returns raw JSON without wrapper", func(t *testing.T) {
+	t.Run("returns the canonical JSON envelope", func(t *testing.T) {
 		r, w := newTestRequest(http.MethodGet, "/api/v1/thing")
 		RespondData(w, r, map[string]interface{}{"a": float64(1)})
 
+		var got APIResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		data, ok := got.Data.(map[string]interface{})
+		if !got.OK || !ok || data["a"] != float64(1) {
+			t.Errorf("got = %+v, want ok=true and data.a=1", got)
+		}
+	})
+
+	t.Run("nil payload is present in the envelope", func(t *testing.T) {
+		r, w := newTestRequest(http.MethodGet, "/api/v1/thing")
+		RespondData(w, r, nil)
 		var got map[string]interface{}
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if got["a"] != float64(1) {
-			t.Errorf("got = %v, want a=1 unwrapped", got)
+		if got["ok"] != true || got["data"] != nil {
+			t.Errorf("body = %q, want ok=true and data=null", w.Body.String())
 		}
-		if _, hasOK := got["ok"]; hasOK {
-			t.Errorf("got = %v, want no 'ok' wrapper key", got)
+	})
+}
+
+func TestRespondNegotiatedDataUsesSuccessEnvelope(t *testing.T) {
+	t.Run("wraps JSON payload", func(t *testing.T) {
+		r, w := newTestRequest(http.MethodGet, "/api/v1/thing")
+		RespondNegotiatedData(w, r, http.StatusAccepted, map[string]string{"state": "ready"})
+		var got map[string]interface{}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		data, ok := got["data"].(map[string]interface{})
+		if got["ok"] != true || !ok || data["state"] != "ready" {
+			t.Errorf("body = %s, want canonical success envelope", w.Body.String())
 		}
 	})
 
-	t.Run("nil data does not panic and returns JSON null", func(t *testing.T) {
-		r, w := newTestRequest(http.MethodGet, "/api/v1/thing")
-		RespondData(w, r, nil)
-		if strings.TrimSpace(w.Body.String()) != "null" {
-			t.Errorf("body = %q, want %q", w.Body.String(), "null")
+	t.Run("preserves text and no content responses", func(t *testing.T) {
+		r, w := newTestRequest(http.MethodGet, "/api/v1/thing.txt")
+		RespondNegotiatedData(w, r, http.StatusOK, "ready")
+		if w.Body.String() != "ready\n" {
+			t.Errorf("text body = %q, want serialized text with trailing newline", w.Body.String())
+		}
+		r, w = newTestRequest(http.MethodGet, "/api/v1/thing")
+		RespondNegotiatedData(w, r, http.StatusNoContent, map[string]string{"state": "ready"})
+		if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+			t.Errorf("204 response = %d %q, want empty body", w.Code, w.Body.String())
 		}
 	})
+}
+
+func TestWriteJSONEnvelopesDirectSuccessResponses(t *testing.T) {
+	_, w := newTestRequest(http.MethodGet, "/api/v1/thing")
+	writeJSON(w, http.StatusOK, map[string]string{"state": "ready"})
+	var got map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	data, ok := got["data"].(map[string]interface{})
+	if got["ok"] != true || !ok || data["state"] != "ready" {
+		t.Errorf("body = %s, want canonical success envelope", w.Body.String())
+	}
 }
 
 // TestRespondPaginated covers the page-count math, including the boundary
@@ -208,17 +413,16 @@ func TestRespondPaginated(t *testing.T) {
 		})
 	}
 
-	// A limit of zero would divide by zero in the `total / limit` expression;
-	// this documents the current (crashing) behavior is a real edge case
-	// callers must avoid, not something the helper guards against.
-	t.Run("limit of zero panics (documents lack of guard)", func(t *testing.T) {
-		defer func() {
-			if r := recover(); r == nil {
-				t.Skip("RespondPaginated did not panic on limit=0; guard may have been added - update this test")
-			}
-		}()
+	t.Run("limit of zero uses the default", func(t *testing.T) {
 		r, w := newTestRequest(http.MethodGet, "/api/v1/things")
 		RespondPaginated(w, r, []int{}, 1, 0, 5)
+		var response PaginatedResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Pagination.Limit != 250 || response.Pagination.Pages != 1 {
+			t.Fatalf("pagination = %+v, want default limit 250 and one page", response.Pagination)
+		}
 	})
 }
 
@@ -239,6 +443,8 @@ func TestShouldRespondText(t *testing.T) {
 		{"no accept header at all", "/api/v1/weather", "", false},
 		{"unrelated extension", "/api/v1/weather.json", "", false},
 		{"json beats plain", "/api/v1/weather", "application/json, text/plain", false},
+		{"q zero plain is ignored", "/api/v1/weather", "text/plain;q=0", false},
+		{"application jsonp is not json", "/api/v1/weather", "application/jsonp", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -251,6 +457,12 @@ func TestShouldRespondText(t *testing.T) {
 				t.Errorf("shouldRespondText(%s, Accept=%q) = %v, want %v", tt.target, tt.accept, got, tt.want)
 			}
 		})
+	}
+	textBrowser := httptest.NewRequest(http.MethodGet, "/api/v1/weather", nil)
+	textBrowser.Header.Set("User-Agent", "Lynx/2.9")
+	textBrowser.Header.Set("Accept", "text/html")
+	if !shouldRespondText(textBrowser) {
+		t.Error("text browser API request = JSON, want plain text when Accept is not an API explicit choice")
 	}
 }
 
@@ -274,7 +486,7 @@ func TestHasTextExtension_SurvivesURLNormalize(t *testing.T) {
 
 // TestWantsJSON exercises each independent trigger (Accept header, ?format=json,
 // /api/ prefix, this project's own CLI) and the precedence between them,
-// including the AI.md PART 14 rule that non-interactive HTTP tools receive
+// including the AI.md requirements rule that non-interactive HTTP tools receive
 // plain text rather than JSON.
 func TestWantsJSON(t *testing.T) {
 	tests := []struct {
@@ -285,6 +497,7 @@ func TestWantsJSON(t *testing.T) {
 		want      bool
 	}{
 		{"explicit accept json", "/dashboard", "application/json", "", true},
+		{"q zero json is not explicit", "/dashboard", "application/json;q=0", "", false},
 		{"format query param", "/dashboard?format=json", "", "", true},
 		{"api prefix defaults to json", "/api/v1/weather", "", "Mozilla/5.0", true},
 		{"our cli always json", "/dashboard", "", "wthr-cli/1.0", true},
@@ -294,6 +507,7 @@ func TestWantsJSON(t *testing.T) {
 		{"curl on api route gets text", "/api/v1/weather", "", "curl/8.0", false},
 		{"curl explicitly wants html", "/dashboard", "text/html", "curl/8.0", false},
 		{"plain browser request", "/dashboard", "text/html", "Mozilla/5.0", false},
+		{"text browser gets API text by default", "/api/v1/weather", "text/html", "Lynx/2.9", false},
 		{"no headers at all", "/dashboard", "", "", false},
 	}
 	for _, tt := range tests {
@@ -312,9 +526,7 @@ func TestWantsJSON(t *testing.T) {
 	}
 }
 
-// TestNegotiateResponse covers the three-way branch (text/JSON/HTML). The
-// HTML branch is skipped - see the subtest comment - because RenderHTML is
-// not yet declared anywhere in package handler.
+// TestNegotiateResponse covers the three-way branch (text/JSON/HTML).
 func TestNegotiateResponse(t *testing.T) {
 	t.Run("text branch", func(t *testing.T) {
 		r, w := newTestRequest(http.MethodGet, "/page.txt")
@@ -331,20 +543,29 @@ func TestNegotiateResponse(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatalf("unmarshal: %v; body=%s", err, w.Body.String())
 		}
-		if got["X"] != float64(1) {
-			t.Errorf("got = %v, want X=1", got)
+		data, ok := got["data"].(map[string]interface{})
+		if got["ok"] != true || !ok || data["X"] != float64(1) {
+			t.Errorf("got = %v, want X=1 in success envelope data", got)
 		}
 	})
 
 	t.Run("html branch renders registered template", func(t *testing.T) {
-		// NegotiateResponse's HTML branch calls the package-level RenderHTML
-		// function (see response.go lines 274/292), which is not yet
-		// declared anywhere in package handler - it is a known-pending,
-		// not-yet-implemented dependency (per task scope, must not be
-		// stubbed or implemented here). Skipped rather than guessed at,
-		// following the same-package precedent in auth_oidc_test.go
-		// (t.Skipf("middleware.RenderHTML not configured...")).
-		t.Skip("RenderHTML is not yet declared in package handler; HTML branch cannot be exercised until it is wired up (see response.go:274)")
+		previousRenderer := middleware.RenderHTML
+		var rendered map[string]interface{}
+		middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, data map[string]interface{}) {
+			rendered = data
+			w.WriteHeader(status)
+		}
+		t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+		r, w := newTestRequest(http.MethodGet, "/dashboard")
+		r.Header.Set("Accept", "text/html")
+		NegotiateResponse(w, r, "page.tmpl", map[string]interface{}{"X": 1})
+		if w.Code != http.StatusOK || rendered["X"] != 1 {
+			t.Fatalf("HTML response status=%d data=%#v", w.Code, rendered)
+		}
+		if _, exists := rendered["user_notifications_available"]; exists {
+			t.Error("guest HTML context received regular-user notification data")
+		}
 	})
 }
 
@@ -354,28 +575,38 @@ func TestNegotiateResponse(t *testing.T) {
 func TestNegotiateErrorResponse(t *testing.T) {
 	t.Run("text branch delegates to RespondError", func(t *testing.T) {
 		r, w := newTestRequest(http.MethodGet, "/page.txt")
-		NegotiateErrorResponse(w, r, http.StatusBadRequest, "page.tmpl", ErrInvalidInput, "bad", nil)
-		if !strings.Contains(w.Body.String(), "bad") {
-			t.Errorf("body = %q, want it to contain %q", w.Body.String(), "bad")
+		NegotiateErrorResponse(w, r, http.StatusBadRequest, "page.tmpl", ErrInvalidInput, Translate(r, "errors.validation_failed"), nil)
+		if !strings.Contains(w.Body.String(), Translate(r, "errors.validation_failed")) {
+			t.Errorf("body = %q, want localized validation message", w.Body.String())
 		}
 	})
 
 	t.Run("json branch delegates to RespondError", func(t *testing.T) {
 		r, w := newTestRequest(http.MethodGet, "/api/v1/page")
-		NegotiateErrorResponse(w, r, http.StatusNotFound, "page.tmpl", ErrNotFound, "missing", nil)
+		NegotiateErrorResponse(w, r, http.StatusNotFound, "page.tmpl", ErrNotFound, Translate(r, "error.not_found"), nil)
 		var resp ErrorResponse
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if resp.Error != ErrNotFound || resp.Message != "missing" {
-			t.Errorf("resp = %+v, want Error=%s Message=missing", resp, ErrNotFound)
+		if resp.Error != ErrNotFound || resp.Message != Translate(r, "error.not_found") {
+			t.Errorf("resp = %+v, want localized not-found message", resp)
 		}
 	})
 
 	t.Run("html branch with nil data does not panic and injects error fields", func(t *testing.T) {
-		// Same RenderHTML dependency as TestNegotiateResponse's html-branch
-		// subtest above - see that comment for the full explanation.
-		t.Skip("RenderHTML is not yet declared in package handler; HTML branch cannot be exercised until it is wired up (see response.go:292)")
+		previousRenderer := middleware.RenderHTML
+		var rendered map[string]interface{}
+		middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, data map[string]interface{}) {
+			rendered = data
+			w.WriteHeader(status)
+		}
+		t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+		r, w := newTestRequest(http.MethodGet, "/dashboard")
+		r.Header.Set("Accept", "text/html")
+		NegotiateErrorResponse(w, r, http.StatusBadRequest, "page.tmpl", ErrInvalidInput, "bad", nil)
+		if w.Code != http.StatusBadRequest || rendered["Error"] != "bad" || rendered["ErrorCode"] != ErrInvalidInput {
+			t.Fatalf("HTML response status=%d data=%#v", w.Code, rendered)
+		}
 	})
 }
 
@@ -417,5 +648,29 @@ func TestErrorHelperWrappers(t *testing.T) {
 				t.Errorf("Error = %q, want %q", resp.Error, tt.wantCode)
 			}
 		})
+	}
+}
+
+func TestInternalErrorCauseHidesUnderlyingError(t *testing.T) {
+	r, w := newTestRequest(http.MethodGet, "/api/v1/test")
+	cause := errors.New("database password=hidden internal.db:5432")
+
+	InternalErrorCause(w, r, "load test data", cause)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusInternalServerError)
+	}
+	var response ErrorResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if response.Error != ErrInternal {
+		t.Errorf("error = %q, want %q", response.Error, ErrInternal)
+	}
+	if strings.Contains(response.Message, "hidden") || strings.Contains(response.Message, "internal.db") {
+		t.Errorf("response exposed internal error details: %q", response.Message)
+	}
+	if response.Details != nil {
+		t.Errorf("internal error response exposed details: %#v", response.Details)
 	}
 }

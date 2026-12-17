@@ -1,39 +1,27 @@
 package handler
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"github.com/webappsgo/wthr/src/database"
+	models "github.com/webappsgo/wthr/src/server/model"
 )
-
-func TestGenerateAdminPendingSessionID(t *testing.T) {
-	id1, err := generateAdminPendingSessionID()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(id1) != 64 {
-		t.Errorf("expected 64 hex chars (32 bytes), got %d", len(id1))
-	}
-
-	id2, err := generateAdminPendingSessionID()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if id1 == id2 {
-		t.Errorf("expected distinct session ids across calls")
-	}
-}
 
 func TestCreateAdminPendingSession(t *testing.T) {
 	t.Run("invalid admin id errors", func(t *testing.T) {
-		if _, err := CreateAdminPendingSession(0, "127.0.0.1", "test-agent"); err == nil {
+		if _, err := CreateAdminPendingSession(0, "", ""); err == nil {
 			t.Fatalf("expected error for zero admin id")
 		}
-		if _, err := CreateAdminPendingSession(-1, "127.0.0.1", "test-agent"); err == nil {
+		if _, err := CreateAdminPendingSession(-1, "", ""); err == nil {
 			t.Fatalf("expected error for negative admin id")
 		}
 	})
 
 	t.Run("valid admin id round-trips through LoadAdminPendingSession", func(t *testing.T) {
+		usersDB := newTestUsersDB(t)
+		setGlobalTestDualDB(t, usersDB, usersDB)
 		token, err := CreateAdminPendingSession(42, "203.0.113.7", "test-agent")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -89,9 +77,30 @@ func TestLoadAdminPendingSession(t *testing.T) {
 			t.Fatalf("expected error for malformed cache entry")
 		}
 	})
+
+	t.Run("expired shared partial invalidates a warm cache entry", func(t *testing.T) {
+		usersDB := newTestUsersDB(t)
+		setGlobalTestDualDB(t, usersDB, usersDB)
+		token, err := CreateAdminPendingSession(7, "127.0.0.1", "test-agent")
+		if err != nil {
+			t.Fatalf("create pending session: %v", err)
+		}
+		if _, err := LoadAdminPendingSession(token); err != nil {
+			t.Fatalf("warm pending-session cache: %v", err)
+		}
+		if _, err := database.ExecContext(context.Background(), storeForDB(usersDB), database.TimeoutWrite,
+			`UPDATE partial_sessions SET expires_at = datetime('now', '-1 minute') WHERE token_hash = ?`, models.HashToken(token)); err != nil {
+			t.Fatalf("expire shared partial session: %v", err)
+		}
+		if _, err := LoadAdminPendingSession(token); err == nil {
+			t.Fatal("expired shared partial session was accepted from cache")
+		}
+	})
 }
 
 func TestDeleteAdminPendingSession(t *testing.T) {
+	usersDB := newTestUsersDB(t)
+	setGlobalTestDualDB(t, usersDB, usersDB)
 	token, err := CreateAdminPendingSession(7, "127.0.0.1", "test-agent")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -101,6 +110,31 @@ func TestDeleteAdminPendingSession(t *testing.T) {
 
 	if _, err := LoadAdminPendingSession(token); err == nil {
 		t.Fatalf("expected error loading deleted pending session")
+	}
+}
+
+func TestConsumeAdminPendingSessionIsSingleUse(t *testing.T) {
+	usersDB := newTestUsersDB(t)
+	setGlobalTestDualDB(t, usersDB, usersDB)
+	token, err := CreateAdminPendingSession(7, "127.0.0.1", "test-agent", "server_token")
+	if err != nil {
+		t.Fatalf("create pending session: %v", err)
+	}
+	pending, err := LoadAdminPendingSession(token)
+	if err != nil {
+		t.Fatalf("load pending session: %v", err)
+	}
+	if pending.AuthMethod != "server_token" {
+		t.Fatalf("pending auth method = %q, want server_token", pending.AuthMethod)
+	}
+	if err := ConsumeAdminPendingSession(token); err != nil {
+		t.Fatalf("consume pending session: %v", err)
+	}
+	if _, err := LoadAdminPendingSession(token); err == nil {
+		t.Fatal("consumed pending session can be replayed")
+	}
+	if err := ConsumeAdminPendingSession(token); err == nil {
+		t.Fatal("second consumption of pending session succeeded")
 	}
 }
 
@@ -159,13 +193,13 @@ func TestFinishAdminPasskeyLoginToken(t *testing.T) {
 	env := PasskeyEnvelope{Host: "example.com", HTTPS: true}
 
 	t.Run("empty body errors", func(t *testing.T) {
-		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, "some-token", nil, "127.0.0.1", "test-agent", time.Hour); err == nil {
+		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, "some-token", nil); err == nil {
 			t.Fatalf("expected error for empty body")
 		}
 	})
 
 	t.Run("unknown ceremony token errors", func(t *testing.T) {
-		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, "no-such-token", []byte(`{}`), "127.0.0.1", "test-agent", time.Hour); err == nil {
+		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, "no-such-token", []byte(`{}`)); err == nil {
 			t.Fatalf("expected error for unknown ceremony token")
 		}
 	})
@@ -177,7 +211,7 @@ func TestFinishAdminPasskeyLoginToken(t *testing.T) {
 		}
 		defer passkeyCeremonyCache.Delete(token)
 
-		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, token, []byte(`{}`), "127.0.0.1", "test-agent", time.Hour); err == nil {
+		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, token, []byte(`{}`)); err == nil {
 			t.Fatalf("expected error for mismatched ceremony kind")
 		}
 	})
@@ -193,7 +227,7 @@ func TestFinishAdminPasskeyLoginToken(t *testing.T) {
 		}
 		defer passkeyCeremonyCache.Delete(token)
 
-		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, token, []byte(`{}`), "127.0.0.1", "test-agent", time.Hour); err == nil {
+		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, token, []byte(`{}`)); err == nil {
 			t.Fatalf("expected error for stale pending session")
 		}
 	})
@@ -215,7 +249,7 @@ func TestFinishAdminPasskeyLoginToken(t *testing.T) {
 		}
 		defer passkeyCeremonyCache.Delete(ceremonyToken)
 
-		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, ceremonyToken, []byte(`{}`), "127.0.0.1", "test-agent", time.Hour); err == nil {
+		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, ceremonyToken, []byte(`{}`)); err == nil {
 			t.Fatalf("expected error for pending session/admin id mismatch")
 		}
 	})

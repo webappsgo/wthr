@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 type setupAPIResponseWriter struct {
@@ -74,7 +76,7 @@ func setupAPIForm(r *http.Request, allowed ...string) (url.Values, error) {
 		switch value.(type) {
 		case string:
 		case bool:
-			if name != "enable_2fa" && name != "enable_ssl" && name != "recovery_saved" && name != "acknowledged" && name != "skip" {
+			if name != "two_factor" && name != "enable_ssl" && name != "enable_letsencrypt" {
 				return nil, fmt.Errorf("field %q must be a string", name)
 			}
 		default:
@@ -90,7 +92,7 @@ func SetupAPIFormStep(target http.HandlerFunc, relativePath, nextPath string, al
 	return func(w http.ResponseWriter, r *http.Request) {
 		values, err := setupAPIForm(r, allowed...)
 		if err != nil {
-			RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+			RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", Translate(r, "errors.validation_failed"))
 			return
 		}
 
@@ -106,7 +108,7 @@ func SetupAPIFormStep(target http.HandlerFunc, relativePath, nextPath string, al
 		target(capture, stepRequest)
 
 		for name, headerValues := range capture.header {
-			if strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Content-Type") {
+			if strings.EqualFold(name, "Content-Length") || strings.EqualFold(name, "Content-Type") || strings.EqualFold(name, "Set-Cookie") {
 				continue
 			}
 			for _, value := range headerValues {
@@ -115,24 +117,24 @@ func SetupAPIFormStep(target http.HandlerFunc, relativePath, nextPath string, al
 		}
 		status := capture.statusCode()
 		if status >= http.StatusBadRequest {
-			RespondError(w, r, status, "VALIDATION_FAILED", "Setup step could not be completed")
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(status)
+			_, _ = w.Write(capture.body.Bytes())
 			return
 		}
-		response := map[string]interface{}{"ok": true, "next": nextPath}
-		if strings.Contains(strings.ToLower(capture.header.Get("Content-Type")), "application/json") {
-			var stepResponse map[string]interface{}
-			if err := json.Unmarshal(capture.body.Bytes(), &stepResponse); err != nil {
-				RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Setup step returned invalid JSON")
-				return
-			}
-			for name, value := range stepResponse {
-				response[name] = value
-			}
-			if next, ok := stepResponse["next"].(string); ok && next != "" {
-				response["next"] = next
-			}
+		if strings.Contains(relativePath, "/totp/") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = w.Write(capture.body.Bytes())
+			return
 		}
-		writeJSON(w, http.StatusOK, response)
+		if strings.Contains(strings.ToLower(capture.header.Get("Content-Type")), "application/json") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = w.Write(capture.body.Bytes())
+			return
+		}
+		writeJSON(w, http.StatusOK, route.SetupStepResponse{OK: true, Data: route.SetupNextData{Next: nextPath}})
 	}
 }
 
@@ -141,25 +143,25 @@ func SetupAPIFormStep(target http.HandlerFunc, relativePath, nextPath string, al
 func SetupAPIAccount(target http.HandlerFunc, nextPath string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
-			RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", "Content type must be application/json")
+			RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", Translate(r, "errors.validation_failed"))
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 1<<20))
 		if err != nil {
-			RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", "Invalid JSON request body")
+			RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", Translate(r, "errors.validation_failed"))
 			return
 		}
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
-			RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", "Invalid JSON request body")
+			RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", Translate(r, "errors.validation_failed"))
 			return
 		}
 		allowed := map[string]struct{}{
-			"username": {}, "email": {}, "use_random": {}, "password": {}, "confirm_password": {},
+			"username": {}, "email": {}, "password": {}, "confirm_password": {},
 		}
 		for name := range fields {
 			if _, ok := allowed[name]; !ok {
-				RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", fmt.Sprintf("Unknown field %q", name))
+				RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", Translate(r, "errors.invalid_request"), map[string]interface{}{"field": name, "rule": "unknown"})
 				return
 			}
 		}
@@ -172,6 +174,9 @@ func SetupAPIAccount(target http.HandlerFunc, nextPath string) http.HandlerFunc 
 		status := capture.statusCode()
 		if status >= http.StatusBadRequest {
 			for name, values := range capture.header {
+				if strings.EqualFold(name, "Set-Cookie") {
+					continue
+				}
 				for _, value := range values {
 					w.Header().Add(name, value)
 				}
@@ -180,37 +185,38 @@ func SetupAPIAccount(target http.HandlerFunc, nextPath string) http.HandlerFunc 
 			_, _ = w.Write(capture.body.Bytes())
 			return
 		}
-		var response map[string]interface{}
-		if err := json.Unmarshal(capture.body.Bytes(), &response); err != nil {
-			RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Setup account response is invalid")
-			return
-		}
-		delete(response, "api_token")
-		delete(response, "redirect")
-		response["next"] = nextPath
 		for name, values := range capture.header {
+			if strings.EqualFold(name, "Set-Cookie") {
+				continue
+			}
 			for _, value := range values {
 				w.Header().Add(name, value)
 			}
 		}
-		writeJSON(w, http.StatusOK, response)
+		_ = nextPath
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(capture.body.Bytes())
 	}
 }
 
-// SetupAPIToken reveals the generated API token once and clears its delivery cookie.
+// SetupAPIToken returns the handler's one-time generated token disclosure.
 func SetupAPIToken(target http.HandlerFunc, nextPath string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie("setup_api_token")
-		if err != nil || cookie.Value == "" {
-			RespondError(w, r, http.StatusConflict, "SETUP_TOKEN_UNAVAILABLE", "The one-time API token is no longer available")
+		capture := newSetupAPIResponseWriter()
+		request := r.Clone(r.Context())
+		request.Header = r.Header.Clone()
+		request.Header.Set("Accept", "application/json")
+		target(capture, request)
+		if capture.statusCode() >= http.StatusBadRequest {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(capture.statusCode())
+			_, _ = w.Write(capture.body.Bytes())
 			return
 		}
-		capture := newSetupAPIResponseWriter()
-		target(capture, r)
-		for _, value := range capture.header.Values("Set-Cookie") {
-			w.Header().Add("Set-Cookie", value)
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "token": cookie.Value, "next": nextPath})
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(capture.statusCode())
+		_, _ = w.Write(capture.body.Bytes())
 	}
 }
 
@@ -218,11 +224,18 @@ func SetupAPIToken(target http.HandlerFunc, nextPath string) http.HandlerFunc {
 func SetupAPIComplete(target http.HandlerFunc, nextPath string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		capture := newSetupAPIResponseWriter()
-		target(capture, r)
+		request := r.Clone(r.Context())
+		request.Header = r.Header.Clone()
+		request.Header.Set("Accept", "application/json")
+		target(capture, request)
 		if capture.statusCode() >= http.StatusBadRequest {
-			RespondError(w, r, capture.statusCode(), "SETUP_FAILED", "Setup could not be completed")
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(capture.statusCode())
+			_, _ = w.Write(capture.body.Bytes())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "setup_done": true, "redirect": nextPath})
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(capture.body.Bytes())
 	}
 }

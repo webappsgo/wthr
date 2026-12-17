@@ -1,34 +1,72 @@
-{{define "admin/admin_settings_form.tmpl"}}
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-<div class="content-header">
-  <header class="page-header"><h1 class="page-title">{{t $lang "admin.settings_form.title"}}</h1></header>
-</div>
+<header class="page-header"><h1 class="page-title">{{t $lang "admin.settings_form.title"}}</h1></header>
 
 {{template "flash" .}}
 
-<div class="admin-page-container admin-page-container--wide">
+<div class="stack">
   <nav class="admin-tabs" aria-label="{{t $lang "admin.settings_form.sections_aria"}}">
     {{range .sections}}
-    <a class="admin-tab" href="{{$ap}}/settings?section={{.ID}}"{{if eq .ID $.selected}} aria-current="page"{{end}}>{{.Title}}</a>
+    <a class="admin-tab" href="{{path (printf "%s/settings?section=%s" $ap (urlquery .ID))}}"{{if eq .ID $.selected}} aria-current="page"{{end}}>{{.Title}}</a>
     {{end}}
   </nav>
 
   {{range .sections}}
   {{if eq .ID $.selected}}
-  <form class="settings-form" method="post" action="{{$ap}}/settings">
+  {{if eq .ID "cache"}}
+  <form class="settings-form" method="post" action="{{path (printf "%s/settings/cache" $ap)}}" aria-label="{{t $lang "admin.settings.cache_config_form_aria"}}">
+    <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+    <section class="section-card" aria-labelledby="settings-{{.ID}}-heading">
+      <div class="section-header">
+        <h2 id="settings-{{.ID}}-heading" class="section-header-title">{{t $lang "admin.settings.cache_config_heading"}}</h2>
+      </div>
+      <p>{{t $lang "admin.settings.cache_config_description"}}</p>
+      <div class="form-group"><label class="form-label form-group-label" for="cache-type">{{t $lang "admin.settings.cache_type_label"}}</label>
+        <select class="form-input input" id="cache-type" name="type" required>
+          <option value="none" {{if eq $.cache_config.type "none"}}selected{{end}}>{{t $lang "admin.settings.cache_type_none"}}</option>
+          <option value="memory" {{if eq $.cache_config.type "memory"}}selected{{end}}>{{t $lang "admin.settings.cache_type_memory"}}</option>
+          <option value="valkey" {{if eq $.cache_config.type "valkey"}}selected{{end}}>{{t $lang "admin.settings.cache_type_valkey"}}</option>
+          <option value="redis" {{if eq $.cache_config.type "redis"}}selected{{end}}>{{t $lang "admin.settings.cache_type_redis"}}</option>
+        </select>
+      </div>
+      <div class="form-group"><label class="form-label form-group-label" for="cache-url">{{t $lang "admin.settings.cache_url_label"}}</label>
+        <input class="form-input input" type="password" id="cache-url" name="url" value="" autocomplete="new-password">
+        <small class="form-group-help">{{if $.cache_config.url_configured}}{{t $lang "admin.settings.cache_url_configured"}}{{else}}{{t $lang "admin.settings.cache_url_not_configured"}}{{end}} {{t $lang "admin.settings.cache_url_help"}}</small>
+        <label class="toggle"><input type="checkbox" name="clear_url" role="switch"> <span class="toggle-label">{{t $lang "admin.settings.cache_clear_url"}}</span></label>
+      </div>
+      <div class="form-group"><label class="form-label form-group-label" for="cache-host">{{t $lang "admin.settings.cache_host_label"}}</label><input class="form-input input" type="text" id="cache-host" name="host" value="{{$.cache_config.host}}"></div>
+      <div class="form-group"><label class="form-label form-group-label" for="cache-port">{{t $lang "admin.settings.cache_port_label"}}</label><input class="form-input input" type="number" id="cache-port" name="port" min="1" max="65535" value="{{$.cache_config.port}}" required></div>
+      <div class="form-group"><label class="form-label form-group-label" for="cache-username">{{t $lang "admin.settings.cache_username_label"}}</label>
+        <input class="form-input input" type="password" id="cache-username" name="username" value="" autocomplete="new-password">
+        <small class="form-group-help">{{if $.cache_config.username_configured}}{{t $lang "admin.settings.cache_username_configured"}}{{else}}{{t $lang "admin.settings.cache_username_not_configured"}}{{end}}</small>
+        <label class="toggle"><input type="checkbox" name="clear_username" role="switch"> <span class="toggle-label">{{t $lang "admin.settings.cache_clear_username"}}</span></label>
+      </div>
+      <div class="form-group"><label class="form-label form-group-label" for="cache-password">{{t $lang "admin.settings.cache_password_label"}}</label>
+        <input class="form-input input" type="password" id="cache-password" name="password" value="" autocomplete="new-password">
+        <label class="toggle"><input type="checkbox" name="clear_password" role="switch"> <span class="toggle-label">{{t $lang "admin.settings.cache_clear_password"}}</span></label>
+      </div>
+      <div class="form-group"><label class="form-label form-group-label" for="cache-db">{{t $lang "admin.settings.cache_db_label"}}</label><input class="form-input input" type="number" id="cache-db" name="db" min="0" value="{{$.cache_config.db}}" required></div>
+      <label class="toggle"><input type="checkbox" name="tls" role="switch" {{if $.cache_config.tls}}checked{{end}}> <span class="toggle-label">{{t $lang "admin.settings.cache_tls_toggle"}}</span></label>
+      <label class="toggle"><input type="checkbox" name="tls_skip_verify" role="switch" {{if $.cache_config.tls_skip_verify}}checked{{end}}> <span class="toggle-label">{{t $lang "admin.settings.cache_tls_skip_verify_toggle"}}</span></label>
+      <div class="form-group"><label class="form-label form-group-label" for="cache-pool-size">{{t $lang "admin.settings.cache_pool_size_label"}}</label><input class="form-input input" type="number" id="cache-pool-size" name="pool_size" min="1" value="{{$.cache_config.pool_size}}" required></div>
+      <div class="form-group"><label class="form-label form-group-label" for="cache-min-idle">{{t $lang "admin.settings.cache_min_idle_label"}}</label><input class="form-input input" type="number" id="cache-min-idle" name="min_idle" min="0" value="{{$.cache_config.min_idle}}" required></div>
+      <div class="form-group"><label class="form-label form-group-label" for="cache-timeout">{{t $lang "admin.settings.cache_timeout_label"}}</label><input class="form-input input" type="text" id="cache-timeout" name="timeout" value="{{$.cache_config.timeout}}" required></div>
+      <div class="form-group"><label class="form-label form-group-label" for="cache-prefix">{{t $lang "admin.settings.cache_prefix_label"}}</label><input class="form-input input" type="text" id="cache-prefix" name="prefix" value="{{$.cache_config.prefix}}" required></div>
+      <div class="form-group"><label class="form-label form-group-label" for="cache-ttl">{{t $lang "admin.settings.cache_ttl_label"}}</label><input class="form-input input" type="text" id="cache-ttl" name="ttl" value="{{$.cache_config.ttl}}" required></div>
+      <label class="toggle"><input type="checkbox" name="cluster" role="switch" {{if $.cache_config.cluster}}checked{{end}}> <span class="toggle-label">{{t $lang "admin.settings.cache_cluster_toggle"}}</span></label>
+      <div class="form-group"><label class="form-label form-group-label" for="cache-cluster-nodes">{{t $lang "admin.settings.cache_cluster_nodes_label"}}</label><input class="form-input input" type="text" id="cache-cluster-nodes" name="cluster_nodes" value="{{$.cache_config.cluster_nodes}}"><small class="form-group-help">{{t $lang "admin.settings.cache_cluster_nodes_help"}}</small></div>
+    </section>
+    <div class="form-actions"><button type="submit" class="btn btn-primary">{{t $lang "admin.settings.save_cache_action"}}</button></div>
+  </form>
+  {{else}}
+  <form class="settings-form" method="post" action="{{path (printf "%s/settings" $ap)}}">
     <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
     <input type="hidden" name="section" value="{{.ID}}">
-
-    <section class="admin-section" aria-labelledby="settings-{{.ID}}-heading">
-      <div class="section-header">
-        <h2 id="settings-{{.ID}}-heading" class="section-header-title">{{.Title}}</h2>
-      </div>
-
+    <section class="section-card" aria-labelledby="settings-{{.ID}}-heading">
+      <div class="section-header"><h2 id="settings-{{.ID}}-heading" class="section-header-title">{{.Title}}</h2></div>
       {{range .Fields}}
       <div class="form-group">
         {{if eq .Control "toggle"}}
@@ -62,13 +100,12 @@
     </section>
 
     <div class="form-actions">
-      <a class="btn btn-secondary" href="{{$ap}}/settings?section={{.ID}}">{{t $lang "admin.settings_form.cancel"}}</a>
+      <a class="btn btn-secondary" href="{{path (printf "%s/settings?section=%s" $ap (urlquery .ID))}}">{{t $lang "admin.settings_form.cancel"}}</a>
       <button type="submit" class="btn btn-primary">{{t $lang "admin.settings_form.save"}}</button>
     </div>
   </form>
   {{end}}
   {{end}}
+  {{end}}
 </div>
-
-{{template "admin_footer" .}}
 {{end}}

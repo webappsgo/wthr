@@ -48,7 +48,7 @@ func ListAdminSecuritySessions(w http.ResponseWriter, r *http.Request) {
 			IP: session.IPAddress, UserAgent: session.UserAgent, Current: session.ID == currentID,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "sessions": items})
+	RespondSuccessData(w, r, map[string]interface{}{"sessions": items})
 }
 
 func RevokeAdminSecuritySession(w http.ResponseWriter, r *http.Request) {
@@ -93,18 +93,46 @@ func currentAdminSessionID(r *http.Request, sessions *model.AdminSessionModel, a
 func RevokeAdminSecuritySessionForm(w http.ResponseWriter, r *http.Request) {
 	adminID := AdminID(r)
 	if adminID <= 0 {
-		http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+		http.Error(w, Translate(r, "errors.passkey.not_authenticated"), http.StatusUnauthorized)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		renderAdminSelfSecurityError(w, r, http.StatusBadRequest, "errors.invalid_request")
+		return
+	}
+	for name := range r.PostForm {
+		if name != "csrf_token" {
+			renderAdminSelfSecurityError(w, r, http.StatusBadRequest, "errors.invalid_request")
+			return
+		}
+	}
+	if !middleware.ValidateCSRFRequest(r) {
+		renderAdminSelfSecurityError(w, r, http.StatusForbidden, "errors.forbidden")
 		return
 	}
 	sessionModel := &model.AdminSessionModel{Store: database.GetServerStore()}
 	sessionID := chi.URLParam(r, "id")
 	err := sessionModel.RevokeOwnedSession(adminID, sessionID, currentAdminSessionID(r, sessionModel, adminID))
-	if err == nil {
-		logAdminSessionRevoked(r, adminID, sessionID)
+	switch {
+	case errors.Is(err, model.ErrCurrentAdminSession):
+		renderAdminSelfSecurityError(w, r, http.StatusConflict, "errors.invalid_request")
+		return
+	case errors.Is(err, sql.ErrNoRows):
+		renderAdminSelfSecurityError(w, r, http.StatusNotFound, "error.not_found")
+		return
+	case err != nil:
+		renderAdminSelfSecurityError(w, r, http.StatusInternalServerError, "errors.admin.admins.failed_to_logout_sessions")
+		return
 	}
+	logAdminSessionRevoked(r, adminID, sessionID)
 	admin := AdminUsername(r)
 	target := adminPagePath(r, "/"+admin+"/profile/security/sessions")
-	redirectAdminForm(w, r, target, "success.admin.session.revoked", "errors.admin.admins.failed_to_logout_sessions", err)
+	SetFlash(w, r, "success", "success.admin.session.revoked")
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+func renderAdminSelfSecurityError(w http.ResponseWriter, r *http.Request, status int, errorKey string) {
+	(&AdminTOTPHandler{DB: database.GetUsersStore()}).renderSecurityPage(w, r, status, errorKey)
 }
 
 func logAdminSessionRevoked(r *http.Request, adminID int64, sessionID string) {

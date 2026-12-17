@@ -1,36 +1,21 @@
-{{template "head" .}}
-{{template "header" .}}
-{{template "navbar" .}}
+{{define "content"}}
 
-<main id="main-content" class="site-main">
   <div class="container container-md stack">
     <header class="page-header">
         <h1 class="page-title">{{t .server.Lang "dashboard.welcome_back"}}</h1>
         <p class="text-muted">{{.user.Email}} · {{.user.Role | upper}}</p>
     </header>
 
-    <section class="stats-grid">
-        <div class="stat-card">
-            <div class="stat-icon">📍</div>
-            <div class="stat-value">{{.locationCount}}</div>
-            <div class="stat-label">{{t .server.Lang "dashboard.saved_locations"}}</div>
-        </div>
-        <div class="stat-card">
-            <div class="stat-icon">🔔</div>
-            <div class="stat-value">{{.unreadCount}}</div>
-            <div class="stat-label">{{t .server.Lang "dashboard.unread_alerts"}}</div>
-        </div>
-        <div class="stat-card">
-            <div class="stat-icon">🛡️</div>
-            <div class="stat-value">{{.user.Role | upper}}</div>
-            <div class="stat-label">{{t .server.Lang "dashboard.account_role"}}</div>
-        </div>
-    </section>
+    <dl class="stats-grid grid">
+        <div class="stat"><dt class="stat-label">{{t .server.Lang "dashboard.saved_locations"}}</dt><dd class="stat-value">{{.locationCount}}</dd></div>
+        <div class="stat"><dt class="stat-label">{{t .server.Lang "dashboard.unread_alerts"}}</dt><dd class="stat-value">{{.unreadCount}}</dd></div>
+        <div class="stat"><dt class="stat-label">{{t .server.Lang "dashboard.account_role"}}</dt><dd class="stat-value">{{.user.Role | upper}}</dd></div>
+    </dl>
 
     <section class="section-card stack" aria-labelledby="dashboard-section-1">
         <div class="cluster gap-2">
-            <h2 class="card-title" id="dashboard-section-1">{{t .server.Lang "dashboard.your_saved_locations"}}</h2>
-            <a href="/users/locations/new" class="btn btn-primary btn-sm">+ {{t .server.Lang "dashboard.add_location"}}</a>
+            <h2 class="section-card-title" id="dashboard-section-1">{{t .server.Lang "dashboard.your_saved_locations"}}</h2>
+            <a href="{{path "/users/locations/new"}}" class="btn btn-primary btn-sm">+ {{t .server.Lang "dashboard.add_location"}}</a>
         </div>
         <div>
             {{if gt .locationCount 0}}
@@ -54,8 +39,8 @@
                             </div>
 
                             <div class="grid">
-                                <button type="button" class="btn btn-secondary btn-sm" data-action="navigate" data-href="/{{.Latitude}},{{.Longitude}}">{{t $.server.Lang "dashboard.view_weather"}}</button>
-                                <button type="button" class="btn btn-primary btn-sm" data-action="navigate" data-href="/users/locations/{{.ID}}/edit">{{t $.server.Lang "btn.edit"}}</button>
+                                <a class="btn btn-secondary btn-sm" href="{{path (printf "/%s,%s" (urlquery .Latitude) (urlquery .Longitude))}}">{{t $.server.Lang "dashboard.view_weather"}}</a>
+                                <a class="btn btn-primary btn-sm" href="{{path (printf "/users/locations/%s/edit" (urlquery .ID))}}">{{t $.server.Lang "btn.edit"}}</a>
                             </div>
                         </div>
                     </div>
@@ -66,14 +51,11 @@
                     <div class="empty-state-icon">📍</div>
                     <h3 class="empty-state-title">{{t .server.Lang "dashboard.no_locations_title"}}</h3>
                     <p class="empty-state-message">{{t .server.Lang "dashboard.no_locations_message"}}</p>
-                    <a href="/users/locations/new" class="btn btn-primary">{{t .server.Lang "dashboard.add_first_location"}}</a>
+                    <a href="{{path "/users/locations/new"}}" class="btn btn-primary">{{t .server.Lang "dashboard.add_first_location"}}</a>
                 </div>
             {{end}}
         </div>
     </section>
   </div>
-</main>
 
-{{template "nav-panel" .}}
-
-{{template "footer" .}}
+{{end}}

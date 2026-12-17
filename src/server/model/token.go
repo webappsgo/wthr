@@ -12,24 +12,25 @@ import (
 )
 
 // APIToken represents an API token
-// AI.md PART 11: Never store plaintext tokens
+// AI.md requirements: Never store plaintext tokens
 type APIToken struct {
-	ID          int            `json:"id"`
-	UserID      int            `json:"user_id"`
-	TokenPrefix string         `json:"token_prefix"`
-	TokenLast4  string         `json:"-"`
-	TokenMasked string         `json:"token_masked"`
-	Name        string         `json:"name"`
-	CreatedAt   time.Time      `json:"created_at"`
-	LastUsedAt  *time.Time     `json:"last_used_at,omitempty"`
-	ExpiresAt   sql.NullTime   `json:"expires_at,omitempty"`
-	LastUsedIP  sql.NullString `json:"last_used_ip,omitempty"`
+	ID           int            `json:"id"`
+	UserID       int            `json:"user_id"`
+	TokenPrefix  string         `json:"token_prefix"`
+	TokenLast4   string         `json:"-"`
+	TokenMasked  string         `json:"token_masked"`
+	Name         string         `json:"name"`
+	IsLoginToken bool           `json:"is_login_token,omitempty"`
+	CreatedAt    time.Time      `json:"created_at"`
+	LastUsedAt   *time.Time     `json:"last_used_at,omitempty"`
+	ExpiresAt    sql.NullTime   `json:"expires_at,omitempty"`
+	LastUsedIP   sql.NullString `json:"last_used_ip,omitempty"`
 	// Token only populated on creation, never stored
 	Token string `json:"token,omitempty"`
 }
 
 // TokenModel handles API token database operations
-// AI.md PART 11: Tokens stored as SHA-256 hash, never plaintext
+// AI.md requirements: Tokens stored as SHA-256 hash, never plaintext
 type TokenModel struct {
 	Store  *database.Store
 	testDB *sql.DB
@@ -54,7 +55,7 @@ func (m *TokenModel) getDB() *database.Store {
 }
 
 // GenerateToken creates a cryptographically secure random token with usr_ prefix
-// AI.md PART 11: Format is usr_{32_alphanumeric}
+// AI.md requirements: Format is usr_{32_alphanumeric}
 func GenerateToken() (string, error) {
 	bytes := make([]byte, 16)
 	if _, err := rand.Read(bytes); err != nil {
@@ -63,20 +64,20 @@ func GenerateToken() (string, error) {
 	return "usr_" + hex.EncodeToString(bytes), nil
 }
 
-// HashUserToken creates SHA-256 hash per AI.md PART 11 (user tokens)
+// HashUserToken creates SHA-256 hash per AI.md requirements (user tokens)
 // Note: Uses HashToken from token_v2.go for consistency
 func HashUserToken(token string) string {
 	return HashToken(token)
 }
 
-// GetUserTokenPrefix returns first 8 chars for display per AI.md PART 11
+// GetUserTokenPrefix returns first 8 chars for display per AI.md requirements
 // Note: Uses GetTokenPrefix from token_v2.go for consistency
 func GetUserTokenPrefix(token string) string {
 	return GetTokenPrefix(token)
 }
 
 // CreateAPIToken creates a new API token for a user
-// AI.md PART 11: Store SHA-256 hash, return full token only once
+// AI.md requirements: Store SHA-256 hash, return full token only once
 func (m *TokenModel) CreateAPIToken(userID int, name string) (*APIToken, error) {
 	token, err := GenerateToken()
 	if err != nil {
@@ -115,7 +116,7 @@ func (m *TokenModel) CreateAPIToken(userID int, name string) (*APIToken, error) 
 }
 
 // GetByToken retrieves a token by its value using SHA-256 hash lookup
-// AI.md PART 11: Query by hash, never store or query plaintext
+// AI.md requirements: Query by hash, never store or query plaintext
 func (m *TokenModel) GetByToken(token string) (*APIToken, error) {
 	// Hash the provided token to look up
 	tokenHash := HashUserToken(token)
@@ -138,7 +139,7 @@ func (m *TokenModel) GetByToken(token string) (*APIToken, error) {
 	}
 
 	// An expired token must never authenticate a request. Rows with a NULL
-	// expires_at never expire, per the AI.md PART 11 token schema.
+	// expires_at never expire, per the AI.md requirements token schema.
 	if expiresAt.Valid {
 		apiToken.ExpiresAt = expiresAt
 		if !time.Now().Before(expiresAt.Time) {
@@ -176,6 +177,10 @@ func (m *TokenModel) GetByUserID(userID int) ([]*APIToken, error) {
 		}
 		if lastUsed.Valid {
 			token.LastUsedAt = &lastUsed.Time
+		}
+		token.IsLoginToken = IsLoginTokenStorageName(token.Name)
+		if token.IsLoginToken {
+			token.Name = "login"
 		}
 		token.TokenMasked = MaskToken(token.TokenPrefix, token.TokenLast4)
 		tokens = append(tokens, token)

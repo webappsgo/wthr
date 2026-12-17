@@ -17,8 +17,14 @@ func TestEvaluateRestartRequiredTracksRestartSettings(t *testing.T) {
 		{"daemonize", func(cfg *config.AppConfig) { cfg.Server.Daemonize = true }, "server.daemonize"},
 		{"pidfile", func(cfg *config.AppConfig) { cfg.Server.PIDFile = false }, "server.pidfile"},
 		{"ssl", func(cfg *config.AppConfig) { cfg.Server.SSL.MinVersion = "TLS1.3" }, "server.ssl.*"},
-		{"database", func(cfg *config.AppConfig) { cfg.Server.Database.URL = "postgres://db.example" }, "server.database.*"},
-		{"tor", func(cfg *config.AppConfig) { cfg.Server.Tor.Enabled = true }, "server.tor.*"},
+		{"database", func(cfg *config.AppConfig) { cfg.Server.Database.URL = "postgres://db.example" }, "db.*"},
+		{"config directory", func(cfg *config.AppConfig) { cfg.Runtime.CLI.ConfigDir = "/tmp/config" }, "config.dir"},
+		{"data directory", func(cfg *config.AppConfig) { cfg.Runtime.CLI.DataDir = "/tmp/data" }, "data.dir"},
+		{"cache directory", func(cfg *config.AppConfig) { cfg.Runtime.CLI.CacheDir = "/tmp/cache" }, "cache.dir"},
+		{"log directory", func(cfg *config.AppConfig) { cfg.Runtime.CLI.LogDir = "/tmp/log" }, "log.dir"},
+		{"backup directory", func(cfg *config.AppConfig) { cfg.Runtime.CLI.BackupDir = "/tmp/backup" }, "backup.dir"},
+		{"audit filename", func(cfg *config.AppConfig) { cfg.Server.Logs.Audit.Filename = "operator-audit.log" }, "log.audit.file"},
+		{"audit group", func(cfg *config.AppConfig) { cfg.Server.Logs.Audit.Group = "audit" }, "log.audit.group"},
 	}
 
 	for _, tt := range tests {

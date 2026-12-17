@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 // newEmailTemplateTestRequest builds a request/recorder pair with a
@@ -39,6 +40,7 @@ func newEmailTemplateTestRequest(t *testing.T, method, target string, body inter
 
 	r := httptest.NewRequest(method, target, bytes.NewReader(raw))
 	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json")
 
 	rctx := chi.NewRouteContext()
 	for key, value := range params {
@@ -225,11 +227,13 @@ func TestEmailTemplateHandler_TestTemplateSendsRenderedSample(t *testing.T) {
 	if sender.to != "person@example.com" || sender.subject != "[TEST] Custom wthr" || sender.body != "Hello sampleuser" {
 		t.Fatalf("sent to=%q subject=%q body=%q", sender.to, sender.subject, sender.body)
 	}
-	var response map[string]string
+	var response struct {
+		Data route.AdminEmailTemplateTestResponse `json:"data"`
+	}
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response["sent_to"] != sender.to || response["template"] != "welcome" || response["subject"] != sender.subject {
+	if response.Data.SentTo != sender.to || response.Data.Template != "welcome" || response.Data.Subject != sender.subject {
 		t.Fatalf("response = %v", response)
 	}
 }
@@ -258,11 +262,13 @@ func TestEmailTemplateHandler_PreviewTemplateRendersWithoutSending(t *testing.T)
 	if w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("Cache-Control = %q, want no-store", w.Header().Get("Cache-Control"))
 	}
-	var response map[string]string
+	var response struct {
+		Data route.AdminEmailTemplatePreviewResponse `json:"data"`
+	}
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response["template"] != "welcome" || response["subject"] != "Unsaved wthr" || response["body"] != "Hello sampleuser" {
+	if response.Data.Template != "welcome" || response.Data.Subject != "Unsaved wthr" || response.Data.Body != "Hello sampleuser" {
 		t.Fatalf("response = %v", response)
 	}
 }
@@ -310,15 +316,17 @@ func TestEmailTemplateHandler_GetTemplate_Success(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", w.Code, w.Body.String())
 	}
-	var resp EmailTemplate
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+	var response struct {
+		Data EmailTemplate `json:"data"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if resp.Subject != "Hello" {
-		t.Errorf("Subject = %q, want %q", resp.Subject, "Hello")
+	if response.Data.Subject != "Hello" {
+		t.Errorf("Subject = %q, want %q", response.Data.Subject, "Hello")
 	}
-	if resp.Body != "Hello world" {
-		t.Errorf("Body = %q, want %q", resp.Body, "Hello world")
+	if response.Data.Body != "Hello world" {
+		t.Errorf("Body = %q, want %q", response.Data.Body, "Hello world")
 	}
 }
 
@@ -387,6 +395,7 @@ func newEmailTemplateFormRequest(t *testing.T, target string, form url.Values, p
 
 	r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Accept", "text/html")
 
 	rctx := chi.NewRouteContext()
 	for key, value := range params {
@@ -465,19 +474,13 @@ func TestResolveTemplateName_JSONBodyNotConsumed(t *testing.T) {
 	}
 }
 
-// TestEditorTemplates verifies the editor lists only allow-listed templates
-// that have a readable file on disk, in allow-list order, skipping unreadable
-// entries rather than failing.
+// TestEditorTemplates verifies the editor lists embedded defaults and custom
+// overrides in allow-list order.
 func TestEditorTemplates(t *testing.T) {
 	dir := t.TempDir()
 	emailDir := filepath.Join(dir, "email")
 	if err := os.MkdirAll(emailDir, 0755); err != nil {
 		t.Fatalf("failed to create email dir: %v", err)
-	}
-	// welcome is allow-list first; test is allow-list last. Write them in
-	// reverse order so a filesystem-ordered read would catch a missing sort.
-	if err := os.WriteFile(filepath.Join(emailDir, "test.tmpl"), []byte("Subject: Test\n---\nTest body"), 0644); err != nil {
-		t.Fatalf("write test.tmpl: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(emailDir, "welcome.tmpl"), []byte("Subject: Welcome\n---\nWelcome body"), 0644); err != nil {
 		t.Fatalf("write welcome.tmpl: %v", err)
@@ -490,23 +493,63 @@ func TestEditorTemplates(t *testing.T) {
 	h := &EmailTemplateHandler{templatesDir: dir}
 	got := h.EditorTemplates()
 
-	if len(got) != 2 {
-		t.Fatalf("EditorTemplates returned %d entries, want 2: %+v", len(got), got)
+	if len(got) != len(emailTemplateNames) {
+		t.Fatalf("EditorTemplates returned %d entries, want %d", len(got), len(emailTemplateNames))
 	}
-	if got[0].Name != "welcome" || got[1].Name != "test" {
-		t.Fatalf("EditorTemplates order = %q,%q, want welcome,test", got[0].Name, got[1].Name)
+	if got[0].Name != "welcome" || got[1].Name != "user_welcome" {
+		t.Fatalf("EditorTemplates order = %q,%q, want welcome,user_welcome", got[0].Name, got[1].Name)
 	}
 	if got[0].Subject != "Welcome" || got[0].Body != "Welcome body" {
 		t.Fatalf("welcome template parsed wrong: %+v", got[0])
 	}
 
-	// Removing the only readable file must shrink the list, not fail it.
+	if got[0].Status != "custom" || got[1].Status != "default" {
+		t.Fatalf("unexpected statuses: %q, %q", got[0].Status, got[1].Status)
+	}
+	// Removing an override falls back to the embedded default.
 	if err := os.Remove(filepath.Join(emailDir, "welcome.tmpl")); err != nil {
 		t.Fatalf("remove welcome.tmpl: %v", err)
 	}
 	got = h.EditorTemplates()
-	if len(got) != 1 || got[0].Name != "test" {
-		t.Fatalf("EditorTemplates after removing welcome = %+v, want only test", got)
+	if len(got) != len(emailTemplateNames) || got[0].Name != "welcome" || got[0].Status != "default" {
+		t.Fatalf("EditorTemplates after removing welcome override = %+v", got[0])
+	}
+}
+
+func TestEmailTemplateHandler_ResetTemplateRemovesOverrideAndRestoresDefault(t *testing.T) {
+	dir := t.TempDir()
+	emailDir := filepath.Join(dir, "email")
+	if err := os.MkdirAll(emailDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	customPath := filepath.Join(emailDir, "welcome.tmpl")
+	if err := os.WriteFile(customPath, []byte("Subject: Custom\n---\nCustom body\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h := NewEmailTemplateHandler(dir)
+	r, w := newEmailTemplateTestRequest(t, http.MethodDelete, "/api/v1/server/email/templates/welcome/reset", nil, map[string]string{"name": "welcome"})
+	h.ResetTemplate(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(customPath); !os.IsNotExist(err) {
+		t.Fatalf("custom override still exists (stat err=%v)", err)
+	}
+	template, custom, err := h.loadTemplate("welcome")
+	if err != nil {
+		t.Fatalf("load default after reset: %v", err)
+	}
+	if custom || template.Subject == "Custom" || template.Body == "Custom body" || template.Subject == "" || template.Body == "" {
+		t.Fatalf("reset did not restore embedded default: custom=%v template=%+v", custom, template)
+	}
+	var response struct {
+		Data route.AdminEmailTemplateMessageResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode API response: %v", err)
+	}
+	if response.Data.Message == "" {
+		t.Fatal("reset response has no typed success message")
 	}
 }
 
@@ -553,9 +596,13 @@ func TestEmailTemplateHandler_UpdateTemplate_FormPRG(t *testing.T) {
 // update that fails to write redirects (303) with a failure flash rather than a
 // bare 500.
 func TestEmailTemplateHandler_UpdateTemplate_FormWriteFail(t *testing.T) {
-	// Point templatesDir at a path whose email/ subdirectory does not exist so
-	// the write fails.
-	h := &EmailTemplateHandler{templatesDir: filepath.Join(t.TempDir(), "nonexistent")}
+	// Make templatesDir a file so creating its email/ child fails even when the
+	// test process runs with elevated filesystem permissions.
+	dir := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(dir, []byte("block"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := &EmailTemplateHandler{templatesDir: dir}
 
 	form := url.Values{
 		"template": {"welcome"},
@@ -641,7 +688,11 @@ func TestEmailTemplateHandler_ImportTemplate_FormPRG(t *testing.T) {
 // TestEmailTemplateHandler_ImportTemplate_FormWriteFail verifies a form-encoded
 // import that fails to write redirects (303) with a failure flash.
 func TestEmailTemplateHandler_ImportTemplate_FormWriteFail(t *testing.T) {
-	h := &EmailTemplateHandler{templatesDir: filepath.Join(t.TempDir(), "nonexistent")}
+	dir := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(dir, []byte("block"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := &EmailTemplateHandler{templatesDir: dir}
 
 	form := url.Values{
 		"template": {"test"},

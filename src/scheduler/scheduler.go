@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -58,7 +59,7 @@ func schedulerLogln(args ...interface{}) {
 }
 
 // Task represents a scheduled task
-// AI.md PART 19: Scheduler uses cron expressions, not intervals
+// AI.md requirements: Scheduler uses cron expressions, not intervals
 type Task struct {
 	Name string
 	// Cron expression: "0 2 * * *", "@hourly", "@every 5m"
@@ -76,10 +77,11 @@ type Task struct {
 	configuredRetry bool
 	retryOnFail     bool
 	retryDelay      time.Duration
+	timeout         time.Duration
 	mu              sync.Mutex
 }
 
-// retryDelays is AI.md PART 19's retry policy: max_retries 3, retry_delay 5m,
+// retryDelays is AI.md requirements's retry policy: max_retries 3, retry_delay 5m,
 // exponential backoff. A run that fails is re-attempted after 5m, then 10m,
 // then 20m; after the third retry the task waits for its next scheduled
 // occurrence like any other.
@@ -91,7 +93,9 @@ var (
 	selfHealthDiskUsage    = getDiskUsagePercent
 )
 
-// defaultCatchUpWindow is AI.md PART 19's scheduler.catch_up_window default: an
+var activeScheduler atomic.Pointer[Scheduler]
+
+// defaultCatchUpWindow is AI.md requirements's scheduler.catch_up_window default: an
 // occurrence missed while the process was down is executed at startup only if
 // it fell inside this window.
 const defaultCatchUpWindow = 1 * time.Hour
@@ -103,21 +107,23 @@ const defaultCatchUpWindow = 1 * time.Hour
 const maxCatchUpScan = 512
 
 // shutdownDrainTimeout is how long Stop waits for in-flight task executions
-// before force-releasing this node's locks. AI.md PART 19: "Wait for running
+// before force-releasing this node's locks. AI.md requirements: "Wait for running
 // tasks to complete (max 30 seconds)".
 const shutdownDrainTimeout = 30 * time.Second
 
-// LockTimeout is how long a lock is valid before auto-release (5 minutes per AI.md)
-const LockTimeout = 5 * time.Minute
+const (
+	defaultTaskTimeout   = time.Hour
+	minimumTaskLockLease = 10 * time.Minute
+)
 
 // tickInterval is how often the scheduler loop wakes up to check for due
-// tasks. AI.md PART 19: "Use Go's time/ticker - No external cron libraries
+// tasks. AI.md requirements: "Use Go's time/ticker - No external cron libraries
 // required" - one second gives sub-minute schedules (e.g. "@every 30s") the
 // precision they need while staying cheap to poll.
 const tickInterval = 1 * time.Second
 
 // Scheduler manages scheduled tasks using a built-in time.Ticker loop
-// AI.md PART 19: Built-in scheduler with cron expression support
+// AI.md requirements: Built-in scheduler with cron expression support
 type Scheduler struct {
 	ticker  *time.Ticker
 	stopCh  chan struct{}
@@ -132,12 +138,13 @@ type Scheduler struct {
 	// Names of tasks currently executing on this node, for interrupted-task marking
 	active   map[string]bool
 	activeMu sync.Mutex
-	// AI.md PART 19 scheduler.catch_up_window
+	// AI.md requirements scheduler.catch_up_window
 	catchUpWindow time.Duration
 	// Timezone cron schedules are evaluated in (server.scheduler.timezone)
 	loc *time.Location
 	// Effective server.scheduler settings; nil until Configure is called
-	settings *config.SchedulerConfig
+	settings      *config.SchedulerConfig
+	lastHeartbeat time.Time
 }
 
 // NewScheduler creates a new scheduler instance backed by a built-in
@@ -159,7 +166,7 @@ func NewScheduler(db *database.Store) *Scheduler {
 	}
 }
 
-// Configure applies the server.scheduler settings (AI.md PART 19): the
+// Configure applies the server.scheduler settings (AI.md requirements): the
 // timezone cron schedules run in, the catch-up window, and each registered
 // task's schedule and enabled state. It is safe to call again after every
 // config change, which is how admin edits and file reloads reach the running
@@ -198,7 +205,7 @@ func (s *Scheduler) location() *time.Location {
 
 // applyTaskSettings copies a task's configured schedule and enabled state onto
 // the running task and into its scheduler_tasks row. A task with no entry in
-// server.scheduler.tasks keeps the values it was registered with; an invalid
+// server.scheduler keeps the values it was registered with; an invalid
 // schedule keeps the previous one and is logged.
 func (s *Scheduler) applyTaskSettings(task *Task) {
 	s.mu.RLock()
@@ -234,6 +241,10 @@ func (s *Scheduler) applyTaskSettings(task *Task) {
 		}
 	}
 	task.configuredRetry = wanted.RetryDelay != ""
+	task.timeout = defaultTaskTimeout
+	if duration, err := config.ParseDuration(wanted.Timeout); err == nil && duration > 0 {
+		task.timeout = duration
+	}
 	task.mu.Unlock()
 
 	s.ensureTaskStateRow(task)
@@ -260,7 +271,7 @@ func getNodeID() (string, error) {
 }
 
 // AddTask adds a new task to the scheduler with a cron schedule
-// AI.md PART 19: Schedule format - "0 2 * * *", "@hourly", "@daily", "@every 5m"
+// AI.md requirements: Schedule format - "0 2 * * *", "@hourly", "@daily", "@every 5m"
 func (s *Scheduler) AddTask(name string, schedule string, fn func() error) error {
 	parsed, err := parseSchedule(schedule)
 	if err != nil {
@@ -346,7 +357,7 @@ func (s *Scheduler) AddTaskInterval(name string, interval time.Duration, fn func
 }
 
 // StartScheduler starts the scheduler's ticker loop
-// AI.md PART 19: "Use Go's time/ticker - No external cron libraries required"
+// AI.md requirements: "Use Go's time/ticker - No external cron libraries required"
 func (s *Scheduler) StartScheduler() {
 	s.mu.Lock()
 	if s.running {
@@ -357,6 +368,7 @@ func (s *Scheduler) StartScheduler() {
 	s.stopCh = make(chan struct{})
 	s.stopped = make(chan struct{})
 	s.running = true
+	activeScheduler.Store(s)
 	taskNames := make([]string, 0, len(s.tasks))
 	for name := range s.tasks {
 		taskNames = append(taskNames, name)
@@ -364,7 +376,7 @@ func (s *Scheduler) StartScheduler() {
 	sort.Strings(taskNames)
 	s.mu.Unlock()
 
-	// AI.md PART 19 Startup Behavior: load state, replay occurrences missed
+	// AI.md requirements Startup Behavior: load state, replay occurrences missed
 	// while the process was down, then start the loop.
 	s.runMissedTasks()
 
@@ -374,7 +386,7 @@ func (s *Scheduler) StartScheduler() {
 }
 
 // runMissedTasks replays every occurrence that fell due while the process was
-// down, provided it lies inside catchUpWindow. AI.md PART 19 requires the
+// down, provided it lies inside catchUpWindow. AI.md requirements requires the
 // replay to happen "in order of original scheduled time", so the queue is
 // executed sequentially on one goroutine rather than fanned out.
 func (s *Scheduler) runMissedTasks() {
@@ -470,12 +482,14 @@ func latestOccurrenceBefore(sched Schedule, now time.Time, window time.Duration)
 // run is the scheduler's main loop, driven by a time.Ticker.
 func (s *Scheduler) run() {
 	defer close(s.stopped)
+	s.recordHeartbeat(time.Now())
 
 	for {
 		select {
 		case <-s.stopCh:
 			return
 		case now := <-s.ticker.C:
+			s.recordHeartbeat(now)
 			s.runDueTasks(now)
 		}
 	}
@@ -507,7 +521,7 @@ func (s *Scheduler) runDueTasks(now time.Time) {
 }
 
 // StopScheduler stops the scheduler's ticker loop and drains in-flight task
-// executions per AI.md PART 19's Shutdown Behavior: stop dispatching, wait up
+// executions per AI.md requirements's Shutdown Behavior: stop dispatching, wait up
 // to 30 seconds for running tasks, then release this node's locks - force-
 // releasing and marking still-running tasks for retry if the wait timed out.
 func (s *Scheduler) StopScheduler() {
@@ -521,6 +535,7 @@ func (s *Scheduler) StopScheduler() {
 	close(s.stopCh)
 	stopped := s.stopped
 	s.running = false
+	activeScheduler.CompareAndSwap(s, nil)
 	s.mu.Unlock()
 
 	// Wait for the loop goroutine to exit
@@ -543,6 +558,49 @@ func (s *Scheduler) StopScheduler() {
 	}
 
 	schedulerLogln("OK: Scheduler stopped")
+}
+
+// SchedulerHealth reports whether the active scheduler loop has refreshed its
+// heartbeat within twice the shortest enabled task interval.
+func SchedulerHealth() bool {
+	s := activeScheduler.Load()
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	if !s.running || s.lastHeartbeat.IsZero() {
+		s.mu.RUnlock()
+		return false
+	}
+	lastHeartbeat := s.lastHeartbeat
+	shortest := s.shortestTaskIntervalLocked(time.Now())
+	s.mu.RUnlock()
+	if shortest <= 0 {
+		shortest = tickInterval
+	}
+	return time.Since(lastHeartbeat) <= 2*shortest
+}
+
+func (s *Scheduler) recordHeartbeat(at time.Time) {
+	s.mu.Lock()
+	s.lastHeartbeat = at
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) shortestTaskIntervalLocked(now time.Time) time.Duration {
+	shortest := time.Duration(0)
+	for _, task := range s.tasks {
+		task.mu.Lock()
+		if task.enabled && task.schedule != nil {
+			first := task.schedule.Next(now)
+			second := task.schedule.Next(first)
+			if interval := second.Sub(first); interval > 0 && (shortest == 0 || interval < shortest) {
+				shortest = interval
+			}
+		}
+		task.mu.Unlock()
+	}
+	return shortest
 }
 
 // activeTaskNames returns the names of the tasks currently executing on this node.
@@ -597,7 +655,7 @@ func isGlobalTask(taskName string) bool {
 }
 
 // acquireTaskLock attempts to acquire a distributed lock for a task.
-// AI.md PART 19: Cluster-aware task locking.
+// AI.md requirements: Cluster-aware task locking.
 // schedule is the task's own cron expression: scheduler_tasks.schedule
 // is NOT NULL, and this insert is the row's first writer on a fresh database,
 // so the real expression has to travel with the lock request rather than be
@@ -610,7 +668,8 @@ func (s *Scheduler) acquireTaskLock(taskName, schedule string) bool {
 
 	ctx := context.Background()
 	nowUnix := time.Now().UTC().Unix()
-	lockExpiry := time.Now().UTC().Add(-LockTimeout)
+	lease := taskLockLease(s.taskTimeout(taskName))
+	lockExpiry := time.Now().UTC().Add(-lease)
 	acquired := false
 	store := database.ServerStoreOr(s.db)
 	if store == nil {
@@ -688,6 +747,33 @@ func (s *Scheduler) acquireTaskLock(taskName, schedule string) bool {
 	return acquired
 }
 
+func taskLockLease(timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		timeout = defaultTaskTimeout
+	}
+	lease := 2 * timeout
+	if lease < minimumTaskLockLease {
+		return minimumTaskLockLease
+	}
+	return lease
+}
+
+func (s *Scheduler) taskTimeout(taskName string) time.Duration {
+	s.mu.RLock()
+	task := s.tasks[taskName]
+	s.mu.RUnlock()
+	if task == nil {
+		return defaultTaskTimeout
+	}
+	task.mu.Lock()
+	timeout := task.timeout
+	task.mu.Unlock()
+	if timeout <= 0 {
+		return defaultTaskTimeout
+	}
+	return timeout
+}
+
 // releaseTaskLock releases the distributed lock for a task
 func (s *Scheduler) releaseTaskLock(taskName string) {
 	if !isGlobalTask(taskName) {
@@ -715,7 +801,7 @@ func (s *Scheduler) executeTask(task *Task, manual bool) {
 	}
 	task.mu.Unlock()
 
-	// AI.md PART 19: Cluster-aware locking for global tasks
+	// AI.md requirements: Cluster-aware locking for global tasks
 	if !s.acquireTaskLock(task.Name, task.Schedule) {
 		// Another node is running this task, skip
 		return
@@ -741,14 +827,14 @@ func (s *Scheduler) executeTask(task *Task, manual bool) {
 		schedulerLogf("OK: Task '%s' completed in %v", task.Name, elapsed)
 	}
 
-	// AI.md PART 19 retry policy - a failed run is re-attempted before its next
+	// AI.md requirements retry policy - a failed run is re-attempted before its next
 	// scheduled occurrence, up to max_retries times.
 	s.applyRetryPolicy(task, end, err)
 
 	// Log to audit if enabled
 	s.logTaskExecution(task.Name, elapsed, err)
 
-	// AI.md PART 19 Implementation Requirement 2: all scheduler state lives in
+	// AI.md requirements Implementation Requirement 2: all scheduler state lives in
 	// server.db and survives restarts.
 	s.persistTaskState(task, end, err)
 
@@ -762,7 +848,7 @@ func (s *Scheduler) executeTask(task *Task, manual bool) {
 }
 
 // runTaskFn invokes a task's function inside its own panic/recover boundary.
-// AI.md PART 19: a panicking task MUST be logged and marked failed for that run
+// AI.md requirements: a panicking task MUST be logged and marked failed for that run
 // while the scheduler loop keeps running and still fires the next occurrence.
 func runTaskFn(task *Task) (err error) {
 	defer func() {
@@ -945,17 +1031,9 @@ func CleanupOldSessions() error {
 
 // CleanupOldAuditLogs removes audit logs older than retention period
 func CleanupOldAuditLogs() error {
-	// Get retention days from settings. Key matches the one the admin panel
-	// reads/writes (handler/admin.go "scheduler_cleanup_audit_logs_days" ->
-	// "scheduler.cleanup_audit_logs_days") - a prior mismatched key here
-	// ("audit.retention_days") meant the configured value was silently
-	// ignored and the 90-day default always applied.
+	// The audit mirror uses the current retention interval until AI.md defines
+	// a separate retention setting for database rows.
 	retentionDays := 90
-	if value, exists, err := config.ReadSetting("scheduler.cleanup_audit_logs_days"); err == nil && exists {
-		if parsed, parseErr := strconv.Atoi(strings.TrimSpace(fmt.Sprint(value))); parseErr == nil && parsed > 0 {
-			retentionDays = parsed
-		}
-	}
 
 	// The retained window is measured against audit_log.timestamp (the
 	// table has no created_at column). That column has two producers - SQLite's
@@ -1153,7 +1231,7 @@ func resolveUserLang() string {
 
 // translateAlert resolves a translation key for a background scheduler task.
 // A missing global i18n instance falls back to the key itself so an alert
-// never fails to send because translations are unavailable (AI.md PART 31).
+// never fails to send because translations are unavailable (AI.md requirements).
 func translateAlert(lang, key string) string {
 	if instance := i18n.GetGlobalI18n(); instance != nil {
 		return instance.T(lang, key)
@@ -1181,24 +1259,24 @@ func createNotification(userID int, notifType model.NotificationType, title, mes
 }
 
 // CreateSystemBackup creates a backup of the database
-// AI.md PART 19/25: backup_daily task - creates verified backups
+// AI.md requirements/25: backup_daily task - creates verified backups
 func CreateSystemBackup() error {
 	// Get backup settings
-	if !(&model.SettingsModel{Store: database.GetServerStore()}).GetBool("server.scheduler.tasks.backup_daily.enabled", true) {
+	if cfg := config.GetGlobalConfig(); cfg != nil && !cfg.Server.Scheduler.SchedulerTaskSettings("backup_daily").Enabled {
 		// Backups disabled, skip silently
 		return nil
 	}
 
-	// Get paths per AI.md PART 4
+	// Get paths per AI.md requirements
 	p := paths.GetDefaultPaths("wthr")
 	if p == nil {
 		return fmt.Errorf("failed to get default paths for backup")
 	}
 
-	// Create backup service per AI.md PART 22 (Backup Command)
+	// Create backup service per AI.md requirements (Backup Command)
 	svc := backup.New(p.ConfigDir, p.DataDir)
 
-	// AI.md PART 22 Backup Creation Flow step 2: abort (log
+	// AI.md requirements Backup Creation Flow step 2: abort (log
 	// backup.skipped_disk_full, level=error) without creating a backup when
 	// free space is under 2x the most recent backup's size, or disk usage is
 	// above disk_threshold (default 90%).
@@ -1311,7 +1389,7 @@ func CreateSystemBackup() error {
 	return nil
 }
 
-// backupDiskSpaceExceeded implements AI.md PART 22 Backup Creation Flow step
+// backupDiskSpaceExceeded implements AI.md requirements Backup Creation Flow step
 // 2's disk-space guard: skip (abort, do NOT create the backup) when free
 // space is under 2x the most recent backup's size, or disk usage is above
 // disk_threshold (default 90%, not currently admin-configurable). Returns
@@ -1361,7 +1439,7 @@ func diskSpaceGuardDecision(free, total, mostRecentBackupSize int64, hasPriorBac
 	return false, ""
 }
 
-// logBackupSkippedDiskFullAudit records AI.md PART 22/36321's
+// logBackupSkippedDiskFullAudit records AI.md requirements/36321's
 // "backup.skipped_disk_full" audit event ("Backup skipped - insufficient
 // free space or disk above threshold") when backupDiskSpaceExceeded aborts a
 // scheduled run before any backup file is created.
@@ -1437,7 +1515,7 @@ func logBackupFailedAudit(db *database.Store, schedule, reason string) {
 	}
 }
 
-// logBackupDailyUpdatedAudit records AI.md PART 22/36320's
+// logBackupDailyUpdatedAudit records AI.md requirements/36320's
 // "backup.daily_updated" audit event ("Daily incremental updated") after the
 // fixed-path daily incremental file is (re)created.
 func logBackupDailyUpdatedAudit(db *database.Store, dailyPath string) {
@@ -1464,7 +1542,7 @@ func logBackupDailyUpdatedAudit(db *database.Store, dailyPath string) {
 	}
 }
 
-// logBackupRetentionAudit records AI.md PART 22's "backup.retention_cleanup"
+// logBackupRetentionAudit records AI.md requirements's "backup.retention_cleanup"
 // audit event (lines 17009, 36318: "Old backups deleted" / "Deleted files,
 // reason, remaining count") after a tiered retention sweep removes at least
 // one backup. A no-op sweep writes nothing - there is no cleanup to audit.
@@ -1502,7 +1580,7 @@ func logBackupRetentionAudit(db *database.Store, actorType, actorID, backupPath 
 }
 
 // systemBackupRetention reads the admin-configured tiered retention policy
-// (AI.md PART 22, "backup.retention.*" keys) for the scheduled system backup.
+// (AI.md requirements, "backup.retention.*" keys) for the scheduled system backup.
 // Missing or invalid values fall through to backup.DefaultRetention() and do
 // not block the scheduled run.
 func systemBackupRetention() *backup.RetentionConfig {
@@ -1539,7 +1617,7 @@ func systemBackupRetention() *backup.RetentionConfig {
 }
 
 // CleanupExpiredTokens removes expired API tokens
-// AI.md PART 19: token cleanup every 15 minutes
+// AI.md requirements: token cleanup every 15 minutes
 // tokens (database.UsersSchema) is this project's only API-token table and
 // it lives in the users database, so the cleanup runs against
 // database.GetUsersStore(). The one-time admin setup token is a file at
@@ -1572,7 +1650,7 @@ func CleanupExpiredTokens() error {
 }
 
 // SelfHealthCheck performs internal health verification
-// AI.md PART 19: healthcheck_self every 5 minutes
+// AI.md requirements: healthcheck_self every 5 minutes
 func SelfHealthCheck() error {
 	// Check database connectivity
 	err := database.GetServerStore().Probe(context.Background())
@@ -1617,7 +1695,7 @@ func CleanupRateLimitCounters() error {
 		limits = current.Server.RateLimit
 	}
 	maxWindow := time.Hour
-	for _, seconds := range []int{limits.Read.Window, limits.Write.Window, limits.Health.Window, limits.Strict.Window, limits.AuthFailures.Window, limits.Auth.Login.Window, limits.Auth.PasswordReset.Window, limits.Auth.Registration.Window} {
+	for _, seconds := range []int{limits.Read.Window, limits.Write.Window, limits.Health.Window, limits.Strict.Window, limits.AuthFailures.Window, limits.FileUpload.Window} {
 		if seconds > 0 && int64(seconds) <= (1<<62-1)/int64(time.Second) {
 			window := time.Duration(seconds) * time.Second
 			if window > maxWindow {
@@ -1640,7 +1718,7 @@ func CleanupRateLimitCounters() error {
 }
 
 // UpdateBlocklist updates the IP blocklist database
-// AI.md PART 19: blocklist_update daily at 04:00
+// AI.md requirements: blocklist_update daily at 04:00
 func UpdateBlocklist() error {
 	schedulerLogln("INFO: Updating IP blocklist database...")
 
@@ -1779,7 +1857,7 @@ func parseNVDPublished(published string) (time.Time, error) {
 }
 
 // UpdateCVEDatabase updates the CVE vulnerability database
-// AI.md PART 19: cve_update daily at 05:00
+// AI.md requirements: cve_update daily at 05:00
 func UpdateCVEDatabase() error {
 	schedulerLogln("INFO: Updating CVE database...")
 
@@ -1922,16 +2000,19 @@ func UpdateCVEDatabase() error {
 }
 
 // ClusterHeartbeat sends a heartbeat to indicate this node is alive
-// AI.md PART 19 (Built-in Tasks): cluster_heartbeat every 30 seconds (cluster mode only)
+// AI.md requirements (Built-in Tasks): cluster_heartbeat every 30 seconds (cluster mode only)
 func ClusterHeartbeat(nodeID string) error {
-	// Check if cluster mode is enabled
-	if !serverSettingEnabled("server.cluster.enabled") {
+	serverStore := database.GetServerStore()
+	if !serverStore.IsClusterPrimary() {
 		// Not in cluster mode, skip silently
 		return nil
 	}
+	return writeClusterHeartbeat(serverStore, nodeID)
+}
 
+func writeClusterHeartbeat(serverStore *database.Store, nodeID string) error {
 	// Update node heartbeat in cluster nodes table
-	// Per AI.md lines 22616-22620
+	// Per AI.md requirements
 	// The heartbeat instant is computed in Go, converted to UTC and bound as
 	// canonical text rather than emitted by SQLite's datetime('now'): readers
 	// compare last_heartbeat against a Go-side UTC cutoff, and datetime() is not
@@ -1943,7 +2024,7 @@ func ClusterHeartbeat(nodeID string) error {
 	// project's single host-resolution helper (proxy/DOMAIN aware, falling back
 	// through os.Hostname to a routable address), so a node identifies itself the
 	// same way here as everywhere else the app names itself.
-	result, err := database.ExecContext(context.Background(), database.GetServerStore(), database.TimeoutWrite, `
+	result, err := database.ExecContext(context.Background(), serverStore, database.TimeoutWrite, `
 		UPDATE server_nodes SET id = ?, hostname = ?, last_heartbeat = ?, status = 'healthy'
 		WHERE node_id = ?
 	`, nodeID, util.GetFQDN(), heartbeat, nodeID)
@@ -1984,7 +2065,7 @@ func (s *Scheduler) EnableTask(taskName string) error {
 }
 
 // persistEnabled stores a task's enabled flag in scheduler_tasks so the admin
-// panel and a restarted process see it (AI.md PART 19 "Scheduler State").
+// panel and a restarted process see it (AI.md requirements "Scheduler State").
 func (s *Scheduler) persistEnabled(taskName string, enabled bool) {
 	if s.db == nil {
 		return

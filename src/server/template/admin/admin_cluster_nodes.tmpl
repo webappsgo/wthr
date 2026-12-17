@@ -1,19 +1,13 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.cluster_nodes.title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.cluster_nodes.intro"}}</p>
-  </div>
-  {{if .cluster_api_key_configured}}<p class="alert alert-warning" role="status">CLUSTER_API_KEY is enabled: a non-expiring, unlimited global admin key. Not recommended; remove it when automation no longer needs it. <a href="{{$ap}}/nodes/settings">Review node settings</a></p>{{end}}
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.cluster_nodes.title"}}</h1><p class="page-lead">{{t $lang "admin.cluster_nodes.intro"}}</p></header>
+  {{if .cluster_api_key_configured}}<p class="alert alert-warning" role="status">{{t $lang "admin.cluster_nodes.cluster_key_warning"}} <a href="{{path (printf "%s/nodes/settings" $ap)}}">{{t $lang "admin.cluster_nodes.review_settings"}}</a></p>{{end}}
 
-  <section class="admin-section" aria-labelledby="cluster-nodes-list-heading">
-    <div class="section-header">
-      <h2 id="cluster-nodes-list-heading" class="section-header-title">{{t $lang "admin.cluster_nodes.list_heading"}}</h2>
-    </div>
+  <section class="section-card" aria-labelledby="cluster-nodes-list-heading">
+      <h2 id="cluster-nodes-list-heading" class="section-card-title">{{t $lang "admin.cluster_nodes.list_heading"}}</h2>
     {{if .nodes}}
     <div class="table-wrapper">
       <table class="table">
@@ -21,11 +15,11 @@
         <tbody>
           {{range .nodes}}
           <tr>
-            <th scope="row"><div class="stack"><a href="{{$ap}}/nodes/{{.ID}}">{{.Name}}</a><small class="text-muted">{{.ID}}</small></div></th>
+            <th scope="row"><div class="stack"><a href="{{path (printf "%s/nodes/%s" $ap (urlquery .ID))}}">{{.Name}}</a><small class="text-muted">{{.ID}}</small></div></th>
             <td><span class="status-badge status-{{.Status}}">{{t $lang (printf "admin.cluster_nodes.%s" .Status)}}</span></td>
             <td>{{.Uptime}}</td>
-            <td>{{if .Metadata.Version}}{{.Metadata.Version}}{{else}}Unknown{{end}}</td>
-            <td>{{if .HasHeartbeat}}{{call $.formatTimestamp .LastHeartbeat "datetime-zone"}}{{else}}Unknown{{end}}</td>
+            <td>{{if .Metadata.Version}}{{.Metadata.Version}}{{else}}{{t $lang "admin.cluster_nodes.unknown_version"}}{{end}}</td>
+            <td>{{if .HasHeartbeat}}{{call $.formatTimestamp .LastHeartbeat "datetime-zone"}}{{else}}{{t $lang "admin.cluster_node.not_reported"}}{{end}}</td>
           </tr>
           {{end}}
         </tbody>
@@ -36,8 +30,8 @@
       <p class="empty-state-icon" aria-hidden="true">&#128421;</p>
       <h3 class="empty-state-title">{{t $lang "admin.cluster_nodes.empty_title"}}</h3>
       <p class="empty-state-message">{{t $lang "admin.cluster_nodes.empty_message"}}</p>
-      <a class="btn btn-primary" href="{{$ap}}/nodes/add">{{t $lang "admin.cluster_nodes.empty_action"}}</a>
+      <a class="btn btn-primary" href="{{path (printf "%s/nodes/add" $ap)}}">{{t $lang "admin.cluster_nodes.empty_action"}}</a>
     </div>
     {{end}}
   </section>
-{{template "admin_footer" .}}
+{{end}}

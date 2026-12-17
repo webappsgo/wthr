@@ -7,5 +7,5 @@ contact_links:
     url: https://github.com/webappsgo/wthr/discussions
     about: Ask questions and get support in GitHub Discussions
   - name: Documentation
-    url: https://github.com/webappsgo/wthr/wiki
+    url: https://github.com/webappsgo/wthr/tree/main/docs
     about: Read the project documentation

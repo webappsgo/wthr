@@ -1,0 +1,23 @@
+{{define "admin_footer"}}
+{{- $ap := "/server/administration" -}}
+{{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
+{{- $lang := "en" -}}
+{{- if .lang}}{{$lang = .lang}}{{end -}}
+{{- $status := "ok" -}}
+{{- if .server_status}}{{$status = .server_status}}{{end -}}
+        </div>
+      </main>
+      <footer class="admin-footer">
+        <p class="admin-footer-item">{{t $lang "admin.footer.version"}} <span class="admin-footer-value">{{if .server}}{{.server.Version}}{{else}}{{t $lang "admin.footer.unknown"}}{{end}}</span></p>
+        <p class="admin-footer-item"><a class="admin-footer-link" href="{{path (printf "%s/pages/help" $ap)}}">{{t $lang "admin.footer.docs"}}</a></p>
+        <p class="admin-footer-item admin-status admin-status--{{$status}}">
+          <span class="admin-status-dot" aria-hidden="true">{{if eq $status "error"}}&#10007;{{else if eq $status "warning"}}&#9888;{{else}}&#10003;{{end}}</span>
+          <span class="admin-status-text">{{if eq $status "error"}}{{t $lang "admin.status.error"}}{{else if eq $status "warning"}}{{t $lang "admin.status.warning"}}{{else}}{{t $lang "admin.status.ok"}}{{end}}</span>
+        </p>
+      </footer>
+    </div>
+  </div>
+</div>
+{{template "admin_navigation" .}}
+<label class="admin-drawer-scrim" for="admin-drawer" aria-hidden="true"></label>
+{{end}}

@@ -10,7 +10,7 @@ import (
 )
 
 // ServeTrackingScript serves the same-origin analytics script body so pages never
-// carry inline JavaScript (AI.md PART 12 "Tracking and CSP"). It answers 404 when
+// carry inline JavaScript (AI.md requirements "Tracking and CSP"). It answers 404 when
 // tracking is off, the provider has no script body, consent is missing, or the
 // request arrived through an onion or I2P address.
 // GET /server/tracking.js

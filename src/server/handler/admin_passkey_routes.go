@@ -22,11 +22,11 @@ func (h *AdminPasskeyHandler) ShowSetupPage(w http.ResponseWriter, r *http.Reque
 	}
 	passkeys, err := ListAdminPasskeys(h.DB, admin.ID)
 	if err != nil {
-		http.Error(w, "Unable to load passkeys", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.passkey.failed_to_load_passkeys"), http.StatusInternalServerError)
 		return
 	}
 	data := AdminTemplateData(r, map[string]interface{}{
-		"title": "Passkey Setup", "page": "profile-security", "passkeys": passkeys,
+		"title": Translate(r, "admin.pages.passkey_setup"), "page": "profile-security", "passkeys": passkeys,
 	})
 	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_passkey_setup.tmpl", data)
 }
@@ -34,17 +34,17 @@ func (h *AdminPasskeyHandler) ShowSetupPage(w http.ResponseWriter, r *http.Reque
 func (h *AdminPasskeyHandler) SecurityStatus(w http.ResponseWriter, r *http.Request) {
 	admin, ok := h.loadAdminFromContext(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false})
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "")
 		return
 	}
 	passkeys, err := ListAdminPasskeys(h.DB, admin.ID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false})
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "")
 		return
 	}
 	totp, err := model.AdminTOTPStatusFor(h.DB, admin.ID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false})
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "totp_enabled": totp.Enabled, "recovery_keys_remaining": totp.RecoveryKeysCount, "passkeys": passkeys})
@@ -53,7 +53,7 @@ func (h *AdminPasskeyHandler) SecurityStatus(w http.ResponseWriter, r *http.Requ
 func (h *AdminPasskeyHandler) SetupPasskey(w http.ResponseWriter, r *http.Request) {
 	admin, ok := h.loadAdminFromContext(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false})
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "")
 		return
 	}
 	var req struct {
@@ -62,11 +62,11 @@ func (h *AdminPasskeyHandler) SetupPasskey(w http.ResponseWriter, r *http.Reques
 	}
 	if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
 		if json.NewDecoder(r.Body).Decode(&req) != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+			writeTranslatedAPIError(w, r, http.StatusBadRequest, "")
 			return
 		}
 	} else if r.ParseForm() != nil {
-		http.Error(w, "Invalid form", http.StatusBadRequest)
+		http.Error(w, Translate(r, "errors.common.invalid_form"), http.StatusBadRequest)
 		return
 	} else {
 		req.CurrentPassword = r.Form.Get("current_password")
@@ -82,7 +82,7 @@ func (h *AdminPasskeyHandler) SetupPasskey(w http.ResponseWriter, r *http.Reques
 	}
 	if err := model.ClearPendingAdminPasskey(h.DB, admin.ID); err != nil {
 		passkeyCeremonyCache.Delete(result.CeremonyToken)
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false})
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "")
 		return
 	}
 	if ceremony, err := loadPasskeyCeremonyByToken(result.CeremonyToken); err == nil {
@@ -98,33 +98,33 @@ func (h *AdminPasskeyHandler) RegisterPasskeyWeb(w http.ResponseWriter, r *http.
 func (h *AdminPasskeyHandler) RenamePasskey(w http.ResponseWriter, r *http.Request) {
 	admin, ok := h.loadAdminFromContext(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false})
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "")
 		return
 	}
 	var req struct {
 		Name string `json:"name"`
 	}
 	if json.NewDecoder(r.Body).Decode(&req) != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+		writeTranslatedAPIError(w, r, http.StatusBadRequest, "")
 		return
 	}
 	modelRef := &model.AdminPasskeyModel{Store: h.DB}
 	old, lookupErr := modelRef.FindByPublicID(admin.ID, chi.URLParam(r, "id"))
 	if lookupErr != nil {
-		writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false})
+		writeTranslatedAPIError(w, r, http.StatusNotFound, "")
 		return
 	}
 	passkey, err := modelRef.RenameByPublicID(admin.ID, chi.URLParam(r, "id"), req.Name)
 	if errors.Is(err, sql.ErrNoRows) {
-		writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false})
+		writeTranslatedAPIError(w, r, http.StatusNotFound, "")
 		return
 	}
 	if errors.Is(err, model.ErrInvalidAdminPasskeyName) {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{"ok": false, "error": "Invalid passkey name"})
+		writeTranslatedAPIError(w, r, http.StatusUnprocessableEntity, "errors.server.invalid_passkey_name")
 		return
 	}
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false})
+		writeTranslatedAPIError(w, r, http.StatusInternalServerError, "")
 		return
 	}
 	logAdminPasskeyAudit(h.auditDB(), "admin.passkey_renamed", admin.ID, old.ID, old.Name+" -> "+passkey.Name, "", r.UserAgent())
@@ -138,7 +138,7 @@ func (h *AdminPasskeyHandler) RenamePasskeyWeb(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if r.ParseForm() != nil {
-		http.Error(w, "Invalid form", http.StatusBadRequest)
+		http.Error(w, Translate(r, "errors.common.invalid_form"), http.StatusBadRequest)
 		return
 	}
 	modelRef := &model.AdminPasskeyModel{Store: h.DB}
@@ -159,7 +159,7 @@ func (h *AdminPasskeyHandler) DeletePasskeyWeb(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if r.ParseForm() != nil {
-		http.Error(w, "Invalid form", http.StatusBadRequest)
+		http.Error(w, Translate(r, "errors.common.invalid_form"), http.StatusBadRequest)
 		return
 	}
 	passkey, err := (&model.AdminPasskeyModel{Store: h.DB}).FindByPublicID(admin.ID, chi.URLParam(r, "id"))
@@ -182,7 +182,7 @@ func (h *AdminPasskeyHandler) DeletePasskeyWeb(w http.ResponseWriter, r *http.Re
 func (h *AdminPasskeyHandler) AcknowledgeRecoveryKeys(w http.ResponseWriter, r *http.Request) {
 	admin, ok := h.loadAdminFromContext(r)
 	if !ok {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false})
+		writeTranslatedAPIError(w, r, http.StatusUnauthorized, "")
 		return
 	}
 	var req struct {
@@ -191,12 +191,12 @@ func (h *AdminPasskeyHandler) AcknowledgeRecoveryKeys(w http.ResponseWriter, r *
 	}
 	if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
 		if json.NewDecoder(r.Body).Decode(&req) != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+			writeTranslatedAPIError(w, r, http.StatusBadRequest, "")
 			return
 		}
 	} else {
 		if r.ParseForm() != nil {
-			http.Error(w, "Invalid form", http.StatusBadRequest)
+			http.Error(w, Translate(r, "errors.common.invalid_form"), http.StatusBadRequest)
 			return
 		}
 		req.AcknowledgementID = r.Form.Get("acknowledgement_id")
@@ -207,7 +207,7 @@ func (h *AdminPasskeyHandler) AcknowledgeRecoveryKeys(w http.ResponseWriter, r *
 			redirectAdminForm(w, r, adminPagePath(r, "/"+admin.Username+"/profile/security"), "", "errors.admin.passkey.ack_required", errors.New("recovery key acknowledgement is required"))
 			return
 		}
-		writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "error": "Recovery key acknowledgement is required"})
+		writeTranslatedAPIError(w, r, http.StatusConflict, "errors.server.recovery_key_acknowledgement_is_required")
 		return
 	}
 	if err := model.AcknowledgeAdminPasskey(h.DB, admin.ID, req.AcknowledgementID); err != nil {
@@ -216,7 +216,7 @@ func (h *AdminPasskeyHandler) AcknowledgeRecoveryKeys(w http.ResponseWriter, r *
 				redirectAdminForm(w, r, adminPagePath(r, "/"+admin.Username+"/profile/security"), "", "errors.admin.passkey.ack_failed", totpErr)
 				return
 			}
-			writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "error": "Invalid or expired acknowledgement"})
+			writeTranslatedAPIError(w, r, http.StatusConflict, "errors.server.invalid_or_expired_acknowledgement")
 			return
 		}
 	}

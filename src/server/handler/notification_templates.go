@@ -13,6 +13,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/database"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -28,6 +29,18 @@ func NewNotificationTemplateHandler(db *database.Store) *NotificationTemplateHan
 		DB:             db,
 		TemplateEngine: service.NewTemplateEngine(db),
 	}
+}
+
+func decodeTemplateVariables(raw map[string]json.RawMessage) (map[string]interface{}, error) {
+	variables := make(map[string]interface{}, len(raw))
+	for name, value := range raw {
+		var decoded interface{}
+		if err := json.Unmarshal(value, &decoded); err != nil {
+			return nil, err
+		}
+		variables[name] = decoded
+	}
+	return variables, nil
 }
 
 // ListTemplates returns all templates
@@ -73,7 +86,7 @@ func (h *NotificationTemplateHandler) ListTemplates(w http.ResponseWriter, r *ht
 		}
 	}()
 
-	var templates []map[string]interface{}
+	var templates []serverroute.AdminNotificationTemplate
 	for rows.Next() {
 		var id int
 		var channelType, templateName, templateType string
@@ -89,35 +102,27 @@ func (h *NotificationTemplateHandler) ListTemplates(w http.ResponseWriter, r *ht
 			continue
 		}
 
-		tmpl := map[string]interface{}{
-			"id":               id,
-			"channel_type":     channelType,
-			"template_name":    templateName,
-			"template_type":    templateType,
-			"subject_template": subjectTemplate.String,
-			"body_template":    bodyTemplate,
-			"is_default":       templateName == service.DefaultTemplateName,
-			"created_at":       nil,
-			"updated_at":       nil,
-		}
+		tmpl := serverroute.AdminNotificationTemplate{ID: id, ChannelType: channelType, TemplateName: templateName,
+			TemplateType: templateType, SubjectTemplate: subjectTemplate.String, BodyTemplate: bodyTemplate,
+			IsDefault: templateName == service.DefaultTemplateName}
 
 		if variables.Valid {
-			var varsMap map[string]interface{}
+			var varsMap map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(variables.String), &varsMap); err != nil {
 				log.Printf("WARNING: notification template %q has invalid variables JSON: %v", templateName, err)
-				varsMap = map[string]interface{}{}
+				varsMap = map[string]json.RawMessage{}
 			}
-			tmpl["variables"] = varsMap
+			tmpl.Variables = varsMap
 		}
 
 		if createdAt.Valid {
 			if parsed, ok := dbtime.ParseStoredTimestamp(createdAt.String); ok {
-				tmpl["created_at"] = parsed
+				tmpl.CreatedAt = &parsed
 			}
 		}
 		if updatedAt.Valid {
 			if parsed, ok := dbtime.ParseStoredTimestamp(updatedAt.String); ok {
-				tmpl["updated_at"] = parsed
+				tmpl.UpdatedAt = &parsed
 			}
 		}
 
@@ -125,17 +130,13 @@ func (h *NotificationTemplateHandler) ListTemplates(w http.ResponseWriter, r *ht
 	}
 
 	// Group by channel type
-	grouped := make(map[string][]map[string]interface{})
+	grouped := make(map[string][]serverroute.AdminNotificationTemplate)
 	for _, tmpl := range templates {
-		ct := tmpl["channel_type"].(string)
+		ct := tmpl.ChannelType
 		grouped[ct] = append(grouped[ct], tmpl)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"templates": templates,
-		"grouped":   grouped,
-		"total":     len(templates),
-	})
+	writeJSON(w, http.StatusOK, serverroute.AdminNotificationTemplatesResponse{Templates: templates, Grouped: grouped, Total: len(templates)})
 }
 
 // GetTemplate returns a specific template
@@ -163,35 +164,27 @@ func (h *NotificationTemplateHandler) GetTemplate(w http.ResponseWriter, r *http
 		return
 	}
 
-	tmpl := map[string]interface{}{
-		"id":               id,
-		"channel_type":     channelType,
-		"template_name":    templateName,
-		"template_type":    templateType,
-		"subject_template": subjectTemplate.String,
-		"body_template":    bodyTemplate,
-		"is_default":       templateName == service.DefaultTemplateName,
-		"created_at":       nil,
-		"updated_at":       nil,
-	}
+	tmpl := serverroute.AdminNotificationTemplate{ID: id, ChannelType: channelType, TemplateName: templateName,
+		TemplateType: templateType, SubjectTemplate: subjectTemplate.String, BodyTemplate: bodyTemplate,
+		IsDefault: templateName == service.DefaultTemplateName}
 
 	if variables.Valid {
-		var varsMap map[string]interface{}
+		var varsMap map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(variables.String), &varsMap); err != nil {
 			log.Printf("WARNING: notification template %q has invalid variables JSON: %v", templateName, err)
-			varsMap = map[string]interface{}{}
+			varsMap = map[string]json.RawMessage{}
 		}
-		tmpl["variables"] = varsMap
+		tmpl.Variables = varsMap
 	}
 
 	if createdAt.Valid {
 		if parsed, ok := dbtime.ParseStoredTimestamp(createdAt.String); ok {
-			tmpl["created_at"] = parsed
+			tmpl.CreatedAt = &parsed
 		}
 	}
 	if updatedAt.Valid {
 		if parsed, ok := dbtime.ParseStoredTimestamp(updatedAt.String); ok {
-			tmpl["updated_at"] = parsed
+			tmpl.UpdatedAt = &parsed
 		}
 	}
 
@@ -200,14 +193,7 @@ func (h *NotificationTemplateHandler) GetTemplate(w http.ResponseWriter, r *http
 
 // CreateTemplate creates a new template
 func (h *NotificationTemplateHandler) CreateTemplate(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		ChannelType     string                 `json:"channel_type"`
-		TemplateName    string                 `json:"template_name"`
-		TemplateType    string                 `json:"template_type"`
-		SubjectTemplate string                 `json:"subject_template"`
-		BodyTemplate    string                 `json:"body_template"`
-		Variables       map[string]interface{} `json:"variables"`
-	}
+	var req serverroute.AdminNotificationTemplateCreateRequest
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, "Invalid request")
@@ -256,20 +242,16 @@ func (h *NotificationTemplateHandler) CreateTemplate(w http.ResponseWriter, r *h
 	}
 
 	id, _ := result.LastInsertId()
-	RespondCreated(w, r, "Template created successfully", strconv.FormatInt(id, 10))
+	RespondCreatedData(w, r, serverroute.AdminNotificationTemplateCreatedResponse{
+		ID: strconv.FormatInt(id, 10), Message: "Template created successfully",
+	})
 }
 
 // UpdateTemplate updates a template
 func (h *NotificationTemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 
-	var req struct {
-		TemplateName    string                 `json:"template_name"`
-		TemplateType    string                 `json:"template_type"`
-		SubjectTemplate string                 `json:"subject_template"`
-		BodyTemplate    string                 `json:"body_template"`
-		Variables       map[string]interface{} `json:"variables"`
-	}
+	var req serverroute.AdminNotificationTemplateUpdateRequest
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, "Invalid request")
@@ -321,7 +303,7 @@ func (h *NotificationTemplateHandler) UpdateTemplate(w http.ResponseWriter, r *h
 		return
 	}
 
-	RespondSuccess(w, r, "Template updated successfully")
+	RespondSuccessData(w, r, serverroute.AdminNotificationTemplateMessageResponse{Message: "Template updated successfully"})
 }
 
 // DeleteTemplate deletes a template
@@ -348,16 +330,12 @@ func (h *NotificationTemplateHandler) DeleteTemplate(w http.ResponseWriter, r *h
 		return
 	}
 
-	RespondSuccess(w, r, "Template deleted successfully")
+	RespondSuccessData(w, r, serverroute.AdminNotificationTemplateMessageResponse{Message: "Template deleted successfully"})
 }
 
 // PreviewTemplate renders a template with sample data
 func (h *NotificationTemplateHandler) PreviewTemplate(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		SubjectTemplate string                 `json:"subject_template"`
-		BodyTemplate    string                 `json:"body_template"`
-		Variables       map[string]interface{} `json:"variables"`
-	}
+	var req serverroute.AdminNotificationTemplatePreviewRequest
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, "Invalid request")
@@ -374,7 +352,12 @@ func (h *NotificationTemplateHandler) PreviewTemplate(w http.ResponseWriter, r *
 	var subject string
 	var err error
 	if req.SubjectTemplate != "" {
-		subject, err = h.TemplateEngine.Render(req.SubjectTemplate, req.Variables)
+		variables, decodeErr := decodeTemplateVariables(req.Variables)
+		if decodeErr != nil {
+			RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, "Invalid request")
+			return
+		}
+		subject, err = h.TemplateEngine.Render(req.SubjectTemplate, variables)
 		if err != nil {
 			log.Printf("WARNING: PreviewTemplate: failed to render subject: %v", err)
 			RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, "Failed to render subject")
@@ -383,26 +366,26 @@ func (h *NotificationTemplateHandler) PreviewTemplate(w http.ResponseWriter, r *
 	}
 
 	// Render body
-	body, err := h.TemplateEngine.Render(req.BodyTemplate, req.Variables)
+	variables, decodeErr := decodeTemplateVariables(req.Variables)
+	if decodeErr != nil {
+		RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, "Invalid request")
+		return
+	}
+	body, err := h.TemplateEngine.Render(req.BodyTemplate, variables)
 	if err != nil {
 		log.Printf("WARNING: PreviewTemplate: failed to render body: %v", err)
 		RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, "Failed to render body")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"subject": subject,
-		"body":    body,
-	})
+	writeJSON(w, http.StatusOK, serverroute.AdminNotificationTemplatePreviewResponse{Subject: subject, Body: body})
 }
 
 // CloneTemplate creates a copy of a template
 func (h *NotificationTemplateHandler) CloneTemplate(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.Atoi(chi.URLParam(r, "id"))
 
-	var req struct {
-		NewName string `json:"new_name"`
-	}
+	var req serverroute.AdminNotificationTemplateCloneRequest
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, "Invalid request")
@@ -455,7 +438,9 @@ func (h *NotificationTemplateHandler) CloneTemplate(w http.ResponseWriter, r *ht
 	}
 
 	newID, _ := result.LastInsertId()
-	RespondCreated(w, r, "Template cloned successfully", strconv.FormatInt(newID, 10))
+	RespondCreatedData(w, r, serverroute.AdminNotificationTemplateCreatedResponse{
+		ID: strconv.FormatInt(newID, 10), Message: "Template cloned successfully",
+	})
 }
 
 // InitializeDefaults initializes default templates
@@ -467,39 +452,39 @@ func (h *NotificationTemplateHandler) InitializeDefaults(w http.ResponseWriter, 
 		return
 	}
 
-	RespondSuccess(w, r, "Default templates initialized successfully")
+	RespondSuccessData(w, r, serverroute.AdminNotificationTemplateMessageResponse{Message: "Default templates initialized successfully"})
 }
 
 // GetTemplateVariables returns available template variables
 func (h *NotificationTemplateHandler) GetTemplateVariables(w http.ResponseWriter, r *http.Request) {
-	variables := map[string]interface{}{
-		"common": []map[string]interface{}{
-			{"name": "Title", "description": "Notification title"},
-			{"name": "Subject", "description": "Notification subject"},
-			{"name": "Body", "description": "Main notification body"},
-			{"name": "Message", "description": "Message content"},
+	variables := serverroute.AdminNotificationTemplateVariablesResponse{
+		Common: []serverroute.AdminNotificationTemplateVariable{
+			{Name: "Title", Description: "Notification title"},
+			{Name: "Subject", Description: "Notification subject"},
+			{Name: "Body", Description: "Main notification body"},
+			{Name: "Message", Description: "Message content"},
 		},
-		"weather": []map[string]interface{}{
-			{"name": "Location", "description": "Location name"},
-			{"name": "Temperature", "description": "Current temperature"},
-			{"name": "Condition", "description": "Weather condition"},
-			{"name": "AlertType", "description": "Type of weather alert"},
-			{"name": "Severity", "description": "Alert severity level"},
-			{"name": "IssuedAt", "description": "Alert issue time"},
-			{"name": "ExpiresAt", "description": "Alert expiration time"},
+		Weather: []serverroute.AdminNotificationTemplateVariable{
+			{Name: "Location", Description: "Location name"},
+			{Name: "Temperature", Description: "Current temperature"},
+			{Name: "Condition", Description: "Weather condition"},
+			{Name: "AlertType", Description: "Type of weather alert"},
+			{Name: "Severity", Description: "Alert severity level"},
+			{Name: "IssuedAt", Description: "Alert issue time"},
+			{Name: "ExpiresAt", Description: "Alert expiration time"},
 		},
-		"system": []map[string]interface{}{
-			{"name": "Priority", "description": "Notification priority (low, medium, high, critical)"},
-			{"name": "Component", "description": "System component name"},
-			{"name": "Details", "description": "Additional details"},
+		System: []serverroute.AdminNotificationTemplateVariable{
+			{Name: "Priority", Description: "Notification priority (low, medium, high, critical)"},
+			{Name: "Component", Description: "System component name"},
+			{Name: "Details", Description: "Additional details"},
 		},
-		"functions": []map[string]interface{}{
-			{"name": "upper", "description": "Convert to uppercase", "example": "{{upper .Text}}"},
-			{"name": "lower", "description": "Convert to lowercase", "example": "{{lower .Text}}"},
-			{"name": "title", "description": "Convert to title case", "example": "{{title .Text}}"},
-			{"name": "now", "description": "Current time", "example": "{{now}}"},
-			{"name": "formatDate", "description": "Format date", "example": "{{formatDate .Date \"2006-01-02\"}}"},
-			{"name": "default", "description": "Default value", "example": "{{default \"N/A\" .Value}}"},
+		Functions: []serverroute.AdminNotificationTemplateVariable{
+			{Name: "upper", Description: "Convert to uppercase", Example: "{{upper .Text}}"},
+			{Name: "lower", Description: "Convert to lowercase", Example: "{{lower .Text}}"},
+			{Name: "title", Description: "Convert to title case", Example: "{{title .Text}}"},
+			{Name: "now", Description: "Current time", Example: "{{now}}"},
+			{Name: "formatDate", Description: "Format date", Example: "{{formatDate .Date \"2006-01-02\"}}"},
+			{Name: "default", Description: "Default value", Example: "{{default \"N/A\" .Value}}"},
 		},
 	}
 

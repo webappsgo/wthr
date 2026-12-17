@@ -19,8 +19,8 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
-	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 	xhtml "golang.org/x/net/html"
@@ -68,6 +68,18 @@ func operatorPagePolicy() *bluemonday.Policy {
 	policy := bluemonday.UGCPolicy()
 	policy.AllowElements("table", "thead", "tbody", "tr", "th", "td", "pre", "code", "blockquote", "hr", "dl", "dt", "dd", "sup", "sub")
 	return policy
+}
+
+func renderPrivacyMarkdown(content string) htmltemplate.HTML {
+	if strings.TrimSpace(content) == "" {
+		return ""
+	}
+	rendered := blackfriday.Run([]byte(content))
+	leveled, err := relevelOperatorHeadings(rendered)
+	if err != nil {
+		return ""
+	}
+	return htmltemplate.HTML(operatorPagePolicy().SanitizeBytes(leveled))
 }
 
 func relevelOperatorHeadings(fragment []byte) ([]byte, error) {
@@ -193,7 +205,7 @@ func helpContent(cfg *config.AppConfig, r *http.Request) string {
 // pageServerData builds the template "server" map for pages that add their own fields.
 // util.TemplateData lets caller keys win outright, so a page-supplied map would drop
 // the shared chrome context (language, theme, SEO) unless it starts from the
-// middleware ServerContext and overrides only page-specific keys (AI.md PART 16).
+// middleware ServerContext and overrides only page-specific keys (AI.md requirements).
 func pageServerData(r *http.Request, extra map[string]interface{}) map[string]interface{} {
 	ctx, _ := middleware.GetServerContext(r.Context())
 	apiPath := ""
@@ -205,6 +217,9 @@ func pageServerData(r *http.Request, extra map[string]interface{}) map[string]in
 		"Tagline":                ctx.Tagline,
 		"Description":            ctx.Description,
 		"Version":                ctx.Version,
+		"BuildDate":              ctx.BuildDate,
+		"Tor":                    ctx.Tor,
+		"I2P":                    ctx.I2P,
 		"GitOrg":                 ctx.GitOrg,
 		"GitRepo":                ctx.GitRepo,
 		"Lang":                   ctx.Lang,
@@ -253,40 +268,72 @@ func pageServerData(r *http.Request, extra map[string]interface{}) map[string]in
 	return data
 }
 
-// buildI2PPageData exposes the opt-in eepsite state to public templates
-// (AI.md PART 32.2). Every field is zero-valued while I2P is disabled.
-func buildI2PPageData(cfg *config.AppConfig) map[string]interface{} {
-	enabled := false
-	if cfg != nil {
-		enabled = cfg.Server.Features.I2P || cfg.Server.I2P.Enabled
+func addUserNotificationPreview(r *http.Request, data map[string]interface{}) {
+	if signedIn, _ := data["SignedInRegularUser"].(bool); !signedIn {
+		return
 	}
-	if !enabled {
-		return map[string]interface{}{
-			"Enabled":  false,
-			"Running":  false,
-			"Address":  "",
-			"Provider": "none",
+	data["user_notifications_available"] = true
+	data["user_notifications"] = []Notification{}
+	data["user_unread_notification_count"] = 0
+
+	userIDValue, ok := reqctx.GetValue(r.Context(), "user_id")
+	if !ok {
+		return
+	}
+	var userID int
+	switch id := userIDValue.(type) {
+	case int:
+		userID = id
+	case int64:
+		userID = int(id)
+	default:
+		return
+	}
+	if userID <= 0 {
+		return
+	}
+	usersStore := database.GetUsersStore()
+	if usersStore == nil {
+		return
+	}
+	notifications := service.NewNotificationService(usersStore, database.GetServerStore(), nil)
+	items, listErr := notifications.GetUserUnreadNotifications(userID)
+	count, countErr := notifications.GetUserUnreadCount(userID)
+	if listErr != nil || countErr != nil {
+		return
+	}
+	if len(items) > 5 {
+		items = items[:5]
+	}
+	preview := make([]Notification, 0, len(items))
+	for _, item := range items {
+		userID := 0
+		if item.UserID != nil {
+			userID = *item.UserID
 		}
+		view := Notification{
+			ID: item.ID, UserID: userID, Type: string(item.Type), Display: string(item.Display),
+			Title: item.Title, Message: item.Message, Read: item.Read, Dismissed: item.Dismissed,
+			CreatedAt: item.CreatedAt,
+		}
+		if item.Action != nil {
+			view.Link = util.SafeRedirectPath(safeNotificationLink(item.Action.URL))
+		}
+		preview = append(preview, view)
 	}
-	_, running, _, provider, address := GetI2PStatus()
-	return map[string]interface{}{
-		"Enabled":  true,
-		"Running":  running,
-		"Address":  address,
-		"Provider": provider,
-	}
+	data["user_notifications"] = preview
+	data["user_unread_notification_count"] = count
 }
 
-// ShowAboutPage renders the about page with content negotiation (AI.md PART 14)
+// buildI2PPageData exposes the opt-in eepsite state to public templates
+// (AI.md requirements). Every field is zero-valued while I2P is disabled.
+func buildI2PPageData(cfg *config.AppConfig) map[string]interface{} {
+	return util.I2PTemplateInfo(cfg)
+}
+
+// ShowAboutPage renders the about page with content negotiation (AI.md requirements)
 func ShowAboutPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Get server configuration
-		settingsModel := &model.SettingsModel{Store: database.GetServerStore()}
-
-		// Get Tor configuration if available
-		torEnabled := settingsModel.GetBool("tor.enabled", false)
-		onionAddress := settingsModel.GetString("tor.onion_address", "")
-
 		data := map[string]interface{}{
 			"page":           "about",
 			"operator_about": renderOperatorPageContent(cfg.Server.Branding.Content.About, r),
@@ -296,21 +343,16 @@ func ShowAboutPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 				"Version":     Version,
 				"BuildDate":   BuildDate,
 				"Mode":        cfg.Server.Mode,
-				"Tor": map[string]interface{}{
-					"Enabled":      torEnabled,
-					"OnionAddress": onionAddress,
-				},
-				"I2P": buildI2PPageData(cfg),
 			}),
 			"HostInfo": util.GetHostInfo(r),
 		}
 
-		// AI.md PART 14: Content negotiation - JSON or HTML
+		// AI.md requirements: Content negotiation - JSON or HTML
 		NegotiateResponse(w, r, "page/about.tmpl", data)
 	}
 }
 
-// ShowPrivacyPage renders the privacy policy page with content negotiation (AI.md PART 14)
+// ShowPrivacyPage renders the privacy policy page with content negotiation (AI.md requirements)
 func ShowPrivacyPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		privacy := config.DefaultPrivacyConfig()
@@ -345,6 +387,9 @@ func ShowPrivacyPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc
 			"HostInfo":             util.GetHostInfo(r),
 			"Privacy":              privacy,
 			"DataUsage":            dataUsage,
+			"DataCollectionHTML":   renderPrivacyMarkdown(privacy.Content.DataCollection),
+			"DataUsageHTML":        renderPrivacyMarkdown(dataUsage),
+			"DataSecurityHTML":     renderPrivacyMarkdown(privacy.Content.DataSecurity),
 			"AnalyticsDescription": analyticsDescription,
 			"Tracking":             tracking,
 			"TrackingEnabled":      tracking.Type != "",
@@ -356,12 +401,12 @@ func ShowPrivacyPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc
 			"ConsentAnalytics":     guestConsent(r).Analytics,
 		}
 
-		// AI.md PART 14: Content negotiation - JSON or HTML
+		// AI.md requirements: Content negotiation - JSON or HTML
 		NegotiateResponse(w, r, "page/privacy.tmpl", data)
 	}
 }
 
-// ShowContactPage renders the contact form page with content negotiation (AI.md PART 14)
+// ShowContactPage renders the contact form page with content negotiation (AI.md requirements)
 func ShowContactPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if cfg == nil {
@@ -374,9 +419,8 @@ func ShowContactPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc
 		contactType := r.URL.Query().Get("type")
 		securityID := securityIDFromRequest(r, r.URL.Query().Get("security_id"))
 		isSecurity := securityID != ""
-		if !isSecurity && contactType != "" && !validReportType(contactType) {
-			http.Error(w, "Unknown report type", http.StatusBadRequest)
-			return
+		if !isSecurity && !validReportType(contactType) {
+			contactType = ""
 		}
 		captcha := map[string]interface{}{}
 		formToken := ""
@@ -384,12 +428,12 @@ func ShowContactPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc
 		if contactType != "" || isSecurity {
 			antispam, err := getContactAntispam(db, cfg)
 			if err != nil {
-				http.Error(w, "Contact form is unavailable", http.StatusServiceUnavailable)
+				http.Error(w, Translate(r, "errors.contact.unavailable"), http.StatusServiceUnavailable)
 				return
 			}
 			token, tokenErr := antispam.NewContactFormToken(time.Now())
 			if tokenErr != nil {
-				http.Error(w, "Contact form is unavailable", http.StatusInternalServerError)
+				http.Error(w, Translate(r, "errors.contact.unavailable"), http.StatusInternalServerError)
 				return
 			}
 			formToken = token
@@ -438,14 +482,25 @@ func ShowContactPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc
 			"HoneypotEnabled":    cfg.Server.Pages.Contact.EffectiveAntispam().Honeypot == nil || *cfg.Server.Pages.Contact.EffectiveAntispam().Honeypot,
 		}
 
-		// AI.md PART 14: Content negotiation - JSON or HTML
+		// AI.md requirements: Content negotiation - JSON or HTML
 		NegotiateResponse(w, r, "page/contact.tmpl", data)
 	}
 }
 
-// ShowHelpPage renders the help & documentation page with content negotiation (AI.md PART 14)
-func ShowHelpPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
+// ShowHelpPage renders the help & documentation page with content negotiation (AI.md requirements)
+func ShowHelpPage(db *database.Store, cfg *config.AppConfig, registries ...*route.PageRegistry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		var helpPages []map[string]string
+		if len(registries) > 0 && registries[0] != nil {
+			pages, err := registries[0].DirectChildren("/server/help")
+			if err != nil {
+				RespondError(w, r, http.StatusInternalServerError, ErrInternal, "Unable to load help pages")
+				return
+			}
+			for _, page := range pages {
+				helpPages = append(helpPages, map[string]string{"Path": page.Path, "TitleKey": page.Metadata.TitleKey, "DescKey": page.Metadata.DescKey})
+			}
+		}
 		data := map[string]interface{}{
 			"page":          "help",
 			"operator_help": renderOperatorPageContent(config.OperatorPageContentConfig{Format: "md", Body: cfg.Server.Pages.Help.Content}, r),
@@ -455,14 +510,15 @@ func ShowHelpPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 			}),
 			"HostInfo":   util.GetHostInfo(r),
 			"MCPEnabled": mcpEnabled(cfg),
+			"help_pages": helpPages,
 		}
 
-		// AI.md PART 14: Content negotiation - JSON or HTML
+		// AI.md requirements: Content negotiation - JSON or HTML
 		NegotiateResponse(w, r, "page/help.tmpl", data)
 	}
 }
 
-// ShowTermsPage renders the terms of service page with content negotiation (AI.md PART 16)
+// ShowTermsPage renders the terms of service page with content negotiation (AI.md requirements)
 func ShowTermsPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		data := map[string]interface{}{
@@ -480,7 +536,7 @@ func ShowTermsPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 }
 
 // ShowExamplesPage renders the API usage examples page with content negotiation
-// (AI.md PART 14 frontend chain, AI.md PART 16 page conventions). Every example
+// (AI.md requirements frontend chain, AI.md requirements page conventions). Every example
 // URL is built from the live host info and the configured API path, so the page
 // stays correct across hostnames and API versions.
 func ShowExamplesPage(cfg *config.AppConfig) http.HandlerFunc {
@@ -518,52 +574,47 @@ func ShowExamplesPage(cfg *config.AppConfig) http.HandlerFunc {
 
 // dataSourceAttribution returns the data-source list the About page and the
 // About API share, with the PART 20 GeoIP attribution included verbatim as
-// translated copy (AI.md PART 20: attribution is a license condition).
-func dataSourceAttribution(r *http.Request) []map[string]interface{} {
-	return []map[string]interface{}{
+// translated copy (AI.md requirements: attribution is a license condition).
+func dataSourceAttribution(r *http.Request) []route.AboutDataSource {
+	return []route.AboutDataSource{
 		{
-			"title":       Translate(r, "about.datasource_weather_title"),
-			"description": Translate(r, "about.datasource_weather_desc"),
+			Title:       Translate(r, "about.datasource_weather_title"),
+			Description: Translate(r, "about.datasource_weather_desc"),
 		},
 		{
-			"title":       Translate(r, "about.datasource_severe_title"),
-			"description": Translate(r, "about.datasource_severe_desc"),
+			Title:       Translate(r, "about.datasource_severe_title"),
+			Description: Translate(r, "about.datasource_severe_desc"),
 		},
 		{
-			"title":       Translate(r, "about.datasource_hurricane_title"),
-			"description": Translate(r, "about.datasource_hurricane_desc"),
+			Title:       Translate(r, "about.datasource_hurricane_title"),
+			Description: Translate(r, "about.datasource_hurricane_desc"),
 		},
 		{
-			"title":       Translate(r, "about.datasource_earthquake_title"),
-			"description": Translate(r, "about.datasource_earthquake_desc"),
+			Title:       Translate(r, "about.datasource_earthquake_title"),
+			Description: Translate(r, "about.datasource_earthquake_desc"),
 		},
 		{
-			"title":       Translate(r, "about.datasource_moon_title"),
-			"description": Translate(r, "about.datasource_moon_desc"),
+			Title:       Translate(r, "about.datasource_moon_title"),
+			Description: Translate(r, "about.datasource_moon_desc"),
 		},
 		{
-			"title":       Translate(r, "about.datasource_geo_title"),
-			"description": Translate(r, "about.datasource_geo_desc"),
+			Title:       Translate(r, "about.datasource_geo_title"),
+			Description: Translate(r, "about.datasource_geo_desc"),
 		},
 	}
 }
 
 // geoipAttribution returns the PART 20 DB-IP notice with its required English
 // link text and a localized heading.
-func geoipAttribution(r *http.Request) map[string]interface{} {
-	return map[string]interface{}{
-		"heading": Translate(r, "about.attribution_heading"),
-		"link":    "https://db-ip.com/",
-		"text":    "IP Geolocation by DB-IP",
-	}
+func geoipAttribution(r *http.Request) route.AboutAttribution {
+	return route.AboutAttribution{Heading: Translate(r, "about.attribution_heading"), Link: "https://db-ip.com/", Text: "IP Geolocation by DB-IP"}
 }
 
-// GetAboutAPI returns about information as JSON (AI.md PART 14: /api/v1/server/about)
+// GetAboutAPI returns about information as JSON (AI.md requirements: /api/v1/server/about)
 func GetAboutAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		settingsModel := &model.SettingsModel{Store: database.GetServerStore()}
-		torEnabled := settingsModel.GetBool("tor.enabled", false)
-		onionAddress := settingsModel.GetString("tor.onion_address", "")
+		torInfo := util.TorTemplateInfo(cfg)
+		i2pInfo := util.I2PTemplateInfo(cfg)
 		content := operatorSource(cfg.Server.Branding.Content.About.Body, r)
 		format := pageContentFormat(cfg.Server.Branding.Content.About.Format)
 		if strings.TrimSpace(content) == "" {
@@ -571,12 +622,12 @@ func GetAboutAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 			content = "# " + cfg.Server.Branding.Title + "\n\n" + strings.TrimSpace(cfg.Server.Branding.Tagline+"\n\n"+cfg.Server.Branding.Description)
 		}
 
-		RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{
-			"title":       cfg.Server.Branding.Title,
-			"description": cfg.Server.Branding.Description,
-			"version":     Version,
-			"build_date":  BuildDate,
-			"features": []string{
+		RespondNegotiatedData(w, r, http.StatusOK, route.AboutResponse{
+			Title:       cfg.Server.Branding.Title,
+			Description: cfg.Server.Branding.Description,
+			Version:     Version,
+			BuildDate:   BuildDate,
+			Features: []string{
 				Translate(r, "about.api_feature_weather"),
 				Translate(r, "about.api_feature_geocoding"),
 				Translate(r, "about.api_feature_moon"),
@@ -588,24 +639,32 @@ func GetAboutAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 				Translate(r, "about.api_feature_websocket"),
 				Translate(r, "about.api_feature_passkey"),
 			},
-			"data_sources": dataSourceAttribution(r),
-			"attribution":  geoipAttribution(r),
-			"links": map[string]interface{}{
-				"github":  "https://github.com/webappsgo/wthr",
-				"docs":    util.BuildURL(r, "/server/docs/swagger"),
-				"graphql": util.BuildURL(r, "/server/docs/graphql"),
+			DataSources: dataSourceAttribution(r),
+			Attribution: geoipAttribution(r),
+			Links: route.AboutLinks{
+				GitHub:  "https://github.com/webappsgo/wthr",
+				Docs:    util.BuildURL(r, "/server/docs/swagger"),
+				GraphQL: util.BuildURL(r, "/server/docs/graphql"),
 			},
-			"tor": map[string]interface{}{
-				"enabled":       torEnabled,
-				"onion_address": onionAddress,
+			Tor: route.AboutOverlay{
+				Enabled:      torInfo["Enabled"].(bool),
+				Running:      torInfo["Running"].(bool),
+				Expose:       torInfo["Expose"].(bool),
+				OnionAddress: torInfo["OnionAddress"].(string),
 			},
-			"content": content,
-			"format":  format,
+			I2P: route.AboutOverlay{
+				Enabled: i2pInfo["Enabled"].(bool),
+				Running: i2pInfo["Running"].(bool),
+				Expose:  i2pInfo["Expose"].(bool),
+				Address: i2pInfo["Address"].(string),
+			},
+			Content: content,
+			Format:  format,
 		})
 	}
 }
 
-// GetPrivacyAPI returns the privacy policy as JSON (AI.md PART 14: /api/v1/server/privacy)
+// GetPrivacyAPI returns the privacy policy as JSON (AI.md requirements: /api/v1/server/privacy)
 func GetPrivacyAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		privacy := config.DefaultPrivacyConfig()
@@ -640,93 +699,82 @@ func GetPrivacyAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 				}
 			}
 		}
-		services := make([]map[string]interface{}, 0, len(privacy.ThirdParty.Services))
+		services := make([]route.PrivacyThirdPartyService, 0, len(privacy.ThirdParty.Services))
 		for _, service := range privacy.ThirdParty.Services {
-			services = append(services, map[string]interface{}{
-				"name": service.Name, "purpose": service.Purpose, "data_sent": service.Data, "policy_url": service.URL,
-			})
+			services = append(services, route.PrivacyThirdPartyService{Name: service.Name, Purpose: service.Purpose, DataSent: service.Data, PolicyURL: service.URL})
 		}
-		sharing := make([]map[string]string, 0, len(privacy.Data.Sharing))
+		sharing := make([]route.PrivacyDataSharing, 0, len(privacy.Data.Sharing))
 		for _, item := range privacy.Data.Sharing {
-			sharing = append(sharing, map[string]string{"condition": item.Condition, "when": item.When, "data": item.Data})
+			sharing = append(sharing, route.PrivacyDataSharing{Condition: item.Condition, When: item.When, Data: item.Data})
 		}
-		cookieCategory := func(category config.PrivacyCookieCategory) map[string]interface{} {
-			return map[string]interface{}{"enabled": category.Enabled, "description": category.Description}
+		cookieCategory := func(category config.PrivacyCookieCategory) route.PrivacyCookieCategory {
+			return route.PrivacyCookieCategory{Enabled: category.Enabled, Description: category.Description}
 		}
-		data := map[string]interface{}{
-			"title":        Translate(r, "privacy.page_heading"),
-			"last_updated": BuildDate,
-			"summary": map[string]interface{}{
-				"data_stored_on_server": privacy.Data.StoredOnServer,
-				"data_sold":             privacy.Data.Sold,
-				"user_control":          privacy.Retention.ExportAvailable || privacy.Retention.DeletionAvailable,
+		data := route.PrivacyResponse{
+			Title: Translate(r, "privacy.page_heading"), LastUpdated: BuildDate,
+			Summary: route.PrivacySummary{
+				DataStoredOnServer: privacy.Data.StoredOnServer,
+				DataSold:           privacy.Data.Sold,
+				UserControl:        privacy.Retention.ExportAvailable || privacy.Retention.DeletionAvailable,
 			},
-			"cookies": map[string]interface{}{
-				"essential":   cookieCategory(privacy.Cookies.Essential),
-				"preferences": cookieCategory(privacy.Cookies.Preferences),
-				"analytics": map[string]interface{}{
-					"enabled":     privacy.Cookies.Analytics.Enabled,
-					"description": analyticsDescription,
-				},
+			Cookies: route.PrivacyCookies{
+				Essential: route.PrivacyCookieCategory{Enabled: true, Description: Translate(r, "privacy.cookies.essential")}, Preferences: cookieCategory(privacy.Cookies.Preferences),
+				Analytics: route.PrivacyCookieAnalytics{Enabled: privacy.Cookies.Analytics.Enabled, Description: analyticsDescription},
 			},
-			"data": map[string]interface{}{
-				"sold": privacy.Data.Sold, "stored_on_server": privacy.Data.StoredOnServer, "sharing": sharing,
-			},
-			"tracking": map[string]interface{}{"enabled": tracking.Type != "", "type": tracking.Type, "type_name": tracking.Type},
-			"retention": map[string]interface{}{
-				"period": privacy.Retention.Period, "export_available": privacy.Retention.ExportAvailable,
-				"deletion_available": privacy.Retention.DeletionAvailable,
-			},
-			"third_party": map[string]interface{}{"services": services},
-			"content": map[string]interface{}{
-				"data_collection": privacy.Content.DataCollection,
-				"data_usage":      dataUsage,
-				"data_security":   privacy.Content.DataSecurity,
-				"consent_message": consentMessage,
-			},
-			"contact":          util.BuildURL(r, "/server/security"),
-			"operator_content": operatorSource(cfg.Server.Branding.Content.Privacy.Body, r),
-			"operator_format":  pageContentFormat(cfg.Server.Branding.Content.Privacy.Format),
+			Data:            route.PrivacyData{Sold: privacy.Data.Sold, StoredOnServer: privacy.Data.StoredOnServer, Sharing: sharing},
+			Tracking:        route.PrivacyTracking{Enabled: tracking.Type != "", Type: tracking.Type, TypeName: tracking.Type},
+			Retention:       route.PrivacyRetention{Period: privacy.Retention.Period, ExportAvailable: privacy.Retention.ExportAvailable, DeletionAvailable: privacy.Retention.DeletionAvailable},
+			ThirdParty:      route.PrivacyThirdParty{Services: services},
+			Content:         route.PrivacyContent{DataCollection: privacy.Content.DataCollection, DataUsage: dataUsage, DataSecurity: privacy.Content.DataSecurity, ConsentMessage: consentMessage},
+			Contact:         util.BuildURL(r, "/server/security"),
+			OperatorContent: operatorSource(cfg.Server.Branding.Content.Privacy.Body, r),
+			OperatorFormat:  pageContentFormat(cfg.Server.Branding.Content.Privacy.Format),
 		}
 		if privacy.Data.Sold {
 			ccpaOptedOut := false
 			if cookie, err := r.Cookie("ccpa_opt_out"); err == nil && cookie.Value == "true" {
 				ccpaOptedOut = true
 			}
-			data["ccpa"] = map[string]interface{}{
-				"applicable":     true,
-				"opt_out_url":    "/server/privacy#ccpa-opt-out",
-				"user_opted_out": ccpaOptedOut,
-			}
+			data.CCPA = &route.PrivacyCCPA{Applicable: true, OptOutURL: "/server/privacy#ccpa-opt-out", UserOptedOut: ccpaOptedOut}
 		}
 		RespondNegotiatedData(w, r, http.StatusOK, data)
 	}
 }
 
-// GetHelpAPI returns help content as JSON (AI.md PART 14: /api/v1/server/help).
+// GetHelpAPI returns help content as JSON (AI.md requirements: /api/v1/server/help).
 // Every human-readable string comes from the locale files, like the HTML page.
-func GetHelpAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
+func GetHelpAPI(db *database.Store, cfg *config.AppConfig, registries ...*route.PageRegistry) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		settingsModel := &model.SettingsModel{Store: database.GetServerStore()}
-		torEnabled := settingsModel.GetBool("tor.enabled", false)
-		onionAddress := settingsModel.GetString("tor.onion_address", "")
+		var registeredPages []route.HelpPageLink
+		if len(registries) > 0 && registries[0] != nil {
+			pages, err := registries[0].DirectChildren("/server/help")
+			if err != nil {
+				RespondError(w, r, http.StatusInternalServerError, ErrInternal, "Unable to load help pages")
+				return
+			}
+			for _, page := range pages {
+				registeredPages = append(registeredPages, route.HelpPageLink{Path: page.Path, Title: Translate(r, page.Metadata.TitleKey), Description: Translate(r, page.Metadata.DescKey)})
+			}
+		}
+		torInfo := util.TorTemplateInfo(cfg)
+		i2pInfo := util.I2PTemplateInfo(cfg)
 		hostInfo := util.GetHostInfo(r)
 		baseURL := hostInfo.ExampleURL
 
-		// AI.md PART 14: never hardcode the API version, resolve it from config
+		// AI.md requirements: never hardcode the API version, resolve it from config
 		apiBase := config.GetGlobalConfig().GetAPIPath()
 
-		help := map[string]interface{}{
-			"title": Translate(r, "help.heading"),
-			"getting_started": map[string]interface{}{
-				"description": Translate(r, "help.quick_start_intro"),
-				"examples": []string{
+		help := route.HelpResponse{
+			Title: Translate(r, "help.heading"),
+			GettingStarted: route.HelpGettingStarted{
+				Description: Translate(r, "help.quick_start_intro"),
+				Examples: []string{
 					"curl " + baseURL + "/London",
 					"curl " + baseURL + apiBase + "/weather?location=London",
 					"curl " + baseURL + apiBase + "/forecasts?location=Paris&days=5",
 				},
 			},
-			"features": []string{
+			Features: []string{
 				Translate(r, "about.api_feature_weather"),
 				Translate(r, "about.api_feature_alerts"),
 				Translate(r, "about.api_feature_earthquakes"),
@@ -734,35 +782,33 @@ func GetHelpAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 				Translate(r, "about.api_feature_moon"),
 				Translate(r, "about.api_feature_api"),
 			},
-			"api_documentation": map[string]interface{}{
-				"swagger": util.BuildURL(r, "/server/docs/swagger"),
-				"graphql": util.BuildURL(r, "/server/docs/graphql"),
+			Pages:            registeredPages,
+			APIDocumentation: route.HelpAPIDocumentation{Swagger: util.BuildURL(r, "/server/docs/swagger"), GraphQL: util.BuildURL(r, "/server/docs/graphql")},
+			RateLimits: route.HelpRateLimits{
+				Anonymous:     Translate(r, "help.rate_limits_anonymous_value"),
+				Authenticated: Translate(r, "help.rate_limits_authenticated_value"),
 			},
-			"rate_limits": map[string]interface{}{
-				"anonymous":     Translate(r, "help.rate_limits_anonymous_value"),
-				"authenticated": Translate(r, "help.rate_limits_authenticated_value"),
+			FAQ: []route.HelpFAQEntry{
+				{Question: Translate(r, "help.faq_account_question"), Answer: Translate(r, "help.faq_account_answer")},
+				{Question: Translate(r, "help.faq_alerts_question"), Answer: Translate(r, "help.faq_alerts_answer")},
+				{Question: Translate(r, "help.faq_location_question"), Answer: Translate(r, "help.faq_location_answer1")},
 			},
-			"faq": []map[string]interface{}{
-				{"question": Translate(r, "help.faq_account_question"), "answer": Translate(r, "help.faq_account_answer")},
-				{"question": Translate(r, "help.faq_alerts_question"), "answer": Translate(r, "help.faq_alerts_answer")},
-				{"question": Translate(r, "help.faq_location_question"), "answer": Translate(r, "help.faq_location_answer1")},
-			},
-			"content": helpContent(cfg, r),
-			"format":  "markdown",
+			Content: helpContent(cfg, r),
+			Format:  "markdown",
 		}
 
-		if torEnabled && onionAddress != "" {
-			help["tor_access"] = map[string]interface{}{
-				"enabled":       true,
-				"onion_address": onionAddress,
-			}
+		if torInfo["Enabled"] == true && torInfo["Running"] == true && torInfo["Expose"] == true && torInfo["OnionAddress"] != "" {
+			help.TorAccess = &route.HelpOverlayAccess{Enabled: true, OnionAddress: torInfo["OnionAddress"].(string)}
+		}
+		if i2pInfo["Enabled"] == true && i2pInfo["Running"] == true && i2pInfo["Expose"] == true && i2pInfo["Address"] != "" {
+			help.I2PAccess = &route.HelpOverlayAccess{Enabled: true, Address: i2pInfo["Address"].(string)}
 		}
 
 		RespondNegotiatedData(w, r, http.StatusOK, help)
 	}
 }
 
-// GetTermsAPI returns terms of service as JSON (AI.md PART 14: /api/v1/server/terms).
+// GetTermsAPI returns terms of service as JSON (AI.md requirements: /api/v1/server/terms).
 // The sections mirror the HTML page and come from the locale files.
 func GetTermsAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -772,35 +818,35 @@ func GetTermsAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 			format = "markdown"
 			content = "# " + Translate(r, "terms.page_title") + "\n\n" + Translate(r, "terms.acceptance_text")
 		}
-		RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{
-			"title":        Translate(r, "terms.page_title"),
-			"last_updated": BuildDate,
-			"content":      content,
-			"format":       format,
-			"sections": []map[string]interface{}{
-				{"title": Translate(r, "terms.acceptance_title"), "content": Translate(r, "terms.acceptance_text")},
-				{"title": Translate(r, "terms.description_title"), "content": Translate(r, "terms.description_text")},
-				{"title": Translate(r, "terms.acceptable_use_title"), "content": Translate(r, "terms.acceptable_use_intro") + " " + strings.Join([]string{
+		RespondNegotiatedData(w, r, http.StatusOK, route.TermsResponse{
+			Title:       Translate(r, "terms.page_title"),
+			LastUpdated: BuildDate,
+			Content:     content,
+			Format:      format,
+			Sections: []route.TermsSection{
+				{Title: Translate(r, "terms.acceptance_title"), Content: Translate(r, "terms.acceptance_text")},
+				{Title: Translate(r, "terms.description_title"), Content: Translate(r, "terms.description_text")},
+				{Title: Translate(r, "terms.acceptable_use_title"), Content: Translate(r, "terms.acceptable_use_intro") + " " + strings.Join([]string{
 					Translate(r, "terms.acceptable_use_disrupt"),
 					Translate(r, "terms.acceptable_use_circumvent"),
 					Translate(r, "terms.acceptable_use_harm"),
 					Translate(r, "terms.acceptable_use_scrape"),
 					Translate(r, "terms.acceptable_use_misrepresent"),
 				}, "; ")},
-				{"title": Translate(r, "terms.api_usage_title"), "content": strings.Join([]string{
+				{Title: Translate(r, "terms.api_usage_title"), Content: strings.Join([]string{
 					Translate(r, "terms.api_usage_intro"),
 					Translate(r, "terms.api_rate_limits_text"),
 					Translate(r, "terms.api_fair_use_text"),
 					Translate(r, "terms.api_attribution_text"),
 				}, " ")},
-				{"title": Translate(r, "terms.data_accuracy_title"), "content": Translate(r, "terms.data_accuracy_text") + " " + Translate(r, "terms.data_accuracy_advice")},
-				{"title": Translate(r, "terms.liability_title"), "content": Translate(r, "terms.liability_intro") + " " + strings.Join([]string{
+				{Title: Translate(r, "terms.data_accuracy_title"), Content: Translate(r, "terms.data_accuracy_text") + " " + Translate(r, "terms.data_accuracy_advice")},
+				{Title: Translate(r, "terms.liability_title"), Content: Translate(r, "terms.liability_intro") + " " + strings.Join([]string{
 					Translate(r, "terms.liability_use"),
 					Translate(r, "terms.liability_inaccurate"),
 					Translate(r, "terms.liability_interruptions"),
 					Translate(r, "terms.liability_decisions"),
 				}, "; ")},
-				{"title": Translate(r, "terms.changes_title"), "content": Translate(r, "terms.changes_text")},
+				{Title: Translate(r, "terms.changes_title"), Content: Translate(r, "terms.changes_text")},
 			},
 		})
 	}
@@ -835,7 +881,7 @@ type contactForm struct {
 	CaptchaToken string
 }
 
-// Contact form length limits in Unicode characters (AI.md PART 16 "/server/contact").
+// Contact form length limits in Unicode characters (AI.md requirements "/server/contact").
 const (
 	contactNameMax    = 100
 	contactEmailMax   = 254
@@ -899,7 +945,7 @@ func invalidContactField(f *contactForm) string {
 func invalidContactIdentity(f *contactForm) string {
 	f.Name, f.Email = strings.TrimSpace(f.Name), strings.TrimSpace(f.Email)
 	f.Subject, f.Message = strings.TrimSpace(f.Subject), strings.TrimSpace(f.Message)
-	// AI.md PART 16 "/server/contact": required fields, and limits that count
+	// AI.md requirements "/server/contact": required fields, and limits that count
 	// Unicode characters after trimming
 	switch {
 	case f.Name == "" || utf8.RuneCountInString(f.Name) > contactNameMax || strings.ContainsAny(f.Name, "\r\n"):
@@ -923,7 +969,7 @@ func validateContactForm(f *contactForm) bool {
 }
 
 // checkContactCaptcha verifies the captcha for this request: every submission, no failed-attempt
-// state (AI.md PART 16 "/server/contact"). Overlay requests always use the built-in challenge.
+// state (AI.md requirements "/server/contact"). Overlay requests always use the built-in challenge.
 func checkContactCaptcha(r *http.Request, cfg *config.AppConfig, f contactForm) string {
 	pages := config.PagesContactConfig{}
 	if cfg != nil {
@@ -1021,11 +1067,7 @@ func HandleContactFormSubmission(db *database.Store, cfg *config.AppConfig) http
 	return func(w http.ResponseWriter, r *http.Request) {
 		raw, err := contactRawFromRequest(w, r, true)
 		if err != nil {
-			if _, ok := err.(*http.MaxBytesError); ok {
-				writeContactFlowError(w, r, cfg, db, contactFlowResult{Kind: "shape"})
-				return
-			}
-			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "BAD_REQUEST", "message": Translate(r, "errors.contact.invalid")})
+			writeContactFlowError(w, r, cfg, db, contactFlowResult{Kind: "shape"})
 			return
 		}
 		if rawID := raw["security_id"]; rawID != "" {
@@ -1041,20 +1083,24 @@ func HandleContactFormSubmission(db *database.Store, cfg *config.AppConfig) http
 			}
 		}
 		if flow.Kind == "review" {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]interface{}{
-				"status": "review", "review_token": flow.ReviewToken, "form_token": flow.FormToken,
-				"confirm_after_seconds": cfg.Server.Pages.Contact.EffectiveAntispam().ReviewMinSeconds,
-				"review":                map[string]string{"type": flow.Form.Type, "email": flow.Form.Email, "subject": flow.Form.Subject},
+			writeJSON(w, http.StatusOK, contactAPISuccess[route.ContactReviewResponse]{OK: true, Data: route.ContactReviewResponse{
+				Status: "review", ReviewToken: flow.ReviewToken, FormToken: flow.FormToken,
+				ConfirmAfterSeconds: cfg.Server.Pages.Contact.EffectiveAntispam().ReviewMinSeconds,
+				Review:              route.ContactReview{Type: flow.Form.Type, Email: flow.Form.Email, Subject: flow.Form.Subject},
 			}})
 			return
 		}
 		if flow.Kind == "dropped" || flow.Kind == "delivered" {
 			if flow.Kind == "dropped" || flow.DeliverResult == contactSent {
-				writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]interface{}{"message": Translate(r, "success.contact.message_sent"), "form_token": flow.FormToken}})
+				writeJSON(w, http.StatusOK, contactAPISuccess[route.ContactReceivedResponse]{OK: true, Data: route.ContactReceivedResponse{
+					Message: Translate(r, "success.contact.message_sent"), FormToken: flow.FormToken,
+				}})
 				return
 			}
 			if flow.DeliverResult == contactSaved {
-				writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]interface{}{"message": Translate(r, "success.contact.message_saved"), "form_token": flow.FormToken}})
+				writeJSON(w, http.StatusOK, contactAPISuccess[route.ContactReceivedResponse]{OK: true, Data: route.ContactReceivedResponse{
+					Message: Translate(r, "success.contact.message_saved"), FormToken: flow.FormToken,
+				}})
 				return
 			}
 			flow.Kind = "delivery_failed"
@@ -1071,7 +1117,7 @@ func HandleContactFormWeb(db *database.Store, cfg *config.AppConfig) http.Handle
 		if err != nil {
 			if maxErr, ok := err.(*http.MaxBytesError); ok {
 				_ = maxErr
-				http.Error(w, "Contact submission is too large", http.StatusRequestEntityTooLarge)
+				http.Error(w, Translate(r, "errors.contact.submission_too_large"), http.StatusRequestEntityTooLarge)
 				return
 			}
 			SetFlash(w, r, "error", "flash.contact_invalid")
@@ -1122,7 +1168,7 @@ func firstNonEmpty(values ...string) string {
 }
 
 // saveContactToDB saves contact form submission to database when SMTP unavailable
-// Per AI.md PART 26: Graceful degradation when SMTP not configured
+// Per AI.md requirements: Graceful degradation when SMTP not configured
 func saveContactToDB(r *http.Request, name, email, subject, message string) error {
 	dbInterface, exists := reqctx.GetValue(r.Context(), "db")
 	if !exists {
@@ -1172,7 +1218,7 @@ func GetSMTPService(r *http.Request) *service.SMTPService {
 	return nil
 }
 
-// mcpEnabled reports whether the MCP endpoint is switched on (admin setting first, config default second).
+// mcpEnabled reports whether the always-on MCP endpoint is available.
 func mcpEnabled(cfg *config.AppConfig) bool {
 	return true
 }

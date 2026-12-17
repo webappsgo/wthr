@@ -27,7 +27,7 @@ func ServiceDataDirs(system bool) ([]string, error) {
 	return []string{paths.Config, paths.Data, paths.Cache, paths.Log, util.GetBackupPath(paths)}, nil
 }
 
-// windowsServiceBaseDir is %ProgramData%\{internal_org}\{internal_name} (AI.md PART 4).
+// windowsServiceBaseDir is %ProgramData%\{internal_org}\{internal_name} (AI.md requirements).
 func windowsServiceBaseDir() string {
 	programData := os.Getenv("ProgramData")
 	if programData == "" {

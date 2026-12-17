@@ -1,0 +1,45 @@
+{{define "content"}}
+{{$lang := .lang}}
+{{$ap := .admin_path}}
+<div>
+  <header class="page-header">
+    <h1 class="page-title">{{t $lang "admin.security.settings_title"}}</h1>
+    <p class="page-lead">{{t $lang "admin.security.settings_description"}}</p>
+  </header>
+  {{template "flash" .}}
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+  <form method="post" action="{{path (printf "%s/security/settings" $ap)}}" class="settings-form">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <section class="section-card" aria-labelledby="security-settings-heading">
+      <h2 id="security-settings-heading">{{t $lang "admin.security.settings_heading"}}</h2>
+      <div class="form-grid">
+        {{range .TextFields}}
+        <div class="form-group">
+          <label class="form-group-label" for="security-{{.Key}}">{{t $lang .Label}}</label>
+          <input class="input" id="security-{{.Key}}" name="{{.Key}}" value="{{.Value}}" required>
+        </div>
+        {{end}}
+        {{range .IntegerFields}}
+        <div class="form-group">
+          <label class="form-group-label" for="security-{{.Key}}">{{t $lang .Label}}</label>
+          <input class="input" type="number" id="security-{{.Key}}" name="{{.Key}}" min="{{.Min}}" max="{{.Max}}" step="1" value="{{.Value}}" required>
+        </div>
+        {{end}}
+        {{range .BooleanFields}}
+        <div class="form-group">
+          <label class="checkbox-label" for="security-{{.Key}}">
+            <input type="hidden" name="{{.Key}}" value="false">
+            <input type="checkbox" id="security-{{.Key}}" name="{{.Key}}" value="true" {{if eq .Value "true"}}checked{{end}}>
+            {{t $lang .Label}}
+          </label>
+        </div>
+        {{end}}
+      </div>
+      <div class="button-group">
+        <button class="btn btn-primary" type="submit">{{t $lang "admin.security.save_settings"}}</button>
+        <a class="btn btn-secondary" href="{{path (printf "%s/security/ratelimit" $ap)}}">{{t $lang "admin.security.open_rate_limits"}}</a>
+      </div>
+    </section>
+  </form>
+</div>
+{{end}}

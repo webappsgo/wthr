@@ -30,7 +30,7 @@ func TestRenderBannerLayouts(t *testing.T) {
 		{name: "micro", width: 39, contains: []string{"wthr https://weather.example", "Setup URL:"}, notContain: []string{"Running in mode", "🚀"}},
 		{name: "medium", width: 59, contains: []string{"wthr · 1.2.3", "Running in mode: production", "Listening on"}, notContain: []string{"🚀", "╭"}},
 		{name: "large", width: 79, contains: []string{"🚀 wthr · 📦 1.2.3", "🔒 Running in mode", "📡 Listening on"}, notContain: []string{"╭"}},
-		{name: "xlarge", width: 100, contains: []string{"╭", "├", "╰", "🚀 wthr · 📦 1.2.3"}},
+		{name: "xlarge", width: 100, contains: []string{"╭", "╰", "🚀 wthr · 📦 1.2.3"}, notContain: []string{"├"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -49,11 +49,28 @@ func TestRenderBannerLayouts(t *testing.T) {
 	}
 }
 
+func TestSmallBannerWrapsURLAndKeepsGeneratedTokenUnwrapped(t *testing.T) {
+	url := "https://weather.example/a/very/long/path"
+	token := "adm_012345678901234567890123456789012345"
+	got := renderAtWidth(Banner{Micro: "wthr", MicroURL: url, MicroToken: token}, 20, false)
+	if !strings.Contains(got, "wthr\n") || !strings.Contains(got, token+"\n") {
+		t.Fatalf("small banner omitted name or unwrapped token:\n%s", got)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(got), "\n") {
+		if line == token {
+			continue
+		}
+		if lipgloss.Width(line) > 20 {
+			t.Fatalf("small banner line width = %d, want <= 20: %q", lipgloss.Width(line), line)
+		}
+	}
+}
+
 func TestRenderBoxFallsBackWhenLongLineDoesNotFit(t *testing.T) {
 	longURL := "https://" + strings.Repeat("a", 120) + ".example"
 	banner := Banner{Groups: [][]Line{{{Icon: "📡", Plain: "Listening on " + longURL}}}}
 	got := renderAtWidth(banner, 80, false)
-	if strings.Contains(got, "╭") || !strings.Contains(got, longURL) {
+	if strings.Contains(got, "╭") || !strings.Contains(strings.ReplaceAll(got, "\n", ""), longURL) {
 		t.Fatalf("long URL did not fall back to unboxed line layout:\n%s", got)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(got), "\n") {

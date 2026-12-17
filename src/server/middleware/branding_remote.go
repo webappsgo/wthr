@@ -125,7 +125,7 @@ type BrandingImageVariant struct {
 	Data []byte
 }
 
-// SaveBrandingImageVariants writes the AI.md PART 16 logo, favicon and OpenGraph
+// SaveBrandingImageVariants writes the AI.md requirements logo, favicon and OpenGraph
 // derivatives beside an original asset. Unsupported vector and icon formats
 // remain usable as originals and are left for the browser to scale.
 func SaveBrandingImageVariants(prefix string, data []byte, contentType string) error {
@@ -142,7 +142,7 @@ func SaveBrandingImageVariants(prefix string, data []byte, contentType string) e
 }
 
 // GenerateBrandingImageVariants creates the fixed-size derivatives required
-// by AI.md PART 16 while preserving each source image's aspect ratio.
+// by AI.md requirements while preserving each source image's aspect ratio.
 func GenerateBrandingImageVariants(prefix string, data []byte, contentType string) ([]BrandingImageVariant, error) {
 	if prefix == "" || filepath.Base(prefix) != prefix || strings.HasPrefix(prefix, ".") {
 		return nil, os.ErrInvalid

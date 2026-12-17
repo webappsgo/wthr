@@ -1,45 +1,29 @@
 [Unit]
-Description=wthr Weather Service
-After=network.target
-Documentation=https://github.com/webappsgo/wthr
+Description=wthr service
+Documentation=https://webappsgo.github.io/wthr
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-User=wthr
-Group=wthr
-WorkingDirectory=/var/lib/webappsgo/wthr
-
-# Application runs from /usr/local/bin/wthr (installed by package manager or scripts/install.sh)
 ExecStart=/usr/local/bin/wthr
-
-# Restart policy
 Restart=on-failure
-RestartSec=5s
-
-# Logging
+RestartSec=5
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=wthr
 
-# Security hardening
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/webappsgo/wthr /var/log/webappsgo/wthr /etc/webappsgo/wthr /var/cache/webappsgo/wthr
-ProtectKernelTunables=true
-ProtectControlGroups=true
-RestrictRealtime=true
-RestrictNamespaces=true
-LockPersonality=true
-MemoryDenyWriteExecute=true
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-SystemCallFilter=@system-service
-SystemCallErrorNumber=EPERM
-
-# Resource limits
-LimitNOFILE=65536
-TasksMax=4096
+# Keep /etc writable so the binary can create its service account during startup.
+ProtectSystem=true
+ProtectHome=yes
+PrivateTmp=yes
+ExecStartPre=+/usr/bin/install -d -m 0755 /etc/webappsgo/wthr /var/lib/webappsgo/wthr /var/cache/webappsgo/wthr /var/log/webappsgo/wthr /var/run/webappsgo/wthr
+ReadWritePaths=-/etc/webappsgo/wthr
+ReadWritePaths=-/var/lib/webappsgo/wthr
+ReadWritePaths=-/var/cache/webappsgo/wthr
+ReadWritePaths=-/var/log/webappsgo/wthr
+ReadWritePaths=-/var/run/webappsgo/wthr
+ReadWritePaths=-/mnt/Backups/webappsgo/wthr
+ReadWritePaths=-/usr/local/bin
 
 [Install]
 WantedBy=multi-user.target

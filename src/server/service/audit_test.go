@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/webappsgo/wthr/src/config"
 )
 
 // readAuditLines reads and returns the raw lines of an audit log file.
@@ -22,6 +24,56 @@ func readAuditLines(t *testing.T, path string) []string {
 		return nil
 	}
 	return strings.Split(trimmed, "\n")
+}
+
+func TestAudit_NewAuditLoggerUsesConfiguredFilename(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	cfg := &config.AppConfig{}
+	cfg.Server.Logs.Audit.Filename = "security-audit.jsonl"
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	logger, err := NewAuditLogger(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAuditLogger() error = %v", err)
+	}
+	defer func() { _ = logger.Close() }()
+	if got, want := filepath.Base(logger.logFile), "security-audit.jsonl"; got != want {
+		t.Fatalf("audit filename = %q, want %q", got, want)
+	}
+}
+
+func TestAudit_SourceIsSerializedWhenKnown(t *testing.T) {
+	data, err := json.Marshal(AuditEvent{Source: "web"})
+	if err != nil {
+		t.Fatalf("marshal audit event: %v", err)
+	}
+	var decoded map[string]interface{}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("unmarshal audit event: %v", err)
+	}
+	if decoded["source"] != "web" {
+		t.Fatalf("source = %v, want web", decoded["source"])
+	}
+}
+
+func TestAudit_LogForwardsPersistedEvents(t *testing.T) {
+	logger, err := NewAuditLogger(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewAuditLogger() error = %v", err)
+	}
+	defer func() { _ = logger.Close() }()
+	var forwarded AuditEvent
+	SetRemoteAuditForwarder(func(event AuditEvent) { forwarded = event })
+	t.Cleanup(func() { SetRemoteAuditForwarder(nil) })
+
+	event := AuditEvent{Event: "user.login", Category: "authentication", Severity: "info", Result: "success"}
+	if err := logger.Log(event); err != nil {
+		t.Fatalf("Log() error = %v", err)
+	}
+	if forwarded.Event != event.Event || forwarded.Category != event.Category {
+		t.Fatalf("forwarded event = %+v, want event %q in category %q", forwarded, event.Event, event.Category)
+	}
 }
 
 // TestAudit_NewAuditLogger covers happy path creation and the error path when

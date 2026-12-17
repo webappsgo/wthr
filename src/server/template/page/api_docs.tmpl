@@ -1,37 +1,34 @@
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-md stack">
     <div >
         <header class="page-header"><h1 class="page-title">📡 {{t .server.Lang "api.docs_heading"}}</h1>
-            <p class="page-header-subtitle">{{t .server.Lang "api.docs_subtitle"}}</p>
+            <p class="page-lead">{{t .server.Lang "api.docs_subtitle"}}</p>
         </header>
 
         <!-- Interactive API Tools -->
         <div class="grid">
-            <a href="/server/docs/swagger" class="info-box api-docs-link-box">
+            <a href="{{path "/server/docs/swagger"}}" class="info-box api-docs-link-box">
                 <h3 class="info-box-title">📘 {{t .server.Lang "api.docs_swagger_title"}}</h3>
                 <div class="info-box-content">
                     <p>{{t .server.Lang "api.docs_swagger_desc"}}</p>
-                    <div class="btn btn-primary api-docs-button-inline">{{t .server.Lang "api.docs_swagger_launch"}} →</div>
+                    <span class="btn btn-primary api-docs-button-inline">{{t .server.Lang "api.docs_swagger_launch"}} →</span>
                 </div>
             </a>
 
-            <a href="/server/docs/graphql" class="info-box api-docs-link-box">
+            <a href="{{path "/server/docs/graphql"}}" class="info-box api-docs-link-box">
                 <h3 class="info-box-title">🔷 {{t .server.Lang "api.docs_graphql_title"}}</h3>
                 <div class="info-box-content">
                     <p>{{t .server.Lang "api.docs_graphql_desc"}}</p>
-                    <div class="btn btn-primary api-docs-button-inline">{{t .server.Lang "api.docs_graphql_launch"}} →</div>
+                    <span class="btn btn-primary api-docs-button-inline">{{t .server.Lang "api.docs_graphql_launch"}} →</span>
                 </div>
             </a>
 
-            <a href="{{.api_path}}/" class="info-box api-docs-link-box">
+            <a href="{{path (printf "%s/" .api_path)}}" class="info-box api-docs-link-box">
                 <h3 class="info-box-title">🔗 {{t .server.Lang "api.docs_rest_title"}}</h3>
                 <div class="info-box-content">
                     <p>{{t .server.Lang "api.docs_rest_desc"}}</p>
-                    <div class="btn btn-primary api-docs-button-inline">{{t .server.Lang "api.docs_rest_launch"}} →</div>
+                    <span class="btn btn-primary api-docs-button-inline">{{t .server.Lang "api.docs_rest_launch"}} →</span>
                 </div>
             </a>
         </div>
@@ -59,22 +56,22 @@
 
         <!-- API Features -->
         <div class="grid">
-            <div class="stat-card">
-                <h4>🌍 {{t .server.Lang "api.docs_global_coverage_title"}}</h4>
-                <p>{{t .server.Lang "api.docs_global_coverage_desc"}}</p>
-            </div>
-            <div class="stat-card">
-                <h4>🔓 {{t .server.Lang "api.docs_no_api_key_title"}}</h4>
-                <p>{{t .server.Lang "api.docs_no_api_key_desc"}}</p>
-            </div>
-            <div class="stat-card">
-                <h4>📊 {{t .server.Lang "api.docs_multiple_formats_title"}}</h4>
-                <p>{{t .server.Lang "api.docs_multiple_formats_desc"}}</p>
-            </div>
-            <div class="stat-card">
-                <h4>⚡ {{t .server.Lang "api.docs_realtime_title"}}</h4>
-                <p>{{t .server.Lang "api.docs_realtime_desc"}}</p>
-            </div>
+            <section class="panel" aria-labelledby="api-feature-coverage">
+                <header class="panel-header"><h2 class="panel-title" id="api-feature-coverage">{{t .server.Lang "api.docs_global_coverage_title"}}</h2></header>
+                <div class="panel-body"><p>{{t .server.Lang "api.docs_global_coverage_desc"}}</p></div>
+            </section>
+            <section class="panel" aria-labelledby="api-feature-no-key">
+                <header class="panel-header"><h2 class="panel-title" id="api-feature-no-key">{{t .server.Lang "api.docs_no_api_key_title"}}</h2></header>
+                <div class="panel-body"><p>{{t .server.Lang "api.docs_no_api_key_desc"}}</p></div>
+            </section>
+            <section class="panel" aria-labelledby="api-feature-formats">
+                <header class="panel-header"><h2 class="panel-title" id="api-feature-formats">{{t .server.Lang "api.docs_multiple_formats_title"}}</h2></header>
+                <div class="panel-body"><p>{{t .server.Lang "api.docs_multiple_formats_desc"}}</p></div>
+            </section>
+            <section class="panel" aria-labelledby="api-feature-realtime">
+                <header class="panel-header"><h2 class="panel-title" id="api-feature-realtime">{{t .server.Lang "api.docs_realtime_title"}}</h2></header>
+                <div class="panel-body"><p>{{t .server.Lang "api.docs_realtime_desc"}}</p></div>
+            </section>
         </div>
 
         <!-- Documentation Links -->
@@ -83,13 +80,11 @@
             <div class="grid">
                 <a href="https://webappsgo-wthr.readthedocs.io" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn--block">📚 {{t .server.Lang "api.docs_readthedocs"}}</a>
                 <a href="https://github.com/webappsgo/wthr" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn--block">💻 {{t .server.Lang "about.github_repository"}}</a>
-                <a href="{{.api_path}}/server/swagger" class="btn btn-secondary btn--block">📄 {{t .server.Lang "api.docs_openapi_spec"}}</a>
+                <a href="{{path (printf "%s/server/swagger" .api_path)}}" class="btn btn-secondary btn--block">📄 {{t .server.Lang "api.docs_openapi_spec"}}</a>
             </div>
         </div>
     </div>
 
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

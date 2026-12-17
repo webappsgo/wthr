@@ -1,13 +1,25 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
-<div class="admin-header"><header class="page-header"><h1 class="page-title">🔐 {{t $lang "admin.auth.title"}}</h1></header></div>
+<header class="page-header"><h1 class="page-title">🔐 {{t $lang "admin.auth.title"}}</h1></header>
 {{if .flash}}<p class="flash-alert flash-{{.flash.Kind}}" role="status" aria-live="polite">{{t $lang .flash.Key}}</p>{{end}}
-<form id="authSettingsForm" method="post" action="{{.admin_path}}/security/auth"
+{{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+<form id="authSettingsForm" method="post" action="{{path (printf "%s/security/auth" .admin_path)}}"
     data-msg-saved="{{t $lang "admin.common.settings_saved"}}"
     data-msg-error="{{t $lang "admin.common.settings_save_error"}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+<section class="section-card stack" aria-labelledby="admin-session-mfa-heading">
+<h2 id="admin-session-mfa-heading">{{t $lang "admin.auth.session_mfa_heading"}}</h2>
+<label>{{t $lang "admin.auth.admin_idle_timeout"}} <input type="text" name="session.admin.idle_timeout" value="{{.AdminIdleTimeout}}" required></label>
+<label>{{t $lang "admin.auth.user_idle_timeout"}} <input type="text" name="session.user.idle_timeout" value="{{.UserIdleTimeout}}" required></label>
+<label><input type="hidden" name="session.extend_on_activity" value="false"><input type="checkbox" name="session.extend_on_activity" value="true" {{if .SessionExtendOnActivity}}checked{{end}}> {{t $lang "admin.auth.session_extend_on_activity"}}</label>
+<label><input type="hidden" name="security.mfa.enabled" value="false"><input type="checkbox" name="security.mfa.enabled" value="true" {{if .MFAEnabled}}checked{{end}}> {{t $lang "admin.auth.mfa_required"}}</label>
+<fieldset><legend>{{t $lang "admin.auth.mfa_methods"}}</legend>
+<input type="hidden" name="security.mfa.methods" value="">
+<label><input type="checkbox" name="security.mfa.methods" value="totp" {{if .MFATOTPEnabled}}checked{{end}}> {{t $lang "admin.auth.mfa_method_totp"}}</label>
+<label><input type="checkbox" name="security.mfa.methods" value="passkeys" {{if .MFAPasskeysEnabled}}checked{{end}}> {{t $lang "admin.auth.mfa_method_passkeys"}}</label>
+</fieldset>
+</section>
 <section class="section-card" aria-labelledby="admin_auth_settings-section-1"><h2 id="admin_auth_settings-section-1">{{t $lang "admin.auth.oidc_heading"}}</h2>
 <label><input type="checkbox" name="oidc_enabled" value="true" {{if .OIDCEnabled}}checked{{end}}> {{t $lang "admin.auth.oidc_enable"}}</label>
 <div id="oidcProviders"
@@ -21,10 +33,40 @@
     <fieldset class="cluster">
         <legend>{{t $lang "admin.auth.oidc_provider_name_label"}}</legend>
         <label>{{t $lang "admin.auth.oidc_provider_name_label"}} <input type="text" name="oidc_provider_name" value="{{.Name}}"></label>
+        <label><input type="checkbox" name="oidc_provider_enabled" value="{{.Name}}" {{if .Enabled}}checked{{end}}> {{t $lang "admin.channels.field_enabled"}}</label>
         <label>{{t $lang "admin.auth.oidc_client_id_label"}} <input type="text" name="oidc_provider_client_id" value="{{.ClientID}}"></label>
         <label>{{t $lang "admin.auth.oidc_client_secret_label"}} <input type="password" name="oidc_provider_client_secret" autocomplete="new-password"></label>
         <label>{{t $lang "admin.auth.oidc_issuer_url_label"}} <input type="url" name="oidc_provider_issuer_url" value="{{.IssuerURL}}"></label>
         <label>{{t $lang "admin.auth.oidc_redirect_url_label"}} <input type="url" name="oidc_provider_redirect_url" value="{{.RedirectURL}}"></label>
+        <label>{{t $lang "admin.auth.oidc_scopes_label"}} <input type="text" name="oidc_provider_scopes" value="{{.ScopesText}}"></label>
+        <label><input type="checkbox" name="oidc_provider_auto_register" value="{{.Name}}" {{if .AutoRegister}}checked{{end}}> {{t $lang "admin.auth.saml_auto_register"}}</label>
+        <label>{{t $lang "admin.auth.provider_admin_groups_lines"}} <textarea name="oidc_provider_admin_groups">{{.AdminGroupsCSV}}</textarea></label>
+        <fieldset class="stack"><legend>{{t $lang "admin.auth.claims_mapping_heading"}}</legend>
+          <label>{{t $lang "admin.auth.oidc_username_claim_label"}} <input name="oidc_provider_claim_username" value="{{.ClaimsMapping.Username}}"></label>
+          <label>{{t $lang "admin.auth.oidc_email_claim_label"}} <input name="oidc_provider_claim_email" value="{{.ClaimsMapping.Email}}"></label>
+          <label>{{t $lang "admin.auth.oidc_name_claim_label"}} <input name="oidc_provider_claim_name" value="{{.ClaimsMapping.Name}}"></label>
+          <label>{{t $lang "admin.auth.oidc_groups_claim_label"}} <input name="oidc_provider_claim_groups" value="{{.ClaimsMapping.Groups}}"></label>
+        </fieldset>
+        <fieldset class="stack"><legend>{{t $lang "admin.auth.role_mapping_heading"}}</legend>
+          <label>{{t $lang "admin.auth.saml_role_admin"}} <textarea name="oidc_provider_role_admin">{{.RoleAdminCSV}}</textarea></label>
+          <label>{{t $lang "admin.auth.saml_role_moderator"}} <textarea name="oidc_provider_role_moderator">{{.RoleModeratorCSV}}</textarea></label>
+          <label>{{t $lang "admin.auth.saml_role_user"}} <textarea name="oidc_provider_role_user">{{.RoleUserCSV}}</textarea></label>
+        </fieldset>
+        <fieldset class="stack"><legend>{{t $lang "admin.auth.username_resolution_heading"}}</legend>
+          <label>{{t $lang "admin.auth.username_resolution_mode"}}
+            <select name="oidc_provider_username_resolution_mode"><option value="prompt_on_first_login" {{if or (not .UsernameResolution.Mode) (eq .UsernameResolution.Mode "prompt_on_first_login")}}selected{{end}}>{{t $lang "admin.auth.username_resolution_prompt"}}</option><option value="reject_if_conflict" {{if eq .UsernameResolution.Mode "reject_if_conflict"}}selected{{end}}>{{t $lang "admin.auth.username_resolution_reject"}}</option></select>
+          </label>
+          <label><input type="checkbox" name="oidc_provider_allow_custom_on_first_login" value="{{.Name}}" {{if .AllowCustomOnFirstLogin}}checked{{end}}> {{t $lang "admin.auth.allow_custom_on_first_login"}}</label>
+        </fieldset>
+        <fieldset class="stack"><legend>{{t $lang "admin.auth.oidc_lifecycle_heading"}}</legend>
+          <label>{{t $lang "admin.auth.oidc_discovery_cache_ttl"}} <input name="oidc_provider_discovery_cache_ttl" value="{{.DiscoveryCacheTTL}}" placeholder="1h"></label>
+          <label>{{t $lang "admin.auth.oidc_clock_skew"}} <input name="oidc_provider_clock_skew" value="{{.ClockSkew}}" placeholder="2m"></label>
+          <label>{{t $lang "admin.auth.oidc_token_refresh_interval"}} <input name="oidc_provider_token_refresh_interval" value="{{.TokenRefreshInterval}}" placeholder="15m"></label>
+          <label><input type="checkbox" name="oidc_provider_rp_initiated_logout" value="{{.Name}}" {{if .RPInitiatedLogoutEnabled}}checked{{end}}> {{t $lang "admin.auth.oidc_rp_initiated_logout"}}</label>
+          <label><input type="checkbox" name="oidc_provider_backchannel_logout" value="{{.Name}}" {{if .BackchannelLogoutEnabled}}checked{{end}}> {{t $lang "admin.auth.oidc_backchannel_logout"}}</label>
+          <label><input type="checkbox" name="oidc_provider_revoke_sessions_on_delete" value="{{.Name}}" {{if .RevokeSessionsOnDeleteEnabled}}checked{{end}}> {{t $lang "admin.auth.oidc_revoke_sessions_on_delete"}}</label>
+          <p class="form-group-help">{{t $lang "admin.auth.oidc_pkce_required"}}</p>
+        </fieldset>
         {{if .Name}}<label><input type="checkbox" name="oidc_provider_remove" value="{{.Name}}"> {{t $lang "admin.auth.oidc_remove_provider"}}</label>{{end}}
     </fieldset>
     {{end}}
@@ -53,14 +95,66 @@
 <label>{{t $lang "admin.auth.passkeys_rp_id_label"}} <input type="text" name="passkeys_rp_id" value="{{.PasskeysRPID}}"></label>
 <label>{{t $lang "admin.auth.passkeys_rp_name_label"}} <input type="text" name="passkeys_rp_name" value="{{.PasskeysRPName}}"></label>
 </section>
+<section class="section-card stack" aria-labelledby="password-policy-heading">
+<h2 id="password-policy-heading">{{t $lang "admin.security.password_policy_heading"}}</h2>
+<p class="form-group-help">{{t $lang "admin.security.password_policy_intro"}}</p>
+<div class="form-group">
+<label for="password_min_length" class="form-group-label">{{t $lang "admin.security.password_min_length_label"}}</label>
+<input type="number" id="password_min_length" name="security.password.min_length" class="input" value="{{index .PasswordPolicy "security.password.min_length"}}" min="8" max="256" step="1" required aria-describedby="password_min_length_help">
+<small id="password_min_length_help" class="form-group-help">{{t $lang "admin.security.password_min_length_help"}}</small>
+</div>
+<div class="form-group">
+<label class="toggle" for="password_require_uppercase">
+<input type="hidden" name="security.password.require_uppercase" value="0">
+<input type="checkbox" id="password_require_uppercase" name="security.password.require_uppercase" value="1" role="switch"{{if index .PasswordPolicy "security.password.require_uppercase"}} checked{{end}}>
+<span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+<span class="toggle-label">{{t $lang "admin.security.password_require_uppercase_label"}}</span>
+</label>
+</div>
+<div class="form-group">
+<label class="toggle" for="password_require_lowercase">
+<input type="hidden" name="security.password.require_lowercase" value="0">
+<input type="checkbox" id="password_require_lowercase" name="security.password.require_lowercase" value="1" role="switch"{{if index .PasswordPolicy "security.password.require_lowercase"}} checked{{end}}>
+<span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+<span class="toggle-label">{{t $lang "admin.security.password_require_lowercase_label"}}</span>
+</label>
+</div>
+<div class="form-group">
+<label class="toggle" for="password_require_number">
+<input type="hidden" name="security.password.require_number" value="0">
+<input type="checkbox" id="password_require_number" name="security.password.require_number" value="1" role="switch"{{if index .PasswordPolicy "security.password.require_number"}} checked{{end}}>
+<span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+<span class="toggle-label">{{t $lang "admin.security.password_require_number_label"}}</span>
+</label>
+</div>
+<div class="form-group">
+<label class="toggle" for="password_require_special">
+<input type="hidden" name="security.password.require_special" value="0">
+<input type="checkbox" id="password_require_special" name="security.password.require_special" value="1" role="switch"{{if index .PasswordPolicy "security.password.require_special"}} checked{{end}}>
+<span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+<span class="toggle-label">{{t $lang "admin.security.password_require_special_label"}}</span>
+</label>
+</div>
+<div class="form-group">
+<label for="password_max_age_days" class="form-group-label">{{t $lang "admin.security.password_max_age_days_label"}}</label>
+<input type="number" id="password_max_age_days" name="security.password.max_age_days" class="input" value="{{index .PasswordPolicy "security.password.max_age_days"}}" min="0" max="3650" step="1" required aria-describedby="password_max_age_days_help">
+<small id="password_max_age_days_help" class="form-group-help">{{t $lang "admin.security.password_max_age_days_help"}}</small>
+</div>
+<div class="form-group">
+<label for="password_history_count" class="form-group-label">{{t $lang "admin.security.password_history_count_label"}}</label>
+<input type="number" id="password_history_count" name="security.password.history_count" class="input" value="{{index .PasswordPolicy "security.password.history_count"}}" min="0" max="100" step="1" required aria-describedby="password_history_count_help">
+<small id="password_history_count_help" class="form-group-help">{{t $lang "admin.security.password_history_count_help"}}</small>
+</div>
+</section>
 <button type="submit" name="action" value="save" data-label-save="{{t $lang "admin.common.save_settings"}}" data-label-saving="{{t $lang "admin.common.saving"}}">{{t $lang "admin.common.save_settings"}}</button>
-</form>
 <section class="section-card" aria-labelledby="admin_auth_settings-section-5"><h2 id="admin_auth_settings-section-5">{{t $lang "admin.auth.saml_heading"}}</h2>
 <label><input type="checkbox" name="saml_enabled" value="true" {{if .SAMLEnabled}}checked{{end}}> {{t $lang "admin.auth.saml_enable"}}</label>
+<p><a class="btn btn-secondary" href="{{path (printf "%s/security/auth/saml" .admin_path)}}">{{t $lang "admin.auth.manage_saml_providers"}}</a></p>
 {{range .SAMLProviders}}
 <fieldset><legend>{{t $lang "admin.auth.saml_provider"}}</legend>
 <label>{{t $lang "admin.auth.saml_provider_name"}} <input name="saml_provider_name" value="{{.Name}}" maxlength="48"></label>
 <label>{{t $lang "admin.auth.saml_provider_display_name"}} <input name="saml_provider_display_name" value="{{.DisplayName}}" maxlength="120"></label>
+<label><input type="checkbox" name="saml_provider_enabled" value="{{.Name}}" {{if or (not .Name) .Enabled}}checked{{end}}> {{t $lang "admin.channels.field_enabled"}}</label>
 <label>{{t $lang "admin.auth.saml_metadata_url"}} <input type="url" name="saml_provider_metadata_url" value="{{.IDPMetadataURL}}" required></label>
 <label>{{t $lang "admin.auth.saml_entity_id"}} <input type="url" name="saml_provider_entity_id" value="{{.SPEntityID}}"></label>
 <label>{{t $lang "admin.auth.saml_acs_url"}} <input type="url" name="saml_provider_acs_url" value="{{.ACSURL}}"></label>
@@ -75,19 +169,25 @@
 <label>{{t $lang "admin.auth.saml_role_admin"}} <input name="saml_provider_role_admin" value="{{.RoleAdminCSV}}"></label>
 <label>{{t $lang "admin.auth.saml_role_moderator"}} <input name="saml_provider_role_moderator" value="{{.RoleModeratorCSV}}"></label>
 <label>{{t $lang "admin.auth.saml_role_user"}} <input name="saml_provider_role_user" value="{{.RoleUserCSV}}"></label>
+<fieldset class="stack"><legend>{{t $lang "admin.auth.username_resolution_heading"}}</legend>
+<label for="saml-username-resolution-mode-{{.Name}}">{{t $lang "admin.auth.username_resolution_mode"}}</label>
+<select id="saml-username-resolution-mode-{{.Name}}" name="saml_provider_username_resolution_mode"><option value="prompt_on_first_login" {{if or (not .UsernameResolution.Mode) (eq .UsernameResolution.Mode "prompt_on_first_login")}}selected{{end}}>{{t $lang "admin.auth.username_resolution_prompt"}}</option><option value="reject_if_conflict" {{if eq .UsernameResolution.Mode "reject_if_conflict"}}selected{{end}}>{{t $lang "admin.auth.username_resolution_reject"}}</option></select>
+<label><input type="checkbox" name="saml_provider_allow_custom_on_first_login" value="{{.Name}}" {{if .AllowCustomOnFirstLogin}}checked{{end}}> {{t $lang "admin.auth.allow_custom_on_first_login"}}</label>
+</fieldset>
 <label><input type="checkbox" name="saml_provider_auto_register" value="{{if .Name}}{{.Name}}{{else}}true{{end}}" {{if .AutoRegister}}checked{{end}}> {{t $lang "admin.auth.saml_auto_register"}}</label>
 {{if .CertificateFingerprint}}<p>{{t $lang "admin.auth.saml_certificate_fingerprint"}}: <code>{{.CertificateFingerprint}}</code></p><p>{{t $lang "admin.auth.saml_certificate_expiry"}}: {{.CertificateExpiry}}</p>{{end}}
 {{if .Name}}<label><input type="checkbox" name="saml_provider_remove" value="{{.Name}}"> {{t $lang "admin.auth.saml_remove_provider"}}</label>{{end}}
 {{if .Name}}
 <div class="button-group">
-<button type="submit" formmethod="post" formaction="{{$.admin_path}}/security/auth/saml/{{.Name}}/test">{{t $lang "admin.auth.saml_test_provider"}}</button>
-<button type="submit" formmethod="post" formaction="{{$.admin_path}}/security/auth/saml/{{.Name}}/certificate/regenerate">{{t $lang "admin.auth.saml_regenerate_certificate"}}</button>
-<button type="submit" formmethod="post" formaction="{{$.admin_path}}/security/auth/saml/{{.Name}}/delete">{{t $lang "admin.auth.saml_delete_provider"}}</button>
-<a class="btn" href="/server/auth/saml/{{.Name}}/metadata">{{t $lang "admin.auth.saml_download_metadata"}}</a>
+<button type="submit" formmethod="post" formaction="{{path (printf "%s/security/auth/saml/%s/test" $.admin_path (urlquery .Name))}}">{{t $lang "admin.auth.saml_test_provider"}}</button>
+<button type="submit" formmethod="post" formaction="{{path (printf "%s/security/auth/saml/%s/certificate" $.admin_path (urlquery .Name))}}">{{t $lang "admin.auth.saml_regenerate_certificate"}}</button>
+<button type="submit" formmethod="post" formaction="{{path (printf "%s/security/auth/saml/%s/remove" $.admin_path (urlquery .Name))}}">{{t $lang "admin.auth.saml_delete_provider"}}</button>
+<a class="btn" href="{{path (printf "/server/auth/saml/%s/metadata" (urlquery .Name))}}">{{t $lang "admin.auth.saml_download_metadata"}}</a>
 </div>
 {{end}}
 </fieldset>
 {{end}}
 <p>{{t $lang "admin.auth.saml_key_notice"}}</p>
 </section>
-{{template "admin_footer" .}}
+</form>
+{{end}}

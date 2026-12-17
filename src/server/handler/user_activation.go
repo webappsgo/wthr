@@ -8,7 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
-	"github.com/webappsgo/wthr/src/util"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
 
 func setActivationResponseHeaders(w http.ResponseWriter) {
@@ -26,7 +26,7 @@ func (h *AuthHandler) ShowUserActivation(w http.ResponseWriter, r *http.Request)
 		RespondError(w, r, http.StatusNotFound, "INVALID_ACTIVATION", Translate(r, "verify.invalid_activation"))
 		return
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "page/user/activate.tmpl", util.TemplateData(r, map[string]interface{}{
+	middleware.RenderHTML(w, r, http.StatusOK, "page/user/activate.tmpl", PublicTemplateData(r, map[string]interface{}{
 		"title":           Translate(r, "verify.activate_account_title"),
 		"activationToken": token,
 	}))
@@ -42,16 +42,11 @@ func (h *AuthHandler) CompleteUserActivation(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	password := r.PostFormValue("password")
-	if len(password) < 8 {
+	if password != r.PostFormValue("confirm_password") || models.ValidatePassword(password) != nil {
 		RespondError(w, r, http.StatusBadRequest, "INVALID_REQUEST", Translate(r, "errors.common.invalid_request_body"))
 		return
 	}
-	passwordHash, err := util.HashPassword(password)
-	if err != nil {
-		InternalError(w, r, Translate(r, "errors.auth.registration_failed"))
-		return
-	}
-	if err := (&models.UserActivationModel{Store: h.DB}).ConsumeAndSetPassword(token, passwordHash, time.Now()); err != nil {
+	if err := (&models.UserActivationModel{Store: h.DB}).ConsumeAndSetPassword(token, password, time.Now()); err != nil {
 		RespondError(w, r, http.StatusNotFound, "INVALID_ACTIVATION", Translate(r, "verify.invalid_activation"))
 		return
 	}
@@ -59,6 +54,16 @@ func (h *AuthHandler) CompleteUserActivation(w http.ResponseWriter, r *http.Requ
 	http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
 }
 
+// ValidateUserActivation validates a direct-create activation token without
+// consuming it and uses one generic error for unavailable tokens.
+// @Summary Validate direct user activation
+// @Description Validate a pending user's activation token without consuming it; invalid, expired, and consumed tokens all return 404 INVALID_ACTIVATION.
+// @Tags Auth
+// @Produce json
+// @Param token path string true "Activation token"
+// @Success 200 {object} map[string]interface{} "Activation token is valid"
+// @Failure 404 {object} map[string]interface{} "Invalid, expired, or consumed activation token"
+// @Router /api/v1/server/auth/activate/{token} [get]
 func (h *AuthAPIHandler) ValidateUserActivation(w http.ResponseWriter, r *http.Request) {
 	w, finish := NewAuthResponseFloor(w)
 	defer finish()
@@ -68,27 +73,36 @@ func (h *AuthAPIHandler) ValidateUserActivation(w http.ResponseWriter, r *http.R
 		RespondError(w, r, http.StatusNotFound, "INVALID_ACTIVATION", Translate(r, "verify.invalid_activation"))
 		return
 	}
-	RespondSuccess(w, r, "activation is valid", map[string]interface{}{"valid": true})
+	RespondSuccessData(w, r, serverroute.UserActivationValidationResponse{Valid: true})
 }
 
+// CompleteUserActivation atomically consumes an activation token and sets the
+// account password, enabling the account after its activation email is proven.
+// @Summary Complete direct user activation
+// @Description Atomically consumes the one-time activation token, sets the user's Argon2id password, activates the account, and verifies the account email.
+// @Tags Auth
+// @Accept json
+// @Produce json
+// @Param token path string true "Activation token"
+// @Param body body map[string]interface{} true "Password"
+// @Success 200 {object} map[string]interface{} "Account activated"
+// @Failure 404 {object} map[string]interface{} "Invalid, expired, or consumed activation token"
+// @Router /api/v1/server/auth/activate/{token} [post]
 func (h *AuthAPIHandler) CompleteUserActivation(w http.ResponseWriter, r *http.Request) {
 	w, finish := NewAuthResponseFloor(w)
 	defer finish()
 	setActivationResponseHeaders(w)
-	var req struct {
-		Password string `json:"password" binding:"required,min=8"`
-	}
+	var req serverroute.UserActivationRequest
 	if !DecodeAndValidate(w, r, &req) {
 		return
 	}
-	passwordHash, err := util.HashPassword(req.Password)
-	if err != nil {
-		InternalError(w, r, Translate(r, "errors.auth.registration_failed"))
+	if models.ValidatePassword(req.Password) != nil {
+		RespondError(w, r, http.StatusBadRequest, "INVALID_REQUEST", Translate(r, "errors.common.invalid_request_body"))
 		return
 	}
-	if err := (&models.UserActivationModel{Store: h.DB}).ConsumeAndSetPassword(chi.URLParam(r, "token"), passwordHash, time.Now()); err != nil {
+	if err := (&models.UserActivationModel{Store: h.DB}).ConsumeAndSetPassword(chi.URLParam(r, "token"), req.Password, time.Now()); err != nil {
 		RespondError(w, r, http.StatusNotFound, "INVALID_ACTIVATION", Translate(r, "verify.invalid_activation"))
 		return
 	}
-	RespondSuccess(w, r, "account activated", map[string]interface{}{"status": "active"})
+	RespondSuccessData(w, r, serverroute.UserActivationResponse{Status: "active"})
 }

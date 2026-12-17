@@ -237,7 +237,7 @@ func TestTestConnection(t *testing.T) {
 				t.Errorf("expected /api/autodiscover, got %s", r.URL.Path)
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"ok":true,"name":"wthr"}`))
+			_, _ = w.Write([]byte(`{"ok":true,"data":{"name":"wthr"}}`))
 		}))
 		defer server.Close()
 

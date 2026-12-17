@@ -27,6 +27,7 @@ const (
 func AuthMiddleware(store *database.Store, required bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			readOnlyProbe := isReadOnlyProbe(r)
 			sessionModel := &model.SessionModel{Store: store}
 			userModel := &model.UserModel{Store: store}
 			tokenModel := &model.TokenModel{Store: store}
@@ -46,7 +47,7 @@ func AuthMiddleware(store *database.Store, required bool) func(http.Handler) htt
 						// Valid API token found
 						user, err = userModel.GetByID(int64(apiToken.UserID))
 						if err == nil {
-							if model.ShouldUpdateLastUsed(apiToken.LastUsedAt, time.Now()) {
+							if !readOnlyProbe && model.ShouldUpdateLastUsed(apiToken.LastUsedAt, time.Now()) {
 								if err := tokenModel.QueueLastUsed(apiToken.ID); err != nil {
 									log.Printf("Unable to queue API token last-used time: %v", err)
 								}
@@ -56,9 +57,39 @@ func AuthMiddleware(store *database.Store, required bool) func(http.Handler) htt
 							ctx = reqctx.SetValue(ctx, UserIDContextKey, int(user.ID))
 							ctx = reqctx.SetValue(ctx, "auth_method", "api_token")
 							r = r.WithContext(ctx)
+							if !enforceMFAEnrollment(w, r, "user", user.ID, store) {
+								return
+							}
+							if blockUserPasswordChange(w, r, user, store) {
+								return
+							}
 							recordSensitiveCountryAccess(r, user)
 							next.ServeHTTP(w, r)
 							return
+						}
+					}
+					if session, sessionErr := sessionModel.GetByID(token); sessionErr == nil {
+						if invalidateLegacyImpersonationSession(sessionModel, session, token, !readOnlyProbe) || !readOnlyProbe && !refreshOIDCUserSession(r, sessionModel, session) {
+							session = nil
+						}
+						if session != nil {
+							user, userErr := userModel.GetByID(int64(session.UserID))
+							if userErr == nil {
+								ctx := reqctx.SetValue(userTorPreferenceContext(r.Context(), store, user.ID), UserContextKey, user)
+								ctx = reqctx.SetValue(ctx, UserIDContextKey, int(user.ID))
+								ctx = reqctx.SetValue(ctx, SessionContextKey, session)
+								ctx = reqctx.SetValue(ctx, "auth_method", "session")
+								r = r.WithContext(ctx)
+								if !enforceMFAEnrollment(w, r, "user", user.ID, store) {
+									return
+								}
+								if blockUserPasswordChange(w, r, user, store) {
+									return
+								}
+								recordSensitiveCountryAccess(r, user)
+								next.ServeHTTP(w, r)
+								return
+							}
 						}
 					}
 				}
@@ -70,19 +101,31 @@ func AuthMiddleware(store *database.Store, required bool) func(http.Handler) htt
 				sessionID := sessionCookie.Value
 				session, err = sessionModel.GetByID(sessionID)
 				if err == nil {
+					if invalidateLegacyImpersonationSession(sessionModel, session, sessionID, !readOnlyProbe) || !readOnlyProbe && !refreshOIDCUserSession(r, sessionModel, session) {
+						session = nil
+						err = sql.ErrNoRows
+					}
+				}
+				if err == nil {
 					settings := SessionSettingsFor(SessionAccountUser)
 					if settings.IdleTimeout > 0 && !time.Now().Before(session.LastUsedAt.Add(settings.IdleTimeout)) {
-						_ = sessionModel.DeleteSession(sessionID)
+						if !readOnlyProbe {
+							_ = sessionModel.DeleteSession(sessionID)
+						}
 						err = sql.ErrNoRows
 					} else {
-						anomaly, detectionErr := service.CheckSessionAnomaly(r.Context(), database.GetUsersStore(), database.GetServerStore(), session, util.TrustedGetClientIP(r))
-						if detectionErr != nil {
-							log.Printf("WARNING: session anomaly detection failed")
+						anomaly := false
+						if !readOnlyProbe {
+							var detectionErr error
+							anomaly, detectionErr = service.CheckSessionAnomaly(r.Context(), database.GetUsersStore(), database.GetServerStore(), session, util.TrustedGetClientIP(r))
+							if detectionErr != nil {
+								log.Printf("WARNING: session anomaly detection failed")
+							}
 						}
 						cfg := config.GetGlobalConfig()
 						if anomaly && (cfg == nil || cfg.Server.Security.BreachDetection.AutoInvalidateSessions) {
 							err = sql.ErrNoRows
-						} else if sessionConfig().ExtendOnActivity && model.ShouldUpdateLastUsed(&session.LastUsedAt, time.Now()) {
+						} else if !readOnlyProbe && sessionConfig().ExtendOnActivity && model.ShouldUpdateLastUsed(&session.LastUsedAt, time.Now()) {
 							err = sessionModel.Touch(sessionID)
 						}
 					}
@@ -95,10 +138,13 @@ func AuthMiddleware(store *database.Store, required bool) func(http.Handler) htt
 						ctx = reqctx.SetValue(ctx, UserIDContextKey, int(user.ID))
 						ctx = reqctx.SetValue(ctx, SessionContextKey, session)
 						ctx = reqctx.SetValue(ctx, "auth_method", "session")
-						if session.Data["admin_impersonation"] == true {
-							ctx = reqctx.SetValue(ctx, "admin_impersonation", true)
-						}
 						r = r.WithContext(ctx)
+						if !enforceMFAEnrollment(w, r, "user", user.ID, store) {
+							return
+						}
+						if blockUserPasswordChange(w, r, user, store) {
+							return
+						}
 						recordSensitiveCountryAccess(r, user)
 						next.ServeHTTP(w, r)
 						return
@@ -123,6 +169,45 @@ func AuthMiddleware(store *database.Store, required bool) func(http.Handler) htt
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func invalidateLegacyImpersonationSession(sessionModel *model.SessionModel, session *model.Session, token string, mutate bool) bool {
+	if session == nil || session.Data == nil || session.Data["admin_impersonation"] != true {
+		return false
+	}
+	if mutate {
+		_ = sessionModel.DeleteSession(token)
+	}
+	return true
+}
+
+func isReadOnlyProbe(r *http.Request) bool {
+	return r.Method == http.MethodHead || r.Method == http.MethodOptions
+}
+
+func refreshOIDCUserSession(r *http.Request, sessionModel *model.SessionModel, session *model.Session) bool {
+	if session == nil || !strings.HasPrefix(session.Source, "oidc:") || session.Data == nil {
+		return true
+	}
+	sealed, ok := session.Data["oidc_session_state"].(string)
+	if !ok || sealed == "" {
+		return true
+	}
+	provider := strings.TrimPrefix(session.Source, "oidc:")
+	service := service.NewOIDCService()
+	updated, changed, err := service.RefreshSessionState(r.Context(), session.ID, provider, sealed)
+	if err != nil {
+		_ = sessionModel.DeleteSession(session.ID)
+		return false
+	}
+	if changed {
+		session.Data["oidc_session_state"] = updated
+		if err := sessionModel.UpdateData(session.ID, session.Data); err != nil {
+			_ = sessionModel.DeleteSession(session.ID)
+			return false
+		}
+	}
+	return true
 }
 
 func recordSensitiveCountryAccess(r *http.Request, user *model.User) {
@@ -169,6 +254,30 @@ func RequireAuth(store *database.Store) func(http.Handler) http.Handler {
 // OptionalAuth is a convenience wrapper for optional authentication
 func OptionalAuth(store *database.Store) func(http.Handler) http.Handler {
 	return AuthMiddleware(store, false)
+}
+
+// UserAPIAuthMiddleware keeps public profile reads optional-authenticated while
+// requiring authentication for the user API's registered static resources.
+func UserAPIAuthMiddleware(store *database.Store, apiPrefix string) func(http.Handler) http.Handler {
+	apiPrefix = strings.TrimSuffix(apiPrefix, "/")
+	profilePrefix := apiPrefix + "/users/"
+	optional := OptionalAuth(store)
+	required := RequireAuth(store)
+
+	return func(next http.Handler) http.Handler {
+		publicProfile := optional(next)
+		protected := required(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			username := strings.TrimPrefix(r.URL.Path, profilePrefix)
+			isProfilePath := strings.HasPrefix(r.URL.Path, profilePrefix) && username != "" && !strings.Contains(username, "/")
+			isProfileRead := r.Method == http.MethodGet || r.Method == http.MethodHead
+			if isProfilePath && isProfileRead && !util.IsReservedName(username) {
+				publicProfile.ServeHTTP(w, r)
+				return
+			}
+			protected.ServeHTTP(w, r)
+		})
+	}
 }
 
 // RequireAdmin checks if user has admin role

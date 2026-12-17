@@ -17,7 +17,9 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/ssl"
 	"github.com/webappsgo/wthr/src/util"
@@ -36,118 +38,119 @@ func (h *SSLHandler) GetSSLSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	letsencrypt := cfg.Server.SSL.LetsEncrypt
-	var expiresAt interface{}
+	var expiresAt *string
 	source := "none"
 	if cert, err := h.getCertificateInfo(); err == nil {
-		expiresAt = cert.NotAfter.UTC().Format(time.RFC3339)
+		value := cert.NotAfter.UTC().Format(time.RFC3339)
+		expiresAt = &value
 		source = sslCertificateSource(h, cfg, cert)
 	}
 	lastAttempt, lastError := readSSLAttempt(h.db)
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"enabled": cfg.Server.SSL.Enabled,
-		"letsencrypt": map[string]interface{}{
-			"enabled": letsencrypt.Enabled, "email": letsencrypt.Email,
-			"challenge": letsencrypt.Challenge, "dns_provider": letsencrypt.DNSProvider,
+	var attemptValue, errorValue *string
+	if value, ok := lastAttempt.(string); ok {
+		attemptValue = &value
+	}
+	if value, ok := lastError.(string); ok {
+		errorValue = &value
+	}
+	writeJSON(w, http.StatusOK, route.SSLSettings{
+		Enabled: cfg.Server.SSL.Enabled,
+		LetsEncrypt: route.SSLLetsEncryptConfig{
+			Enabled: letsencrypt.Enabled, Email: configuredLetsEncryptEmail(cfg),
+			Challenge: letsencrypt.Challenge, DNSProvider: letsencrypt.DNSProvider,
 		},
-		"domains":            letsencrypt.Domains,
-		"certificate_source": source,
-		"expires_at":         expiresAt,
-		"last_attempt_at":    lastAttempt,
-		"last_error_code":    lastError,
+		Domains: letsencrypt.Domains, CertificateSource: source, ExpiresAt: expiresAt,
+		LastAttemptAt: attemptValue, LastErrorCode: errorValue,
 	})
 }
 
 // UpdateSSLSettings applies the writable SSL settings as one validated config update.
 func (h *SSLHandler) UpdateSSLSettings(w http.ResponseWriter, r *http.Request) {
 	isForm := wantsFormSubmission(r)
-	body := make(map[string]json.RawMessage)
+	var request route.SSLSettingsPatch
 	if isForm {
 		if err := r.ParseForm(); err != nil {
-			RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.invalid_request"))
+			h.refuseForm(w, r, http.StatusBadRequest, "errors.invalid_request")
 			return
 		}
-		body["enabled"], _ = json.Marshal(formBoolean(r.PostForm["enabled"]))
-		le := map[string]interface{}{
-			"enabled":      formBoolean(r.PostForm["letsencrypt.enabled"]),
-			"email":        r.PostForm.Get("letsencrypt.email"),
-			"challenge":    r.PostForm.Get("letsencrypt.challenge"),
-			"dns_provider": r.PostForm.Get("letsencrypt.dns_provider"),
-		}
-		body["letsencrypt"], _ = json.Marshal(le)
-		body["domains"], _ = json.Marshal(splitSSLFormDomains(r.PostForm.Get("domains")))
-	} else if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		BadRequest(w, r, Translate(r, "errors.admin.admins.invalid_request_body"))
-		return
-	}
-	for key := range body {
-		if key != "enabled" && key != "letsencrypt" && key != "domains" {
+		enabled := formBoolean(r.PostForm["enabled"])
+		leEnabled := formBoolean(r.PostForm["letsencrypt.enabled"])
+		email := r.PostForm.Get("letsencrypt.email")
+		challenge := r.PostForm.Get("letsencrypt.challenge")
+		provider := r.PostForm.Get("letsencrypt.dns_provider")
+		domains := splitSSLFormDomains(r.PostForm.Get("domains"))
+		request = route.SSLSettingsPatch{Enabled: &enabled, Domains: &domains,
+			LetsEncrypt: &route.SSLLetsEncryptPatch{Enabled: &leEnabled, Email: &email, Challenge: &challenge, DNSProvider: &provider}}
+	} else {
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil {
 			BadRequest(w, r, Translate(r, "errors.invalid_request"))
 			return
 		}
 	}
 	cfg := config.GetGlobalConfig()
 	if cfg == nil {
+		if isForm {
+			h.refuseForm(w, r, http.StatusInternalServerError, "errors.common.internal_error")
+			return
+		}
 		InternalError(w, r, Translate(r, "errors.admin.ssl.dns_save_failed"))
 		return
 	}
 	previous := cfg.Server.SSL
 	next := previous
-	decode := func(raw json.RawMessage, dst interface{}) bool {
-		return json.Unmarshal(raw, dst) == nil
-	}
-	if raw, exists := body["enabled"]; exists && !decode(raw, &next.Enabled) {
-		BadRequest(w, r, Translate(r, "errors.invalid_request"))
-		return
-	}
-	if raw, exists := body["domains"]; exists && !decode(raw, &next.LetsEncrypt.Domains) {
-		BadRequest(w, r, Translate(r, "errors.invalid_request"))
-		return
-	}
-	if raw, exists := body["letsencrypt"]; exists {
-		var fields map[string]json.RawMessage
-		if !decode(raw, &fields) {
-			BadRequest(w, r, Translate(r, "errors.invalid_request"))
+	if request.Domains != nil && hasDuplicateSSLDomains(*request.Domains) {
+		if isForm {
+			h.refuseForm(w, r, http.StatusUnprocessableEntity, "errors.admin.ssl.invalid_challenge_type")
 			return
 		}
-		for key, value := range fields {
-			switch key {
-			case "enabled":
-				if !decode(value, &next.LetsEncrypt.Enabled) {
-					BadRequest(w, r, Translate(r, "errors.invalid_request"))
-					return
-				}
-			case "email":
-				if !decode(value, &next.LetsEncrypt.Email) {
-					BadRequest(w, r, Translate(r, "errors.invalid_request"))
-					return
-				}
-			case "challenge":
-				if !decode(value, &next.LetsEncrypt.Challenge) {
-					BadRequest(w, r, Translate(r, "errors.invalid_request"))
-					return
-				}
-			case "dns_provider":
-				if !decode(value, &next.LetsEncrypt.DNSProvider) {
-					BadRequest(w, r, Translate(r, "errors.invalid_request"))
-					return
-				}
-			default:
-				BadRequest(w, r, Translate(r, "errors.invalid_request"))
-				return
-			}
+		RespondError(w, r, http.StatusUnprocessableEntity, ErrInvalidInput, Translate(r, "errors.admin.ssl.invalid_challenge_type"))
+		return
+	}
+	if request.Enabled != nil {
+		next.Enabled = *request.Enabled
+	}
+	if request.Domains != nil {
+		next.LetsEncrypt.Domains = *request.Domains
+	}
+	if request.LetsEncrypt != nil {
+		if request.LetsEncrypt.Enabled != nil {
+			next.LetsEncrypt.Enabled = *request.LetsEncrypt.Enabled
+		}
+		if request.LetsEncrypt.Email != nil {
+			next.LetsEncrypt.Email = *request.LetsEncrypt.Email
+		}
+		if request.LetsEncrypt.Challenge != nil {
+			next.LetsEncrypt.Challenge = *request.LetsEncrypt.Challenge
+		}
+		if request.LetsEncrypt.DNSProvider != nil {
+			next.LetsEncrypt.DNSProvider = *request.LetsEncrypt.DNSProvider
 		}
 	}
 	next.LetsEncrypt.Email = strings.TrimSpace(next.LetsEncrypt.Email)
 	next.LetsEncrypt.Challenge = strings.TrimSpace(next.LetsEncrypt.Challenge)
 	next.LetsEncrypt.DNSProvider = strings.TrimSpace(next.LetsEncrypt.DNSProvider)
 	next.LetsEncrypt.Domains = normalizeSSLDomains(next.LetsEncrypt.Domains)
-	if !isSSLChallengeType(next.LetsEncrypt.Challenge) || (next.LetsEncrypt.DNSProvider != "" && !service.IsDNSProviderName(next.LetsEncrypt.DNSProvider)) || !validSSLDomains(next.LetsEncrypt.Domains) || (next.LetsEncrypt.Email != "" && !validSSLEmail(next.LetsEncrypt.Email)) || (next.LetsEncrypt.Enabled && (next.LetsEncrypt.Email == "" || len(next.LetsEncrypt.Domains) == 0)) {
+	effectiveEmail := strings.TrimSpace(next.LetsEncrypt.Email)
+	if effectiveEmail == "" {
+		effectiveEmail = cfg.Server.Contact.Admin.Email
+	}
+	if !isSSLChallengeType(next.LetsEncrypt.Challenge) || (next.LetsEncrypt.DNSProvider != "" && !service.IsDNSProviderName(next.LetsEncrypt.DNSProvider)) || len(next.LetsEncrypt.Domains) > 100 || !validSSLDomains(next.LetsEncrypt.Domains) || (effectiveEmail != "" && !validSSLEmail(effectiveEmail)) || (next.LetsEncrypt.Enabled && (effectiveEmail == "" || len(next.LetsEncrypt.Domains) == 0)) {
+		if isForm {
+			h.refuseForm(w, r, http.StatusUnprocessableEntity, "errors.admin.ssl.invalid_challenge_type")
+			return
+		}
 		RespondError(w, r, http.StatusUnprocessableEntity, ErrInvalidInput, Translate(r, "errors.admin.ssl.invalid_challenge_type"))
 		return
 	}
 	cfg.Server.SSL = next
 	if err := config.SaveConfig(cfg); err != nil {
 		cfg.Server.SSL = previous
+		if isForm {
+			h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.dns_save_failed")
+			return
+		}
 		InternalError(w, r, Translate(r, "errors.admin.ssl.dns_save_failed"))
 		return
 	}
@@ -164,7 +167,7 @@ func (h *SSLHandler) UpdateSSLSettings(w http.ResponseWriter, r *http.Request) {
 	if next.Enabled != previous.Enabled {
 		status = http.StatusAccepted
 	}
-	writeJSON(w, status, map[string]interface{}{"saved": true, "restart_required": status == http.StatusAccepted})
+	writeJSON(w, status, route.SSLSettingsSaveResponse{Saved: true, RestartRequired: status == http.StatusAccepted})
 }
 
 func formBoolean(values []string) bool {
@@ -193,6 +196,21 @@ func normalizeSSLDomains(domains []string) []string {
 	}
 	sort.Strings(result)
 	return result
+}
+
+func hasDuplicateSSLDomains(domains []string) bool {
+	seen := make(map[string]bool, len(domains))
+	for _, domain := range domains {
+		domain = strings.ToLower(strings.TrimSpace(domain))
+		if domain == "" {
+			continue
+		}
+		if seen[domain] {
+			return true
+		}
+		seen[domain] = true
+	}
+	return false
 }
 
 func validSSLDomains(domains []string) bool {
@@ -264,19 +282,8 @@ func (h *SSLHandler) recordSSLAttempt(err error) {
 
 var dnsCredentialNamePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 
-type dnsCredentialVariable struct {
-	Name string `json:"name"`
-	Set  bool   `json:"set"`
-}
-
-type dnsCredentialRequest struct {
-	Credentials     map[string]json.RawMessage `json:"credentials"`
-	Clear           bool                       `json:"clear"`
-	CurrentPassword string                     `json:"current_password"`
-}
-
 // dnsCredentialVariables lists configured names and known common-provider names, never values.
-func dnsCredentialVariables(provider string, stored map[string]string) []dnsCredentialVariable {
+func dnsCredentialVariables(provider string, stored map[string]string) []route.SSLDNSCredentialVariable {
 	names := make(map[string]bool, len(stored))
 	for name := range stored {
 		names[name] = true
@@ -287,8 +294,8 @@ func dnsCredentialVariables(provider string, stored map[string]string) []dnsCred
 		"digitalocean": {"DO_AUTH_TOKEN"},
 		"godaddy":      {"GODADDY_API_KEY", "GODADDY_API_SECRET"},
 		"namecheap":    {"NAMECHEAP_API_USER", "NAMECHEAP_API_KEY"},
-		"rfc2136":      {"DNSUPDATE_NAMESERVER", "DNSUPDATE_TSIG_KEY", "DNSUPDATE_TSIG_SECRET", "DNSUPDATE_TSIG_ALGORITHM"},
-		"dnsupdate":    {"DNSUPDATE_NAMESERVER", "DNSUPDATE_TSIG_KEY", "DNSUPDATE_TSIG_SECRET", "DNSUPDATE_TSIG_ALGORITHM"},
+		"rfc2136":      {"DNSUPDATE_NAMESERVER", "DNSUPDATE_TSIG_KEY", "DNSUPDATE_TSIG_SECRET", "DNSUPDATE_TSIG_ALGORITHM", "DNSUPDATE_TSIG_FILE", "DNSUPDATE_ZONES", "DNSUPDATE_TTL", "DNSUPDATE_PROPAGATION_TIMEOUT", "DNSUPDATE_POLLING_INTERVAL", "DNSUPDATE_SEQUENCE_INTERVAL", "DNSUPDATE_DNS_TIMEOUT", "DNSUPDATE_TSIG_GSS_REALM", "DNSUPDATE_TSIG_GSS_USERNAME", "DNSUPDATE_TSIG_GSS_PASSWORD", "DNSUPDATE_TSIG_GSS_KEYTAB_FILE"},
+		"dnsupdate":    {"DNSUPDATE_NAMESERVER", "DNSUPDATE_TSIG_KEY", "DNSUPDATE_TSIG_SECRET", "DNSUPDATE_TSIG_ALGORITHM", "DNSUPDATE_TSIG_FILE", "DNSUPDATE_ZONES", "DNSUPDATE_TTL", "DNSUPDATE_PROPAGATION_TIMEOUT", "DNSUPDATE_POLLING_INTERVAL", "DNSUPDATE_SEQUENCE_INTERVAL", "DNSUPDATE_DNS_TIMEOUT", "DNSUPDATE_TSIG_GSS_REALM", "DNSUPDATE_TSIG_GSS_USERNAME", "DNSUPDATE_TSIG_GSS_PASSWORD", "DNSUPDATE_TSIG_GSS_KEYTAB_FILE"},
 	}
 	for _, name := range known[provider] {
 		names[name] = false
@@ -298,10 +305,10 @@ func dnsCredentialVariables(provider string, stored map[string]string) []dnsCred
 		ordered = append(ordered, name)
 	}
 	sort.Strings(ordered)
-	variables := make([]dnsCredentialVariable, 0, len(ordered))
+	variables := make([]route.SSLDNSCredentialVariable, 0, len(ordered))
 	for _, name := range ordered {
 		_, set := stored[name]
-		variables = append(variables, dnsCredentialVariable{Name: name, Set: set})
+		variables = append(variables, route.SSLDNSCredentialVariable{Name: name, Set: set})
 	}
 	return variables
 }
@@ -347,15 +354,19 @@ func (h *SSLHandler) GetDNSCredentials(w http.ResponseWriter, r *http.Request) {
 	if validated, ok := service.DNSValidatedAt(h.db); ok {
 		validatedAt = validated.UTC().Format(time.RFC3339)
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"provider":     cfg.Server.SSL.LetsEncrypt.DNSProvider,
-		"variables":    dnsCredentialVariables(cfg.Server.SSL.LetsEncrypt.DNSProvider, credentials),
-		"validated_at": validatedAt,
+	var validatedAtValue *string
+	if validatedAt != nil {
+		value := validatedAt.(string)
+		validatedAtValue = &value
+	}
+	writeJSON(w, http.StatusOK, route.SSLDNSCredentialsResponse{
+		Provider: cfg.Server.SSL.LetsEncrypt.DNSProvider, Variables: dnsCredentialVariables(cfg.Server.SSL.LetsEncrypt.DNSProvider, credentials),
+		ValidatedAt: validatedAtValue,
 	})
 }
 
-func decodeDNSCredentialRequest(w http.ResponseWriter, r *http.Request, form bool) (dnsCredentialRequest, bool) {
-	var request dnsCredentialRequest
+func decodeDNSCredentialRequest(w http.ResponseWriter, r *http.Request, form bool) (route.SSLDNSCredentialsPatch, bool) {
+	var request route.SSLDNSCredentialsPatch
 	if form {
 		if err := r.ParseForm(); err != nil {
 			RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.invalid_request"))
@@ -363,7 +374,7 @@ func decodeDNSCredentialRequest(w http.ResponseWriter, r *http.Request, form boo
 		}
 		request.CurrentPassword = r.PostForm.Get("current_password")
 		request.Clear = r.PostForm.Get("clear") == "on"
-		request.Credentials = make(map[string]json.RawMessage)
+		request.Credentials = make(map[string]*string)
 		for name, values := range r.PostForm {
 			if !strings.HasPrefix(name, "credential[") || !strings.HasSuffix(name, "]") || len(values) == 0 {
 				continue
@@ -372,12 +383,14 @@ func decodeDNSCredentialRequest(w http.ResponseWriter, r *http.Request, form boo
 			if strings.TrimSpace(values[0]) == "" {
 				continue
 			}
-			encoded, _ := json.Marshal(values[0])
-			request.Credentials[key] = encoded
+			value := values[0]
+			request.Credentials[key] = &value
 		}
 		return request, true
 	}
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
 		BadRequest(w, r, Translate(r, "errors.admin.admins.invalid_request_body"))
 		return request, false
 	}
@@ -387,26 +400,58 @@ func decodeDNSCredentialRequest(w http.ResponseWriter, r *http.Request, form boo
 // SaveDNSCredentials replaces or clears selected write-only DNS provider credentials.
 func (h *SSLHandler) SaveDNSCredentials(w http.ResponseWriter, r *http.Request) {
 	isForm := wantsFormSubmission(r)
+	if isForm {
+		if err := r.ParseForm(); err != nil {
+			h.refuseForm(w, r, http.StatusBadRequest, "errors.invalid_request")
+			return
+		}
+	}
 	request, ok := decodeDNSCredentialRequest(w, r, isForm)
 	if !ok {
 		return
 	}
-	adminID, ok := confirmAdminPassword(w, r, request.CurrentPassword)
+	var adminID int64
+	if isForm {
+		var status int
+		adminID, status, ok = verifySSLFormAdminPassword(request.CurrentPassword, AdminID(r))
+		if !ok {
+			key := "errors.admin.admins.current_password_is_incorrect"
+			if status >= http.StatusInternalServerError {
+				key = "errors.admin.admins.failed_to_verify_password"
+			}
+			h.refuseForm(w, r, status, key)
+			return
+		}
+	} else {
+		adminID, ok = confirmAdminPassword(w, r, request.CurrentPassword)
+	}
 	if !ok {
 		return
 	}
 	cfg := config.GetGlobalConfig()
 	if cfg == nil || cfg.Server.Security.EncryptionKey == "" {
+		if isForm {
+			h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.dns_encryption_unavailable")
+			return
+		}
 		InternalError(w, r, Translate(r, "errors.admin.ssl.dns_encryption_unavailable"))
 		return
 	}
 	current := cfg.Server.SSL.LetsEncrypt
 	if current.DNSProvider == "" || !service.IsDNSProviderName(current.DNSProvider) {
+		if isForm {
+			h.refuseForm(w, r, http.StatusUnprocessableEntity, "errors.admin.ssl.dns_provider_unsupported")
+			return
+		}
 		RespondError(w, r, http.StatusUnprocessableEntity, ErrBadRequest, Translate(r, "errors.admin.ssl.dns_provider_unsupported"))
 		return
 	}
 	credentials, err := currentDNSCredentials(cfg)
 	if err != nil {
+		if isForm {
+			h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.dns_save_failed")
+			return
+		}
 		InternalError(w, r, Translate(r, "errors.admin.ssl.dns_save_failed"))
 		return
 	}
@@ -417,21 +462,28 @@ func (h *SSLHandler) SaveDNSCredentials(w http.ResponseWriter, r *http.Request) 
 	if request.Clear {
 		credentials = make(map[string]string)
 	} else {
-		for name, raw := range request.Credentials {
+		for name, value := range request.Credentials {
 			if !dnsCredentialNamePattern.MatchString(name) {
+				if isForm {
+					h.refuseForm(w, r, http.StatusUnprocessableEntity, "errors.admin.ssl.dns_credential_name_invalid")
+					return
+				}
 				RespondError(w, r, http.StatusUnprocessableEntity, ErrBadRequest, Translate(r, "errors.admin.ssl.dns_credential_name_invalid"))
 				return
 			}
-			if string(raw) == "null" {
+			if value == nil {
 				delete(credentials, name)
 				continue
 			}
-			var value string
-			if err := json.Unmarshal(raw, &value); err != nil || utf8.RuneCountInString(value) > 4096 {
+			if utf8.RuneCountInString(*value) > 4096 {
+				if isForm {
+					h.refuseForm(w, r, http.StatusUnprocessableEntity, "errors.admin.ssl.dns_credential_name_invalid")
+					return
+				}
 				RespondError(w, r, http.StatusUnprocessableEntity, ErrBadRequest, Translate(r, "errors.admin.ssl.dns_credential_name_invalid"))
 				return
 			}
-			credentials[name] = value
+			credentials[name] = *value
 		}
 	}
 	changedNames := make([]string, 0)
@@ -447,13 +499,24 @@ func (h *SSLHandler) SaveDNSCredentials(w http.ResponseWriter, r *http.Request) 
 	}
 	sort.Strings(changedNames)
 
-	warnings := []string{}
-	if _, providerErr := service.NewDNSProvider(current.DNSProvider, credentials); providerErr != nil {
+	validationSettings := current
+	validationSettings.DNSCredentials = credentials
+	if _, providerErr := service.ConfiguredDNSSolver(validationSettings, cfg.Server.Security.EncryptionKey); providerErr != nil {
+		variables := []string{}
+		message := Translate(r, "errors.admin.ssl.dns_provider_rejected")
 		var dnsErr *service.DNSProviderError
 		if errors.As(providerErr, &dnsErr) {
-			warnings = append(warnings, dnsErr.Variables...)
-			sort.Strings(warnings)
+			variables = dnsErr.Variables
+			message = TranslateFormat(r, "errors.admin.ssl.dns_provider_check_failed", map[string]string{
+				"provider": dnsErr.Provider, "variables": strings.Join(variables, ", "),
+			})
 		}
+		if isForm {
+			h.refuseForm(w, r, http.StatusUnprocessableEntity, "errors.admin.ssl.dns_provider_rejected")
+			return
+		}
+		RespondError(w, r, http.StatusUnprocessableEntity, ErrInvalidInput, message, map[string]interface{}{"variables": variables})
+		return
 	}
 	sealed := make(map[string]string, len(credentials))
 	for name, value := range credentials {
@@ -466,6 +529,10 @@ func (h *SSLHandler) SaveDNSCredentials(w http.ResponseWriter, r *http.Request) 
 		}
 		stored, sealErr := util.SealDNSCredential(cfg.Server.Security.EncryptionKey, value)
 		if sealErr != nil {
+			if isForm {
+				h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.dns_save_failed")
+				return
+			}
 			InternalError(w, r, Translate(r, "errors.admin.ssl.dns_save_failed"))
 			return
 		}
@@ -475,6 +542,10 @@ func (h *SSLHandler) SaveDNSCredentials(w http.ResponseWriter, r *http.Request) 
 	if err := config.SaveConfig(cfg); err != nil {
 		cfg.Server.SSL.LetsEncrypt = current
 		log.Printf("ERROR: DNS credential settings could not be saved")
+		if isForm {
+			h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.dns_save_failed")
+			return
+		}
 		InternalError(w, r, Translate(r, "errors.admin.ssl.dns_save_failed"))
 		return
 	}
@@ -494,9 +565,27 @@ func (h *SSLHandler) SaveDNSCredentials(w http.ResponseWriter, r *http.Request) 
 		redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.dns_saved", "errors.admin.ssl.dns_save_failed", nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"saved": true, "variables": dnsCredentialVariables(current.DNSProvider, credentials), "warnings": warnings,
+	writeJSON(w, http.StatusOK, route.SSLDNSCredentialsSaveResponse{
+		Saved: true, Variables: dnsCredentialVariables(current.DNSProvider, credentials),
 	})
+}
+
+func verifySSLFormAdminPassword(password string, adminID int64) (int64, int, bool) {
+	if strings.TrimSpace(password) == "" || passwordHasSurroundingWhitespace(password) || adminID <= 0 {
+		return 0, http.StatusForbidden, false
+	}
+	admin, err := (&model.AdminModel{Store: database.GetUsersStore()}).GetByID(adminID)
+	if err != nil || admin == nil {
+		return 0, http.StatusInternalServerError, false
+	}
+	valid, err := model.VerifyPassword(password, admin.PasswordHash)
+	if err != nil {
+		return 0, http.StatusInternalServerError, false
+	}
+	if !valid {
+		return 0, http.StatusForbidden, false
+	}
+	return adminID, http.StatusOK, true
 }
 
 // applyDNSSolver gives a dns-01 request the lego provider built from stored credentials.

@@ -40,6 +40,30 @@ func TestValidateConfigLeavesValidValuesAlone(t *testing.T) {
 	}
 }
 
+func TestValidateUserRegistrationInviteExpiration(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  string
+	}{
+		{"1h", "1h"},
+		{"6h", "6h"},
+		{"24h", "24h"},
+		{"48h", "48h"},
+		{"7d", "7d"},
+		{"", "7d"},
+		{"2d", "7d"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			cfg := validConfig()
+			cfg.Users.Registration.InviteExpiration = tc.value
+			validateConfig(cfg)
+			if got := cfg.Users.Registration.InviteExpiration; got != tc.want {
+				t.Errorf("invite_expiration = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestValidateServerNotificationWebUI(t *testing.T) {
 	cfg := validConfig()
 	cfg.Server.Notifications.WebUI = NotificationWebUIConfig{Duration: -1, WarningDuration: 61}
@@ -147,7 +171,7 @@ func TestValidateConfigReplacesInvalidPort(t *testing.T) {
 	}
 }
 
-// AI.md PART 4: a substituted port must be reported so the caller persists it
+// AI.md requirements: a substituted port must be reported so the caller persists it
 func TestValidateConfigReportsPortReplacement(t *testing.T) {
 	cfg := validConfig()
 	if validateConfig(cfg) {
@@ -217,6 +241,7 @@ func TestValidateConfigReplacesInvalidLimits(t *testing.T) {
 	cfg := validConfig()
 	cfg.Server.Limits.ReadTimeout = ""
 	cfg.Server.Limits.MaxBodySize = "  "
+	cfg.Server.Limits.MaxActiveRequests = "invalid"
 	cfg.Server.Compression.Level = 99
 	cfg.Server.Compression.Types = nil
 
@@ -228,6 +253,9 @@ func TestValidateConfigReplacesInvalidLimits(t *testing.T) {
 	}
 	if cfg.Server.Limits.MaxBodySize != defaults.MaxBodySize {
 		t.Errorf("max_body_size = %q, want %q", cfg.Server.Limits.MaxBodySize, defaults.MaxBodySize)
+	}
+	if cfg.Server.Limits.MaxActiveRequests != nil {
+		t.Errorf("invalid max_active_requests was retained: %v", cfg.Server.Limits.MaxActiveRequests)
 	}
 	if cfg.Server.Compression.Level != 5 {
 		t.Errorf("compression.level = %d, want 5", cfg.Server.Compression.Level)
@@ -244,6 +272,8 @@ func TestValidateConfigSessionAlwaysHTTPOnly(t *testing.T) {
 	cfg.Server.Session.Secure = "maybe"
 	cfg.Server.Session.Admin.CookieName = ""
 	cfg.Server.Session.User.MaxAge = ""
+	cfg.Server.Session.Admin.MaxAge = "zero"
+	cfg.Server.Session.User.IdleTimeout = "0s"
 
 	validateConfig(cfg)
 
@@ -264,15 +294,37 @@ func TestValidateConfigSessionAlwaysHTTPOnly(t *testing.T) {
 	if cfg.Server.Session.User.MaxAge != defaults.User.MaxAge {
 		t.Errorf("session.user.max_age = %q, want %q", cfg.Server.Session.User.MaxAge, defaults.User.MaxAge)
 	}
+	if cfg.Server.Session.Admin.MaxAge != defaults.Admin.MaxAge {
+		t.Errorf("session.admin.max_age = %q, want %q", cfg.Server.Session.Admin.MaxAge, defaults.Admin.MaxAge)
+	}
+	if cfg.Server.Session.User.IdleTimeout != defaults.User.IdleTimeout {
+		t.Errorf("session.user.idle_timeout = %q, want %q", cfg.Server.Session.User.IdleTimeout, defaults.User.IdleTimeout)
+	}
+}
+
+func TestValidateConfigAdminMFAMethods(t *testing.T) {
+	cfg := validConfig()
+	cfg.Server.Security.MFA.Enabled = true
+	cfg.Server.Security.MFA.Methods = []string{"totp", "totp"}
+	validateConfig(cfg)
+	if len(cfg.Server.Security.MFA.Methods) != 1 || cfg.Server.Security.MFA.Methods[0] != "totp" {
+		t.Fatalf("invalid MFA methods = %#v, want default [totp]", cfg.Server.Security.MFA.Methods)
+	}
+	cfg.Server.Security.MFA.Methods = []string{"passkeys", "totp"}
+	validateConfig(cfg)
+	if len(cfg.Server.Security.MFA.Methods) != 2 || cfg.Server.Security.MFA.Methods[0] != "passkeys" || cfg.Server.Security.MFA.Methods[1] != "totp" {
+		t.Fatalf("valid MFA methods = %#v, want configured [passkeys totp]", cfg.Server.Security.MFA.Methods)
+	}
 }
 
 func TestValidateConfigReplacesInvalidRateLimits(t *testing.T) {
 	cfg := validConfig()
 	cfg.Server.RateLimit.Read.Requests = 0
 	cfg.Server.RateLimit.Write.Window = -1
-	cfg.Server.RateLimit.Auth.Login.Requests = -5
 	cfg.Server.RateLimit.Strict.Requests = 0
 	cfg.Server.RateLimit.AuthFailures.Window = -1
+	cfg.Server.RateLimit.AuthFailures.PrefixRequests = 0
+	cfg.Server.RateLimit.AuthFailures.GlobalRequests = 1000001
 	cfg.Server.RateLimit.GlobalBurst = 0
 	maxDurationSeconds := int64((time.Duration(1<<63 - 1)) / time.Second)
 	windowOverflowAvailable := int64(int(^uint(0)>>1)) > maxDurationSeconds
@@ -289,15 +341,14 @@ func TestValidateConfigReplacesInvalidRateLimits(t *testing.T) {
 	if cfg.Server.RateLimit.Write.Window != defaults.Write.Window {
 		t.Errorf("write.window = %d, want %d", cfg.Server.RateLimit.Write.Window, defaults.Write.Window)
 	}
-	if cfg.Server.RateLimit.Auth.Login.Requests != defaults.Auth.Login.Requests {
-		t.Errorf("auth.login.requests = %d, want %d",
-			cfg.Server.RateLimit.Auth.Login.Requests, defaults.Auth.Login.Requests)
-	}
 	if cfg.Server.RateLimit.Strict != defaults.Strict {
 		t.Errorf("strict = %+v, want %+v", cfg.Server.RateLimit.Strict, defaults.Strict)
 	}
 	if cfg.Server.RateLimit.AuthFailures != defaults.AuthFailures {
 		t.Errorf("auth_failures = %+v, want %+v", cfg.Server.RateLimit.AuthFailures, defaults.AuthFailures)
+	}
+	if cfg.Server.RateLimit.FileUpload != defaults.FileUpload {
+		t.Errorf("file_upload = %+v, want %+v", cfg.Server.RateLimit.FileUpload, defaults.FileUpload)
 	}
 	if cfg.Server.RateLimit.GlobalBurst != defaults.GlobalBurst {
 		t.Errorf("global_burst = %d, want %d", cfg.Server.RateLimit.GlobalBurst, defaults.GlobalBurst)

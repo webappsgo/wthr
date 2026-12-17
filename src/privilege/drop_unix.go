@@ -16,7 +16,7 @@ func IsRoot() bool {
 // DropPrivileges moves the process from root to the service account: supplementary
 // groups first, then the GID, then the UID (the order matters, because after setuid
 // the process can no longer change its groups). It then proves the drop worked: the
-// process is no longer root and cannot become root again (AI.md PART 8 step 8h and 8i).
+// process is no longer root and cannot become root again (AI.md requirements step 8h and 8i).
 func DropPrivileges(account *Account) error {
 	if err := syscall.Setgroups([]int{}); err != nil {
 		return fmt.Errorf("clearing supplementary groups: %w", err)

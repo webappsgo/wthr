@@ -1,14 +1,13 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-<div class="admin-header"><header class="page-header"><h1 class="page-title">{{t $lang "admin.url.title"}}</h1></header></div>
+<header class="page-header"><h1 class="page-title">{{t $lang "admin.url.title"}}</h1></header>
 {{template "flash" .}}
 <section class="section-card" aria-labelledby="url-detection-heading">
   <h2 id="url-detection-heading">{{t $lang "admin.url.settings_heading"}}</h2>
-  <form method="post" action="{{$ap}}/url">
+  <form method="post" action="{{path (printf "%s/url" $ap)}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
     <label><input type="checkbox" name="learning" value="true" {{if .settings.Learning}}checked{{end}}> {{t $lang "admin.url.learning"}}</label>
     <label for="url-min-samples">{{t $lang "admin.url.min_samples"}}</label>
@@ -32,4 +31,4 @@
   {{end}}
   <p><strong>{{t $lang "admin.url.inferred_wildcard"}}</strong> {{if .inferred_wildcard}}<code>{{.inferred_wildcard}}</code>{{else}}{{t $lang "admin.url.none"}}{{end}}</p>
 </section>
-{{template "admin_footer" .}}
+{{end}}

@@ -10,8 +10,10 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 )
 
+// UserActivationTTL is the fixed 24-hour lifetime for direct-create links.
 const UserActivationTTL = 24 * time.Hour
 
+// UserActivation stores metadata for one hash-only, single-use activation.
 type UserActivation struct {
 	ID        int64
 	UserID    int64
@@ -19,10 +21,12 @@ type UserActivation struct {
 	UsedAt    *time.Time
 }
 
+// UserActivationModel manages direct-create activation tokens.
 type UserActivationModel struct {
 	Store *database.Store
 }
 
+// CreateActivation stores a hash-only one-time activation token for a user.
 func (m *UserActivationModel) CreateActivation(userID int64) (string, error) {
 	token, err := GenerateSecureToken(32)
 	if err != nil {
@@ -38,6 +42,7 @@ func (m *UserActivationModel) CreateActivation(userID int64) (string, error) {
 	return token, nil
 }
 
+// GetActivation resolves activation metadata by hashing the supplied token.
 func (m *UserActivationModel) GetActivation(token string) (*UserActivation, error) {
 	var activation UserActivation
 	var storedExpiry, storedUsed interface{}
@@ -56,12 +61,18 @@ func (m *UserActivationModel) GetActivation(token string) (*UserActivation, erro
 	return &activation, nil
 }
 
+// IsValid checks an activation token without consuming it.
 func (m *UserActivationModel) IsValid(token string, now time.Time) bool {
 	activation, err := m.GetActivation(token)
 	return err == nil && activation.UsedAt == nil && activation.ExpiresAt.After(now)
 }
 
-func (m *UserActivationModel) ConsumeAndSetPassword(token, passwordHash string, now time.Time) error {
+// ConsumeAndSetPassword atomically consumes a valid activation and activates
+// the account with the supplied password hash.
+func (m *UserActivationModel) ConsumeAndSetPassword(token, password string, now time.Time) error {
+	if err := ValidatePassword(password); err != nil {
+		return err
+	}
 	return m.Store.Write(context.Background(), func(tx *sql.Tx) error {
 		var activationID, userID int64
 		var storedExpiry, storedUsed interface{}
@@ -72,6 +83,13 @@ func (m *UserActivationModel) ConsumeAndSetPassword(token, passwordHash string, 
 		}
 		if storedUsed != nil || !dbtime.IsAfter(storedExpiry, now.UTC()) {
 			return fmt.Errorf("activation is invalid")
+		}
+		if err := ValidateNewPasswordTx(tx, "user", userID, password, ""); err != nil {
+			return err
+		}
+		passwordHash, err := HashPassword(password)
+		if err != nil {
+			return fmt.Errorf("hash activated account password: %w", err)
 		}
 		result, err := tx.ExecContext(context.Background(),
 			`UPDATE user_activations SET used_at = ? WHERE id = ? AND used_at IS NULL`,
@@ -85,7 +103,7 @@ func (m *UserActivationModel) ConsumeAndSetPassword(token, passwordHash string, 
 		}
 		result, err = tx.ExecContext(context.Background(), `
 			UPDATE users
-			SET password_hash = ?, account_status = 'active', is_active = 1,
+			SET password_hash = ?, account_status = 'active', is_active = 1, email_verified = 1,
 			    password_changed_at = ?, updated_at = ?
 			WHERE id = ? AND account_status = 'pending_activation'
 		`, passwordHash, dbtime.FormatSQLTimestamp(now), dbtime.FormatSQLTimestamp(now), userID)
@@ -96,6 +114,6 @@ func (m *UserActivationModel) ConsumeAndSetPassword(token, passwordHash string, 
 		if err != nil || changed != 1 {
 			return fmt.Errorf("activation is invalid")
 		}
-		return nil
+		return RecordPasswordHistory(tx, "user", userID, passwordHash, now)
 	})
 }

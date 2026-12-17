@@ -1,16 +1,20 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/pquerna/otp/totp"
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
@@ -35,7 +39,147 @@ func newAuthTestHandler(t *testing.T) (*AuthHandler, *sql.DB, *sql.DB) {
 	serverDB := newTestServerDB(t)
 	usersDB := newTestUsersDB(t)
 	setGlobalTestDualDB(t, serverDB, usersDB)
+	seedAuthTestRoles(t, usersDB)
 	return &AuthHandler{DB: storeForDB(usersDB)}, serverDB, usersDB
+}
+
+func TestPasswordResetWebHandlers(t *testing.T) {
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, template string, _ map[string]interface{}) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(template))
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	newRequest := func(method, token, form string) *http.Request {
+		r := httptest.NewRequest(method, "/server/auth/password/reset/"+token, strings.NewReader(form))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("token", token)
+		return r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+	}
+
+	t.Run("GET validates token without consuming it and protects the response", func(t *testing.T) {
+		h, _, usersDB := newAuthTestHandler(t)
+		userID := seedAuthUser(t, usersDB, "resetweb", "resetweb@example.test", "oldpassword123")
+		reset, err := (&models.UserPasswordResetModel{Store: h.DB}).CreateReset(userID)
+		if err != nil {
+			t.Fatalf("create reset: %v", err)
+		}
+		w := httptest.NewRecorder()
+		h.ShowPasswordReset(w, newRequest(http.MethodGet, reset.Token, ""))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET status = %d, want 200", w.Code)
+		}
+		if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Fatalf("reset headers = %v, want no-store and no-referrer", w.Header())
+		}
+		if _, err := (&models.UserPasswordResetModel{Store: h.DB}).GetReset(reset.Token); err != nil {
+			t.Fatalf("GET consumed reset token: %v", err)
+		}
+	})
+
+	t.Run("POST changes password and consumes token", func(t *testing.T) {
+		h, _, usersDB := newAuthTestHandler(t)
+		userID := seedAuthUser(t, usersDB, "resetwebpost", "resetwebpost@example.test", "oldpassword123")
+		reset, err := (&models.UserPasswordResetModel{Store: h.DB}).CreateReset(userID)
+		if err != nil {
+			t.Fatalf("create reset: %v", err)
+		}
+		w := httptest.NewRecorder()
+		h.CompletePasswordReset(w, newRequest(http.MethodPost, reset.Token, "password=Newpassword123%21&confirm_password=Newpassword123%21"))
+		if w.Code != http.StatusSeeOther {
+			t.Fatalf("POST status = %d, want 303; body=%s", w.Code, w.Body.String())
+		}
+		user, err := (&models.UserModel{Store: h.DB}).GetByID(userID)
+		if err != nil || !(&models.UserModel{Store: h.DB}).CheckPassword(user, "Newpassword123!") {
+			t.Fatalf("password was not changed: user=%v err=%v", user, err)
+		}
+		if _, err := (&models.UserPasswordResetModel{Store: h.DB}).GetReset(reset.Token); err == nil {
+			t.Fatal("reset token remains usable after completion")
+		}
+	})
+
+	t.Run("invalid token is a protected generic not found", func(t *testing.T) {
+		h, _, _ := newAuthTestHandler(t)
+		w := httptest.NewRecorder()
+		h.ShowPasswordReset(w, newRequest(http.MethodGet, "not-a-token", ""))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("GET status = %d, want 404", w.Code)
+		}
+		if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Fatalf("invalid reset headers = %v, want no-store and no-referrer", w.Header())
+		}
+		if strings.Contains(w.Body.String(), "not-a-token") || strings.Contains(w.Body.String(), "expired") {
+			t.Fatalf("response disclosed token details: %s", w.Body.String())
+		}
+	})
+}
+
+func TestAdminLoginAllowsUnenrolledAccountAndEnforcesMFAAfterLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		allowed  []string
+		withTOTP bool
+	}{
+		{name: "no enrolled factor", allowed: []string{"totp"}},
+		{name: "enrolled TOTP excluded by policy", allowed: []string{"passkeys"}, withTOTP: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, usersDB := newAuthTestHandler(t)
+			cfg := config.DefaultAppConfig()
+			cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+			config.SetGlobalConfig(cfg)
+			t.Cleanup(func() { config.SetGlobalConfig(nil) })
+			adminID := seedAdmin(t, usersDB, "mfa-policy-admin", "mfa-policy@example.test", "correct-horse-battery")
+			if tc.withTOTP {
+				secret, err := totp.Generate(totp.GenerateOpts{Issuer: "wthr test", AccountName: "mfa-policy-admin"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := models.StorePendingAdminTOTPSecret(storeForDB(usersDB), adminID, secret.Secret()); err != nil {
+					t.Fatal(err)
+				}
+				code, err := totp.GenerateCode(secret.Secret(), time.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, acknowledgementID, err := models.VerifyPendingAdminTOTP(storeForDB(usersDB), adminID, code)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := models.AcknowledgeAdminTOTP(storeForDB(usersDB), adminID, acknowledgementID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := config.WriteSetting("security.mfa.enabled", true); err != nil {
+				t.Fatalf("enable required MFA: %v", err)
+			}
+			if err := config.WriteSetting("security.mfa.methods", tc.allowed); err != nil {
+				t.Fatalf("set allowed MFA methods: %v", err)
+			}
+			r, w := newTestContextJSON(t, http.MethodPost, "/server/auth/login", map[string]string{
+				"identifier": "mfa-policy-admin", "password": "correct-horse-battery",
+			})
+			withJSONAccept(r)
+			h.HandleLogin(w, r)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+			}
+			gotSession := false
+			for _, cookie := range w.Result().Cookies() {
+				if cookie.Name == middleware.AdminSessionCookieName() && cookie.Value != "" {
+					gotSession = true
+				}
+				if cookie.Name == authPartialSessionCookieName {
+					t.Fatalf("unenrolled account received a partial session: %v", cookie)
+				}
+			}
+			if !gotSession {
+				t.Fatal("unenrolled account did not receive a full session")
+			}
+		})
+	}
 }
 
 // seedAdmin inserts an active, passkey-less super admin directly into
@@ -84,6 +228,21 @@ func withJSONAccept(r *http.Request) {
 	r.Header.Set("Content-Type", "application/json")
 }
 
+func decodeAuthResponseData(t *testing.T, body []byte) map[string]interface{} {
+	t.Helper()
+	var envelope struct {
+		OK   bool                   `json:"ok"`
+		Data map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatalf("decode response envelope: %v", err)
+	}
+	if !envelope.OK || envelope.Data == nil {
+		t.Fatalf("response is not a successful data envelope: %s", body)
+	}
+	return envelope.Data
+}
+
 // TestHandleLogin_Admin covers the admin-credentials-checked-first branch of
 // HandleLogin, both the success path (session issued, cookie set) and the
 // wrong-password error path.
@@ -104,10 +263,7 @@ func TestHandleLogin_Admin(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
-		var body map[string]interface{}
-		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-			t.Fatalf("decode response: %v", err)
-		}
+		body := decodeAuthResponseData(t, w.Body.Bytes())
 		if body["type"] != "admin" {
 			t.Errorf("type = %v, want admin", body["type"])
 		}
@@ -119,6 +275,129 @@ func TestHandleLogin_Admin(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("expected admin_session cookie to be set; got cookies=%v", w.Result().Cookies())
+		}
+	})
+
+	t.Run("operator token issues a local server_token admin session", func(t *testing.T) {
+		h, _, usersDB := newAuthTestHandler(t)
+		config.SetGlobalConfig(&config.AppConfig{})
+		t.Cleanup(func() { config.SetGlobalConfig(nil) })
+		adminID := seedAdmin(t, usersDB, "operator-admin", "operator@example.com", "correct-horse-battery")
+		const token = "adm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		middleware.SetOperatorToken(token)
+		t.Cleanup(func() { middleware.SetOperatorToken("") })
+
+		r, w := newTestContextJSON(t, http.MethodPost, "/server/auth/login", map[string]string{"server_token": token})
+		withJSONAccept(r)
+		h.HandleLogin(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		var sessionCookie *http.Cookie
+		for _, cookie := range w.Result().Cookies() {
+			if cookie.Name == middleware.AdminSessionCookieName() {
+				sessionCookie = cookie
+			}
+		}
+		if sessionCookie == nil || sessionCookie.Value == "" {
+			t.Fatal("operator-token login did not issue an admin session")
+		}
+		session, err := (&models.AdminSessionModel{Store: database.GetServerStore()}).GetSession(sessionCookie.Value)
+		if err != nil {
+			t.Fatalf("read admin session: %v", err)
+		}
+		if session.AdminID != adminID || session.Source != "local" || session.AuthMethod != "server_token" {
+			t.Fatalf("session identity = (%d, %q, %q), want (%d, local, server_token)", session.AdminID, session.Source, session.AuthMethod, adminID)
+		}
+	})
+
+	t.Run("operator-token login continues through the shared TOTP step", func(t *testing.T) {
+		h, _, usersDB := newAuthTestHandler(t)
+		cfg := &config.AppConfig{}
+		cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+		config.SetGlobalConfig(cfg)
+		t.Cleanup(func() { config.SetGlobalConfig(nil) })
+		adminID := seedAdmin(t, usersDB, "operator-totp-admin", "operator-totp@example.com", "correct-horse-battery")
+		secret, err := totp.Generate(totp.GenerateOpts{Issuer: "wthr test", AccountName: "operator-totp-admin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := models.StorePendingAdminTOTPSecret(storeForDB(usersDB), adminID, secret.Secret()); err != nil {
+			t.Fatal(err)
+		}
+		code, err := totp.GenerateCode(secret.Secret(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, acknowledgementID, err := models.VerifyPendingAdminTOTP(storeForDB(usersDB), adminID, code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := models.AcknowledgeAdminTOTP(storeForDB(usersDB), adminID, acknowledgementID); err != nil {
+			t.Fatal(err)
+		}
+		const token = "adm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		middleware.SetOperatorToken(token)
+		t.Cleanup(func() { middleware.SetOperatorToken("") })
+
+		loginRequest, loginResponse := newTestContextJSON(t, http.MethodPost, "/server/auth/login", map[string]string{"server_token": token})
+		withJSONAccept(loginRequest)
+		h.HandleLogin(loginResponse, loginRequest)
+		if loginResponse.Code != http.StatusOK {
+			t.Fatalf("operator token with TOTP status = %d, want 200; body=%s", loginResponse.Code, loginResponse.Body.String())
+		}
+		var loginEnvelope struct {
+			Data struct {
+				RequiresTwoFactor bool   `json:"requires_2fa"`
+				PartialToken      string `json:"partial_token"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(loginResponse.Body.Bytes(), &loginEnvelope); err != nil {
+			t.Fatalf("decode pending operator login: %v", err)
+		}
+		if !loginEnvelope.Data.RequiresTwoFactor || loginEnvelope.Data.PartialToken == "" {
+			t.Fatalf("operator login did not return the shared 2FA continuation: %s", loginResponse.Body.String())
+		}
+		for _, cookie := range loginResponse.Result().Cookies() {
+			if cookie.Name == middleware.AdminSessionCookieName() {
+				t.Fatal("operator session issued before TOTP verification")
+			}
+		}
+
+		code, err = totp.GenerateCode(secret.Secret(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		apiHandler := NewAuthAPIHandler(storeForDB(usersDB))
+		verified, verifiedResponse := newTestContextJSON(t, http.MethodPost, "/api/v1/server/auth/2fa", API2FARequest{PartialToken: loginEnvelope.Data.PartialToken, TwoFactorCode: code})
+		withJSONAccept(verified)
+		apiHandler.HandleAPI2FA(verifiedResponse, verified)
+		if verifiedResponse.Code != http.StatusOK {
+			t.Fatalf("valid TOTP status = %d, want 200; body=%s", verifiedResponse.Code, verifiedResponse.Body.String())
+		}
+
+		browserRequest := httptest.NewRequest(http.MethodPost, "/server/auth/login", strings.NewReader("server_token="+token))
+		browserRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		browserResponse := httptest.NewRecorder()
+		h.HandleLogin(browserResponse, browserRequest)
+		if browserResponse.Code != http.StatusSeeOther || browserResponse.Header().Get("Location") != "/server/auth/2fa" {
+			t.Fatalf("browser operator-token step = %d, Location %q; want 303 to shared 2FA step", browserResponse.Code, browserResponse.Header().Get("Location"))
+		}
+		var partialCookie *http.Cookie
+		for _, cookie := range browserResponse.Result().Cookies() {
+			if cookie.Name == authPartialSessionCookieName {
+				partialCookie = cookie
+			}
+			if cookie.Name == middleware.AdminSessionCookieName() {
+				t.Fatal("browser operator session issued before completing TOTP")
+			}
+		}
+		if partialCookie == nil || partialCookie.Value == "" {
+			t.Fatal("browser operator-token step did not issue the shared partial-session cookie")
+		}
+		partial, err := (&models.PartialSessionModel{Store: storeForDB(usersDB)}).Get(partialCookie.Value)
+		if err != nil || partial.Source != "server_token" {
+			t.Fatalf("browser partial session source = %#v, error %v; want server_token", partial, err)
 		}
 	})
 
@@ -153,40 +432,26 @@ func TestHandleLogin_Admin(t *testing.T) {
 		})
 		withJSONAccept(required)
 		h.HandleLogin(requiredResponse, required)
-		if requiredResponse.Code != http.StatusUnauthorized {
-			t.Fatalf("missing code status=%d, want 401", requiredResponse.Code)
+		if requiredResponse.Code != http.StatusOK {
+			t.Fatalf("password step status=%d, want 200", requiredResponse.Code)
 		}
-		var response map[string]interface{}
+		var response struct {
+			Data struct {
+				Require2FA   bool   `json:"requires_2fa"`
+				PartialToken string `json:"partial_token"`
+			} `json:"data"`
+		}
 		if err := json.Unmarshal(requiredResponse.Body.Bytes(), &response); err != nil {
 			t.Fatal(err)
 		}
-		if response["require_2fa"] != true {
-			t.Fatalf("require_2fa=%v, want true", response["require_2fa"])
+		if !response.Data.Require2FA || response.Data.PartialToken == "" {
+			t.Fatalf("password step did not return a partial session: %+v", response.Data)
 		}
 		for _, cookie := range requiredResponse.Result().Cookies() {
-			if cookie.Name == middleware.AdminSessionCookieName() {
-				t.Fatal("admin session issued before TOTP verification")
+			if cookie.Name == middleware.AdminSessionCookieName() || (cookie.Name == authPartialSessionCookieName && cookie.Value != response.Data.PartialToken) {
+				t.Fatalf("unexpected pre-MFA cookie: %v", cookie)
 			}
 		}
-
-		code, err = totp.GenerateCode(secret.Secret(), time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		verified, verifiedResponse := newTestContextJSON(t, http.MethodPost, "/server/auth/login", map[string]string{
-			"identifier": "totp-admin", "password": "correct-horse-battery", "two_factor_code": code,
-		})
-		withJSONAccept(verified)
-		h.HandleLogin(verifiedResponse, verified)
-		if verifiedResponse.Code != http.StatusOK {
-			t.Fatalf("valid code status=%d, want 200; body=%s", verifiedResponse.Code, verifiedResponse.Body.String())
-		}
-		for _, cookie := range verifiedResponse.Result().Cookies() {
-			if cookie.Name == middleware.AdminSessionCookieName() && cookie.Value != "" {
-				return
-			}
-		}
-		t.Fatal("valid admin TOTP did not issue an admin session cookie")
 	})
 
 	t.Run("wrong admin password falls through and is rejected as invalid credentials", func(t *testing.T) {
@@ -289,7 +554,7 @@ func TestHandleLogin_User(t *testing.T) {
 		}
 	})
 
-	t.Run("2FA enabled without code returns require_2fa flag, not a session", func(t *testing.T) {
+	t.Run("2FA password step creates shared partial session, not a full session", func(t *testing.T) {
 		h, _, usersDB := newAuthTestHandler(t)
 		config.SetGlobalConfig(&config.AppConfig{})
 		t.Cleanup(func() { config.SetGlobalConfig(nil) })
@@ -303,24 +568,29 @@ func TestHandleLogin_User(t *testing.T) {
 		withJSONAccept(r)
 		h.HandleLogin(w, r)
 
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
-		var body map[string]interface{}
+		var body struct {
+			Data struct {
+				Require2FA   bool   `json:"requires_2fa"`
+				PartialToken string `json:"partial_token"`
+			} `json:"data"`
+		}
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 			t.Fatalf("decode login response: %v", err)
 		}
-		if body["require_2fa"] != true {
-			t.Errorf("require_2fa = %v, want true; body=%s", body["require_2fa"], w.Body.String())
+		if !body.Data.Require2FA || body.Data.PartialToken == "" {
+			t.Errorf("login response did not return partial session: %+v", body.Data)
 		}
 		for _, ck := range w.Result().Cookies() {
-			if ck.Name == middleware.UserSessionCookieName() {
-				t.Errorf("session cookie must not be issued before 2FA is verified")
+			if ck.Name == middleware.UserSessionCookieName() || (ck.Name == authPartialSessionCookieName && ck.Value != body.Data.PartialToken) {
+				t.Errorf("unexpected pre-2FA cookie: %v", ck)
 			}
 		}
 	})
 
-	t.Run("2FA enabled with wrong code is rejected", func(t *testing.T) {
+	t.Run("2FA code is not accepted at the password step", func(t *testing.T) {
 		h, _, usersDB := newAuthTestHandler(t)
 		config.SetGlobalConfig(&config.AppConfig{})
 		t.Cleanup(func() { config.SetGlobalConfig(nil) })
@@ -335,8 +605,8 @@ func TestHandleLogin_User(t *testing.T) {
 		withJSONAccept(r)
 		h.HandleLogin(w, r)
 
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusOK {
+			t.Fatalf("password step status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
 	})
 }
@@ -389,7 +659,7 @@ func TestHandleRegister(t *testing.T) {
 		}
 	})
 
-	t.Run("duplicate username returns 400 with enumeration-safe message", func(t *testing.T) {
+	t.Run("duplicate username returns the generic 422 response", func(t *testing.T) {
 		h, _, usersDB := newAuthTestHandler(t)
 		config.SetGlobalConfig(&config.AppConfig{Users: config.UsersConfig{Enabled: true, Registration: config.RegistrationConfig{Mode: "open"}}})
 		t.Cleanup(func() { config.SetGlobalConfig(nil) })
@@ -404,8 +674,8 @@ func TestHandleRegister(t *testing.T) {
 		withJSONAccept(r)
 		h.HandleRegister(w, r)
 
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("status = %d, want 422; body=%s", w.Code, w.Body.String())
 		}
 	})
 
@@ -447,7 +717,6 @@ func TestHandleLogout(t *testing.T) {
 	t.Run("clears session cookie even with no active session", func(t *testing.T) {
 		h, _, _ := newAuthTestHandler(t)
 		r, w := newTestContext(http.MethodPost, "/server/auth/logout")
-		r.Header.Set("Accept", "application/json")
 		h.HandleLogout(w, r)
 
 		if w.Code != http.StatusOK {
@@ -468,10 +737,14 @@ func TestHandleLogout(t *testing.T) {
 		h, _, _ := newAuthTestHandler(t)
 		r, w := newTestContext(http.MethodPost, "/server/auth/logout")
 		r.AddCookie(&http.Cookie{Name: "admin_session", Value: "not-a-real-admin-session"})
+		r.Header.Set("Accept", "text/html")
 		h.HandleLogout(w, r)
+		if got := w.Header().Get("Clear-Site-Data"); got != `"cache", "storage"` {
+			t.Errorf("Clear-Site-Data = %q, want cache and storage", got)
+		}
 
-		if w.Code != http.StatusFound {
-			t.Fatalf("status = %d, want 302; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusSeeOther {
+			t.Fatalf("status = %d, want 303; body=%s", w.Code, w.Body.String())
 		}
 		if loc := w.Header().Get("Location"); loc != "/server/auth/login" {
 			t.Errorf("Location = %q, want /server/auth/login", loc)
@@ -484,6 +757,23 @@ func TestHandleLogout(t *testing.T) {
 		}
 		if !cleared {
 			t.Errorf("expected admin_session cookie to be cleared; got %v", w.Result().Cookies())
+		}
+	})
+
+	t.Run("honors the explicit clear site data opt-out", func(t *testing.T) {
+		h, _, _ := newAuthTestHandler(t)
+		oldConfig := config.GetGlobalConfig()
+		cfg := config.DefaultAppConfig()
+		cfg.Web.Headers.ClearSiteDataOnLogout = false
+		config.SetGlobalConfig(cfg)
+		if err := config.WriteSetting("web.headers.clear_site_data_on_logout", false); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { config.SetGlobalConfig(oldConfig) })
+		r, w := newTestContext(http.MethodPost, "/server/auth/logout")
+		h.HandleLogout(w, r)
+		if got := w.Header().Get("Clear-Site-Data"); got != "" {
+			t.Errorf("Clear-Site-Data = %q, want omitted", got)
 		}
 	})
 
@@ -749,7 +1039,7 @@ func TestShowLoginPage_AdminSessionExpiryComparedAsInstant(t *testing.T) {
 }
 
 // TestRequiresEmailVerification covers the three gates in
-// requiresEmailVerification(): the config flag, and (per AI.md PART 18)
+// requiresEmailVerification(): the config flag, and (per AI.md requirements)
 // whether a usable SMTP configuration actually exists. With no SMTP the
 // function must report false so registration auto-logs-in and auto-verifies
 // instead of stranding the account on a verification step that can never
@@ -808,7 +1098,7 @@ func TestRequiresEmailVerification(t *testing.T) {
 
 		if requiresEmailVerification() {
 			t.Fatal("requiresEmailVerification() = true with no SMTP configured, want false " +
-				"(AI.md PART 18: verification is skipped entirely without SMTP)")
+				"(AI.md requirements: verification is skipped entirely without SMTP)")
 		}
 	})
 
@@ -829,13 +1119,13 @@ func TestRequiresEmailVerification(t *testing.T) {
 		})
 		t.Cleanup(func() { config.SetGlobalConfig(nil) })
 
-		// AI.md PART 18 enables email only for a configured AND working
+		// AI.md requirements enables email only for a configured AND working
 		// server, so a config pointing at an unroutable TEST-NET-1 address
 		// must still leave verification skipped.
 		replaceServerConfigRow(t, serverDB, "smtp.host", "192.0.2.1")
 		if requiresEmailVerification() {
 			t.Fatal("requiresEmailVerification() = true with an unreachable SMTP host, want false " +
-				"(AI.md PART 18: only a working SMTP server enables email)")
+				"(AI.md requirements: only a working SMTP server enables email)")
 		}
 
 		// A real handshake against a local responder is the startup check the
@@ -864,6 +1154,68 @@ func TestRequiresEmailVerification(t *testing.T) {
 	})
 }
 
+func TestHandleRegisterDuplicateWithVerificationMatchesPendingSuccess(t *testing.T) {
+	h, _, usersDB := newAuthTestHandler(t)
+	configureWorkingSMTP(t)
+	config.SetGlobalConfig(&config.AppConfig{Users: config.UsersConfig{Enabled: true, Registration: config.RegistrationConfig{Mode: "open", RequireEmailVerification: true}}})
+	t.Cleanup(func() { config.SetGlobalConfig(nil) })
+	seedAuthUser(t, usersDB, "duplicateverify", "duplicateverify@example.test", "correcthorse123")
+
+	request := httptest.NewRequest(http.MethodPost, "/server/auth/register", strings.NewReader(`{"username":"duplicateverify","email":"new@example.test","password":"correcthorse123","confirm_password":"correcthorse123"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Host = "example.test"
+	t.Setenv("DOMAIN", "example.com")
+	started := time.Now()
+	response := httptest.NewRecorder()
+	h.HandleRegister(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body=%s", response.Code, response.Body.String())
+	}
+	if elapsed := time.Since(started); elapsed < authResponseFloor {
+		t.Fatalf("duplicate response took %s, below the %s auth response floor", elapsed, authResponseFloor)
+	}
+	payload := decodeAuthResponseData(t, response.Body.Bytes())
+	if payload["status"] != "pending_verification" || payload["verification_required"] != true {
+		t.Fatalf("duplicate response data = %+v, want pending verification", payload)
+	}
+	if strings.Contains(response.Body.String(), "duplicateverify") || strings.Contains(response.Body.String(), "new@example.test") {
+		t.Fatalf("duplicate response exposed account details: %s", response.Body.String())
+	}
+	var users, verificationTokens int
+	if err := usersDB.QueryRow(`SELECT COUNT(*) FROM users WHERE username = ?`, "duplicateverify").Scan(&users); err != nil {
+		t.Fatalf("count existing users: %v", err)
+	}
+	if err := usersDB.QueryRow(`SELECT COUNT(*) FROM email_verifications`).Scan(&verificationTokens); err != nil {
+		t.Fatalf("count verification tokens: %v", err)
+	}
+	if users != 1 || verificationTokens != 0 {
+		t.Fatalf("duplicate registration changed state: users=%d verification_tokens=%d", users, verificationTokens)
+	}
+}
+
+func configureWorkingSMTP(t *testing.T) {
+	t.Helper()
+	t.Setenv("SMTP_HOST", "")
+	t.Setenv("SMTP_PORT", "")
+	t.Setenv("SMTP_FROM_ADDRESS", "")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen for test SMTP: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go serveHandshakeOnlySMTP(listener)
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatalf("split test SMTP address: %v", err)
+	}
+	seedServerConfigRow(t, database.GetServerDB(), "smtp.host", "127.0.0.1", "string")
+	seedServerConfigRow(t, database.GetServerDB(), "smtp.port", port, "string")
+	seedServerConfigRow(t, database.GetServerDB(), "smtp.from_address", "noreply@example.test", "string")
+	if err := service.SharedSMTPService(database.GetServerStore()).VerifyConfiguredConnection(); err != nil {
+		t.Fatalf("verify test SMTP configuration: %v", err)
+	}
+}
+
 // replaceServerConfigRow updates a setting in its canonical config file.
 func replaceServerConfigRow(t *testing.T, db *sql.DB, key, value string) {
 	t.Helper()
@@ -880,7 +1232,7 @@ func seedServerConfigRow(t *testing.T, db *sql.DB, key, value, settingType strin
 }
 
 // serveHandshakeOnlySMTP accepts one connection and answers the greeting and
-// EHLO with 2xx replies — the minimum AI.md PART 18 requires before email
+// EHLO with 2xx replies — the minimum AI.md requirements requires before email
 // features may be treated as enabled.
 func serveHandshakeOnlySMTP(listener net.Listener) {
 	conn, err := listener.Accept()

@@ -96,9 +96,9 @@ func TestBlocklistMiddlewareNegotiatesBlockedResponses(t *testing.T) {
 		wantBody  string
 	}{
 		{path: "/weather", accept: "text/html", wantType: "", wantBody: "page/error.tmpl"},
-		{path: "/weather", userAgent: "curl/8.0", wantType: "text/plain; charset=utf-8", wantBody: "Request is blocked"},
+		{path: "/weather", userAgent: "curl/8.0", wantType: "text/plain; charset=utf-8", wantBody: "Forbidden"},
 		{path: "/api/v1/weather", accept: "application/json", wantType: "application/json; charset=utf-8", wantBody: "IP_BLOCKED"},
-		{path: "/api/v1/weather", accept: "text/plain", wantType: "text/plain; charset=utf-8", wantBody: "Request is blocked"},
+		{path: "/api/v1/weather", accept: "text/plain", wantType: "text/plain; charset=utf-8", wantBody: "Forbidden"},
 	}
 	for _, test := range cases {
 		t.Run(test.path+" "+test.accept+" "+test.userAgent, func(t *testing.T) {

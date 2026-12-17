@@ -1,10 +1,52 @@
 package config
 
-import "testing"
+import (
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
 
 func TestDefaultDatabaseSyncIsDisabledForSingleInstance(t *testing.T) {
 	if DefaultAppConfig().Server.Database.Sync.Enabled {
 		t.Fatal("database sync must be disabled for a local single-instance database")
+	}
+}
+
+func TestIPBlockHistoryRetentionDefaultsAndValidation(t *testing.T) {
+	if got := DefaultAppConfig().Server.Security.IPBlock.HistoryRetentionDays; got != 90 {
+		t.Fatalf("history retention default = %d, want 90", got)
+	}
+	for _, test := range []struct {
+		name string
+		days int
+		want int
+	}{
+		{name: "below minimum", days: 0, want: 90},
+		{name: "above maximum", days: 3651, want: 90},
+		{name: "minimum", days: 1, want: 1},
+		{name: "maximum", days: 3650, want: 3650},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := DefaultAppConfig()
+			cfg.Server.Security.IPBlock.HistoryRetentionDays = test.days
+			validateServerIPBlock(cfg)
+			if got := cfg.Server.Security.IPBlock.HistoryRetentionDays; got != test.want {
+				t.Fatalf("validated history retention = %d, want %d", got, test.want)
+			}
+		})
+	}
+}
+
+func TestDefaultTerminalOutputConfig(t *testing.T) {
+	got := DefaultAppConfig().Server.Output
+	if got.Color != "auto" {
+		t.Fatalf("output.color = %q, want auto", got.Color)
+	}
+	if got.Emoji != nil {
+		t.Fatalf("output.emoji = %v, want automatic behavior", *got.Emoji)
 	}
 }
 
@@ -63,13 +105,40 @@ func TestDefaultLimitsConfig(t *testing.T) {
 	}
 }
 
+func TestEffectiveMaxActiveRequestsUsesOverrideOrCPUSafeDefault(t *testing.T) {
+	cpuScaled := min(4096, max(32, runtime.NumCPU()*64))
+	if got := (LimitsConfig{}).EffectiveMaxActiveRequests(); got != cpuScaled {
+		t.Fatalf("omitted active request limit = %d, want %d", got, cpuScaled)
+	}
+	for _, value := range []int{1, 128, 65536} {
+		if got := (LimitsConfig{MaxActiveRequests: value}).EffectiveMaxActiveRequests(); got != value {
+			t.Errorf("active request limit %d = %d", value, got)
+		}
+	}
+	for _, value := range []any{0, -1, "invalid", 65537} {
+		if got := (LimitsConfig{MaxActiveRequests: value}).EffectiveMaxActiveRequests(); got != cpuScaled {
+			t.Errorf("invalid active request limit %v = %d, want %d", value, got, cpuScaled)
+		}
+	}
+}
+
 func TestReplicaDatabasesRequireSharedCache(t *testing.T) {
 	cfg := &AppConfig{Server: ServerSettings{Database: DatabaseConfig{
-		Driver:   "sqlite",
+		Driver:   "postgres",
 		Replicas: []DatabaseReplicaConfig{{Name: "remote", Driver: "mysql", URL: "mysql://db.example.com/wthr"}},
 	}}}
 	if !RequiresSharedCache(cfg, false) {
 		t.Fatal("database replicas must require a shared Valkey/Redis cache")
+	}
+}
+
+func TestLocalPrimaryWithReplicasDoesNotSelectClusterMode(t *testing.T) {
+	cfg := &AppConfig{Server: ServerSettings{Database: DatabaseConfig{
+		Driver:   "sqlite",
+		Replicas: []DatabaseReplicaConfig{{Name: "remote", Driver: "mysql", URL: "mysql://db.example.com/wthr"}},
+	}}}
+	if RequiresSharedCache(cfg, false) {
+		t.Fatal("local SQLite must remain single-instance even when replicas are configured")
 	}
 }
 
@@ -146,10 +215,8 @@ func TestDefaultRateLimitConfigMatchesSpec(t *testing.T) {
 		{"write", got.Write, RateLimitBucket{Requests: 10, Window: 60}},
 		{"health", got.Health, RateLimitBucket{Requests: 120, Window: 60}},
 		{"strict", got.Strict, RateLimitBucket{Requests: 10, Window: 900}},
-		{"auth_failures", got.AuthFailures, RateLimitBucket{Requests: 5, Window: 900}},
-		{"login", got.Auth.Login, RateLimitBucket{Requests: 5, Window: 900}},
-		{"password_reset", got.Auth.PasswordReset, RateLimitBucket{Requests: 3, Window: 3600}},
-		{"registration", got.Auth.Registration, RateLimitBucket{Requests: 5, Window: 3600}},
+		{"auth_failures", got.AuthFailures.RateLimitBucket, RateLimitBucket{Requests: 5, Window: 900}},
+		{"file_upload", got.FileUpload, RateLimitBucket{Requests: 10, Window: 3600}},
 	}
 
 	for _, tt := range tests {
@@ -160,6 +227,9 @@ func TestDefaultRateLimitConfigMatchesSpec(t *testing.T) {
 
 	if got.GlobalBurst != 240 {
 		t.Errorf("global_burst = %d, want 240", got.GlobalBurst)
+	}
+	if got.AuthFailures.PrefixRequests != 20 || got.AuthFailures.GlobalRequests != 1000 {
+		t.Errorf("auth failure budgets = %d/%d, want 20/1000", got.AuthFailures.PrefixRequests, got.AuthFailures.GlobalRequests)
 	}
 }
 
@@ -179,18 +249,36 @@ func TestDefaultCacheConfigIsMemory(t *testing.T) {
 func TestDefaultContactConfigUsesFQDN(t *testing.T) {
 	got := DefaultContactConfig("example.com")
 
-	if got.Admin.Email != "admin@example.com" {
-		t.Errorf("admin.email = %q, want admin@example.com", got.Admin.Email)
+	if got.Admin.Email != "webmaster@example.com" {
+		t.Errorf("admin.email = %q, want webmaster@example.com", got.Admin.Email)
 	}
 	if got.Security.Email != "security@example.com" {
 		t.Errorf("security.email = %q, want security@example.com", got.Security.Email)
 	}
-	// AI.md PART 12: abuse@ must be opt-in, never defaulted
+	// AI.md requirements: abuse@ must be opt-in, never defaulted
 	if got.Abuse.Email != "" {
 		t.Errorf("abuse.email = %q, want empty - the operator must opt in", got.Abuse.Email)
 	}
 	if got.General.Email != "" {
 		t.Errorf("general.email = %q, want empty", got.General.Email)
+	}
+}
+
+func TestContactWebhooksUseCanonicalFlatConfigKeys(t *testing.T) {
+	cfg := ContactConfig{Admin: ContactRoleConfig{Email: "admin@example.test", Webhooks: map[string]string{"telegram": "https://hooks.example.test/t"}}}
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "webhooks_telegram:") || strings.Contains(string(data), "webhooks:\n") {
+		t.Fatalf("contact config did not marshal to canonical flat keys: %s", data)
+	}
+	var decoded ContactConfig
+	if err := yaml.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Admin.Email != cfg.Admin.Email || decoded.Admin.Webhooks["telegram"] != cfg.Admin.Webhooks["telegram"] {
+		t.Fatalf("round-trip contact config = %+v", decoded)
 	}
 }
 
@@ -308,6 +396,25 @@ func TestEffectiveCaptcha(t *testing.T) {
 	for _, c := range cases {
 		if got := c.cfg.EffectiveCaptcha(c.overlay); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestClusterPruneAfterParsing(t *testing.T) {
+	for _, test := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"1h", time.Hour}, {"60m", time.Hour}, {"2", 2 * time.Hour}, {"2d", 48 * time.Hour}, {"0", 0},
+	} {
+		got, ok := parseClusterPruneAfter(test.value)
+		if !ok || got != test.want {
+			t.Errorf("parseClusterPruneAfter(%q) = %v, %v; want %v, true", test.value, got, ok, test.want)
+		}
+	}
+	for _, value := range []string{"", "30s", "bad", "-1h"} {
+		if _, ok := parseClusterPruneAfter(value); ok {
+			t.Errorf("parseClusterPruneAfter(%q) accepted invalid threshold", value)
 		}
 	}
 }

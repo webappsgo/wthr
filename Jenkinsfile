@@ -2,16 +2,20 @@ pipeline {
     agent none
 
     triggers {
-        // Daily build at 3am UTC (matches GitHub Actions daily.yml)
-        cron('0 3 * * *')
+        // Daily binary build at 3am UTC and devel image rebuild at 4am UTC.
+        cron('0 3 * * *\n0 4 * * *')
     }
 
     environment {
         PROJECT_NAME = 'wthr'
         PROJECT_ORG = 'webappsgo'
-        BINDIR = 'binaries'
-        RELDIR = 'releases'
-        // Go cache bind-mounted from host: GO_CACHE (mod) and GO_BUILD (build cache)
+        INTERNAL_NAME = 'wthr'
+        PROJECT_TMP_DIR = "${env.TMPDIR ?: env.HOME + '/.local/tmp'}/${PROJECT_ORG}/${INTERNAL_NAME}"
+        BINDIR = "${PROJECT_TMP_DIR}/go/bin"
+        RELDIR = "${PROJECT_TMP_DIR}/go/release"
+        GO_CACHE = "${PROJECT_TMP_DIR}/go/mod"
+        GO_BUILD = "${PROJECT_TMP_DIR}/go/build"
+        ARCHIVE_DIR = ".ci-tmp/${BUILD_TAG}/${PROJECT_ORG}/${INTERNAL_NAME}/release"
 
         // =========================================================================
         // GIT PROVIDER CONFIGURATION
@@ -20,42 +24,53 @@ pipeline {
 
         // ----- GITHUB (default) -----
         GIT_FQDN = 'github.com'
-        GIT_TOKEN = credentials('github-token')  // Jenkins credentials ID
+        GIT_CREDENTIALS_ID = 'github-token'
         REGISTRY = "ghcr.io/${PROJECT_ORG}/${PROJECT_NAME}"
 
         // ----- GITEA / FORGEJO (self-hosted) -----
         // GIT_FQDN = '<git-server-domain>'
-        // GIT_TOKEN = credentials('gitea-token')  // Jenkins credentials ID
+        // GIT_CREDENTIALS_ID = 'gitea-token'
         // REGISTRY = "${GIT_FQDN}/${PROJECT_ORG}/${PROJECT_NAME}"
 
         // ----- GITLAB (gitlab.com or self-hosted) -----
         // GIT_FQDN = 'gitlab.com'  // or your self-hosted GitLab domain
-        // GIT_TOKEN = credentials('gitlab-token')  // Jenkins credentials ID
+        // GIT_CREDENTIALS_ID = 'gitlab-token'
         // REGISTRY = "registry.${GIT_FQDN}/${PROJECT_ORG}/${PROJECT_NAME}"
 
         // ----- DOCKER HUB -----
         // GIT_FQDN = 'github.com'  // Git provider (separate from registry)
-        // GIT_TOKEN = credentials('github-token')
+        // GIT_CREDENTIALS_ID = 'github-token'
         // REGISTRY = "docker.io/${PROJECT_ORG}/${PROJECT_NAME}"
 
         // =========================================================================
     }
 
     stages {
+        stage('SCM Skip') {
+            agent { label 'amd64' }
+            steps {
+                // Requires the Jenkins SCM Skip plugin used for [skip ci] commits.
+                scmSkip(deleteBuild: false, skipPattern: '.*\\[skip ci\\].*')
+            }
+        }
+
         stage('Setup') {
             agent { label 'amd64' }
             steps {
                 script {
                     // Determine build type and version
-                    if (env.TAG_NAME?.endsWith('-beta')) {
-                        // Beta build (tag YYYYMMDDHHMMSS-beta) - matches beta.yml
+                    if (env.TAG_NAME && env.TAG_NAME ==~ /^(\d{14}|[vV]?\d+\.\d+\.\d+)-beta$/) {
+                        // Beta build (tag YYYYMMDDHHMMSS-beta or MAJOR.MINOR.PATCH-beta, optional v/V) - matches beta.yml
                         env.BUILD_TYPE = 'beta'
-                        env.VERSION = env.TAG_NAME
+                        env.VERSION = env.TAG_NAME.replaceFirst('^[vV]', '')
                     } else if (env.TAG_NAME) {
+                        if (!(env.TAG_NAME ==~ /^[vV]?\d+\.\d+\.\d+$/)) {
+                            error("Unsupported release tag: ${env.TAG_NAME}")
+                        }
                         // Release build (tag push) - matches release.yml
                         env.BUILD_TYPE = 'release'
-                        env.VERSION = env.TAG_NAME.replaceFirst('^v', '')
-                    } else if (env.BRANCH_NAME == 'main' || env.BRANCH_NAME == 'master') {
+                        env.VERSION = env.TAG_NAME.replaceFirst('^[vV]', '')
+                    } else if (env.BRANCH_NAME == 'main') {
                         // Daily build - matches daily.yml
                         env.BUILD_TYPE = 'daily'
                         env.VERSION = sh(script: 'date -u +"%Y%m%d%H%M%S"', returnStdout: true).trim()
@@ -74,7 +89,7 @@ pipeline {
                     env.HAS_CLI = sh(script: '[ -d src/client ] && echo true || echo false', returnStdout: true).trim()
                     env.HAS_AGENT = sh(script: '[ -d src/agent ] && echo true || echo false', returnStdout: true).trim()
                 }
-                sh 'mkdir -p ${BINDIR} ${RELDIR}'
+                sh 'mkdir -p ${BINDIR} ${RELDIR} ${GO_CACHE} ${GO_BUILD} ${PROJECT_TMP_DIR}/runs'
                 echo "Build type: ${BUILD_TYPE}, Version: ${VERSION}"
             }
         }
@@ -87,16 +102,17 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm -i \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-linux-amd64 ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d '${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX'); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-linux-amd64 ./src"
                         '''
                     }
                 }
@@ -105,16 +121,17 @@ pipeline {
                     steps {
                         sh '''
                             docker run --rm -i \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-linux-arm64 ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-linux-arm64 ./src"
                         '''
                     }
                 }
@@ -123,17 +140,18 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-darwin-amd64 ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-darwin-amd64 ./src"
                         '''
                     }
                 }
@@ -141,17 +159,18 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-darwin-arm64 ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-darwin-arm64 ./src"
                         '''
                     }
                 }
@@ -160,17 +179,18 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-windows-amd64.exe ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-windows-amd64.exe ./src"
                         '''
                     }
                 }
@@ -178,17 +198,18 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-windows-arm64.exe ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-windows-arm64.exe ./src"
                         '''
                     }
                 }
@@ -197,17 +218,18 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-freebsd-amd64 ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-freebsd-amd64 ./src"
                         '''
                     }
                 }
@@ -215,17 +237,18 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                sh -c "mkdir -p /tmp/webappsgo/wthr/runs && API_RUN=\$(mktemp -d /tmp/webappsgo/wthr/runs/wthr-jenkins-XXXXXX) && mkdir -m 700 \$API_RUN/generated-api && env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \$API_RUN/generated-api && cmp src/swagger/openapi.json \$API_RUN/generated-api/openapi.json && cmp src/graphql/schema.graphql \$API_RUN/generated-api/schema.graphql && go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-freebsd-arm64 ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-freebsd-arm64 ./src"
                         '''
                     }
                 }
@@ -242,11 +265,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -260,11 +284,12 @@ pipeline {
                     agent { label 'arm64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -278,11 +303,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -296,11 +322,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -314,11 +341,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -332,11 +360,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -350,11 +379,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -368,11 +398,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -395,11 +426,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -413,11 +445,12 @@ pipeline {
                     agent { label 'arm64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -431,11 +464,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -449,11 +483,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -467,11 +502,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -485,11 +521,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -503,11 +540,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -521,11 +559,12 @@ pipeline {
                     agent { label 'amd64' }
                     steps {
                         sh '''
-                            docker run --rm -it \
-                                --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                            docker run --rm -i \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                                 -v ${WORKSPACE}:/app \
-                                -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                                -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                                    -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -538,23 +577,39 @@ pipeline {
             }
         }
 
+        stage('Lint') {
+            agent { label 'amd64' }
+            steps {
+                sh '''
+                    docker run --rm -i \\
+                        --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \\n')" \\
+                        -v ${WORKSPACE}:/app \\
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \\
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \\
+                        -w /app casjaysdev/go:latest sh -ec 'go vet ./... && staticcheck ./...'
+                '''
+            }
+        }
+
         stage('Test') {
             agent { label 'amd64' }
             steps {
                 sh '''
                     docker run --rm -i \
-                        --name "${PROJECT_NAME}-$(tr -dc 'a-z0-9' </dev/urandom | head -c8)" \
+                        --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                         -v ${WORKSPACE}:/app \
-                        -v ${GO_CACHE:-$HOME/go/pkg/mod}:/usr/local/share/go/pkg/mod \
-                        -v ${GO_BUILD:-$HOME/.cache/go-build}:/usr/local/share/go/cache \
+                            -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                        -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                        -v ${GO_BUILD}:/usr/local/share/go/cache \
                         -e PROJECT_NAME="${PROJECT_NAME}" \
                         -e PROJECT_ORG="${PROJECT_ORG}" \
+                        -e INTERNAL_NAME="${INTERNAL_NAME}" \
+                        -e PROJECT_TMP_DIR="${PROJECT_TMP_DIR}" \
                         -w /app \
                         casjaysdev/go:latest sh <<'CONTAINER_SCRIPT'
                         set -eu
-                        export PROJECT_TMP_DIR="${TMPDIR:-/tmp}/${PROJECT_ORG}/${PROJECT_NAME}"
                         mkdir -p "$PROJECT_TMP_DIR/runs"
-                        COVDIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${PROJECT_NAME}-XXXXXX")
+                        COVDIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
                         trap 'rm -r -- "$COVDIR"' EXIT
                         mkdir "$COVDIR/data"
                         mkdir "$COVDIR/generated-api"
@@ -568,6 +623,79 @@ pipeline {
                         test "$COVERAGE" -ge 60
 CONTAINER_SCRIPT
                 '''
+            }
+        }
+
+        // Security - matches ci.yml secret, workflow policy, vulnerability, and image scans.
+        stage('Security') {
+            parallel {
+                stage('Secret scan') {
+                    agent { label 'amd64' }
+                    steps {
+                        script {
+                            env.SCAN_FULL = (currentBuild.getBuildCauses('hudson.triggers.TimerTrigger$TimerTriggerCause') || currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause')) ? 'true' : 'false'
+                        }
+                        sh '''
+                            if [ "${SCAN_FULL}" = true ] || ! git rev-parse -q --verify HEAD~1 >/dev/null 2>&1; then
+                                SCAN_ARGS="--results=verified"
+                            else
+                                SCAN_ARGS="--since-commit HEAD~1 --results=verified,unknown"
+                            fi
+                            docker run --rm \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                -v ${WORKSPACE}:/repo -w /repo \
+                                trufflesecurity/trufflehog@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452 \
+                                git file://. ${SCAN_ARGS} --exclude-paths=.github/trufflehog-exclude.txt --fail
+                        '''
+                    }
+                }
+                stage('Workflow policy') {
+                    agent { label 'amd64' }
+                    steps {
+                        sh '''
+                            bad=$(grep -RnE '^[[:space:]]*uses:' .github/ .gitea/ .forgejo/ 2>/dev/null | grep -vE '@[0-9a-f]{40}([[:space:]]|$)' || true)
+                            bad_images=$(grep -nE 'docker:cli|docker:dind|release-cli|trufflesecurity/trufflehog|aquasec/trivy|^FROM[[:space:]]+docker:' .gitlab-ci.yml Jenkinsfile tests/Dockerfile.image | grep -v '@sha256:' || true)
+                            if [ -n "$bad$bad_images" ]; then
+                                [ -z "$bad" ] || { echo "unpinned actions found:"; echo "$bad"; }
+                                [ -z "$bad_images" ] || { echo "unpinned CI images found:"; echo "$bad_images"; }
+                                exit 1
+                            fi
+                        '''
+                    }
+                }
+                stage('Vulnerability scan') {
+                    when { expression { fileExists('go.sum') } }
+                    agent { label 'amd64' }
+                    steps {
+                        sh '''
+                            docker run --rm \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                -v ${WORKSPACE}:/app \
+                                -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
+                                -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -w /app casjaysdev/go:latest govulncheck ./...
+                        '''
+                    }
+                }
+                stage('Image scan') {
+                    when { expression { fileExists('docker/Dockerfile') } }
+                    agent { label 'amd64' }
+                    steps {
+                        sh '''
+                            docker build -t local/scan-target:ci -f docker/Dockerfile .
+                            docker run --rm \
+                                --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                -v /var/run/docker.sock:/var/run/docker.sock \
+                                aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+                                image --exit-code 1 --severity CRITICAL,HIGH local/scan-target:ci
+                        '''
+                    }
+                    post {
+                        always {
+                            sh 'docker rmi local/scan-target:ci || true'
+                        }
+                    }
+                }
             }
         }
 
@@ -591,7 +719,8 @@ CONTAINER_SCRIPT
                         --exclude='*.tar.gz' \
                         -czf ${RELDIR}/${PROJECT_NAME}-${VERSION}-source.tar.gz .
                 '''
-                archiveArtifacts artifacts: 'releases/*', fingerprint: true
+                sh 'mkdir -p "${ARCHIVE_DIR}" && cp -a "${RELDIR}/." "${ARCHIVE_DIR}/"'
+                archiveArtifacts artifacts: "${ARCHIVE_DIR}/*", fingerprint: true
             }
         }
 
@@ -610,11 +739,12 @@ CONTAINER_SCRIPT
                         cp "$f" ${RELDIR}/
                     done
                 '''
-                archiveArtifacts artifacts: 'releases/*', fingerprint: true
+                sh 'mkdir -p "${ARCHIVE_DIR}" && cp -a "${RELDIR}/." "${ARCHIVE_DIR}/"'
+                archiveArtifacts artifacts: "${ARCHIVE_DIR}/*", fingerprint: true
             }
         }
 
-        // Daily Release - matches daily.yml (main/master + scheduled)
+        // Daily Release - matches daily.yml (main + scheduled)
         stage('Release: Daily') {
             agent { label 'amd64' }
             when {
@@ -629,13 +759,17 @@ CONTAINER_SCRIPT
                         cp "$f" ${RELDIR}/
                     done
                 '''
-                archiveArtifacts artifacts: 'releases/*', fingerprint: true
+                sh 'mkdir -p "${ARCHIVE_DIR}" && cp -a "${RELDIR}/." "${ARCHIVE_DIR}/"'
+                archiveArtifacts artifacts: "${ARCHIVE_DIR}/*", fingerprint: true
             }
         }
 
         // Docker - matches docker.yml (main, version and beta tags)
         stage('Docker') {
             agent { label 'amd64' }
+            when {
+                expression { env.BUILD_TYPE in ['daily', 'release', 'beta'] }
+            }
             steps {
                 script {
                     def tags = "-t ${REGISTRY}:${COMMIT_ID}"
@@ -649,16 +783,15 @@ CONTAINER_SCRIPT
                     } else if (env.BUILD_TYPE == 'beta') {
                         // *-beta tag - beta
                         tags += " -t ${REGISTRY}:beta"
-                    } else {
-                        // All other branches - devel only
-                        tags += " -t ${REGISTRY}:devel"
                     }
 
                     // Login to container registry
                     // Works with: ghcr.io, registry.gitlab.com, gitea/forgejo, docker.io
-                    sh """
-                        echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
-                    """
+                    withCredentials([string(credentialsId: env.GIT_CREDENTIALS_ID, variable: 'GIT_TOKEN')]) {
+                        sh """
+                            echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
+                        """
+                    }
 
                     // Build multi-arch with OCI labels and manifest annotations
                     sh """
@@ -698,6 +831,16 @@ CONTAINER_SCRIPT
                             ${tags} \
                             --push \
                             .
+                        docker pull "${REGISTRY}:${COMMIT_ID}"
+                        docker build -f tests/Dockerfile.image -t wthr-image-test .
+                        docker run --rm --network host \
+                            --name "${PROJECT_NAME}-\$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                            -v /var/run/docker.sock:/var/run/docker.sock \
+                            -v ${WORKSPACE}:/app:ro \
+                            -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                            -w /app -e PROJECT_TMP_DIR=${PROJECT_TMP_DIR} \
+                            wthr-image-test bash tests/image.sh \
+                            "${REGISTRY}:${COMMIT_ID}"
                     """
                 }
             }
@@ -707,6 +850,9 @@ CONTAINER_SCRIPT
         // AIO uses same repo with -aio tag suffix: {repo}:{tag}-aio
         stage('Docker AIO') {
             agent { label 'amd64' }
+            when {
+                expression { env.BUILD_TYPE in ['daily', 'release', 'beta'] }
+            }
             steps {
                 script {
                     def tags = "-t ${REGISTRY}:${COMMIT_ID}-aio"
@@ -725,9 +871,11 @@ CONTAINER_SCRIPT
                     }
 
                     // Login to container registry
-                    sh """
-                        echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
-                    """
+                    withCredentials([string(credentialsId: env.GIT_CREDENTIALS_ID, variable: 'GIT_TOKEN')]) {
+                        sh """
+                            echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
+                        """
+                    }
 
                     // Build multi-arch all-in-one with OCI labels and manifest annotations
                     sh """
@@ -765,6 +913,81 @@ CONTAINER_SCRIPT
                             ${tags} \
                             --push \
                             .
+                        docker pull "${REGISTRY}:${COMMIT_ID}-aio"
+                        docker build -f tests/Dockerfile.image -t wthr-image-test .
+                        docker run --rm --network host \
+                            --name "${PROJECT_NAME}-\$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                            -v /var/run/docker.sock:/var/run/docker.sock \
+                            -v ${WORKSPACE}:/app:ro \
+                            -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                            -w /app -e PROJECT_TMP_DIR=${PROJECT_TMP_DIR} \
+                            wthr-image-test bash tests/image.sh \
+                            "${REGISTRY}:${COMMIT_ID}-aio"
+                    """
+                }
+            }
+        }
+
+        // Dedicated development image build; it never tags the standard Dockerfile as :devel.
+        stage('Docker Devel') {
+            agent { label 'amd64' }
+            when {
+                branch 'main'
+            }
+            steps {
+                script {
+                    withCredentials([string(credentialsId: env.GIT_CREDENTIALS_ID, variable: 'GIT_TOKEN')]) {
+                        sh """
+                            echo "\${GIT_TOKEN}" | docker login ${REGISTRY.split('/')[0]} -u ${PROJECT_ORG} --password-stdin
+                        """
+                    }
+                    sh """
+                        docker buildx create --name ${PROJECT_NAME}-builder --use 2>/dev/null || docker buildx use ${PROJECT_NAME}-builder
+                        docker buildx build \
+                            -f docker/Dockerfile.dev \
+                            --platform linux/amd64,linux/arm64 \
+                            --build-arg VERSION="${COMMIT_ID}" \
+                            --build-arg COMMIT_ID="${COMMIT_ID}" \
+                            --build-arg BUILD_DATE="${BUILD_DATE}" \
+                            --build-arg BUILD_EPOCH="${BUILD_EPOCH}" \
+                            --build-arg OFFICIAL_SITE="${OFFICIAL_SITE}" \
+                            --label "org.opencontainers.image.vendor=${PROJECT_ORG}" \
+                            --label "org.opencontainers.image.authors=${PROJECT_ORG}" \
+                            --label "org.opencontainers.image.title=${PROJECT_NAME}-devel" \
+                            --label "org.opencontainers.image.base.name=${PROJECT_NAME}" \
+                            --label "org.opencontainers.image.description=${PROJECT_NAME} - development image (alpine, debug mode)" \
+                            --label "org.opencontainers.image.licenses=MIT" \
+                            --label "org.opencontainers.image.version=${COMMIT_ID}" \
+                            --label "org.opencontainers.image.created=${BUILD_DATE}" \
+                            --label "org.opencontainers.image.revision=${COMMIT_ID}" \
+                            --label "org.opencontainers.image.url=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
+                            --label "org.opencontainers.image.source=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
+                            --label "org.opencontainers.image.documentation=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
+                            --annotation "manifest:org.opencontainers.image.vendor=${PROJECT_ORG}" \
+                            --annotation "manifest:org.opencontainers.image.authors=${PROJECT_ORG}" \
+                            --annotation "manifest:org.opencontainers.image.title=${PROJECT_NAME}-devel" \
+                            --annotation "manifest:org.opencontainers.image.base.name=${PROJECT_NAME}" \
+                            --annotation "manifest:org.opencontainers.image.description=${PROJECT_NAME} - development image (alpine, debug mode)" \
+                            --annotation "manifest:org.opencontainers.image.licenses=MIT" \
+                            --annotation "manifest:org.opencontainers.image.version=${COMMIT_ID}" \
+                            --annotation "manifest:org.opencontainers.image.created=${BUILD_DATE}" \
+                            --annotation "manifest:org.opencontainers.image.revision=${COMMIT_ID}" \
+                            --annotation "manifest:org.opencontainers.image.url=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
+                            --annotation "manifest:org.opencontainers.image.source=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
+                            --annotation "manifest:org.opencontainers.image.documentation=https://${GIT_FQDN}/${PROJECT_ORG}/${INTERNAL_NAME}" \
+                            -t ${REGISTRY}:devel \
+                            --push \
+                            .
+                        docker pull "${REGISTRY}:devel"
+                        docker build -f tests/Dockerfile.image -t wthr-image-test .
+                        docker run --rm --network host \
+                            --name "${PROJECT_NAME}-\$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                            -v /var/run/docker.sock:/var/run/docker.sock \
+                            -v ${WORKSPACE}:/app:ro \
+                            -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
+                            -w /app -e PROJECT_TMP_DIR=${PROJECT_TMP_DIR} \
+                            wthr-image-test bash tests/image.sh \
+                            "${REGISTRY}:devel"
                     """
                 }
             }

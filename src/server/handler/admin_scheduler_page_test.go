@@ -4,12 +4,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/scheduler"
+	"github.com/webappsgo/wthr/src/server/middleware"
 )
 
 func TestSchedulerPageStatus(t *testing.T) {
@@ -79,44 +82,45 @@ func withSchedulerConfig(t *testing.T) {
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
 }
 
-func flashCookie(w *httptest.ResponseRecorder) string {
-	for _, c := range w.Result().Cookies() {
-		if c.Name == FlashCookieName {
-			return c.Value
-		}
-	}
-	return ""
-}
-
-func TestSchedulerSubmitPageRedirectsBack(t *testing.T) {
+func TestSchedulerSubmitPageRendersRefusalsAndRedirectsOnSuccess(t *testing.T) {
 	withSchedulerConfig(t)
 	h := NewSchedulerHandler(scheduler.NewScheduler(nil))
+	previousRenderer := middleware.RenderHTML
+	var renderedTemplate string
+	var renderedData map[string]interface{}
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
+		renderedTemplate, renderedData = name, data
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
 
 	cases := []struct {
 		name   string
 		values url.Values
-		flash  string
+		status int
 	}{
-		{"unknown action", url.Values{"action": {"explode"}}, "scheduler_invalid"},
-		{"run unknown task", url.Values{"action": {"run"}, "task": {"nope"}}, "scheduler_unknown_task"},
-		{"enable unknown task", url.Values{"action": {"enable"}, "task": {"nope"}}, "scheduler_unknown_task"},
-		{"disable unknown task", url.Values{"action": {"disable"}, "task": {"nope"}}, "scheduler_unknown_task"},
-		{"save unknown task", url.Values{"action": {"task"}, "task": {"nope"}}, "scheduler_unknown_task"},
-		{"invalid settings", url.Values{"action": {"settings"}, "timezone": {"Not/AZone"}, "catch_up_window": {"1h"}}, "scheduler_invalid"},
-		{"valid settings", url.Values{"action": {"settings"}, "timezone": {"UTC"}, "catch_up_window": {"2h"}}, "scheduler_settings_saved"},
+		{"unknown action", url.Values{"action": {"explode"}}, http.StatusBadRequest},
+		{"unlisted task action rejected", url.Values{"action": {"run"}, "task": {"nope"}}, http.StatusUnprocessableEntity},
+		{"unlisted fields rejected", url.Values{"action": {"settings"}, "timezone": {"UTC"}, "catch_up_window": {"1h"}, "extra": {"value"}}, http.StatusUnprocessableEntity},
+		{"invalid settings", url.Values{"action": {"settings"}, "timezone": {"Not/AZone"}, "catch_up_window": {"1h"}}, http.StatusBadRequest},
+		{"valid settings", url.Values{"action": {"settings"}, "timezone": {"UTC"}, "catch_up_window": {"2h"}}, http.StatusSeeOther},
 	}
 	for _, c := range cases {
 		req, w := schedulerFormRequest(c.values)
 		h.SubmitPage(w, req)
 
-		if w.Code != http.StatusSeeOther {
-			t.Errorf("%s: status %d, want 303", c.name, w.Code)
+		if w.Code != c.status {
+			t.Errorf("%s: status %d, want %d", c.name, w.Code, c.status)
 		}
-		if loc := w.Header().Get("Location"); loc != "/server/administration/scheduler" {
-			t.Errorf("%s: redirected to %q", c.name, loc)
+		if c.status == http.StatusSeeOther {
+			if loc := w.Header().Get("Location"); loc != "/server/administration/scheduler" {
+				t.Errorf("%s: success redirected to %q", c.name, loc)
+			}
+		} else if w.Header().Get("Location") != "" {
+			t.Errorf("%s: refusal redirected to %q", c.name, w.Header().Get("Location"))
 		}
-		if !strings.Contains(flashCookie(w), c.flash) {
-			t.Errorf("%s: flash cookie %q does not name %q", c.name, flashCookie(w), c.flash)
+		if c.name == "invalid settings" && (renderedTemplate != "admin/admin_scheduler.tmpl" || renderedData["form_timezone"] != "Not/AZone" || renderedData["form_catch_up"] != "1h" || renderedData["form_error"] == "") {
+			t.Errorf("refusal did not preserve safe settings in same page: template=%q data=%#v", renderedTemplate, renderedData)
 		}
 	}
 
@@ -125,13 +129,55 @@ func TestSchedulerSubmitPageRedirectsBack(t *testing.T) {
 	}
 }
 
-func TestSchedulerSubmitPageReturnsToTaskPage(t *testing.T) {
+func TestSchedulerSubmitTaskFormOnlyAcceptsSchedule(t *testing.T) {
 	withSchedulerConfig(t)
-	h := NewSchedulerHandler(scheduler.NewScheduler(nil))
+	setGlobalTestDualDB(t, newTestServerDB(t), newTestUsersDB(t))
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, _ map[string]interface{}) {
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+	s := scheduler.NewScheduler(nil)
+	if err := s.AddTask("geoip_update", "0 3 * * 0", func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	h := NewSchedulerHandler(s)
 
-	req, w := schedulerFormRequest(url.Values{"action": {"run"}, "task": {"nope"}, "return": {"task"}})
-	h.SubmitPage(w, req)
-	if loc := w.Header().Get("Location"); loc != "/server/administration/scheduler/nope" {
-		t.Errorf("redirected to %q", loc)
+	req, w := schedulerFormRequest(url.Values{"schedule": {"0 4 * * 1"}})
+	req = setURLParam(req, "id", "geoip_update")
+	h.SubmitTaskForm(w, req)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/server/administration/scheduler/geoip_update" {
+		t.Fatalf("schedule update response=%d location=%q", w.Code, w.Header().Get("Location"))
+	}
+	if got := config.GetGlobalConfig().Server.Scheduler.Tasks["geoip_update"].Schedule; got != "0 4 * * 1" {
+		t.Fatalf("saved schedule = %q, want 0 4 * * 1", got)
+	}
+
+	bad, response := schedulerFormRequest(url.Values{"schedule": {"0 4 * * 1"}, "enabled": {"true"}})
+	bad = setURLParam(bad, "id", "geoip_update")
+	h.SubmitTaskForm(response, bad)
+	if response.Code != http.StatusBadRequest || response.Header().Get("Location") != "" || config.GetGlobalConfig().Server.Scheduler.Tasks["geoip_update"].Schedule != "0 4 * * 1" {
+		t.Fatalf("extra task form field response=%d", response.Code)
+	}
+}
+
+func TestSchedulerTemplatesUseOnlyRegisteredActionPaths(t *testing.T) {
+	overview, err := os.ReadFile(filepath.Join("..", "template", "admin", "admin_scheduler.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := os.ReadFile(filepath.Join("..", "template", "admin", "admin_scheduler_task.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, template := range []string{string(overview), string(detail)} {
+		for _, action := range []string{"/run", "/enable", "/disable"} {
+			if !strings.Contains(template, "scheduler/%s"+action) {
+				t.Errorf("scheduler template lacks registered action %s", action)
+			}
+		}
+	}
+	if !strings.Contains(string(detail), `name="schedule"`) || strings.Contains(string(detail), `name="retry_on_fail"`) || strings.Contains(string(detail), `name="timeout"`) {
+		t.Fatal("task detail form does not match the schedule-only HTML action contract")
 	}
 }

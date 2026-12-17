@@ -423,66 +423,6 @@ func TestSecurityTxt_Generate_OptionalFields(t *testing.T) {
 	}
 }
 
-// TestSecurityTxt_GetConfig covers both the empty-DB default map and a
-// fully-populated map, verifying all 8 keys are present.
-func TestSecurityTxt_GetConfig(t *testing.T) {
-	svc, db := newSecurityTxtService(t)
-
-	cfg := svc.GetConfig()
-	wantKeys := []string{"contact", "expires", "languages", "canonical", "report_url", "keyservers", "hiring"}
-	for _, k := range wantKeys {
-		if _, ok := cfg[k]; !ok {
-			t.Errorf("expected key %q in GetConfig() result, got %v", k, cfg)
-		}
-	}
-	if cfg["languages"] != "en" {
-		t.Errorf("languages default = %v, want %q", cfg["languages"], "en")
-	}
-	if cfg["contact"] != "" {
-		t.Errorf("contact default = %v, want empty string", cfg["contact"])
-	}
-
-	sm := &models.SettingsModel{Store: serviceStoreForDB(db)}
-	if err := sm.SetString("security.contact", "sec@example.com"); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	cfg = svc.GetConfig()
-	if cfg["contact"] != "sec@example.com" {
-		t.Errorf("contact = %v, want %q", cfg["contact"], "sec@example.com")
-	}
-}
-
-// TestSecurityTxt_UpdateConfig covers writing multiple keys at once and
-// verifies each is persisted and readable back via GetConfig.
-func TestSecurityTxt_UpdateConfig(t *testing.T) {
-	svc, _ := newSecurityTxtService(t)
-
-	err := svc.UpdateConfig(map[string]string{
-		"contact":   "new-sec@example.com",
-		"languages": "en, es",
-	})
-	if err != nil {
-		t.Fatalf("UpdateConfig: %v", err)
-	}
-
-	cfg := svc.GetConfig()
-	if cfg["contact"] != "new-sec@example.com" {
-		t.Errorf("contact = %v, want %q", cfg["contact"], "new-sec@example.com")
-	}
-	if cfg["languages"] != "en, es" {
-		t.Errorf("languages = %v, want %q", cfg["languages"], "en, es")
-	}
-}
-
-// TestSecurityTxt_UpdateConfig_Empty covers the boundary of an empty map:
-// must be a safe no-op, not an error.
-func TestSecurityTxt_UpdateConfig_Empty(t *testing.T) {
-	svc, _ := newSecurityTxtService(t)
-	if err := svc.UpdateConfig(map[string]string{}); err != nil {
-		t.Errorf("UpdateConfig(empty) unexpected error: %v", err)
-	}
-}
-
 // TestSecurityTxt_CheckExpiry is table-driven over: unset, unparsable,
 // expiring soon (<30d), and far in the future.
 func TestSecurityTxt_CheckExpiry(t *testing.T) {

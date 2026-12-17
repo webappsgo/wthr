@@ -25,14 +25,17 @@ func TestAdminPasskeyModel_CreateListCountDelete(t *testing.T) {
 		}
 	})
 
-	created, err := model.CreateAdminPasskey(adminID, "Admin Key", testCredential(1))
+	created, err := model.CreateAdminPasskeyForRPID(adminID, "Admin Key", "example.com", testCredential(1))
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
 	if created.AdminID != adminID {
 		t.Errorf("Create() AdminID = %d, want %d", created.AdminID, adminID)
 	}
-	if _, err := model.CreateAdminPasskey(adminID, "Second Admin Key", testCredential(2)); err != nil {
+	if created.RPID == "" || created.CredentialJSON == "" {
+		t.Error("Create() did not persist the RP ID and serialized credential")
+	}
+	if _, err := model.CreateAdminPasskeyForRPID(adminID, "Second Admin Key", "example.com", testCredential(2)); err != nil {
 		t.Fatalf("Create() second key error = %v", err)
 	}
 
@@ -64,7 +67,7 @@ func TestAdminPasskeyModel_CreateListCountDelete(t *testing.T) {
 	})
 
 	t.Run("ListCredentialsByAdminID reconstructs webauthn.Credential", func(t *testing.T) {
-		creds, err := model.ListCredentialsByAdminID(adminID)
+		creds, err := model.ListCredentialsByAdminIDForRPID(adminID, "example.com")
 		if err != nil {
 			t.Fatalf("ListCredentialsByAdminID() error = %v", err)
 		}
@@ -76,7 +79,7 @@ func TestAdminPasskeyModel_CreateListCountDelete(t *testing.T) {
 	t.Run("UpdateCredential", func(t *testing.T) {
 		cred := testCredential(1)
 		cred.Authenticator.SignCount = 7
-		if err := model.UpdateCredential(adminID, cred); err != nil {
+		if err := model.UpdateCredentialForRPID(adminID, "example.com", cred); err != nil {
 			t.Fatalf("UpdateCredential() error = %v", err)
 		}
 		list, err := model.ListByAdminID(adminID)
@@ -98,7 +101,7 @@ func TestAdminPasskeyModel_CreateListCountDelete(t *testing.T) {
 	})
 
 	t.Run("UpdateCredential unknown credential", func(t *testing.T) {
-		if err := model.UpdateCredential(adminID, testCredential(200)); err == nil {
+		if err := model.UpdateCredentialForRPID(adminID, "example.com", testCredential(200)); err == nil {
 			t.Error("UpdateCredential() expected error for unknown credential")
 		}
 	})
@@ -147,7 +150,7 @@ func TestAdminPasskeyRecoveryAcknowledgementActivatesOnce(t *testing.T) {
 		t.Fatalf("create admin: %v", err)
 	}
 	passkeyModel := &AdminPasskeyModel{Store: store}
-	passkey, err := passkeyModel.CreateAdminPasskey(admin.ID, "Recovery key", testCredential(5))
+	passkey, err := passkeyModel.CreateAdminPasskeyForRPID(admin.ID, "Recovery key", "example.com", testCredential(5))
 	if err != nil {
 		t.Fatalf("create passkey: %v", err)
 	}
@@ -158,7 +161,7 @@ func TestAdminPasskeyRecoveryAcknowledgementActivatesOnce(t *testing.T) {
 	if len(keys) != 10 || ackID == "" {
 		t.Fatalf("got %d recovery keys and acknowledgement %q", len(keys), ackID)
 	}
-	credentials, err := passkeyModel.ListCredentialsByAdminID(admin.ID)
+	credentials, err := passkeyModel.ListCredentialsByAdminIDForRPID(admin.ID, "example.com")
 	if err != nil || len(credentials) != 0 {
 		t.Fatalf("pending passkey was usable: %d credentials, err=%v", len(credentials), err)
 	}
@@ -171,7 +174,7 @@ func TestAdminPasskeyRecoveryAcknowledgementActivatesOnce(t *testing.T) {
 	if err := AcknowledgeAdminPasskey(store, admin.ID, ackID); err == nil {
 		t.Fatal("replayed acknowledgement accepted")
 	}
-	credentials, err = passkeyModel.ListCredentialsByAdminID(admin.ID)
+	credentials, err = passkeyModel.ListCredentialsByAdminIDForRPID(admin.ID, "example.com")
 	if err != nil || len(credentials) != 1 {
 		t.Fatalf("acknowledged passkey not activated: %d credentials, err=%v", len(credentials), err)
 	}
@@ -192,7 +195,7 @@ func TestAdminPasskeyPendingCredentialExpires(t *testing.T) {
 		t.Fatal(err)
 	}
 	passkeys := &AdminPasskeyModel{Store: store}
-	passkey, err := passkeys.CreateAdminPasskey(admin.ID, "Temporary", testCredential(6))
+	passkey, err := passkeys.CreateAdminPasskeyForRPID(admin.ID, "Temporary", "example.com", testCredential(6))
 	if err != nil {
 		t.Fatal(err)
 	}

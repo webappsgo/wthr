@@ -1,23 +1,17 @@
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "header" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-md">
-    <section class="register-container" aria-labelledby="saml-api-complete-title">
-        <header class="page-header"><h1 id="saml-api-complete-title" class="page-title">{{t .server.Lang "auth.saml.api_complete_title"}}</h1></header>
-        <p>{{t .server.Lang "auth.saml.api_complete_description"}}</p>
-        <dl>
-            <dt>{{t .server.Lang "auth.saml.api_request_id"}}</dt>
-            <dd><code class="break-anywhere">{{.RequestID}}</code></dd>
-            <dt>{{t .server.Lang "auth.saml.api_exchange_code"}}</dt>
-            <dd><code class="break-anywhere">{{.Code}}</code></dd>
-        </dl>
+    <header class="page-header">
+        <h1 id="saml-api-complete-title" class="page-title">{{t .server.Lang "auth.saml.api_complete_title"}}</h1>
+        <p class="page-lead">{{t .server.Lang "auth.saml.api_complete_description"}}</p>
+    </header>
+    <section class="section-card" aria-labelledby="saml-api-request-id-heading">
+        <h2 id="saml-api-request-id-heading">{{t .server.Lang "auth.saml.api_request_id"}}</h2>
+        <p><code class="break-anywhere">{{.RequestID}}</code></p>
+        <h3>{{t .server.Lang "auth.saml.api_exchange_code"}}</h3>
+        <p><code class="break-anywhere">{{.Code}}</code></p>
         <p>{{t .server.Lang "auth.saml.api_complete_return"}}</p>
     </section>
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

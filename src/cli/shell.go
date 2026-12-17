@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// handleShellCommand handles --shell flag per AI.md PART 8
+// handleShellCommand handles --shell flag per AI.md requirements
 func (c *CLI) handleShellCommand(cmd string, args []string) error {
 	binaryName := filepath.Base(os.Args[0])
 
@@ -39,7 +39,7 @@ func (c *CLI) handleShellCommand(cmd string, args []string) error {
 	return nil
 }
 
-// showShellHelp displays shell integration help per AI.md PART 25
+// showShellHelp displays shell integration help per AI.md requirements
 func (c *CLI) showShellHelp(binaryName string) {
 	fmt.Println(T("cli.shell.help_title"))
 	fmt.Println()

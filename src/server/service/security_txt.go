@@ -117,30 +117,6 @@ func uniqueLanguages(values []string) []string {
 	return result
 }
 
-// GetConfig returns current security.txt configuration
-func (s *SecurityTxtService) GetConfig() map[string]interface{} {
-	return map[string]interface{}{
-		"contact":    s.settingsModel.GetString("security.contact", ""),
-		"expires":    s.settingsModel.GetString("security.expires", ""),
-		"languages":  s.settingsModel.GetString("security.languages", "en"),
-		"canonical":  s.settingsModel.GetString("security.canonical", ""),
-		"report_url": s.settingsModel.GetString("web.security.report_url", ""),
-		"keyservers": s.settingsModel.GetString("web.security.keyservers", ""),
-		"hiring":     s.settingsModel.GetString("security.hiring", ""),
-	}
-}
-
-// UpdateConfig updates security.txt configuration
-func (s *SecurityTxtService) UpdateConfig(config map[string]string) error {
-	for key, value := range config {
-		settingKey := "security." + key
-		if err := s.settingsModel.SetString(settingKey, value); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // CheckExpiry checks if security.txt needs renewal
 func (s *SecurityTxtService) CheckExpiry() (bool, time.Duration) {
 	expiresStr := s.settingsModel.GetString("security.expires", "")

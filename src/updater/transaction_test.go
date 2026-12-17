@@ -440,6 +440,30 @@ func TestFailedVersionRejectsInvalidRelease(t *testing.T) {
 	}
 }
 
+func TestFailedVersionReadsBoundedMarkerAndHandlesAbsence(t *testing.T) {
+	executable, err := resolvedExecutable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := executable + ".update-failed-version"
+	t.Cleanup(func() { _ = os.Remove(marker) })
+	if got, err := FailedVersion(); err != nil || got != "" {
+		t.Fatalf("missing failed-version marker = %q, %v; want empty, nil", got, err)
+	}
+	if err := os.WriteFile(marker, []byte(" 1.2.3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := FailedVersion(); err != nil || got != "1.2.3" {
+		t.Fatalf("failed-version marker = %q, %v; want 1.2.3, nil", got, err)
+	}
+	if err := os.WriteFile(marker, make([]byte, 257), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FailedVersion(); err == nil {
+		t.Fatal("oversized failed-version marker was accepted")
+	}
+}
+
 func TestUpdaterFilesystemHelpers(t *testing.T) {
 	t.Run("read bounded regular file", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "record")

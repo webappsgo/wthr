@@ -10,7 +10,7 @@ import (
 func TestDefaultConfig(t *testing.T) {
 	config := DefaultConfig()
 
-	// Per AI.md PART 33 line 45267-45326: Nested YAML structure
+	// Per AI.md requirements: Nested YAML structure
 	if config.Server.Primary != "" {
 		t.Errorf("Expected no persisted server default, got %q", config.Server.Primary)
 	}
@@ -194,7 +194,7 @@ func TestSaveAndLoadConfig(t *testing.T) {
 	tempDir := t.TempDir()
 	t.Setenv("HOME", tempDir)
 
-	// Create config with nested structure per AI.md PART 33
+	// Create config with nested structure per AI.md requirements
 	config := &CLIConfig{
 		Server: ServerConfig{
 			Primary:    "http://test.example.com",

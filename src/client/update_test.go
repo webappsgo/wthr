@@ -99,12 +99,13 @@ func TestDiscoverCLIUpdateCachesServerMetadataAndEnforcesMinimum(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(autodiscoverResponse{
-			Primary:       "https://ignored.example",
-			Cluster:       []string{"https://node.example"},
-			APIVersion:    "v2",
-			CLIMinVersion: "1.0.1",
-			CLIVersions: map[string]cliBinaryVersion{
-				runtime.GOOS + "-" + runtime.GOARCH: {Version: "1.1.0", SHA256: "aabb"},
+			OK: true,
+			Data: autodiscoverData{
+				Name: projectName, API: autodiscoverAPI{CurrentVersion: "v2"},
+				CLIMinVersion: "1.0.1",
+				CLIVersions: map[string]cliBinaryVersion{
+					runtime.GOOS + "-" + runtime.GOARCH: {Version: "1.1.0", SHA256: "aabb"},
+				},
 			},
 		})
 	}))
@@ -119,7 +120,7 @@ func TestDiscoverCLIUpdateCachesServerMetadataAndEnforcesMinimum(t *testing.T) {
 	if info.Available != "1.1.0" || !info.MinimumRequired || info.Minimum != "1.0.1" {
 		t.Fatalf("update info = %+v", info)
 	}
-	if config.Server.APIVersion != "v2" || len(config.Server.Cluster) != 1 || config.Server.Cluster[0] != "https://node.example" {
+	if config.Server.APIVersion != "v2" {
 		t.Fatalf("discovered server config not applied: %+v", config.Server)
 	}
 	profilePath := filepath.Join(CLIConfigDir(), "test-profile.yml")

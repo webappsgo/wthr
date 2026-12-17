@@ -2,9 +2,13 @@ package handler
 
 import (
 	"encoding/json"
-	"github.com/webappsgo/wthr/src/server/middleware"
+	"errors"
+	"io"
 	"net/http"
+	"strings"
 
+	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -15,57 +19,88 @@ type AdminUsersHandler struct {
 
 // ShowUserSettings displays user management settings page
 func (h *AdminUsersHandler) ShowUserSettings(w http.ResponseWriter, r *http.Request) {
+	h.renderUserSettings(w, r, http.StatusOK, "")
+}
+
+func (h *AdminUsersHandler) renderUserSettings(w http.ResponseWriter, r *http.Request, status int, errorKey string) {
 	config := readAdminConfig(h.ConfigPath)
-	registrationMode := adminConfigString(config, "users.registration.mode")
+	registrationMode := adminConfigString(config, "user.registration.mode")
 	if registrationMode == "" {
 		registrationMode = "open"
 	}
 	data := map[string]interface{}{
 		"title": Translate(r, "admin.users.user_management_settings"),
 		"settings": map[string]interface{}{
-			"enabled":                    adminConfigBool(config, "users.enabled"),
+			"enabled":                    adminConfigBool(config, "user.enabled"),
 			"registration_mode":          registrationMode,
-			"require_email_verification": adminConfigBool(config, "users.registration.require_email_verification"),
+			"require_email_verification": adminConfigBool(config, "user.registration.require_email_verification"),
 		},
 		"flash": TakeFlash(w, r),
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_users.tmpl", AdminTemplateData(r, data))
+	if errorKey != "" {
+		data["settings_error"] = Translate(r, errorKey)
+	}
+	middleware.RenderHTML(w, r, status, "admin/admin_users.tmpl", AdminTemplateData(r, data))
 }
 
 // UpdateUserSettingsForm handles a session-authenticated HTML form submission.
 func (h *AdminUsersHandler) UpdateUserSettingsForm(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if mediaType := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0])); mediaType != "application/x-www-form-urlencoded" {
+		h.renderUserSettings(w, r, http.StatusBadRequest, "errors.invalid_request")
+		return
+	}
 	if err := r.ParseForm(); err != nil {
-		redirectAdminForm(w, r, adminPagePath(r, "/users/settings"), "flash.settings_saved", "flash.settings_save_failed", err)
+		h.renderUserSettings(w, r, http.StatusBadRequest, "errors.invalid_request")
 		return
 	}
 	mode := r.FormValue("registration_mode")
 	if mode != "open" && mode != "private" {
-		redirectAdminForm(w, r, adminPagePath(r, "/users/settings"), "flash.settings_saved", "flash.settings_save_failed", errInvalidAdminForm)
+		h.renderUserSettings(w, r, http.StatusUnprocessableEntity, "errors.admin.users.invalid_registration_mode")
 		return
 	}
 	updates := map[string]interface{}{
-		"users.enabled":                                 r.FormValue("enabled") == "true",
-		"users.registration.mode":                       mode,
-		"users.registration.require_email_verification": r.FormValue("registration_require_email_verification") == "true",
+		"user.enabled":           adminCheckboxValue(r.PostForm["enabled"]),
+		"user.registration.mode": mode,
+		"user.registration.require_email_verification": adminCheckboxValue(r.PostForm["registration_require_email_verification"]),
 	}
 	err := util.UpdateYAMLConfig(h.ConfigPath, updates)
-	redirectAdminForm(w, r, adminPagePath(r, "/users/settings"), "flash.settings_saved", "flash.settings_save_failed", err)
+	if err != nil {
+		h.renderUserSettings(w, r, http.StatusInternalServerError, "errors.common.internal_error")
+		return
+	}
+	redirectAdminForm(w, r, adminPagePath(r, "/users/settings"), "flash.settings_saved", "flash.settings_save_failed", nil)
+}
+
+func adminCheckboxValue(values []string) bool {
+	for _, value := range values {
+		if value == "1" || value == "true" {
+			return true
+		}
+	}
+	return false
 }
 
 // UpdateUserSettings updates user management settings in server.yml
 func (h *AdminUsersHandler) UpdateUserSettings(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Enabled                              bool   `json:"enabled"`
-		RegistrationMode                     string `json:"registration_mode"`
-		RegistrationRequireEmailVerification bool   `json:"registration_require_email_verification"`
+	if mediaType := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0])); mediaType != "application/json" {
+		BadRequest(w, r, "expected JSON body")
+		return
 	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, r, err.Error())
+	var req route.AdminUserSettingsRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
+		return
+	}
+	var trailing interface{}
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		BadRequest(w, r, "request body must contain one JSON object")
 		return
 	}
 
-	// Registration modes per AI.md PART 34: "open" (default) and "private".
+	// Registration modes per AI.md requirements: "open" (default) and "private".
 	// Any other value is rejected so an unsupported mode is never persisted.
 	switch req.RegistrationMode {
 	case "open", "private":
@@ -76,15 +111,15 @@ func (h *AdminUsersHandler) UpdateUserSettings(w http.ResponseWriter, r *http.Re
 
 	// Update server.yml
 	updates := map[string]interface{}{
-		"users.enabled":                                 req.Enabled,
-		"users.registration.mode":                       req.RegistrationMode,
-		"users.registration.require_email_verification": req.RegistrationRequireEmailVerification,
+		"user.enabled":           req.Enabled,
+		"user.registration.mode": req.RegistrationMode,
+		"user.registration.require_email_verification": req.RegistrationRequireEmailVerification,
 	}
 
 	if err := util.UpdateYAMLConfig(h.ConfigPath, updates); err != nil {
-		InternalError(w, r, err.Error())
+		InternalErrorCause(w, r, "save admin user settings", err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+	writeJSON(w, http.StatusOK, route.AdminUserSettingsResponse{OK: true})
 }

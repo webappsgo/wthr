@@ -1,0 +1,10 @@
+{{define "skip_links"}}
+<a href="#main-content" class="skip-link">{{t .lang "aria.skip_to_main"}}</a>
+{{if not .maintenance_shell}}
+{{if .admin_page_css}}
+<a href="#admin-nav" class="skip-link">{{t .lang "admin.skip.nav"}}</a>
+{{else}}
+<a href="#navigation" class="skip-link">{{t .lang "aria.skip_to_nav"}}</a>
+{{end}}
+{{end}}
+{{end}}

@@ -1,4 +1,4 @@
-// Package middleware provides token validation per AI.md PART 11
+// Package middleware provides token validation per AI.md requirements
 package middleware
 
 import (
@@ -14,7 +14,7 @@ import (
 	"github.com/webappsgo/wthr/src/util"
 )
 
-// TokenType represents the type of API token per AI.md PART 11
+// TokenType represents the type of API token per AI.md requirements
 type TokenType int
 
 const (
@@ -33,7 +33,7 @@ const (
 	TokenTypeOrgAgent
 )
 
-// DetectTokenType determines the token type from prefix per AI.md PART 11
+// DetectTokenType determines the token type from prefix per AI.md requirements
 func DetectTokenType(token string) TokenType {
 	// Check compound agent prefixes first (longer prefixes)
 	if strings.HasPrefix(token, model.PrefixAdminAgt) {
@@ -60,7 +60,7 @@ func DetectTokenType(token string) TokenType {
 	return TokenTypeUnknown
 }
 
-// ValidateTokenPrefix validates token has correct prefix per AI.md PART 11
+// ValidateTokenPrefix validates token has correct prefix per AI.md requirements
 func ValidateTokenPrefix(token string) error {
 	tokenType := DetectTokenType(token)
 	if tokenType == TokenTypeUnknown {
@@ -69,12 +69,13 @@ func ValidateTokenPrefix(token string) error {
 	return nil
 }
 
-// TokenAuthMiddleware validates API tokens with proper prefixes per AI.md PART 11
+// TokenAuthMiddleware validates API tokens with proper prefixes per AI.md requirements
 func TokenAuthMiddleware(serverStore, usersStore *database.Store) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			readOnlyProbe := isReadOnlyProbe(r)
 			recordFailure := func() {
-				if isAdminRoute(r.URL.Path) {
+				if !readOnlyProbe && isAdminRoute(r.URL.Path) {
 					recordAnonymousAdminAction(r)
 				}
 			}
@@ -131,7 +132,7 @@ func TokenAuthMiddleware(serverStore, usersStore *database.Store) func(http.Hand
 					rejectInvalidToken(w, r, "Invalid token")
 					return
 				}
-				if model.ShouldUpdateLastUsed(admin.APITokenLastUsedAt, time.Now()) {
+				if !readOnlyProbe && model.ShouldUpdateLastUsed(admin.APITokenLastUsedAt, time.Now()) {
 					if err := adminModel.QueueAPITokenLastUsed(admin.APITokenID); err != nil {
 						util.LogError("Unable to queue admin API token last-used time: %v", err)
 					}
@@ -140,6 +141,18 @@ func TokenAuthMiddleware(serverStore, usersStore *database.Store) func(http.Hand
 				ctx = reqctx.SetValue(ctx, "admin_id", int(admin.ID))
 				ctx = reqctx.SetValue(ctx, "db", serverStore)
 				ctx = reqctx.SetValue(ctx, "auth_type", AuthTypeAdminToken)
+				authenticatedRequest := r.WithContext(ctx)
+				if !enforceMFAEnrollment(w, authenticatedRequest, "admin", admin.ID, usersStore) {
+					return
+				}
+				mustChange, lifecycleErr := model.PasswordChangeRequired(usersStore, "admin", admin.ID, time.Now().UTC())
+				if lifecycleErr != nil {
+					writeAPIError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Service temporarily unavailable")
+					return
+				}
+				if mustChange && BlockForcedPasswordChange(w, authenticatedRequest) {
+					return
+				}
 
 			case TokenTypeUser:
 				// Validate user token (usr_) using new token model
@@ -160,7 +173,7 @@ func TokenAuthMiddleware(serverStore, usersStore *database.Store) func(http.Hand
 					return
 				}
 
-				if model.ShouldUpdateLastUsed(validatedToken.LastUsedAt, time.Now()) {
+				if !readOnlyProbe && model.ShouldUpdateLastUsed(validatedToken.LastUsedAt, time.Now()) {
 					if err := tokenModelV2.QueueLastUsed(validatedToken.ID); err != nil {
 						util.LogError("Unable to queue API token last-used time: %v", err)
 					}
@@ -171,6 +184,13 @@ func TokenAuthMiddleware(serverStore, usersStore *database.Store) func(http.Hand
 				ctx = reqctx.SetValue(ctx, UserIDContextKey, int(user.ID))
 				ctx = reqctx.SetValue(ctx, "token", validatedToken)
 				ctx = reqctx.SetValue(ctx, "auth_type", "user_token")
+				authenticatedRequest := r.WithContext(ctx)
+				if !enforceMFAEnrollment(w, authenticatedRequest, "user", user.ID, usersStore) {
+					return
+				}
+				if blockUserPasswordChange(w, authenticatedRequest, user, usersStore) {
+					return
+				}
 
 			case TokenTypeAdminAgent, TokenTypeUserAgent, TokenTypeOrgAgent, TokenTypeOrg:
 				recordFailure()
@@ -197,15 +217,18 @@ const AuthTypeClusterAPIKey = "cluster_api_key"
 // RequireAdminToken rejects any request that authenticated as something other
 // than a Server Admin. TokenAuthMiddleware accepts both admin (adm_) and user
 // (usr_) tokens, so admin route groups must chain this after it — otherwise a
-// regular user token would reach the admin API. Per AI.md PART 17 the Server
+// regular user token would reach the admin API. Per AI.md requirements the Server
 // Admin is a separate account type from a PART 34 regular user, and PART 11
 // requires least privilege on every admin surface.
 func RequireAdminToken() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			readOnlyProbe := isReadOnlyProbe(r)
 			authType, exists := reqctx.GetValue(r.Context(), "auth_type")
 			if !exists || (authType != AuthTypeAdminToken && authType != AuthTypeClusterAPIKey) {
-				recordAnonymousAdminAction(r)
+				if !readOnlyProbe {
+					recordAnonymousAdminAction(r)
+				}
 				w.Header().Set("WWW-Authenticate", bearerChallenge("FORBIDDEN"))
 				writeAPIError(w, http.StatusForbidden, "FORBIDDEN", "Admin access required")
 				return

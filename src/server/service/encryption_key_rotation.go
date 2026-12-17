@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"time"
 
@@ -43,6 +45,9 @@ var ErrEncryptionKeyUnavailable = errors.New("no encryption key is configured")
 type EncryptionKeyRotator struct {
 	ServerDB *database.Store
 	UsersDB  *database.Store
+	Actor    string
+	Reason   string
+	Source   string
 }
 
 // newEncryptionKey returns a base64-encoded 32-byte key from crypto/rand.
@@ -203,7 +208,7 @@ type reportRow struct {
 }
 
 func (r *EncryptionKeyRotator) loadBackupPassword() (string, error) {
-	return config.ReadSecret("server.backup.encryption_password")
+	return config.ReadBackupEncryptionPassword()
 }
 
 // loadReportRows reads every report that has an AES-sealed body or contact.
@@ -292,7 +297,7 @@ func (r *EncryptionKeyRotator) PendingRows() (int, error) {
 			}
 		}
 	}
-	clusterSecrets, err := r.loadClusterSecretRows()
+	clusterSecrets, err := r.loadClusterSecretRows(nil)
 	if err != nil {
 		return 0, err
 	}
@@ -363,13 +368,19 @@ func (r *EncryptionKeyRotator) rebase(oldKey, newKey string, serverTx *sql.Tx) e
 	if err := r.rebaseBackupPassword(oldKey, newKey); err != nil {
 		return err
 	}
-	return r.rebaseClusterSecrets(oldKey, newKey)
+	return r.rebaseClusterSecretsTx(oldKey, newKey, serverTx)
 }
 
 type clusterSecretCipherRow struct{ key, value string }
 
-func (r *EncryptionKeyRotator) loadClusterSecretRows() ([]clusterSecretCipherRow, error) {
-	rows, err := database.QueryContext(context.Background(), r.ServerDB, database.TimeoutSimpleSelect, `SELECT key, value_enc FROM secrets`)
+func (r *EncryptionKeyRotator) loadClusterSecretRows(tx *sql.Tx) ([]clusterSecretCipherRow, error) {
+	var rows *sql.Rows
+	var err error
+	if tx != nil {
+		rows, err = tx.Query(`SELECT key, value_enc FROM srv_secrets`)
+	} else {
+		rows, err = database.QueryContext(context.Background(), r.ServerDB, database.TimeoutSimpleSelect, `SELECT key, value_enc FROM srv_secrets`)
+	}
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "no such table") || strings.Contains(strings.ToLower(err.Error()), "does not exist") {
 			return nil, nil
@@ -389,11 +400,18 @@ func (r *EncryptionKeyRotator) loadClusterSecretRows() ([]clusterSecretCipherRow
 }
 
 func (r *EncryptionKeyRotator) rebaseClusterSecrets(oldKey, newKey string) error {
-	rows, err := r.loadClusterSecretRows()
+	return r.rebaseClusterSecretsTx(oldKey, newKey, nil)
+}
+
+func (r *EncryptionKeyRotator) rebaseClusterSecretsTx(oldKey, newKey string, tx *sql.Tx) error {
+	rows, err := r.loadClusterSecretRows(tx)
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
+		if row.key == "security.encryption_key_rotation" {
+			continue
+		}
 		body, ok := strings.CutPrefix(row.value, "enc:v1:")
 		if !ok {
 			return fmt.Errorf("cluster secret %q has unsupported ciphertext format", row.key)
@@ -405,7 +423,12 @@ func (r *EncryptionKeyRotator) rebaseClusterSecrets(oldKey, newKey string) error
 		if !changed {
 			continue
 		}
-		if _, err := database.ExecContext(context.Background(), r.ServerDB, database.TimeoutWrite, `UPDATE secrets SET value_enc = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE key = ? AND value_enc = ?`, "enc:v1:"+sealed, row.key, row.value); err != nil {
+		query := `UPDATE srv_secrets SET value_enc = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP WHERE key = ? AND value_enc = ?`
+		if tx != nil {
+			if _, err := tx.Exec(query, "enc:v1:"+sealed, row.key, row.value); err != nil {
+				return err
+			}
+		} else if _, err := database.ExecContext(context.Background(), r.ServerDB, database.TimeoutWrite, query, "enc:v1:"+sealed, row.key, row.value); err != nil {
 			return err
 		}
 	}
@@ -450,13 +473,13 @@ func (r *EncryptionKeyRotator) rebaseBackupPassword(oldKey, newKey string) error
 	if err != nil || !changed {
 		return err
 	}
-	if err := config.WriteSecret("server.backup.encryption_password", updated); err != nil {
+	if err := config.WriteBackupEncryptionPassword(updated); err != nil {
 		return err
 	}
 	return nil
 }
 
-// rebaseDNSCredentials re-encrypts the dns-01 credentials in secrets.yml (AI.md PART 15 "Key
+// rebaseDNSCredentials re-encrypts the dns-01 credentials in secrets.yml (AI.md requirements "Key
 // rotation") and rewrites the file atomically when any value changed.
 func rebaseDNSCredentials(oldKey, newKey string) error {
 	cfg := config.GetGlobalConfig()
@@ -470,7 +493,11 @@ func rebaseDNSCredentials(oldKey, newKey string) error {
 	if !changed {
 		return nil
 	}
-	return config.SaveConfig(cfg)
+	values := make(map[string]string, len(cfg.Server.SSL.LetsEncrypt.DNSCredentials))
+	for name, value := range cfg.Server.SSL.LetsEncrypt.DNSCredentials {
+		values["server.ssl.letsencrypt.dns_credentials."+name] = value
+	}
+	return config.WriteSecretValues(values)
 }
 
 // rebaseTwoFactorBatch re-encrypts one batch of two-factor secrets in one transaction.
@@ -560,8 +587,9 @@ func (r *EncryptionKeyRotator) Rotate() error {
 		return errors.New("server database is unavailable")
 	}
 	store := secret.NewStore(r.ServerDB)
-	return store.WithRotationLock("server.security.encryption_key", func(tx *sql.Tx) error {
-		oldKey, cfg, err := currentEncryptionKey()
+	var oldKey, newKey string
+	if err := store.WithRotationLock("server.security.encryption_key", func(tx *sql.Tx) error {
+		currentKey, cfg, err := currentEncryptionKey()
 		if err != nil {
 			return err
 		}
@@ -579,9 +607,13 @@ func (r *EncryptionKeyRotator) Rotate() error {
 			return readErr
 		}
 
-		newKey, err := newEncryptionKey()
+		newKey, err = newEncryptionKey()
 		if err != nil {
 			return err
+		}
+		oldKey = currentKey
+		if err := config.StageEncryptionKeyRotation(newKey, cfg.Server.Security.EncryptionKeyVersion+1); err != nil {
+			return fmt.Errorf("stage new encryption key: %w", err)
 		}
 		wrapped, err := util.EncryptAtRest(newKey, oldKey)
 		if err != nil {
@@ -593,22 +625,60 @@ func (r *EncryptionKeyRotator) Rotate() error {
 		if err := writeEncryptionRotationRow(tx, encryptionKeyUntilRow, time.Now().UTC().Add(EncryptionKeyGrace).Format(time.RFC3339)); err != nil {
 			return err
 		}
-
-		previousVersion := cfg.Server.Security.EncryptionKeyVersion
-		cfg.Server.Security.EncryptionKey = newKey
-		cfg.Server.Security.EncryptionKeyVersion = previousVersion + 1
-		if err := config.SaveConfig(cfg); err != nil {
-			cfg.Server.Security.EncryptionKey = oldKey
-			cfg.Server.Security.EncryptionKeyVersion = previousVersion
-			return fmt.Errorf("saving the new encryption key: %w", err)
+		intent := secret.RotationIntent{Name: "encryption_key", Actor: r.Actor, Reason: r.Reason, Source: r.Source, StartedAt: time.Now().UTC().Format(time.RFC3339), Event: "security.encryption_key_rotated"}
+		if intent.Actor == "" {
+			intent.Actor = "local"
 		}
-		if err := r.rebase(oldKey, newKey, tx); err != nil {
-			cfg.Server.Security.EncryptionKey = oldKey
-			cfg.Server.Security.EncryptionKeyVersion = previousVersion
+		if intent.Reason == "" {
+			intent.Reason = "encryption key rotation"
+		}
+		if intent.Source == "" {
+			intent.Source = "local"
+		}
+		intentValue, err := json.Marshal(intent)
+		if err != nil {
 			return err
 		}
+		if err := writeEncryptionRotationRow(tx, "encryption_key_rotation_audit", string(intentValue)); err != nil {
+			return err
+		}
+		if r.ServerDB.IsClusterPrimary() {
+			nodeID := strings.TrimSpace(cfg.Server.Cluster.NodeID)
+			if nodeID == "" {
+				nodeID = "local"
+			}
+			if err := writeClusterEncryptionKeyRotationTx(tx, oldKey, newKey, cfg.Server.Security.EncryptionKeyVersion+1, nodeID); err != nil {
+				return err
+			}
+		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	if err := config.PromoteStagedEncryptionKeyRotation(); err != nil {
+		return fmt.Errorf("promote staged encryption key: %w", err)
+	}
+	updatedConfig, err := config.LoadConfig()
+	if err != nil {
+		return fmt.Errorf("reload promoted encryption key: %w", err)
+	}
+	config.SetGlobalConfig(updatedConfig)
+	if err := r.rebase(oldKey, newKey, nil); err != nil {
+		return fmt.Errorf("rebase encrypted values: %w", err)
+	}
+	return store.CompleteRotationAudit("encryption_key", "security.encryption_key_rotated")
+}
+
+func writeClusterEncryptionKeyRotationTx(tx *sql.Tx, oldKey, newKey string, version int, nodeID string) error {
+	sealedNext, err := util.EncryptAtRest(oldKey, newKey)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO srv_secrets (key,value_enc,version,updated_at,updated_by) VALUES (?,?,?,CURRENT_TIMESTAMP,?) ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc, version=excluded.version, updated_at=CURRENT_TIMESTAMP, updated_by=excluded.updated_by`, "security.encryption_key_rotation", "enc:v1:"+sealedNext, version, nodeID)
+	if err != nil {
+		return fmt.Errorf("publish staged encryption key to cluster: %w", err)
+	}
+	return nil
 }
 
 func writeEncryptionRotationRow(tx *sql.Tx, name, value string) error {
@@ -624,11 +694,67 @@ func (r *EncryptionKeyRotator) FinishUnfinishedRebase() error {
 	if err != nil {
 		return nil
 	}
+	staged, _, stagedErr := config.ReadStagedEncryptionKeyRotation()
+	if stagedErr != nil && !errors.Is(stagedErr, os.ErrNotExist) {
+		return fmt.Errorf("read staged encryption key: %w", stagedErr)
+	}
+	if stagedErr == nil {
+		if staged == current {
+			if err := config.PromoteStagedEncryptionKeyRotation(); err != nil {
+				return err
+			}
+		} else {
+			wrapped, err := util.EncryptAtRest(staged, current)
+			if err != nil {
+				return err
+			}
+			store := secret.NewStore(r.ServerDB)
+			if err := store.WithRotationLock("server.security.encryption_key", func(tx *sql.Tx) error {
+				var existing string
+				err := tx.QueryRow(`SELECT value FROM app_secrets WHERE name = ?`, encryptionKeyPreviousRow).Scan(&existing)
+				if err == nil {
+					return nil
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				intent := secret.RotationIntent{Name: "encryption_key", Actor: "local", Reason: "recovered staged encryption key rotation", Source: "local", StartedAt: time.Now().UTC().Format(time.RFC3339), Event: "security.encryption_key_rotated"}
+				intentData, err := json.Marshal(intent)
+				if err != nil {
+					return err
+				}
+				if err := writeEncryptionRotationRow(tx, encryptionKeyPreviousRow, wrapped); err != nil {
+					return err
+				}
+				if err := writeEncryptionRotationRow(tx, encryptionKeyUntilRow, time.Now().UTC().Add(EncryptionKeyGrace).Format(time.RFC3339)); err != nil {
+					return err
+				}
+				if err := writeEncryptionRotationRow(tx, "encryption_key_rotation_audit", string(intentData)); err != nil {
+					return err
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := config.PromoteStagedEncryptionKeyRotation(); err != nil {
+				return err
+			}
+			updatedConfig, err := config.LoadConfig()
+			if err != nil {
+				return fmt.Errorf("reload recovered encryption key: %w", err)
+			}
+			config.SetGlobalConfig(updatedConfig)
+		}
+		current = staged
+	}
 	previous := r.PreviousKey()
 	if previous == "" {
 		return nil
 	}
-	return r.Rebase(previous, current)
+	if err := r.Rebase(previous, current); err != nil {
+		return err
+	}
+	return secret.NewStore(r.ServerDB).CompleteRotationAudit("encryption_key", "security.encryption_key_rotated", true)
 }
 
 // RetireExpired deletes the previous-key rows once their grace period has passed. A row that

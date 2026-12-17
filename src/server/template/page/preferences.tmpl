@@ -1,8 +1,5 @@
-{{template "head" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-
-<main id="main-content" class="site-main">
   <div class="container container-md">
     <header class="page-header">
       <h1 class="page-title">{{t .lang "preferences.heading"}}</h1>
@@ -13,7 +10,7 @@
     <p class="alert alert-info" role="status" aria-live="polite">{{t .lang "privacy.gpc_notice"}}</p>
     {{end}}
 
-    <form action="/server/preferences" method="post" class="preferences-form">
+    <form action="{{path "/server/preferences"}}" method="post" class="preferences-form">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       <input type="hidden" name="consent_form" value="1">
 
@@ -100,7 +97,7 @@
 
       <div class="form-actions">
         <button type="submit" class="btn btn-primary">{{t .lang "preferences.save"}}</button>
-        <a class="btn btn-secondary" href="{{.cancel_url}}">{{t .lang "preferences.cancel"}}</a>
+        <a class="btn btn-secondary" href="{{path .cancel_url}}">{{t .lang "preferences.cancel"}}</a>
         <div class="button-group">
           <button type="button" class="btn btn-danger" popovertarget="preferences-reset-popover">{{t .lang "preferences.reset"}}</button>
           <div id="preferences-reset-popover" class="modal" popover>
@@ -121,18 +118,10 @@
       <h2 id="more-preferences">{{t .lang "preferences.more_heading"}}</h2>
       <ul class="hub-list">
         {{range .preferences_pages}}
-        <li class="hub-item">
-          <a class="hub-link" href="{{.Path}}">
-            <span class="hub-title">{{t $.lang .TitleKey}}</span>
-            <span class="hub-desc">{{t $.lang .DescKey}}</span>
-          </a>
-        </li>
+        {{template "hub_link" (dict "Path" .Path "Title" (t $.lang .TitleKey) "Description" (t $.lang .DescKey))}}
         {{end}}
       </ul>
     </section>
   </div>
-</main>
 
-{{template "nav-panel" .}}
-
-{{template "footer" .}}
+{{end}}

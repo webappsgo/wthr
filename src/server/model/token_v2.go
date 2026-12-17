@@ -1,4 +1,4 @@
-// Package models provides token management per TEMPLATE.md PART 11
+// Package models provides token management per AI.md requirements
 package model
 
 import (
@@ -14,40 +14,53 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 )
 
-// Token represents an API token per TEMPLATE.md PART 11
+// Token represents an API token per AI.md requirements
 type Token struct {
-	ID          int64      `json:"id"`
-	OwnerType   string     `json:"owner_type"` // 'admin', 'user', 'org'
-	OwnerID     int64      `json:"owner_id"`
-	Name        string     `json:"name"`
-	TokenHash   string     `json:"-"`            // Never expose hash
-	TokenPrefix string     `json:"token_prefix"` // First 8 chars for display
-	TokenLast4  string     `json:"-"`
-	TokenMasked string     `json:"token_masked"`
-	Scope       string     `json:"scope"` // 'global', 'read-write', 'read'
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
-	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ID           int64      `json:"id"`
+	OwnerType    string     `json:"owner_type"` // 'admin', 'user', 'org'
+	OwnerID      int64      `json:"owner_id"`
+	Name         string     `json:"name"`
+	IsLoginToken bool       `json:"is_login_token,omitempty"`
+	TokenHash    string     `json:"-"`            // Never expose hash
+	TokenPrefix  string     `json:"token_prefix"` // First 8 chars for display
+	TokenLast4   string     `json:"-"`
+	TokenMasked  string     `json:"token_masked"`
+	Scope        string     `json:"scope"` // 'global', 'read-write', 'read'
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	LastUsedAt   *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
 
 	// Only populated on creation, never stored
 	Token string `json:"token,omitempty"`
 }
 
-// TokenScope types per TEMPLATE.md PART 11
+// TokenScope types per AI.md requirements
 const (
 	ScopeGlobal    = "global"     // All permissions owner has
 	ScopeReadWrite = "read-write" // Read and write, no delete/admin
 	ScopeRead      = "read"       // Read-only
 )
 
-// Owner types per TEMPLATE.md PART 11
+const loginTokenStoragePrefix = "login:"
+
+func isLoginTokenName(name string) bool {
+	return name == "login" || strings.HasPrefix(name, loginTokenStoragePrefix)
+}
+
+// IsLoginTokenStorageName identifies API login-token rows without exposing the
+// uniqueness suffix used only in the tokens table.
+func IsLoginTokenStorageName(name string) bool {
+	return isLoginTokenName(name)
+}
+
+// Owner types per AI.md requirements
 const (
 	OwnerTypeAdmin = "admin"
 	OwnerTypeUser  = "user"
 	OwnerTypeOrg   = "org"
 )
 
-// Token prefixes per TEMPLATE.md PART 11 (NON-NEGOTIABLE)
+// Token prefixes per AI.md requirements (NON-NEGOTIABLE)
 const (
 	PrefixAdmin    = "adm_"
 	PrefixUser     = "usr_"
@@ -57,7 +70,7 @@ const (
 	PrefixOrgAgt   = "org_agt_"
 )
 
-// Expiration options per TEMPLATE.md PART 11
+// Expiration options per AI.md requirements
 var ExpirationOptions = map[string]time.Duration{
 	"never":   0, // NULL in database
 	"7days":   7 * 24 * time.Hour,
@@ -67,7 +80,7 @@ var ExpirationOptions = map[string]time.Duration{
 	// "custom" - user picks date from calendar
 }
 
-// GenerateTokenWithPrefix generates a token with proper prefix per TEMPLATE.md PART 11
+// GenerateTokenWithPrefix generates a token with proper prefix per AI.md requirements
 // Format: {prefix}_{random_32_alphanumeric}
 func GenerateTokenWithPrefix(prefix string) (string, error) {
 	// Generate 32 alphanumeric characters (using hex for simplicity)
@@ -80,13 +93,13 @@ func GenerateTokenWithPrefix(prefix string) (string, error) {
 	return prefix + random, nil
 }
 
-// HashToken creates SHA-256 hash per TEMPLATE.md PART 11
+// HashToken creates SHA-256 hash per AI.md requirements
 func HashToken(token string) string {
 	hash := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(hash[:])
 }
 
-// GetTokenPrefix returns first 8 chars for display per TEMPLATE.md PART 11
+// GetTokenPrefix returns first 8 chars for display per AI.md requirements
 // Example: "adm_a1b2"
 func GetTokenPrefix(token string) string {
 	if len(token) < 8 {
@@ -167,7 +180,7 @@ func ValidateTokenFormat(token string) error {
 	return nil
 }
 
-// TokenModelV2 handles token database operations per TEMPLATE.md PART 11
+// TokenModelV2 handles token database operations per AI.md requirements
 type TokenModelV2 struct {
 	Store  *database.Store
 	testDB *sql.DB
@@ -187,14 +200,14 @@ func (m *TokenModelV2) getDB() *database.Store {
 	return database.GetUsersStore()
 }
 
-// CreateToken creates a new token per TEMPLATE.md PART 11
+// CreateToken creates a new token per AI.md requirements
 func (m *TokenModelV2) CreateToken(ownerType string, ownerID int64, name, scope string, expiration time.Duration) (*Token, error) {
 	// Validate owner type
 	if ownerType != OwnerTypeAdmin && ownerType != OwnerTypeUser && ownerType != OwnerTypeOrg {
 		return nil, fmt.Errorf("invalid owner type: %s", ownerType)
 	}
 
-	// Organizations are not adopted by this project (AI.md PART 35), so only admin
+	// Organizations are not adopted by this project (AI.md requirements), so only admin
 	// and user tokens are stored
 	if ownerType == OwnerTypeOrg {
 		return nil, fmt.Errorf("owner type %s is not supported", ownerType)
@@ -223,10 +236,15 @@ func (m *TokenModelV2) CreateToken(ownerType string, ownerID int64, name, scope 
 	}
 
 	// Insert into database
+	storedName := name
+	isLoginToken := name == "login"
+	if isLoginToken {
+		storedName = loginTokenStoragePrefix + tokenHash
+	}
 	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
 		INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, expires_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, ownerType, ownerID, name, tokenHash, tokenPrefix, tokenLast4, scope, expiresAt, time.Now())
+	`, ownerType, ownerID, storedName, tokenHash, tokenPrefix, tokenLast4, scope, expiresAt, time.Now())
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to insert token: %w", err)
@@ -239,22 +257,23 @@ func (m *TokenModelV2) CreateToken(ownerType string, ownerID int64, name, scope 
 
 	// Return token with full token value (only shown once)
 	return &Token{
-		ID:          id,
-		OwnerType:   ownerType,
-		OwnerID:     ownerID,
-		Name:        name,
-		TokenHash:   tokenHash,
-		TokenPrefix: tokenPrefix,
-		TokenLast4:  tokenLast4,
-		TokenMasked: MaskToken(tokenPrefix, tokenLast4),
-		Scope:       scope,
-		ExpiresAt:   expiresAt,
-		CreatedAt:   time.Now(),
-		Token:       fullToken, // Only returned on creation
+		ID:           id,
+		OwnerType:    ownerType,
+		OwnerID:      ownerID,
+		Name:         name,
+		IsLoginToken: isLoginToken,
+		TokenHash:    tokenHash,
+		TokenPrefix:  tokenPrefix,
+		TokenLast4:   tokenLast4,
+		TokenMasked:  MaskToken(tokenPrefix, tokenLast4),
+		Scope:        scope,
+		ExpiresAt:    expiresAt,
+		CreatedAt:    time.Now(),
+		Token:        fullToken, // Only returned on creation
 	}, nil
 }
 
-// ValidateToken validates a token and returns token info per TEMPLATE.md PART 11
+// ValidateToken validates a token and returns token info per AI.md requirements
 func (m *TokenModelV2) ValidateToken(token string) (*Token, error) {
 	// Validate format
 	if err := ValidateTokenFormat(token); err != nil {
@@ -288,7 +307,11 @@ func (m *TokenModelV2) ValidateToken(token string) (*Token, error) {
 		return nil, fmt.Errorf("database error: %w", err)
 	}
 
+	t.IsLoginToken = isLoginTokenName(name.String)
 	t.Name = name.String
+	if t.IsLoginToken {
+		t.Name = "login"
+	}
 	t.Scope = scopes.String
 	t.TokenMasked = MaskToken(t.TokenPrefix, t.TokenLast4)
 
@@ -328,7 +351,7 @@ func (m *TokenModelV2) QueueLastUsed(tokenID int64) error {
 	return database.QueueHotCounterUpdate(db, fmt.Sprintf("token:%d", tokenID), query, sqlTimestamp(time.Now()), tokenID)
 }
 
-// ListTokens lists all tokens for an owner per TEMPLATE.md PART 11
+// ListTokens lists all tokens for an owner per AI.md requirements
 func (m *TokenModelV2) ListTokens(ownerType string, ownerID int64) ([]*Token, error) {
 	if ownerType != OwnerTypeUser && ownerType != OwnerTypeAdmin {
 		return nil, fmt.Errorf("owner type %s is not supported", ownerType)
@@ -363,7 +386,11 @@ func (m *TokenModelV2) ListTokens(ownerType string, ownerID int64) ([]*Token, er
 		}
 
 		t.OwnerType = ownerType
+		t.IsLoginToken = isLoginTokenName(name.String)
 		t.Name = name.String
+		if t.IsLoginToken {
+			t.Name = "login"
+		}
 		t.Scope = scopes.String
 		t.TokenMasked = MaskToken(t.TokenPrefix, t.TokenLast4)
 
@@ -380,7 +407,7 @@ func (m *TokenModelV2) ListTokens(ownerType string, ownerID int64) ([]*Token, er
 	return tokens, nil
 }
 
-// DeleteToken deletes a token per TEMPLATE.md PART 11
+// DeleteToken deletes a token per AI.md requirements
 func (m *TokenModelV2) DeleteToken(id int64, ownerType string, ownerID int64) error {
 	if ownerType != OwnerTypeUser && ownerType != OwnerTypeAdmin {
 		return fmt.Errorf("owner type %s is not supported", ownerType)
@@ -407,7 +434,32 @@ func (m *TokenModelV2) DeleteToken(id int64, ownerType string, ownerID int64) er
 	return nil
 }
 
-// RotateToken generates a new token value while keeping settings per TEMPLATE.md PART 11
+// DeleteTokenByValue revokes a one-time login token without exposing its ID in
+// the public login response.
+func (m *TokenModelV2) DeleteTokenByValue(value, ownerType string, ownerID int64) error {
+	if ownerType != OwnerTypeUser && ownerType != OwnerTypeAdmin {
+		return fmt.Errorf("owner type %s is not supported", ownerType)
+	}
+	if strings.TrimSpace(value) == "" || ownerID <= 0 {
+		return fmt.Errorf("invalid token owner or value")
+	}
+	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
+		DELETE FROM tokens WHERE token_hash = ? AND owner_type = ? AND owner_id = ?
+	`, HashToken(value), ownerType, ownerID)
+	if err != nil {
+		return fmt.Errorf("delete login token: %w", err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check deleted login token: %w", err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("token not found or access denied")
+	}
+	return nil
+}
+
+// RotateToken generates a new token value while keeping settings per AI.md requirements
 func (m *TokenModelV2) RotateToken(id int64, ownerType string, ownerID int64) (*Token, error) {
 	if ownerType != OwnerTypeUser && ownerType != OwnerTypeAdmin {
 		return nil, fmt.Errorf("owner type %s is not supported", ownerType)
@@ -458,7 +510,11 @@ func (m *TokenModelV2) RotateToken(id int64, ownerType string, ownerID int64) (*
 		return nil, err
 	}
 	existing.OwnerType = ownerType
+	existing.IsLoginToken = isLoginTokenName(name.String)
 	existing.Name = name.String
+	if existing.IsLoginToken {
+		existing.Name = "login"
+	}
 	existing.Scope = scopes.String
 
 	// Return updated token with full token value
@@ -476,7 +532,7 @@ func (m *TokenModelV2) RotateToken(id int64, ownerType string, ownerID int64) (*
 	return &existing, nil
 }
 
-// ownerTokenPrefix returns the token prefix for an owner type (AI.md PART 11):
+// ownerTokenPrefix returns the token prefix for an owner type (AI.md requirements):
 // adm_ for admins, usr_ for users.
 func ownerTokenPrefix(ownerType string) string {
 	if ownerType == OwnerTypeAdmin {

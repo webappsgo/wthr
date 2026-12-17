@@ -4,11 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
+	"errors"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,10 +18,9 @@ import (
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
-	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
-	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -39,15 +38,34 @@ func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, users)
+	items := make(route.AdminUserListResponse, 0, len(users))
+	for _, user := range users {
+		items = append(items, route.AdminUserListItem{
+			ID: user.ID, Username: user.Username, DisplayName: user.DisplayName, Email: util.MaskEmail(user.Email),
+			AccountStatus: user.AccountStatus, IsActive: user.IsActive, IsBanned: user.IsBanned,
+			Role: user.Role, TwoFactorEnabled: user.TwoFactorEnabled, AvatarURL: user.AvatarURL,
+			Bio: user.Bio, CreatedAt: user.CreatedAt, UpdatedAt: user.UpdatedAt, LastLoginAt: user.LastLoginAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, items)
 }
 
+// CreateUser creates a passwordless pending regular-user account and returns
+// an activation link once for email delivery or manual sharing.
+// @Summary Create a passwordless user account
+// @Description Creates a pending account and a single-use 24-hour activation link. Sends the link when SMTP is enabled; otherwise returns it for manual delivery. The admin never sets the password.
+// @Tags Admin Users
+// @Accept json
+// @Produce json
+// @Param body body map[string]interface{} true "Username, email, and optional regular-user role"
+// @Success 201 {object} map[string]interface{} "Pending activation and delivery status"
+// @Failure 400 {object} map[string]interface{} "Invalid account details"
+// @Failure 409 {object} map[string]interface{} "Username or email already exists"
+// @Router /api/v1/server/{admin_path}/users [post]
 func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username string `json:"username"`
-		Email    string `json:"email"`
-		Role     string `json:"role"`
-	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	var req route.AdminCreateUserRequest
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil {
@@ -55,41 +73,53 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Normalize username first (per AI.md PART 22: validation accepts lowercase only)
+	// Normalize username first (per AI.md requirements: validation accepts lowercase only)
 	username := util.NormalizeUsername(req.Username)
 
 	// Validate username
 	if err := util.ValidateUsername(username); err != nil {
-		BadRequest(w, r, err.Error())
+		BadRequest(w, r, Translate(r, "errors.admin.admins.invalid_username"))
 		return
 	}
 	email := util.NormalizeEmail(req.Email)
 	if err := util.ValidateEmail(email); err != nil {
-		BadRequest(w, r, err.Error())
+		BadRequest(w, r, Translate(r, "errors.admin.admins.invalid_email"))
 		return
 	}
 	if err := util.ValidateEmailWithBlocklist(email); err != nil {
-		BadRequest(w, r, err.Error())
+		BadRequest(w, r, Translate(r, "errors.admin.admins.invalid_email"))
 		return
 	}
 	role := strings.TrimSpace(req.Role)
 	if role == "" {
 		role = "user"
 	}
-	if role != "admin" && role != "moderator" && role != "user" {
-		BadRequest(w, r, "invalid user role")
+	normalizedRole, roleErr := model.NormalizeRoleName(role)
+	if roleErr != nil {
+		BadRequest(w, r, Translate(r, "errors.admin.users.invalid_role"))
+		return
+	}
+	role = normalizedRole
+	switch role {
+	case "admin", "moderator", "user":
+	default:
+		BadRequest(w, r, Translate(r, "errors.admin.users.invalid_role"))
+		return
+	}
+	if _, roleErr = (&model.RoleModel{Store: h.DB}).IDByName(role); roleErr != nil {
+		BadRequest(w, r, Translate(r, "errors.admin.users.role_not_found"))
 		return
 	}
 	origin, err := directActivationOrigin(r)
 	if err != nil {
-		RespondError(w, r, http.StatusServiceUnavailable, "PUBLIC_ORIGIN_REQUIRED", "A valid public origin is required to create an activation link")
+		RespondError(w, r, http.StatusServiceUnavailable, "PUBLIC_ORIGIN_REQUIRED", Translate(r, "errors.admin.users.public_origin_required"))
 		return
 	}
 	userModel := &model.UserModel{Store: h.DB}
 	userID, token, err := userModel.CreatePendingActivationAccount(username, email, role)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") || strings.Contains(strings.ToLower(err.Error()), "duplicate") {
-			Conflict(w, r, "username or email already exists")
+			Conflict(w, r, Translate(r, "errors.admin.users.username_or_email_exists"))
 			return
 		}
 		InternalError(w, r, Translate(r, "errors.admin.core.failed_to_create_user"))
@@ -110,114 +140,14 @@ func (h *AdminHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		delivery = "sent"
 		activationLink = nil
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"id": userID, "username": username, "email": util.MaskEmail(email),
-		"status": "pending_activation", "activation_url": activationLink, "delivery": delivery,
+	var activationURLValue *string
+	if value, ok := activationLink.(string); ok {
+		activationURLValue = &value
+	}
+	writeJSON(w, http.StatusCreated, route.AdminCreateUserResponse{
+		ID: userID, Username: username, Email: util.MaskEmail(email),
+		Status: "pending_activation", ActivationURL: activationURLValue, Delivery: delivery,
 	})
-}
-
-func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		BadRequest(w, r, Translate(r, "errors.admin.core.invalid_user_id"))
-		return
-	}
-
-	// Prevent modifying your own account
-	currentUser, ok := middleware.GetCurrentUser(r)
-	if !ok || currentUser == nil {
-		Unauthorized(w, r, Translate(r, "errors.admin.admins.not_authenticated"))
-		return
-	}
-	if currentUser.ID == id {
-		Forbidden(w, r, Translate(r, "errors.admin.core.cannot_modify_your_own_account_credentials"))
-		return
-	}
-
-	var req struct {
-		Username string `json:"username"`
-		Email    string `json:"email"`
-		Role     string `json:"role"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, r, err.Error())
-		return
-	}
-
-	// Normalize username first (per AI.md PART 22: validation accepts lowercase only)
-	username := util.NormalizeUsername(req.Username)
-
-	// Validate username
-	if err := util.ValidateUsername(username); err != nil {
-		BadRequest(w, r, err.Error())
-		return
-	}
-
-	userModel := &model.UserModel{Store: h.DB}
-	if err := userModel.UpdateUserProfile(id, username, req.Email, req.Role); err != nil {
-		InternalError(w, r, Translate(r, "errors.admin.core.failed_to_update_user"))
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{"message": Translate(r, "success.admin.core.user_updated_successfully")})
-}
-
-func (h *AdminHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		BadRequest(w, r, Translate(r, "errors.admin.core.invalid_user_id"))
-		return
-	}
-
-	// Prevent deleting yourself
-	currentUser, ok := middleware.GetCurrentUser(r)
-	if !ok || currentUser == nil {
-		Unauthorized(w, r, Translate(r, "errors.admin.admins.not_authenticated"))
-		return
-	}
-	if currentUser.ID == id {
-		BadRequest(w, r, Translate(r, "errors.admin.admins.cannot_delete_your_own_account"))
-		return
-	}
-
-	userModel := &model.UserModel{Store: h.DB}
-	if err := userModel.DeleteUserAccount(id); err != nil {
-		InternalError(w, r, Translate(r, "errors.admin.core.failed_to_delete_user"))
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{"message": Translate(r, "success.admin.core.user_deleted_successfully")})
-}
-
-func (h *AdminHandler) UpdateUserPassword(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		BadRequest(w, r, Translate(r, "errors.admin.core.invalid_user_id"))
-		return
-	}
-
-	var req struct {
-		Password string `json:"password"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, r, err.Error())
-		return
-	}
-
-	if len(req.Password) < 8 {
-		BadRequest(w, r, Translate(r, "errors.admin.core.password_must_be_at_least_8_characters"))
-		return
-	}
-
-	userModel := &model.UserModel{Store: h.DB}
-	if err := userModel.UpdatePassword(id, req.Password); err != nil {
-		InternalError(w, r, Translate(r, "errors.admin.core.failed_to_update_password"))
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{"message": Translate(r, "success.admin.core.password_updated_successfully")})
 }
 
 // Settings Management APIs
@@ -228,7 +158,11 @@ func (h *AdminHandler) ListSettings(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, r, Translate(r, "errors.admin.core.failed_to_fetch_settings"))
 		return
 	}
-	writeJSON(w, http.StatusOK, settings)
+	response := make([]route.AdminSettingResponse, 0, len(settings))
+	for _, setting := range settings {
+		response = append(response, adminSettingResponse(setting))
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (h *AdminHandler) GetSetting(w http.ResponseWriter, r *http.Request) {
@@ -244,18 +178,15 @@ func (h *AdminHandler) GetSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, setting)
+	writeJSON(w, http.StatusOK, adminSettingResponse(setting))
 }
 
 func (h *AdminHandler) UpdateSetting(w http.ResponseWriter, r *http.Request) {
 	key := chi.URLParam(r, "key")
 
-	var req struct {
-		Value string `json:"value"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, r, err.Error())
+	var req route.AdminSettingUpdateRequest
+	if err := decodeAdminSettingUpdate(w, r, &req); err != nil {
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
 		return
 	}
 
@@ -271,197 +202,159 @@ func (h *AdminHandler) UpdateSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{"message": Translate(r, "success.admin.core.setting_updated_successfully")})
-}
-
-// API Token Management APIs
-
-func (h *AdminHandler) ListTokens(w http.ResponseWriter, r *http.Request) {
-	userID := r.URL.Query().Get("user_id")
-
-	var rows *sql.Rows
-	var err error
-
-	if userID != "" {
-		uid, _ := strconv.Atoi(userID)
-		tokenModel := &model.TokenModel{Store: h.DB}
-		tokens, err := tokenModel.GetByUserID(uid)
-		if err != nil {
-			InternalError(w, r, Translate(r, "errors.admin.core.failed_to_fetch_tokens"))
-			return
-		}
-		writeJSON(w, http.StatusOK, tokens)
-		return
-	}
-
-	// Get all tokens for admin view - tokens lives in users.db (real UsersSchema)
-	rows, err = database.QueryContext(context.Background(), database.GetUsersStore(), database.TimeoutComplexSelect, `
-		SELECT t.id, t.owner_id, u.email, t.name, t.token_prefix, t.token_last4, t.created_at, t.last_used_at, t.expires_at
-		FROM tokens t
-		LEFT JOIN users u ON t.owner_id = u.id
-		WHERE t.owner_type = 'user'
-		ORDER BY t.created_at DESC
-	`)
-	if err != nil {
-		InternalError(w, r, Translate(r, "errors.admin.core.failed_to_fetch_tokens"))
-		return
-	}
-	defer func() {
-		if err := rows.Close(); err != nil {
-			log.Printf("WARNING: failed to close admin token rows: %v", err)
-		}
-	}()
-
-	// Timestamp columns are scanned as raw driver values and parsed with
-	// dbtime rather than scanned straight into time.Time/sql.NullTime: rows
-	// written as canonical UTC text and rows written by the driver's
-	// local-zone time.Time.String() layout coexist on disk, and a direct
-	// time.Time scan fails on whichever layout the driver does not recognise,
-	// which previously dropped the whole token row from the listing.
-	var tokens []map[string]interface{}
-	for rows.Next() {
-		var id, ownerID int
-		var name, tokenPrefix, tokenLast4 string
-		// email comes from a LEFT JOIN and is NULL when the owning account row
-		// is missing, so it cannot be scanned into a plain string.
-		var email sql.NullString
-		var storedCreatedAt, storedLastUsedAt, storedExpiresAt interface{}
-
-		if err := rows.Scan(&id, &ownerID, &email, &name, &tokenPrefix, &tokenLast4, &storedCreatedAt, &storedLastUsedAt, &storedExpiresAt); err != nil {
-			InternalError(w, r, Translate(r, "errors.admin.core.failed_to_fetch_tokens"))
-			return
-		}
-
-		token := map[string]interface{}{
-			"id":           id,
-			"user_id":      ownerID,
-			"user_email":   email.String,
-			"name":         name,
-			"token_prefix": tokenPrefix,
-			"token_masked": model.MaskToken(tokenPrefix, tokenLast4),
-		}
-
-		if createdAt, ok := dbtime.ParseStoredTimestamp(storedCreatedAt); ok {
-			token["created_at"] = createdAt
-		}
-		if lastUsedAt, ok := dbtime.ParseStoredTimestamp(storedLastUsedAt); ok {
-			token["last_used_at"] = lastUsedAt
-		}
-		if expiresAt, ok := dbtime.ParseStoredTimestamp(storedExpiresAt); ok {
-			token["expires_at"] = expiresAt
-		}
-
-		tokens = append(tokens, token)
-	}
-	if err := rows.Err(); err != nil {
-		InternalError(w, r, Translate(r, "errors.admin.core.failed_to_fetch_tokens"))
-		return
-	}
-
-	writeJSON(w, http.StatusOK, tokens)
-}
-
-func (h *AdminHandler) GenerateToken(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		UserID int    `json:"user_id"`
-		Name   string `json:"name"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, r, err.Error())
-		return
-	}
-
-	if req.UserID == 0 || req.Name == "" {
-		BadRequest(w, r, Translate(r, "errors.admin.core.user_id_and_name_are_required"))
-		return
-	}
-
-	tokenModel := &model.TokenModel{Store: h.DB}
-	token, err := tokenModel.CreateAPIToken(req.UserID, req.Name)
-	if err != nil {
-		InternalError(w, r, Translate(r, "errors.admin.core.failed_to_generate_token"))
-		return
-	}
-
-	writeJSON(w, http.StatusCreated, map[string]interface{}{
-		"message": Translate(r, "success.admin.core.token_generated_successfully"),
-		"token":   token,
+	writeJSON(w, http.StatusOK, route.AdminSettingUpdateResponse{
+		Message: Translate(r, "success.admin.core.setting_updated_successfully"),
 	})
 }
 
-func (h *AdminHandler) RevokeToken(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(chi.URLParam(r, "id"))
-	if err != nil {
-		BadRequest(w, r, Translate(r, "errors.admin.core.invalid_token_id"))
-		return
+func adminSettingResponse(setting *model.Setting) route.AdminSettingResponse {
+	value := setting.Value
+	if config.CanonicalConfigOwner(setting.Key) == "secrets.yml" {
+		value = ""
 	}
-
-	tokenModel := &model.TokenModel{Store: h.DB}
-	if err := tokenModel.DeleteAPIToken(id); err != nil {
-		InternalError(w, r, Translate(r, "errors.admin.core.failed_to_revoke_token"))
-		return
+	return route.AdminSettingResponse{
+		ID:          setting.ID,
+		Key:         setting.Key,
+		Value:       value,
+		Type:        setting.Type,
+		Description: setting.Description,
+		Category:    setting.Category,
+		CreatedAt:   setting.CreatedAt,
+		UpdatedAt:   setting.UpdatedAt,
 	}
+}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{"message": Translate(r, "success.admin.core.token_revoked_successfully")})
+func decodeAdminSettingUpdate(w http.ResponseWriter, r *http.Request, dst interface{}) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	var trailing interface{}
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return errors.New("request body must contain one JSON object")
+	}
+	return nil
 }
 
 // ListOwnAdminTokens returns metadata only for tokens owned by the caller.
 func (h *AdminHandler) ListOwnAdminTokens(w http.ResponseWriter, r *http.Request) {
 	adminID := AdminID(r)
 	if adminID <= 0 {
-		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authenticated administrator is required")
+		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", Translate(r, "errors.admin.admins.not_authenticated"))
 		return
 	}
 	tokens, err := (&model.TokenModelV2{Store: database.GetUsersStore()}).ListTokens(model.OwnerTypeAdmin, adminID)
 	if err != nil {
-		InternalError(w, r, err.Error())
+		InternalErrorCause(w, r, "load admin tokens", err)
 		return
 	}
+	items := make([]route.AdminTokenMetadata, 0, len(tokens))
 	for _, token := range tokens {
-		token.Token = ""
-		token.TokenHash = ""
+		items = append(items, adminTokenMetadata(token))
 	}
-	RespondData(w, r, tokens)
+	RespondData(w, r, items)
 }
 
 // RotateOwnAdminToken replaces a token owned by the caller and reveals the new secret once.
 func (h *AdminHandler) RotateOwnAdminToken(w http.ResponseWriter, r *http.Request) {
 	adminID := AdminID(r)
 	if adminID <= 0 {
-		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authenticated administrator is required")
+		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", Translate(r, "errors.admin.admins.not_authenticated"))
 		return
 	}
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := strconv.ParseInt(chi.URLParam(r, "token_id"), 10, 64)
 	if err != nil || id <= 0 {
-		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "token not found")
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", Translate(r, "errors.admin.admins.token_not_found"))
 		return
 	}
 	token, err := (&model.TokenModelV2{Store: database.GetUsersStore()}).RotateToken(id, model.OwnerTypeAdmin, adminID)
 	if err != nil {
-		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "token not found")
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", Translate(r, "errors.admin.admins.token_not_found"))
 		return
 	}
-	RespondData(w, r, token)
+	if err := writeAdminTokenAudit(r, adminID, id, "token.rotated"); err != nil {
+		util.LogError("audit: admin token %d was rotated but the audit entry could not be recorded: %v", id, err)
+	}
+	metadata := adminTokenMetadata(token)
+	RespondData(w, r, route.AdminTokenRotationResponse{
+		ID: metadata.ID, Name: metadata.Name, IsLoginToken: metadata.IsLoginToken, Prefix: metadata.Prefix,
+		Scopes: metadata.Scopes, CreatedAt: metadata.CreatedAt,
+		LastUsedAt: metadata.LastUsedAt, ExpiresAt: metadata.ExpiresAt,
+		RevokedAt: metadata.RevokedAt, Token: token.Token,
+	})
+}
+
+// RotateOwnAdminTokenForm rotates an owned token and displays its secret once.
+func (h *AdminHandler) RotateOwnAdminTokenForm(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		renderAdminTokensPage(w, r, http.StatusBadRequest, "errors.invalid_request")
+		return
+	}
+	if !middleware.ValidateCSRFRequest(r) {
+		renderAdminTokensPage(w, r, http.StatusForbidden, "errors.forbidden")
+		return
+	}
+	if AdminID(r) <= 0 {
+		renderAdminTokensPage(w, r, http.StatusUnauthorized, "errors.admin.admins.not_authenticated")
+		return
+	}
+	id, err := strconv.ParseInt(chi.URLParam(r, "token_id"), 10, 64)
+	if err != nil || id <= 0 {
+		renderAdminTokensPage(w, r, http.StatusNotFound, "errors.admin.admins.token_not_found")
+		return
+	}
+	token, err := (&model.TokenModelV2{Store: database.GetUsersStore()}).RotateToken(id, model.OwnerTypeAdmin, AdminID(r))
+	if err != nil {
+		renderAdminTokensPage(w, r, http.StatusNotFound, "errors.admin.admins.token_not_found")
+		return
+	}
+	if err := writeAdminTokenAudit(r, AdminID(r), id, "token.rotated"); err != nil {
+		util.LogError("audit: admin token %d was rotated but the audit entry could not be recorded: %v", id, err)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	middleware.RenderHTML(w, r, http.StatusOK, "admin/token_created.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"title": Translate(r, "admin.tokens.new_token_heading"), "page": "tokens", "new_token": token.Token,
+	}))
+}
+
+func adminTokenMetadata(token *model.Token) route.AdminTokenMetadata {
+	if token == nil {
+		return route.AdminTokenMetadata{}
+	}
+	var scopes []string
+	if token.Scope != "" {
+		scopes = []string{token.Scope}
+	}
+	return route.AdminTokenMetadata{
+		ID: token.ID, Name: token.Name, IsLoginToken: token.IsLoginToken, Prefix: token.TokenPrefix,
+		Scopes: scopes, CreatedAt: token.CreatedAt, LastUsedAt: token.LastUsedAt,
+		ExpiresAt: token.ExpiresAt,
+	}
 }
 
 // RevokeOwnAdminToken revokes only a token owned by the authenticated admin.
 func (h *AdminHandler) RevokeOwnAdminToken(w http.ResponseWriter, r *http.Request) {
 	adminID := AdminID(r)
 	if adminID <= 0 {
-		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authenticated administrator is required")
+		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", Translate(r, "errors.admin.admins.not_authenticated"))
 		return
 	}
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	id, err := strconv.ParseInt(chi.URLParam(r, "token_id"), 10, 64)
 	if err != nil || id <= 0 {
-		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "token not found")
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", Translate(r, "errors.admin.admins.token_not_found"))
 		return
 	}
 	err = (&model.TokenModelV2{Store: database.GetUsersStore()}).DeleteToken(id, model.OwnerTypeAdmin, adminID)
 	if err != nil {
-		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "token not found")
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", Translate(r, "errors.admin.admins.token_not_found"))
 		return
 	}
+	if err := writeAdminTokenAudit(r, adminID, id, "token.revoked"); err != nil {
+		util.LogError("audit: admin token %d was revoked but the audit entry could not be recorded: %v", id, err)
+	}
+	clearSiteDataOnTokenRevocation(w)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -557,16 +450,16 @@ func (h *AdminHandler) GetLogsStats(w http.ResponseWriter, r *http.Request) {
 	// audit_log's real columns are status/timestamp (server_schema.go),
 	// not success/created_at. Scan errors must be propagated, not swallowed.
 	if err := database.QueryRowContext(context.Background(), database.GetServerStore(), database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM audit_log").Scan(&totalLogs); err != nil {
-		InternalError(w, r, fmt.Errorf("count total audit logs: %w", err).Error())
+		InternalErrorCause(w, r, "count total audit logs", err)
 		return
 	}
 
 	if err := database.QueryRowContext(context.Background(), database.GetServerStore(), database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM audit_log WHERE status != 'success'").Scan(&errorLogs); err != nil {
-		InternalError(w, r, fmt.Errorf("count error audit logs: %w", err).Error())
+		InternalErrorCause(w, r, "count error audit logs", err)
 		return
 	}
 	if err := database.QueryRowContext(context.Background(), database.GetServerStore(), database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM audit_log WHERE status = 'success'").Scan(&successLogs); err != nil {
-		InternalError(w, r, fmt.Errorf("count success audit logs: %w", err).Error())
+		InternalErrorCause(w, r, "count successful audit logs", err)
 		return
 	}
 
@@ -581,7 +474,7 @@ func (h *AdminHandler) GetLogsStats(w http.ResponseWriter, r *http.Request) {
 		WHERE timestamp IS NOT NULL
 	`)
 	if err != nil {
-		InternalError(w, r, fmt.Errorf("count recent audit logs: %w", err).Error())
+		InternalErrorCause(w, r, "count recent audit logs", err)
 		return
 	}
 	defer func() {
@@ -595,7 +488,7 @@ func (h *AdminHandler) GetLogsStats(w http.ResponseWriter, r *http.Request) {
 	for recentRows.Next() {
 		var storedTimestamp interface{}
 		if err := recentRows.Scan(&storedTimestamp); err != nil {
-			InternalError(w, r, fmt.Errorf("count recent audit logs: %w", err).Error())
+			InternalErrorCause(w, r, "scan recent audit logs", err)
 			return
 		}
 
@@ -607,7 +500,7 @@ func (h *AdminHandler) GetLogsStats(w http.ResponseWriter, r *http.Request) {
 		recentLogs++
 	}
 	if err := recentRows.Err(); err != nil {
-		InternalError(w, r, fmt.Errorf("count recent audit logs: %w", err).Error())
+		InternalErrorCause(w, r, "read recent audit logs", err)
 		return
 	}
 
@@ -691,7 +584,8 @@ func (h *AdminHandler) GetScheduledTasks(w http.ResponseWriter, r *http.Request)
 		ORDER BY name
 	`)
 	if err != nil {
-		RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.admin.core.failed_to_fetch_scheduled_tasks"), map[string]interface{}{"details": err.Error()})
+		LogErrorCause(r, "fetch scheduled tasks", err)
+		RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.admin.core.failed_to_fetch_scheduled_tasks"))
 		return
 	}
 	defer func() {
@@ -748,180 +642,4 @@ func (h *AdminHandler) GetScheduledTasks(w http.ResponseWriter, r *http.Request)
 	}
 
 	writeJSON(w, http.StatusOK, tasks)
-}
-
-// ShowSettingsPage renders the admin settings page
-func (h *AdminHandler) ShowSettingsPage(w http.ResponseWriter, r *http.Request) {
-	adminIDValue, exists := reqctx.GetValue(r.Context(), "admin_id")
-	if !exists {
-		http.Redirect(w, r, "/server/administration", http.StatusFound)
-		return
-	}
-
-	adminID, ok := adminIDValue.(int)
-	if !ok {
-		http.Redirect(w, r, "/server/administration", http.StatusFound)
-		return
-	}
-
-	adminModel := &model.AdminModel{Store: database.GetUsersStore()}
-	admin, err := adminModel.GetByID(int64(adminID))
-	if err != nil {
-		http.Redirect(w, r, "/server/administration", http.StatusFound)
-		return
-	}
-
-	// Load all settings
-	settingsModel := &model.SettingsModel{Store: database.GetServerStore()}
-	settings := make(map[string]interface{})
-
-	// Server settings
-	settings["server_title"] = settingsModel.GetString("server.title", "Weather")
-	settings["server_tagline"] = settingsModel.GetString("server.tagline", "Your personal weather dashboard")
-	settings["server_description"] = settingsModel.GetString("server.description", "A comprehensive platform for weather forecasts, moon phases, earthquakes, and hurricane tracking.")
-	settings["server_port"] = settingsModel.GetInt("server.port", 64580)
-	settings["server_mode"] = settingsModel.GetString("server.mode", "production")
-	settings["server_fqdn"] = settingsModel.GetString("server.fqdn", "")
-	settings["server_address"] = settingsModel.GetString("server.address", "[::]")
-	settings["server_daemonize"] = settingsModel.GetBool("server.daemonize", false)
-	settings["server_pidfile"] = settingsModel.GetBool("server.pidfile", true)
-	// AI.md PART 5: the listen ports live in server.yml, not in the settings table
-	listenHTTPPort, listenHTTPSPort := 0, 0
-	if liveConfig := config.GetGlobalConfig(); liveConfig != nil && liveConfig.Server.Port != nil {
-		if parsedHTTP, parsedHTTPS, parseErr := util.ParsePortSpec(fmt.Sprint(liveConfig.Server.Port)); parseErr == nil {
-			listenHTTPPort, listenHTTPSPort = parsedHTTP, parsedHTTPS
-		}
-	}
-	settings["server_http_port"] = listenHTTPPort
-	settings["server_https_port"] = listenHTTPSPort
-	settings["server_timezone"] = settingsModel.GetString("server.timezone", "America/New_York")
-	settings["server_date_format"] = settingsModel.GetString("server.date_format", "US")
-	settings["server_time_format"] = settingsModel.GetString("server.time_format", "12-hour")
-
-	// Security settings
-	settings["security_session_timeout"] = settingsModel.GetInt("security.session_timeout", 2592000)
-	settings["security_max_login_attempts"] = settingsModel.GetInt("security.max_login_attempts", 5)
-	settings["security_lockout_duration"] = settingsModel.GetInt("security.lockout_duration", 30)
-	settings["security_password_min_length"] = settingsModel.GetInt("security.password_min_length", 8)
-
-	// Features
-	settings["features_registration_enabled"] = settingsModel.GetBool("features.registration_enabled", true)
-	settings["features_api_enabled"] = settingsModel.GetBool("features.api_enabled", true)
-	settings["features_weather_alerts"] = settingsModel.GetBool("features.weather_alerts", true)
-
-	// Backup settings
-	settings["backup_enabled"] = settingsModel.GetBool("backup.enabled", true)
-	settings["backup_interval"] = settingsModel.GetInt("backup.interval", 6)
-	settings["backup_retention"] = settingsModel.GetInt("backup.retention", 30)
-	settings["backup_location"] = settingsModel.GetString("backup.location", paths.GetBackupDir())
-
-	// Logging settings
-	settings["logging_level"] = settingsModel.GetString("logging.level", "info")
-	settings["logging_format"] = settingsModel.GetString("logging.format", "apache")
-	settings["logging_access_log"] = settingsModel.GetBool("logging.access_log", true)
-	settings["logging_error_log"] = settingsModel.GetBool("logging.error_log", true)
-	settings["logging_audit_log"] = settingsModel.GetBool("logging.audit_log", true)
-	settings["logging_rotation_days"] = settingsModel.GetInt("logging.rotation_days", 30)
-
-	// SMTP settings
-	settings["smtp_enabled"] = settingsModel.GetBool("smtp.enabled", false)
-	settings["smtp_host"] = settingsModel.GetString("smtp.host", "")
-	settings["smtp_port"] = settingsModel.GetInt("smtp.port", 587)
-	settings["smtp_username"] = settingsModel.GetString("smtp.username", "")
-	// The stored password is never sent back to the browser; only whether one is set
-	settings["smtp_password_set"] = settingsModel.GetString("smtp.password", "") != ""
-	settings["smtp_from_address"] = settingsModel.GetString("smtp.from_address", "")
-	settings["smtp_from_name"] = settingsModel.GetString("smtp.from_name", "Weather")
-	settings["smtp_use_tls"] = settingsModel.GetBool("smtp.use_tls", true)
-
-	// SSL/TLS settings
-	settings["ssl_enabled"] = settingsModel.GetBool("ssl.enabled", false)
-	settings["ssl_cert_file"] = settingsModel.GetString("ssl.cert_file", "")
-	settings["ssl_key_file"] = settingsModel.GetString("ssl.key_file", "")
-	settings["ssl_acme_enabled"] = settingsModel.GetBool("ssl.acme_enabled", false)
-	settings["ssl_acme_email"] = settingsModel.GetString("ssl.acme_email", "")
-	settings["ssl_acme_provider"] = settingsModel.GetString("ssl.acme_provider", "letsencrypt")
-
-	// Weather settings
-	settings["weather_refresh_interval"] = settingsModel.GetInt("weather.refresh_interval", 1800)
-	settings["weather_default_units"] = settingsModel.GetString("weather.default_units", "auto")
-	settings["weather_cache_enabled"] = settingsModel.GetBool("weather.cache_enabled", true)
-	var cacheConfigSettings map[string]interface{}
-	cacheConfig := config.GetGlobalConfig()
-	if cacheConfig == nil {
-		defaults := config.DefaultCacheConfig()
-		cacheConfigSettings = cacheConfigView(defaults)
-	} else {
-		cacheConfigSettings = cacheConfigView(cacheConfig.Server.Cache)
-	}
-	settings["alerts_enabled"] = settingsModel.GetBool("alerts.enabled", true)
-	settings["alerts_check_interval"] = settingsModel.GetInt("alerts.check_interval", 900)
-
-	// Notifications settings
-	settings["notifications_enabled"] = settingsModel.GetBool("notifications.enabled", true)
-	settings["notifications_queue_workers"] = settingsModel.GetInt("notifications.queue_workers", 4)
-	settings["notifications_retry_max"] = settingsModel.GetInt("notifications.retry_max", 3)
-	settings["notifications_retry_backoff"] = settingsModel.GetString("notifications.retry_backoff", "exponential")
-
-	// CORS settings
-	settings["cors_enabled"] = settingsModel.GetBool("cors.enabled", true)
-	settings["cors_allowed_origins"] = settingsModel.GetString("cors.allowed_origins", "*")
-	settings["cors_allow_credentials"] = settingsModel.GetBool("cors.allow_credentials", true)
-	settings["cors_max_age"] = settingsModel.GetInt("cors.max_age", 43200)
-
-	// Scheduler settings
-	settings["scheduler_enabled"] = settingsModel.GetBool("scheduler.enabled", true)
-	settings["scheduler_cleanup_sessions_interval"] = settingsModel.GetInt("scheduler.cleanup_sessions_interval", 3600)
-	settings["scheduler_cleanup_audit_logs_days"] = settingsModel.GetInt("scheduler.cleanup_audit_logs_days", 90)
-	settings["scheduler_cleanup_notifications_days"] = settingsModel.GetInt("scheduler.cleanup_notifications_days", 30)
-
-	// Tor hidden service settings (TEMPLATE.md PART 32)
-	settings["tor_enabled"] = settingsModel.GetBool("tor.enabled", true)
-	settings["tor_onion_address"] = settingsModel.GetString("tor.onion_address", "")
-	settings["tor_socks_port"] = settingsModel.GetInt("tor.socks_port", 9050)
-	settings["tor_control_port"] = settingsModel.GetInt("tor.control_port", 9051)
-	settings["tor_data_dir"] = settingsModel.GetString("tor.data_dir", "")
-
-	// Historical weather settings (using Settings struct format for template compatibility)
-	type HistorySettings struct {
-		HistoryEnabled      bool
-		HistoryDefaultYears int
-		HistoryMinYears     int
-		HistoryMaxYears     int
-	}
-
-	historySettings := HistorySettings{
-		HistoryEnabled:      settingsModel.GetBool("history.enabled", true),
-		HistoryDefaultYears: settingsModel.GetInt("history.default_years", 10),
-		HistoryMinYears:     settingsModel.GetInt("history.min_years", 5),
-		HistoryMaxYears:     settingsModel.GetInt("history.max_years", 50),
-	}
-
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_settings.tmpl", util.TemplateData(r, map[string]interface{}{
-		"title":        Translate(r, "admin.server_settings"),
-		"user":         admin,
-		"settings":     settings,
-		"cache_config": cacheConfigSettings,
-		"Settings":     historySettings,
-		"dropin_owned": dropinOwnedSettings(),
-	}))
-}
-
-// dropinOwnedSetting is one server.yml key that a yaml.d drop-in owns.
-type dropinOwnedSetting struct {
-	Key  string
-	File string
-}
-
-// dropinOwnedSettings lists every setting a yaml.d drop-in sets, sorted by key,
-// so the settings page can show them as read-only with the file that owns them
-// (AI.md PART 5: "set by yaml.d/20-mail.yml").
-func dropinOwnedSettings() []dropinOwnedSetting {
-	sources := config.GetLayerReport().Sources
-	owned := make([]dropinOwnedSetting, 0, len(sources))
-	for key, file := range sources {
-		owned = append(owned, dropinOwnedSetting{Key: key, File: file})
-	}
-	sort.Slice(owned, func(i, j int) bool { return owned[i].Key < owned[j].Key })
-	return owned
 }

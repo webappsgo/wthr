@@ -1,0 +1,12 @@
+{{define "body"}}
+  <header class="admin-topbar">
+    <a class="admin-brand" href="#main-content"><span class="admin-brand-text">{{.server.Title}}</span></a>
+    <p class="admin-status admin-status--error"><span class="admin-status-text">{{t .lang "health.status.maintenance"}}</span></p>
+  </header>
+  <main id="main-content" class="site-main">
+    <div class="container">
+      {{template "content" .}}
+    </div>
+  </main>
+  <footer class="admin-footer"><p class="admin-footer-item">{{.title}}</p></footer>
+{{end}}

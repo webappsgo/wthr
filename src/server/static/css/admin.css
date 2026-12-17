@@ -1,2 +1,5 @@
 @layer pages {
+  .page-dashboard {
+    --grid-min: 20rem;
+  }
 }

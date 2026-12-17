@@ -1,17 +1,13 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.cluster_add.title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.cluster_add.intro"}}</p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.cluster_add.title"}}</h1><p class="page-lead">{{t $lang "admin.cluster_add.intro"}}</p></header>
 
   {{if .restart_required}}<p class="alert alert-info" role="status">{{t $lang "admin.cluster_add.restart_required"}}</p>{{end}}
   {{if .join_complete}}<p class="alert alert-success" role="status">{{t $lang "admin.cluster_add.join_complete"}}</p>{{end}}
-  <section class="admin-section" aria-labelledby="cluster-add-join-heading">
+  <section class="section-card" aria-labelledby="cluster-add-join-heading">
     <div class="section-header">
       <h2 id="cluster-add-join-heading" class="section-header-title">{{t $lang "admin.cluster_add.join_heading"}}</h2>
     </div>
@@ -26,7 +22,7 @@
     <div class="empty-state">
       <h3 class="empty-state-title">{{t $lang "admin.cluster_add.enable_heading"}}</h3>
       <p class="empty-state-message">{{t $lang "admin.cluster_add.enable_intro"}}</p>
-      <form method="post" action="{{$ap}}/nodes/add/enable">
+      <form method="post" action="{{path (printf "%s/nodes/add/enable" $ap)}}">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
         <label for="cluster-join-hostname">{{t $lang "admin.cluster_add.join_hostname"}}</label>
         <input id="cluster-join-hostname" name="hostname" type="text" maxlength="253" required autocomplete="off" placeholder="node2.example.com">
@@ -46,7 +42,7 @@
       <p class="empty-state-icon" aria-hidden="true">&#10133;</p>
       <h3 class="empty-state-title">{{t $lang "admin.cluster_add.token_heading"}}</h3>
       <p class="empty-state-message">{{t $lang "admin.cluster_add.token_intro"}}</p>
-      <form method="post" action="{{$ap}}/nodes/add">
+      <form method="post" action="{{path (printf "%s/nodes/add" $ap)}}">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
         <label for="cluster-join-hostname">{{t $lang "admin.cluster_add.join_hostname"}}</label>
         <input id="cluster-join-hostname" name="hostname" type="text" maxlength="253" required autocomplete="off" placeholder="node2.example.com">
@@ -58,10 +54,10 @@
     {{end}}
   </section>
   {{if not .join_token}}
-  <section class="admin-section" aria-labelledby="cluster-add-existing-heading">
+  <section class="section-card" aria-labelledby="cluster-add-existing-heading">
     <div class="section-header"><h2 id="cluster-add-existing-heading" class="section-header-title">{{t $lang "admin.cluster_add.join_existing_heading"}}</h2></div>
     <p>{{t $lang "admin.cluster_add.join_existing_intro"}}</p>
-    <form method="post" action="{{$ap}}/nodes/add/join">
+    <form method="post" action="{{path (printf "%s/nodes/add/join" $ap)}}">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       <label for="cluster-primary-url">{{t $lang "admin.cluster_add.primary_url"}}</label>
       <input id="cluster-primary-url" name="primary_url" type="url" required autocomplete="url" placeholder="https://primary.example.com">
@@ -73,4 +69,4 @@
     </form>
   </section>
   {{end}}
-{{template "admin_footer" .}}
+{{end}}

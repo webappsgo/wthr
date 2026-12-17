@@ -1,5 +1,4 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 
@@ -34,7 +33,7 @@
 
         <div class="cluster mt-6">
             {{if .TorStatus.onion_address}}
-            <form method="post" action="{{.admin_path}}/network/tor/regenerate">
+            <form method="post" action="{{path (printf "%s/network/tor/regenerate" .admin_path)}}">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <label class="check">
                     <input type="checkbox" name="confirm_regenerate" value="yes" required>
@@ -46,9 +45,23 @@
                 🔄 {{t $lang "admin.tor.regenerate_action"}}
             </button>
             </form>
-            </form>
             {{end}}
+            <form method="post" action="{{path (printf "%s/network/tor/restart" .admin_path)}}">
+                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+                <button class="btn btn-secondary" type="submit">{{t $lang "admin.i2p.restart_action"}}</button>
+            </form>
         </div>
+    </section>
+
+    <section class="section-card mb-4" aria-labelledby="tor-settings-heading">
+        <h2 id="tor-settings-heading">{{t $lang "admin.tor.settings_heading"}}</h2>
+        <form method="post" action="{{path (printf "%s/network/tor" .admin_path)}}">
+            <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+            <label class="check"><input type="checkbox" name="enabled" value="true" {{if .TorConfig.Enabled}}checked{{end}}> {{t $lang "admin.tor.enabled_label"}}</label>
+            <label class="check"><input type="checkbox" name="use_network" value="true" {{if .TorConfig.UseNetwork}}checked{{end}}> {{t $lang "admin.tor.use_network_label"}}</label>
+            <label class="check"><input type="checkbox" name="allow_user_preference" value="true" {{if .TorConfig.AllowUserPreference}}checked{{end}}> {{t $lang "admin.tor.allow_user_preference_label"}}</label>
+            <button class="btn btn-primary" type="submit">{{t $lang "admin.tor.save_settings"}}</button>
+        </form>
     </section>
 
     <!-- Vanity Address Generation -->
@@ -56,7 +69,7 @@
         <h2 id="vanity-heading">{{t $lang "admin.tor.vanity_heading"}}</h2>
         <p>{{t $lang "admin.tor.vanity_intro"}}</p>
 
-        <form method="post" action="{{.admin_path}}/network/tor/vanity/generate">
+        <form method="post" action="{{path (printf "%s/network/tor/vanity" .admin_path)}}">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
         <div class="form-group">
             <label for="vanity-prefix" class="form-label text-muted form-group-label">
@@ -89,33 +102,34 @@
         <button class="btn btn-primary"
                 type="submit"
                 id="generate-vanity-btn"
-                data-action="admin-tor-generate-vanity"
                 aria-label="{{t $lang "admin.tor.vanity_generate_aria"}}">
             🎲 {{t $lang "admin.tor.vanity_generate_action"}}
         </button>
         </form>
 
         <!-- Vanity Progress (shown when generating) -->
-        <div id="vanity-progress" class="vanity-progress" role="status" aria-live="polite" hidden>
-            <h3>⏳ {{t $lang "admin.tor.vanity_generating_label"}}: "<span id="vanity-prefix-display"></span>"</h3>
+        {{if .VanityStatus}}
+        {{if eq .VanityStatus.State "running"}}
+        <div id="vanity-progress" class="vanity-progress" role="status" aria-live="polite">
+            <h3>⏳ {{t $lang "admin.tor.vanity_generating_label"}}: {{.VanityStatus.Prefix}}</h3>
 
-            <div class="progress-stats">
-                <div class="stat-item">
-                    <div class="stat-value" id="attempts-count">0</div>
-                    <div class="stat-label">{{t $lang "admin.tor.vanity_attempts_label"}}</div>
+            <dl class="stats-grid grid progress-stats">
+                <div class="stat">
+                    <dt class="stat-label">{{t $lang "admin.tor.vanity_attempts_label"}}</dt>
+                    <dd class="stat-value" id="attempts-count">{{.VanityStatus.Attempts}}</dd>
                 </div>
-                <div class="stat-item">
-                    <div class="stat-value" id="elapsed-time">0s</div>
-                    <div class="stat-label">{{t $lang "admin.tor.vanity_elapsed_label"}}</div>
+                <div class="stat">
+                    <dt class="stat-label">{{t $lang "admin.tor.vanity_elapsed_label"}}</dt>
+                    <dd class="stat-value" id="elapsed-time">{{.VanityStatus.ElapsedSeconds}}s</dd>
                 </div>
-                <div class="stat-item">
-                    <div class="stat-value" id="estimated-time">{{t $lang "admin.tor.vanity_calculating"}}</div>
-                    <div class="stat-label">{{t $lang "admin.tor.vanity_estimated_label"}}</div>
+                <div class="stat">
+                    <dt class="stat-label">{{t $lang "admin.tor.vanity_attempts_label"}}/s</dt>
+                    <dd class="stat-value" id="vanity-rate">{{.VanityStatus.Rate}}</dd>
                 </div>
-            </div>
+            </dl>
 
             <div class="mt-3">
-                <form method="post" action="{{.admin_path}}/network/tor/vanity/cancel">
+                <form method="post" action="{{path (printf "%s/network/tor/vanity/cancel" .admin_path)}}">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <button class="btn btn-danger" type="submit"
                         aria-label="{{t $lang "admin.tor.vanity_cancel_aria"}}">
@@ -123,32 +137,31 @@
                 </button>
                 </form>
             </div>
+        </div>
+        {{end}}
+        {{end}}
 
-            <!-- Success message (shown when complete) -->
-            <div id="vanity-success" class="success-box" hidden>
-                <strong>✅ {{t $lang "admin.tor.vanity_found_label"}}</strong>
-                <div class="mt-1">
-                    <code id="vanity-address-result"></code>
-                </div>
-                <form method="post" action="{{.admin_path}}/network/tor/vanity/apply">
-                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-                <button class="btn btn-primary mt-3" type="submit"
-                        aria-label="{{t $lang "admin.tor.vanity_apply_aria"}}">
+        {{range .VanityCandidates}}
+        <div class="success-box">
+            <strong>✅ {{t $lang "admin.tor.vanity_found_label"}}</strong>
+            <div class="mt-1"><code>{{.}}</code></div>
+            <form method="post" action="{{path (printf "%s/network/tor/vanity/apply" $.admin_path)}}">
+                <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+                <input type="hidden" name="address" value="{{.}}">
+                <button class="btn btn-primary mt-3" type="submit" aria-label="{{t $lang "admin.tor.vanity_apply_aria"}}">
                     {{t $lang "admin.tor.vanity_apply_action"}}
                 </button>
-                </form>
-            </div>
+            </form>
         </div>
+        {{end}}
     </section>
-
-    <p><a class="admin-action-link" href="{{.admin_path}}/network/tor/export">{{t $lang "admin.tor.export_action"}}</a></p>
 
     <!-- Import External Keys -->
     <section class="section-card mb-4" role="region" aria-labelledby="import-heading">
         <h2 id="import-heading">{{t $lang "admin.tor.import_heading"}}</h2>
         <p>{{t $lang "admin.tor.import_intro"}}</p>
 
-        <form id="import-form" method="post" action="{{.admin_path}}/network/tor/import" enctype="multipart/form-data">
+        <form id="import-form" method="post" action="{{path (printf "%s/network/tor/import" .admin_path)}}" enctype="multipart/form-data">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <div class="form-group">
                 <label for="key-file" class="form-label text-muted form-group-label">
@@ -159,7 +172,7 @@
                        id="key-file"
                        name="key_file"
                        class="form-input input"
-                       accept=".key,.pem"
+                       accept=".key,.zip"
                        required
                        aria-required="true"
                        aria-describedby="import-help">
@@ -190,31 +203,33 @@ cd mkp224o && ./autogen.sh && ./configure && make
 ./mkp224o -d ./keys weather7
 
 # Output in: ./keys/weather7xxxxx.onion/
-#   ├─ hs_ed25519_secret_key  (upload this file)
-#   └─ hostname</code></pre>
+#   ├─ hs_ed25519_secret_key  (upload this file alone)
+#   ├─ hs_ed25519_public_key
+#   └─ hostname
+# Or zip the directory and upload all three files together.</code></pre>
 
                     <h4 class="mt-3">{{t $lang "admin.tor.time_estimates_heading"}}</h4>
                     <div class="table-wrapper"><table class="data-table">
                         <thead>
                             <tr>
-                                <th>{{t $lang "admin.tor.col_prefix_length"}}</th>
-                                <th>{{t $lang "admin.tor.col_cpu_time"}}</th>
-                                <th>{{t $lang "admin.tor.col_gpu_time"}}</th>
+                                <th scope="col">{{t $lang "admin.tor.col_prefix_length"}}</th>
+                                <th scope="col">{{t $lang "admin.tor.col_cpu_time"}}</th>
+                                <th scope="col">{{t $lang "admin.tor.col_gpu_time"}}</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr>
-                                <td>7 chars</td>
+                                <td>{{t $lang "admin.tor.prefix_chars_7"}}</td>
                                 <td>{{t $lang "admin.tor.time_days_weeks"}}</td>
                                 <td>{{t $lang "admin.tor.time_hours_days"}}</td>
                             </tr>
                             <tr>
-                                <td>8 chars</td>
+                                <td>{{t $lang "admin.tor.prefix_chars_8"}}</td>
                                 <td>{{t $lang "admin.tor.time_weeks_months"}}</td>
                                 <td>{{t $lang "admin.tor.time_days_weeks"}}</td>
                             </tr>
                             <tr>
-                                <td>9+ chars</td>
+                                <td>{{t $lang "admin.tor.prefix_chars_9_plus"}}</td>
                                 <td>{{t $lang "admin.tor.time_months_years"}}</td>
                                 <td>{{t $lang "admin.tor.time_weeks_months"}}</td>
                             </tr>
@@ -225,47 +240,4 @@ cd mkp224o && ./autogen.sh && ./configure && make
         </div>
     </section>
 
-    <!-- Export Keys -->
-    <section class="section-card mb-4" role="region" aria-labelledby="export-heading">
-        <h2 id="export-heading">{{t $lang "admin.tor.export_heading"}}</h2>
-        <p>{{t $lang "admin.tor.export_intro"}}</p>
-
-        <button class="btn btn-secondary"
-                data-action="admin-tor-export-keys"
-                aria-label="{{t $lang "admin.tor.export_action"}}">
-            📤 {{t $lang "admin.tor.export_action"}}
-        </button>
-
-        <p class="warning-text">
-            <strong>⚠️ {{t $lang "admin.tor.security_warning_label"}}</strong> {{t $lang "admin.tor.security_warning_text"}}
-        </p>
-    </section>
-
-<!-- Regenerate Confirmation Modal -->
-<dialog id="regenerate-modal" class="modal-overlay" aria-labelledby="modal-title">
-    <div class="modal">
-        <h2 id="modal-title">⚠️ {{t $lang "admin.tor.regenerate_modal_title"}}</h2>
-        <p>{{t $lang "admin.tor.regenerate_modal_body1"}}</p>
-        <p><strong>{{t $lang "admin.tor.regenerate_modal_body2"}}</strong></p>
-        <p>{{t $lang "admin.tor.regenerate_modal_current_label"}} <code>{{.TorStatus.onion_address}}</code></p>
-
-        <div class="modal-actions">
-            <button class="btn btn-danger"
-                    data-action="admin-tor-confirm-regenerate"
-                    aria-label="{{t $lang "admin.tor.regenerate_confirm_aria"}}">
-                {{t $lang "admin.tor.regenerate_confirm_action"}}
-            </button>
-            <button class="btn btn-secondary"
-                    data-action="admin-tor-close-regenerate-modal"
-                    aria-label="{{t $lang "admin.tor.regenerate_cancel_aria"}}">
-                {{t $lang "action.cancel"}}
-            </button>
-        </div>
-    </div>
-</dialog>
-
-<textarea hidden id="admin-tor-data">
-{"apiPath": "{{.api_path}}", "adminApiPath": "{{.admin_api_path}}"}
-</textarea>
-
-{{template "admin_footer" .}}
+{{end}}

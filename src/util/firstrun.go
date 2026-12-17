@@ -138,13 +138,36 @@ func SetupTokenExists(configDir string) bool {
 	return err == nil
 }
 
+// InitializeSetupToken reconciles the file-based setup credential at startup.
+// It returns plaintext only when it has just created the hash file; callers
+// may disclose that value once only when an interactive operator TTY exists.
+func InitializeSetupToken(configDir string, activePrimaryAdmin bool) (string, error) {
+	if activePrimaryAdmin {
+		if err := DeleteSetupToken(configDir); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	if SetupTokenExists(configDir) {
+		return "", nil
+	}
+	token, err := GenerateSetupToken()
+	if err != nil {
+		return "", fmt.Errorf("generate setup token: %w", err)
+	}
+	if err := SaveSetupToken(configDir, token); err != nil {
+		return "", fmt.Errorf("save setup token: %w", err)
+	}
+	return token, nil
+}
+
 // smtpDetectTimeout bounds a single TCP connect during auto-detection.
 const smtpDetectTimeout = 2 * time.Second
 
-// smtpDetectPorts is the port set AI.md PART 18 probes for every candidate host.
+// smtpDetectPorts is the port set AI.md requirements probes for every candidate host.
 var smtpDetectPorts = []int{25, 465, 587}
 
-// smtpCandidateHosts returns the AI.md PART 18 auto-detection host list, in
+// smtpCandidateHosts returns the AI.md requirements auto-detection host list, in
 // priority order, skipping hosts that cannot be resolved on this machine.
 func smtpCandidateHosts() []string {
 	fqdn := GetFQDN()
@@ -211,7 +234,7 @@ func smtpHandshake(addr string) error {
 }
 
 // AutoDetectSMTP attempts to auto-detect an available SMTP server
-// AI.md PART 18: probe each host in priority order, require an SMTP handshake,
+// AI.md requirements: probe each host in priority order, require an SMTP handshake,
 // and report no server at all when every candidate fails.
 func AutoDetectSMTP() (string, int) {
 	for _, host := range smtpCandidateHosts() {

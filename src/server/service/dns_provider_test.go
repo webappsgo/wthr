@@ -3,20 +3,51 @@ package service
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/config"
 )
 
 func TestDNSProviderNamesAreKnownToLego(t *testing.T) {
-	if len(dnsProviderNames) < 100 {
-		t.Fatalf("only %d providers listed", len(dnsProviderNames))
+	names := DNSProviderNames()
+	if len(names) < 100 {
+		t.Fatalf("only %d providers listed", len(names))
 	}
-	for _, name := range dnsProviderNames {
+	for _, name := range names {
 		_, err := NewDNSProvider(name, nil)
 		var providerErr *DNSProviderError
 		if err != nil && !errors.As(err, &providerErr) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestResolveDNSUpdateTSIGFileIsPrivateAndConfinedToSSLDirectory(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	sslDir := filepath.Join(configDir, "ssl")
+	if err := os.MkdirAll(sslDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(sslDir, "acme.key")
+	if err := os.WriteFile(keyPath, []byte("key \"acme\" { secret \"value\"; };\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveDNSUpdateTSIGFile("acme.key"); err != nil || got != keyPath {
+		t.Errorf("resolveDNSUpdateTSIGFile() = %q, %v; want %q", got, err, keyPath)
+	}
+	for _, name := range []string{"../acme.key", filepath.Join("nested", "acme.key"), "/etc/passwd"} {
+		if _, err := resolveDNSUpdateTSIGFile(name); err == nil {
+			t.Errorf("unsafe TSIG filename %q was accepted", name)
+		}
+	}
+	if err := os.Chmod(keyPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveDNSUpdateTSIGFile("acme.key"); err == nil {
+		t.Error("group-readable TSIG key file was accepted")
 	}
 }
 
@@ -70,5 +101,21 @@ func TestNewDNSProviderRefusesUnsafeInput(t *testing.T) {
 		if _, err := NewDNSProvider("cloudflare", map[string]string{name: "x"}); err == nil {
 			t.Errorf("credential name %q must be refused", name)
 		}
+	}
+}
+
+func TestConfiguredRFC2136SolverAcceptsLegacyNamesWithoutPersistingAliases(t *testing.T) {
+	settings := config.LetsEncryptConfig{
+		DNSProvider: "rfc2136",
+		DNSCredentials: map[string]string{
+			"RFC2136_NAMESERVER": "127.0.0.1:53",
+		},
+	}
+	if _, err := ConfiguredDNSSolver(settings, "unused-key"); err != nil {
+		t.Fatalf("legacy RFC2136 variable name was rejected: %v", err)
+	}
+	settings.DNSCredentials["DNSUPDATE_NAMESERVER"] = "127.0.0.2:53"
+	if _, err := ConfiguredDNSSolver(settings, "unused-key"); err == nil || strings.Contains(err.Error(), "127.0.0.") {
+		t.Fatalf("conflicting aliases must fail without echoing their values: %v", err)
 	}
 }

@@ -11,14 +11,14 @@ import (
 )
 
 var serverFileComments = map[string]string{
-	"server":                                  "Node-local server settings. Shared application settings live in yaml.d/.",
+	"server":                                  "Server identity, process, and listener settings.",
 	"server.port":                             "HTTP port, or a comma-separated HTTP and HTTPS port pair.",
 	"server.address":                          "Network interface address used by the listener.",
 	"server.fqdn":                             "Public fully qualified domain name for this node.",
 	"server.mode":                             "Runtime mode: production or development.",
 	"server.api_version":                      "Default API version prefix.",
 	"server.baseurl":                          "URL prefix when this server is mounted below the origin root.",
-	"server.pidfile":                          "Create a process ID file for this server.",
+	"server.pid":                              "Create a process ID file for this server.",
 	"server.daemonize":                        "Detach from the terminal when started directly.",
 	"server.database":                         "Database connection used by this node.",
 	"server.database.driver":                  "Database driver selected for this node.",
@@ -71,10 +71,9 @@ var serverFileComments = map[string]string{
 	"server.trusted_proxies.additional":       "Additional trusted proxy IP addresses or CIDR ranges.",
 	"server.trusted_proxies.client_ip_header": "Forwarded client IP header selection, or auto detection.",
 	"server.cluster":                          "Cluster membership settings for this node.",
-	"server.cluster.enabled":                  "Join this node to the configured shared database cluster.",
-	"server.cluster.id":                       "Cluster identity assigned during authenticated node enrollment.",
 	"server.cluster.node_id":                  "This node's unique cluster identity; defaults to the hostname.",
 	"server.cluster.display_name":             "This node's name in the cluster admin page; defaults to the hostname.",
+	"server.cluster.public_url":               "Public HTTPS URL published for this node in the cluster.",
 }
 
 // GenerateDefaultServerYML creates a node-local server.yml from typed defaults.
@@ -115,22 +114,25 @@ func GenerateDefaultServerYML(configDir, port string) error {
 		return err
 	}
 	serverRoot := newMappingNode()
-	for _, key := range nodeConfigPrefixes {
-		value := nodeAtPath(fullRoot, strings.Split(key, "."))
-		if value == nil {
-			continue
+	var writeErr error
+	walkConfigLeaves(fullRoot, "", func(key string, value *yaml.Node) {
+		if writeErr != nil || !IsNodeLocalConfigKey(key) {
+			return
 		}
 		selected := cloneYAMLNode(value)
 		if selected.Kind == yaml.ScalarNode && (key == "server.address" || key == "server.port" && selected.Tag == "!!str" && strings.Contains(selected.Value, ",")) {
 			selected.Style = yaml.DoubleQuotedStyle
 		}
 		if err := setNodePath(serverRoot, strings.Split(key, "."), selected); err != nil {
-			return fmt.Errorf("select node setting %s: %w", key, err)
+			writeErr = fmt.Errorf("select node setting %s: %w", key, err)
 		}
+	})
+	if writeErr != nil {
+		return writeErr
 	}
 	removeGeneratedSecrets(serverRoot, "")
 	annotateServerDefaults(serverRoot, "")
-	encoded, err := yaml.Marshal(&yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{serverRoot}})
+	encoded, err := marshalYAMLNode(&yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{serverRoot}})
 	if err != nil {
 		return fmt.Errorf("encode server.yml: %w", err)
 	}
@@ -178,9 +180,39 @@ func annotateServerDefaults(node *yaml.Node, prefix string) {
 		if prefix != "" {
 			path = prefix + "." + path
 		}
-		if comment := serverFileComments[path]; comment != "" {
+		if comment := serverFileComment(path); comment != "" {
 			keyNode.HeadComment = comment
 		}
 		annotateServerDefaults(node.Content[i+1], path)
 	}
+}
+
+func serverFileComment(path string) string {
+	if comment := serverFileComments[path]; comment != "" {
+		return comment
+	}
+	if internal := internalSectionNames[path]; internal != "" {
+		return serverFileComments["server."+internal]
+	}
+	if path == "cache" || path == "ssl" || path == "cluster" {
+		return serverFileComments["server."+path]
+	}
+	if path == "proxy" {
+		return serverFileComments["server.trusted_proxies"]
+	}
+	parts := strings.SplitN(path, ".", 2)
+	if len(parts) != 2 {
+		return ""
+	}
+	internal := internalSectionNames[parts[0]]
+	if internal != "" {
+		if comment := serverFileComments["server."+internal+"."+parts[1]]; comment != "" {
+			return comment
+		}
+	}
+	legacyRoot := map[string]string{"cache": "cache", "ssl": "ssl", "proxy": "trusted_proxies", "cluster": "cluster"}
+	if internal = legacyRoot[parts[0]]; internal != "" {
+		return serverFileComments["server."+internal+"."+parts[1]]
+	}
+	return ""
 }

@@ -1,7 +1,5 @@
-{{template "head" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-md">
 
 
@@ -9,14 +7,15 @@
     {{template "flash" .}}
     <header class="page-header"><h1 class="page-title">🔒 {{t .server.Lang "security.page_title"}}</h1>
         <p class="text-muted">{{t .server.Lang "security.subtitle"}}</p>
+        <a class="btn btn-secondary" href="{{path "/users/security/sessions"}}">{{t .server.Lang "admin.user_detail.sessions_heading"}}</a>
     </header>
 
     <!-- Two-Factor Authentication Card -->
-    <div class="card profile-card">
-        <div class="card-header">
+    <div class="section-card profile-card">
+        <div >
             <h2 class="profile-card-header-title">{{t .server.Lang "security.2fa_heading"}}</h2>
         </div>
-        <div class="card-body">
+        <div >
             {{if .user.TwoFactorEnabled}}
                 <!-- 2FA Enabled State -->
                 <div class="alert alert-success mt-4 mb-4">
@@ -45,17 +44,7 @@
                     </div>
                 </div>
                 {{end}}
-
-                <div class="profile-form-actions">
-                    <button type="button" class="btn btn-secondary" data-security-js-only hidden data-action="regenerate-recovery-keys" data-password-prompt="{{t .server.Lang "security.confirm_password_label"}}" data-totp-prompt="{{t .server.Lang "security.verification_code_label"}}" data-regenerate-title="{{t .server.Lang "security.regenerate_recovery_keys"}}">
-                        🔄 {{t .server.Lang "security.regenerate_recovery_keys"}}
-                    </button>
-                    <button type="button" class="btn btn-danger" data-security-js-only hidden data-action="disable-2fa">
-                        🔓 {{t .server.Lang "security.disable_2fa"}}
-                    </button>
-                </div>
-                <noscript>
-                    <form method="post" action="/users/security/recovery/regenerate" class="stack">
+                    <form method="post" action="{{path "/users/security/recovery/regenerate"}}" class="stack">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <label class="form-label form-group-label" for="recoveryPasswordNoJS">{{t .server.Lang "security.confirm_password_label"}}</label>
                         <input id="recoveryPasswordNoJS" name="current_password" type="password" class="form-input input" autocomplete="current-password" required>
@@ -65,7 +54,7 @@
                         {{end}}
                         <button type="submit" class="btn btn-secondary">{{t .server.Lang "security.regenerate_recovery_keys"}}</button>
                     </form>
-                    <form method="post" action="/users/security/2fa/disable" class="stack">
+                    <form method="post" action="{{path "/users/security/2fa/disable"}}" class="stack">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <p>{{t .server.Lang "security.second_factor_choice"}}</p>
                         <label class="form-label form-group-label" for="disablePasswordNoJS">{{t .server.Lang "security.confirm_password_label"}}</label>
@@ -76,7 +65,6 @@
                         <input id="disableRecoveryNoJS" name="recovery_key" type="text" class="form-input input" autocomplete="one-time-code">
                         <button type="submit" class="btn btn-danger">{{t .server.Lang "security.disable_2fa"}}</button>
                     </form>
-                </noscript>
             {{else}}
                 <!-- 2FA Disabled State -->
                 <div class="alert alert-info mt-4 mb-4">
@@ -90,18 +78,19 @@
                     {{t .server.Lang "security.2fa_explanation"}}
                 </p>
 
-                <a class="btn btn-primary" href="/users/security/2fa">
+                <a class="btn btn-primary" href="{{path "/users/security/2fa"}}">
                     🔒 {{t .server.Lang "security.enable_2fa"}}
                 </a>
             {{end}}
         </div>
     </div>
 
-    <div class="card profile-card mt-4 mb-4">
-        <div class="card-header">
+    <div class="section-card profile-card mt-4 mb-4">
+        <div >
             <h2 class="profile-card-header-title">{{t .server.Lang "security.passkeys_heading"}}</h2>
         </div>
-        <div class="card-body">
+        {{if .passkeysHostnameRequired}}<p class="alert alert-info" role="status">{{t .server.Lang "security.passkey_hostname_required"}}</p>{{end}}
+        <div >
             {{if .hasPasskeys}}
                 <div class="alert alert-success mt-4 mb-4">
                     <div class="alert-content">
@@ -128,30 +117,16 @@
             {{end}}
 
             {{if and .hasPasskeys (not .user.TwoFactorEnabled)}}
-                <button type="button" class="btn btn-secondary" data-security-js-only hidden data-action="regenerate-recovery-keys" data-password-prompt="{{t .server.Lang "security.confirm_password_label"}}" data-totp-prompt="{{t .server.Lang "security.verification_code_label"}}" data-regenerate-title="{{t .server.Lang "security.regenerate_recovery_keys"}}">{{t .server.Lang "security.regenerate_recovery_keys"}}</button>
-                <noscript>
-                    <form method="post" action="/users/security/recovery/regenerate" class="stack mt-4 mb-4">
+                <div class="stack mt-4 mb-4">
+                    <form method="post" action="{{path "/users/security/recovery/regenerate"}}" class="stack mt-4 mb-4">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <label class="form-label form-group-label" for="passkeyRecoveryPasswordNoJS">{{t .server.Lang "security.confirm_password_label"}}</label>
                         <input id="passkeyRecoveryPasswordNoJS" name="current_password" type="password" class="form-input input" autocomplete="current-password" required>
                         <button type="submit" class="btn btn-secondary">{{t .server.Lang "security.regenerate_recovery_keys"}}</button>
                     </form>
-                </noscript>
+                </div>
             {{end}}
 
-            <section id="user-recovery-keys-result" class="card profile-card mt-4 mb-4" role="region" aria-live="polite" aria-labelledby="user-recovery-keys-heading" tabindex="-1" data-download-title="{{t .server.Lang "security.important_save_keys"}}" data-download-message="{{t .server.Lang "security.save_keys_message"}}" data-copy-success="{{t .server.Lang "security.recovery_keys_copied"}}" data-copy-failure="{{t .server.Lang "security.recovery_keys_copy_failed"}}" hidden>
-                <div class="card-header"><h3 id="user-recovery-keys-heading" class="profile-card-header-title">{{t .server.Lang "security.important_save_keys"}}</h3></div>
-                <div class="card-body">
-                    <p>{{t .server.Lang "security.save_keys_message"}}</p>
-                    <ul id="user-recovery-keys-list" class="passkey-recovery-list copy-value" tabindex="-1"></ul>
-                    <div class="profile-form-actions">
-                        <button type="button" class="copy-btn btn btn-secondary" data-security-js-only hidden data-js-copy data-copy-target="user-recovery-keys-list" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite" aria-label="{{t .server.Lang "security.copy_recovery_keys"}}">{{t .server.Lang "security.copy_recovery_keys"}}</button>
-                        <button type="button" class="btn btn-secondary" data-security-js-only hidden data-action="download-recovery-keys">{{t .server.Lang "security.download_recovery_keys"}}</button>
-                        <button type="button" class="btn btn-primary" data-security-js-only hidden data-action="close-recovery-keys">{{t .server.Lang "security.saved_my_keys"}}</button>
-                    </div>
-                    <p class="text-muted" data-recovery-copy-status role="status" aria-live="polite" hidden></p>
-                </div>
-            </section>
 
             {{if .pendingPasskey}}
             <div class="alert alert-warning" role="status">
@@ -160,7 +135,7 @@
             </div>
             {{else}}
             <noscript><p class="text-muted">{{t .server.Lang "security.passkey_javascript_required"}}</p></noscript>
-            <form method="post" action="/users/security/passkeys/registration/start" class="stack" data-user-passkey-registration data-complete-path="/users/security/passkeys/registration/complete" data-msg-unsupported="{{t .server.Lang "security.passkey_browser_unsupported"}}" data-msg-starting="{{t .server.Lang "security.passkey_registration_starting"}}" data-msg-waiting="{{t .server.Lang "security.passkey_registration_waiting"}}" data-msg-failed="{{t .server.Lang "security.passkey_registration_failed"}}" data-msg-cancelled="{{t .server.Lang "security.passkey_registration_cancelled"}}" data-msg-save-keys="{{t .server.Lang "security.passkey_save_keys"}}" data-copy-success="{{t .server.Lang "security.recovery_keys_copied"}}" data-copy-failure="{{t .server.Lang "security.recovery_keys_copy_failed"}}" hidden>
+            <form method="post" action="{{path "/users/security/passkeys/registration/start"}}" class="stack" data-user-passkey-registration data-complete-path="/users/security/passkeys/registration/complete" data-msg-unsupported="{{t .server.Lang "security.passkey_browser_unsupported"}}" data-msg-starting="{{t .server.Lang "security.passkey_registration_starting"}}" data-msg-waiting="{{t .server.Lang "security.passkey_registration_waiting"}}" data-msg-failed="{{t .server.Lang "security.passkey_registration_failed"}}" data-msg-cancelled="{{t .server.Lang "security.passkey_registration_cancelled"}}" data-msg-save-keys="{{t .server.Lang "security.passkey_save_keys"}}" data-copy-success="{{t .server.Lang "security.recovery_keys_copied"}}" data-copy-failure="{{t .server.Lang "security.recovery_keys_copy_failed"}}" hidden>
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="form-group">
                     <label class="form-label form-group-label" for="newPasskeyName">{{t .server.Lang "security.new_passkey_name_label"}}</label>
@@ -175,24 +150,26 @@
                 </div>
             </form>
             <p id="user-passkey-status" class="alert alert-info" role="status" aria-live="polite" hidden></p>
-            <section id="user-passkey-recovery" class="card profile-card mt-4 mb-4" role="region" aria-live="polite" aria-labelledby="user-passkey-recovery-heading" tabindex="-1" data-download-title="{{t .server.Lang "security.important_save_keys"}}" data-download-message="{{t .server.Lang "security.save_keys_message"}}" hidden>
-                <div class="card-header"><h3 id="user-passkey-recovery-heading" class="profile-card-header-title">{{t .server.Lang "security.important_save_keys"}}</h3></div>
-                <div class="card-body">
+            <div id="user-passkey-recovery" class="alert alert-warning stack" role="region" aria-live="polite" aria-labelledby="user-passkey-recovery-heading" tabindex="-1" data-download-title="{{t .server.Lang "security.important_save_keys"}}" data-download-message="{{t .server.Lang "security.save_keys_message"}}" hidden>
+                <div ><h3 id="user-passkey-recovery-heading" class="profile-card-header-title">{{t .server.Lang "security.important_save_keys"}}</h3></div>
+                <div >
                     <p>{{t .server.Lang "security.save_keys_message"}}</p>
-                    <ul id="user-passkey-recovery-list" class="passkey-recovery-list" tabindex="-1"></ul>
+                    <div id="user-recovery-keys-list" class="copy-value">
+                        <ul id="user-passkey-recovery-list" class="passkey-recovery-list" tabindex="-1"></ul>
+                    </div>
                     <div class="profile-form-actions">
-                        <button type="button" class="copy-btn btn btn-secondary" data-js-copy data-copy-target="user-passkey-recovery-list" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite" aria-label="{{t .server.Lang "security.copy_recovery_keys"}}">{{t .server.Lang "security.copy_recovery_keys"}}</button>
+                        <button type="button" class="copy-btn btn btn-secondary" data-js-copy data-copy-target="user-recovery-keys-list" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite" aria-label="{{t .server.Lang "security.copy_recovery_keys"}}">{{t .server.Lang "security.copy_recovery_keys"}}</button>
                         <button type="button" class="btn btn-secondary" data-user-passkey-recovery-action="download">{{t .server.Lang "security.download_recovery_keys"}}</button>
                     </div>
                     <p class="text-muted" data-user-passkey-recovery-status role="status" aria-live="polite" hidden></p>
-                    <form method="post" action="/users/security/recovery-keys/ack" class="stack">
+                    <form method="post" action="{{path "/users/security/recovery-keys/ack"}}" class="stack">
                         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                         <input type="hidden" name="acknowledgement_id" value="" data-acknowledgement-id>
                         <label class="form-label"><input type="checkbox" name="acknowledged" value="true" required> {{t .server.Lang "security.passkey_acknowledgement"}}</label>
                         <button type="submit" class="btn btn-primary">{{t .server.Lang "security.saved_my_keys"}}</button>
                     </form>
                 </div>
-            </section>
+            </div>
             {{end}}
 
             {{if .hasPasskeys}}
@@ -203,7 +180,7 @@
                     <div class="info-item">
                         <div class="info-label">{{.Name}}</div>
                         <div class="info-value text-muted">{{t $.server.Lang "security.created_label"}} {{call $.formatTimestamp .CreatedAt "datetime-zone"}}{{if .LastUsedAt}} · {{t $.server.Lang "security.last_used_label"}} {{call $.formatTimestamp .LastUsedAt "datetime-zone"}}{{end}}</div>
-                        <form method="post" action="/users/security/passkeys/{{.ID}}/revoke" class="stack mt-2 mb-2">
+                        <form method="post" action="{{path (printf "/users/security/passkeys/%s/revoke" (urlquery .ID))}}" class="stack mt-2 mb-2">
                             <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
                             <label class="form-label form-group-label" for="revokePasskeyPassword{{.ID}}">{{t $.server.Lang "security.confirm_password_label"}}</label>
                             <input id="revokePasskeyPassword{{.ID}}" name="current_password" type="password" class="form-input input" autocomplete="current-password" required>
@@ -219,19 +196,18 @@
 </div>
 
 <!-- Disable 2FA Modal -->
-<dialog id="disable2FAModal" class="modal-overlay" aria-labelledby="disable2FATitle">
-    <div class="modal">
-        <div class="modal-header">
+{{if .user.TwoFactorEnabled}}
+<section class="section-card profile-card mt-4 mb-4" aria-labelledby="disable2FATitle">
+    <div >
             <h3 id="disable2FATitle" class="modal-title">{{t .server.Lang "security.disable_2fa"}}</h3>
-            <button type="button" class="modal-close" aria-label="{{t .server.Lang "security.cancel"}}" data-action="close-disable-2fa-modal">&times;</button>
         </div>
-        <div class="modal-body">
+        <div >
             <div class="alert alert-warning">
                 <strong>⚠ {{t .server.Lang "security.warning_label"}}</strong>
                 <p>{{t .server.Lang "security.disable_2fa_warning_message"}}</p>
                 <p>{{t .server.Lang "security.second_factor_choice"}}</p>
             </div>
-            <form id="disable2FAForm" method="post" action="/users/security/2fa/disable" data-second-factor-choice="{{t .server.Lang "security.second_factor_choice"}}">
+            <form id="disable2FAForm" method="post" action="{{path "/users/security/2fa/disable"}}" data-second-factor-choice="{{t .server.Lang "security.second_factor_choice"}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="form-group">
                     <label class="form-label form-group-label" for="disablePassword">{{t .server.Lang "security.confirm_password_label"}}</label>
@@ -246,18 +222,12 @@
                     <input type="text" id="disableRecovery" name="recovery_key" class="form-input input" autocomplete="one-time-code">
                 </div>
                 <button type="submit" class="btn btn-danger">{{t .server.Lang "security.disable_2fa"}}</button>
-                <button type="button" class="btn btn-secondary" data-action="close-disable-2fa-modal">{{t .server.Lang "security.cancel"}}</button>
             </form>
         </div>
     </div>
-</dialog>
-
-<textarea hidden id="security-data">
-{"apiPath": "{{.api_path}}", "twoFactorEnabled": {{.user.TwoFactorEnabled}}}
-</textarea>
+</section>
+{{end}}
 
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

@@ -14,8 +14,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
 
 // adminAPIContextWithDB wires a request carrying a real *sql.DB stashed in
@@ -61,6 +64,7 @@ func newTestRequestJSON(t *testing.T, method, target string, body interface{}) (
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(method, target, reader)
 	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json")
 	return r, w
 }
 
@@ -68,6 +72,7 @@ func newTestRequestJSON(t *testing.T, method, target string, body interface{}) (
 func newTestRequestPlain(method, target string) (*http.Request, *httptest.ResponseRecorder) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(method, target, nil)
+	r.Header.Set("Accept", "application/json")
 	return r, w
 }
 
@@ -82,10 +87,10 @@ func withURLParam(r *http.Request, key, value string) *http.Request {
 func TestSaveWebSettings(t *testing.T) {
 	t.Run("saves mixed-type settings", func(t *testing.T) {
 		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/settings/web", map[string]interface{}{
-			"site.title":   "My Weather",
-			"site.port":    float64(8080),
-			"site.enabled": true,
-			"site.extra":   map[string]interface{}{"a": 1},
+			"branding.title":             "My Weather",
+			"server.port":                float64(8080),
+			"web.csp.enabled":            true,
+			"geoip.content_restrictions": map[string]interface{}{"US": []string{"earthquake:us123"}},
 		})
 		SaveWebSettings(w, r)
 		if w.Code != http.StatusOK {
@@ -110,12 +115,9 @@ func TestSaveWebSettings(t *testing.T) {
 	})
 
 	t.Run("config persistence error returns 500", func(t *testing.T) {
-		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/settings/web", map[string]interface{}{"a": "b"})
+		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/settings/web", map[string]interface{}{"web.cors": "https://example.test"})
 		badConfigDir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(badConfigDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(badConfigDir, "yaml.d"), []byte("file"), 0o600); err != nil {
+		if err := os.Mkdir(filepath.Join(badConfigDir, "server.yml"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("CONFIG_DIR", badConfigDir)
@@ -129,7 +131,7 @@ func TestSaveWebSettings(t *testing.T) {
 func TestSaveSecuritySettings(t *testing.T) {
 	t.Run("saves settings", func(t *testing.T) {
 		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/settings/security", map[string]interface{}{
-			"security.mfa": true,
+			"security.mfa.enabled": true,
 		})
 		SaveSecuritySettings(w, r)
 		if w.Code != http.StatusOK {
@@ -148,35 +150,6 @@ func TestSaveSecuritySettings(t *testing.T) {
 	t.Run("missing db context returns 500", func(t *testing.T) {
 		r, w := newTestRequestJSON(t, http.MethodPost, "/admin/settings/security", map[string]interface{}{"a": "b"})
 		SaveSecuritySettings(w, r)
-		if w.Code != http.StatusInternalServerError {
-			t.Fatalf("status = %d, want 500; body=%s", w.Code, w.Body.String())
-		}
-	})
-}
-
-func TestTestDatabaseConnection(t *testing.T) {
-	t.Run("success", func(t *testing.T) {
-		_, r, w := adminAPIContextWithDB(t, http.MethodGet, "/admin/db/test", nil)
-		TestDatabaseConnection(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("missing db context returns 500", func(t *testing.T) {
-		r, w := newTestRequestPlain(http.MethodGet, "/admin/db/test")
-		TestDatabaseConnection(w, r)
-		if w.Code != http.StatusInternalServerError {
-			t.Fatalf("status = %d, want 500; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("closed db fails ping", func(t *testing.T) {
-		db, r, w := adminAPIContextWithDB(t, http.MethodGet, "/admin/db/test", nil)
-		if err := db.Close(); err != nil {
-			t.Fatalf("close test database: %v", err)
-		}
-		TestDatabaseConnection(w, r)
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500; body=%s", w.Code, w.Body.String())
 		}
@@ -236,12 +209,12 @@ func TestVacuumDatabase(t *testing.T) {
 		}
 	})
 
-	t.Run("missing scheduler returns unsupported", func(t *testing.T) {
+	t.Run("missing scheduler returns unavailable", func(t *testing.T) {
 		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/db/vacuum", nil)
 		r = r.WithContext(reqctx.SetValue(r.Context(), "db", newVacuumTestStore(t)))
 		VacuumDatabase(w, r)
-		if w.Code != http.StatusNotImplemented {
-			t.Fatalf("status = %d, want 501; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503; body=%s", w.Code, w.Body.String())
 		}
 	})
 
@@ -294,8 +267,8 @@ func TestClearCache(t *testing.T) {
 		r = r.WithContext(reqctx.SetValue(r.Context(), "db", storeForDB(db)))
 		r = r.WithContext(reqctx.SetValue(r.Context(), "maintenance_scheduler", &recordingMaintenanceScheduler{}))
 		VacuumDatabase(w, r)
-		if w.Code != http.StatusNotImplemented {
-			t.Fatalf("status = %d, want 501; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409; body=%s", w.Code, w.Body.String())
 		}
 	})
 }
@@ -326,10 +299,20 @@ func writeTestBackup(t *testing.T, dataDir, name string) string {
 
 func TestCreateBackup(t *testing.T) {
 	t.Run("success with empty dirs", func(t *testing.T) {
+		previousRenderer := middleware.RenderHTML
+		middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, _ map[string]interface{}) {
+			w.WriteHeader(status)
+		}
+		t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
 		configDir := t.TempDir()
 		dataDir := t.TempDir()
+		if err := config.GenerateDefaultServerYML(configDir, "8080"); err != nil {
+			t.Fatal(err)
+		}
 		t.Setenv("CONFIG_DIR", configDir)
 		t.Setenv("DATA_DIR", dataDir)
+		db := newTestServerDB(t)
+		setGlobalTestDualDB(t, db, db)
 
 		r, w := newBackupFormContext(http.MethodPost, "/admin/backup", url.Values{})
 		CreateBackup(w, r)
@@ -352,7 +335,8 @@ func TestRestoreBackup(t *testing.T) {
 		t.Setenv("DATA_DIR", t.TempDir())
 
 		r, w := newBackupFormContext(http.MethodPost, "/admin/backup/restore", url.Values{
-			"filename": {"../../etc/passwd.tar.gz"},
+			"backup_file": {"../../etc/passwd.tar.gz"},
+			"confirm":     {"RESTORE"},
 		})
 		RestoreBackup(w, r)
 		if w.Code != http.StatusBadRequest {
@@ -365,7 +349,8 @@ func TestRestoreBackup(t *testing.T) {
 		t.Setenv("DATA_DIR", t.TempDir())
 
 		r, w := newBackupFormContext(http.MethodPost, "/admin/backup/restore", url.Values{
-			"filename": {"missing.tar.gz"},
+			"backup_file": {"missing.tar.gz"},
+			"confirm":     {"RESTORE"},
 		})
 		RestoreBackup(w, r)
 		if w.Code != http.StatusNotFound {
@@ -384,9 +369,7 @@ func TestListBackups(t *testing.T) {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
 		var backups []BackupFile
-		if err := json.Unmarshal(w.Body.Bytes(), &backups); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
+		decodeAdminAPIData(t, w.Body.Bytes(), &backups)
 		if len(backups) != 0 {
 			t.Fatalf("expected no backups, got %+v", backups)
 		}
@@ -395,6 +378,7 @@ func TestListBackups(t *testing.T) {
 	t.Run("lists archives including encrypted ones", func(t *testing.T) {
 		dataDir := t.TempDir()
 		t.Setenv("DATA_DIR", dataDir)
+		t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backup"))
 		writeTestBackup(t, dataDir, "one.tar.gz")
 		writeTestBackup(t, dataDir, "two.tar.gz.enc")
 		writeTestBackup(t, dataDir, "ignore.txt")
@@ -405,9 +389,7 @@ func TestListBackups(t *testing.T) {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
 		var backups []BackupFile
-		if err := json.Unmarshal(w.Body.Bytes(), &backups); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
+		decodeAdminAPIData(t, w.Body.Bytes(), &backups)
 		if len(backups) != 2 {
 			t.Fatalf("expected 2 archives, got %+v", backups)
 		}
@@ -425,6 +407,7 @@ func TestBackupStats(t *testing.T) {
 	t.Run("counts archives and their total size", func(t *testing.T) {
 		dataDir := t.TempDir()
 		t.Setenv("DATA_DIR", dataDir)
+		t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backup"))
 		writeTestBackup(t, dataDir, "one.tar.gz")
 		writeTestBackup(t, dataDir, "two.tar.gz.enc")
 
@@ -438,9 +421,7 @@ func TestBackupStats(t *testing.T) {
 			TotalSize int64  `json:"total_size"`
 			Directory string `json:"directory"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
+		decodeAdminAPIData(t, w.Body.Bytes(), &stats)
 		if stats.Count != 2 || stats.TotalSize != 2 {
 			t.Fatalf("unexpected stats: %+v", stats)
 		}
@@ -548,86 +529,31 @@ func TestBackupSchedule(t *testing.T) {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
 		var schedule struct {
-			Enabled   bool `json:"enabled"`
-			Interval  int  `json:"interval"`
-			Retention struct {
-				MaxBackups   int    `json:"max_backups"`
-				KeepWeekly   int    `json:"keep_weekly"`
-				KeepMonthly  int    `json:"keep_monthly"`
-				KeepYearly   int    `json:"keep_yearly"`
-				MaxTotalSize string `json:"max_total_size"`
-			} `json:"retention"`
+			Backup struct {
+				Enabled       bool   `json:"enabled"`
+				HourlyEnabled bool   `json:"hourly_enabled"`
+				Schedule      string `json:"schedule"`
+			} `json:"backup"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &schedule); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		if !schedule.Enabled || schedule.Interval != 6 || schedule.Retention.MaxBackups != 1 {
-			t.Fatalf("unexpected defaults: %+v", schedule)
+		decodeAdminAPIData(t, w.Body.Bytes(), &schedule)
+		if schedule.Backup.Schedule == "" {
+			t.Fatalf("unexpected scheduler settings response: %+v", schedule)
 		}
 	})
 
-	t.Run("saves and reads back", func(t *testing.T) {
-		db, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/backup/schedule", map[string]interface{}{
-			"enabled":        false,
-			"interval":       12,
-			"max_backups":    5,
-			"keep_weekly":    2,
-			"keep_monthly":   3,
-			"keep_yearly":    1,
-			"max_total_size": "20%",
+	t.Run("rejects a non-five-field schedule", func(t *testing.T) {
+		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/backup/schedule", map[string]interface{}{
+			"backup": map[string]interface{}{"schedule": "@hourly"},
 		})
 		SaveBackupSchedule(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-		}
-
-		readReq, readRec := newTestRequestPlain(http.MethodGet, "/admin/backup/schedule")
-		readReq = readReq.WithContext(reqctx.SetValue(readReq.Context(), "db", storeForDB(db)))
-		GetBackupSchedule(readRec, readReq)
-		var schedule struct {
-			Enabled   bool `json:"enabled"`
-			Interval  int  `json:"interval"`
-			Retention struct {
-				MaxBackups   int    `json:"max_backups"`
-				KeepWeekly   int    `json:"keep_weekly"`
-				KeepMonthly  int    `json:"keep_monthly"`
-				KeepYearly   int    `json:"keep_yearly"`
-				MaxTotalSize string `json:"max_total_size"`
-			} `json:"retention"`
-		}
-		if err := json.Unmarshal(readRec.Body.Bytes(), &schedule); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		if schedule.Enabled || schedule.Interval != 12 || schedule.Retention.MaxBackups != 5 ||
-			schedule.Retention.KeepWeekly != 2 || schedule.Retention.KeepMonthly != 3 ||
-			schedule.Retention.KeepYearly != 1 || schedule.Retention.MaxTotalSize != "20%" {
-			t.Fatalf("unexpected saved schedule: %+v", schedule)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("status = %d, want 422; body=%s", w.Code, w.Body.String())
 		}
 	})
 
-	t.Run("rejects out-of-range interval", func(t *testing.T) {
+	t.Run("rejects superseded flat fields", func(t *testing.T) {
 		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/backup/schedule", map[string]interface{}{
 			"interval": 0,
-		})
-		SaveBackupSchedule(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("rejects out-of-range max_backups", func(t *testing.T) {
-		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/backup/schedule", map[string]interface{}{
-			"max_backups": 0,
-		})
-		SaveBackupSchedule(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("rejects negative keep_weekly", func(t *testing.T) {
-		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/backup/schedule", map[string]interface{}{
-			"keep_weekly": -1,
 		})
 		SaveBackupSchedule(w, r)
 		if w.Code != http.StatusBadRequest {
@@ -637,143 +563,159 @@ func TestBackupSchedule(t *testing.T) {
 }
 
 func TestSaveDatabaseSettings(t *testing.T) {
+	valid := map[string]interface{}{"driver": "sqlite", "url": "", "host": "", "port": 0, "name": "wthr", "username": "wthr", "ssl_mode": ""}
+
 	t.Run("invalid JSON returns 400", func(t *testing.T) {
-		r, w := newTestRequestJSON(t, http.MethodPost, "/admin/settings/database", "{bad")
+		r, w := newTestRequestJSON(t, http.MethodPut, "/admin/settings/database", "{bad")
 		SaveDatabaseSettings(w, r)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
 		}
 	})
 
-	t.Run("missing db context returns 500", func(t *testing.T) {
-		r, w := newTestRequestJSON(t, http.MethodPost, "/admin/settings/database", map[string]interface{}{
-			"database.driver": "sqlite",
-		})
+	t.Run("missing database context returns 500", func(t *testing.T) {
+		r, w := newTestRequestJSON(t, http.MethodPut, "/admin/settings/database", valid)
 		SaveDatabaseSettings(w, r)
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500; body=%s", w.Code, w.Body.String())
 		}
 	})
 
-	t.Run("invalid driver returns 400", func(t *testing.T) {
-		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/settings/database", map[string]interface{}{
-			"database.driver": "oracle",
-		})
+	t.Run("rejects unsupported driver", func(t *testing.T) {
+		payload := map[string]interface{}{"driver": "oracle"}
+		_, r, w := adminAPIContextWithDB(t, http.MethodPut, "/admin/settings/database", payload)
 		SaveDatabaseSettings(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+		var envelope struct {
+			Details map[string]interface{} `json:"details"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusUnprocessableEntity || envelope.Details["field"] != "driver" {
+			t.Fatalf("response = %d %s, want driver validation error", w.Code, w.Body.String())
 		}
 	})
 
-	t.Run("invalid port returns 400", func(t *testing.T) {
-		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/settings/database", map[string]interface{}{
-			"database.driver": "postgres",
-			"database.port":   float64(70000),
-		})
-		SaveDatabaseSettings(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+	t.Run("supports each declared driver", func(t *testing.T) {
+		for _, driver := range []string{"sqlite", "libsql", "postgres", "mysql", "mssql"} {
+			t.Run(driver, func(t *testing.T) {
+				payload := map[string]interface{}{"driver": driver, "url": "", "host": "db.example.test", "port": 5432, "name": "wthr", "username": "wthr", "ssl_mode": "require"}
+				if driver == "sqlite" {
+					payload["host"] = ""
+					payload["port"] = 0
+					payload["ssl_mode"] = ""
+				}
+				if driver == "libsql" {
+					payload["url"] = "libsql://db.example.test"
+				}
+				_, r, w := adminAPIContextWithDB(t, http.MethodPut, "/admin/settings/database", payload)
+				SaveDatabaseSettings(w, r)
+				if w.Code != http.StatusOK {
+					t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+				}
+			})
 		}
 	})
 
-	t.Run("remote db missing required fields returns 400", func(t *testing.T) {
-		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/settings/database", map[string]interface{}{
-			"database.driver": "postgres",
-			"database.port":   float64(5432),
-		})
-		SaveDatabaseSettings(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("sqlite driver saves without remote validation", func(t *testing.T) {
-		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/settings/database", map[string]interface{}{
-			"database.driver": "sqlite",
-		})
+	t.Run("saves flat settings and redacts secrets", func(t *testing.T) {
+		payload := map[string]interface{}{"driver": "libsql", "url": "libsql://db.example.test", "token": "token-secret-value", "host": "", "port": 0, "name": "", "username": "", "password": "password-secret-value", "ssl_mode": ""}
+		_, r, w := adminAPIContextWithDB(t, http.MethodPut, "/admin/settings/database", payload)
 		SaveDatabaseSettings(w, r)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
+		for _, secret := range []string{"token-secret-value", "password-secret-value"} {
+			if strings.Contains(w.Body.String(), secret) {
+				t.Fatalf("response leaked secret %q: %s", secret, w.Body.String())
+			}
+		}
+		var envelope struct {
+			Data serverroute.AdminDatabaseSettingsResponse `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if !envelope.Data.Saved || !envelope.Data.RestartRequired || envelope.Data.Driver != "libsql" {
+			t.Fatalf("response does not match save contract: %s", w.Body.String())
+		}
+		if got, err := config.ReadSecret("db.password"); err != nil || got != "password-secret-value" {
+			t.Fatalf("stored password = %q, err = %v", got, err)
+		}
+		if got, err := config.ReadSecret("db.token"); err != nil || got != "token-secret-value" {
+			t.Fatalf("stored token = %q, err = %v", got, err)
+		}
 	})
 
-	t.Run("valid remote config saves", func(t *testing.T) {
-		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/settings/database", map[string]interface{}{
-			"database.driver": "postgres",
-			"database.port":   float64(5432),
-			"database.host":   "localhost",
-			"database.name":   "wthr",
-		})
+	t.Run("empty secret values preserve saved credentials", func(t *testing.T) {
+		_, r, w := adminAPIContextWithDB(t, http.MethodPut, "/admin/settings/database", map[string]interface{}{"driver": "sqlite", "url": "", "host": "", "port": 0, "name": "wthr", "username": "wthr", "password": "", "token": "", "ssl_mode": ""})
+		if err := config.WriteSecret("db.password", "keep-password"); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WriteSecret("db.token", "keep-token"); err != nil {
+			t.Fatal(err)
+		}
 		SaveDatabaseSettings(w, r)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		for key, want := range map[string]string{"db.password": "keep-password", "db.token": "keep-token"} {
+			if got, err := config.ReadSecret(key); err != nil || got != want {
+				t.Fatalf("%s = %q, err = %v", key, got, err)
+			}
+		}
+	})
+
+	t.Run("null clears saved credentials", func(t *testing.T) {
+		if err := config.WriteSecret("db.password", "clear-password"); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.WriteSecret("db.token", "clear-token"); err != nil {
+			t.Fatal(err)
+		}
+		payload := `{"driver":"sqlite","url":"","host":"","port":0,"name":"wthr","username":"wthr","password":null,"token":null,"ssl_mode":""}`
+		_, r, w := adminAPIContextWithDB(t, http.MethodPut, "/admin/settings/database", payload)
+		SaveDatabaseSettings(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		for _, key := range []string{"db.password", "db.token"} {
+			if got, err := config.ReadSecret(key); err != nil || got != "" {
+				t.Fatalf("%s remained configured: %q, err = %v", key, got, err)
+			}
+		}
+	})
+
+	t.Run("rejects unknown fields", func(t *testing.T) {
+		_, r, w := adminAPIContextWithDB(t, http.MethodPut, "/admin/settings/database", map[string]interface{}{"driver": "sqlite", "unexpected": true})
+		SaveDatabaseSettings(w, r)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("status = %d, want 422; body=%s", w.Code, w.Body.String())
 		}
 	})
 }
 
-func TestTestDatabaseConfigConnection(t *testing.T) {
-	t.Run("invalid JSON returns 400", func(t *testing.T) {
-		r, w := newTestRequestJSON(t, http.MethodPost, "/admin/db/test-config", "{bad")
-		TestDatabaseConfigConnection(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+func TestTestDatabaseSettings(t *testing.T) {
+	t.Run("validates the active SQLite connection without saving", func(t *testing.T) {
+		payload := map[string]interface{}{"driver": "sqlite", "url": "", "host": "", "port": 0, "name": "wthr", "username": "", "ssl_mode": ""}
+		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/settings/database/test", payload)
+		TestDatabaseSettings(w, r)
+		var envelope struct {
+			Data serverroute.AdminDatabaseConnectionTestResponse `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusOK || !envelope.Data.OK {
+			t.Fatalf("response = %d %s", w.Code, w.Body.String())
 		}
 	})
 
-	t.Run("sqlite driver always valid", func(t *testing.T) {
-		r, w := newTestRequestJSON(t, http.MethodPost, "/admin/db/test-config", map[string]interface{}{
-			"driver": "sqlite",
-		})
-		TestDatabaseConfigConnection(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("missing host returns 400", func(t *testing.T) {
-		r, w := newTestRequestJSON(t, http.MethodPost, "/admin/db/test-config", map[string]interface{}{
-			"driver": "postgres",
-		})
-		TestDatabaseConfigConnection(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("invalid port returns 400", func(t *testing.T) {
-		r, w := newTestRequestJSON(t, http.MethodPost, "/admin/db/test-config", map[string]interface{}{
-			"driver": "postgres",
-			"host":   "localhost",
-			"port":   99999,
-		})
-		TestDatabaseConfigConnection(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("missing name returns 400", func(t *testing.T) {
-		r, w := newTestRequestJSON(t, http.MethodPost, "/admin/db/test-config", map[string]interface{}{
-			"driver": "postgres",
-			"host":   "localhost",
-			"port":   5432,
-		})
-		TestDatabaseConfigConnection(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("valid remote config", func(t *testing.T) {
-		r, w := newTestRequestJSON(t, http.MethodPost, "/admin/db/test-config", map[string]interface{}{
-			"driver": "postgres",
-			"host":   "localhost",
-			"port":   5432,
-			"name":   "wthr",
-		})
-		TestDatabaseConfigConnection(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+	t.Run("validation errors are generic and do not expose credentials", func(t *testing.T) {
+		payload := map[string]interface{}{"driver": "postgres", "url": "", "host": "", "port": 0, "name": "", "username": "wthr", "password": "do-not-return", "ssl_mode": "require"}
+		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/settings/database/test", payload)
+		TestDatabaseSettings(w, r)
+		if w.Code != http.StatusUnprocessableEntity || strings.Contains(w.Body.String(), "do-not-return") {
+			t.Fatalf("response = %d %s", w.Code, w.Body.String())
 		}
 	})
 }

@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,8 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 // resetGlobalConfig ensures config.GetGlobalConfig() is nil before/after
@@ -30,8 +35,8 @@ func withTestGlobalConfig(t *testing.T) {
 	t.Helper()
 	resetGlobalConfig(t)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "server.yml"), []byte("web:\n  cors: \"*\"\n"), 0644); err != nil {
-		t.Fatalf("seed server.yml: %v", err)
+	if err := config.GenerateDefaultServerYML(dir, "8080"); err != nil {
+		t.Fatalf("generate isolated server.yml: %v", err)
 	}
 	oldConfigDir := os.Getenv("CONFIG_DIR")
 	if err := os.Setenv("CONFIG_DIR", dir); err != nil {
@@ -42,7 +47,11 @@ func withTestGlobalConfig(t *testing.T) {
 			t.Errorf("restore CONFIG_DIR: %v", err)
 		}
 	})
-	config.SetGlobalConfig(&config.AppConfig{})
+	loaded, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("load test server config: %v", err)
+	}
+	config.SetGlobalConfig(loaded)
 }
 
 // TestAdminWebHandler_ShowWebSettings_RedirectBranches covers every
@@ -80,8 +89,22 @@ func TestAdminWebHandler_ShowWebSettings_RedirectBranches(t *testing.T) {
 	})
 }
 
-// TestAdminWebHandler_GetRobotsTxt_GetSecurityTxt cover the read-only JSON
-// endpoints with no global config configured (nil-safe defaults).
+func TestAdminWebTemplateUsesDeploymentSpecificSecurityPlaceholder(t *testing.T) {
+	templatePath := filepath.Join("..", "template", "admin", "admin_web.tmpl")
+	content, err := os.ReadFile(templatePath)
+	if err != nil {
+		t.Fatalf("read admin web template: %v", err)
+	}
+	if !strings.Contains(string(content), `placeholder="security@YOUR_SERVER, https://YOUR_SERVER/security"`) {
+		t.Fatal("security contact placeholder must use deployment-specific values")
+	}
+	if strings.Contains(string(content), "wthr.top/security") {
+		t.Fatal("security contact placeholder must not expose the official site as a runtime example")
+	}
+}
+
+// TestAdminWebHandler_GetRobotsTxt_GetSecurityTxt covers the robots defaults
+// and canonical security settings responses.
 func TestAdminWebHandler_GetRobotsTxt_GetSecurityTxt(t *testing.T) {
 	h := &AdminWebHandler{}
 	resetGlobalConfig(t)
@@ -92,13 +115,33 @@ func TestAdminWebHandler_GetRobotsTxt_GetSecurityTxt(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", w.Code)
 		}
+		var response route.AdminWebRobotsResponse
+		decodeAdminAPIData(t, w.Body.Bytes(), &response)
+		if response.Allow == nil || response.Deny == nil || response.Preview == "" {
+			t.Fatalf("incomplete typed robots response: %+v", response)
+		}
 	})
 
 	t.Run("security", func(t *testing.T) {
+		withTestGlobalConfig(t)
+		dataDir := t.TempDir()
+		t.Setenv("DATA_DIR", dataDir)
+		wellKnownDir := filepath.Join(dataDir, "web", ".well-known")
+		if err := os.MkdirAll(wellKnownDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wellKnownDir, "security.txt"), []byte("Contact: mailto:security@example.com\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
 		c, w := newTestContext(http.MethodGet, "/api/v1/server/administration/web/security")
 		h.GetSecurityTxt(w, c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", w.Code)
+		}
+		var response route.AdminWebSecurityResponse
+		decodeAdminAPIData(t, w.Body.Bytes(), &response)
+		if len(response.Contact) == 0 || response.Expires == "" || response.Preview == "" {
+			t.Fatalf("incomplete canonical security response: %+v", response)
 		}
 	})
 }
@@ -132,9 +175,8 @@ func TestAdminWebHandler_UpdateRobotsTxt(t *testing.T) {
 
 	t.Run("json success persists the lists", func(t *testing.T) {
 		withTestGlobalConfig(t)
-		c, w := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/web/robots", map[string]interface{}{
-			"allow": []string{"/", "/api"},
-			"deny":  []string{"/server/{admin_path}", "/private"},
+		c, w := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/web/robots", route.AdminWebRobotsUpdateRequest{
+			Allow: []string{"/", "/api"}, Deny: []string{"/server/{admin_path}", "/private"},
 		})
 		h.UpdateRobotsTxt(w, c)
 		if w.Code != http.StatusOK {
@@ -156,8 +198,8 @@ func TestAdminWebHandler_UpdateRobotsTxt(t *testing.T) {
 		if w.Code != http.StatusSeeOther {
 			t.Fatalf("status = %d, want 303; body=%s", w.Code, w.Body.String())
 		}
-		if loc := w.Header().Get("Location"); loc != "/server/administration/web" {
-			t.Fatalf("Location = %q, want /server/administration/web", loc)
+		if loc := w.Header().Get("Location"); loc != "/server/administration/web/robots" {
+			t.Fatalf("Location = %q, want /server/administration/web/robots", loc)
 		}
 		got := config.GetGlobalConfig().Web.Robots
 		if len(got.Allow) != 2 || got.Allow[1] != "/api" || len(got.Deny) != 1 || got.Deny[0] != "/hidden" {
@@ -198,23 +240,67 @@ func TestAdminWebHandler_UpdateSecurityTxt(t *testing.T) {
 		}
 	})
 
-	t.Run("global config not initialized", func(t *testing.T) {
-		resetGlobalConfig(t)
-		c, w := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/web/security", map[string]interface{}{"content": "Contact: mailto:security@example.com"})
-		h.UpdateSecurityTxt(w, c)
-		if w.Code != http.StatusInternalServerError {
-			t.Fatalf("status = %d, want 500; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("success", func(t *testing.T) {
+	t.Run("security route updates canonical contact, expiry, and keyservers", func(t *testing.T) {
 		withTestGlobalConfig(t)
-		c, w := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/web/security", map[string]interface{}{"content": "Contact: mailto:security@example.com"})
+		dataDir := t.TempDir()
+		t.Setenv("DATA_DIR", dataDir)
+		wellKnownDir := filepath.Join(dataDir, "web", ".well-known")
+		if err := os.MkdirAll(wellKnownDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wellKnownDir, "security.txt"), []byte("Contact: mailto:security@example.com\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		contacts := []string{"https://reports.example.com/security", "mailto:reports@example.com"}
+		expires := "2027-12-14T00:00:00Z"
+		keyservers := []string{"keys.openpgp.org", "keyserver.ubuntu.com"}
+		c, w := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/web/security", route.AdminWebSecurityUpdateRequest{Contact: &contacts, Expires: &expires, Keyservers: &keyservers})
 		h.UpdateSecurityTxt(w, c)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
+		var response route.AdminWebSecurityUpdateResponse
+		decodeAdminAPIData(t, w.Body.Bytes(), &response)
+		if response.Expires != expires || len(response.Contact) != 2 || response.Contact[1] != "mailto:reports@example.com" || len(response.Keyservers) != 2 {
+			t.Fatalf("security update response=%+v", response)
+		}
+		cfg := config.GetGlobalConfig()
+		if cfg.Web.Security.ReportURL != contacts[0] || cfg.Server.Contact.Security.Email != "reports@example.com" || cfg.Web.Security.Expires != expires || len(cfg.Web.Security.Keyservers) != 2 {
+			t.Fatalf("security settings were not saved canonically: report=%q email=%q expires=%q keyservers=%v", cfg.Web.Security.ReportURL, cfg.Server.Contact.Security.Email, cfg.Web.Security.Expires, cfg.Web.Security.Keyservers)
+		}
+		c, w = newTestContext(http.MethodGet, "/api/v1/server/administration/web/security")
+		h.GetSecurityTxt(w, c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("security read status=%d body=%s", w.Code, w.Body.String())
+		}
+		var current route.AdminWebSecurityResponse
+		decodeAdminAPIData(t, w.Body.Bytes(), &current)
+		if current.Expires != expires || len(current.Contact) != 2 || current.Contact[1] != "mailto:reports@example.com" || len(current.Keyservers) != 2 {
+			t.Fatalf("security route did not reflect canonical settings: %+v", current)
+		}
 	})
+}
+
+func TestAdminWebHandler_UpdateSecurityTxtFormUsesCanonicalSettings(t *testing.T) {
+	withTestGlobalConfig(t)
+	h := &AdminWebHandler{}
+	form := url.Values{
+		"security_email": {"reports@example.com"},
+		"report_url":     {"https://reports.example.com/security"},
+		"expires":        {"2029-12-14"},
+		"keyservers":     {"keys.openpgp.org\nkeyserver.ubuntu.com"},
+	}
+	r := httptest.NewRequest(http.MethodPost, "/server/administration/web/security", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	h.UpdateSecurityTxt(w, r)
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	cfg := config.GetGlobalConfig()
+	if cfg.Web.Security.ReportURL != "https://reports.example.com/security" || cfg.Server.Contact.Security.Email != "reports@example.com" || cfg.Web.Security.Expires != "2029-12-14T00:00:00Z" || len(cfg.Web.Security.Keyservers) != 2 {
+		t.Fatalf("form did not update canonical settings: report=%q email=%q expires=%q", cfg.Web.Security.ReportURL, cfg.Server.Contact.Security.Email, cfg.Web.Security.Expires)
+	}
 }
 
 // TestAdminWebHandler_ServeRobotsTxt_ServeSecurityTxt cover the public
@@ -252,6 +338,7 @@ func TestAdminWebHandler_ServeRobotsTxt_ServeSecurityTxt(t *testing.T) {
 // generation and a minimal structural check.
 func TestAdminWebHandler_ServeSitemap(t *testing.T) {
 	h := &AdminWebHandler{}
+	h.SetPageRegistry(sitemapPageRegistryForTest(t))
 	c, w := newTestContext(http.MethodGet, "/sitemap.xml")
 	h.ServeSitemap(w, c)
 
@@ -307,9 +394,8 @@ func TestAdminWebHandler_CORSSettings(t *testing.T) {
 
 	t.Run("json update persists and previews", func(t *testing.T) {
 		withTestGlobalConfig(t)
-		c, w := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/web/cors", map[string]interface{}{
-			"allow_all": false,
-			"origins":   "https://app.example.com",
+		c, w := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/web/cors", route.AdminWebCORSUpdateRequest{
+			AllowAll: false, Origins: "https://app.example.com",
 		})
 		h.UpdateCORSSettings(w, c)
 		if w.Code != http.StatusOK {
@@ -323,6 +409,11 @@ func TestAdminWebHandler_CORSSettings(t *testing.T) {
 		h.GetCORSSettings(w2, c2)
 		if !strings.Contains(w2.Body.String(), "Access-Control-Allow-Credentials") {
 			t.Errorf("the preview of an explicit origin must show credentials, body=%s", w2.Body.String())
+		}
+		var response route.AdminWebCORSResponse
+		decodeAdminAPIData(t, w2.Body.Bytes(), &response)
+		if response.Preview.AllowCredentials != "true" {
+			t.Fatalf("unexpected typed CORS response: %+v", response)
 		}
 	})
 
@@ -361,4 +452,70 @@ func TestAdminWebHandler_CORSSettings(t *testing.T) {
 			t.Errorf("status = %d, web.cors = %q", w.Code, config.GetGlobalConfig().Web.CORS)
 		}
 	})
+}
+
+func TestAdminWebHandler_WellKnownMetadataAndPreviewUseTypedDTOs(t *testing.T) {
+	withTestGlobalConfig(t)
+	pathInstance := paths.GetInstance()
+	previousDataDir := pathInstance.DataDir
+	t.Cleanup(func() { pathInstance.DataDir = previousDataDir })
+	pathInstance.DataDir = t.TempDir()
+	h := &AdminWebHandler{}
+	r, w := newTestContext(http.MethodGet, "/api/v1/server/administration/web/well-known")
+	h.GetWellKnown(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("metadata status=%d body=%s", w.Code, w.Body.String())
+	}
+	var metadata route.AdminWebWellKnownResponse
+	decodeAdminAPIData(t, w.Body.Bytes(), &metadata)
+	if len(metadata.Entries) < 3 || metadata.Entries[0].Name != "security.txt" || metadata.Entries[0].Status != "present" {
+		t.Fatalf("unexpected well-known metadata: %+v", metadata)
+	}
+	var metadataFields map[string]json.RawMessage
+	decodeAdminAPIData(t, w.Body.Bytes(), &metadataFields)
+	if _, ok := metadataFields["contact"]; ok {
+		t.Fatal("well-known metadata exposed editable security contact inputs")
+	}
+	if _, ok := metadataFields["expires"]; ok {
+		t.Fatal("well-known metadata exposed editable security expiry input")
+	}
+
+	dataDir := pathInstance.DataDir
+	wellKnownDir := filepath.Join(dataDir, "web", ".well-known")
+	if err := os.MkdirAll(wellKnownDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wellKnownDir, "security.txt"), []byte("Contact: mailto:security@example.com\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, w = newTestContext(http.MethodGet, "/api/v1/server/administration/web/well-known/preview/security.txt")
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("name", "security.txt")
+	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+	h.PreviewWellKnown(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("preview status=%d body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Content-Type"); !strings.HasPrefix(got, "text/plain") {
+		t.Fatalf("well-known .txt preview content type = %q, want text/plain", got)
+	}
+	if got := w.Body.String(); got != "Contact: mailto:security@example.com\n" {
+		t.Fatalf("well-known preview body = %q, want exact override", got)
+	}
+
+	r, w = newTestContext(http.MethodGet, "/api/v1/server/administration/web/robots/preview")
+	h.PreviewRobotsTxt(w, r)
+	var robotsPreview route.AdminWebRobotsPreviewResponse
+	decodeAdminAPIData(t, w.Body.Bytes(), &robotsPreview)
+	if robotsPreview.Preview == "" {
+		t.Fatalf("unexpected typed robots preview: %+v", robotsPreview)
+	}
+
+	r, w = newTestContext(http.MethodGet, "/api/v1/server/administration/web/security/preview")
+	h.PreviewSecurityTxt(w, r)
+	var securityPreview route.AdminWebSecurityPreviewResponse
+	decodeAdminAPIData(t, w.Body.Bytes(), &securityPreview)
+	if securityPreview.Preview == "" {
+		t.Fatalf("unexpected typed security preview: %+v", securityPreview)
+	}
 }

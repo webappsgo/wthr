@@ -3,11 +3,14 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -70,7 +73,7 @@ func seedUserAccountRow(t *testing.T, db *sql.DB, id int64, email, username stri
 	_, err := db.Exec(`
 		INSERT INTO users (id, email, username, display_name, password_hash, bio, location, website, timezone, role, visibility, is_active, email_verified, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, email, username, username, "argon2id$dummy", "", "", "", "UTC", "user", "public", true, true, time.Now(), time.Now())
+	`, id, email, username, username, "argon2id$dummy", "", "", "", "", "user", "public", true, true, time.Now(), time.Now())
 	if err != nil {
 		t.Fatalf("seed users: %v", err)
 	}
@@ -126,12 +129,18 @@ func TestUserSettingsHandler_GetSettings(t *testing.T) {
 			t.Errorf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 			return
 		}
-		var resp AccountSettings
-		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		var envelope struct {
+			Data AccountSettings `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
 			t.Fatalf("unmarshal body: %v; body=%s", err, w.Body.String())
 		}
+		resp := envelope.Data
 		if resp.DisplayName != "alice" {
 			t.Errorf("DisplayName = %q, want alice", resp.DisplayName)
+		}
+		if resp.Timezone != nil {
+			t.Errorf("Timezone = %q, want null for an unset account zone", *resp.Timezone)
 		}
 
 		// A second call must reuse the auto-created preferences row rather than
@@ -263,7 +272,7 @@ func TestUserSettingsFormActions(t *testing.T) {
 		db := newTestUsersDB(t)
 		h := NewUserSettingsHandler(storeForDB(db))
 		seedUserAccountRow(t, db, 9, "privacy@example.com", "privacy-user")
-		r := httptest.NewRequest(http.MethodPost, "/users/settings/privacy", strings.NewReader("visibility=private&showEmail=on"))
+		r := httptest.NewRequest(http.MethodPost, "/users/settings/privacy", strings.NewReader("visibility=private&show_email=on"))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		r = withUSCurrentUser(r, 9)
 		w := httptest.NewRecorder()
@@ -293,7 +302,7 @@ func TestUserSettingsFormActions(t *testing.T) {
 		db := newTestUsersDB(t)
 		h := NewUserSettingsHandler(storeForDB(db))
 		seedUserAccountRow(t, db, 10, "appearance@example.com", "appearance-user")
-		r := httptest.NewRequest(http.MethodPost, "/users/settings/appearance", strings.NewReader("theme=light&fontSize=large&dateFormat=DD%2FMM%2FYYYY&timeFormat=12h&reduceMotion=on"))
+		r := httptest.NewRequest(http.MethodPost, "/users/settings/appearance", strings.NewReader("theme=light&font_size=large&date_format=DD%2FMM%2FYYYY&time_format=12h&reduce_motion=on"))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		r = withUSCurrentUser(r, 10)
 		w := httptest.NewRecorder()
@@ -340,12 +349,35 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 		if w.Code != http.StatusCreated {
 			t.Fatalf("status = %d, want 201; body=%s", w.Code, w.Body.String())
 		}
-		var got map[string]string
-		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		var envelope struct {
+			Data map[string]string `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
+		got := envelope.Data
 		if got["token"] == "" {
 			t.Errorf("expected non-empty token in response, got %v", got)
+		}
+		var scope string
+		if err := db.QueryRow("SELECT scope FROM tokens WHERE owner_type = 'user' AND owner_id = 1 AND name = 'my token'").Scan(&scope); err != nil {
+			t.Fatalf("read created token scope: %v", err)
+		}
+		if scope != models.ScopeGlobal {
+			t.Errorf("scope = %q, want default %q", scope, models.ScopeGlobal)
+		}
+	})
+
+	t.Run("CreateToken rejects an unsupported scope", func(t *testing.T) {
+		db := newTestUsersDB(t)
+		h := NewUserSettingsHandler(storeForDB(db))
+		seedUserAccountRow(t, db, 1, "scope@example.com", "scope-user")
+
+		r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/tokens", CreateTokenRequest{Name: "bad scope", Scopes: "read,write"})
+		r = withUSCurrentUser(r, 1)
+		h.CreateToken(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
 		}
 	})
 
@@ -387,6 +419,68 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 		}
 	})
 
+	t.Run("login tokens do not count toward the named-token limit", func(t *testing.T) {
+		db := newTestUsersDB(t)
+		h := NewUserSettingsHandler(storeForDB(db))
+		seedUserAccountRow(t, db, 1, "login-limit@example.com", "login-limit")
+		tokenModel := &models.TokenModelV2{Store: storeForDB(db)}
+		for i := 0; i < 2; i++ {
+			if _, err := tokenModel.CreateToken(models.OwnerTypeUser, 1, "login", models.ScopeGlobal, 24*time.Hour); err != nil {
+				t.Fatalf("create login token %d: %v", i, err)
+			}
+		}
+		for i := 0; i < 4; i++ {
+			if _, err := tokenModel.CreateToken(models.OwnerTypeUser, 1, fmt.Sprintf("named-%d", i), models.ScopeGlobal, 0); err != nil {
+				t.Fatalf("create named token %d: %v", i, err)
+			}
+		}
+
+		r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/tokens", CreateTokenRequest{Name: "fifth-named"})
+		r = withUSCurrentUser(r, 1)
+		h.CreateToken(w, r)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("status = %d with 4 named + 2 login tokens, want 201; body=%s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("named-token creation rejects reserved login names", func(t *testing.T) {
+		for _, name := range []string{"login", "login:forged"} {
+			t.Run(name, func(t *testing.T) {
+				db := newTestUsersDB(t)
+				h := NewUserSettingsHandler(storeForDB(db))
+				seedUserAccountRow(t, db, 1, "reserved@example.com", "reserved")
+
+				r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/tokens", CreateTokenRequest{Name: name})
+				r = withUSCurrentUser(r, 1)
+				h.CreateToken(w, r)
+				if w.Code != http.StatusBadRequest {
+					t.Fatalf("status = %d, want 400 for reserved login name; body=%s", w.Code, w.Body.String())
+				}
+			})
+		}
+	})
+
+	t.Run("login token can be revoked by its owner", func(t *testing.T) {
+		db := newTestUsersDB(t)
+		h := NewUserSettingsHandler(storeForDB(db))
+		seedUserAccountRow(t, db, 1, "revoke-login@example.com", "revoke-login")
+		token, err := (&models.TokenModelV2{Store: storeForDB(db)}).CreateToken(models.OwnerTypeUser, 1, "login", models.ScopeGlobal, 24*time.Hour)
+		if err != nil {
+			t.Fatalf("create login token: %v", err)
+		}
+
+		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/tokens/"+strconv.FormatInt(token.ID, 10), "")
+		r = withUSURLParam(r, "token_id", strconv.FormatInt(token.ID, 10))
+		r = withUSCurrentUser(r, 1)
+		h.RevokeToken(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("revoke status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		if _, err := (&models.TokenModelV2{Store: storeForDB(db)}).ValidateToken(token.Token); err == nil {
+			t.Fatal("revoked login token remains valid")
+		}
+	})
+
 	t.Run("RevokeToken not found returns 404", func(t *testing.T) {
 		db := newTestUsersDB(t)
 		h := NewUserSettingsHandler(storeForDB(db))
@@ -418,6 +512,31 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 		}
 	})
 
+	t.Run("ListTokens marks login tokens and excludes their storage suffix", func(t *testing.T) {
+		db := newTestUsersDB(t)
+		h := NewUserSettingsHandler(storeForDB(db))
+		seedUserAccountRow(t, db, 1, "list-login@example.com", "list-login")
+		if _, err := (&models.TokenModelV2{Store: storeForDB(db)}).CreateToken(models.OwnerTypeUser, 1, "login", models.ScopeGlobal, 24*time.Hour); err != nil {
+			t.Fatalf("create login token: %v", err)
+		}
+
+		r, w := newUSTestRequest(t, http.MethodGet, "/api/v1/users/tokens", "")
+		r = withUSCurrentUser(r, 1)
+		h.ListTokens(w, r)
+		var response struct {
+			Data []struct {
+				Name         string `json:"name"`
+				IsLoginToken bool   `json:"is_login_token"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatalf("decode token list: %v", err)
+		}
+		if w.Code != http.StatusOK || len(response.Data) != 1 || response.Data[0].Name != "login" || !response.Data[0].IsLoginToken {
+			t.Fatalf("token list = %d %+v, want one marked login token", w.Code, response.Data)
+		}
+	})
+
 	t.Run("GetTokenDetails returns only metadata for the owner", func(t *testing.T) {
 		db := newTestUsersDB(t)
 		h := NewUserSettingsHandler(storeForDB(db))
@@ -439,10 +558,13 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
-		var got map[string]interface{}
-		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		var envelope struct {
+			Data map[string]interface{} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
 			t.Fatalf("decode token metadata: %v", err)
 		}
+		got := envelope.Data
 		if got["name"] != "cli" || got["token_prefix"] != "usr_abcd" || got["token_masked"] != models.MaskToken("usr_abcd", "wxyz") {
 			t.Fatalf("unexpected metadata: %#v", got)
 		}
@@ -533,10 +655,42 @@ func TestUserSettingsHandler_Sessions(t *testing.T) {
 		return NewUserSettingsHandler(storeForDB(usersDB)), usersDB
 	}
 
+	t.Run("ShowSessionsPage marks the current session and redirects guests", func(t *testing.T) {
+		h, dbLike := newSessionsHandler(t)
+		seedUserAccountRow(t, dbLike, 1, "sessions@example.test", "sessions")
+		token := "page-current-session"
+		tokenHash := sha256.Sum256([]byte(token))
+		_, err := dbLike.Exec(`INSERT INTO user_sessions (user_id, token_hash, ip_address, user_agent, created_at, expires_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, 1, hex.EncodeToString(tokenHash[:]), "127.0.0.1", "test-agent", time.Now(), time.Now().Add(time.Hour), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, w := newUSTestRequest(t, http.MethodGet, "/users/security/sessions", nil)
+		r.Header.Set("Accept", "application/json")
+		r = withUSCurrentUser(r, 1)
+		r = r.WithContext(reqctx.SetValue(r.Context(), middleware.SessionContextKey, &models.Session{ID: token, UserID: 1}))
+		h.ShowSessionsPage(w, r)
+		var response struct {
+			Data struct {
+				Sessions []struct {
+					IsCurrent bool
+				} `json:"sessions"`
+			} `json:"data"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || len(response.Data.Sessions) != 1 || !response.Data.Sessions[0].IsCurrent {
+			t.Fatalf("authenticated sessions page = %d %s; current session not marked", w.Code, w.Body.String())
+		}
+
+		guest, guestW := newUSTestRequest(t, http.MethodGet, "/users/security/sessions", nil)
+		h.ShowSessionsPage(guestW, guest)
+		if guestW.Code != http.StatusFound || guestW.Header().Get("Location") != "/server/auth/login" {
+			t.Fatalf("guest sessions page = %d to %q", guestW.Code, guestW.Header().Get("Location"))
+		}
+	})
+
 	t.Run("ListSessions unauthenticated returns 401", func(t *testing.T) {
 		db := newTestUsersDB(t)
 		h := NewUserSettingsHandler(storeForDB(db))
-		r, w := newUSTestRequest(t, http.MethodGet, "/api/v1/users/sessions", "")
+		r, w := newUSTestRequest(t, http.MethodGet, "/api/v1/users/security/sessions", "")
 
 		h.ListSessions(w, r)
 
@@ -549,7 +703,7 @@ func TestUserSettingsHandler_Sessions(t *testing.T) {
 		h, dbLike := newSessionsHandler(t)
 		seedUserAccountRow(t, dbLike, 1, "j@example.com", "jill")
 
-		r, w := newUSTestRequest(t, http.MethodGet, "/api/v1/users/sessions", "")
+		r, w := newUSTestRequest(t, http.MethodGet, "/api/v1/users/security/sessions", "")
 		r = withUSCurrentUser(r, 1)
 
 		h.ListSessions(w, r)
@@ -563,8 +717,8 @@ func TestUserSettingsHandler_Sessions(t *testing.T) {
 		h, dbLike := newSessionsHandler(t)
 		seedUserAccountRow(t, dbLike, 1, "k@example.com", "kim")
 
-		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/sessions/", "")
-		r = withUSURLParam(r, "id", "")
+		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/security/sessions/", "")
+		r = withUSURLParam(r, "session_id", "")
 		r = withUSCurrentUser(r, 1)
 
 		h.RevokeSession(w, r)
@@ -578,8 +732,8 @@ func TestUserSettingsHandler_Sessions(t *testing.T) {
 		h, dbLike := newSessionsHandler(t)
 		seedUserAccountRow(t, dbLike, 1, "l@example.com", "leo")
 
-		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/sessions/abc", "")
-		r = withUSURLParam(r, "id", "abc")
+		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/security/sessions/abc", "")
+		r = withUSURLParam(r, "session_id", "abc")
 		r = withUSCurrentUser(r, 1)
 
 		h.RevokeSession(w, r)
@@ -593,8 +747,8 @@ func TestUserSettingsHandler_Sessions(t *testing.T) {
 		h, dbLike := newSessionsHandler(t)
 		seedUserAccountRow(t, dbLike, 1, "m@example.com", "mia")
 
-		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/sessions/12345", "")
-		r = withUSURLParam(r, "id", "12345")
+		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/security/sessions/12345", "")
+		r = withUSURLParam(r, "session_id", "12345")
 		r = withUSCurrentUser(r, 1)
 
 		h.RevokeSession(w, r)
@@ -621,8 +775,8 @@ func TestUserSettingsHandler_Sessions(t *testing.T) {
 			t.Fatalf("last insert id: %v", err)
 		}
 
-		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/sessions/1", "")
-		r = withUSURLParam(r, "id", strconv.FormatInt(rowID, 10))
+		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/security/sessions/1", "")
+		r = withUSURLParam(r, "session_id", strconv.FormatInt(rowID, 10))
 		r = withUSCurrentUser(r, 1)
 
 		h.RevokeSession(w, r)
@@ -648,8 +802,8 @@ func TestUserSettingsHandler_Sessions(t *testing.T) {
 			t.Fatalf("last insert id: %v", err)
 		}
 
-		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/sessions/1", "")
-		r = withUSURLParam(r, "id", strconv.FormatInt(rowID, 10))
+		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/security/sessions/1", "")
+		r = withUSURLParam(r, "session_id", strconv.FormatInt(rowID, 10))
 		r = withUSCurrentUser(r, 1)
 
 		h.RevokeSession(w, r)
@@ -658,32 +812,78 @@ func TestUserSettingsHandler_Sessions(t *testing.T) {
 			t.Errorf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
 	})
-
-	t.Run("RevokeAllSessions unauthenticated returns 401", func(t *testing.T) {
-		db := newTestUsersDB(t)
-		h := NewUserSettingsHandler(storeForDB(db))
-		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/sessions", "")
-
-		h.RevokeAllSessions(w, r)
-
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("RevokeAllSessions success with no sessions is a no-op 200", func(t *testing.T) {
+	t.Run("web form revoking the current session clears cookie and redirects to login", func(t *testing.T) {
 		h, dbLike := newSessionsHandler(t)
-		seedUserAccountRow(t, dbLike, 1, "q@example.com", "quinn")
-
-		r, w := newUSTestRequest(t, http.MethodDelete, "/api/v1/users/sessions", "")
+		seedUserAccountRow(t, dbLike, 1, "r@example.com", "riley")
+		token := "current-session-token"
+		tokenHash := sha256.Sum256([]byte(token))
+		res, err := dbLike.Exec(`
+			INSERT INTO user_sessions (user_id, token_hash, ip_address, user_agent, created_at, expires_at, last_used_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`, 1, hex.EncodeToString(tokenHash[:]), "127.0.0.1", "test-agent", time.Now(), time.Now().Add(time.Hour), time.Now())
+		if err != nil {
+			t.Fatalf("seed current session: %v", err)
+		}
+		rowID, err := res.LastInsertId()
+		if err != nil {
+			t.Fatalf("last insert id: %v", err)
+		}
+		r, w := newUSTestRequest(t, http.MethodPost, "/users/security/sessions/1/revoke", "csrf_token=valid")
+		r = withUSURLParam(r, "session_id", strconv.FormatInt(rowID, 10))
 		r = withUSCurrentUser(r, 1)
+		r = r.WithContext(reqctx.SetValue(r.Context(), middleware.SessionContextKey, &models.Session{ID: token, UserID: 1}))
 
-		h.RevokeAllSessions(w, r)
+		h.RevokeSessionForm(w, r)
 
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/server/auth/login" {
+			t.Fatalf("response = %d to %q, want 303 to login", w.Code, w.Header().Get("Location"))
+		}
+		cleared := false
+		for _, cookie := range w.Result().Cookies() {
+			if cookie.Name == middleware.UserSessionCookieName() && cookie.MaxAge < 0 {
+				cleared = true
+			}
+		}
+		if !cleared {
+			t.Fatal("current session revoke did not clear the user session cookie")
 		}
 	})
+}
+
+func TestPostAccountSettingsPersistsValidFormAndRejectsInvalidWebsite(t *testing.T) {
+	serverDB := newTestServerDB(t)
+	usersDB := newTestUsersDB(t)
+	setGlobalTestDualDB(t, serverDB, usersDB)
+	seedUserAccountRow(t, usersDB, 81, "account-form@example.test", "account-form")
+	h := NewUserSettingsHandler(storeForDB(usersDB))
+	post := func(values url.Values) *httptest.ResponseRecorder {
+		r, w := newUSTestRequest(t, http.MethodPost, "/users/settings", values.Encode())
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r = withUSCurrentUser(r, 81)
+		h.PostAccountSettings(w, r)
+		return w
+	}
+	valid := url.Values{"display_name": {"  Alice Example  "}, "bio": {"  A forecast enthusiast.  "}, "location": {"  Oslo  "}, "website": {"https://example.test/profile"}, "timezone": {"Europe/Oslo"}}
+	if w := post(valid); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/users/settings" {
+		t.Fatalf("valid account form = %d to %q", w.Code, w.Header().Get("Location"))
+	}
+	var name, bio, location, website, timezone string
+	if err := usersDB.QueryRow(`SELECT display_name,bio,location,website,timezone FROM users WHERE id=81`).Scan(&name, &bio, &location, &website, &timezone); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Alice Example" || bio != "A forecast enthusiast." || location != "Oslo" || website != "https://example.test/profile" || timezone != "Europe/Oslo" {
+		t.Fatalf("persisted account settings = %q %q %q %q %q", name, bio, location, website, timezone)
+	}
+	invalid := url.Values{"display_name": {"Alice"}, "website": {"http://example.test/profile"}}
+	if w := post(invalid); w.Code != http.StatusSeeOther {
+		t.Fatalf("invalid website form response = %d", w.Code)
+	}
+	if err := usersDB.QueryRow(`SELECT display_name FROM users WHERE id=81`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Alice Example" {
+		t.Fatalf("invalid website changed account settings: display_name=%q", name)
+	}
 }
 
 // TestUserSettingsHandler_ShowNotificationSettings_Unauthenticated verifies

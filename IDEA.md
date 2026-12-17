@@ -132,12 +132,12 @@ The Weather settings page persists these project-specific keys in `server.yml` a
 | Location card | `.location-card`, `.location-detail-row`, `.location-detail-label`, `.location-detail-value` | Search result and saved location | Default, selected, unavailable |
 | City list | `.city-grid`, `.city-grid-title`, `.city-link` | Country or region grouping | Default, focused |
 | Moon weather | `.moon-weather-icon` | Weather icon alongside lunar data | Ready, unavailable |
-| Location details | `.location-details-section`, `.location-detail`, `.location-detail-value`, `.location-detail-value`, `.location-detail-value` | Temperature and measured values | Ready, unavailable |
-| Page footer | `.page-footer-main`, `.page-footer-text`, `.page-footer-link`, `.page-footer-link`, `.page-footer-divider`, `.page-footer-heart` | Public page footer links | Default, focused |
+| Location details | `.location-details-section`, `.location-detail`, `.location-detail-value` | Temperature and measured values | Ready, unavailable |
+| Page footer | `.page-footer-main`, `.page-footer-text`, `.page-footer-link`, `.page-footer-divider`, `.page-footer-heart` | Public page footer links | Default, focused |
 | API documentation links | `.api-docs`, `.api-docs-link-box`, `.api-docs-button-inline` | API documentation destinations | Default, focused |
 | Welcome page | `.welcome-container`, `.welcome-title`, `.welcome-text` | First-run introduction | Default, responsive |
 | Console status | `.console-container`, `.console-title`, `.console-label`, `.coffee-spinner`, `.loading-dots`, `.retry-countdown` | Startup and retry feedback | Loading, retrying, complete |
-| Loading page | `.loading-page-container`, `.loading-page-title`, `.loading-page-status-item`, `.loading-page-status-item`, `.loading-page-status-item`, `.loading-page-countdown-label`, `.loading-page-countdown-note`, `.loading-page-retry-container`, `.loading-page-retry-button`, `.loading-page-while-wait-box`, `.loading-page-while-wait-title`, `.loading-page-while-wait-text`, `.loading-page-code-box`, `.loading-page-code-line`, `.loading-page-code-line`, `.loading-page-code-line`, `.loading-page-footer-text` | Progress and retry instructions | Loading, retry, failed |
+| Loading page | `.loading-page-container`, `.loading-page-title`, `.loading-page-status-item`, `.loading-page-countdown-label`, `.loading-page-countdown-note`, `.loading-page-retry-container`, `.loading-page-retry-button`, `.loading-page-while-wait-box`, `.loading-page-while-wait-title`, `.loading-page-while-wait-text`, `.loading-page-code-box`, `.loading-page-code-line`, `.loading-page-footer-text` | Progress and retry instructions | Loading, retry, failed |
 | Error page | `.error-container`, `.error-icon`, `.error-title`, `.error-message`, `.error-actions`, `.error-message-box` | Themed server errors | Error, retryable |
 | Preserved text | `.preserved-text` | User supplied or policy text with line breaks preserved and long tokens wrapped | Default, long content |
 | Profile page | `.profile-container`, `.profile-card`, `.profile-card-header-title`, `.profile-form-actions`, `.profile-password-button` | Account details and password actions | Default, editing, saved |
@@ -213,6 +213,7 @@ The Weather settings page persists these project-specific keys in `server.yml` a
 | Password strength feedback | Type a password on account setup or password-change forms to see its strength. | HTML constraint validation cannot calculate the project's multi-level password strength result; server-side password policy remains authoritative. |
 | Location autocomplete | Type a location query and select a matching suggestion. | Suggestions depend on asynchronous geocoding results for the current query; static HTML cannot request and update those results as the user types. |
 | Earthquake map interaction | Inspect event markers, choose an event, pan or zoom the map, and open its event details. | The map must transform geographic coordinates and respond to pointer and keyboard input; server-rendered HTML cannot update that view after interaction. |
+| Health page auto-refresh | Let the public health page refresh every 30 seconds, or pause and resume its countdown. | JavaScript is required for a timed in-place reload and countdown; a plain Refresh link remains available without JavaScript, and reduced-motion visitors start paused. |
 
 ### Roles & permissions
 
@@ -636,7 +637,6 @@ Route-specific request fields and response examples are documented in `docs/api.
 | GET | `/api/{api_version}/weather/locations` | Public; optional Bearer identity | Read locations data | Arguments: `apiVersion: String!`; no body | JSON success data or a documented API error | weatherLocations |
 | GET | `/api/{api_version}/weather/moon` | Public; optional Bearer identity | Read moon data | Arguments: `apiVersion: String!`, `location: String`, `lat: Float`, `lon: Float`; no body | JSON success data or a documented API error | weatherMoon |
 | GET | `/api/{api_version}/weather/{location}` | Public; optional Bearer identity | Read current weather, today's hourly forecast and air quality when available | Arguments: `apiVersion: String!`, `location: String!`, `units: String`; no body | JSON success data or a documented API error | weatherLocation |
-| PATCH | `/api/{api_version}/server/{admin_path}/web/well-known` | Administrator Bearer token required | Update well-known data | Endpoint-specific JSON body and path/query parameters shown in route | JSON success data or a documented API error | — |
 | GET | `/api/{api_version}/server/cluster/identity` | Bearer token required | Read the authenticated cluster identity and primary join URL | Path/query parameters: api_version (required) | Successful response; application/json | - (Authenticated) |
 | POST | `/api/{api_version}/server/contact` | Public; optional Bearer identity | Submit a contact message | Path/query parameters: api_version (required); JSON body (application/json) | Successful response; application/json | — |
 | GET | `/api/{api_version}/server/preferences` | Public; optional Bearer identity | Get current preferences | Path/query parameters: api_version (required) | Successful response; application/json | - (Personalized) |
@@ -954,7 +954,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 
 | Path | Method | Page or action | Auth | Purpose | Form fields | Paired API route |
 |------|--------|----------------|------|---------|-------------|------------------|
-| `/server` | GET | Page | Public | Server landing page with links to public server information and visitor help. | N/A | N/A |
+| `/server` | GET | Redirect | Public | Permanent redirect to `/server/about`; no rendered page. | N/A | N/A |
 | `/server/about` | GET | Page | Public | Read the server and project information page. | N/A | N/A |
 | `/server/contact` | GET | Page | Public | Read the server contact page and available contact methods. | N/A | N/A |
 | `/server/help` | GET | Page | Public | Read server help and support information. | N/A | N/A |
@@ -984,10 +984,12 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/severe/{type}/{location}` | GET | Page | Public | Severe weather alerts filtered by event type and location | N/A | N/A |
 | `/weather/{location}` | GET | Page | Public | Current weather page for the selected location | N/A | N/A |
 | `/{location}` | GET | Page | Public | Location-based weather compatibility page | N/A | N/A |
-| `/server/{admin_path}/info/export` | GET | Page | Administrator session required | Download an explicit allowlist of non-sensitive server runtime information as JSON; administrator session required | N/A | N/A |
-| `/server/{admin_path}/info/routes` | GET | Page | Administrator session required | Read the registered admin route patterns as plain text; administrator session required | N/A | N/A |
+| `/server/ccpa` | POST | Form action | Public; CSRF token required | The privacy page's CCPA opt-out form; sets `ccpa_opt_out` and redirects back | choice | N/A |
+| `/server/{admin_path}/info/export` | GET | Download | Administrator session required | Download an explicit allowlist of non-sensitive server runtime information as JSON | N/A | N/A |
+| `/server/{admin_path}/info/routes` | GET | Static resource | Administrator session required | Read the registered admin route patterns as plain text | N/A | N/A |
 | `/server/{admin_path}/info/gc` | POST | Form action | Administrator session required | CSRF-protected request for runtime garbage collection | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/info/reload` | POST | Form action | Administrator session required | CSRF-protected live configuration reload action | CSRF token and action-specific fields | N/A |
+| `/server/{admin_path}/security/allowlist` | GET | Page | Administrator session required | Manage trusted IP addresses and CIDRs, with an IP check result rendered on this page | N/A | `GET /api/{api_version}/server/{admin_path}/security/allowlist` |
 | `/server/{admin_path}/database` | GET | Page | Administrator session required | Administrator-session page for database/cache status and connection settings | N/A | N/A |
 | `/server/{admin_path}/database` | POST | Form action | Administrator session required | Administrator session + CSRF; submit the typed database fields `driver`, `url`, `token`, `host`, `port`, `name`, `username`, `password`, and `ssl_mode`; secret fields are write-only, blank preserves and explicit `null` clears; the change applies at next start and never migrates live; paired API: `PUT /api/{api_version}/server/{admin_path}/settings/database` | driver, url, token, host, port, name, username, password, ssl_mode, null | `PUT /api/{api_version}/server/{admin_path}/settings/database |
 | `/server/{admin_path}/database/action` | POST | Form action | Administrator session required | Administrator session + CSRF; `operation` is `optimize`, `vacuum`, or `clear-cache`; paired APIs: `POST /api/{api_version}/server/{admin_path}/database/optimize`, `/database/vacuum`, or `/settings/cache/clear` respectively | operation, optimize, vacuum, clear-cache | N/A |
@@ -1044,7 +1046,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/{admin_path}/security/tokens/{token_id}/revoke` | POST | Form action | Administrator session required | CSRF-protected form with no fields; revokes only the signed-in admin's token | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/security/tokens/{token_id}/rotate` | POST | Form action | Administrator session required | CSRF-protected form with no fields; rotates only the signed-in admin's token and displays the replacement once | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/security/secrets/{name}/rotate` | POST | Form action | Administrator session required | CSRF-protected sensitive operation for `installation_secret` or `encryption_key`; requires `password`, typed `ROTATE`, and a 10–500 character `reason` | installation_secret, encryption_key, password, ROTATE, reason | N/A |
-| `/server/{admin_path}/security/keypair/public` | GET | Page | Administrator session required | Download the public security-report PGP key as `pgp.pub.asc` | N/A | N/A |
+| `/server/{admin_path}/security/keypair/public` | GET | Download | Administrator session required | Download the public security-report PGP key as `pgp.pub.asc` | N/A | N/A |
 | `/server/{admin_path}/security/keypair/generate` | POST | Form action | Administrator session required | Generate the first security-report keypair; unavailable once a keypair exists | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/security/keypair/publish` | POST | Form action | Administrator session required | Publish the active public key to configured keyservers | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/security/keypair/rotate` | POST | Form action | Administrator session required | Sensitive operation requiring administrator password, `ROTATE PGP KEY`, and a reason | ROTATE PGP KEY | N/A |
@@ -1059,11 +1061,11 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/{admin_path}/email/templates/{name}/test` | POST | Form action | Administrator session required | CSRF-protected template test delivery to the submitted recipient | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/email/templates/{name}/reset` | POST | Form action | Administrator session required | CSRF-protected reset of the named template to its default | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/logs/{type}/clear` | POST | Form action | Administrator session required | CSRF-protected form requiring the typed word `CLEAR`; audit logs remain append-only | CLEAR | N/A |
-| `/server/{admin_path}/logs/download` | GET | Page | Administrator session required | Download the default server log as an attachment | N/A | N/A |
+| `/server/{admin_path}/logs/download` | GET | Download | Administrator session required | Download the default server log as an attachment | N/A | N/A |
 | `/server/{admin_path}/logs/settings` | GET | Page | Administrator session required | Log format, access custom-format, compression and syslog settings form | N/A | N/A |
 | `/server/{admin_path}/logs/security/fail2ban` | GET | Page | Administrator session required | Generated Fail2ban filter and jail with operator-only install instructions and download links; changes no system state | N/A | N/A |
-| `/server/{admin_path}/logs/security/fail2ban/download` | GET | Download one generated Fail2ban file as text using `?part=filter|jail`; generated only, no system changes |
-| `/server/{admin_path}/logs/{type}/export` | GET | Page | Administrator session required | Filtered log attachment using the paired API filters and export limits | N/A | N/A |
+| `/server/{admin_path}/logs/security/fail2ban/download` | GET | Download | Administrator session required | Download one generated Fail2ban file as an attachment using `?part=filter` or `?part=jail`; generation changes no system state | N/A | `GET /api/{api_version}/server/{admin_path}/logs/security/fail2ban` (`part=filter` or `part=jail`) |
+| `/server/{admin_path}/logs/{type}/export` | GET | Download | Administrator session required | Filtered log attachment using the paired API filters and export limits | N/A | `GET /api/{api_version}/server/{admin_path}/logs/{type}/export` |
 | `/server/{admin_path}/logs/settings` | POST | Form action | Administrator session required | URL-encoded, CSRF-protected settings form using canonical `log.*` field names; pairs with `PATCH /api/{api_version}/server/{admin_path}/logs/settings` | log.* | N/A |
 | `/server/{admin_path}/logs/test-format` | POST | Form action | Administrator session required | URL-encoded, CSRF-protected fixed-sample format test with `kind`, `type`, and optional `custom`; renders the result on the settings page | kind, type, custom | N/A |
 | `/server/{admin_path}/logs/{type}/clear` | POST | Form action | Administrator session required | CSRF-protected typed `CLEAR` action; audit logs cannot be truncated | CLEAR | N/A |
@@ -1090,8 +1092,9 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/{admin_path}/ssl/auto-renew` | POST | Form action | Administrator session required | CSRF-protected automatic renewal control form | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/ssl/obtain` | POST | Form action | Administrator session required | CSRF-protected certificate obtain form | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/ssl/dns-credentials` | POST | Form action | Administrator session required | CSRF-protected DNS provider credential form; secret values are stored outside ordinary settings | CSRF token and action-specific fields | N/A |
-| `/server/{admin_path}/security/allowlist` | POST | Form action | Administrator session required | CSRF-protected add form for a trusted IP or CIDR | CSRF token and action-specific fields | N/A |
-| `/server/{admin_path}/security/allowlist/{id}/delete` | POST | Form action | Administrator session required | CSRF-protected removal of a trusted entry | CSRF token and action-specific fields | N/A |
+| `/server/{admin_path}/security/allowlist` | POST | Form action | Administrator session required | Add a trusted IP address or CIDR | CSRF token, `cidr`, optional `description` | `POST /api/{api_version}/server/{admin_path}/security/allowlist` |
+| `/server/{admin_path}/security/allowlist/{id}/delete` | POST | Form action | Administrator session required | Remove a trusted entry | CSRF token | `DELETE /api/{api_version}/server/{admin_path}/security/allowlist/{id}` |
+| `/server/{admin_path}/security/allowlist/check` | POST | Form action | Administrator session required | Check whether an IP address is allowlisted; render the result on the same page without mutation or audit event | CSRF token, `ip` (an address, not a CIDR) | `GET /api/{api_version}/server/{admin_path}/security/allowlist/check/{ip}` |
 | `/server/{admin_path}/security/locked-accounts/{kind}/{id}/unlock` | POST | Form action | Administrator session required | CSRF-protected unlock action for the selected user or administrator | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/security/blocked-ips` | POST | Form action | Administrator session required | CSRF-protected manual IP block form | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/security/blocked-ips/{ip}/delete` | POST | Form action | Administrator session required | CSRF-protected unblock action | CSRF token and action-specific fields | N/A |
@@ -1107,7 +1110,6 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/{admin_path}/web/feeds` | POST | Form action | Administrator session required | CSRF-protected feed settings form with title and maximum item count | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/web/cors` | POST | Form action | Administrator session required | CSRF-protected CORS form with allow-all toggle and allowed origins | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/web/security` | POST | Form action | Administrator session required | CSRF-protected security.txt settings form | CSRF token and action-specific fields | N/A |
-| `/server/{admin_path}/web/well-known` | POST | Form action | Administrator session required | CSRF-protected security.txt contact and expiry form for the generated well-known resource | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/{admin_username}/profile/security/pgp` | POST | Form action | Administrator session required | URL-encoded, CSRF-protected form with the administrator's armored `public_key`; validates and saves the personal security-report key, then redirects to the profile; no API equivalent | public_key | N/A |
 | `/server/{admin_path}/{admin_username}/profile/security/pgp/remove` | POST | Form action | Administrator session required | CSRF-protected form with no fields; removes the administrator's personal security-report key, then redirects to the profile; no API equivalent | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/{admin_username}/profile/security/sessions` | GET | Page | Administrator session required | List the signed-in administrator's own active sessions | N/A | N/A |
@@ -1115,8 +1117,8 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/.well-known/acme-challenge/{token}` | GET | Page | Public | Public discovery or site metadata resource at .well-known/acme-challenge/one-time token | N/A | N/A |
 | `/.well-known/change-password` | GET | Page | Public | Public discovery or site metadata resource at .well-known/change-password | N/A | N/A |
 | `/.well-known/llms.txt` | GET | Page | Public | Public discovery or site metadata resource at .well-known/llms.txt | N/A | N/A |
-| `/assets/{name}` | GET | Page | Public | Public static or downloadable resource at assets/resource | N/A | N/A |
-| `/cli/binaries/{filename}` | GET | Page | Public | Legacy public CLI binary download; bearer authentication is required only when `cli.binary_download.require_auth` is enabled | N/A | N/A |
+| `/assets/{name}` | GET | Static resource | Public | Serve a stored public web asset | N/A | N/A |
+| `/cli/binaries/{filename}` | GET | Download | Public | Legacy public CLI binary attachment; bearer authentication is required only when `cli.binary_download.require_auth` is enabled | N/A | N/A |
 | `/docs` | GET | Page | Public | Public page or resource for docs | N/A | N/A |
 | `/favicon.ico` | GET | Page | Public | Public discovery or site metadata resource at favicon.ico | N/A | N/A |
 | `/feed.xml` | GET | Page | Public | Public discovery or site metadata resource at feed.xml | N/A | N/A |
@@ -1133,8 +1135,8 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/docs/swagger/*` | GET | Page | Public | Server page or resource for server/docs/swagger/* | N/A | N/A |
 | `/server/tracking.js` | GET | Page | Public | Server page or resource for server/tracking.js | N/A | N/A |
 | `/sitemap.xml` | GET | Page | Public | Public discovery or site metadata resource at sitemap.xml | N/A | N/A |
-| `/static/*` | GET | Page | Public | Public static or downloadable resource at static/* | N/A | N/A |
-| `/static/css/runtime.css` | GET | Page | Public | Public static or downloadable resource at static/css/runtime.css | N/A | N/A |
+| `/static/*` | GET | Static resource | Public | Public application static assets | N/A | N/A |
+| `/static/css/runtime.css` | GET | Static resource | Public | Generated runtime stylesheet containing theme tokens | N/A | N/A |
 | `/sw.js` | GET | Page | Public | Public page or resource for sw.js | N/A | N/A |
 | `/users/dashboard` | GET | Page | Regular User session required | Signed-in user page or resource for users/dashboard | N/A | N/A |
 | `/users/locations/new` | GET | Page | Regular User session required | Signed-in user page or resource for users/locations/new | N/A | N/A |

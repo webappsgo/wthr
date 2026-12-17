@@ -61,7 +61,7 @@ func (fm *FailoverManager) GetLastError() (time.Time, error) {
 }
 
 // Query executes a SELECT query (reads from cache if in read-only mode).
-// AI.md PART 10: callers pass arbitrary SELECTs (including JOINs), so the
+// AI.md requirements: callers pass arbitrary SELECTs (including JOINs), so the
 // Complex Select timeout tier (15s) is used here.
 func (fm *FailoverManager) Query(query string, args ...interface{}) (*sql.Rows, error) {
 	fm.mu.RLock()
@@ -87,7 +87,7 @@ func (fm *FailoverManager) Query(query string, args ...interface{}) (*sql.Rows, 
 }
 
 // QueryRow executes a single-row query (reads from cache if in read-only mode).
-// AI.md PART 10: Simple Select timeout tier (5s).
+// AI.md requirements: Simple Select timeout tier (5s).
 func (fm *FailoverManager) QueryRow(query string, args ...interface{}) *sql.Row {
 	fm.mu.RLock()
 	readOnly := fm.readOnly
@@ -104,7 +104,7 @@ func (fm *FailoverManager) QueryRow(query string, args ...interface{}) *sql.Row 
 }
 
 // Exec executes a write query (queues if in read-only mode).
-// AI.md PART 10: Write timeout tier (10s).
+// AI.md requirements: Write timeout tier (10s).
 func (fm *FailoverManager) Exec(query string, args ...interface{}) (sql.Result, error) {
 	fm.mu.RLock()
 	readOnly := fm.readOnly
@@ -195,7 +195,7 @@ func (fm *FailoverManager) attemptRecovery() {
 	fm.mu.RUnlock()
 
 	// Test connection with a simple query
-	// AI.md PART 10: Simple Select timeout tier (5s)
+	// AI.md requirements: Simple Select timeout tier (5s)
 	ctx, cancel := context.WithTimeout(context.Background(), TimeoutSimpleSelect)
 	defer cancel()
 

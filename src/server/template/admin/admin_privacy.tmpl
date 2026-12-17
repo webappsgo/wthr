@@ -1,0 +1,115 @@
+{{define "content"}}
+{{$lang := "en"}}{{if .lang}}{{$lang = .lang}}{{end}}
+<div>
+  <header class="page-header">
+    <h1 class="page-title">{{t $lang "admin.privacy.title"}}</h1>
+    <p class="page-lead">{{t $lang "admin.privacy.intro"}}</p>
+  </header>
+  {{template "flash" .}}
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+
+  <form method="post" action="{{path (printf "%s/privacy" .admin_path)}}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+
+    <section class="section-card" aria-labelledby="privacy-data-heading">
+      <h2 id="privacy-data-heading">{{t $lang "admin.privacy.data_heading"}}</h2>
+      <div class="form-group">
+        <input type="hidden" name="privacy.data.sold" value="0">
+        <label class="toggle" for="privacy-data-sold">
+          <input class="input" id="privacy-data-sold" type="checkbox" name="privacy.data.sold" value="1"{{if .Privacy.Data.Sold}} checked{{end}} role="switch">
+          <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+          <span class="toggle-label">{{t $lang "admin.privacy.data_sold_label"}}</span>
+        </label>
+      </div>
+      <div class="form-group">
+        <input type="hidden" name="privacy.data.stored_on_server" value="0">
+        <label class="toggle" for="privacy-data-stored">
+          <input class="input" id="privacy-data-stored" type="checkbox" name="privacy.data.stored_on_server" value="1"{{if .Privacy.Data.StoredOnServer}} checked{{end}} role="switch">
+          <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+          <span class="toggle-label">{{t $lang "admin.privacy.data_stored_label"}}</span>
+        </label>
+      </div>
+      <h3>{{t $lang "admin.privacy.sharing_heading"}}</h3>
+      <p class="form-group-help">{{t $lang "admin.privacy.sharing_help"}}</p>
+      {{range .SharingFormRows}}
+      <fieldset class="form-group">
+        <legend class="form-group-label">{{t $lang "admin.privacy.sharing_entry"}} {{add .Index 1}}</legend>
+        <div class="form-group">
+          <label class="form-group-label" for="sharing-condition-{{.Index}}">{{t $lang "admin.privacy.sharing_condition"}}</label>
+          <input class="input" id="sharing-condition-{{.Index}}" name="privacy.data.sharing.{{.Index}}.condition" value="{{.Condition}}" maxlength="500">
+        </div>
+        <div class="form-group">
+          <label class="form-group-label" for="sharing-when-{{.Index}}">{{t $lang "admin.privacy.sharing_when"}}</label>
+          <input class="input" id="sharing-when-{{.Index}}" name="privacy.data.sharing.{{.Index}}.when" value="{{.When}}" maxlength="500">
+        </div>
+        <div class="form-group">
+          <label class="form-group-label" for="sharing-data-{{.Index}}">{{t $lang "admin.privacy.sharing_data"}}</label>
+          <input class="input" id="sharing-data-{{.Index}}" name="privacy.data.sharing.{{.Index}}.data" value="{{.Data}}" maxlength="500">
+        </div>
+      </fieldset>
+      {{end}}
+    </section>
+
+    <section class="section-card" aria-labelledby="privacy-retention-heading">
+      <h2 id="privacy-retention-heading">{{t $lang "privacy.data_retention_heading"}}</h2>
+      <div class="form-group">
+        <label class="form-group-label" for="privacy-retention-period">{{t $lang "admin.privacy.retention_period"}}</label>
+        <textarea class="input" id="privacy-retention-period" name="privacy.retention.period" rows="3" maxlength="2000">{{.Privacy.Retention.Period}}</textarea>
+      </div>
+      <div class="form-group">
+        <input type="hidden" name="privacy.retention.export_available" value="0">
+        <label class="toggle" for="privacy-export-available"><input class="input" id="privacy-export-available" type="checkbox" name="privacy.retention.export_available" value="1"{{if .Privacy.Retention.ExportAvailable}} checked{{end}} role="switch"><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">{{t $lang "admin.privacy.export_available"}}</span></label>
+      </div>
+      <div class="form-group">
+        <input type="hidden" name="privacy.retention.deletion_available" value="0">
+        <label class="toggle" for="privacy-deletion-available"><input class="input" id="privacy-deletion-available" type="checkbox" name="privacy.retention.deletion_available" value="1"{{if .Privacy.Retention.DeletionAvailable}} checked{{end}} role="switch"><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">{{t $lang "admin.privacy.deletion_available"}}</span></label>
+      </div>
+    </section>
+
+    <section class="section-card" aria-labelledby="privacy-consent-heading">
+      <h2 id="privacy-consent-heading">{{t $lang "admin.privacy.consent_heading"}}</h2>
+      <div class="form-group">
+        <input type="hidden" name="privacy.consent.show_until_acknowledged" value="0">
+        <label class="toggle" for="privacy-consent-until-ack"><input class="input" id="privacy-consent-until-ack" type="checkbox" name="privacy.consent.show_until_acknowledged" value="1"{{if .Privacy.Consent.ShowUntilAcknowledged}} checked{{end}} role="switch"><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">{{t $lang "admin.privacy.show_until_acknowledged"}}</span></label>
+      </div>
+      <div class="form-group"><label class="form-group-label" for="privacy-consent-message">{{t $lang "privacy.consent.message"}}</label><textarea class="input" id="privacy-consent-message" name="privacy.consent.message" rows="3" maxlength="2000">{{.Privacy.Consent.Message}}</textarea></div>
+      <div class="form-group"><label class="form-group-label" for="privacy-consent-message-sold">{{t $lang "privacy.consent.message_sold"}}</label><textarea class="input" id="privacy-consent-message-sold" name="privacy.consent.message_if_sold" rows="3" maxlength="2000">{{.Privacy.Consent.MessageIfSold}}</textarea></div>
+      <div class="form-group"><label class="form-group-label" for="privacy-policy-text">{{t $lang "privacy.consent.policy"}}</label><input class="input" id="privacy-policy-text" name="privacy.consent.policy_text" value="{{.Privacy.Consent.Policy.Text}}" maxlength="80"></div>
+      <div class="form-group"><label class="form-group-label" for="privacy-policy-url">{{t $lang "admin.privacy.policy_url"}}</label><input class="input" id="privacy-policy-url" name="privacy.consent.policy_url" type="url" value="{{.Privacy.Consent.Policy.URL}}" maxlength="2048"></div>
+      <div class="form-group"><label class="form-group-label" for="privacy-policy-version">{{t $lang "admin.privacy.policy_version"}}</label><input class="input" id="privacy-policy-version" name="privacy.consent.policy_version" value="{{.Privacy.Consent.Policy.Version}}" minlength="1" maxlength="32" pattern="[A-Za-z0-9._-]+"></div>
+      <div class="form-group"><label class="form-group-label" for="privacy-button-decline">{{t $lang "admin.privacy.decline_label"}}</label><input class="input" id="privacy-button-decline" name="privacy.consent.buttons_decline" value="{{.Privacy.Consent.Buttons.Decline}}" maxlength="40"></div>
+      <div class="form-group"><label class="form-group-label" for="privacy-button-accept">{{t $lang "admin.privacy.accept_label"}}</label><input class="input" id="privacy-button-accept" name="privacy.consent.buttons_accept" value="{{.Privacy.Consent.Buttons.Accept}}" maxlength="40"></div>
+      <div class="form-group">
+        <input type="hidden" name="privacy.consent.show_preferences" value="0">
+        <label class="toggle" for="privacy-show-preferences"><input class="input" id="privacy-show-preferences" type="checkbox" name="privacy.consent.show_preferences" value="1"{{if .Privacy.Consent.ShowPreferences}} checked{{end}} role="switch"><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">{{t $lang "admin.privacy.show_preferences"}}</span></label>
+      </div>
+      <div class="form-group"><label class="form-group-label" for="privacy-preferences-text">{{t $lang "privacy.consent.preferences"}}</label><input class="input" id="privacy-preferences-text" name="privacy.consent.preferences_text" value="{{.Privacy.Consent.PreferencesText}}" maxlength="40"></div>
+    </section>
+
+    <section class="section-card" aria-labelledby="privacy-cookies-heading">
+      <h2 id="privacy-cookies-heading">{{t $lang "privacy.cookies_heading"}}</h2>
+      <div class="form-group">
+        <input type="hidden" name="privacy.cookies.preferences_enabled" value="0">
+        <label class="toggle" for="privacy-preferences-cookie"><input class="input" id="privacy-preferences-cookie" type="checkbox" name="privacy.cookies.preferences_enabled" value="1"{{if .Privacy.Cookies.Preferences.Enabled}} checked{{end}} role="switch"><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">{{t $lang "admin.privacy.preferences_cookie_enabled"}}</span></label>
+      </div>
+      <div class="form-group">
+        <input type="hidden" name="privacy.cookies.analytics_enabled" value="0">
+        <label class="toggle" for="privacy-analytics-cookie"><input class="input" id="privacy-analytics-cookie" type="checkbox" name="privacy.cookies.analytics_enabled" value="1"{{if .Privacy.Cookies.Analytics.Enabled}} checked{{end}} role="switch"><span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span><span class="toggle-label">{{t $lang "admin.privacy.analytics_cookie_enabled"}}</span></label>
+      </div>
+    </section>
+
+    <section class="section-card" aria-labelledby="privacy-services-heading">
+      <h2 id="privacy-services-heading">{{t $lang "privacy.third_party_heading"}}</h2>
+      {{if .Privacy.ThirdParty.Services}}
+      <div class="table-wrapper"><table class="data-table">
+        <thead><tr><th scope="col">{{t $lang "admin.privacy.service_name"}}</th><th scope="col">{{t $lang "admin.privacy.service_purpose"}}</th><th scope="col">{{t $lang "admin.privacy.service_data"}}</th><th scope="col">{{t $lang "admin.privacy.service_policy"}}</th></tr></thead>
+        <tbody>{{range .Privacy.ThirdParty.Services}}<tr><th scope="row">{{.Name}}</th><td>{{.Purpose}}</td><td>{{.Data}}</td><td><a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.URL}}</a></td></tr>{{end}}</tbody>
+      </table></div>
+      {{else}}<p class="empty-state-message">{{t $lang "privacy.no_configured_third_parties"}}</p>{{end}}
+      <p class="form-group-help">{{t $lang "admin.privacy.services_automatic_note"}}</p>
+    </section>
+
+    <div class="button-group"><button class="btn btn-primary" type="submit">{{t $lang "admin.common.save_settings"}}</button></div>
+  </form>
+</div>
+{{end}}

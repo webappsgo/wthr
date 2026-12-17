@@ -12,7 +12,7 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 )
 
-// RecoveryKey represents a 2FA recovery key per AI.md PART 34.
+// RecoveryKey represents a 2FA recovery key per AI.md requirements.
 // Format: {8-hex-chars}-{4-hex-chars} e.g. a1b2c3d4-e5f6
 type RecoveryKey struct {
 	ID        int        `json:"id"`
@@ -47,7 +47,7 @@ func (m *RecoveryKeyModel) getDB() *database.Store {
 	return database.GetUsersStore()
 }
 
-// GenerateRecoveryKeys generates 10 one-time recovery keys for a user per AI.md PART 34.
+// GenerateRecoveryKeys generates 10 one-time recovery keys for a user per AI.md requirements.
 // Keys are formatted as {8-hex-chars}-{4-hex-chars} (e.g. a1b2c3d4-e5f6).
 // Each key is SHA-256 hashed before storage; plain-text keys are returned once.
 func (m *RecoveryKeyModel) GenerateRecoveryKeys(userID int) ([]string, error) {
@@ -119,11 +119,18 @@ func (m *RecoveryKeyModel) VerifyAndUseRecoveryKey(userID int, key string) (bool
 
 // GetUnusedKeysCount returns the count of unused recovery keys for a user.
 func (m *RecoveryKeyModel) GetUnusedKeysCount(userID int) (int, error) {
+	return m.GetUnusedKeysCountForOwner(OwnerTypeUser, userID)
+}
+
+func (m *RecoveryKeyModel) GetUnusedKeysCountForOwner(ownerType string, ownerID int) (int, error) {
+	if ownerType != OwnerTypeUser && ownerType != OwnerTypeAdmin {
+		return 0, fmt.Errorf("unsupported recovery-key owner type")
+	}
 	var count int
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
 		SELECT COUNT(*) FROM recovery_keys
-		WHERE user_type = 'user' AND user_id = ? AND state = 'active' AND used_at IS NULL
-	`, userID).Scan(&count)
+		WHERE user_type = ? AND user_id = ? AND state = 'active' AND used_at IS NULL
+	`, ownerType, ownerID).Scan(&count)
 	return count, err
 }
 

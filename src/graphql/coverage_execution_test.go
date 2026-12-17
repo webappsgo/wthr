@@ -85,7 +85,7 @@ func TestGraphQLRootResolversDispatchToPublicAPI(t *testing.T) {
 		if r.Method != http.MethodGet || r.Header.Get("Accept") != "application/json" {
 			t.Errorf("public API request method/header = %s/%q, want GET/application/json", r.Method, r.Header.Get("Accept"))
 		}
-		if _, ok := publicRoutes[currentField.Name]; !ok {
+		if _, ok := publicRouteForGraphQLField(currentField.Name); !ok {
 			t.Errorf("GraphQL root %q has no public API route", currentField.Name)
 		}
 		value, ok := graphQLCoverageJSONValue(schema, currentField.Type, 0, map[string]bool{})
@@ -159,6 +159,8 @@ func graphQLCoverageJSONValue(schema *ast.Schema, typ *ast.Type, depth int, seen
 		return "value", true
 	case "Int":
 		return 1, true
+	case "Int64":
+		return 1, true
 	case "Float":
 		return 1.5, true
 	case "Boolean":
@@ -226,6 +228,8 @@ func graphQLCoverageInputLiteral(schema *ast.Schema, typ *ast.Type, depth int) (
 	case "String", "ID":
 		return strconv.Quote("value"), true
 	case "Int":
+		return "1", true
+	case "Int64":
 		return "1", true
 	case "Float":
 		return "1.5", true

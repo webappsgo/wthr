@@ -108,7 +108,7 @@ func loadLocalizedEmailTemplate(name, lang string) (source emailTemplateSource, 
 
 // substituteVariables replaces every {key} occurrence in text with the
 // corresponding value from data. Matching is exact and case-sensitive -
-// same {variable} substitution style the AI.md PART 18 admin template
+// same {variable} substitution style the AI.md requirements admin template
 // editor exposes to Server Admins.
 func substituteVariables(text string, data map[string]any) string {
 	for key, value := range data {
@@ -131,7 +131,7 @@ func substituteVariables(text string, data map[string]any) string {
 //     same "Subject: ...\n---\n...body..." way as an admin override, used
 //     only if the i18n keys are entirely missing.
 //
-// AI.md PART 18 requires plain {variable} substitution for email templates,
+// AI.md requirements requires plain {variable} substitution for email templates,
 // not Go's text/template - so no template engine is involved anywhere in
 // this function.
 func RenderEmailTemplate(name, lang string, data map[string]any) (subject, body string, err error) {

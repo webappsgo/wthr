@@ -13,11 +13,11 @@ import (
 	"strings"
 )
 
-// accountComment is the gecos field of the service account (AI.md PART 24).
+// accountComment is the gecos field of the service account (AI.md requirements).
 const accountComment = " service account"
 
 // ErrAccountToolsUnavailable marks a platform without the account tools required
-// to create or remove the dedicated service account (AI.md PART 24).
+// to create or remove the dedicated service account (AI.md requirements).
 var ErrAccountToolsUnavailable = errors.New("required service account tools are unavailable")
 
 // isUIDTaken reports whether a UID is already assigned on this system.
@@ -60,7 +60,7 @@ func loginShellPath() string {
 }
 
 // accountCommands lists the commands that create the service group and user with the
-// same numeric ID on the given OS (AI.md PART 24 "Platform-Specific Commands").
+// same numeric ID on the given OS (AI.md requirements "Platform-Specific Commands").
 // hasCommand reports whether an executable is on PATH; shell is the no-login shell.
 func accountCommands(goos, name string, id int, home, shell string, hasCommand func(string) bool) ([][]string, error) {
 	idText := strconv.Itoa(id)
@@ -121,7 +121,7 @@ func hasCommandOnPath(name string) bool {
 }
 
 // EnsureAccount returns the service account, creating the group and user first when
-// they do not exist. The home directory is created before the user, as AI.md PART 24
+// they do not exist. The home directory is created before the user, as AI.md requirements
 // "Home Directory Selection" requires. Only root can create an account.
 func EnsureAccount(name, home string) (*Account, error) {
 	if existing, err := LookupAccount(name); err == nil {

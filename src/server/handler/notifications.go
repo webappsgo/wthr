@@ -17,6 +17,7 @@ import (
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/util"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -324,6 +325,10 @@ func (h *NotificationHandler) DeleteNotification(w http.ResponseWriter, r *http.
 
 // MarkAsReadForm handles the no-JavaScript notification read action.
 func (h *NotificationHandler) MarkAsReadForm(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		BadRequest(w, r, Translate(r, "errors.user.notifications.notification_id_required"))
+		return
+	}
 	if !middleware.ValidateCSRFRequest(r) {
 		RespondError(w, r, http.StatusForbidden, ErrForbidden, "CSRF validation failed")
 		return
@@ -351,7 +356,7 @@ func (h *NotificationHandler) MarkAsReadForm(w http.ResponseWriter, r *http.Requ
 		NotFound(w, r, Translate(r, "errors.notifications.core.notification_not_found"))
 		return
 	}
-	h.redirectNotificationsForm(w, r)
+	h.redirectNotificationsForm(w, r, r.PostForm.Get("redirect_to"))
 }
 
 // MarkAllAsReadForm handles the no-JavaScript mark-all-read action.
@@ -370,7 +375,7 @@ func (h *NotificationHandler) MarkAllAsReadForm(w http.ResponseWriter, r *http.R
 		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_mark_notifications_as_read"))
 		return
 	}
-	h.redirectNotificationsForm(w, r)
+	h.redirectNotificationsForm(w, r, "")
 }
 
 // ClearAllForm clears the signed-in user's notification center only.
@@ -389,7 +394,7 @@ func (h *NotificationHandler) ClearAllForm(w http.ResponseWriter, r *http.Reques
 		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_delete_notification"))
 		return
 	}
-	h.redirectNotificationsForm(w, r)
+	h.redirectNotificationsForm(w, r, "")
 }
 
 func notificationIDFromRequest(r *http.Request) string {
@@ -399,10 +404,13 @@ func notificationIDFromRequest(r *http.Request) string {
 	return chi.URLParam(r, "id")
 }
 
-func (h *NotificationHandler) redirectNotificationsForm(w http.ResponseWriter, r *http.Request) {
+func (h *NotificationHandler) redirectNotificationsForm(w http.ResponseWriter, r *http.Request, candidate string) {
 	destination := "/users/notifications"
 	if r.URL.Query().Get("unread") == "true" {
 		destination += "?unread=true"
+	}
+	if safeCandidate := util.SafeRedirectPath(candidate); safeCandidate != "" {
+		destination = safeCandidate
 	}
 	http.Redirect(w, r, destination, http.StatusSeeOther)
 }

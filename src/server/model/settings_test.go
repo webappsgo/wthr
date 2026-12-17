@@ -16,9 +16,8 @@ func setSettingsTestConfig(t *testing.T) {
 	}
 }
 
-// TestSettingsModel_GetSetFamily covers the server_config-backed Get/Set
-// methods and their typed convenience wrappers, including the
-// defaultValue fallback path for a missing key.
+// TestSettingsModel_GetSetFamily covers YAML-backed Get/Set methods and their
+// typed convenience wrappers, including defaults for missing keys.
 func TestSettingsModel_GetSetFamily(t *testing.T) {
 	setSettingsTestConfig(t)
 	serverDB := newModelServerDB(t)
@@ -32,10 +31,10 @@ func TestSettingsModel_GetSetFamily(t *testing.T) {
 	})
 
 	t.Run("Set and Get round trip", func(t *testing.T) {
-		if err := model.SetSetting("server.title", "Weather App", "string"); err != nil {
+		if err := model.SetSetting("branding.title", "Weather App", "string"); err != nil {
 			t.Fatalf("Set() error = %v", err)
 		}
-		got, err := model.GetSetting("server.title")
+		got, err := model.GetSetting("branding.title")
 		if err != nil {
 			t.Fatalf("Get() error = %v", err)
 		}
@@ -45,13 +44,13 @@ func TestSettingsModel_GetSetFamily(t *testing.T) {
 	})
 
 	t.Run("Set upserts existing key", func(t *testing.T) {
-		if err := model.SetSetting("server.title", "First", "string"); err != nil {
+		if err := model.SetSetting("branding.title", "First", "string"); err != nil {
 			t.Fatalf("Set() error = %v", err)
 		}
-		if err := model.SetSetting("server.title", "Second", "string"); err != nil {
+		if err := model.SetSetting("branding.title", "Second", "string"); err != nil {
 			t.Fatalf("Set() error = %v", err)
 		}
-		got, err := model.GetSetting("server.title")
+		got, err := model.GetSetting("branding.title")
 		if err != nil {
 			t.Fatalf("Get() error = %v", err)
 		}
@@ -61,10 +60,10 @@ func TestSettingsModel_GetSetFamily(t *testing.T) {
 	})
 
 	t.Run("SetWithDescription writes the setting value", func(t *testing.T) {
-		if err := model.SetWithDescription("server.tagline", "Tag", "string", "A tagline"); err != nil {
+		if err := model.SetWithDescription("branding.tagline", "Tag", "string", "A tagline"); err != nil {
 			t.Fatalf("SetWithDescription() error = %v", err)
 		}
-		got := model.GetString("server.tagline", "")
+		got := model.GetString("branding.tagline", "")
 		if got != "Tag" {
 			t.Errorf("setting value = %q, want Tag", got)
 		}
@@ -239,17 +238,15 @@ func TestSettingsModel_ListDeleteFamily(t *testing.T) {
 	})
 }
 
-// TestSettingsModel_NilDBUsesFiles proves the compatibility DB field is not required.
-func TestSettingsModel_NilDBFallsBackToGlobal(t *testing.T) {
+// TestSettingsModel_NilDBUsesConfigFiles proves settings do not require a DB handle.
+func TestSettingsModel_NilDBUsesConfigFiles(t *testing.T) {
 	setSettingsTestConfig(t)
-	global := newModelServerDB(t)
-	setModelGlobalDualDB(t, global, nil)
 	model := &SettingsModel{}
 
-	if err := model.SetString("server.title", "Fallback Title"); err != nil {
+	if err := model.SetString("branding.title", "Fallback Title"); err != nil {
 		t.Fatalf("SetString() error = %v", err)
 	}
-	if got := model.GetString("server.title", "Weather"); got != "Fallback Title" {
+	if got := model.GetString("branding.title", "Weather"); got != "Fallback Title" {
 		t.Errorf("GetString() = %q, want %q", got, "Fallback Title")
 	}
 	if got := model.GetString("missing.key", "fallback"); got != "fallback" {
@@ -261,7 +258,7 @@ func TestSettingsModel_NilDBFallsBackToGlobal(t *testing.T) {
 	if _, err := model.ListByPrefix("server."); err != nil {
 		t.Fatalf("ListByPrefix() error = %v", err)
 	}
-	if err := model.DeleteSetting("server.title"); err != nil {
+	if err := model.DeleteSetting("branding.title"); err != nil {
 		t.Fatalf("DeleteSetting() error = %v", err)
 	}
 }

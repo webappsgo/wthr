@@ -11,19 +11,30 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
-// i2pInvalidNumber is the sentinel stored for an unparsable numeric form field so the validator reports it as out of range
-const i2pInvalidNumber = -1
-
-// I2PAdminHandler handles I2P eepsite administration per AI.md PART 32.2
+// I2PAdminHandler handles I2P eepsite administration per AI.md requirements
 type I2PAdminHandler struct {
 	i2pManager *service.I2PManager
 	// settingsModel mirrors the Tor handler constructor shape
 	settingsModel *model.SettingsModel
 	// dataDir holds the destination key directory root
 	dataDir string
+}
+
+const i2pInvalidNumber = -1
+
+func i2pFormNumber(r *http.Request, key string, current int) int {
+	if !r.PostForm.Has(key) {
+		return current
+	}
+	value, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue(key)))
+	if err != nil {
+		return i2pInvalidNumber
+	}
+	return value
 }
 
 // NewI2PAdminHandler creates a new I2P admin handler
@@ -48,6 +59,7 @@ func (h *I2PAdminHandler) i2pStatusPayload() map[string]interface{} {
 	cfg := currentI2PConfig()
 	payload := map[string]interface{}{
 		"enabled":        cfg.Enabled,
+		"expose":         cfg.Expose,
 		"running":        false,
 		"status":         "disabled",
 		"provider":       "none",
@@ -74,11 +86,41 @@ func (h *I2PAdminHandler) i2pStatusPayload() map[string]interface{} {
 	return payload
 }
 
+func (h *I2PAdminHandler) i2pAPIStatus() route.AdminI2PStatus {
+	payload := h.i2pStatusPayload()
+	state, _ := payload["status"].(string)
+	switch state {
+	case "healthy":
+		state = "running"
+	case "unavailable":
+		state = "error"
+	}
+	provider, _ := payload["provider"].(string)
+	if state == "disabled" && currentI2PConfig().Enabled && provider == "none" {
+		state = "no_provider"
+	}
+	binaryPath, _ := payload["binary"].(string)
+	samAddress, _ := payload["sam_address"].(string)
+	if provider != "sam" {
+		samAddress = ""
+	}
+	address, _ := payload["address"].(string)
+	uptime, _ := payload["uptime_seconds"].(int64)
+	return route.AdminI2PStatus{
+		State: state, Provider: provider, BinaryPath: binaryPath,
+		SAMAddress: samAddress, EepsiteAddress: address, UptimeSeconds: uptime,
+	}
+}
+
+func i2pAPIConfig(cfg config.I2PConfig) route.AdminI2PConfig {
+	return route.AdminI2PConfig{Enabled: cfg.Enabled, Binary: cfg.Binary, SAMAddress: cfg.SAMAddress}
+}
+
 // i2pValidationDetails converts validator output into the canonical error response details map keyed by field name
 func i2pValidationDetails(errs []config.ValidationError) map[string]interface{} {
 	details := make(map[string]interface{}, len(errs))
 	for _, e := range errs {
-		details[e.Field] = e.Message
+		details[e.Field] = map[string]string{"rule": "invalid"}
 	}
 	return details
 }
@@ -117,64 +159,91 @@ func redirectToI2PPage(w http.ResponseWriter, r *http.Request, status, fields st
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
-// i2pFormNumber reads a numeric form field and keeps the current value when the field was not submitted
-func i2pFormNumber(r *http.Request, field string, current int) int {
-	if !r.PostForm.Has(field) {
-		return current
-	}
-	value, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue(field)))
-	if err != nil {
-		return i2pInvalidNumber
-	}
-	return value
-}
-
 // decodeI2PConfig builds the next configuration starting from the persisted values so an omitted field keeps its current value
 func (h *I2PAdminHandler) decodeI2PConfig(r *http.Request) (config.I2PConfig, error) {
 	next := currentI2PConfig()
+	var patch route.AdminI2PSettingsPatch
 
 	if wantsI2PJSON(r) {
-		if err := json.NewDecoder(r.Body).Decode(&next); err != nil {
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&patch); err != nil {
 			return next, err
 		}
-		return next, nil
+	} else {
+		if err := r.ParseForm(); err != nil {
+			return next, err
+		}
+		if r.PostForm.Has("enabled") {
+			enabled, err := config.ParseBool(r.PostFormValue("enabled"), false)
+			if err != nil {
+				return next, err
+			}
+			patch.Enabled = &enabled
+		}
+		if r.PostForm.Has("binary") {
+			value := r.PostFormValue("binary")
+			patch.Binary = &value
+		}
+		if r.PostForm.Has("sam_address") {
+			value := r.PostFormValue("sam_address")
+			patch.SAMAddress = &value
+		}
+		patch.VirtualPort = intPatch(r, "virtual_port", next.VirtualPort)
+		patch.InboundLength = intPatch(r, "inbound_length", next.InboundLength)
+		patch.OutboundLength = intPatch(r, "outbound_length", next.OutboundLength)
+		patch.InboundQuantity = intPatch(r, "inbound_quantity", next.InboundQuantity)
+		patch.OutboundQuantity = intPatch(r, "outbound_quantity", next.OutboundQuantity)
+		patch.SignatureType = intPatch(r, "signature_type", next.SignatureType)
+		patch.BootstrapTimeout = intPatch(r, "bootstrap_timeout", next.BootstrapTimeout)
 	}
-
-	if err := r.ParseForm(); err != nil {
-		return next, err
+	if patch.Enabled != nil {
+		next.Enabled = *patch.Enabled
 	}
-
-	enabled, err := config.ParseBool(r.PostFormValue("enabled"), false)
-	if err != nil {
-		enabled = false
+	if patch.Binary != nil {
+		next.Binary = strings.TrimSpace(*patch.Binary)
 	}
-	next.Enabled = enabled
-
-	if r.PostForm.Has("binary") {
-		next.Binary = strings.TrimSpace(r.PostFormValue("binary"))
+	if patch.SAMAddress != nil {
+		next.SAMAddress = strings.TrimSpace(*patch.SAMAddress)
 	}
-	if r.PostForm.Has("sam_address") {
-		next.SAMAddress = strings.TrimSpace(r.PostFormValue("sam_address"))
+	if patch.VirtualPort != nil {
+		next.VirtualPort = *patch.VirtualPort
 	}
-
-	next.VirtualPort = i2pFormNumber(r, "virtual_port", next.VirtualPort)
-	next.InboundLength = i2pFormNumber(r, "inbound_length", next.InboundLength)
-	next.OutboundLength = i2pFormNumber(r, "outbound_length", next.OutboundLength)
-	next.InboundQuantity = i2pFormNumber(r, "inbound_quantity", next.InboundQuantity)
-	next.OutboundQuantity = i2pFormNumber(r, "outbound_quantity", next.OutboundQuantity)
-	next.SignatureType = i2pFormNumber(r, "signature_type", next.SignatureType)
-	next.BootstrapTimeout = i2pFormNumber(r, "bootstrap_timeout", next.BootstrapTimeout)
+	if patch.InboundLength != nil {
+		next.InboundLength = *patch.InboundLength
+	}
+	if patch.OutboundLength != nil {
+		next.OutboundLength = *patch.OutboundLength
+	}
+	if patch.InboundQuantity != nil {
+		next.InboundQuantity = *patch.InboundQuantity
+	}
+	if patch.OutboundQuantity != nil {
+		next.OutboundQuantity = *patch.OutboundQuantity
+	}
+	if patch.SignatureType != nil {
+		next.SignatureType = *patch.SignatureType
+	}
+	if patch.BootstrapTimeout != nil {
+		next.BootstrapTimeout = *patch.BootstrapTimeout
+	}
 
 	return next, nil
+}
+
+func intPatch(r *http.Request, key string, current int) *int {
+	if !r.PostForm.Has(key) {
+		return nil
+	}
+	value := i2pFormNumber(r, key, current)
+	return &value
 }
 
 // GetStatus returns the I2P eepsite status and configuration
 // GET /api/{api_version}/server/{admin_path}/network/i2p
 func (h *I2PAdminHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"status": h.i2pStatusPayload(),
-		"config": currentI2PConfig(),
-	})
+	cfg := currentI2PConfig()
+	writeJSON(w, http.StatusOK, route.AdminI2PSettingsResponse{Status: h.i2pAPIStatus(), Config: i2pAPIConfig(cfg)})
 }
 
 // UpdateSettings validates, persists and live applies the I2P settings
@@ -186,7 +255,7 @@ func (h *I2PAdminHandler) UpdateSettings(w http.ResponseWriter, r *http.Request)
 			redirectToI2PPage(w, r, "invalid", "")
 			return
 		}
-		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.invalid_request"))
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.validation_failed"))
 		return
 	}
 
@@ -215,7 +284,7 @@ func (h *I2PAdminHandler) UpdateSettings(w http.ResponseWriter, r *http.Request)
 				redirectToI2PPage(w, r, "provider-error", "")
 				return
 			}
-			RespondError(w, r, http.StatusInternalServerError, ErrServiceUnavail, applyErr.Error())
+			RespondErrorCause(w, r, http.StatusInternalServerError, ErrServiceUnavail, "apply I2P settings", applyErr)
 			return
 		}
 	}
@@ -224,9 +293,9 @@ func (h *I2PAdminHandler) UpdateSettings(w http.ResponseWriter, r *http.Request)
 		redirectToI2PPage(w, r, "saved", "")
 		return
 	}
-	RespondSuccess(w, r, Translate(r, "admin.i2p.settings_saved"), map[string]interface{}{
-		"status": h.i2pStatusPayload(),
-		"config": currentI2PConfig(),
+	RespondSuccessData(w, r, route.AdminI2PSettingsUpdateResponse{
+		Message: Translate(r, "admin.i2p.settings_saved"),
+		Status:  h.i2pAPIStatus(), Config: i2pAPIConfig(currentI2PConfig()),
 	})
 }
 
@@ -235,7 +304,7 @@ func (h *I2PAdminHandler) UpdateSettings(w http.ResponseWriter, r *http.Request)
 func (h *I2PAdminHandler) ValidateI2PConfig(w http.ResponseWriter, r *http.Request) {
 	next, err := h.decodeI2PConfig(r)
 	if err != nil {
-		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.invalid_request"))
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.validation_failed"))
 		return
 	}
 
@@ -244,8 +313,8 @@ func (h *I2PAdminHandler) ValidateI2PConfig(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	RespondSuccess(w, r, Translate(r, "admin.i2p.settings_valid"), map[string]interface{}{
-		"config": next,
+	RespondSuccessData(w, r, route.AdminI2PValidationResponse{
+		Message: Translate(r, "admin.i2p.settings_valid"), Config: i2pAPIConfig(next),
 	})
 }
 
@@ -257,7 +326,7 @@ func (h *I2PAdminHandler) Regenerate(w http.ResponseWriter, r *http.Request) {
 			redirectToI2PPage(w, r, "disabled", "")
 			return
 		}
-		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "admin.i2p.error_disabled"))
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.validation_failed"))
 		return
 	}
 
@@ -267,7 +336,7 @@ func (h *I2PAdminHandler) Regenerate(w http.ResponseWriter, r *http.Request) {
 			redirectToI2PPage(w, r, "provider-error", "")
 			return
 		}
-		RespondError(w, r, http.StatusInternalServerError, ErrServiceUnavail, err.Error())
+		RespondErrorCause(w, r, http.StatusInternalServerError, ErrServiceUnavail, "load I2P provider status", err)
 		return
 	}
 
@@ -275,9 +344,8 @@ func (h *I2PAdminHandler) Regenerate(w http.ResponseWriter, r *http.Request) {
 		redirectToI2PPage(w, r, "regenerated", "")
 		return
 	}
-	RespondSuccess(w, r, Translate(r, "admin.i2p.address_regenerated"), map[string]interface{}{
-		"address": address,
-		"status":  h.i2pStatusPayload(),
+	RespondSuccessData(w, r, route.AdminI2PRegenerateResponse{
+		Message: Translate(r, "admin.i2p.address_regenerated"), Address: address, Status: h.i2pAPIStatus(),
 	})
 }
 
@@ -289,7 +357,7 @@ func (h *I2PAdminHandler) Restart(w http.ResponseWriter, r *http.Request) {
 			redirectToI2PPage(w, r, "disabled", "")
 			return
 		}
-		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "admin.i2p.error_disabled"))
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.validation_failed"))
 		return
 	}
 
@@ -299,7 +367,7 @@ func (h *I2PAdminHandler) Restart(w http.ResponseWriter, r *http.Request) {
 			redirectToI2PPage(w, r, "provider-error", "")
 			return
 		}
-		RespondError(w, r, http.StatusInternalServerError, ErrServiceUnavail, err.Error())
+		RespondErrorCause(w, r, http.StatusInternalServerError, ErrServiceUnavail, "update I2P provider", err)
 		return
 	}
 
@@ -307,8 +375,8 @@ func (h *I2PAdminHandler) Restart(w http.ResponseWriter, r *http.Request) {
 		redirectToI2PPage(w, r, "restarted", "")
 		return
 	}
-	RespondSuccess(w, r, Translate(r, "admin.i2p.provider_restarted"), map[string]interface{}{
-		"status": h.i2pStatusPayload(),
+	RespondSuccessData(w, r, route.AdminI2PRestartResponse{
+		Message: Translate(r, "admin.i2p.provider_restarted"), Status: h.i2pAPIStatus(),
 	})
 }
 

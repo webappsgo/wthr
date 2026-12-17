@@ -12,7 +12,7 @@ import (
 // SafePath it never strips the leading slash: it rejects empty input, any control character
 // (NUL, tab, CR, LF, other C0, DEL, C1) and any ".." segment in the raw input, then returns the
 // cleaned path. Relative inputs are accepted and resolved against the working directory later
-// (AI.md PART 5 "Apply Everywhere").
+// (AI.md requirements "Apply Everywhere").
 func SafeDirPath(input string) (string, error) {
 	if input == "" {
 		return "", errors.New("empty path")

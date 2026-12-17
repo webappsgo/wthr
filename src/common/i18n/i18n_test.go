@@ -138,6 +138,24 @@ func TestEmbeddedI18nProvidesConfiguredLocaleAndLocaleJSON(t *testing.T) {
 	}
 }
 
+func TestPrivacyCookieDescriptionsExistInEveryShippedLocale(t *testing.T) {
+	locales := loadRealLocales(t)
+	keys := []string{
+		"privacy.cookies.essential",
+		"privacy.cookies.preferences",
+		"privacy.cookies.analytics",
+		"privacy.cookies.analytics_suffix_sold",
+		"privacy.cookies.analytics_suffix_not_sold",
+	}
+	for language, locale := range locales {
+		for _, key := range keys {
+			if strings.TrimSpace(locale.Messages[key]) == "" {
+				t.Errorf("locale %s is missing %s", language, key)
+			}
+		}
+	}
+}
+
 func TestT(t *testing.T) {
 	i := newRealI18n(t, "en")
 
@@ -456,7 +474,7 @@ func TestT_ConcurrentReads(t *testing.T) {
 }
 
 // interpolationVarPattern matches `{var}`-style interpolation placeholders,
-// per AI.md PART 31 ("Key rules: ... `{variable}` interpolation").
+// per AI.md requirements ("Key rules: ... `{variable}` interpolation").
 var interpolationVarPattern = regexp.MustCompile(`\{[a-zA-Z0-9_]+\}`)
 
 // interpolationVars returns the sorted, de-duplicated set of `{var}`
@@ -478,7 +496,7 @@ func interpolationVars(s string) []string {
 // TestLocaleKeyParity is the build-time i18n validation required by AI.md
 // PART 31 / .claude/rules/testing-rules.md ("ALWAYS keep every language
 // file's keys identical to en.json — enforced by `make i18n-validate` /
-// build-time check"). AI.md PART 26 explicitly forbids adding Makefile
+// build-time check"). AI.md requirements explicitly forbids adding Makefile
 // targets beyond the six core ones ("Six core targets. DO NOT ADD MORE."),
 // so this check is wired into `go test` (the existing `test` target) rather
 // than as a new `make i18n-validate` target — `make test` already satisfies
@@ -489,7 +507,7 @@ func interpolationVars(s string) []string {
 //   - no empty string values in any locale
 //   - `{var}` interpolation placeholders match en.json for every shared key
 //
-// TestTranslateFormat covers AI.md PART 31's interpolation contract: named
+// TestTranslateFormat covers AI.md requirements's interpolation contract: named
 // {token} placeholders are replaced literally, unknown tokens are left intact,
 // and the translation is never treated as a fmt format string.
 func TestTranslateFormat(t *testing.T) {

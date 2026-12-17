@@ -9,7 +9,7 @@ import (
 )
 
 func TestNewHTTPClient(t *testing.T) {
-	// Per AI.md PART 33 line 45267-45326: Nested config structure
+	// Per AI.md requirements: Nested config structure
 	config := &CLIConfig{
 		Server: ServerConfig{
 			Primary: "http://localhost:8080",

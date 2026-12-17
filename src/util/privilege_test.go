@@ -50,7 +50,7 @@ func TestErrCannotEscalate(t *testing.T) {
 	}
 }
 
-// TestEscalationMethods verifies the per-OS method order from AI.md PART 24.
+// TestEscalationMethods verifies the per-OS method order from AI.md requirements.
 func TestEscalationMethods(t *testing.T) {
 	cases := map[string][]string{
 		"linux":   {"sudo", "pkexec", "doas"},

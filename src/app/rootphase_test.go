@@ -3,9 +3,14 @@ package app
 import (
 	"errors"
 	"os"
+	"os/user"
+	"path/filepath"
 	"reflect"
+	"runtime"
+	"strconv"
 	"testing"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/privilege"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -19,7 +24,7 @@ func installRootPhaseTestOps(t *testing.T) *rootPhaseTestOps {
 	previous := rootPhaseTestHooks{
 		isRoot: rootPhaseIsRoot, ensure: rootPhaseEnsureAccount, mkdirAll: rootPhaseMakeDirAll,
 		chown: rootPhaseChownTree, bind: rootPhaseBindPorts, drop: rootPhaseDropPrivileges, refresh: rootPhaseRefreshService,
-		exit: rootPhaseExit, needsBind: rootPhaseNeedsPortBinding, listenHost: rootPhaseListenHost,
+		exit: rootPhaseExit, needsBind: rootPhaseNeedsPortBinding, listenHost: rootPhaseListenHost, configureAudit: rootPhaseConfigureAudit,
 	}
 	ops := &rootPhaseTestOps{account: &privilege.Account{Name: "wthr-test", UID: 1001, GID: 1001}}
 	rootPhaseIsRoot = func() bool { return true }
@@ -65,26 +70,32 @@ func installRootPhaseTestOps(t *testing.T) *rootPhaseTestOps {
 		ops.listenAddress = address
 		return "127.0.0.1"
 	}
+	rootPhaseConfigureAudit = func(string, *privilege.Account, config.AuditStartupSettings) error {
+		ops.events = append(ops.events, "audit")
+		return nil
+	}
 	t.Cleanup(func() {
 		rootPhaseIsRoot, rootPhaseEnsureAccount, rootPhaseMakeDirAll = previous.isRoot, previous.ensure, previous.mkdirAll
 		rootPhaseChownTree, rootPhaseBindPorts, rootPhaseDropPrivileges = previous.chown, previous.bind, previous.drop
 		rootPhaseExit, rootPhaseRefreshService = previous.exit, previous.refresh
 		rootPhaseNeedsPortBinding, rootPhaseListenHost = previous.needsBind, previous.listenHost
+		rootPhaseConfigureAudit = previous.configureAudit
 	})
 	return ops
 }
 
 type rootPhaseTestHooks struct {
-	isRoot     func() bool
-	ensure     func(string, string) (*privilege.Account, error)
-	mkdirAll   func(string, os.FileMode) error
-	chown      func(string, *privilege.Account) error
-	bind       func(string, []int) error
-	drop       func(*privilege.Account) error
-	exit       func(int)
-	needsBind  func() bool
-	listenHost func(...string) string
-	refresh    func() error
+	isRoot         func() bool
+	ensure         func(string, string) (*privilege.Account, error)
+	mkdirAll       func(string, os.FileMode) error
+	chown          func(string, *privilege.Account) error
+	bind           func(string, []int) error
+	drop           func(*privilege.Account) error
+	exit           func(int)
+	needsBind      func() bool
+	listenHost     func(...string) string
+	refresh        func() error
+	configureAudit func(string, *privilege.Account, config.AuditStartupSettings) error
 }
 
 type rootPhaseTestOps struct {
@@ -142,6 +153,70 @@ func TestRunRootPhaseBindsPortsAndDropsPrivileges(t *testing.T) {
 	}
 	if !ops.dropped {
 		t.Fatal("root phase did not drop privileges after binding")
+	}
+}
+
+func TestConfigureAuditPermissionsUsesPrivateDefaultsAndOptionalGroup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix group ownership is not available on Windows")
+	}
+	current, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid, err := strconv.Atoi(current.Uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gid, err := strconv.Atoi(current.Gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := &privilege.Account{UID: uid, GID: gid}
+	tests := []struct {
+		name     string
+		group    string
+		dirMode  os.FileMode
+		fileMode os.FileMode
+	}{
+		{name: "private default", dirMode: 0o755, fileMode: 0o600},
+	}
+	groupIDs, err := current.GroupIds()
+	if err == nil && len(groupIDs) > 0 {
+		group, lookupErr := user.LookupGroupId(groupIDs[0])
+		if lookupErr == nil {
+			tests = append(tests, struct {
+				name     string
+				group    string
+				dirMode  os.FileMode
+				fileMode os.FileMode
+			}{name: "group readable", group: group.Name, dirMode: 0o2750, fileMode: 0o640})
+		}
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logDir := t.TempDir()
+			if err := os.Chmod(logDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := configureAuditPermissions(logDir, account, config.AuditStartupSettings{Filename: "audit.log", Group: tt.group}); err != nil {
+				t.Fatalf("configureAuditPermissions: %v", err)
+			}
+			dirInfo, err := os.Stat(logDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dirInfo.Mode().Perm() != tt.dirMode.Perm() || dirInfo.Mode()&os.ModeSetgid != tt.dirMode&os.ModeSetgid {
+				t.Fatalf("log directory mode = %v, err=%v; want %v", dirInfo.Mode(), err, tt.dirMode)
+			}
+			fileInfo, err := os.Stat(filepath.Join(logDir, "audit.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fileInfo.Mode().Perm() != tt.fileMode.Perm() {
+				t.Fatalf("audit file mode = %v, err=%v; want %v", fileInfo.Mode(), err, tt.fileMode)
+			}
+		})
 	}
 }
 

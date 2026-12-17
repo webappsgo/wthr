@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/url"
 	"os"
@@ -46,7 +47,7 @@ func NewCacheManager(configs ...config.CacheConfig) *CacheManager {
 	if len(configs) != 0 {
 		cfg = mergeCacheConfig(configs[0])
 	}
-	cfg = cacheURLFromEnvironment(cfg)
+	warnIgnoredCacheEnvironment(cfg)
 	backend := strings.ToLower(strings.TrimSpace(cfg.Type))
 	if backend == "" {
 		backend = "memory"
@@ -84,6 +85,42 @@ func NewCacheManager(configs ...config.CacheConfig) *CacheManager {
 	return cm
 }
 
+func warnIgnoredCacheEnvironment(cfg config.CacheConfig) {
+	var differing []string
+	environmentURL := strings.TrimSpace(os.Getenv("CACHE_URL"))
+	if environmentURL != "" && environmentURL != strings.TrimSpace(cfg.URL) {
+		differing = append(differing, "CACHE_URL")
+	}
+	if environmentURL != "" {
+		if len(differing) != 0 {
+			log.Printf("WARNING: saved cache connection takes precedence; ignored variables differ: %s", strings.Join(differing, ", "))
+		}
+		return
+	}
+	fields := []struct{ name, saved string }{
+		{"CACHE_TYPE", strings.TrimSpace(cfg.Type)}, {"CACHE_HOST", strings.TrimSpace(cfg.Host)},
+		{"CACHE_PORT", strconv.Itoa(cfg.Port)}, {"CACHE_DB", strconv.Itoa(cfg.DB)},
+		{"CACHE_USER", cfg.Username}, {"CACHE_PASSWORD", cfg.Password},
+	}
+	for _, field := range fields {
+		value := os.Getenv(field.name)
+		if strings.TrimSpace(value) == "" {
+			continue
+		}
+		if field.name == "CACHE_TYPE" {
+			if strings.EqualFold(strings.TrimSpace(value), field.saved) {
+				continue
+			}
+		} else if strings.TrimSpace(value) == field.saved {
+			continue
+		}
+		differing = append(differing, field.name)
+	}
+	if len(differing) != 0 {
+		log.Printf("WARNING: saved cache connection takes precedence; ignored variables differ: %s", strings.Join(differing, ", "))
+	}
+}
+
 func mergeCacheConfig(cfg config.CacheConfig) config.CacheConfig {
 	defaults := config.DefaultCacheConfig()
 	if strings.TrimSpace(cfg.Type) == "" {
@@ -116,19 +153,6 @@ func mergeCacheConfig(cfg config.CacheConfig) config.CacheConfig {
 	return cfg
 }
 
-func cacheURLFromEnvironment(cfg config.CacheConfig) config.CacheConfig {
-	if strings.TrimSpace(cfg.URL) != "" {
-		return cfg
-	}
-	if envURL := strings.TrimSpace(os.Getenv("CACHE_URL")); envURL != "" {
-		cfg.URL = envURL
-		if strings.TrimSpace(cfg.Type) == "" || strings.EqualFold(strings.TrimSpace(cfg.Type), "memory") {
-			cfg.Type = "valkey"
-		}
-	}
-	return cfg
-}
-
 func configuredTimeout(cfg config.CacheConfig) time.Duration {
 	d, err := time.ParseDuration(strings.TrimSpace(cfg.Timeout))
 	if err != nil || d <= 0 {
@@ -144,28 +168,71 @@ func redisOptions(cfg config.CacheConfig) (*redis.UniversalOptions, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse cache URL: %w", err)
 		}
-		if u.Scheme != "redis" && u.Scheme != "rediss" && u.Scheme != "valkey" {
+		if u.Scheme != "redis" && u.Scheme != "rediss" && u.Scheme != "valkey" && u.Scheme != "valkeys" && u.Scheme != "unix" {
 			return nil, fmt.Errorf("unsupported cache URL scheme %q", u.Scheme)
 		}
 		normalizedURL := strings.TrimSpace(cfg.URL)
-		if u.Scheme == "valkey" {
-			normalizedURL = "redis:" + strings.TrimPrefix(normalizedURL, "valkey:")
+		if u.Scheme == "unix" {
+			socketPath := u.Path
+			if socketPath == "" {
+				socketPath = u.Host
+			}
+			if socketPath == "" || !path.IsAbs(socketPath) {
+				return nil, errors.New("unix cache URL requires an absolute socket path")
+			}
+			db := 0
+			if rawDB := u.Query().Get("db"); rawDB != "" {
+				parsedDB, parseErr := strconv.Atoi(rawDB)
+				if parseErr != nil || parsedDB < 0 {
+					return nil, errors.New("unix cache URL has an invalid db option")
+				}
+				db = parsedDB
+			}
+			username, password := "", ""
+			if u.User != nil {
+				username = u.User.Username()
+				password, _ = u.User.Password()
+			}
+			opts = &redis.Options{Network: "unix", Addr: socketPath, Username: username, Password: password, DB: db}
+			dialer := &net.Dialer{Timeout: configuredTimeout(cfg)}
+			opts.Dialer = func(ctx context.Context, _, address string) (net.Conn, error) {
+				return dialer.DialContext(ctx, "unix", address)
+			}
+		} else {
+			switch u.Scheme {
+			case "valkey":
+				normalizedURL = "redis:" + strings.TrimPrefix(normalizedURL, "valkey:")
+			case "valkeys":
+				normalizedURL = "rediss:" + strings.TrimPrefix(normalizedURL, "valkeys:")
+			}
+			parsed, err := redis.ParseURL(normalizedURL)
+			if err != nil {
+				return nil, fmt.Errorf("parse cache URL: %w", err)
+			}
+			opts = parsed
 		}
-		parsed, err := redis.ParseURL(normalizedURL)
-		if err != nil {
-			return nil, fmt.Errorf("parse cache URL: %w", err)
-		}
-		opts = parsed
 	} else {
 		host := strings.TrimSpace(cfg.Host)
-		if host == "" {
-			host = "localhost"
+		if strings.HasPrefix(host, "unix://") {
+			socketURL, err := url.Parse(host)
+			if err != nil || !path.IsAbs(socketURL.Path) {
+				return nil, errors.New("cache Unix socket host must be an absolute path")
+			}
+			opts = &redis.Options{Network: "unix", Addr: socketURL.Path, Username: cfg.Username, Password: cfg.Password, DB: max(cfg.DB, 0)}
+			dialer := &net.Dialer{Timeout: configuredTimeout(cfg)}
+			opts.Dialer = func(ctx context.Context, _, address string) (net.Conn, error) {
+				return dialer.DialContext(ctx, "unix", address)
+			}
+		} else {
+			if host == "" {
+				host = "localhost"
+			}
+			port := cfg.Port
+			if port <= 0 || port > 65535 {
+				port = 6379
+			}
+			opts = &redis.Options{Addr: net.JoinHostPort(host, strconv.Itoa(port)), Username: cfg.Username, Password: cfg.Password, DB: max(cfg.DB, 0)}
 		}
-		port := cfg.Port
-		if port <= 0 || port > 65535 {
-			port = 6379
-		}
-		opts = &redis.Options{Addr: net.JoinHostPort(host, strconv.Itoa(port)), Username: cfg.Username, Password: cfg.Password, DB: max(cfg.DB, 0)}
 	}
 	if cfg.PoolSize > 0 {
 		opts.PoolSize = cfg.PoolSize
@@ -187,9 +254,9 @@ func redisOptions(cfg config.CacheConfig) (*redis.UniversalOptions, error) {
 		if len(cfg.ClusterNodes) == 0 {
 			return nil, errors.New("cache cluster requires at least one cluster node")
 		}
-		return &redis.UniversalOptions{Addrs: cfg.ClusterNodes, Username: opts.Username, Password: opts.Password, DB: opts.DB, PoolSize: opts.PoolSize, MinIdleConns: opts.MinIdleConns, DialTimeout: opts.DialTimeout, ReadTimeout: opts.ReadTimeout, WriteTimeout: opts.WriteTimeout, TLSConfig: opts.TLSConfig}, nil
+		return &redis.UniversalOptions{Addrs: cfg.ClusterNodes, Username: opts.Username, Password: opts.Password, DB: opts.DB, PoolSize: opts.PoolSize, MinIdleConns: opts.MinIdleConns, DialTimeout: opts.DialTimeout, ReadTimeout: opts.ReadTimeout, WriteTimeout: opts.WriteTimeout, TLSConfig: opts.TLSConfig, Dialer: opts.Dialer}, nil
 	}
-	return &redis.UniversalOptions{Addrs: []string{opts.Addr}, Username: opts.Username, Password: opts.Password, DB: opts.DB, PoolSize: opts.PoolSize, MinIdleConns: opts.MinIdleConns, DialTimeout: opts.DialTimeout, ReadTimeout: opts.ReadTimeout, WriteTimeout: opts.WriteTimeout, TLSConfig: opts.TLSConfig}, nil
+	return &redis.UniversalOptions{Addrs: []string{opts.Addr}, Username: opts.Username, Password: opts.Password, DB: opts.DB, PoolSize: opts.PoolSize, MinIdleConns: opts.MinIdleConns, DialTimeout: opts.DialTimeout, ReadTimeout: opts.ReadTimeout, WriteTimeout: opts.WriteTimeout, TLSConfig: opts.TLSConfig, Dialer: opts.Dialer}, nil
 }
 
 func (cm *CacheManager) IsEnabled() bool {
@@ -199,6 +266,12 @@ func (cm *CacheManager) IsEnabled() bool {
 // IsDistributed reports whether Redis or Valkey is active as a shared cache.
 func (cm *CacheManager) IsDistributed() bool {
 	return cm != nil && (cm.backend == "redis" || cm.backend == "valkey") && cm.client != nil
+}
+
+// IsRateLimitFallbackActive reports that the configured shared cache failed
+// and rate limits are being enforced by local counters.
+func (cm *CacheManager) IsRateLimitFallbackActive() bool {
+	return cm != nil && (cm.backend == "redis" || cm.backend == "valkey") && cm.degraded.Load()
 }
 
 // MarkCacheDegraded records a failed operation against the shared backend.
@@ -766,6 +839,34 @@ func (cm *CacheManager) GetCachedValue(key string) (string, error) {
 	return entry.value, nil
 }
 
+// TakeCachedValue atomically retrieves and removes one cached value.
+func (cm *CacheManager) TakeCachedValue(key string) (string, error) {
+	if !cm.IsEnabled() {
+		return "", errors.New("cache not enabled")
+	}
+	if cm.client != nil {
+		ctx, cancel := context.WithTimeout(cm.ctx, time.Second)
+		defer cancel()
+		return redis.NewScript(`
+			local value = redis.call('GET', KEYS[1])
+			if value then redis.call('DEL', KEYS[1]) end
+			return value
+		`).Run(ctx, cm.client, []string{cm.cacheKey(key)}).Text()
+	}
+	cacheKey := cm.cacheKey(key)
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	entry, ok := cm.entries[cacheKey]
+	if !ok {
+		return "", redis.Nil
+	}
+	delete(cm.entries, cacheKey)
+	if !entry.expiresAt.IsZero() && !time.Now().Before(entry.expiresAt) {
+		return "", redis.Nil
+	}
+	return entry.value, nil
+}
+
 func (cm *CacheManager) SetCachedValue(key, value string, ttl time.Duration) error {
 	if !cm.IsEnabled() {
 		return nil
@@ -786,6 +887,32 @@ func (cm *CacheManager) SetCachedValue(key, value string, ttl time.Duration) err
 	cm.entries[cm.cacheKey(key)] = memoryCacheEntry{value: value, expiresAt: expiresAt}
 	cm.mu.Unlock()
 	return nil
+}
+
+// SetCachedValueIfAbsent atomically stores a value only when its key is absent.
+func (cm *CacheManager) SetCachedValueIfAbsent(key, value string, ttl time.Duration) (bool, error) {
+	if !cm.IsEnabled() {
+		return false, errors.New("cache not enabled")
+	}
+	if ttl <= 0 {
+		return false, errors.New("cache ttl must be positive")
+	}
+	if cm.client != nil {
+		ctx, cancel := context.WithTimeout(cm.ctx, time.Second)
+		defer cancel()
+		return cm.client.SetNX(ctx, cm.cacheKey(key), value, ttl).Result()
+	}
+	cacheKey := cm.cacheKey(key)
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	if entry, exists := cm.entries[cacheKey]; exists {
+		if entry.expiresAt.IsZero() || time.Now().Before(entry.expiresAt) {
+			return false, nil
+		}
+		delete(cm.entries, cacheKey)
+	}
+	cm.entries[cacheKey] = memoryCacheEntry{value: value, expiresAt: time.Now().Add(ttl)}
+	return true, nil
 }
 
 func (cm *CacheManager) DeleteCachedValue(key string) error {
@@ -1004,6 +1131,56 @@ func (cm *CacheManager) IsCacheHealthy() bool {
 		return false
 	}
 	return true
+}
+
+// HealthProbe verifies that the configured backend can write, read and delete
+// a short-lived probe value within the health-check deadline.
+func (cm *CacheManager) HealthProbe() error {
+	if cm == nil {
+		return errors.New("cache manager is unavailable")
+	}
+	if cm.backend == "none" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(cm.ctx, time.Second)
+	defer cancel()
+	key := cm.cacheKey("healthz:probe")
+	const expected = "wthr-health-probe"
+	if cm.client != nil {
+		if err := cm.client.Set(ctx, key, expected, time.Second).Err(); err != nil {
+			return err
+		}
+		value, err := cm.client.Get(ctx, key).Result()
+		cleanupErr := cm.client.Del(ctx, key).Err()
+		if err != nil {
+			return err
+		}
+		if cleanupErr != nil {
+			return cleanupErr
+		}
+		if value != expected {
+			return errors.New("cache health probe value mismatch")
+		}
+		return nil
+	}
+	if cm.backend != "memory" {
+		return errors.New("cache client is unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cm.mu.Lock()
+	cm.entries[key] = memoryCacheEntry{value: expected, expiresAt: time.Now().Add(time.Second)}
+	entry, found := cm.entries[key]
+	delete(cm.entries, key)
+	cm.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !found || entry.value != expected {
+		return errors.New("cache health probe value mismatch")
+	}
+	return nil
 }
 
 func (cm *CacheManager) Ping() error {

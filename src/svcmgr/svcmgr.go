@@ -62,6 +62,9 @@ func writeServiceDefinition(path string, content []byte, mode os.FileMode) (bool
 	if err := os.WriteFile(path, content, mode); err != nil {
 		return false, fmt.Errorf("write service definition %s: %w", path, err)
 	}
+	if err := os.Chmod(path, mode); err != nil {
+		return false, fmt.Errorf("set service definition mode %s: %w", path, err)
+	}
 	return true, nil
 }
 

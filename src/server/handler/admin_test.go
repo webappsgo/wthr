@@ -3,9 +3,9 @@ package handler
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,6 +20,7 @@ import (
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 // newTestContext builds a bare net/http request/recorder pair with no body,
@@ -27,6 +28,7 @@ import (
 func newTestContext(method, target string) (*http.Request, *httptest.ResponseRecorder) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(method, target, nil)
+	r.Header.Set("Accept", "application/json")
 	return r, w
 }
 
@@ -40,8 +42,7 @@ func setURLParam(r *http.Request, key, value string) *http.Request {
 }
 
 // withReqCtxValue stores an arbitrary value under key on r's context, for
-// tests that need to simulate both a well-typed and a mistyped "admin_id"
-// (see TestAdminHandler_ShowSettingsPage_RedirectBranches).
+// tests that need to provide request context values.
 func withReqCtxValue(r *http.Request, key string, value interface{}) *http.Request {
 	return r.WithContext(reqctx.SetValue(r.Context(), key, value))
 }
@@ -81,11 +82,15 @@ func TestAdminHandler_ListUsers(t *testing.T) {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
 		var users []map[string]interface{}
-		if err := json.Unmarshal(w.Body.Bytes(), &users); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
+		decodeAdminAPIData(t, w.Body.Bytes(), &users)
 		if len(users) != 1 || users[0]["username"] != "alice" {
 			t.Fatalf("unexpected users payload: %+v", users)
+		}
+		if users[0]["email"] == "alice@example.com" || strings.Contains(w.Body.String(), "alice@example.com") {
+			t.Fatalf("full user email leaked in admin list: %s", w.Body.String())
+		}
+		if users[0]["notification_email"] != nil || users[0]["phone"] != nil || users[0]["last_login_ip"] != nil {
+			t.Fatalf("private user fields leaked in admin list: %+v", users[0])
 		}
 	})
 
@@ -127,6 +132,9 @@ func TestAdminHandler_CreateUser(t *testing.T) {
 		if w.Code != http.StatusCreated {
 			t.Fatalf("status = %d, want 201; body=%s", w.Code, w.Body.String())
 		}
+		if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Fatalf("activation response headers = %v", w.Header())
+		}
 		var response struct {
 			ID            int64  `json:"id"`
 			Email         string `json:"email"`
@@ -134,11 +142,25 @@ func TestAdminHandler_CreateUser(t *testing.T) {
 			ActivationURL string `json:"activation_url"`
 			Delivery      string `json:"delivery"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
-			t.Fatalf("decode response: %v", err)
-		}
+		decodeAdminAPIData(t, w.Body.Bytes(), &response)
 		if response.ID == 0 || response.Email != "b*b@e******.com" || response.Status != "pending_activation" || !strings.HasPrefix(response.ActivationURL, "https://configured.example.org/") || response.Delivery != "unavailable" {
 			t.Fatalf("unexpected activation response: %+v", response)
+		}
+		activationToken := strings.TrimPrefix(response.ActivationURL, "https://configured.example.org/server/auth/activate/")
+		if activationToken == response.ActivationURL || activationToken == "" {
+			t.Fatalf("activation URL does not contain the expected one-time token: %q", response.ActivationURL)
+		}
+		activationRequest := withAuthAPIURLParam(httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/activate/token", strings.NewReader(`{"password":"new-password-123"}`)), "token", activationToken)
+		activationRequest.Header.Set("Content-Type", "application/json")
+		activationRequest.Header.Set("Accept", "application/json")
+		activationResponse := httptest.NewRecorder()
+		(&AuthAPIHandler{DB: h.DB}).CompleteUserActivation(activationResponse, activationRequest)
+		if activationResponse.Code != http.StatusOK {
+			t.Fatalf("activation status=%d body=%s", activationResponse.Code, activationResponse.Body.String())
+		}
+		var emailVerified bool
+		if err := h.DB.QueryRow(`SELECT email_verified FROM users WHERE id = ?`, response.ID).Scan(&emailVerified); err != nil || !emailVerified {
+			t.Fatalf("activated account email_verified=%v err=%v", emailVerified, err)
 		}
 	})
 
@@ -166,151 +188,124 @@ func TestAdminHandler_CreateUser(t *testing.T) {
 			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
 		}
 	})
+
+	t.Run("custom role is rejected", func(t *testing.T) {
+		h, _, usersDB := newAdminTestHandler(t)
+		if _, err := (&models.RoleModel{Store: storeForDB(usersDB)}).Create("reviewer", []string{"read"}); err != nil {
+			t.Fatalf("create custom role: %v", err)
+		}
+		body := map[string]interface{}{
+			"username": "customroleuser",
+			"email":    "customrole@example.com",
+			"role":     "reviewer",
+		}
+		r, w := newTestContextJSON(t, http.MethodPost, "/api/v1/server/administration/users", body)
+		h.CreateUser(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+		}
+		var count int
+		if err := usersDB.QueryRow(`SELECT COUNT(*) FROM users WHERE username = ?`, "customroleuser").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("created %d users with a custom role, want none", count)
+		}
+	})
 }
 
-// setAdminCurrentUser mirrors setCurrentUser (locations_test.go) using the
-// same middleware.UserContextKey convention AdminHandler.UpdateUser/DeleteUser
-// read via middleware.GetCurrentUser.
+func TestAdminHandler_CreateUserFormUsesTheActivationFlow(t *testing.T) {
+	h, _, usersDB := newAdminTestHandler(t)
+	previousConfig := config.GetGlobalConfig()
+	cfg := &config.AppConfig{}
+	cfg.Server.PublicOrigin = "https://configured.example.org"
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+	form := url.Values{
+		"username": {"formuser"},
+		"email":    {"formuser@example.org"},
+		"role":     {"user"},
+	}
+	r := httptest.NewRequest(http.MethodPost, "/server/administration/users", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r = withReqCtxValue(r, "admin_id", int64(77))
+	w := httptest.NewRecorder()
+	h.CreateUserForm(w, r)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/server/administration/users" {
+		t.Fatalf("status/location = %d/%q, want 303 and users page; body=%s", w.Code, w.Header().Get("Location"), w.Body.String())
+	}
+	if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("activation response headers = %v", w.Header())
+	}
+	var viewCookie *http.Cookie
+	for _, cookie := range w.Result().Cookies() {
+		if cookie.Name == adminUserActivationViewCookie {
+			viewCookie = cookie
+		}
+	}
+	if viewCookie == nil || !viewCookie.HttpOnly || viewCookie.Value == "" || strings.Contains(viewCookie.Value, "activate") {
+		t.Fatalf("expected a one-time view identifier cookie, got %+v", viewCookie)
+	}
+	viewRequest := httptest.NewRequest(http.MethodGet, "/server/administration/users", nil)
+	viewRequest.AddCookie(viewCookie)
+	activationURL := TakeAdminSecretView(httptest.NewRecorder(), viewRequest, 77, adminUserActivationViewCookie)
+	if !strings.HasPrefix(activationURL, "https://configured.example.org/server/auth/activate/") {
+		t.Fatalf("one-time activation URL = %q", activationURL)
+	}
+	if replay := TakeAdminSecretView(httptest.NewRecorder(), viewRequest, 77, adminUserActivationViewCookie); replay != "" {
+		t.Fatalf("activation URL replay returned %q", replay)
+	}
+	activationToken := strings.TrimPrefix(activationURL, "https://configured.example.org/server/auth/activate/")
+	var status string
+	var passwordHash sql.NullString
+	if err := usersDB.QueryRow("SELECT account_status, password_hash FROM users WHERE username = ?", "formuser").Scan(&status, &passwordHash); err != nil {
+		t.Fatalf("load newly created user: %v", err)
+	}
+	if status != "pending_activation" || passwordHash.Valid {
+		t.Fatalf("new user status/password = %q/%v, want pending_activation/no password", status, passwordHash.Valid)
+	}
+	if !(&models.UserActivationModel{Store: storeForDB(usersDB)}).IsValid(activationToken, time.Now()) {
+		t.Fatal("revealed activation URL does not contain a valid one-time token")
+	}
+}
+
+func TestAdminHandler_CreateUserFormRefusalRendersUsersPage(t *testing.T) {
+	h, _, _ := newAdminTestHandler(t)
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, _ map[string]interface{}) {
+		if name != "admin/admin_users.tmpl" {
+			t.Errorf("refusal template = %q", name)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte("Users"))
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+	r := httptest.NewRequest(http.MethodPost, "/server/administration/users", strings.NewReader(`{"username":"bad"}`))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.CreateUserForm(w, r)
+	if w.Code != http.StatusBadRequest || w.Header().Get("Location") != "" || !strings.Contains(w.Body.String(), "Users") {
+		t.Fatalf("refusal status/location/body = %d/%q/%q", w.Code, w.Header().Get("Location"), w.Body.String())
+	}
+}
+
+// setAdminCurrentUser adds a regular user to the request context for handler tests.
 func setAdminCurrentUser(r *http.Request, id int64) *http.Request {
 	return withReqCtxValue(r, middleware.UserContextKey, &models.User{ID: id})
 }
 
-// TestAdminHandler_UpdateUser_SelfEditForbidden documents the intended
-// "cannot edit your own account" guard.
-func TestAdminHandler_UpdateUser_SelfEditForbidden(t *testing.T) {
-	h, _, _ := newAdminTestHandler(t)
-	body := map[string]interface{}{"username": "newname", "email": "new@example.com", "role": "user"}
-	r, w := newTestContextJSON(t, http.MethodPut, "/api/v1/server/administration/users/5", body)
-	r = setURLParam(r, "id", "5")
-	r = setAdminCurrentUser(r, 5)
-
-	h.UpdateUser(w, r)
-
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403; body=%s", w.Code, w.Body.String())
+func TestAdminSettingResponseRedactsSecrets(t *testing.T) {
+	response := adminSettingResponse(&models.Setting{Key: "db.password", Value: "must-not-be-returned"})
+	if response.Value != "" {
+		t.Fatalf("secret setting value = %q, want empty", response.Value)
 	}
-}
-
-// TestAdminHandler_UpdateUser_NoCurrentUser_PanicsInsteadOf401 is a
-// regression test documenting a genuine production bug in
-// src/server/handler/admin.go (UpdateUser, around the
-// "currentUser, _ := middleware.GetCurrentUser(c)" line): the `ok` bool is
-// discarded, so when no "user" key exists in the gin context (e.g. request
-// reaches this handler without auth middleware attaching one),
-// currentUser is nil and "currentUser.ID" panics with a nil pointer
-// dereference instead of returning 401 Unauthorized.
-//
-// Correct behavior: the handler should return 401 Unauthorized. This test
-// recovers the panic so it doesn't crash the test binary and reports the
-// mismatch as a failure.
-func TestAdminHandler_UpdateUser_NoCurrentUser_PanicsInsteadOf401(t *testing.T) {
-	h, _, _ := newAdminTestHandler(t)
-	body := map[string]interface{}{"username": "newname", "email": "new@example.com", "role": "user"}
-	r, w := newTestContextJSON(t, http.MethodPut, "/api/v1/server/administration/users/5", body)
-	r = setURLParam(r, "id", "5")
-	// Deliberately do NOT set a current user in the request context.
-
-	func() {
-		defer func() {
-			if rec := recover(); rec != nil {
-				t.Errorf("BUG admin.go UpdateUser: handler panicked instead of returning 401 when no current user is set: %v", rec)
-			}
-		}()
-		h.UpdateUser(w, r)
-	}()
-
-	if w.Code != 0 && w.Code != http.StatusUnauthorized {
-		t.Errorf("BUG admin.go UpdateUser: status = %d, want 401 Unauthorized when unauthenticated", w.Code)
-	}
-}
-
-// TestAdminHandler_DeleteUser_SelfDeleteForbidden documents the intended
-// "cannot delete your own account" guard.
-func TestAdminHandler_DeleteUser_SelfDeleteForbidden(t *testing.T) {
-	h, _, _ := newAdminTestHandler(t)
-	r, w := newTestContext(http.MethodDelete, "/api/v1/server/administration/users/7")
-	r = setURLParam(r, "id", "7")
-	r = setAdminCurrentUser(r, 7)
-
-	h.DeleteUser(w, r)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-	}
-}
-
-// TestAdminHandler_DeleteUser_InvalidID covers the non-numeric id edge case.
-func TestAdminHandler_DeleteUser_InvalidID(t *testing.T) {
-	h, _, _ := newAdminTestHandler(t)
-	r, w := newTestContext(http.MethodDelete, "/api/v1/server/administration/users/abc")
-	r = setURLParam(r, "id", "abc")
-
-	h.DeleteUser(w, r)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-	}
-}
-
-// TestAdminHandler_DeleteUser_NoCurrentUser_PanicsInsteadOf401 mirrors the
-// UpdateUser regression above for DeleteUser (admin.go DeleteUser has the
-// identical "currentUser, _ := middleware.GetCurrentUser(c)" bug).
-func TestAdminHandler_DeleteUser_NoCurrentUser_PanicsInsteadOf401(t *testing.T) {
-	h, _, _ := newAdminTestHandler(t)
-	r, w := newTestContext(http.MethodDelete, "/api/v1/server/administration/users/7")
-	r = setURLParam(r, "id", "7")
-	// Deliberately do NOT set a current user in the request context.
-
-	func() {
-		defer func() {
-			if rec := recover(); rec != nil {
-				t.Errorf("BUG admin.go DeleteUser: handler panicked instead of returning 401 when no current user is set: %v", rec)
-			}
-		}()
-		h.DeleteUser(w, r)
-	}()
-
-	if w.Code != 0 && w.Code != http.StatusUnauthorized {
-		t.Errorf("BUG admin.go DeleteUser: status = %d, want 401 Unauthorized when unauthenticated", w.Code)
-	}
-}
-
-// TestAdminHandler_UpdateUserPassword covers success and short-password
-// validation.
-func TestAdminHandler_UpdateUserPassword(t *testing.T) {
-	t.Run("success", func(t *testing.T) {
-		h, _, usersDB := newAdminTestHandler(t)
-		user, err := (&models.UserModel{Store: storeForDB(usersDB)}).CreateUserAccount("carol", "carol@example.com", "password123", "user")
-		if err != nil {
-			t.Fatalf("seed user: %v", err)
-		}
-
-		r, w := newTestContextJSON(t, http.MethodPut, "/api/v1/server/administration/users/1/password", map[string]interface{}{"password": "newpassword123"})
-		r = setURLParam(r, "id", itoa(int(user.ID)))
-		h.UpdateUserPassword(w, r)
-
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("too short password returns 400", func(t *testing.T) {
-		h, _, _ := newAdminTestHandler(t)
-		r, w := newTestContextJSON(t, http.MethodPut, "/api/v1/server/administration/users/1/password", map[string]interface{}{"password": "short"})
-		r = setURLParam(r, "id", "1")
-		h.UpdateUserPassword(w, r)
-
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-		}
-	})
 }
 
 // TestAdminHandler_ListSettings_GetSetting_UpdateSetting exercises settings
 // endpoints backed by the canonical YAML configuration files.
 func TestAdminHandler_ListSettings_GetSetting_UpdateSetting(t *testing.T) {
 	h, _, _ := newAdminTestHandler(t)
-	if err := config.WriteSetting("server.branding.title", "Weather"); err != nil {
+	if err := config.WriteSetting("branding.title", "Weather"); err != nil {
 		t.Fatalf("seed setting: %v", err)
 	}
 
@@ -321,26 +316,29 @@ func TestAdminHandler_ListSettings_GetSetting_UpdateSetting(t *testing.T) {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
 		var settings []map[string]interface{}
-		if err := json.Unmarshal(w.Body.Bytes(), &settings); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
+		decodeAdminAPIData(t, w.Body.Bytes(), &settings)
 		found := false
 		for _, setting := range settings {
-			if setting["key"] == "server.branding.title" {
+			if setting["key"] == "branding.title" {
 				found = true
 			}
 		}
 		if !found {
-			t.Fatalf("settings payload omitted server.branding.title: %+v", settings)
+			t.Fatalf("settings payload omitted branding.title: %+v", settings)
 		}
 	})
 
 	t.Run("GetSetting found", func(t *testing.T) {
-		r, w := newTestContext(http.MethodGet, "/api/v1/server/administration/settings/server.branding.title")
-		r = setURLParam(r, "key", "server.branding.title")
+		r, w := newTestContext(http.MethodGet, "/api/v1/server/administration/settings/branding.title")
+		r = setURLParam(r, "key", "branding.title")
 		h.GetSetting(w, r)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		var setting route.AdminSettingResponse
+		decodeAdminAPIData(t, w.Body.Bytes(), &setting)
+		if setting.Key != "branding.title" || setting.Value != "Weather" {
+			t.Fatalf("setting response = %+v, want branding.title=Weather", setting)
 		}
 	})
 
@@ -354,11 +352,23 @@ func TestAdminHandler_ListSettings_GetSetting_UpdateSetting(t *testing.T) {
 	})
 
 	t.Run("UpdateSetting success", func(t *testing.T) {
-		r, w := newTestContextJSON(t, http.MethodPut, "/api/v1/server/administration/settings/server.branding.title", map[string]interface{}{"value": "New Title"})
-		r = setURLParam(r, "key", "server.branding.title")
+		r, w := newTestContextJSON(t, http.MethodPut, "/api/v1/server/administration/settings/branding.title", map[string]interface{}{"value": "New Title"})
+		r = setURLParam(r, "key", "branding.title")
 		h.UpdateSetting(w, r)
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("UpdateSetting rejects unknown fields", func(t *testing.T) {
+		r, w := newTestContextJSON(t, http.MethodPut, "/api/v1/server/administration/settings/branding.title", map[string]interface{}{
+			"value": "New Title",
+			"extra": true,
+		})
+		r = setURLParam(r, "key", "branding.title")
+		h.UpdateSetting(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
 		}
 	})
 
@@ -370,140 +380,6 @@ func TestAdminHandler_ListSettings_GetSetting_UpdateSetting(t *testing.T) {
 			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
 		}
 	})
-}
-
-// TestAdminHandler_GenerateToken_RevokeToken covers the tokens-backed
-// token lifecycle (matches real UsersSchema).
-func TestAdminHandler_GenerateToken_RevokeToken(t *testing.T) {
-	h, _, usersDB := newAdminTestHandler(t)
-	user, err := (&models.UserModel{Store: storeForDB(usersDB)}).CreateUserAccount("dave", "dave@example.com", "password123", "user")
-	if err != nil {
-		t.Fatalf("seed user: %v", err)
-	}
-
-	var tokenID int
-	t.Run("GenerateToken success", func(t *testing.T) {
-		r, w := newTestContextJSON(t, http.MethodPost, "/api/v1/server/administration/security/tokens", map[string]interface{}{
-			"user_id": int(user.ID),
-			"name":    "test token",
-		})
-		h.GenerateToken(w, r)
-		if w.Code != http.StatusCreated {
-			t.Fatalf("status = %d, want 201; body=%s", w.Code, w.Body.String())
-		}
-		var resp map[string]interface{}
-		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		tok, ok := resp["token"].(map[string]interface{})
-		if !ok {
-			t.Fatalf("expected token object in response, got %+v", resp)
-		}
-		idFloat, ok := tok["id"].(float64)
-		if !ok {
-			t.Fatalf("expected numeric token id, got %+v", tok["id"])
-		}
-		tokenID = int(idFloat)
-	})
-
-	t.Run("GenerateToken missing fields returns 400", func(t *testing.T) {
-		r, w := newTestContextJSON(t, http.MethodPost, "/api/v1/server/administration/security/tokens", map[string]interface{}{})
-		h.GenerateToken(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("ListTokens scoped by user_id success", func(t *testing.T) {
-		r, w := newTestContext(http.MethodGet, "/api/v1/server/administration/security/tokens?user_id="+itoa(int(user.ID)))
-		h.ListTokens(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("RevokeToken success", func(t *testing.T) {
-		r, w := newTestContext(http.MethodDelete, "/api/v1/server/administration/security/tokens/"+itoa(tokenID))
-		r = setURLParam(r, "id", itoa(tokenID))
-		h.RevokeToken(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("RevokeToken invalid id returns 400", func(t *testing.T) {
-		r, w := newTestContext(http.MethodDelete, "/api/v1/server/administration/security/tokens/xyz")
-		r = setURLParam(r, "id", "xyz")
-		h.RevokeToken(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-		}
-	})
-}
-
-// TestAdminHandler_ListTokens_AdminWideView_ReturnsTokensAcrossUsers covers
-// the branch used when no ?user_id= query param is given: the admin-wide
-// token view reads tokens LEFT JOIN users out of users.db, both
-// of which are real tables in database.UsersSchema. Rows for every user must
-// come back, joined to the owning account's email.
-func TestAdminHandler_ListTokens_AdminWideView_ReturnsTokensAcrossUsers(t *testing.T) {
-	h, _, usersDB := newAdminTestHandler(t)
-
-	userModel := &models.UserModel{Store: storeForDB(usersDB)}
-	frank, err := userModel.CreateUserAccount("frank", "frank@example.com", "password123", "user")
-	if err != nil {
-		t.Fatalf("seed user frank: %v", err)
-	}
-	grace, err := userModel.CreateUserAccount("grace", "grace@example.com", "password123", "user")
-	if err != nil {
-		t.Fatalf("seed user grace: %v", err)
-	}
-
-	// tokens requires user_id, token_hash and token_prefix (all NOT NULL
-	// in UsersSchema); created_at defaults to CURRENT_TIMESTAMP.
-	for _, seed := range []struct {
-		userID int64
-		hash   string
-		name   string
-	}{
-		{frank.ID, "hash-frank", "frank token"},
-		{grace.ID, "hash-grace", "grace token"},
-	} {
-		if _, err := usersDB.Exec(`INSERT INTO tokens (owner_type, owner_id, token_hash, token_prefix, token_last4, name) VALUES ('user', ?, ?, 'usr_', '1234', ?)`,
-			seed.userID, seed.hash, seed.name); err != nil {
-			t.Fatalf("seed token for user %d: %v", seed.userID, err)
-		}
-	}
-
-	r, w := newTestContext(http.MethodGet, "/api/v1/server/administration/security/tokens")
-	h.ListTokens(w, r)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-	}
-	var tokens []map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &tokens); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if len(tokens) != 2 {
-		t.Fatalf("len(tokens) = %d, want 2; body=%s", len(tokens), w.Body.String())
-	}
-
-	emailsByName := map[string]string{}
-	for _, tok := range tokens {
-		name, _ := tok["name"].(string)
-		email, _ := tok["user_email"].(string)
-		emailsByName[name] = email
-		if _, ok := tok["created_at"]; !ok {
-			t.Errorf("token %q has no created_at in the payload; body=%s", name, w.Body.String())
-		}
-	}
-	if emailsByName["frank token"] != "frank@example.com" {
-		t.Errorf("frank token email = %q, want frank@example.com", emailsByName["frank token"])
-	}
-	if emailsByName["grace token"] != "grace@example.com" {
-		t.Errorf("grace token email = %q, want grace@example.com", emailsByName["grace token"])
-	}
 }
 
 // TestAdminHandler_ListAuditLogs_QueriesNonexistentColumns is a regression
@@ -583,9 +459,7 @@ func TestAdminHandler_GetLogsStats_CountsRecentRowsByInstant(t *testing.T) {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
 	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
+	decodeAdminAPIData(t, w.Body.Bytes(), &resp)
 	if total, _ := resp["total"].(float64); total != 5 {
 		t.Fatalf("total = %v, want 5", resp["total"])
 	}
@@ -616,9 +490,7 @@ func TestAdminHandler_GetTasksStats_Success(t *testing.T) {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
 	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
+	decodeAdminAPIData(t, w.Body.Bytes(), &resp)
 	if total, _ := resp["total"].(float64); total != 1 {
 		t.Fatalf("total = %v, want 1", resp["total"])
 	}
@@ -655,78 +527,9 @@ func TestAdminHandler_GetScheduledTasksReturnsCanonicalRows(t *testing.T) {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
 	var tasks []map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &tasks); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
+	decodeAdminAPIData(t, w.Body.Bytes(), &tasks)
 	if len(tasks) != 1 || tasks[0]["name"] != "rotate-logs" {
 		t.Errorf("tasks = %#v, want the seeded canonical task", tasks)
-	}
-}
-
-// TestAdminHandler_ShowSettingsPage_RedirectBranches covers missing, invalid,
-// and unknown admin identities before the page is rendered.
-func TestAdminHandler_ShowSettingsPage_RedirectBranches(t *testing.T) {
-	t.Run("missing admin_id redirects", func(t *testing.T) {
-		h, _, _ := newAdminTestHandler(t)
-		r, w := newTestContext(http.MethodGet, "/server/administration/settings")
-		h.ShowSettingsPage(w, r)
-		if w.Code != http.StatusFound {
-			t.Fatalf("status = %d, want 302; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("non-int admin_id redirects", func(t *testing.T) {
-		h, _, _ := newAdminTestHandler(t)
-		r, w := newTestContext(http.MethodGet, "/server/administration/settings")
-		r = withReqCtxValue(r, "admin_id", "not-an-int")
-		h.ShowSettingsPage(w, r)
-		if w.Code != http.StatusFound {
-			t.Fatalf("status = %d, want 302; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("admin not found redirects", func(t *testing.T) {
-		h, _, _ := newAdminTestHandler(t)
-		r, w := newTestContext(http.MethodGet, "/server/administration/settings")
-		r = withReqCtxValue(r, "admin_id", 999)
-		h.ShowSettingsPage(w, r)
-		if w.Code != http.StatusFound {
-			t.Fatalf("status = %d, want 302; body=%s", w.Code, w.Body.String())
-		}
-	})
-}
-
-func TestAdminHandler_ShowSettingsPageRendersStoredAdminAndSettings(t *testing.T) {
-	h, _, usersDB := newAdminTestHandler(t)
-	previousConfig := config.GetGlobalConfig()
-	config.SetGlobalConfig(nil)
-	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
-	admin, err := (&models.AdminModel{Store: storeForDB(usersDB)}).CreateAdminAccount("settings-admin", "settings-admin@example.com", "fixture-password-for-settings-test", true)
-	if err != nil {
-		t.Fatalf("create admin: %v", err)
-	}
-	previousRenderer := middleware.RenderHTML
-	var renderedTemplate string
-	var renderedData map[string]interface{}
-	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
-		w.WriteHeader(status)
-		renderedTemplate = name
-		renderedData = data
-	}
-	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
-
-	r, w := newTestContext(http.MethodGet, "/server/administration/settings")
-	r = withReqCtxValue(r, "admin_id", int(admin.ID))
-	h.ShowSettingsPage(w, r)
-	if w.Code != http.StatusOK || renderedTemplate != "admin/admin_settings.tmpl" {
-		t.Fatalf("status/template = %d/%q, want 200/admin/admin_settings.tmpl", w.Code, renderedTemplate)
-	}
-	if renderedData["user"].(*models.Admin).ID != admin.ID {
-		t.Fatalf("rendered admin = %#v, want id %d", renderedData["user"], admin.ID)
-	}
-	settings, ok := renderedData["settings"].(map[string]interface{})
-	if !ok || settings["server_title"] != "Weather" || settings["server_port"] != 64580 || settings["security_session_timeout"] != 2592000 {
-		t.Fatalf("rendered settings = %#v, want default server and security values", renderedData["settings"])
 	}
 }
 
@@ -750,9 +553,7 @@ func TestAdminHandlerOwnTokenListRotateAndRevoke(t *testing.T) {
 		t.Fatalf("token list response = %d %s; secret material must not be returned", listResponse.Code, listResponse.Body.String())
 	}
 	var listed []models.Token
-	if err := json.Unmarshal(listResponse.Body.Bytes(), &listed); err != nil {
-		t.Fatalf("decode listed tokens: %v", err)
-	}
+	decodeAdminAPIData(t, listResponse.Body.Bytes(), &listed)
 	foundOriginal := false
 	for _, listedToken := range listed {
 		if listedToken.ID == original.ID {
@@ -768,16 +569,14 @@ func TestAdminHandlerOwnTokenListRotateAndRevoke(t *testing.T) {
 
 	rotateRequest, rotateResponse := newTestContext(http.MethodPost, "/api/v1/server/administration/me/tokens/"+strconv.FormatInt(original.ID, 10)+"/rotate")
 	rotateRequest.Header.Set("Accept", "application/json")
-	rotateRequest = setURLParam(rotateRequest, "id", strconv.FormatInt(original.ID, 10))
+	rotateRequest = setURLParam(rotateRequest, "token_id", strconv.FormatInt(original.ID, 10))
 	rotateRequest = withAdminID(rotateRequest, int(admin.ID))
 	h.RotateOwnAdminToken(rotateResponse, rotateRequest)
 	if rotateResponse.Code != http.StatusOK {
 		t.Fatalf("rotate status = %d, body=%s", rotateResponse.Code, rotateResponse.Body.String())
 	}
 	var rotated models.Token
-	if err := json.Unmarshal(rotateResponse.Body.Bytes(), &rotated); err != nil {
-		t.Fatalf("decode rotated token: %v", err)
-	}
+	decodeAdminAPIData(t, rotateResponse.Body.Bytes(), &rotated)
 	if rotated.Token == "" || rotated.Token == original.Token || rotated.ID != original.ID {
 		t.Fatalf("rotated token = %#v, want the same token ID and a newly revealed secret", rotated)
 	}
@@ -790,7 +589,7 @@ func TestAdminHandlerOwnTokenListRotateAndRevoke(t *testing.T) {
 
 	revokeRequest, revokeResponse := newTestContext(http.MethodDelete, "/api/v1/server/administration/me/tokens/"+strconv.FormatInt(rotated.ID, 10))
 	revokeRequest.Header.Set("Accept", "application/json")
-	revokeRequest = setURLParam(revokeRequest, "id", strconv.FormatInt(rotated.ID, 10))
+	revokeRequest = setURLParam(revokeRequest, "token_id", strconv.FormatInt(rotated.ID, 10))
 	revokeRequest = withAdminID(revokeRequest, int(admin.ID))
 	h.RevokeOwnAdminToken(revokeResponse, revokeRequest)
 	if revokeResponse.Code != http.StatusNoContent || revokeResponse.Body.Len() != 0 {

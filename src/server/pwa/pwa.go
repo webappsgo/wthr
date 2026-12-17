@@ -1,5 +1,5 @@
 // Package pwa serves the service worker and web app manifest
-// (AI.md PART 16 PWA Support).
+// (AI.md requirements PWA Support).
 package pwa
 
 import (
@@ -56,7 +56,7 @@ func Manifest(w http.ResponseWriter, r *http.Request) {
 
 // StaticCache wraps the static file server: a request whose ?v= equals the
 // running build stamp is immutable for a year; any other request is always
-// revalidated (AI.md PART 9 Asset Version-Busting).
+// revalidated (AI.md requirements Asset Version-Busting).
 func StaticCache(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("v") == buildstamp.Stamp() {

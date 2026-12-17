@@ -22,7 +22,7 @@ type panicLogger interface {
 // handler, logs it, and returns a canonical SERVER_ERROR response instead
 // of crashing the server or leaking a stack trace to the client. Equivalent
 // to gin.Recovery(), converted to the chi func(http.Handler) http.Handler
-// shape. Per AI.md PART 11, stack traces are never sent in the response body
+// shape. Per AI.md requirements, stack traces are never sent in the response body
 // (log only); the response stays plain-text/JSON per Accept header, mirroring
 // handler.RespondError's canonical shape without importing the handler
 // package (would create an import cycle — see admin_auth.go's RenderHTML doc
@@ -46,7 +46,7 @@ func Recovery(logger panicLogger) func(http.Handler) http.Handler {
 
 // respondPanic writes the canonical error response after a recovered panic.
 // Text/plain (per .txt extension or Accept header) gets a short line; every
-// other request gets the canonical JSON error shape from AI.md PART 14.
+// other request gets the canonical JSON error shape from AI.md requirements.
 // Debug mode adds a "_debug" field with the panic value only — never the
 // stack trace, which stays log-only per PART 11's Tier 3 rules.
 func respondPanic(w http.ResponseWriter, r *http.Request, rec interface{}) {
@@ -68,9 +68,15 @@ func respondPanic(w http.ResponseWriter, r *http.Request, rec interface{}) {
 		body["_debug"] = map[string]interface{}{"panic": recToString(rec)}
 	}
 
+	encoded, err := json.Marshal(body)
+	if err == nil {
+		if sanitized, sanitizeErr := sanitizePublicJSON(encoded, mode.IsDebugEnabled()); sanitizeErr == nil {
+			encoded = sanitized
+		}
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusInternalServerError)
-	_ = json.NewEncoder(w).Encode(body)
+	_, _ = w.Write(encoded)
 }
 
 // isTextRequest is a minimal, local reimplementation of handler.shouldRespondText

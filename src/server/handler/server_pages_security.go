@@ -3,6 +3,7 @@ package handler
 import (
 	htmltemplate "html/template"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/microcosm-cc/bluemonday"
@@ -10,6 +11,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -19,15 +21,19 @@ import (
 // the current security_id, the mailto CC address), the security.txt expiry, the PGP key state and
 // the policy and hall-of-fame links. Every URL is resolved per request.
 func securityOverview(r *http.Request, cfg *config.AppConfig) map[string]interface{} {
-	var contacts []map[string]string
+	contacts := make([]map[string]string, 0)
 	settings := &model.SettingsModel{}
 	if db := database.GetServerStore(); db != nil {
 		settings = &model.SettingsModel{Store: db}
-		if report := settings.GetString("web.security.report_url", ""); report != "" {
-			contacts = append(contacts, map[string]string{"type": "report", "url": report})
+		if report := safeSecurityReportURL(settings.GetString("web.security.report_url", "")); report != "" {
+			contacts = append(contacts, map[string]string{"type": "github", "url": report})
 		}
-		if id, err := service.CurrentSecurityID(db); err == nil {
-			contacts = append(contacts, map[string]string{"type": "form", "url": util.BuildURL(r, "/server/contact?security_id="+id)})
+		if cfg != nil && cfg.Server.Pages.Contact.Enabled {
+			if id, err := service.CurrentSecurityID(db); err == nil {
+				if url, ok := util.BuildAbsoluteURL(r, "/server/contact?security_id="+id); ok {
+					contacts = append(contacts, map[string]string{"type": "contact_form", "url": url})
+				}
+			}
 		}
 	}
 	if cfg != nil {
@@ -36,24 +42,98 @@ func securityOverview(r *http.Request, cfg *config.AppConfig) map[string]interfa
 		}
 	}
 	expires := ""
-	pgp := map[string]interface{}{"available": false, "url": "", "fingerprint": ""}
+	pgp := map[string]interface{}{"available": false, "url": nil, "fingerprint": nil}
 	if db := database.GetServerStore(); db != nil {
 		expires = settings.GetString("security.expires", "")
 		manager := service.NewPGPKeyManager(db, securityKeyDir())
 		if manager.Exists() {
 			if info, err := manager.Info(); err == nil {
-				pgp = map[string]interface{}{"available": true, "url": util.BuildURL(r, "/.well-known/pgp-key.asc"), "fingerprint": info.Fingerprint}
+				pgp = map[string]interface{}{"available": true, "url": nil, "fingerprint": info.Fingerprint}
+				if keyURL, ok := util.BuildAbsoluteURL(r, "/.well-known/pgp-key.asc"); ok {
+					pgp = map[string]interface{}{"available": true, "url": keyURL, "fingerprint": info.Fingerprint}
+				}
 			}
 		}
 	}
-	return map[string]interface{}{
-		"contacts":    contacts,
-		"expires":     expires,
-		"pgp":         pgp,
-		"policy_url":  util.BuildURL(r, "/server/security/policy"),
-		"thanks_url":  util.BuildURL(r, "/server/security/thanks"),
-		"security_tx": util.BuildURL(r, "/.well-known/security.txt"),
+	var policyURL, thanksURL, reportURL interface{}
+	if value, ok := util.BuildAbsoluteURL(r, "/server/security/policy"); ok {
+		policyURL = value
 	}
+	if value, ok := util.BuildAbsoluteURL(r, "/server/security/thanks"); ok {
+		thanksURL = value
+	}
+	if cfg != nil && cfg.Server.Pages.Contact.Enabled {
+		if value, ok := util.BuildAbsoluteURL(r, "/server/contact"); ok {
+			reportURL = value
+		}
+	}
+	result := map[string]interface{}{
+		"contacts":   contacts,
+		"expires":    expires,
+		"pgp":        pgp,
+		"policy_url": policyURL,
+		"thanks_url": thanksURL,
+	}
+	if cfg != nil && cfg.Server.Pages.Contact.Enabled {
+		result["report_url"] = reportURL
+	}
+	return result
+}
+
+func safeSecurityReportURL(raw string) string {
+	parsed, err := url.ParseRequestURI(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+		return ""
+	}
+	return parsed.String()
+}
+
+func securityAPIResponse(overview map[string]interface{}) route.SecurityOverviewResponse {
+	contacts := make([]route.SecurityContact, 0)
+	if values, ok := overview["contacts"].([]map[string]string); ok {
+		for _, value := range values {
+			contactValue := value["value"]
+			if contactValue == "" {
+				contactValue = value["url"]
+			}
+			if contactValue == "" {
+				contactValue = value["address"]
+			}
+			contacts = append(contacts, route.SecurityContact{Type: value["type"], Value: contactValue})
+		}
+	}
+	pgpValues, _ := overview["pgp"].(map[string]interface{})
+	pgp := route.SecurityPGPInfo{
+		Available:   pgpValues["available"].(bool),
+		URL:         overviewStringPointer(pgpValues, "url"),
+		Fingerprint: overviewStringPointer(pgpValues, "fingerprint"),
+	}
+	policyURL := overviewStringPointer(overview, "policy_url")
+	thanksURL := overviewStringPointer(overview, "thanks_url")
+	var reportURL **string
+	if cfgEnabled, exists := overview["report_url"]; exists {
+		var value *string
+		if text, ok := cfgEnabled.(string); ok && text != "" {
+			value = &text
+		}
+		reportURL = &value
+	}
+	return route.SecurityOverviewResponse{
+		Contacts:  contacts,
+		Expires:   overview["expires"].(string),
+		PGP:       pgp,
+		PolicyURL: policyURL,
+		ThanksURL: thanksURL,
+		ReportURL: reportURL,
+	}
+}
+
+func overviewStringPointer(values map[string]interface{}, key string) *string {
+	text, ok := values[key].(string)
+	if !ok || text == "" {
+		return nil
+	}
+	return &text
 }
 
 // securityPolicyText returns the operator-edited disclosure policy (Markdown), or "" for the default.
@@ -95,10 +175,11 @@ func ShowSecurityPage(cfg *config.AppConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		overview := securityOverview(r, cfg)
 		data := map[string]interface{}{
-			"page":     "security",
-			"server":   pageServerData(r, map[string]interface{}{"Title": cfg.Server.Branding.Title}),
-			"HostInfo": util.GetHostInfo(r),
-			"Overview": overview,
+			"page":           "security",
+			"server":         pageServerData(r, map[string]interface{}{"Title": cfg.Server.Branding.Title}),
+			"HostInfo":       util.GetHostInfo(r),
+			"Overview":       overview,
+			"ContactEnabled": cfg.Server.Pages.Contact.Enabled,
 		}
 		NegotiateResponse(w, r, "page/security.tmpl", data)
 	}
@@ -108,9 +189,7 @@ func ShowSecurityPage(cfg *config.AppConfig) http.HandlerFunc {
 // GET /api/{api_version}/server/security
 func GetSecurityAPI(cfg *config.AppConfig) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		overview := securityOverview(r, cfg)
-		delete(overview, "security_tx")
-		RespondNegotiatedData(w, r, http.StatusOK, overview)
+		RespondNegotiatedData(w, r, http.StatusOK, securityAPIResponse(securityOverview(r, cfg)))
 	}
 }
 
@@ -132,7 +211,7 @@ func ShowSecurityPolicyPage(cfg *config.AppConfig) http.HandlerFunc {
 // GET /api/{api_version}/server/security/policy
 func GetSecurityPolicyAPI() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{"policy": securityPolicyText()})
+		RespondNegotiatedData(w, r, http.StatusOK, route.PublicSecurityPolicyResponse{Policy: securityPolicyText()})
 	}
 }
 
@@ -154,16 +233,18 @@ func ShowSecurityThanksPage(cfg *config.AppConfig) http.HandlerFunc {
 // GET /api/{api_version}/server/security/thanks
 func GetSecurityThanksAPI() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{"entries": publicThanks()})
+		RespondNegotiatedData(w, r, http.StatusOK, route.SecurityThanksResponse{Entries: publicThanks()})
 	}
 }
 
 // publicThanks lists the visible hall-of-fame entries; each credit honors the researcher's preference.
-func publicThanks() []service.ThanksEntry {
-	entries := []service.ThanksEntry{}
+func publicThanks() []route.SecurityThanksEntry {
+	entries := []route.SecurityThanksEntry{}
 	if store := newSecurityStore(); store != nil {
 		if found, err := store.Thanks(true); err == nil && found != nil {
-			entries = found
+			for _, entry := range found {
+				entries = append(entries, route.SecurityThanksEntry{Credit: entry.Credit, Date: entry.Date, Severity: entry.Severity})
+			}
 		}
 	}
 	return entries

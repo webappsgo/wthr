@@ -14,8 +14,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -37,9 +39,22 @@ func NewEmailTemplateHandler(templatesDir string) *EmailTemplateHandler {
 	}
 }
 
-type EmailTemplate struct {
-	Subject string `json:"subject"`
-	Body    string `json:"body"`
+type EmailTemplate = route.AdminEmailTemplate
+
+func (h *EmailTemplateHandler) loadTemplate(name string) (EmailTemplate, bool, error) {
+	customPath := filepath.Join(h.templatesDir, "email", name+".tmpl")
+	content, err := os.ReadFile(customPath)
+	if err == nil {
+		return parseTemplate(string(content)), true, nil
+	}
+	if !os.IsNotExist(err) {
+		return EmailTemplate{}, false, err
+	}
+	content, err = server.GetTemplatesFS().ReadFile("template/email/" + name + ".tmpl")
+	if err != nil {
+		return EmailTemplate{}, false, err
+	}
+	return parseTemplate(string(content)), false, nil
 }
 
 // GetTemplate retrieves a specific email template
@@ -52,19 +67,12 @@ func (h *EmailTemplateHandler) GetTemplate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	templatePath := filepath.Join(h.templatesDir, "email", templateName+".tmpl")
-
-	// Read template file
-	content, err := os.ReadFile(templatePath)
+	template, _, err := h.loadTemplate(templateName)
 	if err != nil {
 		NotFound(w, r, Translate(r, "errors.admin.email_templates.template_not_found"))
 		return
 	}
-
-	// Parse template (format: Subject: ...\n---\nBody...)
-	template := parseTemplate(string(content))
-
-	writeJSON(w, http.StatusOK, template)
+	RespondData(w, r, template)
 }
 
 // resolveTemplateName returns the template a request targets. The token-auth
@@ -89,7 +97,7 @@ func (h *EmailTemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	var template EmailTemplate
+	var template route.AdminEmailTemplateUpdateRequest
 	if !DecodeAndValidate(w, r, &template) {
 		return
 	}
@@ -105,7 +113,15 @@ func (h *EmailTemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Req
 
 	// Write template file
 	templatePath := filepath.Join(h.templatesDir, "email", templateName+".tmpl")
-	if err := os.WriteFile(templatePath, []byte(content), 0644); err != nil {
+	if err := os.MkdirAll(filepath.Dir(templatePath), 0700); err != nil {
+		if wantsFormSubmission(r) {
+			redirectAdminForm(w, r, adminPagePath(r, "/email/templates"), "flash.email_template_saved", "flash.email_template_save_failed", err)
+			return
+		}
+		InternalError(w, r, Translate(r, "errors.admin.email_templates.failed_to_save_template"))
+		return
+	}
+	if err := os.WriteFile(templatePath, []byte(content), 0600); err != nil {
 		if wantsFormSubmission(r) {
 			redirectAdminForm(w, r, adminPagePath(r, "/email/templates"), "flash.email_template_saved", "flash.email_template_save_failed", err)
 			return
@@ -119,44 +135,30 @@ func (h *EmailTemplateHandler) UpdateTemplate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.admin.email_templates.template_updated_successfully"),
-	})
+	RespondData(w, r, route.AdminEmailTemplateMessageResponse{Message: Translate(r, "success.admin.email_templates.template_updated_successfully")})
 }
 
 // ListTemplates returns all available email templates
 func (h *EmailTemplateHandler) ListTemplates(w http.ResponseWriter, r *http.Request) {
-	emailDir := filepath.Join(h.templatesDir, "email")
-
-	files, err := os.ReadDir(emailDir)
-	if err != nil {
-		InternalError(w, r, Translate(r, "errors.admin.email_templates.failed_to_read_templates_directory"))
-		return
-	}
-
-	templates := make([]map[string]string, 0)
-	for _, file := range files {
-		if file.IsDir() || !strings.HasSuffix(file.Name(), ".tmpl") {
-			continue
+	templates := make([]route.AdminEmailTemplateListItem, 0, len(emailTemplateNames))
+	for _, name := range emailTemplateNames {
+		if _, custom, err := h.loadTemplate(name); err != nil {
+			InternalError(w, r, Translate(r, "errors.admin.email_templates.failed_to_read_templates_directory"))
+			return
+		} else {
+			status := "default"
+			if custom {
+				status = "custom"
+			}
+			templates = append(templates, route.AdminEmailTemplateListItem{Name: name, Status: status})
 		}
-
-		name := strings.TrimSuffix(file.Name(), ".tmpl")
-		templates = append(templates, map[string]string{
-			"name": name,
-			"file": file.Name(),
-		})
 	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{"templates": templates})
+	RespondData(w, r, route.AdminEmailTemplatesResponse{Templates: templates})
 }
 
 // TestTemplate sends a rendered test email to one explicitly supplied address.
 func (h *EmailTemplateHandler) TestTemplate(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		To      string `json:"to"`
-		Subject string `json:"subject"`
-		Body    string `json:"body"`
-	}
+	var request route.AdminEmailTemplateTestRequest
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") || strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
 		if err := r.ParseForm(); err != nil {
 			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "invalid form data")
@@ -208,16 +210,13 @@ func (h *EmailTemplateHandler) TestTemplate(w http.ResponseWriter, r *http.Reque
 		redirectAdminForm(w, r, adminPagePath(r, "/email/templates/"+templateName), "flash.test_email_sent", "flash.test_email_failed", nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"sent_to": to, "template": templateName, "subject": subject})
+	RespondData(w, r, route.AdminEmailTemplateTestResponse{SentTo: to, Template: templateName, Subject: subject})
 }
 
 // PreviewTemplate renders submitted editor content with sample values without
 // saving the template or contacting SMTP.
 func (h *EmailTemplateHandler) PreviewTemplate(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		Subject string `json:"subject"`
-		Body    string `json:"body"`
-	}
+	var request route.AdminEmailTemplatePreviewRequest
 	if wantsFormSubmission(r) {
 		if err := r.ParseForm(); err != nil {
 			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "invalid form data")
@@ -262,7 +261,26 @@ func (h *EmailTemplateHandler) PreviewTemplate(w http.ResponseWriter, r *http.Re
 		}))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"template": templateName, "subject": subject, "body": body})
+	RespondData(w, r, route.AdminEmailTemplatePreviewResponse{Template: templateName, Subject: subject, Body: body})
+}
+
+// ResetTemplate removes a custom override so the embedded default is used.
+func (h *EmailTemplateHandler) ResetTemplate(w http.ResponseWriter, r *http.Request) {
+	templateName := chi.URLParam(r, "name")
+	if !isValidTemplateName(templateName) {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.admin.email_templates.invalid_template_name"))
+		return
+	}
+	templatePath := filepath.Join(h.templatesDir, "email", templateName+".tmpl")
+	if err := os.Remove(templatePath); err != nil && !os.IsNotExist(err) {
+		InternalError(w, r, Translate(r, "errors.admin.email_templates.failed_to_reset_template"))
+		return
+	}
+	if wantsFormSubmission(r) {
+		redirectAdminForm(w, r, adminPagePath(r, "/email/templates"), "flash.email_template_reset", "flash.email_template_reset_failed", nil)
+		return
+	}
+	RespondData(w, r, route.AdminEmailTemplateMessageResponse{Message: Translate(r, "success.admin.email_templates.template_reset_successfully")})
 }
 
 func (h *EmailTemplateHandler) renderTemplate(r *http.Request, name, recipient, subjectInput, bodyInput string) (string, string, error) {
@@ -406,23 +424,25 @@ type EditorTemplate struct {
 	Name    string
 	Subject string
 	Body    string
+	Status  string
 }
 
-// EditorTemplates returns every allow-listed template that has a readable file
-// on disk, in allow-list order. The editor page renders the selected one
-// server-side, which is what lets the panel edit templates with JavaScript
-// disabled; the JSON API remains the source of truth for scripted clients.
+// EditorTemplates returns every allow-listed template with its custom
+// override or embedded default in the order used by the editor. The editor
+// renders the selected template server-side, so it works without JavaScript.
 func (h *EmailTemplateHandler) EditorTemplates() []EditorTemplate {
 	editable := make([]EditorTemplate, 0, len(emailTemplateNames))
 
 	for _, name := range emailTemplateNames {
-		content, err := os.ReadFile(filepath.Join(h.templatesDir, "email", name+".tmpl"))
+		template, custom, err := h.loadTemplate(name)
 		if err != nil {
 			continue
 		}
-
-		parsed := parseTemplate(string(content))
-		editable = append(editable, EditorTemplate{Name: name, Subject: parsed.Subject, Body: parsed.Body})
+		status := "default"
+		if custom {
+			status = "custom"
+		}
+		editable = append(editable, EditorTemplate{Name: name, Subject: template.Subject, Body: template.Body, Status: status})
 	}
 
 	return editable
@@ -437,15 +457,11 @@ func (h *EmailTemplateHandler) ExportTemplate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	templatePath := filepath.Join(h.templatesDir, "email", templateName+".tmpl")
-
-	content, err := os.ReadFile(templatePath)
+	template, _, err := h.loadTemplate(templateName)
 	if err != nil {
 		NotFound(w, r, Translate(r, "errors.admin.email_templates.template_not_found"))
 		return
 	}
-
-	template := parseTemplate(string(content))
 
 	// Set headers for download
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s.json", templateName))
@@ -465,7 +481,7 @@ func (h *EmailTemplateHandler) ImportTemplate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	var template EmailTemplate
+	var template route.AdminEmailTemplateUpdateRequest
 	if !DecodeAndValidate(w, r, &template) {
 		return
 	}
@@ -478,7 +494,15 @@ func (h *EmailTemplateHandler) ImportTemplate(w http.ResponseWriter, r *http.Req
 	content := fmt.Sprintf("Subject: %s\n---\n%s\n", template.Subject, template.Body)
 	templatePath := filepath.Join(h.templatesDir, "email", templateName+".tmpl")
 
-	if err := os.WriteFile(templatePath, []byte(content), 0644); err != nil {
+	if err := os.MkdirAll(filepath.Dir(templatePath), 0700); err != nil {
+		if wantsFormSubmission(r) {
+			redirectAdminForm(w, r, adminPagePath(r, "/email/templates"), "flash.email_template_saved", "flash.email_template_save_failed", err)
+			return
+		}
+		InternalError(w, r, Translate(r, "errors.admin.email_templates.failed_to_import_template"))
+		return
+	}
+	if err := os.WriteFile(templatePath, []byte(content), 0600); err != nil {
 		if wantsFormSubmission(r) {
 			redirectAdminForm(w, r, adminPagePath(r, "/email/templates"), "flash.email_template_saved", "flash.email_template_save_failed", err)
 			return
@@ -492,7 +516,5 @@ func (h *EmailTemplateHandler) ImportTemplate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.admin.email_templates.template_imported_successfully"),
-	})
+	RespondData(w, r, route.AdminEmailTemplateMessageResponse{Message: Translate(r, "success.admin.email_templates.template_imported_successfully")})
 }

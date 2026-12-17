@@ -31,7 +31,7 @@ func FormatTimestamp(r *http.Request, value time.Time, kind string) string {
 // Onion requests always use UTC; regular users may use their saved timezone;
 // other requests use TZ or the documented server default.
 func ResolveTimestampLocation(r *http.Request) *time.Location {
-	if r != nil && strings.HasSuffix(strings.ToLower(TrustedGetHostFromRequest(r)), ".onion") {
+	if isActiveTorTimestampRequest(r) {
 		return time.UTC
 	}
 	if r != nil {
@@ -51,6 +51,22 @@ func ResolveTimestampLocation(r *http.Request) *time.Location {
 		return location
 	}
 	return mustLoadTimestampLocation(defaultTimestampTimezone)
+}
+
+func isActiveTorTimestampRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	activeAddress, _, active := normalizeURLHost(ActiveTorAddress())
+	if !active || activeAddress == "" {
+		return false
+	}
+	requestHost, _, requestHostValid := normalizeURLHost(r.Host)
+	if requestHostValid && requestHost == activeAddress {
+		return true
+	}
+	resolvedHost, _, resolvedHostValid := normalizeURLHost(TrustedGetHostFromRequest(r))
+	return resolvedHostValid && resolvedHost == activeAddress
 }
 
 // FormatTimeInZone formats a timestamp without consulting request or host

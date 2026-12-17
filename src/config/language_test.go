@@ -11,7 +11,7 @@ func clearLanguageEnv(t *testing.T) {
 	}
 }
 
-// TestResolveLanguage covers the AI.md PART 31 server language chain:
+// TestResolveLanguage covers the AI.md requirements server language chain:
 // --lang (CLI_LANG) > server.yml lang > LC_ALL > LANG > en.
 func TestResolveLanguage(t *testing.T) {
 	t.Run("defaults to english with no signal", func(t *testing.T) {
@@ -87,7 +87,7 @@ func TestNormalizeLanguageCode(t *testing.T) {
 	}
 }
 
-// TestIsHealthzRootAliasEnabled covers the AI.md PART 13 gate for the optional
+// TestIsHealthzRootAliasEnabled covers the AI.md requirements gate for the optional
 // root /healthz alias, which must default to false.
 func TestIsHealthzRootAliasEnabled(t *testing.T) {
 	if (*AppConfig)(nil).IsHealthzRootAliasEnabled() {

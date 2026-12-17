@@ -1,0 +1,93 @@
+{{define "admin_profile_menu"}}
+{{- $ap := "/server/administration" -}}
+{{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
+{{- $self := $ap -}}
+{{- if .admin_self_path}}{{$self = .admin_self_path}}{{end -}}
+{{- $lang := "en" -}}
+{{- if .lang}}{{$lang = .lang}}{{end -}}
+<nav class="profile-dropdown-menu" aria-label="{{t $lang "admin.chrome.menu"}}">
+  <a class="profile-dropdown-item" href="{{path (printf "%s/profile" $self)}}" role="menuitem">{{t $lang "admin.chrome.profile"}}</a>
+  <a class="profile-dropdown-item" href="{{path (printf "%s/preferences" $self)}}" role="menuitem">{{t $lang "admin.chrome.preferences"}}</a>
+  <a class="profile-dropdown-item" href="{{path (printf "%s/notifications" $self)}}" role="menuitem">{{t $lang "admin.chrome.notifications"}}</a>
+  <a class="profile-dropdown-item" href="{{path (printf "%s/profile/security" $self)}}" role="menuitem">{{t $lang "admin.chrome.security"}}</a>
+  <a class="profile-dropdown-item" href="{{path (printf "%s/security/tokens" $ap)}}" role="menuitem">{{t $lang "admin.nav.tokens"}}</a>
+  <a class="profile-dropdown-item" href="{{path (printf "%s/pages/help" $ap)}}" role="menuitem">{{t $lang "admin.nav.documentation"}}</a>
+</nav>
+{{end}}
+
+{{define "admin_navigation"}}
+{{- $ap := "/server/administration" -}}
+{{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
+{{- $lang := "en" -}}
+{{- if .lang}}{{$lang = .lang}}{{end -}}
+{{- $page := "" -}}
+{{- if .page}}{{$page = .page}}{{end -}}
+<nav class="admin-sidebar" id="admin-nav" aria-label="{{t $lang "admin.nav.label"}}" data-nav-state-url="{{path (printf "%s/settings/nav-state" $ap)}}" data-nav-state-csrf="{{.csrf_token}}">
+  <ul class="nav-root">
+    <li><a class="nav-link nav-link--top" href="{{path $ap}}"{{if eq $page "admin"}} aria-current="page"{{end}}><span aria-hidden="true">&#128202;</span><span>{{t $lang "admin.nav.dashboard"}}</span></a></li>
+  </ul>
+  <details class="nav-section" data-nav-section="server"{{if or (not $.admin_nav_open) (index $.admin_nav_open "server")}} open{{end}}>
+    <summary class="nav-section-header"><span class="nav-section-icon" aria-hidden="true">&#128421;</span><span>{{t $lang "admin.nav.server"}}</span></summary>
+    <ul class="nav-list">
+      <li><a class="nav-link" href="{{path (printf "%s/settings" $ap)}}"{{if eq $page "settings"}} aria-current="page"{{end}}>{{t $lang "nav.settings"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/branding" $ap)}}"{{if eq $page "branding"}} aria-current="page"{{end}}>{{t $lang "admin.nav.branding"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/ssl" $ap)}}"{{if eq $page "ssl"}} aria-current="page"{{end}}>{{t $lang "admin.nav.ssl"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/url" $ap)}}"{{if eq $page "url"}} aria-current="page"{{end}}>{{t $lang "admin.nav.url"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/scheduler" $ap)}}"{{if eq $page "scheduler"}} aria-current="page"{{end}}>{{t $lang "admin.nav.scheduler"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/email" $ap)}}"{{if eq $page "email"}} aria-current="page"{{end}}>{{t $lang "admin.nav.email"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/notify" $ap)}}"{{if eq $page "notify"}} aria-current="page"{{end}}>{{t $lang "admin.notify.title"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/notifications/channels" $ap)}}"{{if eq $page "channels"}} aria-current="page"{{end}}>{{t $lang "admin.nav.channels"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/notifications/templates" $ap)}}"{{if eq $page "templates"}} aria-current="page"{{end}}>{{t $lang "admin.nav.templates"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/logs" $ap)}}"{{if eq $page "logs"}} aria-current="page"{{end}}>{{t $lang "admin.nav.logs"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/backup" $ap)}}"{{if eq $page "backup"}} aria-current="page"{{end}}>{{t $lang "admin.nav.backup"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/maintenance" $ap)}}"{{if eq $page "maintenance"}} aria-current="page"{{end}}>{{t $lang "admin.nav.maintenance"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/updates" $ap)}}"{{if eq $page "updates"}} aria-current="page"{{end}}>{{t $lang "admin.nav.updates"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/info" $ap)}}"{{if eq $page "info"}} aria-current="page"{{end}}>{{t $lang "admin.nav.info"}}</a></li>
+    </ul>
+  </details>
+  <details class="nav-section" data-nav-section="security"{{if or (not $.admin_nav_open) (index $.admin_nav_open "security")}} open{{end}}>
+    <summary class="nav-section-header"><span class="nav-section-icon" aria-hidden="true">&#128274;</span><span>{{t $lang "admin.nav.security"}}</span></summary>
+    <ul class="nav-list">
+      <li><a class="nav-link" href="{{path (printf "%s/security/auth" $ap)}}"{{if eq $page "auth"}} aria-current="page"{{end}}>{{t $lang "admin.nav.authentication"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/security/tokens" $ap)}}"{{if eq $page "tokens"}} aria-current="page"{{end}}>{{t $lang "admin.nav.tokens"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/security/ratelimit" $ap)}}"{{if eq $page "ratelimit"}} aria-current="page"{{end}}>{{t $lang "admin.nav.ratelimit"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/security/firewall" $ap)}}"{{if eq $page "firewall"}} aria-current="page"{{end}}>{{t $lang "admin.nav.firewall"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/security/reports" $ap)}}"{{if eq $page "reports"}} aria-current="page"{{end}}>{{t $lang "admin.nav.security_reports"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/security/policy" $ap)}}"{{if eq $page "policy"}} aria-current="page"{{end}}>{{t $lang "admin.nav.security_policy"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/security/thanks" $ap)}}"{{if eq $page "thanks"}} aria-current="page"{{end}}>{{t $lang "admin.nav.security_thanks"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/security/keypair" $ap)}}"{{if eq $page "keypair"}} aria-current="page"{{end}}>{{t $lang "admin.nav.security_keypair"}}</a></li>
+    </ul>
+  </details>
+  <details class="nav-section" data-nav-section="network"{{if or (not $.admin_nav_open) (index $.admin_nav_open "network")}} open{{end}}>
+    <summary class="nav-section-header"><span class="nav-section-icon" aria-hidden="true">&#127760;</span><span>{{t $lang "admin.nav.network"}}</span></summary>
+    <ul class="nav-list">
+      <li><a class="nav-link" href="{{path (printf "%s/network/tor" $ap)}}"{{if eq $page "tor"}} aria-current="page"{{end}}>{{t $lang "admin.nav.tor"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/network/i2p" $ap)}}"{{if eq $page "i2p"}} aria-current="page"{{end}}>{{t $lang "admin.nav.i2p"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/network/geoip" $ap)}}"{{if eq $page "geoip"}} aria-current="page"{{end}}>{{t $lang "admin.nav.geoip"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/network/blocklists" $ap)}}"{{if eq $page "blocklists"}} aria-current="page"{{end}}>{{t $lang "admin.nav.blocklists"}}</a></li>
+    </ul>
+  </details>
+  <details class="nav-section" data-nav-section="users"{{if or (not $.admin_nav_open) (index $.admin_nav_open "users")}} open{{end}}>
+    <summary class="nav-section-header"><span class="nav-section-icon" aria-hidden="true">&#128101;</span><span>{{t $lang "admin.nav.users"}}</span></summary>
+    <ul class="nav-list">
+      <li><a class="nav-link" href="{{path (printf "%s/users" $ap)}}"{{if eq $page "users"}} aria-current="page"{{end}}>{{t $lang "admin.nav.user_list"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/users/invites" $ap)}}"{{if eq $page "invites"}} aria-current="page"{{end}}>{{t $lang "admin.nav.invites"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/users/roles" $ap)}}"{{if eq $page "roles"}} aria-current="page"{{end}}>{{t $lang "admin.nav.roles"}}</a></li>
+    </ul>
+  </details>
+  {{if .cluster_enabled}}
+  <details class="nav-section" data-nav-section="cluster"{{if or (not $.admin_nav_open) (index $.admin_nav_open "cluster")}} open{{end}}>
+    <summary class="nav-section-header"><span class="nav-section-icon" aria-hidden="true">&#128225;</span><span>{{t $lang "admin.nav.cluster"}}</span></summary>
+    <ul class="nav-list">
+      <li><a class="nav-link" href="{{path (printf "%s/nodes" $ap)}}"{{if eq $page "cluster_nodes"}} aria-current="page"{{end}}>{{t $lang "admin.nav.nodes"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/nodes/add" $ap)}}"{{if eq $page "cluster_add"}} aria-current="page"{{end}}>{{t $lang "admin.nav.add_node"}}</a></li>
+      <li><a class="nav-link" href="{{path (printf "%s/nodes/settings" $ap)}}"{{if eq $page "cluster_settings"}} aria-current="page"{{end}}>{{t $lang "admin.nav.node_settings"}}</a></li>
+    </ul>
+  </details>
+  {{end}}
+  <details class="nav-section" data-nav-section="help"{{if or (not $.admin_nav_open) (index $.admin_nav_open "help")}} open{{end}}>
+    <summary class="nav-section-header"><span class="nav-section-icon" aria-hidden="true">&#10067;</span><span>{{t $lang "admin.nav.help"}}</span></summary>
+    <ul class="nav-list"><li><a class="nav-link" href="{{path (printf "%s/pages/help" $ap)}}"{{if eq $page "help"}} aria-current="page"{{end}}>{{t $lang "admin.nav.documentation"}}</a></li></ul>
+  </details>
+</nav>
+{{end}}

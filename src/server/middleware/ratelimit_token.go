@@ -49,7 +49,27 @@ func bearerToken(r *http.Request) string {
 	return strings.TrimSpace(parts[1])
 }
 
-// rateLimitKey keys a request by its valid Bearer token (AI.md PART 12: clients
+func existingBearerTokenPrefix(r *http.Request) string {
+	token := bearerToken(r)
+	if ValidateTokenPrefix(token) != nil || len(token) < 8 {
+		return ""
+	}
+	prefix := token[:8]
+	tokenKeyMu.Lock()
+	store := tokenKeyUsers
+	tokenKeyMu.Unlock()
+	if store == nil {
+		return ""
+	}
+	var exists int
+	if err := database.QueryRowContext(r.Context(), store, database.TimeoutSimpleSelect,
+		"SELECT 1 FROM tokens WHERE token_prefix = ? LIMIT 1", prefix).Scan(&exists); err != nil {
+		return ""
+	}
+	return prefix
+}
+
+// rateLimitKey keys a request by its valid Bearer token (AI.md requirements: clients
 // that share an egress IP never throttle one another) and by client IP
 // otherwise. A missing, malformed, unknown, expired or revoked token falls back
 // to the IP, so failed authentication always counts per IP and a forged token

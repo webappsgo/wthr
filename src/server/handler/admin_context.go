@@ -2,7 +2,10 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"sort"
+	"strings"
 
 	"github.com/webappsgo/wthr/src/server/middleware"
 
@@ -19,7 +22,7 @@ import (
 const adminUsernameKey = "admin_username"
 
 // Lang returns the active request language, defaulting to English when the
-// i18n middleware has not resolved one (AI.md PART 31 fallback chain). This
+// i18n middleware has not resolved one (AI.md requirements fallback chain). This
 // is a general-purpose helper for every handler in this package (admin and
 // non-admin alike) — the "lang" reqctx key is populated by the shared i18n
 // middleware in main.go for all requests, not just admin routes.
@@ -34,7 +37,7 @@ func Lang(r *http.Request) string {
 
 // Translate resolves a translation key for the active request language. A
 // missing global i18n instance falls back to the key itself so a response
-// never fails to render because translations are unavailable (AI.md PART 31:
+// never fails to render because translations are unavailable (AI.md requirements:
 // unsupported/missing language must never error or crash).
 func Translate(r *http.Request, key string) string {
 	if instance := i18n.GetGlobalI18n(); instance != nil {
@@ -44,7 +47,7 @@ func Translate(r *http.Request, key string) string {
 }
 
 // TranslateFormat resolves a translation key and substitutes named {token}
-// placeholders with the supplied values, per AI.md PART 31 (interpolation is
+// placeholders with the supplied values, per AI.md requirements (interpolation is
 // literal string replacement - a translation is never used as a fmt format
 // string). It falls back to the raw key when no global i18n instance exists so
 // a response never fails to render.
@@ -133,11 +136,12 @@ func AdminID(r *http.Request) int64 {
 }
 
 // AdminTemplateData enriches the shared template data with the admin's own
-// account paths. AI.md PART 17 puts the admin's profile, preferences and
+// account paths. AI.md requirements puts the admin's profile, preferences and
 // notifications under /{admin_path}/{admin_username}/, so admin chrome needs
 // the resolved username to build those links.
 func AdminTemplateData(r *http.Request, data map[string]interface{}) map[string]interface{} {
 	enriched := util.TemplateData(r, data)
+	enriched["AdminSignedIn"] = AdminID(r) > 0
 	if dual := database.GetGlobalDualDB(); dual != nil && dual.Mirror != nil && dual.Mirror.Status(context.Background()).State == "degraded" {
 		enriched["database_degraded_message"] = Translate(r, "admin.database.degraded_banner")
 	}
@@ -160,13 +164,119 @@ func AdminTemplateData(r *http.Request, data map[string]interface{}) map[string]
 	}
 	enriched["admin_self_api_path"] = selfAPIPath
 
+	onlineNames, onlineErr := loadOnlineAdminUsernames()
+	enriched["admin_online_names"] = onlineNames
+	enriched["admin_online_count"] = len(onlineNames)
+	enriched["admin_online_available"] = onlineErr == nil
+
+	adminID := AdminID(r)
+	if adminID > 0 {
+		notifications := &model.AdminNotificationModel{Store: database.GetUsersStore()}
+		unreadCount, countErr := notifications.GetUnreadCount(int(adminID))
+		latest, listErr := notifications.GetByAdminID(int(adminID), 5, 0)
+		if countErr == nil && listErr == nil {
+			preview := make([]map[string]interface{}, 0, len(latest))
+			for _, notification := range latest {
+				if notification == nil || notification.Dismissed {
+					continue
+				}
+				row := map[string]interface{}{
+					"id":         notification.ID,
+					"title":      notification.Title,
+					"message":    notification.Message,
+					"type":       notification.Type,
+					"read":       notification.Read,
+					"created_at": notification.CreatedAt,
+				}
+				if notification.Action != nil {
+					actionURL := notification.Action.URL
+					if strings.HasPrefix(actionURL, "/") && !strings.HasPrefix(actionURL, "//") {
+						row["action_url"] = actionURL
+						row["action_label"] = notification.Action.Label
+					}
+				}
+				preview = append(preview, row)
+			}
+			enriched["admin_unread_notification_count"] = unreadCount
+			enriched["admin_notifications"] = preview
+			enriched["admin_notifications_available"] = true
+		} else {
+			enriched["admin_unread_notification_count"] = 0
+			enriched["admin_notifications"] = []map[string]interface{}{}
+			enriched["admin_notifications_available"] = false
+		}
+	} else {
+		enriched["admin_unread_notification_count"] = 0
+		enriched["admin_notifications"] = []map[string]interface{}{}
+		enriched["admin_notifications_available"] = false
+	}
+
 	enriched["admin_nav_open"] = AdminNavOpenSections(r)
 
 	return enriched
 }
 
+type adminOnlineIdentity struct {
+	id       int64
+	username string
+}
+
+func loadOnlineAdminUsernames() ([]string, error) {
+	usersStore := database.GetUsersStore()
+	sessionsStore := database.GetServerStore()
+	if usersStore == nil || sessionsStore == nil {
+		return nil, errors.New("admin session stores are unavailable")
+	}
+
+	rows, err := database.QueryContext(context.Background(), usersStore, database.TimeoutSimpleSelect,
+		"SELECT id, username FROM admins WHERE is_active = 1 ORDER BY id ASC")
+	if err != nil {
+		return nil, err
+	}
+	admins := make([]adminOnlineIdentity, 0)
+	for rows.Next() {
+		var admin adminOnlineIdentity
+		if err := rows.Scan(&admin.id, &admin.username); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		admins = append(admins, admin)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	activeSessions := make(map[int64]struct{}, len(admins))
+	sessionModel := &model.AdminSessionModel{Store: sessionsStore}
+	for _, admin := range admins {
+		sessions, err := sessionModel.GetActiveSessions(admin.id)
+		if err != nil {
+			return nil, err
+		}
+		if len(sessions) > 0 {
+			activeSessions[admin.id] = struct{}{}
+		}
+	}
+	return projectOnlineAdminUsernames(admins, activeSessions), nil
+}
+
+func projectOnlineAdminUsernames(admins []adminOnlineIdentity, activeSessions map[int64]struct{}) []string {
+	names := make([]string, 0, len(activeSessions))
+	for _, admin := range admins {
+		if _, online := activeSessions[admin.id]; online && admin.username != "" {
+			names = append(names, admin.username)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
 // RequireAdminSelf rejects HTML requests whose {admin_username} segment does
-// not belong to the authenticated admin. AI.md PART 17 scopes that subtree to
+// not belong to the authenticated admin. AI.md requirements scopes that subtree to
 // the admin's OWN account, and a mismatch must not disclose whether another
 // admin exists, so it answers 404 rather than 403.
 func RequireAdminSelf() func(http.Handler) http.Handler {
@@ -176,7 +286,7 @@ func RequireAdminSelf() func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
+			middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", PublicTemplateData(r, map[string]interface{}{
 				"title": AdminTranslate(r, "error.not_found"),
 				"error": AdminTranslate(r, "error.not_found"),
 			}))
@@ -185,7 +295,7 @@ func RequireAdminSelf() func(http.Handler) http.Handler {
 }
 
 // RequireAdminSelfAPI is the JSON counterpart of RequireAdminSelf, returning
-// the canonical error shape from AI.md PART 14.
+// the canonical error shape from AI.md requirements.
 func RequireAdminSelfAPI() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

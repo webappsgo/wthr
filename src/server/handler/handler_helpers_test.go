@@ -34,7 +34,7 @@ func newTestServerDB(t *testing.T) *sql.DB {
 	}
 	// Many tests wire this one connection as both the server and the users
 	// handle (setGlobalTestDualDB(t, db, db)), and Server Admin accounts live in
-	// users.db (AI.md PART 12), so the users tables are applied here as well.
+	// users.db (AI.md requirements), so the users tables are applied here as well.
 	if _, err := db.Exec(database.UsersSchema); err != nil {
 		if closeErr := db.Close(); closeErr != nil {
 			t.Errorf("close server database after users schema failure: %v", closeErr)
@@ -89,6 +89,24 @@ func setGlobalTestDualDB(t *testing.T, serverDB, usersDB *sql.DB) {
 	t.Cleanup(func() { database.SetGlobalDualDB(nil) })
 }
 
+func seedAuthTestRoles(t *testing.T, db *sql.DB) {
+	t.Helper()
+	roles := []struct {
+		id          int
+		name        string
+		permissions string
+	}{
+		{1, "admin", `["delete","moderate","read","write"]`},
+		{2, "moderator", `["moderate","read","write"]`},
+		{3, "user", `["read"]`},
+	}
+	for _, role := range roles {
+		if _, err := db.Exec(`INSERT INTO server_roles (id, name, permissions_json, builtin) VALUES (?, ?, ?, 1)`, role.id, role.name, role.permissions); err != nil {
+			t.Fatalf("seed auth role %q: %v", role.name, err)
+		}
+	}
+}
+
 // newTestContextJSON builds a net/http request/recorder pair with a
 // JSON-encoded request body, for handlers that call
 // json.NewDecoder(r.Body).Decode. Passing a raw string as body sends it
@@ -114,6 +132,7 @@ func newTestContextJSON(t *testing.T, method, target string, body interface{}) (
 
 	r := httptest.NewRequest(method, target, bytes.NewReader(raw))
 	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json")
 	return r, w
 }
 

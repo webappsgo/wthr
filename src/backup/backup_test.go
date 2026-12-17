@@ -1,4 +1,4 @@
-// Tests for backup.go per AI.md PART 22 (Backup & Restore) / PART 29 (Testing)
+// Tests for backup.go per AI.md requirements (Backup & Restore) /
 package backup
 
 import (
@@ -345,7 +345,7 @@ func TestCollectFiles(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte("x"), 0600); err != nil {
 					return err
 				}
-				return os.MkdirAll(filepath.Join(configDir, "assets"), 0700)
+				return os.MkdirAll(filepath.Join(dataDir, "assets"), 0700)
 			},
 			opts: func(configDir, dataDir string) BackupOptions {
 				return BackupOptions{ConfigDir: configDir, DataDir: dataDir}
@@ -501,7 +501,7 @@ func TestCleanupOldBackupsRetention(t *testing.T) {
 }
 
 // TestApplyRetentionIncrementalsExempt verifies daily/hourly incremental
-// files are never pruned by the count-based tiers (AI.md PART 22: "always
+// files are never pruned by the count-based tiers (AI.md requirements: "always
 // exactly 1 file, always replaced"), but ARE counted toward the
 // max_total_size cap once it is exceeded.
 func TestApplyRetentionIncrementalsExempt(t *testing.T) {
@@ -663,7 +663,7 @@ func writeIncrementalRetentionFixture(t *testing.T, filename, base string) {
 }
 
 // TestCreateKindFilenames verifies BackupOptions.Kind selects the correct
-// auto-generated filename format per AI.md PART 22's "Backup Files Created"
+// auto-generated filename format per AI.md requirements's "Backup Files Created"
 // table: date-only for the scheduled full backup, fixed replaced-in-place
 // names for the daily/hourly incrementals, and the timestamped manual format
 // when Kind is left unset.
@@ -720,7 +720,7 @@ func TestCreateKindFilenames(t *testing.T) {
 
 // TestCreateIncrementalReplacesInPlace verifies the daily/hourly incremental
 // Kinds always produce exactly one file per kind, overwritten on each call,
-// per AI.md PART 22: "always exactly 1 file, always replaced".
+// per AI.md requirements: "always exactly 1 file, always replaced".
 func TestCreateIncrementalReplacesInPlace(t *testing.T) {
 	configDir := t.TempDir()
 	dataDir := t.TempDir()

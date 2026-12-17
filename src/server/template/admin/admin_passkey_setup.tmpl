@@ -1,9 +1,8 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
     <header class="page-header"><h1 class="page-title">{{t .server.Lang "admin.passkey.setup_title"}}</h1></header>
     <p>{{t .server.Lang "admin.passkey.setup_description"}}</p>
-    <p class="alert alert-info">{{t .server.Lang "admin.passkey.no_javascript_totp"}} <a href="{{.admin_self_path}}/profile/security/totp/setup">{{t .server.Lang "admin.totp.setup_button"}}</a></p>
-    <form method="post" action="{{.admin_self_path}}/profile/security/passkey/setup" data-admin-passkey-setup data-api-path="{{.admin_self_api_path}}/profile/security" data-msg-unsupported="{{t .server.Lang "admin.passkey.browser_unsupported"}}" data-msg-waiting="{{t .server.Lang "admin.passkey.waiting"}}" data-msg-failed="{{t .server.Lang "admin.passkey.failed"}}" data-msg-cancelled="{{t .server.Lang "admin.passkey.cancelled"}}" data-msg-save-keys="{{t .server.Lang "admin.passkey.save_keys"}}">
+    <p class="alert alert-info">{{t .server.Lang "admin.passkey.no_javascript_totp"}} <a href="{{path (printf "%s/profile/security/totp/setup" .admin_self_path)}}">{{t .server.Lang "admin.totp.setup_button"}}</a></p>
+    <form method="post" action="{{path (printf "%s/profile/security/passkey/setup" .admin_self_path)}}" data-admin-passkey-setup data-api-path="{{path (printf "%s/profile/security" .admin_self_api_path)}}" data-msg-unsupported="{{t .server.Lang "admin.passkey.browser_unsupported"}}" data-msg-waiting="{{t .server.Lang "admin.passkey.waiting"}}" data-msg-failed="{{t .server.Lang "admin.passkey.failed"}}" data-msg-cancelled="{{t .server.Lang "admin.passkey.cancelled"}}" data-msg-save-keys="{{t .server.Lang "admin.passkey.save_keys"}}">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
         <div class="form-group">
             <label for="admin-passkey-password">{{t .server.Lang "admin.passkey.setup_password_label"}}</label>
@@ -16,11 +15,11 @@
         <h2 id="admin-passkey-recovery-heading">{{t .server.Lang "admin.totp.recovery_codes_title"}}</h2>
         <p>{{t .server.Lang "admin.totp.recovery_codes_once"}}</p>
         <ul id="admin-passkey-recovery-list" class="passkey-recovery-list"></ul>
-        <form method="post" action="{{.admin_self_path}}/profile/security/recovery-keys/ack">
+        <form method="post" action="{{path (printf "%s/profile/security/recovery-keys/ack" .admin_self_path)}}">
             <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <input type="hidden" name="acknowledgement_id" value="" data-acknowledgement-id>
             <label><input type="checkbox" name="acknowledged" value="true" required> {{t .server.Lang "admin.passkey.acknowledge"}}</label>
             <button type="submit">{{t .server.Lang "admin.passkey.save_keys"}}</button>
         </form>
     </section>
-{{template "admin_footer" .}}
+{{end}}

@@ -1,7 +1,7 @@
 //go:build linux
 
 // Linux CPU and memory statistics read from procfs. Pure Go, no CGO, per the
-// CGO_ENABLED=0 requirement in AI.md PART 7.
+// CGO_ENABLED=0 requirement in AI.md requirements.
 package metric
 
 import (

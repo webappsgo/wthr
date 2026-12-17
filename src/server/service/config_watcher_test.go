@@ -226,3 +226,85 @@ func TestConfigWatcher_SecretsFileWriteReloadsConfiguration(t *testing.T) {
 		t.Fatal("secrets.yml change did not reload configuration")
 	}
 }
+
+func TestConfigWatcher_AssetFileWriteReloadsConfiguration(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	dataDir := filepath.Join(root, "data")
+	assetsDir := filepath.Join(dataDir, "assets")
+	t.Setenv("CONFIG_DIR", configDir)
+	t.Setenv("DATA_DIR", dataDir)
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatalf("create config directory: %v", err)
+	}
+	if err := os.MkdirAll(assetsDir, 0o700); err != nil {
+		t.Fatalf("create assets directory: %v", err)
+	}
+	cfgPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(cfgPath, []byte("server:\n  port: 8080\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(config.DefaultAppConfig())
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	loaded := make(chan *config.AppConfig, 1)
+	cw, err := NewConfigWatcher(cfgPath, func(cfg *config.AppConfig) error {
+		select {
+		case loaded <- cfg:
+		default:
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("create watcher: %v", err)
+	}
+	if err := cw.StartConfigWatcher(); err != nil {
+		t.Fatalf("start watcher: %v", err)
+	}
+	defer func() { _ = cw.StopConfigWatcher() }()
+
+	if err := os.WriteFile(filepath.Join(assetsDir, "logo.svg"), []byte("<svg/>"), 0o600); err != nil {
+		t.Fatalf("write branding asset: %v", err)
+	}
+	select {
+	case <-loaded:
+	case <-time.After(5 * time.Second):
+		t.Fatal("data assets directory change did not reload configuration")
+	}
+}
+
+func TestConfigWatcher_StopCancelsPendingReload(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CONFIG_DIR", dir)
+	cfgPath := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(cfgPath, []byte("server:\n  port: 8080\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	loaded := make(chan struct{}, 1)
+	cw, err := NewConfigWatcher(cfgPath, func(*config.AppConfig) error {
+		loaded <- struct{}{}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("create watcher: %v", err)
+	}
+	if err := cw.StartConfigWatcher(); err != nil {
+		t.Fatalf("start watcher: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("server:\n  port: 8081\n"), 0o600); err != nil {
+		t.Fatalf("rewrite config: %v", err)
+	}
+	if err := cw.StopConfigWatcher(); err != nil {
+		t.Fatalf("stop watcher: %v", err)
+	}
+
+	time.Sleep(600 * time.Millisecond)
+	select {
+	case <-loaded:
+		t.Fatal("a pending reload ran after the watcher stopped")
+	default:
+	}
+}

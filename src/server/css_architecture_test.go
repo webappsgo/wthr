@@ -183,6 +183,8 @@ func TestEmbeddedStylesheetsEnforceSelectorAndImportantRules(t *testing.T) {
 		".data-table":   {"th": true, "td": true},
 		".code-block":   {"pre": true},
 		".site-footer":  {"p": true, "a": true},
+		".footer-onion": {"a": true, "button": true, "code": true},
+		".footer-i2p":   {"a": true, "button": true, "code": true},
 		".toggle":       {"input": true, "label": true},
 		".feature-list": {"li": true},
 	}
@@ -350,6 +352,108 @@ func TestEmbeddedTemplateClassesHaveProjectStyles(t *testing.T) {
 	}
 }
 
+func TestTemplatesDoNotUseLegacyCardClasses(t *testing.T) {
+	commentPattern := regexp.MustCompile(`(?s)<!--.*?-->`)
+	tagPattern := regexp.MustCompile(`(?s)<[A-Za-z][^>]*>`)
+	classAttributePattern := regexp.MustCompile(`(?i)\bclass\s*=\s*["']([^"']*)["']`)
+	legacy := map[string]bool{
+		"card": true, "card-body": true, "card-header": true,
+		"card-footer": true, "card-title": true, "admin-card": true,
+		"content-header": true, "admin-page-container": true,
+		"admin-page-intro": true, "page-header-subtitle": true,
+		"admin-header":  true,
+		"admin-section": true, "admin-section-card": true,
+		"admin-section-title": true, "admin-page-card": true,
+		"admin-page-card-title": true, "support-card": true,
+		"feature-card": true,
+	}
+	if err := fs.WalkDir(templatesFS, "template", func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() || path.Ext(name) != ".tmpl" {
+			return nil
+		}
+		data, err := templatesFS.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		markup := commentPattern.ReplaceAll(data, nil)
+		for _, tag := range tagPattern.FindAll(markup, -1) {
+			cleanTag := regexp.MustCompile(`(?s)\{\{.*?\}\}`).ReplaceAll(tag, []byte(" "))
+			attribute := classAttributePattern.FindSubmatch(cleanTag)
+			if len(attribute) != 2 {
+				continue
+			}
+			for _, class := range strings.Fields(string(attribute[1])) {
+				if legacy[class] {
+					t.Errorf("%s uses legacy .%s; use .section-card", name, class)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAdminInviteAndUserCreationTemplateContracts(t *testing.T) {
+	inviteTemplate, err := templatesFS.ReadFile("template/admin/admin_user_invites.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inviteMarkup := string(inviteTemplate)
+	tableStart := strings.Index(inviteMarkup, "<tbody>")
+	tableEnd := strings.Index(inviteMarkup, "</tbody>")
+	if tableStart < 0 || tableEnd <= tableStart {
+		t.Fatal("user invite list must have a table body")
+	}
+	inviteRows := inviteMarkup[tableStart:tableEnd]
+	for _, secretField := range []string{"invite_url", ".code", ".token", ".hash"} {
+		if strings.Contains(inviteRows, secretField) {
+			t.Errorf("user invite rows must not expose %q", secretField)
+		}
+	}
+	if !strings.Contains(inviteMarkup[:tableStart], `{{if .invite_url}}`) {
+		t.Error("the one-time invite URL must be shown only in the page-level result")
+	}
+	for _, contract := range []string{`class="copy-value" id="user-invite-link"`, `data-js-copy`, `settings.tokens_shown_once`} {
+		if !strings.Contains(inviteMarkup[:tableStart], contract) {
+			t.Errorf("page-level invite result is missing the copy contract %q", contract)
+		}
+	}
+
+	usersTemplate, err := templatesFS.ReadFile("template/admin/admin_users.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	usersMarkup := string(usersTemplate)
+	createGuard := strings.Index(usersMarkup, `{{if eq .page "users"}}`)
+	createSection := strings.Index(usersMarkup, `aria-labelledby="create-user-heading"`)
+	createAction := strings.Index(usersMarkup, `path (printf "%s/users" .admin_path)`)
+	settingsGuard := strings.Index(usersMarkup, `{{if .settings}}`)
+	settingsAction := strings.Index(usersMarkup, `path (printf "%s/users/settings" .admin_path)`)
+	if createGuard < 0 || createSection <= createGuard || createAction <= createGuard {
+		t.Error("direct user creation must be scoped to the /users management page")
+	}
+	if settingsGuard < 0 || settingsAction <= settingsGuard {
+		t.Error("user settings controls must be scoped to settings-page data")
+	}
+	for _, contract := range []string{`class="copy-value" id="user-activation-link"`, `data-js-copy`, `settings.tokens_shown_once`} {
+		if !strings.Contains(usersMarkup, contract) {
+			t.Errorf("direct-create activation result is missing the copy contract %q", contract)
+		}
+	}
+	for _, role := range []string{`value="admin"`, `value="moderator"`, `value="user"`} {
+		if !strings.Contains(usersMarkup, role) {
+			t.Errorf("direct-create role choices are missing the built-in role %q", role)
+		}
+	}
+	if strings.Contains(usersMarkup, `range .roles`) {
+		t.Error("direct-create role choices must not include custom roles")
+	}
+}
+
 func TestEmbeddedCopyButtonsFollowDocumentedContract(t *testing.T) {
 	tagPattern := regexp.MustCompile(`(?is)<button\b[^>]*>`)
 	classPattern := regexp.MustCompile(`(?i)\bclass\s*=\s*["']([^"']*)["']`)
@@ -407,7 +511,7 @@ func TestCredentialCopyButtonsReadVisibleCopyValues(t *testing.T) {
 	}{
 		{file: "template/page/setup_api_token.tmpl", id: "api-token"},
 		{file: "template/admin/admin_profile.tmpl", id: "admin-profile-token"},
-		{file: "template/page/user/token_created.tmpl", id: "created-token"},
+		{file: "template/partial/account/token_created.tmpl", id: "created-token"},
 		{file: "template/page/user/security.tmpl", id: "user-recovery-keys-list"},
 	}
 	elementPattern := regexp.MustCompile(`(?is)<[a-z][^>]*>`)
@@ -538,6 +642,7 @@ func cataloguedStyleClasses(t *testing.T) map[string]bool {
 	for _, document := range [][]byte{ai, idea} {
 		for _, heading := range []string{
 			"### Layout primitives", "### Utilities", "### Component catalog", "### Size Scale (sm, md, lg, xl)", "### Feature components and exempt CSS", "### UI components", "### Shared Theme Classes",
+			"### Icons and SVG (every SVG has a size)", "### Long Strings (IPv6, Tor, Tokens, Hashes)",
 		} {
 			for _, className := range markdownTableClasses(string(document), heading) {
 				allowed[className] = true
@@ -626,7 +731,7 @@ func markdownComponentVariants(document string) []string {
 	variantBases := map[string]string{
 		"Button": "btn", "Form group": "form-group", "Toggle": "toggle", "Check and radio": "check",
 		"Tile (picker)": "tile", "Badge": "badge", "Alert": "alert", "Toast": "toast",
-		"Site banner": "site-banner",
+		"Site banner": "site-banner", "Result list": "result-list",
 	}
 	var variants []string
 	for _, line := range strings.Split(document, "\n") {

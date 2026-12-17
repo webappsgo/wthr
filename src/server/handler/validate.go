@@ -14,7 +14,7 @@ import (
 )
 
 // reqValidator is the shared validator/v10 instance used to enforce request
-// struct constraints. AI.md PART 3 approves go-playground/validator/v10 for
+// struct constraints. AI.md requirements approves go-playground/validator/v10 for
 // input validation. SetTagName reuses the "binding" tag key already present
 // on every request struct converted from gin's ShouldBindJSON (which used
 // validator/v10 internally under the same tag name), so no struct
@@ -28,7 +28,7 @@ func newRequestValidator() *validator.Validate {
 }
 
 // DecodeAndValidate decodes the request body into dst and enforces its
-// `binding:"..."` struct tags via validator/v10. AI.md PART 16 requires the
+// `binding:"..."` struct tags via validator/v10. AI.md requirements requires the
 // admin panel and every frontend route to work with JavaScript disabled, so
 // `application/x-www-form-urlencoded` bodies are decoded from the parsed form
 // using the structs' `form:"..."` tags instead of being rejected. On decode
@@ -67,7 +67,7 @@ func DecodeAndValidate(w http.ResponseWriter, r *http.Request, dst interface{}) 
 }
 
 // formFieldName resolves the submitted form field name for a struct field.
-// AI.md PART 16 form posts use the same names as the JSON API, so a field
+// AI.md requirements form posts use the same names as the JSON API, so a field
 // without an explicit `form:` tag falls back to its `json:` tag and finally
 // to its own lowercased name.
 func formFieldName(field reflect.StructField) string {
@@ -84,7 +84,7 @@ func formFieldName(field reflect.StructField) string {
 // Strings, numbers, booleans, pointers, slices, maps, and nested structs are
 // all supported so the form-encoded path is a peer of the JSON path rather
 // than a string-only subset. Booleans always go through config.ParseBool, per
-// AI.md PART 5, never strconv.ParseBool.
+// AI.md requirements, never strconv.ParseBool.
 func decodeFormBody(r *http.Request, dst interface{}) error {
 	if err := r.ParseForm(); err != nil {
 		return err
@@ -270,7 +270,7 @@ func assignFormScalar(raw string, dest reflect.Value) error {
 	case reflect.String:
 		dest.SetString(raw)
 	case reflect.Bool:
-		// AI.md PART 5 forbids strconv.ParseBool for booleans.
+		// AI.md requirements forbids strconv.ParseBool for booleans.
 		parsed, err := config.ParseBool(raw, false)
 		if err != nil {
 			return err

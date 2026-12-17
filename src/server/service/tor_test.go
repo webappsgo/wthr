@@ -55,6 +55,27 @@ func TestTor_NewTorService(t *testing.T) {
 	})
 }
 
+func TestTorLifecycleStateUsesOnlySafeLifecycleValues(t *testing.T) {
+	missing := &TorService{torConfig: config.TorConfig{UseNetwork: true, Binary: "wthr-tor-binary-not-installed"}, lifecycle: torLifecycleStarting}
+	if got := missing.LifecycleState(); got != "no_provider" {
+		t.Fatalf("missing Tor binary lifecycle = %q, want no_provider", got)
+	}
+	disabled := &TorService{torConfig: config.TorConfig{UseNetwork: false}, lifecycle: torLifecycleDisabled}
+	if got := disabled.LifecycleState(); got != "disabled" {
+		t.Fatalf("disabled Tor lifecycle = %q, want disabled", got)
+	}
+	currentExecutable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for lifecycle, want := range map[string]string{torLifecycleStarting: "starting", torLifecycleBuilding: "building", torLifecycleRunning: "running", torLifecycleFailed: "error"} {
+		service := &TorService{torConfig: config.TorConfig{UseNetwork: true, Binary: currentExecutable}, lifecycle: lifecycle}
+		if got := service.LifecycleState(); got != want {
+			t.Errorf("Tor lifecycle %q = %q, want %q", lifecycle, got, want)
+		}
+	}
+}
+
 // TestTor_GetOnionAddress covers the plain getter, including the empty
 // (never-started) boundary case.
 func TestTor_GetOnionAddress(t *testing.T) {

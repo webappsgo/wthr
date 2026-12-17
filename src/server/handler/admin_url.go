@@ -8,22 +8,10 @@ import (
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
-
-type urlDetectionPatch struct {
-	Server struct {
-		URLDetection struct {
-			Learning     *bool   `json:"learning"`
-			MinSamples   *int    `json:"min_samples"`
-			SampleWindow *string `json:"sample_window"`
-			LogChanges   *bool   `json:"log_changes"`
-			LiveReload   *bool   `json:"live_reload"`
-		} `json:"url_detection"`
-		PublicOrigin *string `json:"public_origin"`
-	} `json:"server"`
-}
 
 func GetURLDetectionSettingsAPI(w http.ResponseWriter, r *http.Request) {
 	cfg, err := config.CurrentConfig()
@@ -31,11 +19,13 @@ func GetURLDetectionSettingsAPI(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, r, "URL settings are unavailable")
 		return
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"settings": urlDetectionSettingsView(cfg)})
+	RespondData(w, r, serverroute.AdminURLDetectionResponse{
+		Settings: urlDetectionSettingsView(cfg),
+	})
 }
 
 func PatchURLDetectionSettingsAPI(w http.ResponseWriter, r *http.Request) {
-	var patch urlDetectionPatch
+	var patch serverroute.AdminURLDetectionPatchRequest
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&patch); err != nil {
@@ -101,18 +91,20 @@ func PatchURLDetectionSettingsAPI(w http.ResponseWriter, r *http.Request) {
 	if value, ok := r.Context().Value("auditLogger").(*service.AuditLogger); ok && value != nil {
 		_ = value.LogSuccess("config.updated", "configuration", "admin", fmt.Sprint(AdminID(r)), util.TrustedGetClientIP(r), map[string]interface{}{"keys": changed})
 	}
-	RespondSuccess(w, r, "URL settings saved", map[string]interface{}{"settings": urlDetectionSettingsView(&updated)})
+	RespondSuccessData(w, r, serverroute.AdminURLDetectionResponse{
+		Message: "URL settings saved", Settings: urlDetectionSettingsView(&updated),
+	})
 }
 
-func urlDetectionSettingsView(cfg *config.AppConfig) map[string]interface{} {
-	return map[string]interface{}{
-		"server": map[string]interface{}{
-			"url_detection": cfg.Server.URLDetection,
-			"public_origin": cfg.Server.PublicOrigin,
+func urlDetectionSettingsView(cfg *config.AppConfig) serverroute.AdminURLSettings {
+	return serverroute.AdminURLSettings{Server: serverroute.AdminURLServerSettings{
+		URLDetection: serverroute.AdminURLDetectionSettings{
+			Learning: cfg.Server.URLDetection.Learning, MinSamples: cfg.Server.URLDetection.MinSamples,
+			SampleWindow: cfg.Server.URLDetection.SampleWindow, LogChanges: cfg.Server.URLDetection.LogChanges,
+			LiveReload: cfg.Server.URLDetection.LiveReload,
 		},
-		"detected_domains":  util.DetectedURLDomains(),
-		"inferred_wildcard": util.InferredURLWildcard(),
-	}
+		PublicOrigin: cfg.Server.PublicOrigin,
+	}, DetectedDomains: util.DetectedURLDomains(), InferredWildcard: util.InferredURLWildcard()}
 }
 
 func validPublicOrigin(value string) bool {

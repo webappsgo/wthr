@@ -93,6 +93,7 @@ func TestBrandingVariantURLRequiresGeneratedPrivateAsset(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CONFIG_DIR", configDir)
+	t.Setenv("DATA_DIR", t.TempDir())
 	if err := config.SaveBrandingAsset("logo-logo-200.png", []byte("\x89PNG\r\n\x1a\n")); err != nil {
 		t.Fatalf("save generated asset fixture: %v", err)
 	}
@@ -107,6 +108,7 @@ func TestFindRemoteBrandingAssetIgnoresGeneratedVariants(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CONFIG_DIR", configDir)
+	t.Setenv("DATA_DIR", t.TempDir())
 	for name, data := range map[string][]byte{
 		"remote123.png":            []byte("\x89PNG\r\n\x1a\n"),
 		"remote123-favicon-16.png": []byte("\x89PNG\r\n\x1a\n"),

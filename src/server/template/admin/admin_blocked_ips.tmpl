@@ -1,0 +1,107 @@
+{{define "content"}}
+{{$lang := .lang}}
+{{$ap := .admin_path}}
+<div>
+  <header class="page-header">
+    <h1 class="page-title">{{t $lang "admin.firewall.blocklist_heading"}}</h1>
+    <p class="page-lead">{{t $lang "admin.firewall.empty_blocks"}}</p>
+  </header>
+  {{template "flash" .}}
+  <p><a href="{{path (printf "%s/security/firewall" $ap)}}">{{t $lang "admin.firewall.title"}}</a></p>
+  {{if .Block}}
+  <section class="section-card" aria-labelledby="blocked-ip-detail-heading">
+    <h2 id="blocked-ip-detail-heading">{{if .Block.Block.IP}}{{.Block.Block.IP}}{{else}}{{.Block.Block.CIDR}}{{end}}</h2>
+    <dl>
+      <dt>{{t $lang "admin.firewall.block_type_label"}}</dt><dd>{{.Block.Block.Type}}</dd>
+      <dt>{{t $lang "admin.firewall.block_reason_label"}}</dt><dd>{{.Block.Block.Reason}}</dd>
+      <dt>{{t $lang "admin.firewall.blocked_at_label"}}</dt><dd><time datetime="{{.Block.Block.BlockedAt}}">{{.Block.Block.BlockedAt}}</time></dd>
+      <dt>{{t $lang "admin.firewall.offense_count_label"}}</dt><dd>{{.Block.Block.OffenseCount}}</dd>
+      {{if .Block.Block.ExpiresAt}}<dt>{{t $lang "admin.firewall.expires_label"}}</dt><dd><time datetime="{{.Block.Block.ExpiresAt}}">{{.Block.Block.ExpiresAt}}</time></dd>{{end}}
+    </dl>
+    {{if .Block.Active}}
+    <form method="post" action="{{path (printf "%s/security/blocked-ips/%s/delete" $ap .Block.Path)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <button class="btn btn-danger" type="submit">{{t $lang "admin.firewall.remove_entry"}}</button>
+    </form>
+    <form method="post" action="{{path (printf "%s/security/blocked-ips/%s/extend" $ap .Block.Path)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <label for="blocked-ip-extension">{{t $lang "admin.firewall.block_type_label"}}</label>
+      <input id="blocked-ip-extension" name="duration" value="24h" required>
+      <button class="btn btn-secondary" type="submit">{{t $lang "admin.firewall.block_extended"}}</button>
+    </form>
+    <form method="post" action="{{path (printf "%s/security/blocked-ips/%s/permanent" $ap .Block.Path)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <input type="hidden" name="permanent" value="true">
+      <button class="btn btn-secondary" type="submit">{{t $lang "admin.firewall.block_permanent"}}</button>
+    </form>
+    {{end}}
+  </section>
+  <section class="section-card" aria-labelledby="blocked-ip-related-events-heading">
+    <h2 id="blocked-ip-related-events-heading">{{t $lang "admin.audit.entries_heading"}}</h2>
+    <p><a href="{{.AuditURL}}">{{t $lang "admin.audit.filter_ip"}}</a></p>
+    {{if .RelatedEvents}}
+    <div class="table-wrapper"><table>
+      <thead><tr><th scope="col">{{t $lang "admin.audit.column_time"}}</th><th scope="col">{{t $lang "admin.audit.column_event"}}</th><th scope="col">{{t $lang "admin.audit.column_result"}}</th></tr></thead>
+      <tbody>{{range .RelatedEvents}}<tr><td><time>{{.Time}}</time></td><td>{{.Event}}</td><td>{{.Result}}</td></tr>{{end}}</tbody>
+    </table></div>
+    {{else}}
+    <p>{{t $lang "admin.audit.empty_message"}}</p>
+    {{end}}
+  </section>
+  {{else}}
+  <section class="section-card" aria-labelledby="blocked-ips-list-heading">
+    <h2 id="blocked-ips-list-heading">{{t $lang "admin.firewall.blocklist_heading"}}</h2>
+    {{if .Blocks}}
+    <form method="post" action="{{path (printf "%s/security/blocked-ips/bulk" $ap)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <input type="hidden" name="action" value="unblock">
+      <div class="table-wrapper"><table>
+        <thead><tr><th scope="col">{{t $lang "admin.firewall.remove_entry"}}</th><th scope="col">{{t $lang "admin.firewall.cidr_label"}}</th><th scope="col">{{t $lang "admin.firewall.block_type_label"}}</th><th scope="col">{{t $lang "admin.firewall.block_reason_label"}}</th><th scope="col">{{t $lang "admin.firewall.blocked_at_label"}}</th><th scope="col">{{t $lang "admin.firewall.offense_count_label"}}</th><th scope="col">{{t $lang "admin.firewall.expires_label"}}</th></tr></thead>
+        <tbody>{{range .Blocks}}
+          <tr>
+            <td><input type="checkbox" name="ip" value="{{if .Block.IP}}{{.Block.IP}}{{else}}{{.Block.CIDR}}{{end}}" aria-label="{{if .Block.IP}}{{.Block.IP}}{{else}}{{.Block.CIDR}}{{end}}"></td>
+            <td><a href="{{path (printf "%s/security/blocked-ips/%s" $ap .Path)}}">{{if .Block.IP}}{{.Block.IP}}{{else}}{{.Block.CIDR}}{{end}}</a></td>
+            <td>{{.Block.Type}}</td>
+            <td>{{.Block.Reason}}</td>
+            <td><time datetime="{{.Block.BlockedAt}}">{{.Block.BlockedAt}}</time></td>
+            <td>{{.Block.OffenseCount}}</td>
+            <td>{{if .Block.ExpiresAt}}<time datetime="{{.Block.ExpiresAt}}">{{.Block.ExpiresAt}}</time>{{else}}—{{end}}</td>
+          </tr>
+        {{end}}</tbody>
+      </table></div>
+      <button class="btn btn-danger" type="submit">{{t $lang "admin.firewall.remove_entry"}}</button>
+    </form>
+    {{else}}
+    <div class="empty-state"><p class="empty-state-message">{{t $lang "admin.firewall.empty_blocks"}}</p></div>
+    {{end}}
+    <p><a href="{{path (printf "%s/security/blocked-ips/export?format=csv" $ap)}}">{{t $lang "admin.audit.export_csv"}}</a></p>
+  </section>
+  {{if .History}}
+  <section class="section-card" aria-labelledby="blocked-ips-history-heading">
+    <h2 id="blocked-ips-history-heading">{{t $lang "admin.firewall.history_heading"}}</h2>
+    <div class="table-wrapper"><table>
+      <thead><tr><th scope="col">{{t $lang "admin.firewall.cidr_label"}}</th><th scope="col">{{t $lang "admin.firewall.block_type_label"}}</th><th scope="col">{{t $lang "admin.firewall.block_reason_label"}}</th><th scope="col">{{t $lang "admin.firewall.blocked_at_label"}}</th><th scope="col">{{t $lang "admin.firewall.offense_count_label"}}</th><th scope="col">{{t $lang "admin.firewall.expires_label"}}</th></tr></thead>
+      <tbody>{{range .History}}<tr><td><a href="{{path (printf "%s/security/blocked-ips/%s" $ap .Path)}}">{{if .Block.IP}}{{.Block.IP}}{{else}}{{.Block.CIDR}}{{end}}</a></td><td>{{.Block.Type}}</td><td>{{.Block.Reason}}</td><td><time datetime="{{.Block.BlockedAt}}">{{.Block.BlockedAt}}</time></td><td>{{.Block.OffenseCount}}</td><td>{{if .Block.ExpiresAt}}<time datetime="{{.Block.ExpiresAt}}">{{.Block.ExpiresAt}}</time>{{else}}—{{end}}</td></tr>{{end}}</tbody>
+    </table></div>
+  </section>
+  {{end}}
+  <section class="section-card" aria-labelledby="blocked-ip-add-heading">
+    <h2 id="blocked-ip-add-heading">{{t $lang "admin.firewall.add_block"}}</h2>
+    <form method="post" action="{{path (printf "%s/security/blocked-ips" $ap)}}" class="form-grid">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <label for="block-ip">{{t $lang "admin.firewall.cidr_label"}}</label>
+      <input class="input ip-address" id="block-ip" name="ip" required maxlength="64" autocomplete="off" spellcheck="false">
+      <label for="block-duration">{{t $lang "admin.firewall.block_type_label"}}</label>
+      <select id="block-duration" name="duration">
+        <option value="1h">{{t $lang "admin.firewall.block_temporary"}}</option>
+        <option value="24h">{{t $lang "admin.firewall.block_extended"}}</option>
+        <option value="">{{t $lang "admin.firewall.block_permanent"}}</option>
+      </select>
+      <label for="block-reason">{{t $lang "admin.firewall.block_reason_label"}}</label>
+      <input class="input" id="block-reason" name="reason" maxlength="500">
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.firewall.add_block"}}</button>
+    </form>
+  </section>
+  {{end}}
+</div>
+{{end}}

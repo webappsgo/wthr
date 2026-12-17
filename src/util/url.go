@@ -13,7 +13,7 @@ import (
 )
 
 // defaultHTTPPorts are the ports never included in a built URL: the scheme's
-// own well-known port carries no information for the client (AI.md PART 12).
+// own well-known port carries no information for the client (AI.md requirements).
 var defaultHTTPPorts = map[string]string{
 	"http":  "80",
 	"https": "443",
@@ -21,7 +21,7 @@ var defaultHTTPPorts = map[string]string{
 
 // GetURLVars returns the resolved proto, fqdn, and port for a request, honoring
 // reverse-proxy headers first and gated by the trusted_proxies allow-list
-// (AI.md PART 12 → "Resolution Order"). Resolution order is:
+// (AI.md requirements → "Resolution Order"). Resolution order is:
 //
 //  1. Overlay network host (Tor/I2P) if the request arrived over one
 //  2. X-Forwarded-Proto / X-Forwarded-Host / X-Forwarded-Port, when the
@@ -35,7 +35,7 @@ var defaultHTTPPorts = map[string]string{
 //
 // These values are resolved per request and must never be cached at startup:
 // the URL a client sees has to match the Host/proto that client actually used,
-// or rendered links disagree with what the client can reach (AI.md PART 12).
+// or rendered links disagree with what the client can reach (AI.md requirements).
 func GetURLVars(r *http.Request) (proto, fqdn, port string) {
 	proto = "http"
 	cfg := config.GetGlobalConfig()
@@ -98,12 +98,12 @@ func isConfiguredURLHost(host string) bool {
 
 // BuildURL constructs an absolute URL for path using the proto, host, and port
 // this request actually arrived on, with the scheme's default port stripped
-// (AI.md PART 12). Use it for every user-visible or outbound URL - email
+// (AI.md requirements). Use it for every user-visible or outbound URL - email
 // verification links, OAuth callbacks, rendered templates, Swagger servers,
 // GraphQL URLs, and the generated well-known files - so those URLs can never
 // disagree with what the requesting client can reach.
 //
-// Bare paths are correct only for internal router registration (AI.md PART 12
+// Bare paths are correct only for internal router registration (AI.md requirements
 // → "Exception - Internal routing only").
 func BuildURL(r *http.Request, path string) string {
 	proto, fqdn, port := GetURLVars(r)
@@ -118,6 +118,65 @@ func BuildURL(r *http.Request, path string) string {
 		return fmt.Sprintf("%s://%s%s", proto, fqdn, path)
 	}
 	return fmt.Sprintf("%s://%s%s%s", proto, fqdn, portSeparatorFor(fqdn, port), path)
+}
+
+// BuildAbsoluteURL returns an absolute URL only when the request resolves to a host.
+func BuildAbsoluteURL(r *http.Request, path string) (string, bool) {
+	_, fqdn, _ := GetURLVars(r)
+	if fqdn == "" {
+		return "", false
+	}
+	return BuildURL(r, path), true
+}
+
+// PublicOriginURLs returns the request origin first, then configured and
+// trusted-proxy-discovered public hosts, with duplicates removed. Overlay
+// origins are never advertised as ordinary public URLs.
+func PublicOriginURLs(r *http.Request) []string {
+	urls := make([]string, 0)
+	seen := make(map[string]bool)
+	requestHost := ""
+	if r != nil {
+		if host, _, ok := normalizeURLHost(r.Host); ok {
+			requestHost = host
+		}
+	}
+	if strings.HasSuffix(requestHost, ".onion") || strings.HasSuffix(requestHost, ".i2p") {
+		return urls
+	}
+	add := func(value string) {
+		parsed, err := url.Parse(value)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return
+		}
+		parsed.Path = ""
+		parsed.RawQuery = ""
+		parsed.Fragment = ""
+		origin := strings.TrimRight(parsed.String(), "/")
+		if !seen[origin] {
+			seen[origin] = true
+			urls = append(urls, origin)
+		}
+	}
+	if r != nil {
+		origin := BuildURL(r, "")
+		parsed, err := url.Parse(origin)
+		if err == nil && parsed.Host != "" && !strings.HasSuffix(strings.ToLower(parsed.Hostname()), ".onion") && !strings.HasSuffix(strings.ToLower(parsed.Hostname()), ".i2p") {
+			add(origin)
+		}
+	}
+	if r == nil || strings.HasSuffix(requestHost, ".i2p") {
+		return urls
+	}
+	proto, _, port := GetURLVars(r)
+	for _, host := range DetectedURLDomains() {
+		host = strings.ToLower(strings.TrimSpace(host))
+		if host == "" || host == requestHost || strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".i2p") {
+			continue
+		}
+		add(buildAbsoluteURL(proto, host, port, ""))
+	}
+	return urls
 }
 
 // BuildStartupURL builds an absolute URL without request-only host values.
@@ -196,7 +255,7 @@ func portSeparatorFor(fqdn, port string) string {
 }
 
 // OriginRelativePath returns the origin-relative URL for a same-origin link, form action or asset:
-// the configured {baseurl} prefix (empty for "/") followed by p (AI.md PART 1).
+// the configured {baseurl} prefix (empty for "/") followed by p (AI.md requirements).
 func OriginRelativePath(cfg *config.AppConfig, p string) string {
 	base := "/"
 	if cfg != nil {
@@ -210,6 +269,19 @@ func OriginRelativePath(cfg *config.AppConfig, p string) string {
 func OriginRelativePathForRequest(r *http.Request, p string) string {
 	base := RequestBaseURL(r)
 	return joinBaseURLPath(base, p)
+}
+
+// OriginOrExternalURLForRequest prefixes same-origin paths while preserving
+// validated absolute HTTP(S) destinations supplied by link data.
+func OriginOrExternalURLForRequest(r *http.Request, value string) string {
+	value = strings.TrimSpace(value)
+	if parsed, err := url.Parse(value); err == nil && parsed.IsAbs() && (strings.EqualFold(parsed.Scheme, "http") || strings.EqualFold(parsed.Scheme, "https")) && parsed.Host != "" {
+		return value
+	}
+	if strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "//") {
+		return OriginRelativePathForRequest(r, value)
+	}
+	return OriginRelativePathForRequest(r, "/")
 }
 
 // RequestBaseURL returns the validated request prefix from a trusted proxy or

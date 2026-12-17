@@ -42,7 +42,7 @@ func TestBreachLifecycleRollsBackWhenTimelineAuditFails(t *testing.T) {
 	if err := model.Create(breach); err != nil {
 		t.Fatalf("create breach: %v", err)
 	}
-	if _, err := store.DB().Exec(`CREATE TRIGGER reject_breach_audit BEFORE INSERT ON compliance_breach_events WHEN NEW.action='status_changed' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`); err != nil {
+	if _, err := store.DB().Exec(`CREATE TRIGGER reject_breach_audit BEFORE INSERT ON compliance_breach_events WHEN NEW.action='updated' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END`); err != nil {
 		t.Fatalf("create update audit trigger: %v", err)
 	}
 	next := BreachContained

@@ -1,5 +1,5 @@
 // Package handler provides HTTP handlers
-// User settings handler per AI.md PART 34
+// User settings handler per AI.md requirements
 package handler
 
 import (
@@ -26,6 +26,7 @@ import (
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
 
 // UserSettingsHandler handles user settings pages and API
@@ -238,12 +239,13 @@ func (h *UserSettingsHandler) PostAccountSettings(w http.ResponseWriter, r *http
 		return
 	}
 
+	timezone := strings.TrimSpace(r.FormValue("timezone"))
 	settings := &AccountSettings{
-		DisplayName: strings.TrimSpace(r.FormValue("displayName")),
+		DisplayName: strings.TrimSpace(r.FormValue("display_name")),
 		Bio:         strings.TrimSpace(r.FormValue("bio")),
 		Location:    strings.TrimSpace(r.FormValue("location")),
 		Website:     strings.TrimSpace(r.FormValue("website")),
-		Timezone:    strings.TrimSpace(r.FormValue("timezone")),
+		Timezone:    optionalString(timezone),
 	}
 
 	flashResult(w, r, h.updateAccountSettings(user.ID, settings), "/users/settings")
@@ -260,10 +262,10 @@ func (h *UserSettingsHandler) PostPrivacySettings(w http.ResponseWriter, r *http
 
 	settings := &PrivacySettings{
 		Visibility:       strings.TrimSpace(r.FormValue("visibility")),
-		ShowEmail:        formChecked(r, "showEmail"),
+		ShowEmail:        formChecked(r, "show_email"),
 		ShowActivity:     formChecked(r, "showActivity"),
 		Searchable:       formChecked(r, "searchable"),
-		useTorNetworkSet: true,
+		UseTorNetworkSet: true,
 	}
 	switch r.FormValue("use_tor_network") {
 	case "true":
@@ -306,10 +308,10 @@ func (h *UserSettingsHandler) PostAppearanceSettings(w http.ResponseWriter, r *h
 
 	settings := &AppearanceSettings{
 		Theme:        strings.TrimSpace(r.FormValue("theme")),
-		FontSize:     strings.TrimSpace(r.FormValue("fontSize")),
-		DateFormat:   strings.TrimSpace(r.FormValue("dateFormat")),
-		TimeFormat:   strings.TrimSpace(r.FormValue("timeFormat")),
-		ReduceMotion: boolPointer(formChecked(r, "reduceMotion")),
+		FontSize:     strings.TrimSpace(r.FormValue("font_size")),
+		DateFormat:   strings.TrimSpace(r.FormValue("date_format")),
+		TimeFormat:   strings.TrimSpace(r.FormValue("time_format")),
+		ReduceMotion: boolPointer(formChecked(r, "reduce_motion")),
 	}
 
 	err := h.updateAppearanceSettings(user.ID, settings)
@@ -332,8 +334,15 @@ func formChecked(r *http.Request, name string) bool {
 	return config.IsTruthy(value) || value == "on"
 }
 
+func optionalString(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
 // UserSettingsResponse represents the full user settings response
-// Per AI.md PART 34: GET /api/v1/users/settings
+// Per AI.md requirements: GET /api/v1/users/settings
 type UserSettingsResponse struct {
 	Account       AccountSettings      `json:"account"`
 	Privacy       PrivacySettings      `json:"privacy"`
@@ -342,38 +351,10 @@ type UserSettingsResponse struct {
 }
 
 // AccountSettings represents account-related settings
-type AccountSettings struct {
-	DisplayName string `json:"display_name"`
-	Bio         string `json:"bio"`
-	Location    string `json:"location"`
-	Website     string `json:"website"`
-	Timezone    string `json:"timezone"`
-}
+type AccountSettings = serverroute.AccountSettings
 
 // PrivacySettings represents privacy-related settings
-type PrivacySettings struct {
-	Visibility       string `json:"visibility"`
-	ShowEmail        bool   `json:"show_email"`
-	ShowActivity     bool   `json:"show_activity"`
-	Searchable       bool   `json:"searchable"`
-	UseTorNetwork    *bool  `json:"use_tor_network"`
-	useTorNetworkSet bool   `json:"-"`
-}
-
-func (settings *PrivacySettings) UnmarshalJSON(data []byte) error {
-	type privacyAlias PrivacySettings
-	var decoded privacyAlias
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	*settings = PrivacySettings(decoded)
-	_, settings.useTorNetworkSet = fields["use_tor_network"]
-	return nil
-}
+type PrivacySettings = serverroute.PrivacySettings
 
 // NotificationSettings represents notification-related settings
 type NotificationSettings struct {
@@ -386,13 +367,7 @@ type NotificationSettings struct {
 }
 
 // AppearanceSettings represents appearance-related settings
-type AppearanceSettings struct {
-	Theme        string `json:"theme"`
-	FontSize     string `json:"font_size"`
-	DateFormat   string `json:"date_format"`
-	TimeFormat   string `json:"time_format"`
-	ReduceMotion *bool  `json:"reduce_motion,omitempty"`
-}
+type AppearanceSettings = serverroute.AppearanceSettings
 
 func boolPointer(value bool) *bool {
 	return &value
@@ -424,12 +399,7 @@ func (h *UserSettingsHandler) GetSettings(w http.ResponseWriter, r *http.Request
 }
 
 // UpdateSettingsRequest represents a partial settings update
-type UpdateSettingsRequest struct {
-	Account       *AccountSettings      `json:"account,omitempty"`
-	Privacy       *PrivacySettings      `json:"privacy,omitempty"`
-	Notifications *NotificationSettings `json:"notifications,omitempty"`
-	Appearance    *AppearanceSettings   `json:"appearance,omitempty"`
-}
+type UpdateSettingsRequest = serverroute.UpdateSettingsRequest
 
 // UpdateSettings updates user settings (partial update)
 // Route: PATCH /api/v1/users/settings
@@ -494,7 +464,7 @@ func LoadUserSettings(db *database.Store, userID int64) (*UserSettingsResponse, 
 
 // ApplyUserSettingsUpdate applies the same section-based settings update used by PATCH /api/v1/users/settings.
 func ApplyUserSettingsUpdate(db *database.Store, userID int64, req *UpdateSettingsRequest) error {
-	return NewUserSettingsHandler(db).applySettingsUpdate(userID, req)
+	return NewUserSettingsHandler(db).updateAccountSettings(userID, req)
 }
 
 func (h *UserSettingsHandler) loadSettings(userID int64) (*UserSettingsResponse, error) {
@@ -536,7 +506,7 @@ func (h *UserSettingsHandler) loadSettings(userID int64) (*UserSettingsResponse,
 			Bio:         user.Bio,
 			Location:    user.Location,
 			Website:     user.Website,
-			Timezone:    user.Timezone,
+			Timezone:    optionalString(user.Timezone),
 		},
 		Privacy: PrivacySettings{
 			Visibility:    user.Visibility,
@@ -561,30 +531,6 @@ func (h *UserSettingsHandler) loadSettings(userID int64) (*UserSettingsResponse,
 			ReduceMotion: boolPointer(extPrefs.ReduceMotion),
 		},
 	}, nil
-}
-
-func (h *UserSettingsHandler) applySettingsUpdate(userID int64, req *UpdateSettingsRequest) error {
-	if req.Account != nil {
-		if err := h.updateAccountSettings(userID, req.Account); err != nil {
-			return err
-		}
-	}
-	if req.Privacy != nil {
-		if err := h.updatePrivacySettings(userID, req.Privacy); err != nil {
-			return err
-		}
-	}
-	if req.Notifications != nil {
-		if err := h.updateNotificationSettings(userID, req.Notifications); err != nil {
-			return err
-		}
-	}
-	if req.Appearance != nil {
-		if err := h.updateAppearanceSettings(userID, req.Appearance); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // ExtendedPreferences stores additional preference fields not in base UserPreferences
@@ -622,8 +568,8 @@ func (h *UserSettingsHandler) getOrCreatePreferences(userID int64) (*models.User
 		prefs = &models.UserPreferences{
 			UserID:               userID,
 			Theme:                "dark",
-			DateFormat:           "YYYY-MM-DD",
-			TimeFormat:           "24h",
+			DateFormat:           "auto",
+			TimeFormat:           "auto",
 			FontSize:             "medium",
 			ReduceMotion:         false,
 			TemperatureUnit:      "celsius",
@@ -687,16 +633,20 @@ func (h *UserSettingsHandler) getExtendedPreferences(userID int64) (*ExtendedPre
 
 // updateAccountSettings updates account settings in users table
 func (h *UserSettingsHandler) updateAccountSettings(userID int64, settings *AccountSettings) error {
-	// Validate bio length (max 500 chars per AI.md PART 34)
+	// Validate bio length (max 500 chars per AI.md requirements)
 	if len(settings.Bio) > 500 {
 		return fmt.Errorf("bio must be 500 characters or fewer")
 	}
-	if timezone := strings.TrimSpace(settings.Timezone); timezone != "" && !strings.EqualFold(timezone, "auto") {
+	timezone := ""
+	if settings.Timezone != nil {
+		timezone = strings.TrimSpace(*settings.Timezone)
+	}
+	if timezone != "" && !strings.EqualFold(timezone, "auto") {
 		if _, err := time.LoadLocation(timezone); err != nil {
 			return fmt.Errorf("timezone must be an IANA timezone or empty for auto-detect")
 		}
 	} else {
-		settings.Timezone = ""
+		timezone = ""
 	}
 
 	if settings.Website != "" {
@@ -713,7 +663,7 @@ func (h *UserSettingsHandler) updateAccountSettings(userID int64, settings *Acco
 		SET display_name = ?, bio = ?, location = ?, website = ?, timezone = ?, updated_at = ?
 		WHERE id = ?
 	`, settings.DisplayName, settings.Bio, settings.Location, settings.Website,
-		settings.Timezone, dbtime.FormatSQLTimestamp(time.Now()), userID)
+		timezone, dbtime.FormatSQLTimestamp(time.Now()), userID)
 
 	return err
 }
@@ -731,7 +681,7 @@ func (h *UserSettingsHandler) updatePrivacySettings(userID int64, settings *Priv
 		SET visibility = ?, updated_at = ?
 		WHERE id = ?
 	`, settings.Visibility, dbtime.FormatSQLTimestamp(time.Now()), userID)
-	if err != nil || !settings.useTorNetworkSet {
+	if err != nil || !settings.UseTorNetworkSet {
 		if err != nil {
 			return err
 		}
@@ -743,21 +693,7 @@ func (h *UserSettingsHandler) updatePrivacySettings(userID int64, settings *Priv
 		UPDATE user_preferences
 		SET show_email = ?, use_tor_network = CASE WHEN ? THEN ? ELSE use_tor_network END, updated_at = ?
 		WHERE user_id = ?
-	`, settings.ShowEmail, settings.useTorNetworkSet, settings.UseTorNetwork, dbtime.FormatSQLTimestamp(time.Now()), userID)
-	return err
-}
-
-// updateNotificationSettings updates notification settings
-func (h *UserSettingsHandler) updateNotificationSettings(userID int64, settings *NotificationSettings) error {
-	// email_security is always true and cannot be changed per AI.md PART 34.
-	// updated_at is bound as canonical UTC text rather than as a raw time.Time,
-	// which the SQLite driver would serialize in the host's LOCAL zone.
-	_, err := database.ExecContext(context.Background(), h.DB, database.TimeoutWrite, `
-		UPDATE user_preferences
-		SET notifications_enabled = ?, email_notifications = ?, updated_at = ?
-		WHERE user_id = ?
-	`, settings.PushEnabled, settings.EmailMentions, dbtime.FormatSQLTimestamp(time.Now()), userID)
-
+	`, settings.ShowEmail, settings.UseTorNetworkSet, settings.UseTorNetwork, dbtime.FormatSQLTimestamp(time.Now()), userID)
 	return err
 }
 
@@ -787,12 +723,12 @@ func (h *UserSettingsHandler) updateAppearanceSettings(userID int64, settings *A
 	if !validThemes[settings.Theme] {
 		return fmt.Errorf("theme must be one of: dark, light, auto")
 	}
-	validDateFormats := map[string]bool{"YYYY-MM-DD": true, "MM/DD/YYYY": true, "DD/MM/YYYY": true}
+	validDateFormats := map[string]bool{"auto": true, "YYYY-MM-DD": true, "MM/DD/YYYY": true, "DD/MM/YYYY": true}
 	if !validDateFormats[settings.DateFormat] {
 		return fmt.Errorf("date_format must be one of: YYYY-MM-DD, MM/DD/YYYY, DD/MM/YYYY")
 	}
-	if settings.TimeFormat != "12h" && settings.TimeFormat != "24h" {
-		return fmt.Errorf("time_format must be one of: 12h, 24h")
+	if settings.TimeFormat != "auto" && settings.TimeFormat != "12h" && settings.TimeFormat != "24h" {
+		return fmt.Errorf("time_format must be one of: auto, 12h, 24h")
 	}
 	validFontSizes := map[string]bool{"small": true, "medium": true, "large": true}
 	if !validFontSizes[settings.FontSize] {
@@ -812,14 +748,24 @@ func (h *UserSettingsHandler) updateAppearanceSettings(userID int64, settings *A
 
 // UserToken represents a user API token for display
 type UserToken struct {
-	ID          int64      `json:"id"`
-	Name        string     `json:"name"`
-	TokenPrefix string     `json:"token_prefix"`
-	TokenMasked string     `json:"token_masked"`
-	Scopes      string     `json:"scopes"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
-	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	ID           int64      `json:"id"`
+	Name         string     `json:"name"`
+	IsLoginToken bool       `json:"is_login_token,omitempty"`
+	TokenPrefix  string     `json:"token_prefix"`
+	TokenMasked  string     `json:"token_masked"`
+	Scopes       string     `json:"scopes"`
+	CreatedAt    time.Time  `json:"created_at"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	LastUsedAt   *time.Time `json:"last_used_at,omitempty"`
+}
+
+func userTokenResponse(token UserToken) serverroute.UserTokenResponse {
+	return serverroute.UserTokenResponse{
+		ID: token.ID, Name: token.Name, TokenPrefix: token.TokenPrefix,
+		IsLoginToken: token.IsLoginToken,
+		TokenMasked:  token.TokenMasked, Scopes: token.Scopes, CreatedAt: token.CreatedAt,
+		ExpiresAt: token.ExpiresAt, LastUsedAt: token.LastUsedAt,
+	}
 }
 
 // getUserTokens gets all API tokens for a user
@@ -855,7 +801,11 @@ func (h *UserSettingsHandler) getUserTokens(userID int64) ([]UserToken, error) {
 			continue
 		}
 
+		t.IsLoginToken = models.IsLoginTokenStorageName(name.String)
 		t.Name = name.String
+		if t.IsLoginToken {
+			t.Name = "login"
+		}
 		t.TokenMasked = models.MaskToken(t.TokenPrefix, tokenLast4)
 		t.Scopes = scopes.String
 		if parsed, ok := dbtime.ParseStoredTimestamp(createdAtRaw); ok {
@@ -877,11 +827,7 @@ func (h *UserSettingsHandler) getUserTokens(userID int64) ([]UserToken, error) {
 }
 
 // CreateTokenRequest represents a request to create a new API token
-type CreateTokenRequest struct {
-	Name      string `json:"name" binding:"required"`
-	Scopes    string `json:"scopes"`
-	ExpiresIn int    `json:"expires_in"` // days, 0 = never
-}
+type CreateTokenRequest = serverroute.CreateTokenRequest
 
 // CreateToken creates a new API token for the user
 // Route: POST /api/v1/users/tokens
@@ -909,6 +855,7 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 	}
 
 	var req CreateTokenRequest
+	expiresInPreset := ""
 	if formSubmit {
 		if err := r.ParseForm(); err != nil {
 			SetFlash(w, r, "error", "flash.settings_save_failed")
@@ -917,8 +864,10 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 		}
 		req.Name = strings.TrimSpace(r.PostForm.Get("name"))
 		req.Scopes = strings.TrimSpace(r.PostForm.Get("scopes"))
-		expiresIn, err := strconv.Atoi(r.PostForm.Get("expires_in"))
-		if req.Name == "" || err != nil || expiresIn < 0 {
+		expiresInPreset = strings.TrimSpace(r.PostForm.Get("expires_in"))
+		expiryDays := map[string]int{"never": 0, "7d": 7, "1m": 30, "6m": 180, "1y": 365}
+		expiresIn, ok := expiryDays[expiresInPreset]
+		if req.Name == "" || !ok {
 			SetFlash(w, r, "error", "flash.settings_save_failed")
 			http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
 			return
@@ -927,10 +876,32 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 	} else if !DecodeAndValidate(w, r, &req) {
 		return
 	}
+	req.Name = strings.TrimSpace(req.Name)
+	if models.IsLoginTokenStorageName(req.Name) {
+		if formSubmit {
+			SetFlash(w, r, "error", "flash.settings_save_failed")
+			http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
+			return
+		}
+		BadRequest(w, r, Translate(r, "errors.admin.admins.invalid_request_body"))
+		return
+	}
+	if req.Scopes == "" {
+		req.Scopes = models.ScopeGlobal
+	}
+	if req.Scopes != models.ScopeGlobal && req.Scopes != models.ScopeReadWrite && req.Scopes != models.ScopeRead {
+		if formSubmit {
+			SetFlash(w, r, "error", "flash.settings_save_failed")
+			http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
+			return
+		}
+		BadRequest(w, r, Translate(r, "errors.admin.admins.invalid_request_body"))
+		return
+	}
 
 	// Check token limit (max 5 per user per AI.md)
 	var count int
-	if err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM tokens WHERE owner_type = 'user' AND owner_id = ?", user.ID).Scan(&count); err != nil {
+	if err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM tokens WHERE owner_type = 'user' AND owner_id = ? AND name != 'login' AND name NOT LIKE 'login:%'", user.ID).Scan(&count); err != nil {
 		if formSubmit {
 			SetFlash(w, r, "error", "flash.settings_save_failed")
 			http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
@@ -949,7 +920,7 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Token names are unique per owner (AI.md PART 11 UNIQUE(owner_type, owner_id, name))
+	// Token names are unique per owner (AI.md requirements UNIQUE(owner_type, owner_id, name))
 	var sameName int
 	if err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM tokens WHERE owner_type = 'user' AND owner_id = ? AND name = ?", user.ID, req.Name).Scan(&sameName); err != nil {
 		if formSubmit {
@@ -970,7 +941,7 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Generate token with usr_ prefix per AI.md PART 11
+	// Generate token with usr_ prefix per AI.md requirements
 	token, err := models.GenerateTokenWithPrefix(models.PrefixUser)
 	if err != nil {
 		if formSubmit {
@@ -989,7 +960,18 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 	// canonical UTC text so every reader parses one layout.
 	var expiresAt interface{}
 	if req.ExpiresIn > 0 {
-		expiresAt = dbtime.FormatSQLTimestamp(time.Now().AddDate(0, 0, req.ExpiresIn))
+		expiresAtTime := time.Now().AddDate(0, 0, req.ExpiresIn)
+		if formSubmit {
+			switch expiresInPreset {
+			case "1m":
+				expiresAtTime = time.Now().AddDate(0, 1, 0)
+			case "6m":
+				expiresAtTime = time.Now().AddDate(0, 6, 0)
+			case "1y":
+				expiresAtTime = time.Now().AddDate(1, 0, 0)
+			}
+		}
+		expiresAt = dbtime.FormatSQLTimestamp(expiresAtTime)
 	}
 
 	// created_at is bound as canonical UTC text. Binding a raw time.Time makes
@@ -1027,10 +1009,7 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	writeJSON(w, http.StatusCreated, map[string]interface{}{
-		"token":   token,
-		"message": Translate(r, "success.user.settings.token_created_this_token_will_only_be_shown_once"),
-	})
+	writeJSON(w, http.StatusCreated, serverroute.TokenCreatedResponse{Token: token, Message: Translate(r, "success.user.settings.token_created_this_token_will_only_be_shown_once")})
 }
 
 // RotateToken replaces a user's token value in place and reveals it once.
@@ -1107,7 +1086,9 @@ func (h *UserSettingsHandler) RotateToken(w http.ResponseWriter, r *http.Request
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]interface{}{"id": tokenID, "token": token}})
+	rotated := serverroute.TokenRotatedResponse{OK: true}
+	rotated.Data.ID, rotated.Data.Token = tokenID, token
+	writeJSON(w, http.StatusOK, rotated)
 }
 
 // GetTokenDetails returns metadata for one token owned by the caller.
@@ -1139,7 +1120,7 @@ func (h *UserSettingsHandler) GetTokenDetails(w http.ResponseWriter, r *http.Req
 	}
 	for _, token := range tokens {
 		if token.ID == tokenID {
-			writeJSON(w, http.StatusOK, token)
+			writeJSON(w, http.StatusOK, userTokenResponse(token))
 			return
 		}
 	}
@@ -1204,14 +1185,14 @@ func (h *UserSettingsHandler) RevokeToken(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if formSubmit {
+		clearSiteDataOnTokenRevocation(w)
 		SetFlash(w, r, "success", "flash.settings_saved")
 		http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.user.settings.token_revoked"),
-	})
+	clearSiteDataOnTokenRevocation(w)
+	writeJSON(w, http.StatusOK, serverroute.TokenRevokedResponse{Message: Translate(r, "success.user.settings.token_revoked")})
 }
 
 // ListTokens returns all tokens for the current user
@@ -1237,11 +1218,15 @@ func (h *UserSettingsHandler) ListTokens(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, tokens)
+	responses := make(serverroute.UserTokenListResponse, 0, len(tokens))
+	for _, token := range tokens {
+		responses = append(responses, userTokenResponse(token))
+	}
+	writeJSON(w, http.StatusOK, responses)
 }
 
 // ListSessions returns the authenticated user's active sessions.
-// Route: GET /api/v1/users/sessions
+// Route: GET /api/v1/users/security/sessions
 func (h *UserSettingsHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetCurrentUser(r)
 	if !ok {
@@ -1267,19 +1252,9 @@ func (h *UserSettingsHandler) ListSessions(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	type SessionItem struct {
-		ID         int64     `json:"id"`
-		IPAddress  string    `json:"ip_address"`
-		UserAgent  string    `json:"user_agent"`
-		CreatedAt  time.Time `json:"created_at"`
-		ExpiresAt  time.Time `json:"expires_at"`
-		LastUsedAt time.Time `json:"last_used_at"`
-		IsCurrent  bool      `json:"is_current"`
-	}
-
-	items := make([]SessionItem, 0, len(sessions))
+	items := make([]serverroute.UserSessionItem, 0, len(sessions))
 	for _, s := range sessions {
-		item := SessionItem{
+		item := serverroute.UserSessionItem{
 			ID:         s.ID,
 			IPAddress:  s.IPAddress,
 			UserAgent:  s.UserAgent,
@@ -1294,11 +1269,11 @@ func (h *UserSettingsHandler) ListSessions(w http.ResponseWriter, r *http.Reques
 		items = append(items, item)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{"sessions": items})
+	writeJSON(w, http.StatusOK, serverroute.UserSessionsResponse{Sessions: items})
 }
 
 // RevokeSession deletes a specific session by its integer row ID.
-// Route: DELETE /api/v1/users/sessions/:id
+// Route: DELETE /api/v1/users/security/sessions/{session_id}
 // The `:id` is the integer primary key from the session list, NOT the raw token.
 func (h *UserSettingsHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetCurrentUser(r)
@@ -1307,7 +1282,7 @@ func (h *UserSettingsHandler) RevokeSession(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	rowIDStr := chi.URLParam(r, "id")
+	rowIDStr := chi.URLParam(r, "session_id")
 	if rowIDStr == "" {
 		BadRequest(w, r, Translate(r, "errors.user.settings.session_id_required"))
 		return
@@ -1350,28 +1325,98 @@ func (h *UserSettingsHandler) RevokeSession(w http.ResponseWriter, r *http.Reque
 		InternalError(w, r, Translate(r, "errors.user.settings.failed_to_revoke_session"))
 		return
 	}
+	clearSiteDataOnLogout(w)
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.user.settings.session_revoked"),
+	writeJSON(w, http.StatusOK, serverroute.MessageResponse{Message: Translate(r, "success.user.settings.session_revoked")})
+}
+
+// ShowSessionsPage renders the signed-in user's active sessions.
+func (h *UserSettingsHandler) ShowSessionsPage(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.GetCurrentUser(r)
+	if !ok {
+		http.Redirect(w, r, "/server/auth/login", http.StatusFound)
+		return
+	}
+	sessions, err := (&models.UserSessionModel{Store: h.DB}).GetActiveSessions(user.ID)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.user.settings.failed_to_list_sessions"))
+		return
+	}
+	var currentTokenHash string
+	if session, exists := middleware.GetCurrentSession(r); exists && session != nil {
+		hash := sha256.Sum256([]byte(session.ID))
+		currentTokenHash = hex.EncodeToString(hash[:])
+	}
+	type sessionPageItem struct {
+		ID         int64
+		IPAddress  string
+		UserAgent  string
+		CreatedAt  time.Time
+		LastUsedAt time.Time
+		IsCurrent  bool
+	}
+	items := make([]sessionPageItem, 0, len(sessions))
+	for _, session := range sessions {
+		items = append(items, sessionPageItem{
+			ID:         session.ID,
+			IPAddress:  session.IPAddress,
+			UserAgent:  session.UserAgent,
+			CreatedAt:  session.CreatedAt,
+			LastUsedAt: session.LastUsedAt,
+			IsCurrent:  currentTokenHash != "" && session.SessionID == currentTokenHash,
+		})
+	}
+	NegotiateResponse(w, r, "page/user/security_sessions.tmpl", map[string]interface{}{
+		"title":    Translate(r, "admin.user_detail.sessions_heading"),
+		"page":     "security-sessions",
+		"user":     user,
+		"sessions": items,
+		"flash":    TakeFlash(w, r),
 	})
 }
 
-// RevokeAllSessions deletes all sessions for the authenticated user (logout everywhere).
-// Route: DELETE /api/v1/users/sessions
-func (h *UserSettingsHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
+// RevokeSessionForm handles the CSRF-protected no-JavaScript session revoke form.
+func (h *UserSettingsHandler) RevokeSessionForm(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetCurrentUser(r)
 	if !ok {
-		Unauthorized(w, r, Translate(r, "errors.admin.admins.not_authenticated"))
+		http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
 		return
 	}
-
-	sessionModel := &models.UserSessionModel{Store: h.DB}
-	if err := sessionModel.DeleteAllSessionsForUser(user.ID); err != nil {
-		InternalError(w, r, Translate(r, "errors.user.settings.failed_to_revoke_sessions"))
+	rowID, err := strconv.ParseInt(chi.URLParam(r, "session_id"), 10, 64)
+	if err != nil || rowID < 1 {
+		SetFlash(w, r, "error", "errors.user.settings.session_not_found")
+		http.Redirect(w, r, "/users/security/sessions", http.StatusSeeOther)
 		return
 	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.user.settings.all_sessions_revoked"),
-	})
+	var ownerID int64
+	var expiresAtRaw string
+	var tokenHash string
+	err = database.QueryRowContext(r.Context(), h.DB, database.TimeoutSimpleSelect,
+		`SELECT user_id, expires_at, token_hash FROM user_sessions WHERE id = ?`, rowID).
+		Scan(&ownerID, &expiresAtRaw, &tokenHash)
+	if err != nil || !dbtime.IsAfter(expiresAtRaw, time.Now()) || ownerID != user.ID {
+		SetFlash(w, r, "error", "errors.user.settings.session_not_found")
+		http.Redirect(w, r, "/users/security/sessions", http.StatusSeeOther)
+		return
+	}
+	current := false
+	if session, exists := middleware.GetCurrentSession(r); exists && session != nil {
+		hash := sha256.Sum256([]byte(session.ID))
+		current = tokenHash == hex.EncodeToString(hash[:])
+	}
+	if err := (&models.UserSessionModel{Store: h.DB}).DeleteSessionByRowID(rowID); err != nil {
+		SetFlash(w, r, "error", "errors.user.settings.failed_to_revoke_session")
+		http.Redirect(w, r, "/users/security/sessions", http.StatusSeeOther)
+		return
+	}
+	clearSiteDataOnLogout(w)
+	if current {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		http.SetCookie(w, middleware.ClearSessionCookie(r, middleware.SessionAccountUser))
+		http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+		return
+	}
+	SetFlash(w, r, "success", "success.user.settings.session_revoked")
+	http.Redirect(w, r, "/users/security/sessions", http.StatusSeeOther)
 }

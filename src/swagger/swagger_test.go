@@ -1,6 +1,7 @@
 package swagger
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,6 +15,9 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/swagger/generator"
 )
 
@@ -119,7 +123,7 @@ func TestGeneratedOpenAPIRoutesMatchRouter(t *testing.T) {
 	}
 	openAPIRegistered := make([]Route, 0, len(registered))
 	for _, route := range registered {
-		if !isInternalContractRoute(route.Path) {
+		if !route.Internal || route.OperationID == "postOIDCBackchannelLogout" {
 			openAPIRegistered = append(openAPIRegistered, route)
 		}
 	}
@@ -133,7 +137,7 @@ func TestGeneratedOpenAPIRoutesMatchRouter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read API route contract: %v", err)
 	}
-	assertRoutesMatchContract(t, "API", contract, registered)
+	assertRoutesMatchContract(t, "API/INTERNAL", contract, registered)
 }
 
 func TestPageAndActionRoutesMatchContract(t *testing.T) {
@@ -163,7 +167,7 @@ func TestRouteContractInventoriesCannotBeEmpty(t *testing.T) {
 	if err := os.WriteFile(ideaPath, []byte("# Project\n### API routes\n| Method | Route |\n|--------|-------|\n### Page routes\n| Path | Method | Description |\n|------|--------|-------------|\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ExtractContractRoutes(aiPath, ideaPath); err == nil || !strings.Contains(err.Error(), "contains no API routes") {
+	if _, err := ExtractContractRoutes(aiPath, ideaPath); err == nil || !strings.Contains(err.Error(), "contains no API and INTERNAL routes") {
 		t.Fatalf("empty API inventory error = %v, want an empty-inventory error", err)
 	}
 	if _, err := ExtractContractPageRoutes(aiPath, ideaPath); err == nil || !strings.Contains(err.Error(), "contains no PAGE routes") {
@@ -197,6 +201,10 @@ func assertRoutesMatchContract(t *testing.T, class string, contract, registered 
 	var uncovered []Route
 	for _, route := range registered {
 		covered := false
+		if class == "API/INTERNAL" && strings.HasPrefix(route.Path, "/debug/pprof") {
+			// AI.md requires pprof but its methodless endpoint table declares no route methods.
+			covered = true
+		}
 		for _, prefix := range prefixes {
 			if routePathMatchesPrefix(route.Path, strings.TrimSuffix(prefix.Path, "*")) {
 				covered = true
@@ -222,8 +230,8 @@ func routePathMatchesPrefix(path, prefix string) bool {
 	return path == prefix || strings.HasPrefix(path, prefix+"/")
 }
 
-// ExtractContractRoutes returns API-class routes from the AI.md template
-// inventory and the project's IDEA.md API inventory.
+// ExtractContractRoutes returns API and INTERNAL routes from the AI.md
+// template inventory and the project's IDEA.md API inventory.
 func ExtractContractRoutes(aiPath, ideaPath string) ([]Route, error) {
 	return extractRouteContract(aiPath, ideaPath, routeClassAPI)
 }
@@ -272,7 +280,20 @@ func extractRouteContract(aiPath, ideaPath string, class routeClass) ([]Route, e
 		} else if !contractHTTPMethods[method] {
 			return fmt.Errorf("unsupported route method %q for %s", method, path)
 		}
-		contract[method+" "+path] = Route{Method: method, Path: path}
+		paths := []string{path}
+		if class == routeClassPage && strings.Contains(path, "/security/auth/") && strings.Contains(path, "{kind}") {
+			paths = []string{
+				strings.ReplaceAll(path, "{kind}", "oidc"),
+				strings.ReplaceAll(path, "{kind}", "ldap"),
+				strings.ReplaceAll(path, "{kind}", "saml"),
+			}
+		}
+		for _, expandedPath := range paths {
+			contract[method+" "+expandedPath] = Route{Method: method, Path: expandedPath}
+			if class == routeClassPage && method == "GET" {
+				contract["HEAD "+expandedPath] = Route{Method: "HEAD", Path: expandedPath}
+			}
+		}
 		return nil
 	}
 	templateRoutes, err := parseTemplateRouteInventory(string(aiData), string(ideaData), string(specData), class)
@@ -327,7 +348,7 @@ func routeClassName(class routeClass) string {
 	if class == routeClassPage {
 		return "PAGE"
 	}
-	return "API"
+	return "API and INTERNAL"
 }
 
 var contractHTTPMethods = map[string]bool{
@@ -345,22 +366,42 @@ func routeBelongsToClass(path string, class routeClass) bool {
 	api := contractAPIPathPattern.MatchString(path) || path == "/mcp"
 	internal := isInternalContractRoute(path)
 	if class == routeClassAPI {
-		return api || internal && strings.HasPrefix(path, "/api/")
+		return api || internal
 	}
 	return !api && !internal
 }
 
-func TestLocaleAssetRouteIsNotAPageRoute(t *testing.T) {
+func contractPathHasSegment(path, segment string) bool {
+	for _, candidate := range strings.Split(path, "/") {
+		if candidate == segment {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRouteInventoryClassifiesInternalAndStaticRoutes(t *testing.T) {
 	if routeBelongsToClass("/locales/{lang}.json", routeClassPage) {
 		t.Fatal("locale asset route was classified as a page")
 	}
 	if routeBelongsToClass("/locales/{lang}.json", routeClassAPI) {
 		t.Fatal("locale asset route was classified as an API route")
 	}
+	for _, path := range []string{"/debug/routes", "/metrics", "/api/{api_version}/server/metrics/prometheus"} {
+		if !routeBelongsToClass(path, routeClassAPI) {
+			t.Errorf("internal route %q was omitted from the route inventory", path)
+		}
+		if routeBelongsToClass(path, routeClassPage) {
+			t.Errorf("internal route %q was classified as a PAGE route", path)
+		}
+	}
 }
 
 func isInternalContractRoute(path string) bool {
 	path = normalizeContractPath(path)
+	if path == "/server/auth/oidc/{provider}/backchannel-logout" {
+		return true
+	}
 	if path == "/debug" || strings.HasPrefix(path, "/debug/") || path == "/internal" || strings.HasPrefix(path, "/internal/") {
 		return true
 	}
@@ -422,6 +463,9 @@ func parseTemplateRouteInventory(aiData, ideaData, specData string, class routeC
 		enabledParts[part] = regexp.MustCompile(fmt.Sprintf(`(?im)^\s*PART\s+%d\s*:\s*(REQUIRED|ENABLED)\b`, part)).MatchString(ideaData + "\n" + specData)
 	}
 	agentEnabled := regexp.MustCompile(`(?im)^\s*Component:\s*agent\s*$`).MatchString(ideaData)
+	if agentEnabled {
+		enabledParts[33] = true
+	}
 	baseRoutes := extractScopedAgentBaseRoutes(aiData, enabledParts, agentEnabled)
 	lines := strings.Split(aiData, "\n")
 	var routes []Route
@@ -460,7 +504,8 @@ func parseTemplateRouteInventory(aiData, ideaData, specData string, class routeC
 			end++
 		}
 		table := lines[index:end]
-		tableRoutes, parsed, err := parseTemplateRouteTable(table, strings.Join(headingStack, " ")+" "+previousText, ideaData, enabledParts, agentEnabled, baseRoutes, class)
+		context := strings.Join(headingStack, " ") + " " + previousText
+		tableRoutes, parsed, err := parseTemplateRouteTable(table, context, context, ideaData, enabledParts, agentEnabled, baseRoutes, class)
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", index+1, err)
 		}
@@ -473,12 +518,12 @@ func parseTemplateRouteInventory(aiData, ideaData, specData string, class routeC
 	return routes, nil
 }
 
-func parseTemplateRouteTable(table []string, context, ideaData string, enabledParts map[int]bool, agentEnabled bool, baseRoutes []string, class routeClass) ([]Route, bool, error) {
+func parseTemplateRouteTable(table []string, context, optionalContext, ideaData string, enabledParts map[int]bool, agentEnabled bool, baseRoutes []string, class routeClass) ([]Route, bool, error) {
 	if len(table) < 2 {
 		return nil, false, nil
 	}
 	contextLower := strings.ToLower(context)
-	if isIllustrativeContext(contextLower) || isDisabledOptionalContext(contextLower, ideaData, enabledParts, agentEnabled) {
+	if isIllustrativeContext(contextLower) || isDisabledOptionalContext(strings.ToLower(optionalContext), ideaData, enabledParts, agentEnabled) {
 		return nil, false, nil
 	}
 	header := markdownCells(strings.TrimSpace(table[0]))
@@ -506,6 +551,9 @@ func parseTemplateRouteTable(table []string, context, ideaData string, enabledPa
 		if isMarkdownHeaderSeparator(cells) || pathIndex >= len(cells) {
 			continue
 		}
+		if declaredFeature := regexp.MustCompile(`(?i)([a-z][a-z0-9_]+)\s+is\s+declared\s+in\s+IDEA\.md`).FindStringSubmatch(strings.Join(cells, " ")); len(declaredFeature) == 2 && !strings.Contains(strings.ToLower(ideaData), strings.ToLower(declaredFeature[1])) {
+			continue
+		}
 		var path string
 		var methods []string
 		if webAction {
@@ -529,7 +577,24 @@ func parseTemplateRouteTable(table []string, context, ideaData string, enabledPa
 				methods = []string{"GET", "HEAD"}
 			}
 		}
-		if path == "" || !routeBelongsToClass(path, class) {
+		if path == "" {
+			continue
+		}
+		classMatch := false
+		for _, candidate := range expandOptionalRouteSegments(path) {
+			if routeBelongsToClass(candidate, class) {
+				classMatch = true
+				break
+			}
+		}
+		if !classMatch {
+			continue
+		}
+		rowText := strings.ToLower(strings.Join(cells, " "))
+		if !agentEnabled && contractPathHasSegment(path, "agents") {
+			continue
+		}
+		if strings.Contains(rowText, "when billing is enabled") && !strings.Contains(strings.ToLower(ideaData), "billing") {
 			continue
 		}
 		paths := []string{path}
@@ -579,7 +644,7 @@ func isDisabledOptionalContext(context, ideaData string, enabledParts map[int]bo
 	if !strings.Contains(context, "optional") {
 		return false
 	}
-	partPattern := regexp.MustCompile(`(?i)part\s+(\d+)`)
+	partPattern := regexp.MustCompile(`(?i)part\s+(3[3-6])\b`)
 	for _, match := range partPattern.FindAllStringSubmatch(context, -1) {
 		if len(match) != 2 {
 			continue
@@ -828,6 +893,10 @@ func TestHealthCheck(t *testing.T) {
 }
 
 func TestGetOpenAPIJSONServesGeneratedDocument(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(&config.AppConfig{Users: config.UsersConfig{Enabled: false}})
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
 	router := chi.NewRouter()
 	router.Get("/openapi.json", GetOpenAPIJSON())
 
@@ -842,12 +911,98 @@ func TestGetOpenAPIJSONServesGeneratedDocument(t *testing.T) {
 	if got := w.Header().Get("Content-Type"); !strings.HasPrefix(got, "application/json") {
 		t.Fatalf("Content-Type = %q, want application/json", got)
 	}
+	if got := w.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Errorf("Cache-Control = %q, want private, no-store", got)
+	}
 	var document map[string]interface{}
 	if err := json.Unmarshal(w.Body.Bytes(), &document); err != nil {
 		t.Fatalf("generated OpenAPI document is invalid JSON: %v", err)
 	}
 	if document["openapi"] != "3.0.3" {
 		t.Errorf("OpenAPI version = %v, want 3.0.3", document["openapi"])
+	}
+	paths, ok := document["paths"].(map[string]interface{})
+	if !ok {
+		t.Fatal("OpenAPI paths is not an object")
+	}
+	if _, exists := paths["/api/{api_version}/server/{admin_path}/settings/all"]; exists {
+		t.Fatal("public OpenAPI exposed an operator-only settings route")
+	}
+	if _, exists := paths["/api/{api_version}/server/healthz"]; !exists {
+		t.Fatal("public OpenAPI omitted the listed health route")
+	}
+	for _, path := range []string{
+		"/api/{api_version}/server/auth/register",
+		"/api/{api_version}/server/auth/verify",
+		"/api/{api_version}/server/auth/activate/{token}",
+		"/api/{api_version}/server/auth/invite/user/{token}",
+	} {
+		if _, exists := paths[path]; exists {
+			t.Errorf("OpenAPI path %q remains published while multi-user mode is disabled", path)
+		}
+	}
+	config.SetGlobalConfig(&config.AppConfig{Users: config.UsersConfig{Enabled: true}})
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest("GET", "/openapi.json", nil))
+	if err := json.Unmarshal(w.Body.Bytes(), &document); err != nil {
+		t.Fatalf("enabled OpenAPI document is invalid JSON: %v", err)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Errorf("enabled Cache-Control = %q, want private, no-store", got)
+	}
+	paths, ok = document["paths"].(map[string]interface{})
+	if !ok {
+		t.Fatal("enabled OpenAPI paths is not an object")
+	}
+	if _, exists := paths["/api/{api_version}/server/{admin_path}/settings/all"]; exists {
+		t.Fatal("public OpenAPI exposed an operator-only settings route while multi-user mode is enabled")
+	}
+	for _, path := range []string{
+		"/api/{api_version}/server/auth/register",
+		"/api/{api_version}/server/auth/verify",
+		"/api/{api_version}/server/auth/activate/{token}",
+		"/api/{api_version}/server/auth/invite/user/{token}",
+	} {
+		operations, exists := paths[path].(map[string]interface{})
+		if !exists {
+			t.Errorf("OpenAPI path %q is missing while multi-user mode is enabled", path)
+			continue
+		}
+		for method, rawOperation := range operations {
+			operation, ok := rawOperation.(map[string]interface{})
+			if !ok || operation["x-mounted-when"] != "multi-user enabled" {
+				t.Errorf("OpenAPI operation %s %q has x-mounted-when=%v, want multi-user enabled", method, path, operation["x-mounted-when"])
+			}
+		}
+	}
+	inviteOperations := paths["/api/{api_version}/server/auth/invite/user/{token}"].(map[string]interface{})
+	invitePost := inviteOperations["post"].(map[string]interface{})
+	if _, protected := invitePost["security"]; protected {
+		t.Fatal("public user invite acceptance must not require Bearer authentication")
+	}
+	if invitePost["description"] == "API operation registered by the wthr server." {
+		t.Fatal("user invite acceptance OpenAPI description is stale")
+	}
+	activationOperations := paths["/api/{api_version}/server/auth/activate/{token}"].(map[string]interface{})
+	activationPost := activationOperations["post"].(map[string]interface{})
+	if _, protected := activationPost["security"]; protected {
+		t.Fatal("public account activation must not require Bearer authentication")
+	}
+	if activationPost["description"] == "API operation registered by the wthr server." {
+		t.Fatal("account activation OpenAPI description is stale")
+	}
+	for _, path := range []string{
+		"/api/{api_version}/server/{admin_path}/users",
+		"/api/{api_version}/server/{admin_path}/users/{id}",
+		"/api/{api_version}/server/{admin_path}/roles",
+		"/api/{api_version}/server/{admin_path}/roles/{id}",
+		"/api/{api_version}/server/{admin_path}/users/invites",
+		"/api/{api_version}/server/{admin_path}/users/invites/{id}",
+		"/api/{api_version}/server/{admin_path}/moderation/users/{id}",
+	} {
+		if _, exists := paths[path]; exists {
+			t.Errorf("public OpenAPI exposed an administrator route: %s", path)
+		}
 	}
 }
 
@@ -915,32 +1070,55 @@ func TestGetSwaggerUI(t *testing.T) {
 	})
 }
 
-func TestRegisterRoutes(t *testing.T) {
-	router := chi.NewRouter()
-	RegisterRoutes(router)
+func TestGetSwaggerUIUsesRequestLanguageAndDirection(t *testing.T) {
+	request := httptest.NewRequest("GET", "/openapi/index.html", nil)
+	request = request.WithContext(reqctx.SetValue(context.Background(), "lang", "ar"))
+	response := httptest.NewRecorder()
+	GetSwaggerUI()(response, request)
 
-	var hasOpenAPI, hasOpenAPIWildcard bool
-	err := chi.Walk(router, func(method string, route string, handler http.Handler, middlewares ...func(http.Handler) http.Handler) error {
-		if method != "GET" {
-			return nil
-		}
-		switch route {
-		case "/openapi":
-			hasOpenAPI = true
-		case "/openapi/*":
-			hasOpenAPIWildcard = true
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("chi.Walk failed: %v", err)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GetSwaggerUI status = %d, want %d", response.Code, http.StatusOK)
 	}
+	for _, expected := range []string{`<html lang="ar" dir="rtl">`, "wthr توثيق API"} {
+		if !strings.Contains(response.Body.String(), expected) {
+			t.Errorf("Swagger UI response does not contain %q", expected)
+		}
+	}
+}
 
-	if !hasOpenAPI {
-		t.Error("expected a GET route registered at /openapi")
+func TestGetOpenAPIJSONTranslatesDescriptionsForRequestLanguage(t *testing.T) {
+	request := httptest.NewRequest("GET", "/api/v1/server/swagger", nil)
+	request = request.WithContext(reqctx.SetValue(context.Background(), "lang", "es"))
+	response := httptest.NewRecorder()
+	GetOpenAPIJSON()(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GetOpenAPIJSON status = %d, want %d", response.Code, http.StatusOK)
 	}
-	if !hasOpenAPIWildcard {
-		t.Error("expected a GET route registered at /openapi/*")
+	var document map[string]interface{}
+	if err := json.Unmarshal(response.Body.Bytes(), &document); err != nil {
+		t.Fatalf("decode localized OpenAPI response: %v", err)
+	}
+	info := document["info"].(map[string]interface{})
+	if got := info["description"].(string); got == "Weather forecasts, severe weather alerts, earthquakes, tropical storms, astronomy, locations and account operations." || strings.HasPrefix(got, "swagger.generated.") {
+		t.Errorf("OpenAPI description was not translated: %q", got)
+	}
+}
+
+func TestSwaggerRoutesAreInCanonicalCatalog(t *testing.T) {
+	wanted := map[string]string{
+		"swagger.api":       "/api/{api_version}/server/swagger",
+		"swagger.api.alias": "/api/swagger",
+	}
+	for _, definition := range serverroute.Catalog() {
+		if path, exists := wanted[definition.Key]; exists {
+			if definition.Route.Method != http.MethodGet || definition.Route.Path != path {
+				t.Fatalf("%s route = %s %s, want GET %s", definition.Key, definition.Route.Method, definition.Route.Path, path)
+			}
+			delete(wanted, definition.Key)
+		}
+	}
+	if len(wanted) != 0 {
+		t.Fatalf("Swagger route definitions missing from RouteRegistry catalog: %v", wanted)
 	}
 }
 

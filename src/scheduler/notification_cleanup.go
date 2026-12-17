@@ -25,7 +25,7 @@ func NewNotificationCleaner(notificationService *service.NotificationService) *N
 	}
 }
 
-// maxNotificationsPerRecipient is AI.md PART 18's per-user/per-admin cap on
+// maxNotificationsPerRecipient is AI.md requirements's per-user/per-admin cap on
 // retained WebUI notifications.
 const maxNotificationsPerRecipient = 100
 const notificationCleanupBatchSize = 500
@@ -38,7 +38,7 @@ const (
 )
 
 // CleanupExpiredNotifications removes expired notifications (>30 days old)
-// AI.md PART 18: notifications are retained for 30 days
+// AI.md requirements: notifications are retained for 30 days
 func (nc *NotificationCleaner) CleanupExpiredNotifications() error {
 	schedulerLogf("DEBUG: Starting expired notification cleanup...")
 	startTime := time.Now()
@@ -71,7 +71,7 @@ func (nc *NotificationCleaner) CleanupExpiredNotifications() error {
 }
 
 // EnforceLimits trims every user's and admin's notification list down to the
-// 100 most recent entries. AI.md PART 18 caps retained notifications per
+// 100 most recent entries. AI.md requirements caps retained notifications per
 // recipient; per-recipient enforcement on write can be missed by direct
 // inserts, so this task re-applies the cap across the whole table.
 func (nc *NotificationCleaner) EnforceLimits() error {
@@ -181,7 +181,7 @@ func enforceRecipientLimits(db *database.Store, table, recipientColumn string) (
 }
 
 // ScheduleNotificationCleanup registers the daily expired-notification cleanup
-// with the built-in scheduler. AI.md PART 19 forbids any other scheduling
+// with the built-in scheduler. AI.md requirements forbids any other scheduling
 // mechanism, so this task gets the same persistence, cluster locking, catch-up,
 // retry, and admin visibility as every other task.
 func (s *Scheduler) ScheduleNotificationCleanup(cleaner *NotificationCleaner, targetTime string) {

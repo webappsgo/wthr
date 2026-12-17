@@ -1,10 +1,5 @@
-{{define "page/oidc_redirect.tmpl"}}
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "header" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-md">
     <div class="auth-container">
         <div class="auth-card">
@@ -13,20 +8,16 @@
             {{if .error}}
             <div class="alert alert-error">{{.error}}</div>
             <div class="auth-links">
-                <a href="/server/auth/login" class="auth-link">{{t .server.Lang "oidc.back_to_login_link"}}</a>
+                <a href="{{path "/server/auth/login"}}" class="auth-link">{{t .server.Lang "oidc.back_to_login_link"}}</a>
             </div>
             {{else}}
             <p>{{t .server.Lang "oidc.redirect_redirecting"}}</p>
             <div class="auth-links">
-                <a href="/server/auth/login" class="auth-link">{{t .server.Lang "oidc.redirect_cancel_link"}}</a>
+                <a href="{{path "/server/auth/login"}}" class="auth-link">{{t .server.Lang "oidc.redirect_cancel_link"}}</a>
             </div>
             {{end}}
         </div>
     </div>
   </div>
-</main>
-
-{{template "nav-panel" .}}
-{{template "footer" .}}
 
 {{end}}

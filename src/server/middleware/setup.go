@@ -5,7 +5,6 @@ import (
 	"html/template"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/webappsgo/wthr/src/common/i18n"
 	"github.com/webappsgo/wthr/src/config"
@@ -22,6 +21,7 @@ import (
 // call SetHTMLTemplates once at startup with the loaded page/*.tmpl and
 // admin/*.tmpl set, mirroring what router.SetHTMLTemplate(...) did.
 var htmlTemplates *template.Template
+var htmlTemplateRenderer func(http.ResponseWriter, *http.Request, int, string, map[string]interface{})
 
 // SetHTMLTemplates registers the page-template set this middleware renders
 // from. Must be called during server bootstrap before SetupTokenRequired
@@ -30,11 +30,25 @@ func SetHTMLTemplates(t *template.Template) {
 	htmlTemplates = t
 }
 
+// SetHTMLTemplateRenderer registers the request-aware page renderer used by
+// setup middleware when each route must be parsed with its own page template.
+func SetHTMLTemplateRenderer(renderer func(http.ResponseWriter, *http.Request, int, string, map[string]interface{})) {
+	htmlTemplateRenderer = renderer
+}
+
 // renderHTML renders the named template from htmlTemplates, mirroring
 // gin.Context.HTML(status, name, data). If no template set has been
 // registered (e.g. a test that never called SetHTMLTemplates), it falls
 // back to writing the status code with no body rather than panicking.
-func renderHTML(w http.ResponseWriter, status int, name string, data interface{}) {
+func renderHTML(w http.ResponseWriter, r *http.Request, status int, name string, data interface{}) {
+	if htmlTemplateRenderer != nil {
+		values, ok := data.(map[string]interface{})
+		if !ok {
+			values = map[string]interface{}{}
+		}
+		htmlTemplateRenderer(w, r, status, name, values)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	if htmlTemplates == nil {
@@ -44,7 +58,7 @@ func renderHTML(w http.ResponseWriter, status int, name string, data interface{}
 }
 
 // requestLang returns the language the shared i18n middleware resolved for
-// this request, defaulting to English when it did not run (AI.md PART 31).
+// this request, defaulting to English when it did not run (AI.md requirements).
 func requestLang(r *http.Request) string {
 	value, ok := reqctx.GetValue(r.Context(), "lang")
 	if !ok {
@@ -60,7 +74,7 @@ func requestLang(r *http.Request) string {
 // setupTranslate resolves a translation key for the active request language.
 // The shared i18n middleware stores the resolved language on the request
 // context for every route, so the setup pages get the same fallback chain as
-// the rest of the app (AI.md PART 31). A missing global instance falls back
+// the rest of the app (AI.md requirements). A missing global instance falls back
 // to the key itself rather than failing the response.
 func setupTranslate(r *http.Request, key string) string {
 	instance := i18n.GetGlobalI18n()
@@ -70,12 +84,35 @@ func setupTranslate(r *http.Request, key string) string {
 	return instance.T(requestLang(r), key)
 }
 
+// SetupPending derives setup mode from the setup-token file and active primary
+// administrator state. Setup has no independent completion flag.
+func SetupPending() (bool, error) {
+	activePrimary, err := activePrimaryAdminExists()
+	if err != nil {
+		return false, err
+	}
+	return !activePrimary && util.SetupTokenExists(paths.GetConfigDir()), nil
+}
+
+func activePrimaryAdminExists() (bool, error) {
+	var count int
+	if err := database.QueryRowContext(context.Background(), database.GetUsersStore(), database.TimeoutSimpleSelect,
+		`SELECT COUNT(*) FROM admins WHERE is_super_admin = 1 AND is_active = 1`).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 // SetupTokenRequired shows setup token entry form at /server/administration when no admin exists
 // AI.md: User navigates to /server/administration → User enters setup token → Redirect to /server/{admin_path}/setup
 // AI.md: Admin panel (/server/administration) - YES (requires setup token) - accessible before setup
 func SetupTokenRequired(cfg *config.AppConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if IsMaintenanceDashboardRequest(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			reqPath := r.URL.Path
 			adminPath := "/server/" + cfg.GetAdminPath()
 
@@ -92,16 +129,12 @@ func SetupTokenRequired(cfg *config.AppConfig) func(http.Handler) http.Handler {
 				return
 			}
 
-			// Check if any admin exists
-			var count int
-			err := database.QueryRowContext(context.Background(), database.GetUsersStore(), database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM admins").Scan(&count)
+			activePrimary, err := activePrimaryAdminExists()
 			if err != nil {
-				next.ServeHTTP(w, r)
+				writeAPIError(w, http.StatusInternalServerError, "DATABASE_ERROR", "Could not determine setup state")
 				return
 			}
-
-			// If admin exists, setup is complete - use normal auth flow
-			if count > 0 {
+			if activePrimary {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -110,24 +143,17 @@ func SetupTokenRequired(cfg *config.AppConfig) func(http.Handler) http.Handler {
 			configDir := paths.GetConfigDir()
 			if !util.SetupTokenExists(configDir) {
 				// No setup token file - setup was somehow skipped, show error
-				renderHTML(w, http.StatusServiceUnavailable, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
+				renderHTML(w, r, http.StatusServiceUnavailable, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
 					"error":   setupTranslate(r, "errors.setup.incomplete"),
 					"message": setupTranslate(r, "errors.setup.restart_required"),
 				}))
 				return
 			}
 
-			// Check if user has valid setup token cookie
-			if setupTokenVerified(r, cfg) {
-				// Token verified - redirect to setup wizard to create admin account
-				http.Redirect(w, r, setupPath, http.StatusFound)
-				return
-			}
-
-			// No admin, setup token exists, no verified cookie. The setup-token
+			// No active primary admin, setup token exists. The setup-token
 			// form only exists at the admin root, so any other admin sub-path
 			// redirects there instead of rendering the form at a URL the
-			// wizard does not own (AI.md PART 17: admin panel reachable only
+			// wizard does not own (AI.md requirements: admin panel reachable only
 			// by typing the URL directly; PART 29: unauthenticated admin
 			// access must redirect, never serve 200).
 			if reqPath != adminPath {
@@ -135,7 +161,7 @@ func SetupTokenRequired(cfg *config.AppConfig) func(http.Handler) http.Handler {
 				return
 			}
 
-			// No admin, setup token exists, no verified cookie - show token entry form at /admin
+			// No active primary admin, setup token exists - show token entry form at /admin
 			// AI.md: Step 2: User navigates to /admin → Step 3: User enters setup token
 			title := "Weather"
 			cfgLoaded, _ := config.CurrentConfig()
@@ -143,7 +169,7 @@ func SetupTokenRequired(cfg *config.AppConfig) func(http.Handler) http.Handler {
 				title = cfgLoaded.Server.Branding.Title
 			}
 
-			renderHTML(w, http.StatusOK, "admin/setup_token.tmpl", map[string]interface{}{
+			renderHTML(w, r, http.StatusOK, "admin/setup_token.tmpl", map[string]interface{}{
 				"title":      title + " - " + setupTranslate(r, "admin.setup_token.page_title"),
 				"lang":       requestLang(r),
 				"admin_path": adminPath,
@@ -160,22 +186,13 @@ func SetupTokenRequired(cfg *config.AppConfig) func(http.Handler) http.Handler {
 func BlockSetupAfterComplete(cfg *config.AppConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Check if any admin exists - setup is complete when admin exists
-			var count int
-			err := database.QueryRowContext(context.Background(), database.GetUsersStore(), database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM admins").Scan(&count)
-			if err == nil && count > 0 {
-				// Admin exists - setup complete, redirect to admin dashboard
-				adminPath := "/server/" + cfg.GetAdminPath()
-				http.Redirect(w, r, adminPath+"/dashboard", http.StatusFound)
+			pending, err := SetupPending()
+			if err != nil {
+				writeAPIError(w, http.StatusInternalServerError, "DATABASE_ERROR", "Could not determine setup state")
 				return
 			}
-
-			// Check if setup token file still exists
-			configDir := paths.GetConfigDir()
-			if !util.SetupTokenExists(configDir) {
-				// No setup token file and no admin - should not happen
-				adminPath := "/server/" + cfg.GetAdminPath()
-				http.Redirect(w, r, adminPath, http.StatusFound)
+			if !pending {
+				http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
 				return
 			}
 
@@ -184,58 +201,25 @@ func BlockSetupAfterComplete(cfg *config.AppConfig) func(http.Handler) http.Hand
 	}
 }
 
-// RequireSetupTokenVerified ensures the setup token has been verified before accessing setup wizard
-// AI.md: Step 3: User enters setup token → Step 4: Redirect to /server/{admin_path}/setup
+// RequireSetupTokenVerified leaves credential checks to each setup action.
+// Setup pages carry the setup token in each form; setup API calls use Bearer.
 func RequireSetupTokenVerified(cfg *config.AppConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// The cookie value is an HMAC-signed proof (util.SignSetupProof),
-			// not a literal "true" — a client cannot reach the wizard by
-			// setting the cookie itself.
-			if !setupTokenVerified(r, cfg) {
-				// No verified token - redirect to /server/administration to enter token
-				adminPath := "/server/" + cfg.GetAdminPath()
-				http.Redirect(w, r, adminPath, http.StatusFound)
-				return
-			}
-
-			next.ServeHTTP(w, r)
-		})
+		return next
 	}
-}
-
-// setupTokenVerified reports whether the request carries a setup_token_verified
-// cookie that was signed under the configured encryption key and has not
-// expired. It fails closed when the key is missing or the value is malformed.
-func setupTokenVerified(r *http.Request, cfg *config.AppConfig) bool {
-	if cfg == nil {
-		return false
-	}
-
-	cookie, err := r.Cookie("setup_token_verified")
-	if err != nil {
-		return false
-	}
-
-	return util.VerifySetupProof(cfg.Server.Security.EncryptionKey, cookie.Value, time.Now())
 }
 
 // BlockSetupAfterAdminExists blocks access to admin setup if admin account already exists
 func BlockSetupAfterAdminExists(cfg *config.AppConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Check if admin exists in admins
-			var count int
-			err := database.QueryRowContext(context.Background(), database.GetUsersStore(), database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM admins").Scan(&count)
+			activePrimary, err := activePrimaryAdminExists()
 			if err != nil {
-				writeAPIError(w, http.StatusInternalServerError, "SERVER_ERROR", "Internal server error")
+				writeAPIError(w, http.StatusInternalServerError, "DATABASE_ERROR", "Could not determine setup state")
 				return
 			}
-
-			// If admin exists, redirect to admin dashboard
-			if count > 0 {
-				adminPath := "/server/" + cfg.GetAdminPath()
-				http.Redirect(w, r, adminPath+"/dashboard", http.StatusFound)
+			if activePrimary {
+				http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
 				return
 			}
 

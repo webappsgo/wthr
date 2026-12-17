@@ -1,0 +1,49 @@
+{{define "content"}}
+{{- $lang := .lang -}}
+{{- $ap := .admin_path -}}
+<header class="page-header">
+  <h1 class="page-title">{{t $lang "admin.web.security_heading"}}</h1>
+  <p class="page-lead">{{t $lang "admin.web.security_desc"}}</p>
+</header>
+{{template "flash" .}}
+{{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+<section class="section-card" aria-labelledby="security-settings-heading">
+  <h2 id="security-settings-heading" class="section-card-title">{{t $lang "admin.web.security_heading"}}</h2>
+  <p class="alert alert-info" role="status">
+    <strong>{{t $lang "admin.web.current_url_label"}}</strong>
+    <a href="{{path "/.well-known/security.txt"}}" target="_blank" rel="noopener">/.well-known/security.txt</a>
+    <br>{{t $lang "admin.web.security_url_note"}}
+  </p>
+  <form class="stack" method="post" action="{{path (printf "%s/web/security" $ap)}}">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <div class="form-group">
+      <label for="security-email" class="form-group-label">{{t $lang "admin.web.security_contact_label"}}</label>
+      <input class="input" id="security-email" type="email" name="security_email" value="{{.SecurityEmail}}" autocomplete="email" aria-describedby="security-email-help">
+      <small class="form-text form-group-help" id="security-email-help">{{t $lang "admin.web.security_contact_help"}}</small>
+    </div>
+    <div class="form-group">
+      <label for="security-report-url" class="form-group-label">{{t $lang "admin.web.report_url_label"}}</label>
+      <input class="input" id="security-report-url" type="url" name="report_url" value="{{.SecurityReportURL}}" autocomplete="url" aria-describedby="security-report-url-help">
+      <small class="form-text form-group-help" id="security-report-url-help">{{t $lang "admin.web.report_url_help"}}</small>
+    </div>
+    <div class="form-group">
+      <label for="security-expires" class="form-group-label">{{t $lang "admin.web.security_expires_label"}}</label>
+      <input class="input" id="security-expires" type="date" name="expires" value="{{printf "%.10s" .SecurityExpires}}" aria-describedby="security-expires-help">
+      <small class="form-text form-group-help" id="security-expires-help">{{t $lang "admin.web.security_expires_help"}}</small>
+    </div>
+    <div class="form-group">
+      <label for="security-keyservers" class="form-group-label">{{t $lang "admin.web.keyservers_label"}}</label>
+      <textarea class="input" id="security-keyservers" name="keyservers" rows="4" spellcheck="false" aria-describedby="security-keyservers-help">{{.SecurityKeyservers}}</textarea>
+      <small class="form-text form-group-help" id="security-keyservers-help">{{t $lang "admin.web.keyservers_help"}}</small>
+    </div>
+    <div class="form-group">
+      <label for="security-preview" class="form-group-label">{{t $lang "admin.web.preview_action"}}</label>
+      <textarea class="input" id="security-preview" rows="12" readonly spellcheck="false">{{.SecurityPreview}}</textarea>
+    </div>
+    <div class="form-actions">
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.web.save_security_action"}}</button>
+      <a class="btn btn-secondary" href="{{path (printf "%s/web" $ap)}}">{{t $lang "admin.web.title"}}</a>
+    </div>
+  </form>
+</section>
+{{end}}

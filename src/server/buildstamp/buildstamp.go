@@ -1,5 +1,5 @@
 // Package buildstamp holds the running build's public asset stamp,
-// {project_version}-{short_commit} (AI.md PART 9 Asset Version-Busting).
+// {project_version}-{short_commit} (AI.md requirements Asset Version-Busting).
 package buildstamp
 
 import (

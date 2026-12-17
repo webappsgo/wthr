@@ -1,9 +1,9 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/config"
@@ -15,6 +15,10 @@ import (
 var rolePermissionOptions = []string{"read", "write", "delete", "moderate"}
 
 func ShowAdminRolesPage(w http.ResponseWriter, r *http.Request) {
+	renderAdminRolesPage(w, r, http.StatusOK, "")
+}
+
+func renderAdminRolesPage(w http.ResponseWriter, r *http.Request, status int, errorKey string) {
 	roles, err := adminRoleModelForPage().List()
 	if err != nil {
 		renderRolePageError(w, r, http.StatusInternalServerError)
@@ -22,14 +26,22 @@ func ShowAdminRolesPage(w http.ResponseWriter, r *http.Request) {
 	}
 	defaultRole, _, _ := config.ReadSetting("server.users.roles.default")
 	defaultName, _ := defaultRole.(string)
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_roles.tmpl", AdminTemplateData(r, map[string]interface{}{
+	data := map[string]interface{}{
 		"title": Translate(r, "admin.roles.title"), "page": "server-roles", "roles": roles,
 		"default_role": defaultName, "permissions": rolePermissionOptions,
 		"flash": TakeFlash(w, r),
-	}))
+	}
+	if errorKey != "" {
+		data["form_error"] = Translate(r, errorKey)
+	}
+	middleware.RenderHTML(w, r, status, "admin/admin_roles.tmpl", AdminTemplateData(r, data))
 }
 
 func ShowAdminRoleDetailPage(w http.ResponseWriter, r *http.Request) {
+	renderAdminRoleDetailPage(w, r, http.StatusOK, "")
+}
+
+func renderAdminRoleDetailPage(w http.ResponseWriter, r *http.Request, status int, errorKey string) {
 	id, err := rolePageID(r)
 	if err != nil {
 		renderRolePageError(w, r, http.StatusNotFound)
@@ -50,11 +62,15 @@ func ShowAdminRoleDetailPage(w http.ResponseWriter, r *http.Request) {
 	for _, permission := range role.Permissions {
 		permissionState[permission] = true
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_role_detail.tmpl", AdminTemplateData(r, map[string]interface{}{
+	data := map[string]interface{}{
 		"title": role.Name, "page": "server-roles", "role": role,
 		"roles": roles, "permissions": rolePermissionOptions, "role_permissions": permissionState,
 		"flash": TakeFlash(w, r),
-	}))
+	}
+	if errorKey != "" {
+		data["form_error"] = Translate(r, errorKey)
+	}
+	middleware.RenderHTML(w, r, status, "admin/admin_role_detail.tmpl", AdminTemplateData(r, data))
 }
 
 func adminRoleModelForPage() *model.RoleModel {
@@ -86,7 +102,7 @@ func CreateAdminRoleForm(w http.ResponseWriter, r *http.Request) {
 
 func UpdateAdminRoleForm(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		saveRoleFormResult(w, r, err, "/users/roles")
+		renderAdminRoleDetailPage(w, r, http.StatusBadRequest, "errors.invalid_request")
 		return
 	}
 	id, err := rolePageID(r)
@@ -102,7 +118,7 @@ func UpdateAdminRoleForm(w http.ResponseWriter, r *http.Request) {
 
 func DeleteAdminRoleForm(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		saveRoleFormResult(w, r, err, "/users/roles")
+		renderAdminRoleDetailPage(w, r, http.StatusBadRequest, "errors.invalid_request")
 		return
 	}
 	id, err := rolePageID(r)
@@ -129,7 +145,21 @@ func DeleteAdminRoleForm(w http.ResponseWriter, r *http.Request) {
 
 func saveRoleFormResult(w http.ResponseWriter, r *http.Request, err error, returnPath string) {
 	if err != nil {
-		redirectAdminForm(w, r, adminPagePath(r, strings.TrimRight(returnPath, "/")), "flash.settings_saved", "flash.settings_save_failed", err)
+		status := http.StatusUnprocessableEntity
+		if errors.Is(err, model.ErrRoleConflict) {
+			status = http.StatusConflict
+		}
+		if errors.Is(err, model.ErrBuiltinRole) || errors.Is(err, model.ErrDefaultRole) {
+			status = http.StatusForbidden
+		}
+		if errors.Is(err, model.ErrRoleNotFound) {
+			status = http.StatusNotFound
+		}
+		if returnPath == "/users/roles" {
+			renderAdminRolesPage(w, r, status, "flash.settings_save_failed")
+			return
+		}
+		renderAdminRoleDetailPage(w, r, status, "flash.settings_save_failed")
 	}
 }
 

@@ -1,6 +1,7 @@
 package banner
 
 import (
+	"net"
 	"strings"
 
 	common "github.com/webappsgo/wthr/src/common/banner"
@@ -14,11 +15,15 @@ type ServerBannerInfo struct {
 	AppMode         string
 	StartupDatetime string
 	URLs            []string
+	Listeners       []string
 	OnionURL        string
 	I2PURL          string
 	SMTPAddress     string
 	AdminToken      string
 	SetupURL        string
+	RunUser         string
+	RunGroup        string
+	GlobalIP        string
 	Lang            string
 }
 
@@ -34,37 +39,43 @@ func PrintServerStartupBanner(info ServerBannerInfo) {
 
 func serverBanner(info ServerBannerInfo) common.Banner {
 	banner := common.Banner{Micro: info.AppName}
-	banner.Groups = append(banner.Groups,
-		[]common.Line{{Plain: info.AppName + " · " + info.Version, Fancy: "🚀 " + info.AppName + " · 📦 " + info.Version}},
-		[]common.Line{{Icon: modeIcon(info.AppMode), Plain: label(info.Lang, "cli.running_in_mode_label", "Running in mode") + ": " + info.AppMode}},
-	)
-	var overlays []common.Line
+	if len(info.URLs) > 0 {
+		banner.MicroURL = info.URLs[0]
+	}
+	banner.MicroToken = info.AdminToken
+	lines := []common.Line{
+		{Plain: info.AppName + ": " + info.Version, Fancy: "🚀 " + info.AppName + ": 📦 " + info.Version},
+		{Icon: modeIcon(info.AppMode), Plain: label(info.Lang, "cli.running_in_mode_label", "mode") + ": " + info.AppMode},
+		{Icon: "👤", Plain: label(info.Lang, "cli.banner_running_as_label", "running as") + ": " + strings.TrimSpace(info.RunUser+" "+info.RunGroup)},
+	}
+	if info.GlobalIP != "" {
+		for _, listener := range info.Listeners {
+			lines = append(lines, common.Line{Icon: "📡", Plain: label(info.Lang, "cli.banner_listening_label", "listening on") + ": " + net.JoinHostPort(info.GlobalIP, listener)})
+		}
+	}
 	for _, item := range []struct {
 		icon, key, fallback, value string
 	}{
-		{"🧅", "cli.banner_onion_label", "Tor", info.OnionURL},
-		{"🔗", "cli.banner_i2p_label", "I2P", info.I2PURL},
-		{"📧", "cli.banner_smtp_label", "SMTP", info.SMTPAddress},
+		{"🧅", "", "", info.OnionURL},
+		{"🔗", "", "", info.I2PURL},
+		{"📧", "cli.banner_smtp_label", "smtp", info.SMTPAddress},
 	} {
 		if item.value != "" {
-			overlays = append(overlays, common.Line{Icon: item.icon, Plain: label(info.Lang, item.key, item.fallback) + ": " + item.value})
+			value := item.value
+			if item.key != "" {
+				value = label(info.Lang, item.key, item.fallback) + ": " + item.value
+			}
+			lines = append(lines, common.Line{Icon: item.icon, Plain: value})
 		}
 	}
-	if len(overlays) != 0 {
-		banner.Groups = append(banner.Groups, overlays)
-	}
-	var finalLines []common.Line
 	for _, address := range info.URLs {
-		finalLines = append(finalLines, common.Line{Icon: "📡", Plain: label(info.Lang, "cli.banner_listening_label", "Listening on") + " " + address})
-	}
-	finalLines = append(finalLines, common.Line{Icon: "✅", Plain: label(info.Lang, "cli.banner_started_label", "Server started on") + " " + info.StartupDatetime})
-	banner.Groups = append(banner.Groups, finalLines)
-	if len(info.URLs) > 0 {
-		banner.Micro += " " + info.URLs[0]
+		lines = append(lines, common.Line{Icon: "🌐", Plain: address})
 	}
 	if info.AdminToken != "" {
-		banner.After = append(banner.After, label(info.Lang, "cli.banner_admin_token_label", "Admin token (shown once)")+": "+info.AdminToken)
+		lines = append(lines, common.Line{Icon: "🔑", Plain: label(info.Lang, "cli.banner_admin_token_label", "token") + ": " + info.AdminToken + " (" + label(info.Lang, "cli.banner_shown_once", "shown once") + ")"})
 	}
+	lines = append(lines, common.Line{Icon: "✅", Plain: label(info.Lang, "cli.banner_started_label", "started on") + " " + info.StartupDatetime})
+	banner.Groups = [][]common.Line{lines}
 	if info.SetupURL != "" {
 		banner.After = append(banner.After, label(info.Lang, "cli.banner_setup_url_label", "Setup URL")+": "+info.SetupURL)
 	}
@@ -81,6 +92,9 @@ func label(lang, key, fallback string) string {
 }
 
 func modeIcon(appMode string) string {
+	if strings.HasPrefix(appMode, "debug") {
+		return "🐛"
+	}
 	if strings.HasPrefix(appMode, "development") {
 		return "🔧"
 	}

@@ -4,16 +4,27 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 // ShowServerAdminsPage renders only the signed-in admin's details and the
-// aggregate account count, matching the admin privacy rules in AI.md PART 17.
+// aggregate account count, matching the admin privacy rules in AI.md requirements.
 func ShowServerAdminsPage(w http.ResponseWriter, r *http.Request) {
+	renderServerAdminsPage(w, r, http.StatusOK, "", true)
+}
+
+// RenderServerAdminsFormError renders the current admin page after a refused form action.
+func RenderServerAdminsFormError(w http.ResponseWriter, r *http.Request, status int, errorKey string) {
+	renderServerAdminsPage(w, r, status, errorKey, false)
+}
+
+func renderServerAdminsPage(w http.ResponseWriter, r *http.Request, status int, errorKey string, showInviteSecret bool) {
 	admins := &model.AdminModel{Store: database.GetUsersStore()}
 	admin, err := admins.GetByID(AdminID(r))
 	if err != nil {
@@ -33,7 +44,40 @@ func ShowServerAdminsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_admins.tmpl", AdminTemplateData(r, map[string]interface{}{
+	invites, err := (&model.AdminInviteModel{Store: database.GetUsersStore()}).ListOwnedInvites(AdminID(r))
+	if err != nil {
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", AdminTemplateData(r, map[string]interface{}{
+			"title":   Translate(r, "admin.admins.title"),
+			"message": Translate(r, "errors.admin.admins.failed_to_fetch_invites"),
+		}))
+		return
+	}
+	inviteRows := make([]map[string]interface{}, 0, len(invites))
+	for _, invite := range invites {
+		status := "pending"
+		if invite.RevokedAt != nil {
+			status = "revoked"
+		} else if invite.UsedAt != nil || invite.MaxUses > 0 && invite.UseCount >= invite.MaxUses {
+			status = "used"
+		} else if !invite.ExpiresAt.After(time.Now().UTC()) {
+			status = "expired"
+		}
+		inviteRows = append(inviteRows, map[string]interface{}{
+			"id":         invite.ID,
+			"status":     status,
+			"use_count":  invite.UseCount,
+			"max_uses":   invite.MaxUses,
+			"expires_at": invite.ExpiresAt,
+			"created_at": invite.CreatedAt,
+		})
+	}
+	inviteCookiePath := util.OriginRelativePathForRequest(r, adminPagePath(r, "/admins"))
+	var inviteURL string
+	if showInviteSecret {
+		inviteURL = TakeAdminSecretViewAtPath(w, r, AdminID(r), "admin_invite_view", inviteCookiePath)
+	}
+
+	middleware.RenderHTML(w, r, status, "admin/admin_admins.tmpl", AdminTemplateData(r, map[string]interface{}{
 		"title":       Translate(r, "admin.admins.title"),
 		"page":        "server-admins",
 		"admin_count": count,
@@ -41,6 +85,15 @@ func ShowServerAdminsPage(w http.ResponseWriter, r *http.Request) {
 			Username string
 			Email    string
 		}{Username: admin.Username, Email: admin.Email},
+		"invites":    inviteRows,
+		"invite_url": inviteURL,
+		"flash":      TakeFlash(w, r),
+		"form_error": func() string {
+			if errorKey != "" {
+				return Translate(r, errorKey)
+			}
+			return ""
+		}(),
 	}))
 }
 

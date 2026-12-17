@@ -55,14 +55,15 @@ func (p *TLSALPN01Provider) CleanUp(domain, token, keyAuth string) error {
 }
 
 // LetsEncryptService manages Let's Encrypt certificates
-// AI.md PART 15: built-in Let's Encrypt support with all 3 challenge types
+// AI.md requirements: built-in Let's Encrypt support with all 3 challenge types
 type LetsEncryptService struct {
-	client      *lego.Client
-	user        *LEUser
-	certsDir    string
-	autoRenew   bool
-	renewalDays int
-	mu          sync.RWMutex
+	client           *lego.Client
+	renewalTransport *renewalDeadlineTransport
+	user             *LEUser
+	certsDir         string
+	autoRenew        bool
+	renewalDays      int
+	mu               sync.RWMutex
 
 	// Challenge providers
 	http01Provider    *HTTP01Provider
@@ -72,6 +73,7 @@ type LetsEncryptService struct {
 }
 
 const defaultRenewalDays = 30
+const sslRenewalTimeout = 60 * time.Second
 
 // LEUser represents a Let's Encrypt user account
 type LEUser struct {
@@ -106,7 +108,7 @@ func GetGlobalHTTP01Provider() *HTTP01Provider {
 }
 
 // HTTP01Provider implements HTTP-01 challenge
-// AI.md PART 15: HTTP-01 challenge support
+// AI.md requirements: HTTP-01 challenge support
 type HTTP01Provider struct {
 	mu     sync.RWMutex
 	tokens map[string]string
@@ -144,7 +146,7 @@ func (p *HTTP01Provider) GetKeyAuth(token string) (string, bool) {
 
 // DNS01Provider implements the manual DNS-01 mode: it records the TXT values the
 // operator must publish themselves. It is used only when no lego DNS provider is
-// configured (AI.md PART 15 DNS-01 Provider Configuration).
+// configured (AI.md requirements DNS-01 Provider Configuration).
 type DNS01Provider struct {
 	mu      sync.RWMutex
 	records map[string]string
@@ -219,6 +221,8 @@ func NewLetsEncryptService(email, certsDir string, staging bool) (*LetsEncryptSe
 	}
 
 	config.Certificate.KeyType = certcrypto.RSA2048
+	renewalTransport := newRenewalDeadlineTransport(config.HTTPClient.Transport)
+	config.HTTPClient.Transport = renewalTransport
 
 	// Create ACME client
 	client, err := lego.NewClient(config)
@@ -241,11 +245,12 @@ func NewLetsEncryptService(email, certsDir string, staging bool) (*LetsEncryptSe
 	}
 
 	service := &LetsEncryptService{
-		client:    client,
-		user:      user,
-		certsDir:  certsDir,
-		autoRenew: true,
-		// AI.md PART 15: renew app-managed certificates when 30 days or fewer remain.
+		client:           client,
+		renewalTransport: renewalTransport,
+		user:             user,
+		certsDir:         certsDir,
+		autoRenew:        true,
+		// AI.md requirements: renew app-managed certificates when 30 days or fewer remain.
 		renewalDays: defaultRenewalDays,
 	}
 
@@ -341,6 +346,9 @@ func (s *LetsEncryptService) ObtainCertificate(domain string, altNames []string,
 func (s *LetsEncryptService) RenewCertificate(domain string, challengeType string) (*certificate.Resource, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.renewalTransport != nil {
+		defer s.renewalTransport.end(s.renewalTransport.begin(sslRenewalTimeout))
+	}
 
 	// Load existing certificate
 	cert, err := s.loadCertificate(domain)
@@ -386,7 +394,7 @@ func (s *LetsEncryptService) RevokeCertificate(domain string) error {
 }
 
 // CheckRenewal checks if a certificate needs renewal
-// AI.md PART 15: auto-renewal system
+// AI.md requirements: auto-renewal system
 func (s *LetsEncryptService) CheckRenewal(domain string) (bool, int, error) {
 	cert, err := s.loadCertificate(domain)
 	if err != nil {
@@ -414,7 +422,7 @@ func (s *LetsEncryptService) CheckRenewal(domain string) (bool, int, error) {
 }
 
 // NextRenewalCheck returns the next 03:00 local time strictly after now.
-// AI.md PART 15: the ssl_renewal check runs daily at 03:00, not on an
+// AI.md requirements: the ssl_renewal check runs daily at 03:00, not on an
 // arbitrary offset from process start.
 func NextRenewalCheck(now time.Time) time.Time {
 	next := time.Date(now.Year(), now.Month(), now.Day(), 3, 0, 0, 0, now.Location())
@@ -425,7 +433,7 @@ func NextRenewalCheck(now time.Time) time.Time {
 }
 
 // StartAutoRenewal starts the auto-renewal background service
-// AI.md PART 15: check daily at 03:00, renew when 30 days or fewer remain.
+// AI.md requirements: check daily at 03:00, renew when 30 days or fewer remain.
 func (s *LetsEncryptService) StartAutoRenewal(domains []string, challengeType string) {
 	go func() {
 		for {
@@ -465,7 +473,7 @@ func (s *LetsEncryptService) GetPendingDNSRecords() map[string]string {
 }
 
 // Helper: Per-domain certificate directory
-// AI.md PART 15: app-managed certificates live in {config_dir}/ssl/letsencrypt/{fqdn}/,
+// AI.md requirements: app-managed certificates live in {config_dir}/ssl/letsencrypt/{fqdn}/,
 // mirroring the certbot layout, with fullchain.pem and privkey.pem inside.
 func (s *LetsEncryptService) certPaths(domain string) (certPath, keyPath, dir string) {
 	dir = filepath.Join(s.certsDir, sanitizeDomain(domain))

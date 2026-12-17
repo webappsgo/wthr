@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	dto "github.com/prometheus/client_model/go"
 
 	"github.com/webappsgo/wthr/src/config"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 // tokenMask is what a configured metrics bearer token looks like over the admin
@@ -43,26 +46,10 @@ func NewAdminMetricsHandler(gatherer prometheus.Gatherer) *AdminMetricsHandler {
 
 // AdminMetricsSettings is the admin-facing view of server.metrics. Bearer
 // tokens are masked on read and preserved when the mask is submitted back.
-type AdminMetricsSettings struct {
-	Enabled              bool              `json:"enabled"`
-	RootAliasEnabled     bool              `json:"rootAliasEnabled"`
-	AllowUnauthenticated bool              `json:"allowUnauthenticated"`
-	Tokens               map[string]string `json:"tokens"`
-	IncludeSystem        bool              `json:"includeSystem"`
-	IncludeRuntime       bool              `json:"includeRuntime"`
-	LokiMaxEntries       int               `json:"lokiMaxEntries"`
-	LokiMaxAge           string            `json:"lokiMaxAge"`
-	DurationBuckets      []float64         `json:"durationBuckets"`
-	SizeBuckets          []float64         `json:"sizeBuckets"`
-}
+type AdminMetricsSettings = serverroute.AdminMetricsSettings
 
 // AdminMetricFamily describes one registered metric family for the admin panel.
-type AdminMetricFamily struct {
-	Name   string `json:"name"`
-	Type   string `json:"type"`
-	Help   string `json:"help"`
-	Series int    `json:"series"`
-}
+type AdminMetricFamily = serverroute.AdminMetricFamily
 
 // GetMetricsSettings returns the live metrics configuration with tokens masked.
 func (h *AdminMetricsHandler) GetMetricsSettings(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +59,16 @@ func (h *AdminMetricsHandler) GetMetricsSettings(w http.ResponseWriter, r *http.
 		return
 	}
 
-	writeJSON(w, http.StatusOK, adminMetricsSettingsFrom(cfg.Server.Metrics))
+	view := adminMetricsSettingsFrom(cfg.Server.Metrics)
+	if err := addMetricsTokenSettings(&view, cfg.Server.Metrics.Auth.Tokens); err != nil {
+		InternalError(w, r, Translate(r, "errors.admin.settings.failed_to_load_settings"))
+		return
+	}
+	if err := addLokiSecretSettings(&view); err != nil {
+		InternalError(w, r, Translate(r, "errors.admin.settings.failed_to_load_settings"))
+		return
+	}
+	RespondData(w, r, view)
 }
 
 // UpdateMetricsSettings validates and persists the metrics configuration.
@@ -98,6 +94,11 @@ func (h *AdminMetricsHandler) UpdateMetricsSettings(w http.ResponseWriter, r *ht
 	next.IncludeRuntime = submitted.IncludeRuntime
 	next.Loki.MaxEntries = submitted.LokiMaxEntries
 	next.Loki.MaxAge = strings.TrimSpace(submitted.LokiMaxAge)
+	next.Loki.Enabled = submitted.LokiPushEnabled
+	next.Loki.Debug = submitted.LokiDebug
+	next.Loki.URL = strings.TrimSpace(submitted.LokiURL)
+	next.Loki.Tenant = strings.TrimSpace(submitted.LokiTenant)
+	next.Loki.Environment = strings.TrimSpace(submitted.LokiEnvironment)
 
 	if len(submitted.DurationBuckets) > 0 {
 		next.DurationBuckets = submitted.DurationBuckets
@@ -106,17 +107,142 @@ func (h *AdminMetricsHandler) UpdateMetricsSettings(w http.ResponseWriter, r *ht
 		next.SizeBuckets = submitted.SizeBuckets
 	}
 
-	next.Auth.Tokens = mergeMetricsTokens(cfg.Server.Metrics.Auth.Tokens, submitted.Tokens)
+	storedTokens, err := readMetricsTokens(cfg.Server.Metrics.Auth.Tokens)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.admin.settings.failed_to_load_settings"))
+		return
+	}
+	next.Auth.Tokens = mergeMetricsTokens(storedTokens, submitted.Tokens)
+	if next.Loki.Enabled {
+		if err := util.ValidateLokiPushURL(next.Loki.URL); err != nil {
+			BadRequest(w, r, Translate(r, "errors.validation_failed"))
+			return
+		}
+	}
+	secrets, err := mergeLokiSecretSettings(submitted)
+	if err != nil {
+		BadRequest(w, r, Translate(r, "errors.validation_failed"))
+		return
+	}
+	for service, key := range map[string]string{
+		MetricServicePrometheus: "metrics.prometheus.token",
+		MetricServiceGrafana:    "metrics.grafana.token",
+		MetricServiceLoki:       "metrics.loki.token.pull",
+	} {
+		secrets[key] = next.Auth.Tokens[service]
+	}
+	if err := util.ValidateLokiCredentials(secrets["metrics.loki.token.push"], secrets["metrics.loki.username"], secrets["metrics.loki.password"]); err != nil {
+		BadRequest(w, r, Translate(r, "errors.validation_failed"))
+		return
+	}
 
 	if errs := config.UpdateMetricsConfig(next); len(errs) > 0 {
 		BadRequest(w, r, errs[0].Message)
 		return
 	}
+	for key, value := range secrets {
+		if value == "" {
+			if err := config.DeleteSetting(key); err != nil {
+				InternalError(w, r, Translate(r, "admin.common.settings_save_error"))
+				return
+			}
+		} else if err := config.WriteSetting(key, value); err != nil {
+			InternalError(w, r, Translate(r, "admin.common.settings_save_error"))
+			return
+		}
+	}
+	if err := util.ReconfigureProcessLoki(); err != nil {
+		InternalError(w, r, Translate(r, "admin.common.settings_save_error"))
+		return
+	}
+	view := adminMetricsSettingsFrom(next)
+	if err := addMetricsTokenSettings(&view, next.Auth.Tokens); err != nil {
+		InternalError(w, r, Translate(r, "errors.admin.settings.failed_to_load_settings"))
+		return
+	}
+	if err := addLokiSecretSettings(&view); err != nil {
+		InternalError(w, r, Translate(r, "errors.admin.settings.failed_to_load_settings"))
+		return
+	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message":  Translate(r, "success.admin.metrics.metrics_configuration_updated_successfully"),
-		"settings": adminMetricsSettingsFrom(next),
+	RespondData(w, r, serverroute.AdminMetricsSettingsUpdateResponse{
+		Message:  Translate(r, "success.admin.metrics.metrics_configuration_updated_successfully"),
+		Settings: view,
 	})
+}
+
+func readMetricsTokens(fallback map[string]string) (map[string]string, error) {
+	tokens := make(map[string]string, 3)
+	for service, token := range fallback {
+		tokens[service] = token
+	}
+	for service, key := range map[string]string{
+		MetricServicePrometheus: "metrics.prometheus.token",
+		MetricServiceGrafana:    "metrics.grafana.token",
+		MetricServiceLoki:       "metrics.loki.token.pull",
+	} {
+		value, _, err := config.ReadSetting(key)
+		if err != nil {
+			return nil, err
+		}
+		if token, ok := value.(string); ok && token != "" {
+			tokens[service] = token
+		}
+	}
+	return tokens, nil
+}
+
+func addMetricsTokenSettings(view *AdminMetricsSettings, fallback map[string]string) error {
+	tokens, err := readMetricsTokens(fallback)
+	if err != nil {
+		return err
+	}
+	for service, token := range tokens {
+		if token != "" {
+			view.Tokens[service] = tokenMask
+		}
+	}
+	return nil
+}
+
+func addLokiSecretSettings(view *AdminMetricsSettings) error {
+	for key, target := range map[string]*string{
+		"metrics.loki.token.push": &view.LokiTokenPush,
+		"metrics.loki.username":   &view.LokiUsername,
+		"metrics.loki.password":   &view.LokiPassword,
+	} {
+		value, _, err := config.ReadSetting(key)
+		if err != nil {
+			return err
+		}
+		if text, ok := value.(string); ok && text != "" {
+			*target = tokenMask
+		}
+	}
+	return nil
+}
+
+func mergeLokiSecretSettings(submitted AdminMetricsSettings) (map[string]string, error) {
+	result := make(map[string]string, 3)
+	for key, value := range map[string]string{
+		"metrics.loki.token.push": submitted.LokiTokenPush,
+		"metrics.loki.username":   submitted.LokiUsername,
+		"metrics.loki.password":   submitted.LokiPassword,
+	} {
+		if strings.TrimSpace(value) == tokenMask {
+			stored, _, err := config.ReadSetting(key)
+			if err != nil {
+				return nil, err
+			}
+			result[key], _ = stored.(string)
+		} else {
+			result[key] = strings.TrimSpace(value)
+		}
+	}
+	if (result["metrics.loki.username"] == "") != (result["metrics.loki.password"] == "") {
+		return nil, fmt.Errorf("loki basic authentication requires both username and password")
+	}
+	return result, nil
 }
 
 // GetMetricsStats reports how much the registry currently holds.
@@ -134,11 +260,7 @@ func (h *AdminMetricsHandler) GetMetricsStats(w http.ResponseWriter, r *http.Req
 		byType[metricTypeName(family.GetType())]++
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"families": len(families),
-		"series":   series,
-		"byType":   byType,
-	})
+	RespondData(w, r, serverroute.AdminMetricsStatsResponse{Families: len(families), Series: series, ByType: byType})
 }
 
 // ListRegisteredMetrics lists every metric family the process exports.
@@ -161,7 +283,7 @@ func (h *AdminMetricsHandler) ListRegisteredMetrics(w http.ResponseWriter, r *ht
 
 	sort.Slice(listed, func(i, j int) bool { return listed[i].Name < listed[j].Name })
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{"metrics": listed})
+	RespondData(w, r, serverroute.AdminMetricsListResponse{Metrics: listed})
 }
 
 // ExportMetrics writes the live registry in the requested format. Prometheus
@@ -189,29 +311,22 @@ func (h *AdminMetricsHandler) exportJSON(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	exported := make(map[string]interface{}, len(families))
+	exported := make(serverroute.AdminMetricsExportResponse, len(families))
 	for _, family := range families {
-		values := make([]map[string]interface{}, 0, len(family.GetMetric()))
+		values := make([]serverroute.AdminMetricsExportSample, 0, len(family.GetMetric()))
 		for _, metric := range family.GetMetric() {
 			labels := make(map[string]string, len(metric.GetLabel()))
 			for _, label := range metric.GetLabel() {
 				labels[label.GetName()] = label.GetValue()
 			}
 
-			values = append(values, map[string]interface{}{
-				"labels": labels,
-				"value":  metricValue(family.GetType(), metric),
-			})
+			values = append(values, serverroute.AdminMetricsExportSample{Labels: labels, Value: metricValue(family.GetType(), metric)})
 		}
 
-		exported[family.GetName()] = map[string]interface{}{
-			"type":   metricTypeName(family.GetType()),
-			"help":   family.GetHelp(),
-			"values": values,
-		}
+		exported[family.GetName()] = serverroute.AdminMetricsExportFamily{Type: metricTypeName(family.GetType()), Help: family.GetHelp(), Values: values}
 	}
 
-	writeJSON(w, http.StatusOK, exported)
+	RespondData(w, r, exported)
 }
 
 // adminMetricsSettingsFrom converts stored config into the admin view, masking
@@ -235,18 +350,22 @@ func adminMetricsSettingsFrom(settings config.MetricsConfig) AdminMetricsSetting
 		IncludeRuntime:       settings.IncludeRuntime,
 		LokiMaxEntries:       settings.Loki.MaxEntries,
 		LokiMaxAge:           settings.Loki.MaxAge,
+		LokiPushEnabled:      settings.Loki.Enabled,
+		LokiDebug:            settings.Loki.Debug,
+		LokiURL:              settings.Loki.URL,
+		LokiTenant:           settings.Loki.Tenant,
+		LokiEnvironment:      settings.Loki.Environment,
 		DurationBuckets:      settings.DurationBuckets,
 		SizeBuckets:          settings.SizeBuckets,
 	}
 }
 
-// mergeMetricsTokens keeps the stored token whenever the admin submits the mask
-// back unchanged, and clears it when an empty value is submitted.
+// mergeMetricsTokens keeps each stored token when its form field is blank or masked.
 func mergeMetricsTokens(stored, submitted map[string]string) map[string]string {
 	merged := make(map[string]string, 3)
 	for _, service := range []string{MetricServicePrometheus, MetricServiceGrafana, MetricServiceLoki} {
 		value, present := submitted[service]
-		if !present || strings.TrimSpace(value) == tokenMask {
+		if !present || strings.TrimSpace(value) == "" || strings.TrimSpace(value) == tokenMask {
 			merged[service] = stored[service]
 			continue
 		}

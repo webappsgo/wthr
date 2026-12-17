@@ -9,6 +9,8 @@ import (
 	"log"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -16,92 +18,180 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/paths"
+	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/route"
+	"github.com/webappsgo/wthr/src/server/service"
 )
 
-type ipBlockRecord struct {
-	ID           int64   `json:"id"`
-	IP           string  `json:"ip,omitempty"`
-	CIDR         string  `json:"cidr,omitempty"`
-	Type         string  `json:"type"`
-	Reason       string  `json:"reason"`
-	BlockedAt    string  `json:"blocked_at"`
-	ExpiresAt    *string `json:"expires_at,omitempty"`
-	OffenseCount int     `json:"offense_count"`
-	AutoBlocked  bool    `json:"auto_blocked"`
-	BlockedBy    string  `json:"blocked_by,omitempty"`
+type ipBlockRecord = route.IPBlock
+
+type blockedIPPageRecord struct {
+	Block  ipBlockRecord
+	Path   string
+	Active bool
 }
 
-type ipBlockInput struct {
-	IP        string `json:"ip"`
-	CIDR      string `json:"cidr"`
-	Type      string `json:"type"`
-	Reason    string `json:"reason"`
-	ExpiresAt string `json:"expires_at"`
+// ShowAdminBlockedIPsPage renders active runtime IP blocks and their actions.
+func ShowAdminBlockedIPsPage(w http.ResponseWriter, r *http.Request) {
+	records, err := readIPBlocks(r.Context(), database.GetServerStore(), false)
+	if err != nil {
+		InternalErrorCause(w, r, "load blocked IPs page", err)
+		return
+	}
+	blocks := make([]blockedIPPageRecord, 0, len(records))
+	history := make([]blockedIPPageRecord, 0, len(records))
+	var selected *blockedIPPageRecord
+	wanted := strings.ReplaceAll(chi.URLParam(r, "ip"), "_", "/")
+	for _, record := range records {
+		value := record.IP
+		if value == "" {
+			value = record.CIDR
+		}
+		active := !record.History
+		if record.ExpiresAt != nil {
+			if expiry, parseErr := time.Parse(time.RFC3339, *record.ExpiresAt); parseErr == nil && !expiry.After(time.Now()) {
+				active = false
+			}
+		}
+		pageRecord := blockedIPPageRecord{Block: record, Path: strings.ReplaceAll(value, "/", "_"), Active: active}
+		if active {
+			blocks = append(blocks, pageRecord)
+		} else {
+			history = append(history, pageRecord)
+		}
+		if wanted != "" && (record.IP == wanted || record.CIDR == wanted) {
+			selected = &pageRecord
+		}
+	}
+	if wanted != "" && selected == nil {
+		http.NotFound(w, r)
+		return
+	}
+	title := Translate(r, "admin.firewall.blocklist_heading")
+	var relatedEvents []service.AuditEvent
+	auditURL := ""
+	if selected != nil {
+		value := selected.Block.IP
+		if value == "" {
+			value = selected.Block.CIDR
+		}
+		relatedEvents = readIPBlockAuditEvents(value)
+		auditURL = adminPagePath(r, "/logs/audit") + "?q=" + url.QueryEscape(value)
+	}
+	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_blocked_ips.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"Title": title, "Blocks": blocks, "History": history, "Block": selected, "RelatedEvents": relatedEvents, "AuditURL": auditURL, "flash": TakeFlash(w, r),
+	}))
+}
+
+func readIPBlockAuditEvents(value string) []service.AuditEvent {
+	if value == "" {
+		return nil
+	}
+	handler := NewLogsHandler(paths.GetLogDir())
+	events, _, err := handler.readAuditLogs(filepath.Join(handler.logsDir, handler.auditFile), -1, 0, "", "", "", "")
+	if err != nil {
+		return nil
+	}
+	related := make([]service.AuditEvent, 0)
+	for _, event := range events {
+		if event.Target == nil || event.Target.ID != value {
+			continue
+		}
+		switch event.Event {
+		case "security.ip_blocked", "security.ip_unblocked", "security.ip_block_extended":
+			related = append(related, event)
+		}
+	}
+	return related
 }
 
 // ListIPBlocks returns active and expired IP/CIDR block records for admins.
 func ListIPBlocks(w http.ResponseWriter, r *http.Request) {
 	records, err := readIPBlocks(r.Context(), database.GetServerStore(), false)
 	if err != nil {
-		InternalError(w, r, err.Error())
+		InternalErrorCause(w, r, "process admin IP block request", err)
 		return
 	}
-	RespondData(w, r, records)
+	current := make([]ipBlockRecord, 0, len(records))
+	for _, record := range records {
+		if !record.History {
+			current = append(current, record)
+		}
+	}
+	RespondData(w, r, current)
 }
 
 // GetIPBlock returns one block record matching an IP address or CIDR.
 func GetIPBlock(w http.ResponseWriter, r *http.Request) {
 	value := strings.ReplaceAll(chi.URLParam(r, "ip"), "_", "/")
-	records, err := readIPBlocks(r.Context(), database.GetServerStore(), true)
+	records, err := readIPBlocks(r.Context(), database.GetServerStore(), false)
 	if err != nil {
-		InternalError(w, r, err.Error())
+		InternalErrorCause(w, r, "process admin IP block request", err)
 		return
 	}
 	for _, record := range records {
-		if record.IP == value || record.CIDR == value {
+		if !record.History && (record.IP == value || record.CIDR == value) {
 			RespondData(w, r, record)
 			return
 		}
 	}
-	RespondError(w, r, http.StatusNotFound, "IP_BLOCK_NOT_FOUND", "Blocked IP address was not found")
+	RespondError(w, r, http.StatusNotFound, "IP_BLOCK_NOT_FOUND", Translate(r, "errors.not_found"))
 }
 
 // CreateIPBlock adds a manual IP or CIDR block from a browser form or JSON API.
 func CreateIPBlock(w http.ResponseWriter, r *http.Request) {
-	var input ipBlockInput
+	var input route.IPBlockCreateRequest
+	blockType := "permanent"
 	if wantsFormSubmission(r) {
 		if err := r.ParseForm(); err != nil {
-			redirectAdminForm(w, r, adminPagePath(r, "/security/firewall"), "flash.settings_saved", "flash.settings_save_failed", err)
+			redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips"), "flash.settings_saved", "flash.settings_save_failed", err)
 			return
 		}
-		input = ipBlockInput{IP: r.PostForm.Get("ip"), CIDR: r.PostForm.Get("cidr"), Type: r.PostForm.Get("block_type"), Reason: r.PostForm.Get("reason"), ExpiresAt: r.PostForm.Get("expires_at")}
+		input = route.IPBlockCreateRequest{IP: r.PostForm.Get("ip"), Reason: r.PostForm.Get("reason"), Duration: r.PostForm.Get("duration")}
 	} else if !DecodeAndValidate(w, r, &input) {
 		return
 	}
-	value := strings.TrimSpace(input.CIDR)
-	if value == "" {
-		value = strings.TrimSpace(input.IP)
-	}
+	value := strings.TrimSpace(input.IP)
 	kind, err := classifyIPBlockValue(value)
-	blockType := strings.TrimSpace(input.Type)
-	if err == nil && blockType == "" {
-		blockType = "permanent"
-	}
-	if err == nil && blockType != "temporary" && blockType != "extended" && blockType != "permanent" {
-		err = fmt.Errorf("block type must be temporary, extended, or permanent")
-	}
 	reason := strings.TrimSpace(input.Reason)
-	if err == nil && (reason == "" || len(reason) > 500) {
-		err = fmt.Errorf("reason is required and must be 500 characters or fewer")
+	if reason == "" {
+		reason = "manual"
+	}
+	if err == nil && len(reason) > 500 {
+		err = fmt.Errorf("reason must be 500 characters or fewer")
 	}
 	var expiresAt interface{}
 	if err == nil {
-		expiresAt, err = parseBlockExpiry(input.ExpiresAt, blockType)
+		if input.Duration != "" {
+			blockType = "temporary"
+			duration, durationErr := parseBlockDuration(input.Duration)
+			if durationErr != nil {
+				err = durationErr
+			} else {
+				expiresAt = dbtime.FormatSQLTimestamp(time.Now().Add(duration))
+			}
+		} else {
+			blockType = "permanent"
+		}
 	}
 	db := database.GetServerStore()
+	internalFailure := false
 	if err == nil && db == nil {
 		err = fmt.Errorf("server database is not available")
+		internalFailure = true
+	}
+	if err == nil {
+		var exists int
+		checkErr := database.QueryRowContext(r.Context(), db, database.TimeoutSimpleSelect,
+			`SELECT COUNT(*) FROM server_blocklists WHERE type = ? AND value = ? AND source != 'released' AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)`, kind, value).Scan(&exists)
+		if checkErr != nil {
+			err = checkErr
+			internalFailure = true
+		} else if exists > 0 {
+			err = fmt.Errorf("an active block already exists for this address")
+		}
 	}
 	if err == nil {
 		adminName := reqctxString(r, "admin_username")
@@ -110,48 +200,85 @@ func CreateIPBlock(w http.ResponseWriter, r *http.Request) {
 			 VALUES (?, ?, ?, 'manual', ?, ?, ?, 0, 0, ?)`,
 			kind, value, reason, adminName, expiresAt, blockType, adminName)
 		if err == nil {
-			logSecurityAudit(r, "security.ip_block_added", value, "")
+			logSecurityAudit(r, "security.ip_blocked", value, "")
+		} else {
+			internalFailure = true
 		}
 	}
 	if wantsFormSubmission(r) {
-		redirectAdminForm(w, r, adminPagePath(r, "/security/firewall"), "flash.settings_saved", "flash.settings_save_failed", err)
+		redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips"), "flash.settings_saved", "flash.settings_save_failed", err)
 		return
 	}
 	if err != nil {
-		RespondError(w, r, http.StatusBadRequest, "IP_BLOCK_INVALID", err.Error())
+		if internalFailure {
+			InternalErrorCause(w, r, "create admin IP block", err)
+			return
+		}
+		status := http.StatusUnprocessableEntity
+		message := Translate(r, "errors.validation_failed")
+		if strings.Contains(err.Error(), "active block already exists") {
+			status = http.StatusConflict
+			message = Translate(r, "errors.invalid_request")
+		}
+		RespondError(w, r, status, "IP_BLOCK_INVALID", message)
 		return
 	}
-	RespondCreated(w, r, "IP block added", value)
+	for _, record := range mustReadIPBlocks(r, database.GetServerStore()) {
+		if record.IP == value || record.CIDR == value {
+			RespondCreatedData(w, r, route.IPBlockCreatedResponse{
+				ID: value, Message: "IP block added", IP: record.IP, CIDR: record.CIDR,
+				Type: record.Type, Reason: record.Reason, BlockedAt: record.BlockedAt,
+				ExpiresAt: record.ExpiresAt, OffenseCount: record.OffenseCount,
+				AutoBlocked: record.AutoBlocked, BlockedBy: record.BlockedBy,
+			})
+			return
+		}
+	}
+	InternalError(w, r, Translate(r, "errors.common.internal_error"))
 }
 
 // DeleteIPBlock removes a block by its IP/CIDR value or numeric database ID.
 func DeleteIPBlock(w http.ResponseWriter, r *http.Request) {
 	db := database.GetServerStore()
 	value := strings.ReplaceAll(chi.URLParam(r, "ip"), "_", "/")
-	var result sql.Result
+	var removed int64
 	var err error
+	internalFailure := false
 	if db == nil {
 		err = fmt.Errorf("server database is not available")
-	} else if id, parseErr := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64); parseErr == nil {
-		result, err = database.ExecContext(r.Context(), db, database.TimeoutWrite, `DELETE FROM server_blocklists WHERE id = ?`, id)
-		value = strconv.FormatInt(id, 10)
+		internalFailure = true
 	} else {
-		result, err = database.ExecContext(r.Context(), db, database.TimeoutWrite, `DELETE FROM server_blocklists WHERE type IN ('ip', 'cidr') AND value = ?`, value)
+		selector := value
+		if id, parseErr := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64); parseErr == nil {
+			selector = strconv.FormatInt(id, 10)
+		}
+		var archived int
+		archived, err = archiveIPBlocks(r.Context(), db, value, chi.URLParam(r, "id"), AdminUsername(r))
+		if err == nil {
+			removed = int64(archived)
+		}
+		value = selector
+	}
+	if err != nil && db != nil {
+		internalFailure = true
 	}
 	if err == nil {
-		count, _ := result.RowsAffected()
-		if count == 0 {
+		if removed == 0 {
 			err = fmt.Errorf("blocked IP address was not found")
 		} else {
-			logSecurityAudit(r, "security.ip_block_removed", value, "")
+			logSecurityAudit(r, "security.ip_unblocked", value, "unblocked_by=admin")
 		}
 	}
 	if wantsFormSubmission(r) {
-		redirectAdminForm(w, r, adminPagePath(r, "/security/firewall"), "flash.settings_saved", "flash.settings_save_failed", err)
+		redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips"), "flash.settings_saved", "flash.settings_save_failed", err)
 		return
 	}
 	if err != nil {
-		RespondError(w, r, http.StatusNotFound, "IP_BLOCK_NOT_FOUND", err.Error())
+		if internalFailure {
+			InternalErrorCause(w, r, "delete admin IP block", err)
+			return
+		}
+		RespondError(w, r, http.StatusNotFound, "IP_BLOCK_NOT_FOUND", Translate(r, "errors.not_found"))
 		return
 	}
 	RespondSuccess(w, r, "IP block removed")
@@ -159,26 +286,47 @@ func DeleteIPBlock(w http.ResponseWriter, r *http.Request) {
 
 // UpdateIPBlock extends a temporary block or makes it permanent.
 func UpdateIPBlock(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Extend    string `json:"extend"`
-		Permanent *bool  `json:"permanent"`
-	}
-	if !DecodeAndValidate(w, r, &input) {
+	var input route.IPBlockUpdateRequest
+	formSubmission := wantsFormSubmission(r)
+	if formSubmission {
+		if err := r.ParseForm(); err != nil {
+			redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips"), "flash.settings_saved", "flash.settings_save_failed", err)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/permanent") {
+			permanent := true
+			input.Permanent = &permanent
+		} else {
+			input.Extend = r.PostForm.Get("duration")
+		}
+	} else if !DecodeAndValidate(w, r, &input) {
 		return
 	}
 	if (input.Extend == "") == (input.Permanent == nil || !*input.Permanent) {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "provide exactly one of extend or permanent=true")
+		if formSubmission {
+			redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips/"+chi.URLParam(r, "ip")), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("provide exactly one block update action"))
+			return
+		}
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	value := strings.ReplaceAll(chi.URLParam(r, "ip"), "_", "/")
 	kind, err := classifyIPBlockValue(value)
 	if err != nil {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
+		if formSubmission {
+			redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips/"+chi.URLParam(r, "ip")), "flash.settings_saved", "flash.settings_save_failed", err)
+			return
+		}
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	db := database.GetServerStore()
 	if db == nil {
-		InternalError(w, r, "server database is not available")
+		if formSubmission {
+			InternalError(w, r, Translate(r, "errors.common.internal_error"))
+			return
+		}
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	var expiry interface{}
@@ -186,12 +334,20 @@ func UpdateIPBlock(w http.ResponseWriter, r *http.Request) {
 	if input.Extend != "" {
 		duration, parseErr := parseBlockDuration(input.Extend)
 		if parseErr != nil {
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", parseErr.Error())
+			if formSubmission {
+				redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips/"+chi.URLParam(r, "ip")), "flash.settings_saved", "flash.settings_save_failed", parseErr)
+				return
+			}
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 			return
 		}
 		var current sql.NullString
 		if err = database.QueryRowContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT expires_at FROM server_blocklists WHERE type = ? AND value = ? AND source != 'released' ORDER BY id DESC LIMIT 1`, kind, value).Scan(&current); err != nil {
-			RespondError(w, r, http.StatusNotFound, "IP_BLOCK_NOT_FOUND", "Blocked IP address was not found")
+			if formSubmission {
+				redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips"), "flash.settings_saved", "flash.settings_save_failed", err)
+				return
+			}
+			RespondError(w, r, http.StatusNotFound, "IP_BLOCK_NOT_FOUND", Translate(r, "errors.not_found"))
 			return
 		}
 		base := time.Now()
@@ -205,22 +361,38 @@ func UpdateIPBlock(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := database.ExecContext(r.Context(), db, database.TimeoutWrite, `UPDATE server_blocklists SET expires_at = ?, block_type = ? WHERE id = (SELECT id FROM server_blocklists WHERE type = ? AND value = ? AND source != 'released' ORDER BY id DESC LIMIT 1)`, expiry, blockType, kind, value)
 	if err != nil {
-		InternalError(w, r, err.Error())
+		if formSubmission {
+			InternalErrorCause(w, r, "process admin IP block request", err)
+			return
+		}
+		InternalErrorCause(w, r, "process admin IP block request", err)
 		return
 	}
 	count, _ := result.RowsAffected()
 	if count == 0 {
-		RespondError(w, r, http.StatusNotFound, "IP_BLOCK_NOT_FOUND", "Blocked IP address was not found")
+		if formSubmission {
+			redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("blocked IP address was not found"))
+			return
+		}
+		RespondError(w, r, http.StatusNotFound, "IP_BLOCK_NOT_FOUND", Translate(r, "errors.not_found"))
 		return
 	}
-	logSecurityAudit(r, "security.ip_block_extended", value, "")
+	newExpiry := "never"
+	if expiry != nil {
+		newExpiry = fmt.Sprint(expiry)
+	}
+	logSecurityAudit(r, "security.ip_block_extended", value, "new_expiry="+newExpiry)
+	if formSubmission {
+		redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips/"+chi.URLParam(r, "ip")), "flash.settings_saved", "flash.settings_save_failed", nil)
+		return
+	}
 	for _, record := range mustReadIPBlocks(r, db) {
 		if record.IP == value || record.CIDR == value {
 			RespondData(w, r, record)
 			return
 		}
 	}
-	InternalError(w, r, "updated block could not be read")
+	InternalError(w, r, Translate(r, "errors.common.internal_error"))
 }
 
 func parseBlockDuration(raw string) (time.Duration, error) {
@@ -256,52 +428,72 @@ func mustReadIPBlocks(r *http.Request, db *database.Store) []ipBlockRecord {
 
 // BulkUnblockIPBlocks removes each requested normalized address independently.
 func BulkUnblockIPBlocks(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Action string   `json:"action"`
-		IPs    []string `json:"ips"`
-	}
-	if !DecodeAndValidate(w, r, &input) {
+	var input route.IPBlockBulkRequest
+	formSubmission := wantsFormSubmission(r)
+	if formSubmission {
+		if err := r.ParseForm(); err != nil {
+			redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips"), "flash.settings_saved", "flash.settings_save_failed", err)
+			return
+		}
+		input.Action = r.PostForm.Get("action")
+		input.IPs = r.PostForm["ip"]
+	} else if !DecodeAndValidate(w, r, &input) {
 		return
 	}
 	if input.Action != "unblock" || len(input.IPs) < 1 || len(input.IPs) > 500 {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "action must be unblock and ips must contain 1 to 500 values")
+		if formSubmission {
+			redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("action must be unblock and include 1 to 500 IP values"))
+			return
+		}
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	db := database.GetServerStore()
 	if db == nil {
-		InternalError(w, r, "server database is not available")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	notFound := make([]string, 0)
 	removed := 0
 	for _, raw := range input.IPs {
 		value := strings.ReplaceAll(strings.TrimSpace(raw), "_", "/")
-		kind, err := classifyIPBlockValue(value)
+		_, err := classifyIPBlockValue(value)
 		if err != nil {
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "each entry must be a valid IP or CIDR")
+			if formSubmission {
+				redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips"), "flash.settings_saved", "flash.settings_save_failed", fmt.Errorf("each entry must be a valid IP or CIDR"))
+				return
+			}
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 			return
 		}
-		res, err := database.ExecContext(r.Context(), db, database.TimeoutWrite, `DELETE FROM server_blocklists WHERE type = ? AND value = ? AND source != 'released'`, kind, value)
+		archived, err := archiveIPBlocks(r.Context(), db, value, "", AdminUsername(r))
 		if err != nil {
-			InternalError(w, r, err.Error())
+			if formSubmission {
+				InternalErrorCause(w, r, "process admin IP block request", err)
+				return
+			}
+			InternalErrorCause(w, r, "process admin IP block request", err)
 			return
 		}
-		n, _ := res.RowsAffected()
-		if n == 0 {
+		if archived == 0 {
 			notFound = append(notFound, value)
 		} else {
-			removed += int(n)
-			logSecurityAudit(r, "security.ip_unblocked", value, "")
+			removed += archived
+			logSecurityAudit(r, "security.ip_unblocked", value, "unblocked_by=admin")
 		}
 	}
-	RespondData(w, r, map[string]interface{}{"unblocked": removed, "not_found": notFound})
+	if formSubmission {
+		redirectAdminForm(w, r, adminPagePath(r, "/security/blocked-ips"), "flash.settings_saved", "flash.settings_save_failed", nil)
+		return
+	}
+	RespondData(w, r, route.IPBlockBulkResponse{Unblocked: removed, NotFound: notFound})
 }
 
 // ExportIPBlocks downloads block records as CSV or JSON.
 func ExportIPBlocks(w http.ResponseWriter, r *http.Request) {
-	rows, err := readIPBlocks(r.Context(), database.GetServerStore(), false)
+	rows, err := readIPBlocks(r.Context(), database.GetServerStore(), true)
 	if err != nil {
-		InternalError(w, r, err.Error())
+		InternalErrorCause(w, r, "process admin IP block request", err)
 		return
 	}
 	format := r.URL.Query().Get("format")
@@ -309,7 +501,7 @@ func ExportIPBlocks(w http.ResponseWriter, r *http.Request) {
 		format = "csv"
 	}
 	if format != "csv" && format != "json" {
-		RespondError(w, r, http.StatusBadRequest, "INVALID_FORMAT", "format must be csv or json")
+		RespondError(w, r, http.StatusBadRequest, "INVALID_FORMAT", Translate(r, "errors.validation_failed"))
 		return
 	}
 	if format == "json" {
@@ -332,30 +524,70 @@ func ExportIPBlocks(w http.ResponseWriter, r *http.Request) {
 	cw.Flush()
 }
 
+func archiveIPBlocks(ctx context.Context, db *database.Store, value, idParam, releasedBy string) (int, error) {
+	query := `SELECT id FROM server_blocklists WHERE type IN ('ip', 'cidr') AND value = ?`
+	args := []interface{}{value}
+	if id, err := strconv.ParseInt(idParam, 10, 64); err == nil {
+		query = `SELECT id FROM server_blocklists WHERE type IN ('ip', 'cidr') AND id = ?`
+		args = []interface{}{id}
+	}
+	rows, err := database.QueryContext(ctx, db, database.TimeoutSimpleSelect, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	archived := 0
+	for _, id := range ids {
+		moved, err := service.ArchiveIPBlock(ctx, db, id, releasedBy, time.Now().UTC())
+		if err != nil {
+			return archived, err
+		}
+		if moved {
+			archived++
+		}
+	}
+	return archived, nil
+}
+
 // PurgeExpiredIPBlocks removes expired block records from the audit table.
 func PurgeExpiredIPBlocks(w http.ResponseWriter, r *http.Request) {
 	db := database.GetServerStore()
 	if db == nil {
-		InternalError(w, r, "server database is not available")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	expiredIDs, err := expiredIPBlockIDs(r.Context(), db, time.Now())
 	if err != nil {
-		InternalError(w, r, err.Error())
+		InternalErrorCause(w, r, "process admin IP block request", err)
 		return
 	}
 	var removed int64
 	for _, id := range expiredIDs {
 		result, err := database.ExecContext(r.Context(), db, database.TimeoutWrite, `DELETE FROM server_blocklists WHERE id = ?`, id)
 		if err != nil {
-			InternalError(w, r, err.Error())
+			InternalErrorCause(w, r, "process admin IP block request", err)
 			return
 		}
 		count, _ := result.RowsAffected()
 		removed += count
 	}
 	logSecurityAudit(r, "security.expired_ip_blocks_purged", "", fmt.Sprintf("count=%d", removed))
-	RespondSuccess(w, r, "Expired IP blocks purged", map[string]interface{}{"removed": removed})
+	RespondSuccess(w, r, "Expired IP blocks purged", route.IPBlockPurgeResponse{Removed: removed})
 }
 
 func readIPBlocks(ctx context.Context, db *database.Store, activeOnly bool) ([]ipBlockRecord, error) {
@@ -363,8 +595,14 @@ func readIPBlocks(ctx context.Context, db *database.Store, activeOnly bool) ([]i
 		return nil, fmt.Errorf("server database is not available")
 	}
 	rows, err := database.QueryContext(ctx, db, database.TimeoutSimpleSelect,
-		`SELECT id, type, value, reason, added_at, expires_at, block_type, offense_count, auto_blocked, blocked_by
-		 FROM server_blocklists WHERE type IN ('ip', 'cidr') ORDER BY added_at DESC, id DESC`)
+		`SELECT id, type, value, reason, added_at, expires_at, block_type, offense_count, auto_blocked, blocked_by, history
+		 FROM (
+			SELECT id, type, value, reason, added_at, expires_at, block_type, offense_count, auto_blocked, blocked_by, 0 AS history
+			FROM server_blocklists WHERE type IN ('ip', 'cidr')
+			UNION ALL
+			SELECT id, type, value, reason, added_at, expires_at, block_type, offense_count, auto_blocked, blocked_by, 1 AS history
+			FROM server_blocklist_history WHERE type IN ('ip', 'cidr')
+		 ) ORDER BY added_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -380,8 +618,11 @@ func readIPBlocks(ctx context.Context, db *database.Store, activeOnly bool) ([]i
 		var kind, value string
 		var reason, blockedBy sql.NullString
 		var blockedAt, expiresAt sql.NullString
-		if err := rows.Scan(&record.ID, &kind, &value, &reason, &blockedAt, &expiresAt, &record.Type, &record.OffenseCount, &record.AutoBlocked, &blockedBy); err != nil {
+		if err := rows.Scan(&record.ID, &kind, &value, &reason, &blockedAt, &expiresAt, &record.Type, &record.OffenseCount, &record.AutoBlocked, &blockedBy, &record.History); err != nil {
 			return nil, err
+		}
+		if activeOnly && record.History {
+			continue
 		}
 		if kind == "cidr" {
 			record.CIDR = value
@@ -413,7 +654,7 @@ func readIPBlocks(ctx context.Context, db *database.Store, activeOnly bool) ([]i
 }
 
 func expiredIPBlockIDs(ctx context.Context, db *database.Store, now time.Time) ([]int64, error) {
-	rows, err := database.QueryContext(ctx, db, database.TimeoutSimpleSelect, `SELECT id, expires_at FROM server_blocklists WHERE expires_at IS NOT NULL`)
+	rows, err := database.QueryContext(ctx, db, database.TimeoutSimpleSelect, `SELECT id, expires_at FROM server_blocklists WHERE type IN ('ip', 'cidr') AND block_type != 'permanent' AND expires_at IS NOT NULL`)
 	if err != nil {
 		return nil, err
 	}
@@ -450,32 +691,6 @@ func classifyIPBlockValue(value string) (string, error) {
 		return "", fmt.Errorf("a valid IP address or CIDR is required")
 	}
 	return "ip", nil
-}
-
-func parseBlockExpiry(value, blockType string) (interface{}, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		switch blockType {
-		case "temporary":
-			return dbtime.FormatSQLTimestamp(time.Now().Add(time.Hour)), nil
-		case "extended":
-			return dbtime.FormatSQLTimestamp(time.Now().Add(24 * time.Hour)), nil
-		default:
-			return nil, nil
-		}
-	}
-	var expires time.Time
-	var err error
-	if expires, err = time.Parse(time.RFC3339, value); err != nil {
-		expires, err = time.ParseInLocation("2006-01-02T15:04", value, time.Local)
-	}
-	if err != nil || !expires.After(time.Now()) {
-		return nil, fmt.Errorf("expiry must be a future RFC 3339 timestamp or local date and time")
-	}
-	if blockType == "permanent" {
-		return nil, fmt.Errorf("permanent blocks cannot have an expiry")
-	}
-	return dbtime.FormatSQLTimestamp(expires), nil
 }
 
 func reqctxString(r *http.Request, key string) string {

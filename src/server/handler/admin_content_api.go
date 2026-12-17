@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"github.com/russross/blackfriday/v2"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -34,7 +36,11 @@ func NamedPageHandler(name, parameter string, handler http.HandlerFunc) http.Han
 func contentConfig(w http.ResponseWriter, r *http.Request) *config.AppConfig {
 	cfg, err := config.CurrentConfig()
 	if err != nil || cfg == nil {
-		InternalError(w, r, "configuration is unavailable")
+		if err != nil {
+			InternalErrorCause(w, r, "load content configuration", err)
+		} else {
+			InternalError(w, r, Translate(r, "errors.common.internal_error"))
+		}
 		return nil
 	}
 	copy := *cfg
@@ -43,16 +49,23 @@ func contentConfig(w http.ResponseWriter, r *http.Request) *config.AppConfig {
 
 func saveContentConfig(w http.ResponseWriter, r *http.Request, cfg *config.AppConfig) bool {
 	if err := config.SaveConfig(cfg); err != nil {
-		InternalError(w, r, "configuration could not be saved")
+		InternalErrorCause(w, r, "save content configuration", err)
 		return false
 	}
 	config.SetGlobalConfig(cfg)
 	return true
 }
 
-func decodeContentPatch(w http.ResponseWriter, r *http.Request, dst *map[string]json.RawMessage) bool {
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil || *dst == nil {
-		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.invalid_request"))
+func decodeContentPatch(w http.ResponseWriter, r *http.Request, dst interface{}) bool {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.validation_failed"))
+		return false
+	}
+	var trailing interface{}
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.validation_failed"))
 		return false
 	}
 	return true
@@ -70,40 +83,36 @@ func auditConfigUpdated(r *http.Request, resource string) {
 func (AdminContentAPI) GetAnnouncements(w http.ResponseWriter, r *http.Request) {
 	cfg := contentConfig(w, r)
 	if cfg != nil {
-		RespondData(w, r, map[string]interface{}{"web": map[string]interface{}{"announcements": cfg.Web.Announcements}})
+		RespondData(w, r, announcementsResponse(cfg.Web.Announcements))
 	}
 }
 
 func (AdminContentAPI) PatchAnnouncements(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Web struct {
-			Announcements *config.AnnouncementsConfig `json:"announcements"`
-		} `json:"web"`
-	}
-	if !DecodeAndValidate(w, r, &req) {
+	var req serverroute.AdminAnnouncementsPatch
+	if !decodeContentPatch(w, r, &req) {
 		return
 	}
 	if req.Web.Announcements == nil {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "web.announcements is required")
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	ids := map[string]bool{}
 	for i, m := range req.Web.Announcements.Messages {
 		if strings.TrimSpace(m.ID) == "" || ids[m.ID] {
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", fmt.Sprintf("messages[%d].id is missing or duplicated", i))
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), map[string]interface{}{"field": fmt.Sprintf("messages[%d].id", i), "rule": "required_or_unique"})
 			return
 		}
 		ids[m.ID] = true
 		switch m.Type {
 		case "warning", "info", "error", "success":
 		default:
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", fmt.Sprintf("messages[%d].type is invalid", i))
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), map[string]interface{}{"field": fmt.Sprintf("messages[%d].type", i), "rule": "valid_value"})
 			return
 		}
 		start, e1 := time.Parse(time.RFC3339, m.Start)
 		end, e2 := time.Parse(time.RFC3339, m.End)
 		if e1 != nil || e2 != nil || !end.After(start) {
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", fmt.Sprintf("messages[%d] has an invalid time range", i))
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), map[string]interface{}{"field": fmt.Sprintf("messages[%d].time_range", i), "rule": "valid_range"})
 			return
 		}
 	}
@@ -111,11 +120,35 @@ func (AdminContentAPI) PatchAnnouncements(w http.ResponseWriter, r *http.Request
 	if cfg == nil {
 		return
 	}
-	cfg.Web.Announcements = *req.Web.Announcements
+	cfg.Web.Announcements = configAnnouncements(*req.Web.Announcements)
 	if saveContentConfig(w, r, cfg) {
 		auditConfigUpdated(r, "web.announcements")
-		RespondData(w, r, map[string]interface{}{"web": map[string]interface{}{"announcements": cfg.Web.Announcements}})
+		RespondData(w, r, announcementsResponse(cfg.Web.Announcements))
 	}
+}
+
+func announcementsResponse(value config.AnnouncementsConfig) serverroute.AdminAnnouncementsResponse {
+	var response serverroute.AdminAnnouncementsResponse
+	response.Web.Announcements.Enabled = value.Enabled
+	response.Web.Announcements.Messages = make([]serverroute.AdminAnnouncement, 0, len(value.Messages))
+	for _, message := range value.Messages {
+		response.Web.Announcements.Messages = append(response.Web.Announcements.Messages, serverroute.AdminAnnouncement{
+			ID: message.ID, Type: message.Type, Title: message.Title, Message: message.Message,
+			Start: message.Start, End: message.End, Dismissible: message.Dismissible,
+		})
+	}
+	return response
+}
+
+func configAnnouncements(value serverroute.AdminAnnouncements) config.AnnouncementsConfig {
+	result := config.AnnouncementsConfig{Enabled: value.Enabled, Messages: make([]config.AnnouncementConfig, 0, len(value.Messages))}
+	for _, message := range value.Messages {
+		result.Messages = append(result.Messages, config.AnnouncementConfig{
+			ID: message.ID, Type: message.Type, Title: message.Title, Message: message.Message,
+			Start: message.Start, End: message.End, Dismissible: message.Dismissible,
+		})
+	}
+	return result
 }
 
 func (AdminContentAPI) GetFooter(w http.ResponseWriter, r *http.Request) {
@@ -124,17 +157,17 @@ func (AdminContentAPI) GetFooter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	html := operatorBodyForDisplay(cfg.Server.Branding.Content.Footer.Body)
-	RespondData(w, r, map[string]interface{}{"html": html, "preview": bluemonday.UGCPolicy().Sanitize(html)})
+	RespondData(w, r, serverroute.AdminFooterResponse{HTML: html, Preview: bluemonday.UGCPolicy().Sanitize(html)})
 }
 
 func (AdminContentAPI) PatchFooter(w http.ResponseWriter, r *http.Request) {
-	var req map[string]json.RawMessage
+	var req serverroute.AdminFooterPatch
 	if !decodeContentPatch(w, r, &req) {
 		return
 	}
 	var html string
-	if raw, ok := req["html"]; !ok || json.Unmarshal(raw, &html) != nil {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "html must be a string")
+	if len(req.HTML) == 0 || json.Unmarshal(req.HTML, &html) != nil {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	cfg := contentConfig(w, r)
@@ -147,7 +180,7 @@ func (AdminContentAPI) PatchFooter(w http.ResponseWriter, r *http.Request) {
 		cfg.Server.Branding.Content.Footer = config.OperatorPageContentConfig{Format: "html", Body: html}
 	}
 	if err := config.SaveBrandingArea(cfg); err != nil {
-		InternalError(w, r, "configuration could not be saved")
+		InternalErrorCause(w, r, "save footer content", err)
 		return
 	}
 	config.SetGlobalConfig(cfg)
@@ -158,17 +191,37 @@ func (AdminContentAPI) PatchFooter(w http.ResponseWriter, r *http.Request) {
 func contentPage(cfg *config.AppConfig, name string) (interface{}, bool) {
 	switch name {
 	case "about":
-		return cfg.Server.Branding.Content.About, true
+		return operatorPageResponse(cfg.Server.Branding.Content.About), true
 	case "privacy":
-		return cfg.Server.Branding.Content.Privacy, true
+		return operatorPageResponse(cfg.Server.Branding.Content.Privacy), true
 	case "terms":
-		return cfg.Server.Branding.Content.Terms, true
+		return operatorPageResponse(cfg.Server.Branding.Content.Terms), true
 	case "help":
-		return map[string]interface{}{"content": cfg.Server.Pages.Help.Content, "format": "markdown", "mcp": cfg.Server.Pages.Help.MCP}, true
+		return serverroute.AdminHelpPage{Content: cfg.Server.Pages.Help.Content, Format: "markdown", MCP: cfg.Server.Pages.Help.MCP}, true
 	case "contact":
-		return map[string]interface{}{"enabled": cfg.Server.Pages.Contact.Enabled, "recipient_email": cfg.Server.Contact.General.Email, "captcha": cfg.Server.Pages.Contact.Captcha, "success_message": cfg.Server.Pages.Contact.SuccessMessage}, true
+		return serverroute.AdminContactPage{
+			Enabled: cfg.Server.Pages.Contact.Enabled, RecipientEmail: cfg.Server.Contact.General.Email,
+			Captcha: cfg.Server.Pages.Contact.Captcha, SuccessMessage: cfg.Server.Pages.Contact.SuccessMessage,
+		}, true
 	default:
 		return nil, false
+	}
+}
+
+func operatorPageResponse(value config.OperatorPageContentConfig) serverroute.AdminOperatorPage {
+	return serverroute.AdminOperatorPage{Format: value.Format, Body: value.Body}
+}
+
+func adminPagesResponse(cfg *config.AppConfig) serverroute.AdminPagesResponse {
+	return serverroute.AdminPagesResponse{
+		About:   operatorPageResponse(cfg.Server.Branding.Content.About),
+		Privacy: operatorPageResponse(cfg.Server.Branding.Content.Privacy),
+		Contact: serverroute.AdminContactPage{
+			Enabled: cfg.Server.Pages.Contact.Enabled, RecipientEmail: cfg.Server.Contact.General.Email,
+			Captcha: cfg.Server.Pages.Contact.Captcha, SuccessMessage: cfg.Server.Pages.Contact.SuccessMessage,
+		},
+		Help:  serverroute.AdminHelpPage{Content: cfg.Server.Pages.Help.Content, Format: "markdown", MCP: cfg.Server.Pages.Help.MCP},
+		Terms: operatorPageResponse(cfg.Server.Branding.Content.Terms),
 	}
 }
 
@@ -177,12 +230,7 @@ func (AdminContentAPI) ListPages(w http.ResponseWriter, r *http.Request) {
 	if cfg == nil {
 		return
 	}
-	pages := map[string]interface{}{}
-	for _, name := range []string{"about", "privacy", "contact", "help", "terms"} {
-		value, _ := contentPage(cfg, name)
-		pages[name] = value
-	}
-	RespondData(w, r, pages)
+	RespondData(w, r, adminPagesResponse(cfg))
 }
 
 func (AdminContentAPI) GetPrivacy(w http.ResponseWriter, r *http.Request) {
@@ -199,33 +247,33 @@ func (AdminContentAPI) PatchPrivacy(w http.ResponseWriter, r *http.Request) {
 	}
 	current := config.GetGlobalConfig()
 	if current == nil {
-		InternalError(w, r, "configuration is unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	merged, err := json.Marshal(current.Server.Privacy)
 	if err != nil {
-		InternalError(w, r, "configuration could not be encoded")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	var values map[string]json.RawMessage
 	if json.Unmarshal(merged, &values) != nil {
-		InternalError(w, r, "configuration could not be decoded")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	if err := validatePrivacyPatchKeys(body, ""); err != nil {
-		RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+		RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	mergePrivacyJSON(values, body)
 	merged, err = json.Marshal(values)
 	var updated config.PrivacyConfig
 	if err != nil || json.Unmarshal(merged, &updated) != nil {
-		RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "invalid privacy settings")
+		RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	updated.Content = current.Server.Privacy.Content
 	if err := validatePrivacyConfig(updated); err != nil {
-		RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+		RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	cfg := *current
@@ -260,7 +308,7 @@ func validatePrivacyPatchKeys(values map[string]json.RawMessage, prefix string) 
 		"consent":              {"show_until_acknowledged": true, "message": true, "message_if_sold": true, "policy": true, "buttons": true, "show_preferences": true, "preferences_text": true},
 		"consent.policy":       {"text": true, "url": true, "version": true},
 		"consent.buttons":      {"decline": true, "accept": true},
-		"cookies":              {"essential": true, "preferences": true, "analytics": true},
+		"cookies":              {"preferences": true, "analytics": true},
 		"cookies.category":     {"enabled": true, "description": true, "description_suffix_not_sold": true, "description_suffix_sold": true},
 		"third_party":          {"services": true},
 		"third_party.services": {"name": true, "purpose": true, "data_sent": true, "policy_url": true},
@@ -276,7 +324,7 @@ func validatePrivacyPatchKeys(values map[string]json.RawMessage, prefix string) 
 		if prefix != "" {
 			child = prefix + "." + key
 		}
-		if child == "cookies.essential" || child == "cookies.preferences" || child == "cookies.analytics" {
+		if child == "cookies.preferences" || child == "cookies.analytics" {
 			child = "cookies.category"
 		}
 		if child == "data.sharing" || child == "third_party.services" {
@@ -309,9 +357,6 @@ func privacyTextTooLong(value string, limit int) bool { return utf8.RuneCountInS
 
 func validatePrivacyConfig(p config.PrivacyConfig) error {
 	bad := func(field string) error { return fmt.Errorf("invalid privacy setting %s", field) }
-	if !p.Cookies.Essential.Enabled {
-		return bad("cookies.essential.enabled")
-	}
 	if privacyTextTooLong(p.Consent.Message, 2000) {
 		return bad("consent.message")
 	}
@@ -340,7 +385,7 @@ func validatePrivacyConfig(p config.PrivacyConfig) error {
 	for _, item := range []struct {
 		name  string
 		value config.PrivacyCookieCategory
-	}{{"essential", p.Cookies.Essential}, {"preferences", p.Cookies.Preferences}, {"analytics", p.Cookies.Analytics}} {
+	}{{"preferences", p.Cookies.Preferences}, {"analytics", p.Cookies.Analytics}} {
 		if privacyTextTooLong(item.value.Description, 500) || privacyTextTooLong(item.value.DescriptionSuffixNotSold, 500) || privacyTextTooLong(item.value.DescriptionSuffixSold, 500) {
 			return bad("cookies." + item.name + ".description")
 		}
@@ -381,26 +426,27 @@ func (AdminContentAPI) GetPage(w http.ResponseWriter, r *http.Request) {
 		NotFound(w, r, "page not found")
 		return
 	}
-	RespondData(w, r, map[string]interface{}{"page": name, "content": value})
+	RespondData(w, r, serverroute.AdminPageResponse{Page: name, Content: value})
 }
 
 func (AdminContentAPI) PatchPage(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
-	var body map[string]json.RawMessage
-	if !decodeContentPatch(w, r, &body) {
-		return
-	}
 	cfg := contentConfig(w, r)
 	if cfg == nil {
 		return
 	}
 	switch name {
 	case "about", "privacy", "terms":
-		var page config.OperatorPageContentConfig
-		if json.Unmarshal(mustMarshalRaw(body), &page) != nil {
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "invalid page content")
+		var patch serverroute.AdminOperatorPagePatch
+		if !decodeContentPatch(w, r, &patch) {
 			return
 		}
+		var body interface{}
+		if len(patch.Body) == 0 || json.Unmarshal(patch.Body, &body) != nil {
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
+			return
+		}
+		page := config.OperatorPageContentConfig{Format: patch.Format, Body: body}
 		page.Format = strings.ToLower(strings.TrimSpace(page.Format))
 		if page.Format == "markdown" {
 			page.Format = "md"
@@ -409,11 +455,11 @@ func (AdminContentAPI) PatchPage(w http.ResponseWriter, r *http.Request) {
 			page.Format = "txt"
 		}
 		if page.Format != "html" && page.Format != "md" && page.Format != "txt" {
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "format must be markdown, html or text")
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 			return
 		}
 		if !validOperatorBody(page.Body) {
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "body must be text or a language map of text")
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 			return
 		}
 		switch name {
@@ -425,16 +471,12 @@ func (AdminContentAPI) PatchPage(w http.ResponseWriter, r *http.Request) {
 			cfg.Server.Branding.Content.Terms = page
 		}
 	case "help":
-		var patch struct {
-			Content *string `json:"content"`
-			MCP     *string `json:"mcp"`
-		}
-		if json.Unmarshal(mustMarshalRaw(body), &patch) != nil {
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "invalid help page")
+		var patch serverroute.AdminHelpPagePatch
+		if !decodeContentPatch(w, r, &patch) {
 			return
 		}
 		if patch.Content == nil && patch.MCP == nil {
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "help content is required")
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 			return
 		}
 		if patch.Content != nil {
@@ -445,14 +487,8 @@ func (AdminContentAPI) PatchPage(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg.Server.Pages.Help.Format = "markdown"
 	case "contact":
-		var patch struct {
-			Enabled        *bool   `json:"enabled"`
-			RecipientEmail *string `json:"recipient_email"`
-			Captcha        *string `json:"captcha"`
-			SuccessMessage *string `json:"success_message"`
-		}
-		if json.Unmarshal(mustMarshalRaw(body), &patch) != nil {
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "invalid contact settings")
+		var patch serverroute.AdminContactPagePatch
+		if !decodeContentPatch(w, r, &patch) {
 			return
 		}
 		if patch.Enabled != nil {
@@ -468,7 +504,7 @@ func (AdminContentAPI) PatchPage(w http.ResponseWriter, r *http.Request) {
 			if *patch.RecipientEmail != "" {
 				addr, err := mail.ParseAddress(*patch.RecipientEmail)
 				if err != nil || addr.Address != *patch.RecipientEmail {
-					RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "recipient_email is invalid")
+					RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 					return
 				}
 			}
@@ -488,8 +524,6 @@ func (AdminContentAPI) PatchPage(w http.ResponseWriter, r *http.Request) {
 	auditConfigUpdated(r, resource)
 	(AdminContentAPI{}).GetPage(w, r)
 }
-
-func mustMarshalRaw(v interface{}) []byte { b, _ := json.Marshal(v); return b }
 
 func (AdminContentAPI) DeletePage(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "page")
@@ -518,7 +552,7 @@ func (AdminContentAPI) DeletePage(w http.ResponseWriter, r *http.Request) {
 			resource = "server.branding.content." + name
 		}
 		auditConfigUpdated(r, resource)
-		RespondSuccess(w, r, "page reset", map[string]interface{}{"page": name})
+		RespondSuccess(w, r, "page reset", serverroute.AdminPageDeleteResponse{Page: name})
 	}
 }
 
@@ -530,12 +564,8 @@ func (AdminContentAPI) PreviewPage(w http.ResponseWriter, r *http.Request) {
 		NotFound(w, r, "page preview is unavailable")
 		return
 	}
-	var req struct {
-		Format  string `json:"format"`
-		Body    string `json:"body"`
-		Content string `json:"content"`
-	}
-	if !DecodeAndValidate(w, r, &req) {
+	var req serverroute.AdminPagePreviewRequest
+	if !decodeContentPatch(w, r, &req) {
 		return
 	}
 	if req.Body == "" {
@@ -543,11 +573,11 @@ func (AdminContentAPI) PreviewPage(w http.ResponseWriter, r *http.Request) {
 	}
 	format := strings.ToLower(strings.TrimSpace(req.Format))
 	if format != "html" && format != "markdown" && format != "md" && format != "text" && format != "txt" {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "format must be markdown, html or text")
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	if len(req.Body) > 256*1024 {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "page content is too long")
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
 	rendered := []byte(req.Body)
@@ -558,7 +588,7 @@ func (AdminContentAPI) PreviewPage(w http.ResponseWriter, r *http.Request) {
 		rendered = []byte("<pre>" + html.EscapeString(req.Body) + "</pre>")
 	}
 	safe := bluemonday.UGCPolicy().SanitizeBytes(rendered)
-	RespondData(w, r, map[string]interface{}{"html": safe})
+	RespondData(w, r, serverroute.AdminPagePreviewResponse{HTML: string(safe)})
 }
 
 func validOperatorBody(body interface{}) bool {

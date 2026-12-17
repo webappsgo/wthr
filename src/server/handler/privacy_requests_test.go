@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,7 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
@@ -37,7 +40,15 @@ func TestPrivacyExportAPIRequiresAndConsumesReauthentication(t *testing.T) {
 	if _, err := usersDB.Exec(`INSERT INTO server_roles (id,name) VALUES (3,'user')`); err != nil {
 		t.Fatalf("seed user role: %v", err)
 	}
-	serverDB := newTestServerDB(t)
+	serverStore, err := database.OpenSQLite(filepath.Join(t.TempDir(), "server.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = serverStore.Close() })
+	if _, err := serverStore.DB().Exec(database.ServerSchema); err != nil {
+		t.Fatal(err)
+	}
+	serverDB := serverStore.DB()
 	setGlobalTestDualDB(t, serverDB, usersDB)
 	store := userStore
 	userID := seedAuthUser(t, usersDB, "privacy-export", "privacy-export@example.test", "correct horse battery staple")
@@ -104,6 +115,279 @@ func TestPrivacyDeletionAPIRequiresExplicitConfirmation(t *testing.T) {
 	}
 }
 
+func TestPrivacyRequestRoutesRejectAnonymousAndUnprotectedRequests(t *testing.T) {
+	handler := NewPrivacyRequestHandler(nil)
+	previousConfig := config.GetGlobalConfig()
+	config.SetGlobalConfig(config.DefaultAppConfig())
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+	tests := []struct {
+		name   string
+		call   func(http.ResponseWriter, *http.Request)
+		method string
+		path   string
+		status int
+	}{
+		{"export page redirects anonymous user", handler.ShowExportPage, http.MethodGet, "/users/data/export", http.StatusSeeOther},
+		{"status page redirects anonymous user", handler.ShowRequestStatusPage, http.MethodGet, "/users/data/requests/id", http.StatusSeeOther},
+		{"request status API rejects anonymous user", handler.RequestStatusAPI, http.MethodGet, "/api/v1/users/data/requests/id", http.StatusUnauthorized},
+		{"export download rejects anonymous user", handler.DownloadExport, http.MethodGet, "/users/data/exports/id", http.StatusUnauthorized},
+		{"deletion cancellation API rejects anonymous user", handler.CancelDeletionAPI, http.MethodPost, "/api/v1/users/data/deletion/id/cancel", http.StatusUnauthorized},
+		{"export form rejects missing CSRF proof", handler.RequestExportForm, http.MethodPost, "/users/data/export", http.StatusForbidden},
+		{"deletion form rejects missing CSRF proof", handler.RequestDeletionForm, http.MethodPost, "/users/data/deletion", http.StatusForbidden},
+		{"deletion cancellation form rejects missing CSRF proof", handler.CancelDeletionForm, http.MethodPost, "/users/data/deletion/id/cancel", http.StatusForbidden},
+		{"capability consume rejects missing CSRF proof", handler.ConsumeStatusCapability, http.MethodPost, "/users/data/requests/id/status", http.StatusForbidden},
+		{"capability page rejects missing database", handler.ShowStatusCapabilityPage, http.MethodGet, "/users/data/requests/id/status", http.StatusInternalServerError},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(test.method, test.path, nil)
+			request = withPasskeyURLParam(request, "request_id", "id")
+			request = withPasskeyURLParam(request, "export_id", "id")
+			response := httptest.NewRecorder()
+			test.call(response, request)
+			if response.Code != test.status {
+				t.Fatalf("response = %d %s, want %d", response.Code, response.Body.String(), test.status)
+			}
+		})
+	}
+}
+
+func TestPrivacyRequestStatusRoutesRespectOwnershipAndRenderQueuedRequests(t *testing.T) {
+	store, err := database.OpenSQLite(filepath.Join(t.TempDir(), "users.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.DB().Exec(database.UsersSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO server_roles (id,name) VALUES (3,'user')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password_hash) VALUES (1,'privacy-status','privacy-status@example.test','hash')`); err != nil {
+		t.Fatal(err)
+	}
+	setGlobalTestDualDB(t, newTestServerDB(t), store.DB())
+	user := &models.User{ID: 1, Username: "privacy-status", Email: "privacy-status@example.test", Role: "user"}
+	handler := NewPrivacyRequestHandler(store)
+	if err := handler.ensurePrivacySchema(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	request, _, err := handler.enqueue(context.Background(), user.ID, "session-binding", "export", time.Now().UTC(), false)
+	if err != nil {
+		t.Fatalf("enqueue privacy export: %v", err)
+	}
+	if stored, err := handler.getOwnedRequest(context.Background(), request.ID, user.ID); err != nil || stored.ID != request.ID {
+		t.Fatalf("load queued request id=%q user=%d: stored=%+v err=%v", request.ID, user.ID, stored, err)
+	}
+
+	statusRequest := withPasskeyURLParam(httptest.NewRequest(http.MethodGet, "/users/data/requests/"+request.ID, nil), "request_id", request.ID)
+	statusRequest.Header.Set("Accept", "application/json")
+	statusRequest = withPasskeyUser(statusRequest, user)
+	statusResponse := httptest.NewRecorder()
+	handler.RequestStatusAPI(statusResponse, statusRequest)
+	if statusResponse.Code != http.StatusOK || statusResponse.Header().Get("Cache-Control") != "no-store" || !strings.Contains(statusResponse.Body.String(), `"status": "queued"`) {
+		t.Fatalf("owned request status = %d, headers=%v body=%s", statusResponse.Code, statusResponse.Header(), statusResponse.Body.String())
+	}
+
+	other := *user
+	other.ID += 100
+	foreignRequest := withPasskeyUser(statusRequest.Clone(statusRequest.Context()), &other)
+	foreignResponse := httptest.NewRecorder()
+	handler.RequestStatusAPI(foreignResponse, foreignRequest)
+	if foreignResponse.Code != http.StatusNotFound {
+		t.Fatalf("foreign request status = %d %s, want 404", foreignResponse.Code, foreignResponse.Body.String())
+	}
+
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
+		if name != "page/user/data_export.tmpl" {
+			t.Errorf("privacy export template = %q", name)
+		}
+		items, ok := data["requests"].([]privacyRequest)
+		if !ok || len(items) != 1 || items[0].ID != request.ID {
+			t.Errorf("privacy export page requests = %#v", data["requests"])
+		}
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+	pageRequest := withPasskeyUser(httptest.NewRequest(http.MethodGet, "/users/data/export", nil), user)
+	pageResponse := httptest.NewRecorder()
+	handler.ShowExportPage(pageResponse, pageRequest)
+	if pageResponse.Code != http.StatusOK || pageResponse.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("privacy export page = %d headers=%v", pageResponse.Code, pageResponse.Header())
+	}
+}
+
+func TestPrivacyExportDownloadRequiresOwnedReadyExport(t *testing.T) {
+	store, err := database.OpenSQLite(filepath.Join(t.TempDir(), "users.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.DB().Exec(database.UsersSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO server_roles (id,name) VALUES (3,'user')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password_hash) VALUES (1,'privacy-download','privacy-download@example.test','hash')`); err != nil {
+		t.Fatal(err)
+	}
+	setGlobalTestDualDB(t, newTestServerDB(t), store.DB())
+	user := &models.User{ID: 1, Username: "privacy-download", Email: "privacy-download@example.test", Role: "user"}
+	dataDir := t.TempDir()
+	pathConfig := paths.GetInstance()
+	previousDataDir := pathConfig.DataDir
+	pathConfig.DataDir = dataDir
+	t.Cleanup(func() { pathConfig.DataDir = previousDataDir })
+	previousConfig := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Security.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+	root := filepath.Join(dataDir, "privacy-exports")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "export.enc")
+	sealed, err := util.EncryptAtRest(cfg.Server.Security.EncryptionKey, `{"account":"owned"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(sealed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Unix()
+	if _, err := store.DB().Exec(`INSERT INTO privacy_requests (id,user_id,kind,status,subject_ref,active_key,file_path,file_size,run_after,created_at,updated_at,finished_at) VALUES ('export-ready',1,'export','ready','subject','subject:export',?,?,?, ?,?,?)`, path, len(sealed), now, now, now, now); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewPrivacyRequestHandler(store)
+	request := withPasskeyURLParam(httptest.NewRequest(http.MethodGet, "/users/data/exports/export-ready/download", nil), "export_id", "export-ready")
+	request = withPasskeyUser(request, user)
+	response := httptest.NewRecorder()
+	handler.DownloadExport(response, request)
+	if response.Code != http.StatusOK || response.Body.String() != `{"account":"owned"}` || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("owned export download = %d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
+	}
+
+	other := *user
+	other.ID = 2
+	foreignRequest := withPasskeyUser(request.Clone(request.Context()), &other)
+	foreignResponse := httptest.NewRecorder()
+	handler.DownloadExport(foreignResponse, foreignRequest)
+	if foreignResponse.Code != http.StatusNotFound {
+		t.Fatalf("foreign export download = %d %s, want 404", foreignResponse.Code, foreignResponse.Body.String())
+	}
+}
+
+func TestPrivacyDeletionStatusCapabilityIsSingleUseWithNullableMetadata(t *testing.T) {
+	store, err := database.OpenSQLite(filepath.Join(t.TempDir(), "users.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.DB().Exec(database.UsersSchema); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewPrivacyRequestHandler(store)
+	if err := handler.ensurePrivacySchema(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	capability := "single-use-status-capability"
+	digest := sha256.Sum256([]byte(capability))
+	now := time.Now().UTC()
+	if _, err := store.DB().Exec(`INSERT INTO privacy_requests (id,kind,status,subject_ref,active_key,run_after,status_hash,status_expires_at,created_at,updated_at,finished_at) VALUES ('delete-complete','delete','completed','subject','subject:delete',?,?,?,?,?,?)`, now.Unix(), hex.EncodeToString(digest[:]), now.Add(time.Hour).Unix(), now.Unix(), now.Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	previousConfig := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	cfg.Web.CSRF.Enabled = false
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
+		if name != "page/user/data_request_status_result.tmpl" {
+			t.Errorf("status capability template = %q", name)
+		}
+		request, ok := data["request"].(privacyRequest)
+		if !ok || request.ID != "delete-complete" || request.Status != "completed" || request.ExportBytes != 0 {
+			t.Errorf("status capability request = %#v", data["request"])
+		}
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	consume := func() *httptest.ResponseRecorder {
+		form := url.Values{"capability": {capability}}
+		r := httptest.NewRequest(http.MethodPost, "/users/data/requests/delete-complete/status", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r = withPasskeyURLParam(r, "request_id", "delete-complete")
+		w := httptest.NewRecorder()
+		handler.ConsumeStatusCapability(w, r)
+		return w
+	}
+	if response := consume(); response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("first status capability use = %d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
+	}
+	if response := consume(); response.Code != http.StatusNotFound {
+		t.Fatalf("replayed status capability = %d %s, want 404", response.Code, response.Body.String())
+	}
+}
+
+func TestPrivacyDeletionCancellationConsumesReauthenticationProof(t *testing.T) {
+	store, err := database.OpenSQLite(filepath.Join(t.TempDir(), "users.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if _, err := store.DB().Exec(database.UsersSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO server_roles (id,name) VALUES (3,'user')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password_hash) VALUES (1,'privacy-cancel','privacy-cancel@example.test','hash')`); err != nil {
+		t.Fatal(err)
+	}
+	setGlobalTestDualDB(t, newTestServerDB(t), store.DB())
+	handler := NewPrivacyRequestHandler(store)
+	if err := handler.ensurePrivacySchema(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if _, err := store.DB().Exec(`INSERT INTO privacy_requests (id,user_id,kind,status,subject_ref,active_key,run_after,created_at,updated_at) VALUES ('delete-queued',1,'delete','queued','subject','subject:delete',?,?,?)`, now.Unix(), now.Unix(), now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	user := &models.User{ID: 1, Username: "privacy-cancel", Email: "privacy-cancel@example.test", Role: "user"}
+	session := &models.Session{ID: "privacy-cancel-session", UserID: 1}
+	identity := "session:" + session.ID
+	binding := sha256.Sum256([]byte(identity))
+	if _, err := store.DB().Exec(`INSERT INTO privacy_reauth_proofs (id,user_id,binding_hash,verified_at,expires_at) VALUES ('cancel-proof',1,?,?,?)`, hex.EncodeToString(binding[:]), now, now.Add(privacyProofTTL)); err != nil {
+		t.Fatal(err)
+	}
+	cancel := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/users/data/deletion/delete-queued/cancel", nil)
+		r = withPasskeyURLParam(r, "request_id", "delete-queued")
+		ctx := reqctx.SetValue(r.Context(), middleware.UserContextKey, user)
+		ctx = reqctx.SetValue(ctx, middleware.SessionContextKey, session)
+		r = r.WithContext(ctx)
+		w := httptest.NewRecorder()
+		handler.CancelDeletionAPI(w, r)
+		return w
+	}
+	if response := cancel(); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "cancelled") {
+		t.Fatalf("deletion cancellation = %d %s", response.Code, response.Body.String())
+	}
+	var status string
+	if err := store.DB().QueryRow(`SELECT status FROM privacy_requests WHERE id='delete-queued'`).Scan(&status); err != nil || status != "cancelled" {
+		t.Fatalf("cancelled request status = %q err=%v", status, err)
+	}
+	if response := cancel(); response.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed cancellation proof = %d %s, want 401", response.Code, response.Body.String())
+	}
+}
+
 func TestCollectPrivacyExportIncludesOnlyAccountOwnedRecords(t *testing.T) {
 	store, err := database.OpenSQLite(filepath.Join(t.TempDir(), "users.db"), 1)
 	if err != nil {
@@ -117,6 +401,8 @@ func TestCollectPrivacyExportIncludesOnlyAccountOwnedRecords(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO server_roles (id, name) VALUES (3, 'user')`); err != nil {
 		t.Fatal(err)
 	}
+	serverDB := newTestServerDB(t)
+	setGlobalTestDualDB(t, serverDB, db)
 	for id, username := range map[int]string{1: "alice", 2: "bob"} {
 		if _, err := db.Exec(`INSERT INTO users (id,username,email,password_hash) VALUES (?,?,?,?)`, id, username, username+"@example.test", "sensitive-password-hash"); err != nil {
 			t.Fatal(err)
@@ -131,6 +417,9 @@ func TestCollectPrivacyExportIncludesOnlyAccountOwnedRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := serverDB.Exec(`INSERT INTO notification_queue (user_id,channel_type,body) VALUES (1,'email','Alice forecast')`); err != nil {
+		t.Fatal(err)
+	}
 
 	handler := NewPrivacyRequestHandler(store)
 	document, err := handler.collectPrivacyExport(context.Background(), 1)
@@ -143,6 +432,10 @@ func TestCollectPrivacyExportIncludesOnlyAccountOwnedRecords(t *testing.T) {
 	locations := document.Resources["user_saved_locations"]
 	if len(locations) != 1 || locations[0]["name"] != "Alice home" {
 		t.Fatalf("export locations = %#v, want only Alice's location", locations)
+	}
+	queued := document.Resources["notification_queue"]
+	if len(queued) != 1 || queued[0]["body"] != "Alice forecast" {
+		t.Fatalf("export server notification rows = %#v, want Alice's row", queued)
 	}
 }
 
@@ -158,6 +451,8 @@ func TestCollectPrivacyExportIncludesUploadedProfileAvatar(t *testing.T) {
 	if _, err := store.DB().Exec(`INSERT INTO server_roles (id, name) VALUES (3, 'user')`); err != nil {
 		t.Fatal(err)
 	}
+	serverDB := newTestServerDB(t)
+	setGlobalTestDualDB(t, serverDB, store.DB())
 	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password_hash,avatar_type,avatar_url) VALUES (1,'alice','alice@example.test','hash','upload','/uploads/avatars/user_1_original.png')`); err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +487,103 @@ func TestCollectPrivacyExportIncludesUploadedProfileAvatar(t *testing.T) {
 	}
 	if !bytes.Equal(decoded, stored) {
 		t.Fatal("exported avatar bytes differ from the owner-scoped stored original")
+	}
+}
+
+func TestPrivacyOwnershipRegistryCoversUserOwnedSchema(t *testing.T) {
+	usersStore, err := database.OpenSQLite(filepath.Join(t.TempDir(), "users.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = usersStore.Close() })
+	if _, err := usersStore.DB().Exec(database.UsersSchema); err != nil {
+		t.Fatal(err)
+	}
+	serverStore, err := database.OpenSQLite(filepath.Join(t.TempDir(), "server.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = serverStore.Close() })
+	if _, err := serverStore.DB().Exec(database.ServerSchema); err != nil {
+		t.Fatal(err)
+	}
+	serverDB := serverStore.DB()
+	setGlobalTestDualDB(t, serverDB, usersStore.DB())
+	for _, source := range []struct {
+		name string
+		db   *sql.DB
+	}{{"users", usersStore.DB()}, {"server", serverDB}} {
+		rows, err := source.db.Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tables []string
+		for rows.Next() {
+			var table string
+			if err := rows.Scan(&table); err != nil {
+				_ = rows.Close()
+				t.Fatal(err)
+			}
+			tables = append(tables, table)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range tables {
+			ownedColumns := make(map[string]bool)
+			columns, err := source.db.Query(`PRAGMA table_info("` + strings.ReplaceAll(table, `"`, `""`) + `")`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for columns.Next() {
+				var cid, notNull, primary int
+				var name, dataType string
+				var defaultValue interface{}
+				if err := columns.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primary); err != nil {
+					_ = columns.Close()
+					t.Fatal(err)
+				}
+				if strings.EqualFold(name, "user_id") {
+					ownedColumns[name] = true
+				}
+			}
+			if err := columns.Close(); err != nil {
+				t.Fatal(err)
+			}
+			foreignKeys, err := source.db.Query(`PRAGMA foreign_key_list("` + strings.ReplaceAll(table, `"`, `""`) + `")`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for foreignKeys.Next() {
+				var id, sequence int
+				var referenced, from, to, onUpdate, onDelete, match string
+				if err := foreignKeys.Scan(&id, &sequence, &referenced, &from, &to, &onUpdate, &onDelete, &match); err != nil {
+					_ = foreignKeys.Close()
+					t.Fatal(err)
+				}
+				if strings.EqualFold(referenced, "users") && strings.EqualFold(to, "id") {
+					ownedColumns[from] = true
+				}
+			}
+			if err := foreignKeys.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for ownerColumn := range ownedColumns {
+				registered := false
+				for _, item := range privacyOwnershipRegistry {
+					if item.Database == source.name && strings.EqualFold(item.Table, table) && strings.EqualFold(item.OwnerColumn, ownerColumn) && item.DeletionOperation != "" {
+						if !item.Exportable && strings.TrimSpace(item.ExportExclusion) == "" {
+							t.Errorf("%s.%s owner column %s has neither export coverage nor an exclusion reason", source.name, table, ownerColumn)
+						}
+						registered = true
+						break
+					}
+				}
+				if !registered {
+					t.Errorf("%s.%s owner column %s is missing from the privacy ownership registry", source.name, table, ownerColumn)
+				}
+			}
+		}
 	}
 }
 
@@ -268,7 +660,7 @@ func TestPrivacyRequestQueueIsIdempotentPerOwnerAndKind(t *testing.T) {
 		t.Fatalf("duplicate request ID = %q, want existing %q", second.ID, first.ID)
 	}
 	var count int
-	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM privacy_data_requests WHERE user_id=1 AND kind='export'`).Scan(&count); err != nil {
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM privacy_requests WHERE user_id=1 AND kind='export'`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {
@@ -291,7 +683,7 @@ func TestPrivacyRequestOwnershipAndWorkerRetry(t *testing.T) {
 		if id == "other" {
 			owner = 2
 		}
-		if _, err := store.DB().Exec(`INSERT INTO privacy_data_requests (id,user_id,kind,status,subject_id,queued_at,available_at,claimed_by,attempts) VALUES (?,?,'export','processing','subject',?,?, 'worker',1)`, id, owner, now, now); err != nil {
+		if _, err := store.DB().Exec(`INSERT INTO privacy_requests (id,user_id,kind,status,subject_ref,active_key,run_after,created_at,updated_at,claimed_by,attempts) VALUES (?,?,'export','processing','subject',?,?,?,?,'worker',1)`, id, owner, "active:"+id, now.Unix(), now.Unix(), now.Unix()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -304,16 +696,12 @@ func TestPrivacyRequestOwnershipAndWorkerRetry(t *testing.T) {
 		t.Fatalf("retry request: %v", err)
 	}
 	var status, code string
-	var available string
-	if err := store.DB().QueryRow(`SELECT status,error_code,available_at FROM privacy_data_requests WHERE id='owned'`).Scan(&status, &code, &available); err != nil {
+	var available int64
+	if err := store.DB().QueryRow(`SELECT status,error_code,run_after FROM privacy_requests WHERE id='owned'`).Scan(&status, &code, &available); err != nil {
 		t.Fatal(err)
 	}
-	when, err := parsePrivacyTime(available)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status != "queued" || code != "processing_failed" || !when.Equal(now.Add(time.Minute)) {
-		t.Fatalf("retry state = (%q,%q,%s), want queued/processing_failed/%s", status, code, when, now.Add(time.Minute))
+	if status != "queued" || code != "processing_failed" || available != now.Add(time.Minute).Unix() {
+		t.Fatalf("retry state = (%q,%q,%d), want queued/processing_failed/%s", status, code, available, now.Add(time.Minute))
 	}
 	if got := privacyRetryDelay(4); got != 8*time.Minute {
 		t.Fatalf("privacyRetryDelay(4) = %s, want 8m", got)
@@ -371,7 +759,11 @@ func TestPrivacyCleanupExpiresExportAndRemovesOldMetadata(t *testing.T) {
 		terminal interface{}
 		path     string
 	}{{"expired-export", "ready", now.Add(-privacyExportRetention - time.Second), nil, exportPath}, {"old-terminal", "failed", now.Add(-time.Hour), now.Add(-privacyMetadataKeep - time.Second), ""}, {"recent-terminal", "failed", now.Add(-time.Hour), now.Add(-time.Hour), ""}} {
-		if _, err := store.DB().Exec(`INSERT INTO privacy_data_requests (id,user_id,kind,status,subject_id,queued_at,available_at,ready_at,terminal_at,claimed_by,attempts,file_path) VALUES (?,1,'export',?,'subject',?,?,?,?, '',0,?)`, row.id, row.status, row.readyAt, row.readyAt, row.readyAt, row.terminal, row.path); err != nil {
+		finished := row.readyAt.Unix()
+		if row.terminal != nil {
+			finished = row.terminal.(time.Time).Unix()
+		}
+		if _, err := store.DB().Exec(`INSERT INTO privacy_requests (id,user_id,kind,status,subject_ref,active_key,attempts,run_after,created_at,updated_at,finished_at,file_path) VALUES (?,1,'export',?,'subject',?,0,?,?,?, ?,?)`, row.id, row.status, "active:"+row.id, row.readyAt.Unix(), row.readyAt.Unix(), row.readyAt.Unix(), finished, row.path); err != nil {
 			t.Fatalf("insert request %s: %v", row.id, err)
 		}
 	}
@@ -383,20 +775,20 @@ func TestPrivacyCleanupExpiresExportAndRemovesOldMetadata(t *testing.T) {
 		t.Fatalf("expired export file still exists or stat error unexpected: %v", err)
 	}
 	var status, filePath string
-	if err := store.DB().QueryRow(`SELECT status,file_path FROM privacy_data_requests WHERE id='expired-export'`).Scan(&status, &filePath); err != nil {
+	if err := store.DB().QueryRow(`SELECT status,file_path FROM privacy_requests WHERE id='expired-export'`).Scan(&status, &filePath); err != nil {
 		t.Fatal(err)
 	}
 	if status != "expired" || filePath != "" {
 		t.Fatalf("expired request = (%q,%q), want (expired, empty path)", status, filePath)
 	}
 	var count int
-	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM privacy_data_requests WHERE id='old-terminal'`).Scan(&count); err != nil {
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM privacy_requests WHERE id='old-terminal'`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 0 {
 		t.Fatal("terminal metadata older than 30 days was retained")
 	}
-	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM privacy_data_requests WHERE id='recent-terminal'`).Scan(&count); err != nil {
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM privacy_requests WHERE id='recent-terminal'`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 1 {

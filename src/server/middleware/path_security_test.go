@@ -3,6 +3,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/webappsgo/wthr/src/server/reqctx"
@@ -69,9 +70,38 @@ func TestURLNormalizeMiddleware_CollapsesDoubleSlashes(t *testing.T) {
 	}
 }
 
+func TestURLNormalizeMiddlewareRedirectsTrailingSlash(t *testing.T) {
+	tests := []struct {
+		name       string
+		method     string
+		wantStatus int
+	}{
+		{name: "GET", method: http.MethodGet, wantStatus: http.StatusMovedPermanently},
+		{name: "HEAD", method: http.MethodHead, wantStatus: http.StatusMovedPermanently},
+		{name: "POST preserves method", method: http.MethodPost, wantStatus: http.StatusPermanentRedirect},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Fatal("non-canonical path reached the next handler")
+			})
+			handler := URLNormalizeMiddleware()(next)
+			request := httptest.NewRequest(test.method, "/api/v1/users/?page=2", strings.NewReader("payload"))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d", response.Code, test.wantStatus)
+			}
+			if got := response.Header().Get("Location"); got != "/api/v1/users?page=2" {
+				t.Errorf("Location = %q, want canonical path with query", got)
+			}
+		})
+	}
+}
+
 // TestURLNormalizeMiddleware_RecordsTextRequest verifies the .txt suffix is
 // stripped for routing but the text-negotiation signal survives in the
-// request context, so handlers still see the AI.md PART 14 .txt request.
+// request context, so handlers still see the AI.md requirements .txt request.
 func TestURLNormalizeMiddleware_RecordsTextRequest(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -83,6 +113,7 @@ func TestURLNormalizeMiddleware_RecordsTextRequest(t *testing.T) {
 		{"api route without .txt", "/api/v1/weather", "/api/v1/weather", false},
 		{"literal robots.txt left intact", "/robots.txt", "/robots.txt", false},
 		{"literal security.txt left intact", "/security.txt", "/security.txt", false},
+		{"well-known preview name with txt suffix left intact", "/api/v1/server/administration/web/well-known/preview/security.txt", "/api/v1/server/administration/web/well-known/preview/security.txt", false},
 	}
 
 	for _, tt := range tests {

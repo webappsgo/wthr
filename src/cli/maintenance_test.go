@@ -1,4 +1,4 @@
-// Tests for maintenance.go per AI.md PART 22 (Backup & Restore) / PART 29 (Testing)
+// Tests for maintenance.go per AI.md requirements (Backup & Restore) /
 package cli
 
 import (
@@ -404,7 +404,7 @@ func TestVerifyAdminExists(t *testing.T) {
 // codebase is modernc.org/sqlite, which registers itself as "sqlite" (not
 // "sqlite3") -- database/sql.Open does not validate the driver name eagerly,
 // so the mismatch only surfaced on Ping with an "unknown driver" error. Now
-// that openDatabase uses "sqlite" (AI.md PART 3), it must succeed.
+// that openDatabase uses "sqlite" (AI.md requirements), it must succeed.
 func TestOpenDatabase_Succeeds(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "server.db")
 	setupDB, err := sql.Open("sqlite", dbPath)
@@ -469,7 +469,7 @@ func TestVerifySystem_AllPresent(t *testing.T) {
 	serverDBPath := filepath.Join(dbDir, "server.db")
 	applySchema(t, serverDBPath, database.ServerSchema)
 
-	// Server Admin accounts live in users.db (AI.md PART 12).
+	// Server Admin accounts live in users.db (AI.md requirements).
 	usersDBPath := filepath.Join(dbDir, "users.db")
 	applySchema(t, usersDBPath, database.UsersSchema)
 	// username, email and password_hash are all NOT NULL in the real schema.
@@ -515,7 +515,7 @@ func TestAdminRecoverySetup_MissingDatabase(t *testing.T) {
 
 // TestAdminRecoverySetup_FirstRun covers the first-run path (no admins exist):
 // adminRecoverySetup should display a setup token and return without prompting.
-// Per AI.md PART 22, the actual credential creation happens via WebUI wizard.
+// Per AI.md requirements, the actual credential creation happens via WebUI wizard.
 func TestAdminRecoverySetup_FirstRun(t *testing.T) {
 	dataDir := t.TempDir()
 	dbDir := filepath.Join(dataDir, "db")
@@ -545,7 +545,7 @@ func TestAdminRecoverySetup_FirstRun(t *testing.T) {
 
 // TestAdminRecoverySetup_FirstRun_ShowsToken verifies that on first-run (empty database),
 // adminRecoverySetup displays a unique setup token without database modification.
-// Per AI.md PART 22, the actual credential setup happens via WebUI wizard with the token.
+// Per AI.md requirements, the actual credential setup happens via WebUI wizard with the token.
 func TestAdminRecoverySetup_FirstRun_ShowsToken(t *testing.T) {
 	dataDir := t.TempDir()
 	dbDir := filepath.Join(dataDir, "db")
@@ -592,7 +592,7 @@ func TestAdminRecoverySetup_FirstRun_ShowsToken(t *testing.T) {
 
 // TestClearAdminCredentials proves the recovery reset removes every admin
 // account with its tokens, passkeys and sessions while leaving regular users
-// and their tokens untouched (AI.md PART 22).
+// and their tokens untouched (AI.md requirements).
 func TestClearAdminCredentials(t *testing.T) {
 	dbDir := t.TempDir()
 	usersPath := filepath.Join(dbDir, "users.db")
@@ -602,7 +602,7 @@ func TestClearAdminCredentials(t *testing.T) {
 
 	execFixture(t, usersPath, "INSERT INTO admins (id, username, email, password_hash) VALUES (1, 'root', 'root@example.com', 'hash')")
 	execFixture(t, usersPath, "INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4) VALUES ('admin', 1, 'default', 'adm-hash', 'adm_1234', '1234')")
-	execFixture(t, usersPath, "INSERT INTO passkeys (user_type, user_id, credential_id, public_key, name) VALUES ('admin', 1, 'cred-a', 'pk', 'key')")
+	execFixture(t, usersPath, "INSERT INTO passkeys (user_type, user_id, credential_id, public_key, name, rp_id, credential_json) VALUES ('admin', 1, 'cred-a', 'pk', 'key', 'example.com', '{}')")
 	execFixture(t, usersPath, "INSERT INTO users (id, username, email, password_hash) VALUES (5, 'weather', 'w@example.com', 'hash')")
 	execFixture(t, usersPath, "INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4) VALUES ('user', 5, 'cli', 'usr-hash', 'usr_1234', '1234')")
 	execFixture(t, serverPath, "INSERT INTO admin_sessions (id, token_hash, admin_id, expires_at) VALUES ('s1', 'h1', 1, '2099-01-01 00:00:00')")

@@ -1,0 +1,8 @@
+{{define "account/subnav"}}
+<nav class="cluster" aria-label="{{t .lang "nav.user_menu"}}">
+  <a class="btn btn-ghost btn-sm" href="{{path "/users"}}"{{if eq .page "profile"}} aria-current="page"{{end}}>{{t .lang "nav.profile"}}</a>
+  <a class="btn btn-ghost btn-sm" href="{{path "/users/settings"}}"{{if eq .page "settings"}} aria-current="page"{{end}}>{{t .lang "nav.settings"}}</a>
+  <a class="btn btn-ghost btn-sm" href="{{path "/users/security"}}"{{if eq .page "security"}} aria-current="page"{{end}}>{{t .lang "nav.security"}}</a>
+  <a class="btn btn-ghost btn-sm" href="{{path "/users/tokens"}}"{{if eq .page "tokens"}} aria-current="page"{{end}}>{{t .lang "nav.api_tokens"}}</a>
+</nav>
+{{end}}

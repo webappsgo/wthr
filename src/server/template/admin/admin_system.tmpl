@@ -1,44 +1,40 @@
-{{define "admin/admin_system.tmpl"}}
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 
-            <div class="content-header">
-                <header class="page-header"><h1 class="page-title">⚙️ {{t $lang "admin.system.title"}}</h1></header>
-                <p class="page-header-subtitle">{{t $lang "admin.system.subtitle"}}</p>
-            </div>
+<header class="page-header"><h1 class="page-title">⚙️ {{t $lang "admin.system.title"}}</h1>
+<p class="page-lead">{{t $lang "admin.system.subtitle"}}</p></header>
 
             <!-- System Status Section -->
-            <section class="admin-section-card" aria-labelledby="status-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="status-heading">
+                <div >
                     <h2 id="status-heading">{{t $lang "admin.system.status_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.system.status_desc"}}</p>
                 </div>
-                <div class="card-body">
-                    <div class="stats-grid">
-                        <div class="stat-item">
-                            <div class="stat-label">{{t $lang "admin.system.server_status_label"}}</div>
-                            <div class="stat-value">
+                <div >
+                    <dl class="stats-grid grid">
+                        <div class="stat">
+                            <dt class="stat-label">{{t $lang "admin.system.server_status_label"}}</dt>
+                            <dd class="stat-value">
                                 <span class="badge badge-success">✅ {{t $lang "admin.system.online"}}</span>
-                            </div>
+                            </dd>
                         </div>
-                        <div class="stat-item">
-                            <div class="stat-label">{{t $lang "admin.system.uptime_label"}}</div>
-                            <div class="stat-value" id="uptime">{{.uptime}}</div>
+                        <div class="stat">
+                            <dt class="stat-label">{{t $lang "admin.system.uptime_label"}}</dt>
+                            <dd class="stat-value" id="uptime">{{.uptime}}</dd>
                         </div>
-                        <div class="stat-item">
-                            <div class="stat-label">{{t $lang "admin.system.version_label"}}</div>
-                        <div class="stat-value" id="version">{{.version}}</div>
+                        <div class="stat">
+                            <dt class="stat-label">{{t $lang "admin.system.version_label"}}</dt>
+                            <dd class="stat-value" id="version">{{.version}}</dd>
                         </div>
-                        <div class="stat-item">
-                            <div class="stat-label">{{t $lang "admin.system.build_date_label"}}</div>
-                        <div class="stat-value" id="build-date">{{.build_date}}</div>
+                        <div class="stat">
+                            <dt class="stat-label">{{t $lang "admin.system.build_date_label"}}</dt>
+                            <dd class="stat-value" id="build-date">{{call $.formatBuildDatetime .build_date}}</dd>
                         </div>
-                    </div>
+                    </dl>
 
-                    <form method="get" action="{{.admin_path}}/info">
-                    <button class="btn btn-secondary" type="submit" data-action="refresh-system-info" aria-label="{{t $lang "admin.system.refresh_system_aria"}}">
+                    <form method="get" action="{{path (printf "%s/info" .admin_path)}}">
+                    <button class="btn btn-secondary" type="submit" aria-label="{{t $lang "admin.system.refresh_system_aria"}}">
                         🔄 {{t $lang "action.refresh"}}
                     </button>
                     </form>
@@ -46,12 +42,12 @@
             </section>
 
             <!-- Server Information Section -->
-            <section class="admin-section-card" aria-labelledby="server-info-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="server-info-heading">
+                <div >
                     <h2 id="server-info-heading">{{t $lang "admin.system.server_info_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.system.server_info_desc"}}</p>
                 </div>
-                <div class="card-body">
+                <div >
                     <div class="info-grid">
                         <div class="info-item">
                             <div class="info-label">{{t $lang "admin.system.os_label"}}</div>
@@ -82,40 +78,40 @@
             </section>
 
             <!-- Resource Usage Section -->
-            <section class="admin-section-card" aria-labelledby="resources-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="resources-heading">
+                <div >
                     <h2 id="resources-heading">{{t $lang "admin.system.resources_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.system.resources_desc"}}</p>
                 </div>
-                <div class="card-body">
-                    <div class="stats-grid">
-                        <div class="stat-item">
-                            <div class="stat-label">{{t $lang "admin.system.memory_alloc_label"}}</div>
-                            <div class="stat-value" id="memory-alloc">{{.memory_alloc}}</div>
+                <div >
+                    <dl class="stats-grid grid">
+                        <div class="stat">
+                            <dt class="stat-label">{{t $lang "admin.system.memory_alloc_label"}}</dt>
+                            <dd class="stat-value" id="memory-alloc">{{.memory_alloc}}</dd>
                         </div>
-                        <div class="stat-item">
-                            <div class="stat-label">{{t $lang "admin.system.memory_sys_label"}}</div>
-                        <div class="stat-value" id="memory-sys">{{.memory_sys}}</div>
+                        <div class="stat">
+                            <dt class="stat-label">{{t $lang "admin.system.memory_sys_label"}}</dt>
+                            <dd class="stat-value" id="memory-sys">{{.memory_sys}}</dd>
                         </div>
-                        <div class="stat-item">
-                            <div class="stat-label">{{t $lang "admin.system.goroutines_label"}}</div>
-                        <div class="stat-value" id="goroutines">{{.goroutines}}</div>
+                        <div class="stat">
+                            <dt class="stat-label">{{t $lang "admin.system.goroutines_label"}}</dt>
+                            <dd class="stat-value" id="goroutines">{{.goroutines}}</dd>
                         </div>
-                        <div class="stat-item">
-                            <div class="stat-label">{{t $lang "admin.system.gc_runs_label"}}</div>
-                        <div class="stat-value" id="gc-runs">{{.gc_runs}}</div>
+                        <div class="stat">
+                            <dt class="stat-label">{{t $lang "admin.system.gc_runs_label"}}</dt>
+                            <dd class="stat-value" id="gc-runs">{{.gc_runs}}</dd>
                         </div>
-                    </div>
+                    </dl>
 
                     <div class="alert alert-info mt-4" role="status">
                         <div class="alert-content"><strong>{{t $lang "admin.system.note_label"}}</strong> {{t $lang "admin.system.memory_note_text"}}</div>
                     </div>
 
                     <div class="button-group">
-                        <form method="post" action="{{.admin_path}}/info/gc"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><button class="btn btn-secondary" type="submit" data-action="trigger-gc" aria-label="{{t $lang "admin.system.trigger_gc_aria"}}">
+                        <form method="post" action="{{path (printf "%s/info/gc" .admin_path)}}"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><button class="btn btn-secondary" type="submit" aria-label="{{t $lang "admin.system.trigger_gc_aria"}}">
                             🧹 {{t $lang "admin.system.run_gc_action"}}
                         </button></form>
-                        <form method="get" action="{{.admin_path}}/info"><button class="btn btn-secondary" type="submit" data-action="refresh-resource-usage" aria-label="{{t $lang "admin.system.refresh_resources_aria"}}">
+                        <form method="get" action="{{path (printf "%s/info" .admin_path)}}"><button class="btn btn-secondary" type="submit" aria-label="{{t $lang "admin.system.refresh_resources_aria"}}">
                             🔄 {{t $lang "action.refresh"}}
                         </button></form>
                     </div>
@@ -123,12 +119,12 @@
             </section>
 
             <!-- Network Information Section -->
-            <section class="admin-section-card" aria-labelledby="network-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="network-heading">
+                <div >
                     <h2 id="network-heading">{{t $lang "admin.system.network_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.system.network_desc"}}</p>
                 </div>
-                <div class="card-body">
+                <div >
                     <div class="info-grid">
                         <div class="info-item">
                             <div class="info-label">{{t $lang "admin.system.http_port_label"}}</div>
@@ -159,12 +155,12 @@
             </section>
 
             <!-- Environment Section -->
-            <section class="admin-section-card" aria-labelledby="env-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="env-heading">
+                <div >
                     <h2 id="env-heading">{{t $lang "admin.system.env_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.system.env_desc"}}</p>
                 </div>
-                <div class="card-body">
+                <div >
                     <div class="info-grid">
                         <div class="info-item">
                             <div class="info-label">{{t $lang "admin.system.mode_label"}}</div>
@@ -195,24 +191,24 @@
             </section>
 
             <!-- Actions Section -->
-            <section class="admin-section-card" aria-labelledby="actions-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="actions-heading">
+                <div >
                     <h2 id="actions-heading">{{t $lang "admin.system.actions_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.system.actions_desc"}}</p>
                 </div>
-                <div class="card-body">
+                <div >
                     <div class="alert alert-warning" role="alert">
                         <div class="alert-content"><strong>{{t $lang "admin.system.warning_label"}}</strong> {{t $lang "admin.system.actions_warning_text"}}</div>
                     </div>
 
                     <div class="action-buttons">
-                        <form method="post" action="{{.admin_path}}/info/reload"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><button class="btn btn-secondary" type="submit" data-action="reload-config" aria-label="{{t $lang "admin.system.reload_config_aria"}}">
+                        <form method="post" action="{{path (printf "%s/info/reload" .admin_path)}}"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><button class="btn btn-secondary" type="submit" aria-label="{{t $lang "admin.system.reload_config_aria"}}">
                             🔄 {{t $lang "admin.system.reload_config_action"}}
                         </button></form>
-                        <a class="btn btn-secondary" href="{{.admin_path}}/info/routes" aria-label="{{t $lang "admin.system.view_routes_aria"}}">
+                        <a class="btn btn-secondary" href="{{path (printf "%s/info/routes" .admin_path)}}" aria-label="{{t $lang "admin.system.view_routes_aria"}}">
                             🗺️ {{t $lang "admin.system.view_routes_action"}}
                         </a>
-                        <a class="btn btn-secondary" href="{{.admin_path}}/info/export" aria-label="{{t $lang "admin.system.export_info_aria"}}">
+                        <a class="btn btn-secondary" href="{{path (printf "%s/info/export" .admin_path)}}" aria-label="{{t $lang "admin.system.export_info_aria"}}">
                             📥 {{t $lang "admin.system.export_info_action"}}
                         </a>
                     </div>
@@ -220,8 +216,4 @@
                     <div id="action-result" class="alert mt-4" role="status" aria-live="polite" hidden></div>
                 </div>
             </section>
-
-    <textarea hidden id="admin-system-data">{"adminApiPath": {{.admin_api_path}}}</textarea>
-
-{{template "admin_footer" .}}
 {{end}}

@@ -12,7 +12,7 @@ const (
 )
 
 // reservedIDs are UIDs and GIDs used by well-known services across distributions.
-// They are never chosen even when they look free on this system (AI.md PART 24
+// They are never chosen even when they look free on this system (AI.md requirements
 // "Reserved/Well-Known UIDs").
 var reservedIDs = map[int]bool{
 	65534: true,
@@ -32,7 +32,7 @@ func IsReservedID(id int) bool {
 }
 
 // FindAvailableSystemID scans from high down to low and returns the first ID that is
-// not reserved and is free as both a UID and a GID (AI.md PART 24 "UID/GID Selection Logic").
+// not reserved and is free as both a UID and a GID (AI.md requirements "UID/GID Selection Logic").
 func FindAvailableSystemID(high, low int, isUIDTaken, isGIDTaken func(int) bool) (int, error) {
 	for id := high; id >= low; id-- {
 		if reservedIDs[id] {

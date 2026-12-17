@@ -1,10 +1,9 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
-<div class="admin-header"><header class="page-header"><h1 class="page-title">🌤️ {{t $lang "admin.weather.title"}}</h1></header></div>
+<header class="page-header"><h1 class="page-title">🌤️ {{t $lang "admin.weather.title"}}</h1></header>
 {{template "flash" .}}
-<form id="weatherSettingsForm" method="post" action="{{.admin_path}}/settings/weather">
+<form id="weatherSettingsForm" method="post" action="{{path (printf "%s/settings/weather" .admin_path)}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
 <section class="section-card" aria-labelledby="admin_weather-section-1"><h2 id="admin_weather-section-1">{{t $lang "admin.weather.data_sources_heading"}}</h2>
 <h3>{{t $lang "admin.weather.openmeteo_heading"}}</h3>
@@ -43,4 +42,4 @@
 </section>
 <button type="submit">{{t $lang "admin.common.save_settings"}}</button>
 </form>
-{{template "admin_footer" .}}
+{{end}}

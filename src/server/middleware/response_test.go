@@ -20,7 +20,7 @@ func decodeErrorBody(t *testing.T, raw []byte) map[string]interface{} {
 	return body
 }
 
-// assertCanonicalError checks the AI.md PART 14 error envelope: ok=false, a
+// assertCanonicalError checks the AI.md requirements error envelope: ok=false, a
 // machine-readable error code, a human message, and none of the forbidden
 // legacy fields (a duplicated status, or an ad-hoc top-level code field).
 func assertCanonicalError(t *testing.T, body map[string]interface{}, wantCode string) {

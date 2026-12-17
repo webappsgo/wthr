@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -14,7 +16,7 @@ import (
 )
 
 // TUI colors map the shared theme's semantic roles to ANSI-safe indices per
-// AI.md PART 16. lipgloss.AdaptiveColor picks the light or dark variant from
+// AI.md requirements. lipgloss.AdaptiveColor picks the light or dark variant from
 // the detected (or explicitly-set) terminal background — never a forced hex —
 // so both light and dark terminals stay readable. Indices come from the single
 // source of truth in src/common/theme.
@@ -48,7 +50,7 @@ type menuItem struct {
 }
 
 // tuiModel represents the TUI state
-// Per AI.md PART 33: TUI must have 100% feature coverage and be responsive
+// Per AI.md requirements: TUI must have 100% feature coverage and be responsive
 type tuiModel struct {
 	config       *CLIConfig
 	view         tuiView
@@ -107,7 +109,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		return m.handleKeyPress(msg)
 	case tea.WindowSizeMsg:
-		// Per AI.md PART 33 line 46286-46316: Window awareness
+		// Per AI.md requirements: Window awareness
 		m.width = msg.Width
 		m.height = msg.Height
 		m.sizeMode = terminal.GetTerminalSize().Mode
@@ -129,7 +131,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // handleKeyPress handles keyboard input
-// Per AI.md PART 33 line 46564-46580: Vim-style navigation
+// Per AI.md requirements: Vim-style navigation
 func (m tuiModel) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.view {
 	case viewMenu:
@@ -380,10 +382,10 @@ func (m tuiModel) renderMenu() string {
 		Foreground(colorComment)
 
 	// Header
-	if m.sizeMode >= terminal.SizeModeCompact {
-		s.WriteString(titleStyle.Render("Weather CLI"))
+	if m.sizeMode >= terminal.SizeModeMinimal {
+		s.WriteString(titleStyle.Render(tuiTitle()))
 		s.WriteString("\n")
-		s.WriteString(helpStyle.Render(m.config.Server.Primary))
+		s.WriteString(helpStyle.Render(m.config.GetPrimaryServer()))
 		s.WriteString("\n\n")
 	}
 
@@ -416,11 +418,15 @@ func (m tuiModel) renderMenu() string {
 		s.WriteString("\n")
 	}
 
-	// Help footer per AI.md PART 33 line 46383-46394
+	// Help footer per AI.md requirements
 	s.WriteString("\n")
 	s.WriteString(helpStyle.Render(m.getHelpText()))
 
 	return s.String()
+}
+
+func tuiTitle() string {
+	return fmt.Sprintf("%s %s", filepath.Base(os.Args[0]), Version)
 }
 
 func (m tuiModel) renderInput() string {
@@ -562,7 +568,7 @@ func (m tuiModel) renderHelp() string {
 }
 
 // getHelpText returns help text appropriate for terminal size
-// Per AI.md PART 33 line 46383-46394
+// Per AI.md requirements
 func (m tuiModel) getHelpText() string {
 	switch m.sizeMode {
 	case terminal.SizeModeMicro:
@@ -575,7 +581,7 @@ func (m tuiModel) getHelpText() string {
 }
 
 // applyTUITheme sets the lipgloss background mode from the configured TUI
-// theme preference per AI.md PART 16's theme-resolution chain. Explicit
+// theme preference per AI.md requirements's theme-resolution chain. Explicit
 // "dark"/"light" force that background so every AdaptiveColor resolves to the
 // matching variant; "system"/"auto"/unset leaves lipgloss's COLORFGBG-based
 // auto-detection (which itself falls back to dark) untouched.

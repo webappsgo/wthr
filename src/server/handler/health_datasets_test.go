@@ -26,17 +26,3 @@ func TestPublicHealthChecksJSONOrdersDatasetsLast(t *testing.T) {
 		t.Fatal("disabled checks must be omitted")
 	}
 }
-
-func TestHumanizeCheckKey(t *testing.T) {
-	cases := map[string]string{
-		"blocklist_ads":  "Blocklist: ads",
-		"data_countries": "Data: countries",
-		"geoip_asn":      "Geoip: asn",
-		"single":         "Single",
-	}
-	for in, want := range cases {
-		if got := humanizeCheckKey(in); got != want {
-			t.Errorf("humanizeCheckKey(%q) = %q, want %q", in, got, want)
-		}
-	}
-}

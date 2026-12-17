@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 func TestSetupAPIFormStep(t *testing.T) {
@@ -27,14 +29,11 @@ func TestSetupAPIFormStep(t *testing.T) {
 		if res.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200: %s", res.Code, res.Body.String())
 		}
-		var body struct {
-			OK   bool   `json:"ok"`
-			Next string `json:"next"`
-		}
+		var body route.SetupStepResponse
 		if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
-		if !body.OK || body.Next != "/server/administration/setup/security" {
+		if !body.OK || body.Data.Next != "/server/administration/setup/security" {
 			t.Fatalf("response = %#v, want successful next-step response", body)
 		}
 	})
@@ -52,18 +51,18 @@ func TestSetupAPIFormStep(t *testing.T) {
 		}
 	})
 
-	t.Run("preserves the recovery-key acknowledgement flag", func(t *testing.T) {
+	t.Run("preserves the opaque recovery-key acknowledgement ID", func(t *testing.T) {
 		step := SetupAPIFormStep(func(w http.ResponseWriter, r *http.Request) {
 			if err := r.ParseForm(); err != nil {
 				t.Fatalf("parse adapted form: %v", err)
 			}
-			if got := r.FormValue("acknowledged"); got != "true" {
-				t.Fatalf("acknowledged = %q, want true", got)
+			if got := r.FormValue("acknowledgement_id"); got != "opaque-id" {
+				t.Fatalf("acknowledgement_id = %q, want opaque-id", got)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"ok":true,"totp_enabled":true}`))
-		}, "/server/administration/setup/totp/recovery-keys/ack", "/server/administration/setup/services", "acknowledgement_id", "acknowledged")
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/setup/totp/recovery-keys/ack", strings.NewReader(`{"acknowledgement_id":"opaque-id","acknowledged":true}`))
+		}, "/server/administration/setup/totp/recovery-keys/ack", "/server/administration/setup/services", "acknowledgement_id")
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/setup/totp/recovery-keys/ack", strings.NewReader(`{"acknowledgement_id":"opaque-id"}`))
 		req.Header.Set("Content-Type", "application/json")
 		res := httptest.NewRecorder()
 		step(res, req)
@@ -78,7 +77,7 @@ func TestSetupAPIAccountDefersOneTimeToken(t *testing.T) {
 		http.SetCookie(w, &http.Cookie{Name: "setup_api_token", Value: "adm_once", HttpOnly: true})
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ok":true,"api_token":"adm_once","username":"steward"}`))
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"next":"/server/administration/setup/token","username":"steward"}}`))
 	}
 	handler := SetupAPIAccount(target, "/server/administration/setup/token")
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/setup/account", strings.NewReader(`{"username":"steward","email":"steward@example.com","password":"secret","confirm_password":"secret"}`))
@@ -95,31 +94,27 @@ func TestSetupAPIAccountDefersOneTimeToken(t *testing.T) {
 	if !strings.Contains(res.Body.String(), "/setup/token") {
 		t.Fatalf("account response omitted token-step URL: %s", res.Body.String())
 	}
-	if len(res.Result().Cookies()) != 1 || res.Result().Cookies()[0].Name != "setup_api_token" {
-		t.Fatalf("account response did not preserve one-time token delivery cookie: %v", res.Result().Cookies())
+	if len(res.Result().Cookies()) != 0 {
+		t.Fatalf("account response issued a setup session/token cookie: %v", res.Result().Cookies())
 	}
 }
 
-func TestSetupAPITokenRevealsAndClearsCookie(t *testing.T) {
+func TestSetupAPITokenForwardsOneTimeTypedDisclosure(t *testing.T) {
 	handler := SetupAPIToken(func(w http.ResponseWriter, _ *http.Request) {
-		http.SetCookie(w, &http.Cookie{Name: "setup_api_token", Value: "", MaxAge: -1, HttpOnly: true})
+		writeJSON(w, http.StatusOK, route.SetupTokenResponse{OK: true, Data: route.SetupTokenData{Token: "adm_once", Acknowledged: true}})
 	}, "/server/administration/setup/security")
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/setup/token", nil)
-	req.AddCookie(&http.Cookie{Name: "setup_api_token", Value: "adm_once"})
 	res := httptest.NewRecorder()
 	handler(res, req)
 
-	var body struct {
-		OK    bool   `json:"ok"`
-		Token string `json:"token"`
-	}
+	var body route.SetupTokenResponse
 	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode token response: %v", err)
 	}
-	if res.Code != http.StatusOK || !body.OK || body.Token != "adm_once" {
+	if res.Code != http.StatusOK || !body.OK || body.Data.Token != "adm_once" || !body.Data.Acknowledged {
 		t.Fatalf("token response = %d %s", res.Code, res.Body.String())
 	}
-	if len(res.Result().Cookies()) != 1 || res.Result().Cookies()[0].MaxAge >= 0 {
-		t.Fatalf("token response did not clear delivery cookie: %v", res.Result().Cookies())
+	if len(res.Result().Cookies()) != 0 {
+		t.Fatalf("token disclosure used a cookie: %v", res.Result().Cookies())
 	}
 }

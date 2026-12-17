@@ -1,15 +1,11 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.search.title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.search.intro"}}</p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.search.title"}}</h1><p class="page-lead">{{t $lang "admin.search.intro"}}</p></header>
 
-  <section class="admin-section" aria-labelledby="search-results-heading">
+  <section class="section-card" aria-labelledby="search-results-heading">
     <div class="section-header">
       <h2 id="search-results-heading" class="section-header-title">{{t $lang "admin.search.results_heading"}}</h2>
     </div>
@@ -25,7 +21,7 @@
       <p class="empty-state-icon" aria-hidden="true">&#128269;</p>
       <h3 class="empty-state-title">{{t $lang "admin.search.empty_title"}}</h3>
       <p class="empty-state-message">{{t $lang "admin.search.empty_message"}} <span class="break-anywhere">{{.query}}</span></p>
-      <a class="btn btn-secondary" href="{{$ap}}">{{t $lang "admin.search.empty_action"}}</a>
+      <a class="btn btn-secondary" href="{{path $ap}}">{{t $lang "admin.search.empty_action"}}</a>
     </div>
     {{else}}
     <div class="table-wrapper admin-table-scroll">
@@ -43,7 +39,7 @@
           <tr class="admin-table-body-row">
             <td class="admin-table-body-cell">{{.Category}}</td>
             <th class="admin-table-body-cell" scope="row">
-              <a class="admin-table-link" href="{{.URL}}">{{.Title}}</a>
+              <a class="admin-table-link" href="{{path .URL}}">{{.Title}}</a>
             </th>
             <td class="admin-table-body-cell break-anywhere">{{.Detail}}</td>
           </tr>
@@ -53,4 +49,4 @@
     </div>
     {{end}}
   </section>
-{{template "admin_footer" .}}
+{{end}}

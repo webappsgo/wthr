@@ -9,7 +9,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 )
 
-// TestSessionSettingsForDefaults verifies the AI.md PART 12 defaults: separate cookie names
+// TestSessionSettingsForDefaults verifies the AI.md requirements defaults: separate cookie names
 // and lifetimes for admin and user sessions.
 func TestSessionSettingsForDefaults(t *testing.T) {
 	admin := SessionSettingsFor(SessionAccountAdmin)

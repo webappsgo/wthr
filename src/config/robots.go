@@ -20,14 +20,14 @@ const (
 	maxRobotsPaths = 100
 )
 
-// RobotsConfig holds the robots.txt allow and deny paths (AI.md PART 16). The
+// RobotsConfig holds the robots.txt allow and deny paths (AI.md requirements). The
 // `{admin_path}` placeholder is replaced by the configured admin path.
 type RobotsConfig struct {
 	Allow []string `yaml:"allow"`
 	Deny  []string `yaml:"deny"`
 }
 
-// DefaultRobotsConfig returns the AI.md PART 16 default robots rules.
+// DefaultRobotsConfig returns the AI.md requirements default robots rules.
 func DefaultRobotsConfig() RobotsConfig {
 	return RobotsConfig{
 		Allow: []string{"/", "/api"},

@@ -180,7 +180,7 @@ func TestDispatchContactWebhookAdaptersAndSignature(t *testing.T) {
 			secretsRead := 0
 			deps := contactWebhookTestDeps(server.Client(), func(key string) (string, error) {
 				secretsRead++
-				if key != "server.contact.security.webhooks."+tt.transport+"_secret" {
+				if key != "contact.security.webhooks_"+tt.transport+"_secret" {
 					t.Errorf("secret key = %q", key)
 				}
 				return contactWebhookTestSecret, nil
@@ -221,7 +221,7 @@ func TestDispatchContactWebhookFallbackUsesSourceRoleSecret(t *testing.T) {
 	if err := dispatchContactWebhook(context.Background(), contact, "security", "slack", ContactWebhookMessage{Event: "security.report_received"}, deps); err != nil {
 		t.Fatalf("dispatch through fallback: %v", err)
 	}
-	if gotKey != "server.contact.admin.webhooks.slack_secret" {
+	if gotKey != "contact.admin.webhooks_slack_secret" {
 		t.Errorf("secret key = %q, want fallback role secret", gotKey)
 	}
 	if calls != 1 {
@@ -259,7 +259,7 @@ func TestDispatchContactWebhooksDiscoversAndDeduplicatesFallbackTransports(t *te
 	if containsString(got, "/general") {
 		t.Errorf("same transport should use the nearest role endpoint, got %v", got)
 	}
-	if !containsString(secretKeys, "server.contact.general.webhooks.mattermost_secret") || !containsString(secretKeys, "server.contact.admin.webhooks.gotify_secret") {
+	if !containsString(secretKeys, "contact.general.webhooks_mattermost_secret") || !containsString(secretKeys, "contact.admin.webhooks_gotify_secret") {
 		t.Errorf("fallback secret keys = %v", secretKeys)
 	}
 }
@@ -308,7 +308,7 @@ func (rt *roundTripperMux) RoundTrip(req *http.Request) (*http.Response, error) 
 func TestDispatchContactWebhookRedactsSecretAndNetworkErrors(t *testing.T) {
 	contact := config.ContactConfig{Admin: config.ContactRoleConfig{Webhooks: map[string]string{"generic": "https://secret-host.example/hook?token=super-secret"}}}
 	deps := contactWebhookTestDeps(&http.Client{Transport: rejectingRoundTripper{}}, func(key string) (string, error) {
-		if !strings.Contains(key, "admin.webhooks.generic_secret") {
+		if key != "contact.admin.webhooks_generic_secret" {
 			t.Errorf("unexpected secret key %q", key)
 		}
 		return contactWebhookTestSecret, nil

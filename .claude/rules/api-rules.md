@@ -25,6 +25,8 @@
 - Rate-limit both passkey route pairs, require CSRF on browser routes only, and verify the same single-use challenge in both transports.
 - Apply the route's typed response allow-list recursively at the API output boundary; preserve only declared response fields and fail closed on malformed JSON.
 - Implement the log settings, export, Fail2ban generation and format-test contracts, including their validation, filter, size, cache, and audit requirements; generation must never modify Fail2ban or firewall state.
+- Log CSP reports as `security.csp_violation` and other sanitized browser reports as `security.browser_report` in the report scope's configured log; never log a raw request body.
+- Validate `Sec-Fetch-Dest` on frontend documents and reject framed requests only when the effective CSP forbids framing; absent browser headers pass through.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

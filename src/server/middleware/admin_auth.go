@@ -13,6 +13,7 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -24,10 +25,15 @@ import (
 var RenderHTML func(w http.ResponseWriter, r *http.Request, status int, name string, data map[string]interface{})
 
 // RequireAdminAuth checks if user is authenticated as admin
-// Redirects to the shared /server/auth/login form when there is no valid admin session (AI.md PART 17)
+// Redirects to the shared /server/auth/login form when there is no valid admin session (AI.md requirements)
 func RequireAdminAuth() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			readOnlyProbe := isReadOnlyProbe(r)
+			if IsMaintenanceDashboardRequest(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			// Load config for branding
 			cfg, err := config.CurrentConfig()
 			var title string
@@ -43,19 +49,21 @@ func RequireAdminAuth() func(http.Handler) http.Handler {
 			// Check for admin session
 			sessionCookie, err := r.Cookie(AdminSessionCookieName())
 			if err != nil || sessionCookie.Value == "" {
-				recordAnonymousAdminAction(r)
+				if !readOnlyProbe {
+					recordAnonymousAdminAction(r)
+				}
 				redirectAdminUnauthenticated(w, r)
 				return
 			}
 			session := sessionCookie.Value
 
-			// Validate session against database (AI.md PART 18 requirement)
+			// Validate session against database (AI.md requirements requirement)
 			// Check if session exists in admin_sessions table and is not expired
 			db := GetDB(r)
 			if db == nil {
 				// Database not available - reject
 				RenderHTML(w, r, http.StatusServiceUnavailable, "admin/login.tmpl", map[string]interface{}{
-					"error": "Service temporarily unavailable",
+					"error": setupTranslate(r, "errors.service_unavailable"),
 					"branding": map[string]interface{}{
 						"Title": title,
 					},
@@ -82,6 +90,13 @@ func RequireAdminAuth() func(http.Handler) http.Handler {
 			if usersStore == nil {
 				usersStore = db
 			}
+			adminSessionModel := &model.AdminSessionModel{Store: db}
+			adminSession, sessionErr := adminSessionModel.GetSession(session)
+			if sessionErr == nil && !readOnlyProbe && !refreshOIDCAdminSession(r, adminSessionModel, adminSession, session) {
+				_ = adminSessionModel.DeleteSession(session)
+				redirectAdminUnauthenticated(w, r)
+				return
+			}
 			activity, err := model.LookupAdminSessionActivity(db, usersStore, model.HashAdminSessionToken(session))
 			now := time.Now().UTC()
 			createdAt, createdAtOK := dbtime.ParseStoredTimestamp(activity.CreatedAt)
@@ -96,24 +111,41 @@ func RequireAdminAuth() func(http.Handler) http.Handler {
 			}
 			settings := SessionSettingsFor(SessionAccountAdmin)
 			idleExpired := settings.IdleTimeout > 0 && (!lastUsedAtOK || !now.Before(lastUsedAt.Add(settings.IdleTimeout)))
-			if err == nil && !idleExpired && dbtime.IsAfter(activity.ExpiresAt, now) &&
+			if !readOnlyProbe && err == nil && !idleExpired && dbtime.IsAfter(activity.ExpiresAt, now) &&
 				sessionConfig().ExtendOnActivity && model.ShouldUpdateLastUsed(storedLastUsedAt, now) {
 				err = (&model.AdminSessionModel{Store: db}).QueueSessionLastUsed(session)
 			}
 
 			if err != nil || idleExpired || !dbtime.IsAfter(activity.ExpiresAt, now) {
 				// Invalid or expired session
-				recordAnonymousAdminAction(r)
-				if idleExpired {
+				if !readOnlyProbe {
+					recordAnonymousAdminAction(r)
+				}
+				if idleExpired && !readOnlyProbe {
 					_ = (&model.AdminSessionModel{Store: db}).DeleteSession(session)
 				}
 				redirectAdminUnauthenticated(w, r)
 				return
 			}
-
+			passwordChangeRequired, lifecycleErr := model.PasswordChangeRequired(usersStore, "admin", int64(activity.AdminID), now)
+			if lifecycleErr != nil {
+				log.Printf("WARNING: admin password lifecycle check failed")
+				http.Error(w, setupTranslate(r, "errors.service_unavailable"), http.StatusServiceUnavailable)
+				return
+			}
 			// Valid session - store admin_id in context for handlers
 			ctx := reqctx.SetValue(r.Context(), "admin_id", activity.AdminID)
+			ctx = reqctx.SetValue(ctx, "admin_session_hash", model.HashAdminSessionToken(session))
+			if sessionErr == nil && adminSession != nil {
+				ctx = reqctx.SetValue(ctx, "admin_auth_method", adminSession.AuthMethod)
+			}
 			r = r.WithContext(ctx)
+			if !enforceMFAEnrollment(w, r, "admin", int64(activity.AdminID), usersStore) {
+				return
+			}
+			if passwordChangeRequired && BlockForcedPasswordChange(w, r) {
+				return
+			}
 
 			// Session valid - continue to admin panel
 			next.ServeHTTP(w, r)
@@ -121,8 +153,48 @@ func RequireAdminAuth() func(http.Handler) http.Handler {
 	}
 }
 
+// IsMaintenanceDashboardRequest limits sessionless access to the read-only
+// diagnostic page while the users database or remote database is unavailable.
+func IsMaintenanceDashboardRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	cfg, err := config.CurrentConfig()
+	if err != nil || cfg == nil || r.URL.Path != "/server/"+cfg.GetAdminPath()+"/maintenance" {
+		return false
+	}
+	usersStore := database.GetUsersStore()
+	if usersStore != nil && usersStore.InMaintenance() {
+		return true
+	}
+	dual := database.GetGlobalDualDB()
+	return dual != nil && dual.Mirror != nil && dual.Mirror.State() == "maintenance"
+}
+
+func refreshOIDCAdminSession(r *http.Request, sessionModel *model.AdminSessionModel, session *model.AdminSession, rawToken string) bool {
+	if session == nil || !strings.HasPrefix(session.Source, "oidc:") || session.Data == nil {
+		return true
+	}
+	sealed, ok := session.Data["oidc_session_state"].(string)
+	if !ok || sealed == "" {
+		return true
+	}
+	provider := strings.TrimPrefix(session.Source, "oidc:")
+	updated, changed, err := service.NewOIDCService().RefreshSessionState(r.Context(), rawToken, provider, sealed)
+	if err != nil {
+		return false
+	}
+	if changed {
+		session.Data["oidc_session_state"] = updated
+		if err := sessionModel.UpdateData(rawToken, session.Data); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // redirectAdminUnauthenticated sends a request without a valid admin session
-// away from the admin panel with no admin-specific hint (AI.md PART 17):
+// away from the admin panel with no admin-specific hint (AI.md requirements):
 // an authenticated regular user goes to their own dashboard, everyone else to
 // the shared login form.
 func redirectAdminUnauthenticated(w http.ResponseWriter, r *http.Request) {
@@ -150,7 +222,7 @@ func GetDB(r *http.Request) *database.Store {
 	return database.GetServerStore()
 }
 
-// AdminLoginHandler handles admin login per AI.md PART 18
+// AdminLoginHandler handles admin login per AI.md requirements
 func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 	if store == nil {
 		store = database.GetUsersStore()
@@ -171,7 +243,7 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 		// Input validation
 		if username == "" || password == "" {
 			RenderHTML(w, r, http.StatusUnauthorized, "admin/login.tmpl", map[string]interface{}{
-				"error": "Invalid username or password",
+				"error": setupTranslate(r, "errors.admin.invalid_credentials"),
 				"branding": map[string]interface{}{
 					"Title": title,
 				},
@@ -187,7 +259,7 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 		credentialsInvalid := errors.New("invalid admin credentials")
 		if store == nil {
 			RenderHTML(w, r, http.StatusServiceUnavailable, "admin/login.tmpl", map[string]interface{}{
-				"error":    "Service temporarily unavailable",
+				"error":    setupTranslate(r, "errors.service_unavailable"),
 				"branding": map[string]interface{}{"Title": title},
 				"version":  version,
 			})
@@ -224,7 +296,7 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 			}
 			// Admin not found - generic error to prevent enumeration
 			RenderHTML(w, r, http.StatusUnauthorized, "admin/login.tmpl", map[string]interface{}{
-				"error": "Invalid credentials",
+				"error": setupTranslate(r, "errors.admin.invalid_credentials"),
 				"branding": map[string]interface{}{
 					"Title": title,
 				},
@@ -236,7 +308,7 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 		if err != nil {
 			// Database error
 			RenderHTML(w, r, http.StatusInternalServerError, "admin/login.tmpl", map[string]interface{}{
-				"error": "An error occurred. Please try again.",
+				"error": setupTranslate(r, "errors.common.try_again"),
 				"branding": map[string]interface{}{
 					"Title": title,
 				},
@@ -249,7 +321,7 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 		}
 
 		// Calculate expiry time
-		// Remember me: 90 days, normal: 30 days per AI.md PART 18
+		// Remember me: 90 days, normal: 30 days per AI.md requirements
 		// 30 days in seconds
 		maxAge := 30 * 24 * 60 * 60
 		if remember {
@@ -265,7 +337,7 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 		adminSession, err := sessionModel.CreateSession(int64(adminID), util.TrustedGetClientIP(r), r.UserAgent(), time.Duration(maxAge)*time.Second)
 		if err != nil {
 			RenderHTML(w, r, http.StatusInternalServerError, "admin/login.tmpl", map[string]interface{}{
-				"error": "Failed to create session. Please try again.",
+				"error": setupTranslate(r, "errors.admin.session_create_failed"),
 				"branding": map[string]interface{}{
 					"Title": title,
 				},
@@ -281,7 +353,7 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 			adminPath = "/server/" + cfg.GetAdminPath()
 		}
 
-		// Set admin_session cookie with proper security (AI.md PART 18)
+		// Set admin_session cookie with proper security (AI.md requirements)
 		http.SetCookie(w, NewSessionCookie(r, SessionAccountAdmin, sessionToken, time.Duration(maxAge)*time.Second))
 
 		// Redirect to admin dashboard
@@ -289,7 +361,7 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 	}
 }
 
-// AdminLogoutHandler handles admin logout per AI.md PART 18
+// AdminLogoutHandler handles admin logout per AI.md requirements
 func AdminLogoutHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Get admin path from config (AI.md: use configurable admin_path)
@@ -314,13 +386,13 @@ func AdminLogoutHandler() http.HandlerFunc {
 }
 
 // verifyPasswordHash verifies a password against its Argon2id hash
-// Per AI.md PART 3: MUST use Argon2id for password verification
+// Per AI.md requirements: MUST use Argon2id for password verification
 func verifyPasswordHash(password, hash string) bool {
 	if password != strings.TrimSpace(password) {
 		return false
 	}
 	// Use proper Argon2id verification from model package
-	// AI.md PART 3 requirement: MUST use Argon2id with constant-time comparison
+	// AI.md requirements requirement: MUST use Argon2id with constant-time comparison
 	valid, err := model.VerifyPassword(password, hash)
 	if err != nil {
 		// Log error but don't expose to user

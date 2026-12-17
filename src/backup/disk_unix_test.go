@@ -1,6 +1,6 @@
 //go:build !windows
 
-// Tests for disk_unix.go per AI.md PART 22 (Backup & Restore) / PART 29 (Testing)
+// Tests for disk_unix.go per AI.md requirements (Backup & Restore) /
 package backup
 
 import "testing"

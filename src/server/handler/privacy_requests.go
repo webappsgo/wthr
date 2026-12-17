@@ -26,6 +26,7 @@ import (
 	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
+	routemodels "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -48,45 +49,10 @@ type PrivacyRequestHandler struct {
 	avatarDir string
 }
 
-type privacyRequest struct {
-	ID               string     `json:"request_id"`
-	Kind             string     `json:"kind"`
-	Status           string     `json:"status"`
-	SubjectID        string     `json:"subject_id,omitempty"`
-	QueuedAt         time.Time  `json:"queued_at"`
-	AvailableAt      time.Time  `json:"available_at,omitempty"`
-	UserID           int64      `json:"-"`
-	Attempts         int        `json:"-"`
-	ClaimedBy        string     `json:"-"`
-	ReadyAt          *time.Time `json:"ready_at,omitempty"`
-	TerminalAt       *time.Time `json:"terminal_at,omitempty"`
-	ExportBytes      int64      `json:"export_bytes,omitempty"`
-	ErrorCode        string     `json:"error_code,omitempty"`
-	StatusCapability string     `json:"status_capability,omitempty"`
-}
-
-type privacyReauthRequest struct {
-	Password     string               `json:"password"`
-	SecondFactor *privacySecondFactor `json:"second_factor,omitempty"`
-}
-
-type privacySecondFactor struct {
-	Type        string          `json:"type"`
-	Proof       json.RawMessage `json:"proof"`
-	ChallengeID string          `json:"challenge_id,omitempty"`
-}
-
-type privacyDeleteRequest struct {
-	Confirm bool `json:"confirm"`
-}
-
-type privacyChallenge struct {
-	ID          string
-	UserID      int64
-	BindingHash string
-	SessionData webauthn.SessionData
-	ExpiresAt   time.Time
-}
+type privacyRequest = routemodels.PrivacyRequest
+type privacyReauthRequest = routemodels.PrivacyReauthenticateRequest
+type privacySecondFactor = routemodels.PrivacySecondFactor
+type privacyDeleteRequest = routemodels.PrivacyDeleteRequest
 
 func NewPrivacyRequestHandler(users *database.Store) *PrivacyRequestHandler {
 	return &PrivacyRequestHandler{Users: users}
@@ -103,7 +69,7 @@ func (h *PrivacyRequestHandler) ensurePrivacySchema(ctx context.Context) error {
 	if h == nil || h.Users == nil {
 		return errors.New("user database unavailable")
 	}
-	return nil
+	return h.ensurePrivacySubjectSchema(ctx)
 }
 
 func privacyIdentity(r *http.Request) (*models.User, string, bool) {
@@ -175,7 +141,7 @@ func (h *PrivacyRequestHandler) Reauthenticate(w http.ResponseWriter, r *http.Re
 		InternalError(w, r, "Failed to record reauthentication")
 		return
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"verified": true, "expires_at": now.Add(privacyProofTTL).Format(time.RFC3339)})
+	RespondSuccessData(w, r, routemodels.UserReauthenticationResponse{Verified: true, ExpiresAt: now.Add(privacyProofTTL).Format(time.RFC3339)})
 }
 
 func (h *PrivacyRequestHandler) ReauthenticatePasskeyChallenge(w http.ResponseWriter, r *http.Request) {
@@ -191,12 +157,23 @@ func (h *PrivacyRequestHandler) ReauthenticatePasskeyChallenge(w http.ResponseWr
 		return
 	}
 	passkeys := &PasskeyHandler{DB: h.Users}
+	envelope := passkeyEnvelopeFromRequest(r)
+	_, rpID, err := passkeyOriginParts(envelope)
+	if err != nil {
+		privacyReauthFailure(w, r)
+		return
+	}
+	originScheme := "http"
+	if envelope.HTTPS {
+		originScheme = "https"
+	}
+	origin := originScheme + "://" + envelope.Host
 	wa, err := passkeys.buildWebAuthn(r)
 	if err != nil {
 		InternalError(w, r, "Passkey reauthentication is unavailable")
 		return
 	}
-	waUser, err := passkeys.loadWebAuthnUser(user)
+	waUser, err := passkeys.loadWebAuthnUser(user, rpID)
 	if err != nil || len(waUser.credentials) == 0 {
 		privacyReauthFailure(w, r)
 		return
@@ -213,12 +190,12 @@ func (h *PrivacyRequestHandler) ReauthenticatePasskeyChallenge(w http.ResponseWr
 	}
 	id := uuid.NewString()
 	if _, err := database.ExecContext(r.Context(), h.Users, database.TimeoutWrite,
-		`INSERT INTO privacy_reauth_challenges (id,user_id,binding_hash,session_data,expires_at) VALUES (?,?,?,?,?)`,
-		id, user.ID, binding, string(serialized), time.Now().UTC().Add(5*time.Minute)); err != nil {
+		`INSERT INTO webauthn_challenges (id,purpose,user_type,user_id,binding,challenge,rp_id,origin,session_data,expires_at,used_at) VALUES (?,'reauth','user',?,?,?,?,?,?,?,NULL)`,
+		id, user.ID, binding, sessionData.Challenge, rpID, origin, string(serialized), time.Now().UTC().Add(5*time.Minute).Unix()); err != nil {
 		InternalError(w, r, "Failed to save passkey challenge")
 		return
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"challenge_id": id, "public_key": options})
+	RespondSuccessData(w, r, routemodels.UserPasskeyReauthenticationResponse{ChallengeID: id, PublicKey: options})
 }
 
 func (h *PrivacyRequestHandler) verifyPrivacySecondFactor(r *http.Request, user *models.User, binding string, factor *privacySecondFactor) bool {
@@ -260,24 +237,23 @@ func (h *PrivacyRequestHandler) verifyPrivacyPasskey(r *http.Request, user *mode
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), database.TimeoutWrite)
 	defer cancel()
-	var challenge privacyChallenge
-	var stored string
+	var stored, storedRPID, storedOrigin, storedChallenge string
 	now := time.Now().UTC()
 	err := database.WithTransaction(ctx, h.Users, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx,
-			`SELECT id,user_id,binding_hash,session_data,expires_at FROM privacy_reauth_challenges WHERE id = ? AND user_id = ? AND binding_hash = ? AND expires_at > ?`,
-			factor.ChallengeID, user.ID, binding, now).Scan(&challenge.ID, &challenge.UserID, &challenge.BindingHash, &stored, &challenge.ExpiresAt)
+			`SELECT session_data,rp_id,origin,challenge FROM webauthn_challenges WHERE id=? AND purpose='reauth' AND user_type='user' AND user_id=? AND binding=? AND used_at IS NULL AND expires_at>?`,
+			factor.ChallengeID, user.ID, binding, now.Unix()).Scan(&stored, &storedRPID, &storedOrigin, &storedChallenge)
 		if err != nil {
 			return err
 		}
 		result, err := tx.ExecContext(ctx,
-			`DELETE FROM privacy_reauth_challenges WHERE id = ? AND user_id = ? AND binding_hash = ? AND expires_at > ?`,
-			factor.ChallengeID, user.ID, binding, now)
+			`UPDATE webauthn_challenges SET used_at=? WHERE id=? AND purpose='reauth' AND user_type='user' AND user_id=? AND binding=? AND used_at IS NULL AND expires_at>?`,
+			now.Unix(), factor.ChallengeID, user.ID, binding, now.Unix())
 		if err != nil {
 			return err
 		}
-		deleted, err := result.RowsAffected()
-		if err != nil || deleted != 1 {
+		updated, err := result.RowsAffected()
+		if err != nil || updated != 1 {
 			return errPrivacyReauthenticationRequired
 		}
 		return nil
@@ -285,23 +261,39 @@ func (h *PrivacyRequestHandler) verifyPrivacyPasskey(r *http.Request, user *mode
 	if err != nil {
 		return false
 	}
-	if json.Unmarshal([]byte(stored), &challenge.SessionData) != nil {
+	var sessionData webauthn.SessionData
+	if json.Unmarshal([]byte(stored), &sessionData) != nil {
 		return false
 	}
 	passkeys := &PasskeyHandler{DB: h.Users}
+	envelope := passkeyEnvelopeFromRequest(r)
+	_, rpID, err := passkeyOriginParts(envelope)
+	if err != nil {
+		return false
+	}
+	originScheme := "http"
+	if envelope.HTTPS {
+		originScheme = "https"
+	}
+	origin := originScheme + "://" + envelope.Host
+	if subtle.ConstantTimeCompare([]byte(storedRPID), []byte(rpID)) != 1 ||
+		subtle.ConstantTimeCompare([]byte(storedOrigin), []byte(origin)) != 1 ||
+		subtle.ConstantTimeCompare([]byte(storedChallenge), []byte(sessionData.Challenge)) != 1 {
+		return false
+	}
 	wa, err := passkeys.buildWebAuthn(r)
 	if err != nil {
 		return false
 	}
-	waUser, err := passkeys.loadWebAuthnUser(user)
+	waUser, err := passkeys.loadWebAuthnUser(user, rpID)
 	if err != nil {
 		return false
 	}
-	credential, err := wa.FinishLogin(waUser, challenge.SessionData, cloneRequestWithBody(r, factor.Proof))
+	credential, err := wa.FinishLogin(waUser, sessionData, cloneRequestWithBody(r, factor.Proof))
 	if err != nil || credential == nil {
 		return false
 	}
-	return (&models.UserPasskeyModel{Store: h.Users}).UpdateCredential(user.ID, credential) == nil
+	return (&models.UserPasskeyModel{Store: h.Users}).UpdateCredentialForRPID(user.ID, rpID, credential) == nil
 }
 
 func privacyReauthFailure(w http.ResponseWriter, r *http.Request) {
@@ -377,14 +369,14 @@ func (h *PrivacyRequestHandler) requestAPI(w http.ResponseWriter, r *http.Reques
 		InternalError(w, r, "Failed to create data request")
 		return
 	}
+	if kind == "delete" {
+		clearSiteDataOnAccountDelete(w)
+	}
 	apiPath := "/api/v1"
 	if cfg := config.GetGlobalConfig(); cfg != nil {
 		apiPath = cfg.GetAPIPath()
 	}
-	data := map[string]interface{}{"request_id": request.ID, "status": request.Status, "status_url": apiPath + "/users/data/requests/" + request.ID}
-	if capability != "" {
-		data["status_capability"] = capability
-	}
+	data := routemodels.PrivacyRequestAccepted{RequestID: request.ID, Status: request.Status, StatusURL: apiPath + "/users/data/requests/" + request.ID, StatusCapability: capability}
 	logPrivacyEvent(r, request.SubjectID, "compliance.data_"+kind+"_requested", request.ID, request.Status, 0)
 	if kind == "export" {
 		if err := service.RecordMassExportRequest(r.Context(), h.Users, database.GetServerStore(), user.ID, util.TrustedGetClientIP(r)); err != nil {
@@ -403,7 +395,7 @@ func (h *PrivacyRequestHandler) enqueue(ctx context.Context, userID int64, bindi
 			return privacyRequest{}, "", err
 		}
 	}
-	id, subjectID := uuid.NewString(), uuid.NewString()
+	id := uuid.NewString()
 	availableAt := now
 	if kind == "delete" {
 		availableAt = now.Add(privacyDeleteCooling)
@@ -426,12 +418,17 @@ func (h *PrivacyRequestHandler) enqueue(ctx context.Context, userID int64, bindi
 				return errPrivacyReauthenticationRequired
 			}
 		}
-		var existingID, existingStatus string
-		existingQuery := `SELECT id,status FROM privacy_data_requests WHERE user_id = ? AND kind = ? AND status IN ('queued','processing') ORDER BY queued_at DESC LIMIT 1`
-		if privacyIsMSSQL(h.Users.Dialect()) {
-			existingQuery = `SELECT TOP (1) id,status FROM privacy_data_requests WHERE user_id = ? AND kind = ? AND status IN ('queued','processing') ORDER BY queued_at DESC`
+		subjectID, err := h.ensurePrivacySubjectTx(ctx, tx, userID, now)
+		if err != nil {
+			return err
 		}
-		err := tx.QueryRowContext(ctx, existingQuery, userID, kind).Scan(&existingID, &existingStatus)
+		activeKey := subjectID + ":" + kind
+		var existingID, existingStatus string
+		existingQuery := `SELECT id,status FROM privacy_requests WHERE active_key = ? LIMIT 1`
+		if privacyIsMSSQL(h.Users.Dialect()) {
+			existingQuery = `SELECT TOP (1) id,status FROM privacy_requests WHERE active_key = ?`
+		}
+		err = tx.QueryRowContext(ctx, existingQuery, activeKey).Scan(&existingID, &existingStatus)
 		if err == nil {
 			created = privacyRequest{ID: existingID, Kind: kind, Status: existingStatus}
 			return nil
@@ -439,7 +436,10 @@ func (h *PrivacyRequestHandler) enqueue(ctx context.Context, userID int64, bindi
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO privacy_data_requests (id,user_id,kind,status,subject_id,queued_at,available_at,claimed_by,attempts,file_path,export_bytes,status_capability_hash,error_code) VALUES (?,?,?,'queued',?,?,?,'',0,'',0,?,'')`, id, userID, kind, subjectID, now, availableAt, capabilityHash)
+		if _, err := tx.ExecContext(ctx, `UPDATE privacy_requests SET active_key=? WHERE active_key=? AND status IN ('ready','completed','failed','cancelled','expired')`, activeKey+":"+id, activeKey); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO privacy_requests (id,user_id,kind,status,subject_ref,active_key,attempts,run_after,status_hash,created_at,updated_at) VALUES (?,?,?,'queued',?,?,0,?,?,?,?)`, id, userID, kind, subjectID, activeKey, availableAt.Unix(), nullStringValue(capabilityHash), now.Unix(), now.Unix())
 		if err != nil {
 			return err
 		}
@@ -501,7 +501,7 @@ func logPrivacyEvent(r *http.Request, subjectID, event, requestID, status string
 	if event == "compliance.data_deletion_completed" {
 		data["deleted_count"] = exportBytes
 	} else if strings.HasPrefix(event, "compliance.data_export_") {
-		data["export_bytes"] = exportBytes
+		data["file_size"] = exportBytes
 	}
 	_ = logger.LogSuccess(event, "compliance", "user", subjectID, ip, data)
 	_ = logger.Close()
@@ -524,7 +524,7 @@ func (h *PrivacyRequestHandler) ShowExportPage(w http.ResponseWriter, r *http.Re
 		InternalError(w, r, "Failed to load data requests")
 		return
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "page/user/data_export.tmpl", util.TemplateData(r, map[string]interface{}{"title": "Your data", "page": "data-export", "user": user, "requests": items, "flash": TakeFlash(w, r)}))
+	middleware.RenderHTML(w, r, http.StatusOK, "page/user/data_export.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.your_data"), "page": "data-export", "user": user, "requests": items, "flash": TakeFlash(w, r)}))
 }
 
 func (h *PrivacyRequestHandler) RequestExportForm(w http.ResponseWriter, r *http.Request) {
@@ -572,6 +572,9 @@ func (h *PrivacyRequestHandler) requestForm(w http.ResponseWriter, r *http.Reque
 		}
 		return
 	}
+	if kind == "delete" {
+		clearSiteDataOnAccountDelete(w)
+	}
 	logPrivacyEvent(r, request.SubjectID, "compliance.data_"+kind+"_requested", request.ID, request.Status, 0)
 	if kind == "export" {
 		if err := service.RecordMassExportRequest(r.Context(), h.Users, database.GetServerStore(), user.ID, util.TrustedGetClientIP(r)); err != nil {
@@ -581,7 +584,7 @@ func (h *PrivacyRequestHandler) requestForm(w http.ResponseWriter, r *http.Reque
 	if kind == "delete" && capability != "" {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		middleware.RenderHTML(w, r, http.StatusAccepted, "page/user/data_deletion_status_once.tmpl", util.TemplateData(r, map[string]interface{}{"title": "Deletion request", "request": request, "status_capability": capability}))
+		middleware.RenderHTML(w, r, http.StatusAccepted, "page/user/data_deletion_status_once.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.deletion_request"), "request": request, "status_capability": capability}))
 		return
 	}
 	SetFlash(w, r, "success", "Your data request has been queued")
@@ -635,7 +638,7 @@ func (h *PrivacyRequestHandler) RequestStatusAPI(w http.ResponseWriter, r *http.
 		NotFound(w, r, "data request not found")
 		return
 	}
-	RespondSuccess(w, r, "", map[string]interface{}{"request_id": request.ID, "kind": request.Kind, "status": request.Status, "queued_at": request.QueuedAt, "available_at": request.AvailableAt, "ready_at": request.ReadyAt, "error_code": request.ErrorCode})
+	RespondSuccess(w, r, "", routemodels.PrivacyRequestStatus{RequestID: request.ID, Kind: request.Kind, Status: request.Status, QueuedAt: request.QueuedAt, AvailableAt: request.AvailableAt, ReadyAt: request.ReadyAt, ErrorCode: request.ErrorCode})
 }
 
 func (h *PrivacyRequestHandler) ShowRequestStatusPage(w http.ResponseWriter, r *http.Request) {
@@ -655,8 +658,8 @@ func (h *PrivacyRequestHandler) ShowRequestStatusPage(w http.ResponseWriter, r *
 		NotFound(w, r, "data request not found")
 		return
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "page/user/data_request_status_result.tmpl", util.TemplateData(r, map[string]interface{}{
-		"title": "Data request status", "request": request, "user": user,
+	middleware.RenderHTML(w, r, http.StatusOK, "page/user/data_request_status_result.tmpl", PublicTemplateData(r, map[string]interface{}{
+		"title": Translate(r, "user.data_status.result_title"), "request": request, "user": user,
 	}))
 }
 
@@ -675,7 +678,7 @@ func (h *PrivacyRequestHandler) DownloadExport(w http.ResponseWriter, r *http.Re
 	if exportID == "" {
 		exportID = chi.URLParam(r, "id")
 	}
-	err := database.QueryRowContext(r.Context(), h.Users, database.TimeoutSimpleSelect, `SELECT id,status,file_path FROM privacy_data_requests WHERE id = ? AND user_id = ? AND kind = 'export'`, exportID, user.ID).Scan(&id, &status, &path)
+	err := database.QueryRowContext(r.Context(), h.Users, database.TimeoutSimpleSelect, `SELECT id,status,file_path FROM privacy_requests WHERE id = ? AND user_id = ? AND kind = 'export'`, exportID, user.ID).Scan(&id, &status, &path)
 	if errors.Is(err, sql.ErrNoRows) {
 		if detectErr := service.RecordFileAccessAnomaly(r.Context(), database.GetUsersStore(), database.GetServerStore(), util.TrustedGetClientIP(r)); detectErr != nil {
 			util.LogError("export access detection failed: %v", detectErr)
@@ -752,7 +755,7 @@ func (h *PrivacyRequestHandler) cancelDeletion(w http.ResponseWriter, r *http.Re
 				return errPrivacyReauthenticationRequired
 			}
 		}
-		result, err := tx.ExecContext(r.Context(), `UPDATE privacy_data_requests SET status='cancelled',terminal_at=?,status_capability_expires_at=? WHERE id=? AND user_id=? AND kind='delete' AND status='queued'`, now, now.Add(privacyMetadataKeep), chi.URLParam(r, "request_id"), user.ID)
+		result, err := tx.ExecContext(r.Context(), `UPDATE privacy_requests SET status='cancelled',finished_at=?,status_expires_at=?,updated_at=? WHERE id=? AND user_id=? AND kind='delete' AND status='queued'`, now.Unix(), now.Add(privacyMetadataKeep).Unix(), now.Unix(), chi.URLParam(r, "request_id"), user.ID)
 		if err != nil {
 			return err
 		}
@@ -776,7 +779,7 @@ func (h *PrivacyRequestHandler) cancelDeletion(w http.ResponseWriter, r *http.Re
 		http.Redirect(w, r, "/users/data/export", http.StatusSeeOther)
 		return
 	}
-	RespondSuccess(w, r, "deletion request cancelled", map[string]interface{}{"request_id": chi.URLParam(r, "request_id"), "status": "cancelled"})
+	RespondSuccess(w, r, "deletion request cancelled", routemodels.CanceledPrivacyRequestResponse{RequestID: chi.URLParam(r, "request_id"), Status: "cancelled"})
 }
 
 func privacyEncryptionKey() string {
@@ -798,7 +801,7 @@ func privacyPathWithin(root, path string) bool {
 
 func (h *PrivacyRequestHandler) listRequests(ctx context.Context, userID int64) ([]privacyRequest, error) {
 	rows, err := database.QueryContext(ctx, h.Users, database.TimeoutSimpleSelect,
-		`SELECT id,kind,status,subject_id,queued_at,available_at,ready_at,terminal_at,export_bytes,error_code FROM privacy_data_requests WHERE user_id = ? ORDER BY queued_at DESC`, userID)
+		`SELECT id,kind,status,subject_ref,created_at,run_after,finished_at,file_size,error_code FROM privacy_requests WHERE user_id = ? ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -806,20 +809,26 @@ func (h *PrivacyRequestHandler) listRequests(ctx context.Context, userID int64) 
 	items := make([]privacyRequest, 0)
 	for rows.Next() {
 		var item privacyRequest
-		var queued, available string
-		var ready, terminal sql.NullString
-		if err := rows.Scan(&item.ID, &item.Kind, &item.Status, &item.SubjectID, &queued, &available, &ready, &terminal, &item.ExportBytes, &item.ErrorCode); err != nil {
+		var createdAt, runAfter int64
+		var finishedAt, exportBytes sql.NullInt64
+		var errorCode sql.NullString
+		if err := rows.Scan(&item.ID, &item.Kind, &item.Status, &item.SubjectID, &createdAt, &runAfter, &finishedAt, &exportBytes, &errorCode); err != nil {
 			return nil, err
 		}
-		item.QueuedAt, _ = parsePrivacyTime(queued)
-		item.AvailableAt, _ = parsePrivacyTime(available)
-		if ready.Valid {
-			value, _ := parsePrivacyTime(ready.String)
-			item.ReadyAt = &value
+		if exportBytes.Valid {
+			item.ExportBytes = exportBytes.Int64
 		}
-		if terminal.Valid {
-			value, _ := parsePrivacyTime(terminal.String)
+		if errorCode.Valid {
+			item.ErrorCode = errorCode.String
+		}
+		item.QueuedAt = time.Unix(createdAt, 0).UTC()
+		item.AvailableAt = time.Unix(runAfter, 0).UTC()
+		if finishedAt.Valid {
+			value := time.Unix(finishedAt.Int64, 0).UTC()
 			item.TerminalAt = &value
+			if item.Status == "ready" {
+				item.ReadyAt = &value
+			}
 		}
 		items = append(items, item)
 	}
@@ -828,34 +837,31 @@ func (h *PrivacyRequestHandler) listRequests(ctx context.Context, userID int64) 
 
 func (h *PrivacyRequestHandler) getOwnedRequest(ctx context.Context, requestID string, userID int64) (privacyRequest, error) {
 	var item privacyRequest
-	var queued, available string
-	var ready, terminal sql.NullString
+	var createdAt, runAfter int64
+	var finishedAt, exportBytes sql.NullInt64
+	var errorCode sql.NullString
 	err := database.QueryRowContext(ctx, h.Users, database.TimeoutSimpleSelect,
-		`SELECT id,kind,status,subject_id,queued_at,available_at,ready_at,terminal_at,export_bytes,error_code FROM privacy_data_requests WHERE id = ? AND user_id = ?`, requestID, userID).
-		Scan(&item.ID, &item.Kind, &item.Status, &item.SubjectID, &queued, &available, &ready, &terminal, &item.ExportBytes, &item.ErrorCode)
+		`SELECT id,kind,status,subject_ref,created_at,run_after,finished_at,file_size,error_code FROM privacy_requests WHERE id = ? AND user_id = ?`, requestID, userID).
+		Scan(&item.ID, &item.Kind, &item.Status, &item.SubjectID, &createdAt, &runAfter, &finishedAt, &exportBytes, &errorCode)
 	if err != nil {
 		return privacyRequest{}, err
 	}
-	item.QueuedAt, _ = parsePrivacyTime(queued)
-	item.AvailableAt, _ = parsePrivacyTime(available)
-	if ready.Valid {
-		value, _ := parsePrivacyTime(ready.String)
-		item.ReadyAt = &value
+	if exportBytes.Valid {
+		item.ExportBytes = exportBytes.Int64
 	}
-	if terminal.Valid {
-		value, _ := parsePrivacyTime(terminal.String)
+	if errorCode.Valid {
+		item.ErrorCode = errorCode.String
+	}
+	item.QueuedAt = time.Unix(createdAt, 0).UTC()
+	item.AvailableAt = time.Unix(runAfter, 0).UTC()
+	if finishedAt.Valid {
+		value := time.Unix(finishedAt.Int64, 0).UTC()
 		item.TerminalAt = &value
-	}
-	return item, nil
-}
-
-func parsePrivacyTime(raw string) (time.Time, error) {
-	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999-07:00", "2006-01-02 15:04:05"} {
-		if parsed, err := time.Parse(layout, raw); err == nil {
-			return parsed.UTC(), nil
+		if item.Status == "ready" {
+			item.ReadyAt = &value
 		}
 	}
-	return time.Time{}, errors.New("invalid stored timestamp")
+	return item, nil
 }
 
 func (h *PrivacyRequestHandler) ShowStatusCapabilityPage(w http.ResponseWriter, r *http.Request) {
@@ -865,7 +871,7 @@ func (h *PrivacyRequestHandler) ShowStatusCapabilityPage(w http.ResponseWriter, 
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	middleware.RenderHTML(w, r, http.StatusOK, "page/user/data_request_status.tmpl", util.TemplateData(r, map[string]interface{}{"title": "Deletion request status", "request_id": chi.URLParam(r, "request_id")}))
+	middleware.RenderHTML(w, r, http.StatusOK, "page/user/data_request_status.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.deletion_request_status"), "request_id": chi.URLParam(r, "request_id")}))
 }
 
 func (h *PrivacyRequestHandler) ConsumeStatusCapability(w http.ResponseWriter, r *http.Request) {
@@ -888,23 +894,24 @@ func (h *PrivacyRequestHandler) ConsumeStatusCapability(w http.ResponseWriter, r
 	var item privacyRequest
 	err := database.WithTransaction(r.Context(), h.Users, func(tx *sql.Tx) error {
 		var kind string
-		var expires sql.NullString
-		var queued, available string
-		var ready, terminal sql.NullString
+		var expires sql.NullInt64
+		var createdAt, runAfter int64
+		var finishedAt sql.NullInt64
+		var exportBytes sql.NullInt64
+		var errorCode sql.NullString
 		var storedHash string
-		err := tx.QueryRowContext(r.Context(), `SELECT kind,status,queued_at,available_at,ready_at,terminal_at,export_bytes,error_code,status_capability_hash,status_capability_expires_at FROM privacy_data_requests WHERE id = ? AND status_capability_hash <> ''`, chi.URLParam(r, "request_id")).
-			Scan(&kind, &item.Status, &queued, &available, &ready, &terminal, &item.ExportBytes, &item.ErrorCode, &storedHash, &expires)
+		err := tx.QueryRowContext(r.Context(), `SELECT kind,status,created_at,run_after,finished_at,file_size,error_code,status_hash,status_expires_at FROM privacy_requests WHERE id = ? AND status_hash IS NOT NULL AND status_used_at IS NULL`, chi.URLParam(r, "request_id")).
+			Scan(&kind, &item.Status, &createdAt, &runAfter, &finishedAt, &exportBytes, &errorCode, &storedHash, &expires)
 		if err != nil || kind != "delete" || item.Status != "completed" && item.Status != "failed" && item.Status != "cancelled" || !expires.Valid {
 			return sql.ErrNoRows
 		}
 		if subtle.ConstantTimeCompare([]byte(storedHash), []byte(capabilityHash)) != 1 {
 			return sql.ErrNoRows
 		}
-		expiresAt, err := parsePrivacyTime(expires.String)
-		if err != nil || !expiresAt.After(now) {
+		if !time.Unix(expires.Int64, 0).After(now) {
 			return sql.ErrNoRows
 		}
-		result, err := tx.ExecContext(r.Context(), `UPDATE privacy_data_requests SET status_capability_hash = '' WHERE id = ? AND status_capability_hash = ?`, chi.URLParam(r, "request_id"), storedHash)
+		result, err := tx.ExecContext(r.Context(), `UPDATE privacy_requests SET status_used_at=? WHERE id = ? AND status_hash = ? AND status_used_at IS NULL`, now.Unix(), chi.URLParam(r, "request_id"), storedHash)
 		if err != nil {
 			return err
 		}
@@ -914,14 +921,16 @@ func (h *PrivacyRequestHandler) ConsumeStatusCapability(w http.ResponseWriter, r
 		}
 		item.ID = chi.URLParam(r, "request_id")
 		item.Kind = kind
-		item.QueuedAt, _ = parsePrivacyTime(queued)
-		item.AvailableAt, _ = parsePrivacyTime(available)
-		if ready.Valid {
-			value, _ := parsePrivacyTime(ready.String)
-			item.ReadyAt = &value
+		if exportBytes.Valid {
+			item.ExportBytes = exportBytes.Int64
 		}
-		if terminal.Valid {
-			value, _ := parsePrivacyTime(terminal.String)
+		if errorCode.Valid {
+			item.ErrorCode = errorCode.String
+		}
+		item.QueuedAt = time.Unix(createdAt, 0).UTC()
+		item.AvailableAt = time.Unix(runAfter, 0).UTC()
+		if finishedAt.Valid {
+			value := time.Unix(finishedAt.Int64, 0).UTC()
 			item.TerminalAt = &value
 		}
 		return nil
@@ -932,5 +941,5 @@ func (h *PrivacyRequestHandler) ConsumeStatusCapability(w http.ResponseWriter, r
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	middleware.RenderHTML(w, r, http.StatusOK, "page/user/data_request_status_result.tmpl", util.TemplateData(r, map[string]interface{}{"title": "Deletion request status", "request": item}))
+	middleware.RenderHTML(w, r, http.StatusOK, "page/user/data_request_status_result.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.deletion_request_status"), "request": item}))
 }

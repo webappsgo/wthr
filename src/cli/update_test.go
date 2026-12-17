@@ -1,4 +1,4 @@
-// Tests for update.go per AI.md PART 23 (Update) / PART 29 (Testing).
+// Tests for update.go per AI.md requirements (Update) /.
 //
 // fetchReleases/downloadFile/fetchChecksum are exercised against a local
 // httptest.Server rather than the real GitHub API, per testing-rules.md
@@ -466,6 +466,11 @@ func TestReplaceBinary(t *testing.T) {
 
 	if err := os.WriteFile(current, []byte("old"), 0755); err != nil {
 		t.Fatalf("setup: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(current, 0755); err != nil {
+			t.Fatalf("set current binary mode: %v", err)
+		}
 	}
 	if err := os.WriteFile(staged, []byte("new"), 0600); err != nil {
 		t.Fatalf("setup: %v", err)

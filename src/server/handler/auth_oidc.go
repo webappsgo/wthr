@@ -1,4 +1,4 @@
-// Package handler provides OIDC authentication handlers per AI.md PART 34.
+// Package handler provides OIDC authentication handlers per AI.md requirements.
 package handler
 
 import (
@@ -7,8 +7,11 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"math/big"
+	"mime"
 	"net/http"
 	"strings"
 	"sync"
@@ -21,14 +24,16 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
 
-// OIDCAuthHandler handles OIDC-based authentication per AI.md PART 34.
+// OIDCAuthHandler handles OIDC-based authentication per AI.md requirements.
 type OIDCAuthHandler struct {
 	DB          *database.Store
 	OIDCService *service.OIDCService
+	Cache       *service.CacheManager
 	SAML        *SAMLAuthHandler
 	pendingMu   sync.Mutex
 	pending     map[string]pendingOIDCIdentity
@@ -37,16 +42,21 @@ type OIDCAuthHandler struct {
 }
 
 type pendingOIDCIdentity struct {
-	provider     string
-	identityKind string
-	externalID   string
-	ldapDN       string
-	issuer       string
-	claims       service.OIDCClaims
-	expires      time.Time
-	apiRequestID string
-	admin        bool
-	groups       []string
+	provider            string
+	identityKind        string
+	externalID          string
+	ldapDN              string
+	issuer              string
+	claims              service.OIDCClaims
+	expires             time.Time
+	apiRequestID        string
+	admin               bool
+	groups              []string
+	usernameMode        string
+	allowCustomUsername bool
+	suggestedUsername   string
+	role                string
+	usernameBlocked     bool
 }
 
 type oidcAPIRequest struct {
@@ -103,13 +113,13 @@ func (h *OIDCAuthHandler) StartLogin(w http.ResponseWriter, r *http.Request) {
 
 	if !h.OIDCService.Enabled() {
 		if isOIDCAPIMode(r) {
-			writeAuthJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "OIDC_UNAVAILABLE"})
+			RespondError(w, r, http.StatusServiceUnavailable, "MAINTENANCE", Translate(r, "errors.service_unavailable"))
 			return
 		}
-		middleware.RenderHTML(w, r, http.StatusServiceUnavailable, "page/oidc_redirect.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Login",
+		middleware.RenderHTML(w, r, http.StatusServiceUnavailable, "page/oidc_redirect.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "oidc.login_heading"),
 			"provider": provider,
-			"error":    "OIDC authentication is not enabled.",
+			"error":    Translate(r, "errors.server.oidc_authentication_is_not_enabled"),
 		}))
 		return
 	}
@@ -117,19 +127,19 @@ func (h *OIDCAuthHandler) StartLogin(w http.ResponseWriter, r *http.Request) {
 	providerConfig, err := h.OIDCService.GetProviderConfig(provider)
 	if err != nil {
 		if isOIDCAPIMode(r) {
-			writeAuthJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "INVALID_REQUEST"})
+			RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", Translate(r, "errors.invalid_request"))
 			return
 		}
-		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/oidc_redirect.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Login",
+		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/oidc_redirect.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "oidc.login_heading"),
 			"provider": provider,
-			"error":    "Unknown OIDC provider.",
+			"error":    Translate(r, "errors.server.unknown_oidc_provider"),
 		}))
 		return
 	}
 	if !providerConfig.Enabled {
 		if isOIDCAPIMode(r) {
-			writeAuthJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "INVALID_REQUEST"})
+			RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", Translate(r, "errors.invalid_request"))
 			return
 		}
 		http.NotFound(w, r)
@@ -139,13 +149,13 @@ func (h *OIDCAuthHandler) StartLogin(w http.ResponseWriter, r *http.Request) {
 	state, err := service.GenerateState()
 	if err != nil {
 		if isOIDCAPIMode(r) {
-			writeAuthJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "OIDC_UNAVAILABLE"})
+			RespondError(w, r, http.StatusInternalServerError, "SERVER_ERROR", Translate(r, "errors.common.internal_error"))
 			return
 		}
-		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_redirect.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Login",
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_redirect.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "oidc.login_heading"),
 			"provider": provider,
-			"error":    "Failed to generate state.",
+			"error":    Translate(r, "errors.server.failed_to_generate_state"),
 		}))
 		return
 	}
@@ -153,23 +163,23 @@ func (h *OIDCAuthHandler) StartLogin(w http.ResponseWriter, r *http.Request) {
 	codeVerifier, err := service.GenerateCodeVerifier()
 	if err != nil {
 		if isOIDCAPIMode(r) {
-			writeAuthJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "OIDC_UNAVAILABLE"})
+			RespondError(w, r, http.StatusInternalServerError, "SERVER_ERROR", Translate(r, "errors.common.internal_error"))
 			return
 		}
-		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_redirect.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Login",
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_redirect.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "oidc.login_heading"),
 			"provider": provider,
-			"error":    "Failed to generate PKCE verifier.",
+			"error":    Translate(r, "errors.server.failed_to_generate_pkce_verifier"),
 		}))
 		return
 	}
 	nonce, err := service.GenerateState()
 	if err != nil {
 		if isOIDCAPIMode(r) {
-			writeAuthJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "OIDC_UNAVAILABLE"})
+			RespondError(w, r, http.StatusInternalServerError, "SERVER_ERROR", Translate(r, "errors.common.internal_error"))
 			return
 		}
-		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_redirect.tmpl", util.TemplateData(r, map[string]interface{}{"title": "OIDC Login", "provider": provider, "error": "Failed to generate nonce."}))
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_redirect.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "oidc.login_heading"), "provider": provider, "error": Translate(r, "errors.server.failed_to_generate_nonce")}))
 		return
 	}
 
@@ -177,13 +187,13 @@ func (h *OIDCAuthHandler) StartLogin(w http.ResponseWriter, r *http.Request) {
 	authURL, err := h.OIDCService.AuthURL(r.Context(), provider, redirectURL, state, codeVerifier, nonce)
 	if err != nil {
 		if isOIDCAPIMode(r) {
-			writeAuthJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "OIDC_UNAVAILABLE"})
+			RespondError(w, r, http.StatusServiceUnavailable, "MAINTENANCE", Translate(r, "errors.service_unavailable"))
 			return
 		}
-		middleware.RenderHTML(w, r, http.StatusServiceUnavailable, "page/oidc_redirect.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Login",
+		middleware.RenderHTML(w, r, http.StatusServiceUnavailable, "page/oidc_redirect.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "oidc.login_heading"),
 			"provider": provider,
-			"error":    "Failed to connect to identity provider. Please try again later.",
+			"error":    Translate(r, "errors.server.failed_to_connect_to_identity_provider_please_try_ag"),
 		}))
 		return
 	}
@@ -191,14 +201,14 @@ func (h *OIDCAuthHandler) StartLogin(w http.ResponseWriter, r *http.Request) {
 	if isOIDCAPIMode(r) {
 		requestID, err := generateOIDCAPIRequestID()
 		if err != nil {
-			writeAuthJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "OIDC_UNAVAILABLE"})
+			RespondError(w, r, http.StatusInternalServerError, "SERVER_ERROR", Translate(r, "errors.common.internal_error"))
 			return
 		}
 		if err := h.storeOIDCAPIRequest(requestID, provider, state, codeVerifier, nonce, time.Now().Add(5*time.Minute)); err != nil {
-			writeAuthJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "OIDC_UNAVAILABLE"})
+			RespondError(w, r, http.StatusServiceUnavailable, "MAINTENANCE", Translate(r, "errors.service_unavailable"))
 			return
 		}
-		writeAuthJSON(w, http.StatusOK, map[string]interface{}{"redirect_url": authURL, "request_id": requestID})
+		writeAuthJSON(w, http.StatusOK, route.OIDCLoginStartResponse{RedirectURL: authURL, RequestID: requestID})
 		return
 	}
 
@@ -297,7 +307,7 @@ func (h *OIDCAuthHandler) completeOIDCAPIRequest(requestID, sessionID string, tw
 }
 
 func renderOIDCAPIReturn(w http.ResponseWriter, r *http.Request, provider, requestID, code string) {
-	middleware.RenderHTML(w, r, http.StatusOK, "page/saml_api_complete.tmpl", util.TemplateData(r, map[string]interface{}{
+	middleware.RenderHTML(w, r, http.StatusOK, "page/saml_api_complete.tmpl", PublicTemplateData(r, map[string]interface{}{
 		"title": Translate(r, "auth.saml.api_complete_title"), "provider": provider, "RequestID": requestID, "Code": code,
 	}))
 }
@@ -311,65 +321,65 @@ func (h *OIDCAuthHandler) handleOIDCAdminIdentity(w http.ResponseWriter, r *http
 		now := dbtime.FormatSQLTimestamp(time.Now())
 		if _, updateErr := database.ExecContext(r.Context(), usersDB, database.TimeoutWrite, `UPDATE admin_external_mappings SET email=?,name=?,groups_json=?,updated_at=?,last_sync_at=? WHERE provider_type='oidc' AND provider_name=? AND external_id=?`, claims.Email, claims.Name, string(groupsJSON), now, now, provider, claims.Sub); updateErr != nil {
 			h.failOIDCAPIRequest(apiRequest)
-			http.Error(w, "Authentication is unavailable", http.StatusInternalServerError)
+			http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
 			return true
 		}
 		admin, loadErr := (&models.AdminModel{Store: usersDB}).GetByID(adminID)
 		if loadErr != nil || !admin.IsActive {
 			h.failOIDCAPIRequest(apiRequest)
-			http.Error(w, "Admin account is unavailable", http.StatusForbidden)
+			http.Error(w, Translate(r, "errors.admin.account_unavailable"), http.StatusForbidden)
 			return true
 		}
 		locked, lockErr := models.AccountLocked(usersDB, models.OwnerTypeAdmin, adminID, time.Now())
 		if lockErr != nil || locked {
 			h.failOIDCAPIRequest(apiRequest)
-			http.Error(w, "Admin account is unavailable", http.StatusForbidden)
+			http.Error(w, Translate(r, "errors.admin.account_unavailable"), http.StatusForbidden)
 			return true
 		}
 		mfaStatus, mfaErr := models.AdminTOTPStatusFor(usersDB, adminID)
 		hasPasskeys, passkeyErr := (&models.AdminPasskeyModel{Store: usersDB}).HasPasskeys(adminID)
 		if mfaErr != nil || passkeyErr != nil {
 			h.failOIDCAPIRequest(apiRequest)
-			http.Error(w, "Admin MFA is unavailable", http.StatusServiceUnavailable)
+			http.Error(w, Translate(r, "errors.auth.admin_mfa_unavailable"), http.StatusServiceUnavailable)
 			return true
 		}
 		if hasPasskeys && !mfaStatus.Enabled {
 			h.failOIDCAPIRequest(apiRequest)
-			http.Error(w, "This administrator must complete the configured passkey challenge using the local login flow", http.StatusForbidden)
+			http.Error(w, Translate(r, "errors.auth.passkey_local_flow_required"), http.StatusForbidden)
 			return true
 		}
 		if mfaStatus.Enabled {
 			if h.SAML == nil {
 				h.failOIDCAPIRequest(apiRequest)
-				http.Error(w, "Admin MFA is unavailable", http.StatusServiceUnavailable)
+				http.Error(w, Translate(r, "errors.auth.admin_mfa_unavailable"), http.StatusServiceUnavailable)
 				return true
 			}
 			requestID := ""
 			if apiRequest != nil {
 				requestID = apiRequest.requestID
 			}
-			h.SAML.beginSAMLAdminMFA(w, r, pendingSAMLIdentity{Provider: provider, ProviderType: "oidc", ExternalID: claims.Sub, Email: claims.Email, Name: claims.Name, Groups: claims.Groups, AdminID: adminID, IsAdmin: true, RequireAdminMFA: true, OIDCAPIRequestID: requestID})
+			h.SAML.beginSAMLAdminMFA(w, r, pendingSAMLIdentity{Provider: provider, ProviderType: "oidc", ExternalID: claims.Sub, Email: claims.Email, Name: claims.Name, Groups: claims.Groups, AdminID: adminID, IsAdmin: true, RequireAdminMFA: true, OIDCAPIRequestID: requestID, OIDCSessionState: &service.OIDCSessionState{Provider: provider, Subject: claims.Sub, SID: claims.SID, IDToken: claims.IDToken, RefreshToken: claims.RefreshToken, RefreshedAt: time.Now().UTC()}})
 			return true
 		}
-		h.createOIDCAdminSession(w, r, admin, "oidc", provider, claims.Sub, claims.Groups, apiRequest)
+		h.createOIDCAdminSession(w, r, admin, "oidc", provider, claims.Sub, claims.Groups, apiRequest, claims)
 		return true
 	}
 	if err != sql.ErrNoRows {
 		h.failOIDCAPIRequest(apiRequest)
-		http.Error(w, "Authentication is unavailable", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
 		return true
 	}
 	token, tokenErr := models.GenerateSecureToken(32)
 	if tokenErr != nil {
 		h.failOIDCAPIRequest(apiRequest)
-		http.Error(w, "Authentication is unavailable", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
 		return true
 	}
 	h.pendingMu.Lock()
 	if h.pending == nil {
 		h.pending = make(map[string]pendingOIDCIdentity)
 	}
-	h.pending[token] = pendingOIDCIdentity{provider: provider, claims: *claims, issuer: cfg.Issuer, expires: time.Now().Add(10 * time.Minute), admin: true, groups: append([]string(nil), claims.Groups...)}
+	h.pending[token] = pendingOIDCIdentity{provider: provider, claims: *claims, issuer: cfg.Issuer, expires: time.Now().Add(10 * time.Minute), admin: true, groups: append([]string(nil), claims.Groups...), usernameMode: cfg.UsernameResolution.Mode, allowCustomUsername: oidcAllowsCustomUsername(cfg)}
 	if apiRequest != nil {
 		identity := h.pending[token]
 		identity.apiRequestID = apiRequest.requestID
@@ -393,28 +403,28 @@ func (h *OIDCAuthHandler) handleLDAPAdminIdentity(w http.ResponseWriter, r *http
 		groupsJSON, _ := json.Marshal(identity.Groups)
 		now := dbtime.FormatSQLTimestamp(time.Now())
 		if _, err := database.ExecContext(r.Context(), usersDB, database.TimeoutWrite, `UPDATE admin_external_mappings SET email=?,name=?,groups_json=?,updated_at=?,last_sync_at=? WHERE provider_type='ldap' AND provider_name=? AND external_id=?`, identity.Email, identity.DisplayName, string(groupsJSON), now, now, provider, identity.ExternalID); err != nil {
-			http.Error(w, "Authentication is unavailable", http.StatusInternalServerError)
+			http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
 			return true
 		}
 		admin, loadErr := (&models.AdminModel{Store: usersDB}).GetByID(adminID)
 		locked, lockErr := models.AccountLocked(usersDB, models.OwnerTypeAdmin, adminID, time.Now())
 		if loadErr != nil || !admin.IsActive || lockErr != nil || locked {
-			http.Error(w, "Admin account is unavailable", http.StatusForbidden)
+			http.Error(w, Translate(r, "errors.admin.account_unavailable"), http.StatusForbidden)
 			return true
 		}
 		mfaStatus, mfaErr := models.AdminTOTPStatusFor(usersDB, adminID)
 		hasPasskeys, passkeyErr := (&models.AdminPasskeyModel{Store: usersDB}).HasPasskeys(adminID)
 		if mfaErr != nil || passkeyErr != nil {
-			http.Error(w, "Admin MFA is unavailable", http.StatusServiceUnavailable)
+			http.Error(w, Translate(r, "errors.auth.admin_mfa_unavailable"), http.StatusServiceUnavailable)
 			return true
 		}
 		if hasPasskeys && !mfaStatus.Enabled {
-			http.Error(w, "This administrator must complete the configured passkey challenge using the local login flow", http.StatusForbidden)
+			http.Error(w, Translate(r, "errors.auth.passkey_local_flow_required"), http.StatusForbidden)
 			return true
 		}
 		if mfaStatus.Enabled {
 			if h.SAML == nil {
-				http.Error(w, "Admin MFA is unavailable", http.StatusServiceUnavailable)
+				http.Error(w, Translate(r, "errors.auth.admin_mfa_unavailable"), http.StatusServiceUnavailable)
 				return true
 			}
 			if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -424,11 +434,11 @@ func (h *OIDCAuthHandler) handleLDAPAdminIdentity(w http.ResponseWriter, r *http
 			h.SAML.beginSAMLAdminMFA(w, r, pendingSAMLIdentity{Provider: provider, ProviderType: "ldap", ExternalID: identity.ExternalID, Email: identity.Email, Name: identity.DisplayName, Groups: identity.Groups, AdminID: adminID, IsAdmin: true, RequireAdminMFA: true})
 			return true
 		}
-		h.createOIDCAdminSession(w, r, admin, "ldap", provider, identity.ExternalID, identity.Groups, nil)
+		h.createOIDCAdminSession(w, r, admin, "ldap", provider, identity.ExternalID, identity.Groups, nil, nil)
 		return true
 	}
 	if err != sql.ErrNoRows {
-		http.Error(w, "Authentication is unavailable", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
 		return true
 	}
 	token, err := models.GenerateSecureToken(32)
@@ -457,7 +467,7 @@ func (h *OIDCAuthHandler) handleLDAPAdminIdentity(w http.ResponseWriter, r *http
 	if h.pending == nil {
 		h.pending = make(map[string]pendingOIDCIdentity)
 	}
-	h.pending[token] = pendingOIDCIdentity{provider: provider, identityKind: "ldap", externalID: identity.ExternalID, ldapDN: identity.DN, issuer: provider, claims: claims, expires: time.Now().Add(5 * time.Minute), admin: true, groups: append([]string(nil), identity.Groups...), apiRequestID: apiRequestID}
+	h.pending[token] = pendingOIDCIdentity{provider: provider, identityKind: "ldap", externalID: identity.ExternalID, ldapDN: identity.DN, issuer: provider, claims: claims, expires: time.Now().Add(5 * time.Minute), admin: true, groups: append([]string(nil), identity.Groups...), apiRequestID: apiRequestID, usernameMode: cfg.UsernameResolution.Mode, allowCustomUsername: oidcAllowsLDAPCustomUsername(cfg)}
 	h.pendingMu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: oidcPendingCookie, Value: token, Path: "/server/auth/external/username", MaxAge: 300, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
 	if apiRequestID != "" {
@@ -499,27 +509,39 @@ func (h *OIDCAuthHandler) beginLDAPAdminAPIMFA(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusAccepted, map[string]interface{}{"requires_2fa": true, "request_id": requestID, "redirect_url": redirect, "expires_in": 300})
 }
 
-func (h *OIDCAuthHandler) createOIDCAdminSession(w http.ResponseWriter, r *http.Request, admin *models.Admin, providerType, provider, externalID string, groups []string, apiRequest *oidcAPIRequest) {
+func (h *OIDCAuthHandler) createOIDCAdminSession(w http.ResponseWriter, r *http.Request, admin *models.Admin, providerType, provider, externalID string, groups []string, apiRequest *oidcAPIRequest, claims *service.OIDCClaims) {
 	groupsJSON, _ := json.Marshal(groups)
 	now := dbtime.FormatSQLTimestamp(time.Now())
 	if _, err := database.ExecContext(r.Context(), database.GetUsersStore(), database.TimeoutWrite, `UPDATE admins SET source=?,external_id=?,groups_json=?,last_sync_at=?,updated_at=? WHERE id=?`, providerType+":"+provider, externalID, string(groupsJSON), now, now, admin.ID); err != nil {
-		http.Error(w, "Authentication is unavailable", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
 		return
 	}
 	duration := middleware.SessionSettingsFor(middleware.SessionAccountAdmin).MaxAge
 	session, err := (&models.AdminSessionModel{Store: database.GetServerStore()}).CreateSessionWithSource(admin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration, providerType+":"+provider)
 	if err != nil {
 		h.failOIDCAPIRequest(apiRequest)
-		http.Error(w, "Could not create admin session", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.admin.session_create_failed"), http.StatusInternalServerError)
 		return
 	}
+	if providerType == "oidc" && claims != nil {
+		if err := storeOIDCSessionState(database.GetServerStore(), session.SessionID, provider, claims, true); err != nil {
+			_ = (&models.AdminSessionModel{Store: database.GetServerStore()}).DeleteSession(session.SessionID)
+			http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
+			return
+		}
+	}
 	_ = (&models.AdminModel{Store: database.GetUsersStore()}).UpdateLastLogin(admin.ID)
-	_ = models.ClearAccountLoginFailures(database.GetUsersStore(), models.OwnerTypeAdmin, admin.ID, time.Now())
+	if err := accountLoginFailureClearer(database.GetUsersStore(), models.OwnerTypeAdmin, admin.ID, time.Now()); err != nil {
+		_ = (&models.AdminSessionModel{Store: database.GetServerStore()}).DeleteSession(session.SessionID)
+		logLoginPersistenceFailure("clear_admin_failures", err)
+		http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
+		return
+	}
 	if apiRequest != nil {
 		code, ok := h.completeOIDCAPIRequest(apiRequest.requestID, session.SessionID, false)
 		if !ok {
 			_ = (&models.AdminSessionModel{Store: database.GetServerStore()}).DeleteSession(session.SessionID)
-			http.Error(w, "The sign-in request expired", http.StatusGone)
+			http.Error(w, Translate(r, "errors.auth.signin_request_expired"), http.StatusGone)
 			return
 		}
 		renderOIDCAPIReturn(w, r, provider, apiRequest.requestID, code)
@@ -538,7 +560,7 @@ func (h *OIDCAuthHandler) createOIDCAdminSession(w http.ResponseWriter, r *http.
 	http.Redirect(w, r, adminPath, http.StatusSeeOther)
 }
 
-func createOIDCAPIAuthSession(usersDB *database.Store, userID int64, clientIP, userAgent, source string) (string, bool, error) {
+func createOIDCAPIAuthSession(usersDB *database.Store, userID int64, clientIP, userAgent, source string, provider string, claims *service.OIDCClaims) (string, bool, error) {
 	var twoFactorEnabled bool
 	if err := database.QueryRowContext(context.Background(), usersDB, database.TimeoutSimpleSelect,
 		"SELECT CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'user' AND user_id = ? AND state = 'active') THEN 1 ELSE 0 END", userID).Scan(&twoFactorEnabled); err != nil {
@@ -556,7 +578,120 @@ func createOIDCAPIAuthSession(usersDB *database.Store, userID int64, clientIP, u
 	if err != nil {
 		return "", false, err
 	}
+	if provider != "" && claims != nil {
+		if err := storeOIDCSessionState(usersDB, session.SessionID, provider, claims, false); err != nil {
+			_ = sessionModel.DeleteSession(session.SessionID)
+			return "", false, err
+		}
+	}
 	return session.SessionID, false, nil
+}
+
+func storeOIDCSessionState(store *database.Store, sessionToken, provider string, claims *service.OIDCClaims, admin bool) error {
+	if claims == nil || claims.IDToken == "" || claims.Sub == "" {
+		return fmt.Errorf("OIDC session identity is incomplete")
+	}
+	sealed, err := service.SealOIDCSessionState(sessionToken, service.OIDCSessionState{
+		Provider: provider, Subject: claims.Sub, SID: claims.SID, IDToken: claims.IDToken,
+		RefreshToken: claims.RefreshToken, RefreshedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		return err
+	}
+	data := map[string]interface{}{"oidc_session_state": sealed}
+	if admin {
+		sessions := &models.AdminSessionModel{Store: store}
+		if err := sessions.UpdateData(sessionToken, data); err != nil {
+			return err
+		}
+		return sessions.UpdateOIDCIdentity(sessionToken, claims.SID, claims.Sub)
+	}
+	sessions := &models.SessionModel{Store: store}
+	if err := sessions.UpdateData(sessionToken, data); err != nil {
+		return err
+	}
+	return sessions.UpdateOIDCIdentity(sessionToken, claims.SID, claims.Sub)
+}
+
+// BackchannelLogout processes a provider-signed server-to-server logout token.
+func (h *OIDCAuthHandler) BackchannelLogout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	provider := chi.URLParam(r, "provider")
+	providerConfig, err := h.OIDCService.GetProviderConfig(provider)
+	if err != nil || !h.OIDCService.Enabled() || !providerConfig.Enabled || !providerConfig.BackchannelLogout {
+		h.writeBackchannelLogoutError(w, r, http.StatusNotFound)
+		return
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/x-www-form-urlencoded" {
+		h.writeBackchannelLogoutError(w, r, http.StatusUnsupportedMediaType)
+		return
+	}
+	if r.URL.RawQuery != "" {
+		h.writeBackchannelLogoutError(w, r, http.StatusBadRequest)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	if err := r.ParseForm(); err != nil {
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			h.writeBackchannelLogoutError(w, r, http.StatusRequestEntityTooLarge)
+		} else {
+			h.writeBackchannelLogoutError(w, r, http.StatusBadRequest)
+		}
+		return
+	}
+	tokens := r.PostForm["logout_token"]
+	if len(tokens) != 1 || tokens[0] == "" || len(tokens[0]) > 4<<10 {
+		h.writeBackchannelLogoutError(w, r, http.StatusBadRequest)
+		return
+	}
+	claims, err := h.OIDCService.VerifyBackchannelLogout(r.Context(), provider, tokens[0])
+	if err != nil {
+		log.Printf("WARN oidc.backchannel_logout_rejected provider=%q reason=validation_failed", provider)
+		h.writeBackchannelLogoutError(w, r, http.StatusBadRequest)
+		return
+	}
+	if h.Cache == nil {
+		writeAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable", "error_description": Translate(r, "errors.service_unavailable")})
+		return
+	}
+	replayKey := "oidc:bcl:" + provider + ":" + claims.JTI
+	accepted, err := h.Cache.SetCachedValueIfAbsent(replayKey, "1", 10*time.Minute)
+	if err != nil {
+		writeAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable", "error_description": Translate(r, "errors.service_unavailable")})
+		return
+	}
+	if !accepted {
+		h.writeBackchannelLogoutError(w, r, http.StatusBadRequest)
+		return
+	}
+	serverDB, usersDB := database.GetServerStore(), database.GetUsersStore()
+	if serverDB == nil || usersDB == nil {
+		_ = h.Cache.DeleteCachedValue(replayKey)
+		writeAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable", "error_description": Translate(r, "errors.service_unavailable")})
+		return
+	}
+	matchColumn, matchValue := "idp_sub", claims.Sub
+	if claims.SID != "" {
+		matchColumn, matchValue = "idp_sid", claims.SID
+	}
+	source := "oidc:" + provider
+	adminResult, adminErr := database.ExecContext(r.Context(), serverDB, database.TimeoutWrite, `DELETE FROM admin_sessions WHERE source = ? AND `+matchColumn+` = ?`, source, matchValue)
+	userResult, userErr := database.ExecContext(r.Context(), usersDB, database.TimeoutWrite, `DELETE FROM user_sessions WHERE source = ? AND `+matchColumn+` = ?`, source, matchValue)
+	if adminErr != nil || userErr != nil {
+		_ = h.Cache.DeleteCachedValue(replayKey)
+		writeAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable", "error_description": Translate(r, "errors.service_unavailable")})
+		return
+	}
+	adminCount, _ := adminResult.RowsAffected()
+	userCount, _ := userResult.RowsAffected()
+	logSecurityAudit(r, "oidc.backchannel_logout", provider, fmt.Sprintf("sessions_revoked=%d sub=[redacted]", adminCount+userCount))
+	w.WriteHeader(http.StatusOK)
+}
+
+func (h *OIDCAuthHandler) writeBackchannelLogoutError(w http.ResponseWriter, r *http.Request, status int) {
+	writeAuthJSON(w, status, map[string]string{"error": "invalid_request", "error_description": Translate(r, "errors.invalid_request")})
 }
 
 // ExchangeAPILogin polls for browser-side OIDC completion and returns the
@@ -573,14 +708,11 @@ func createOIDCAPIAuthSession(usersDB *database.Store, userID int64, clientIP, u
 // @Failure 400 {object} map[string]interface{}
 // @Router /api/{api_version}/server/auth/oidc/{provider}/callback [post]
 func (h *OIDCAuthHandler) ExchangeAPILogin(w http.ResponseWriter, r *http.Request) {
-	var requestBody struct {
-		RequestID string `json:"request_id"`
-		Code      string `json:"code"`
-	}
+	var requestBody route.OIDCLoginExchangeRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&requestBody); err != nil || requestBody.RequestID == "" {
-		writeAuthJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "INVALID_REQUEST"})
+		RespondError(w, r, http.StatusBadRequest, "INVALID_REQUEST", Translate(r, "errors.invalid_request"))
 		return
 	}
 	h.pendingMu.Lock()
@@ -591,14 +723,14 @@ func (h *OIDCAuthHandler) ExchangeAPILogin(w http.ResponseWriter, r *http.Reques
 			delete(h.apiRequests, requestBody.RequestID)
 		}
 		h.pendingMu.Unlock()
-		writeAuthJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "INVALID_REQUEST"})
+		RespondError(w, r, http.StatusBadRequest, "INVALID_REQUEST", Translate(r, "errors.invalid_request"))
 		return
 	}
 	if requestBody.Code != "" && request.code != "" && requestBody.Code != request.code {
 		delete(h.apiStates, request.state)
 		delete(h.apiRequests, requestBody.RequestID)
 		h.pendingMu.Unlock()
-		writeAuthJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "INVALID_REQUEST"})
+		RespondError(w, r, http.StatusBadRequest, "INVALID_REQUEST", Translate(r, "errors.invalid_request"))
 		return
 	}
 	if requestBody.Code != "" {
@@ -606,7 +738,7 @@ func (h *OIDCAuthHandler) ExchangeAPILogin(w http.ResponseWriter, r *http.Reques
 			delete(h.apiStates, request.state)
 			delete(h.apiRequests, requestBody.RequestID)
 			h.pendingMu.Unlock()
-			writeAuthJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "INVALID_REQUEST"})
+			RespondError(w, r, http.StatusBadRequest, "INVALID_REQUEST", Translate(r, "errors.invalid_request"))
 			return
 		}
 		request.presentedCode = requestBody.Code
@@ -615,12 +747,12 @@ func (h *OIDCAuthHandler) ExchangeAPILogin(w http.ResponseWriter, r *http.Reques
 		delete(h.apiStates, request.state)
 		delete(h.apiRequests, requestBody.RequestID)
 		h.pendingMu.Unlock()
-		writeAuthJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "INVALID_REQUEST"})
+		RespondError(w, r, http.StatusBadRequest, "INVALID_REQUEST", Translate(r, "errors.invalid_request"))
 		return
 	}
 	if request.sessionID == "" {
 		h.pendingMu.Unlock()
-		writeAuthJSON(w, http.StatusAccepted, map[string]interface{}{"ok": true, "status": "pending"})
+		writeAuthJSON(w, http.StatusAccepted, route.OIDCLoginExchangeResponse{OK: true, Status: "pending"})
 		return
 	}
 	sessionID := request.sessionID
@@ -628,11 +760,11 @@ func (h *OIDCAuthHandler) ExchangeAPILogin(w http.ResponseWriter, r *http.Reques
 	delete(h.apiStates, request.state)
 	delete(h.apiRequests, requestBody.RequestID)
 	h.pendingMu.Unlock()
-	data := map[string]interface{}{"token": sessionID}
+	data := &route.OIDCLoginSessionData{Token: sessionID}
 	if twoFactor {
-		data = map[string]interface{}{"requires_2fa": true, "session_token": sessionID}
+		data = &route.OIDCLoginSessionData{RequiresTwoFA: true, PartialToken: sessionID}
 	}
-	writeAuthJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": data})
+	writeAuthJSON(w, http.StatusOK, route.OIDCLoginExchangeResponse{OK: true, Data: data})
 }
 
 // Callback handles the OIDC provider callback, verifies the response, and creates a session.
@@ -650,10 +782,10 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	provider := chi.URLParam(r, "provider")
 
 	if !h.OIDCService.Enabled() {
-		middleware.RenderHTML(w, r, http.StatusServiceUnavailable, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Callback",
+		middleware.RenderHTML(w, r, http.StatusServiceUnavailable, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "admin.pages.oidc_callback"),
 			"provider": provider,
-			"error":    "OIDC authentication is not enabled.",
+			"error":    Translate(r, "errors.server.oidc_authentication_is_not_enabled"),
 		}))
 		return
 	}
@@ -674,19 +806,19 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if stateErr != nil || expectedState == "" {
-		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Callback",
+		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "admin.pages.oidc_callback"),
 			"provider": provider,
-			"error":    "Missing or expired state. Please start the login process again.",
+			"error":    Translate(r, "errors.server.missing_or_expired_state_please_start_the_login_proc"),
 		}))
 		return
 	}
 
 	if receivedState != expectedState {
-		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Callback",
+		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "admin.pages.oidc_callback"),
 			"provider": provider,
-			"error":    "State mismatch. Please start the login process again.",
+			"error":    Translate(r, "errors.server.state_mismatch_please_start_the_login_process_again"),
 		}))
 		return
 	}
@@ -713,10 +845,10 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if verifierErr != nil || codeVerifier == "" || nonce == "" {
-		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Callback",
+		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "admin.pages.oidc_callback"),
 			"provider": provider,
-			"error":    "Missing PKCE verifier. Please start the login process again.",
+			"error":    Translate(r, "errors.server.missing_pkce_verifier_please_start_the_login_process"),
 		}))
 		return
 	}
@@ -737,10 +869,10 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		if errDesc == "" {
 			errDesc = errParam
 		}
-		middleware.RenderHTML(w, r, http.StatusUnauthorized, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Callback",
+		middleware.RenderHTML(w, r, http.StatusUnauthorized, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "admin.pages.oidc_callback"),
 			"provider": provider,
-			"error":    "Authentication declined by identity provider: " + errDesc,
+			"error":    Translate(r, "errors.server.authentication_declined_by_identity_provider") + errDesc,
 		}))
 		return
 	}
@@ -748,10 +880,10 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
 	if code == "" {
 		h.failOIDCAPIRequest(apiRequest)
-		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Callback",
+		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "admin.pages.oidc_callback"),
 			"provider": provider,
-			"error":    "No authorization code received.",
+			"error":    Translate(r, "errors.server.no_authorization_code_received"),
 		}))
 		return
 	}
@@ -760,10 +892,10 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	claims, err := h.OIDCService.ExchangeAndVerify(r.Context(), provider, redirectURL, code, codeVerifier, nonce)
 	if err != nil {
 		h.failOIDCAPIRequest(apiRequest)
-		middleware.RenderHTML(w, r, http.StatusUnauthorized, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Callback",
+		middleware.RenderHTML(w, r, http.StatusUnauthorized, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "admin.pages.oidc_callback"),
 			"provider": provider,
-			"error":    "Authentication failed. Please try again.",
+			"error":    Translate(r, "errors.server.authentication_failed_please_try_again"),
 		}))
 		return
 	}
@@ -771,10 +903,10 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	cfg, err := h.OIDCService.GetProviderConfig(provider)
 	if err != nil || !cfg.Enabled {
 		h.failOIDCAPIRequest(apiRequest)
-		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Callback",
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "admin.pages.oidc_callback"),
 			"provider": provider,
-			"error":    "Provider configuration error.",
+			"error":    Translate(r, "errors.server.provider_configuration_error"),
 		}))
 		return
 	}
@@ -788,11 +920,11 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		var mappedAdmin int64
 		if mapErr := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT admin_id FROM admin_external_mappings WHERE provider_type='oidc' AND provider_name=? AND external_id=?`, provider, claims.Sub).Scan(&mappedAdmin); mapErr == nil {
 			h.failOIDCAPIRequest(apiRequest)
-			http.Error(w, "Admin group authorization is no longer valid", http.StatusForbidden)
+			http.Error(w, Translate(r, "errors.auth.admin_group_authorization_invalid"), http.StatusForbidden)
 			return
 		} else if mapErr != sql.ErrNoRows {
 			h.failOIDCAPIRequest(apiRequest)
-			http.Error(w, "Authentication is unavailable", http.StatusInternalServerError)
+			http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
 			return
 		}
 	}
@@ -808,17 +940,17 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		// New accounts require explicit username confirmation before provisioning.
 		if !cfg.AutoRegister {
 			h.failOIDCAPIRequest(apiRequest)
-			middleware.RenderHTML(w, r, http.StatusForbidden, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{
-				"title":    "OIDC Callback",
+			middleware.RenderHTML(w, r, http.StatusForbidden, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
+				"title":    Translate(r, "admin.pages.oidc_callback"),
 				"provider": provider,
-				"error":    "Automatic registration is disabled for this provider. Contact your administrator.",
+				"error":    Translate(r, "errors.server.automatic_registration_is_disabled_for_this_provider"),
 			}))
 			return
 		}
 		token, tokenErr := models.GenerateSecureToken(32)
 		if tokenErr != nil {
 			h.failOIDCAPIRequest(apiRequest)
-			middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{"title": "OIDC Callback", "provider": provider, "error": "Failed to begin account setup."}))
+			middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.failed_to_begin_account_setup")}))
 			return
 		}
 		h.pendingMu.Lock()
@@ -830,7 +962,7 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 				delete(h.pending, key)
 			}
 		}
-		h.pending[token] = pendingOIDCIdentity{provider: provider, issuer: cfg.Issuer, claims: *claims, expires: time.Now().Add(10 * time.Minute)}
+		h.pending[token] = pendingOIDCIdentity{provider: provider, issuer: cfg.Issuer, claims: *claims, expires: time.Now().Add(10 * time.Minute), usernameMode: cfg.UsernameResolution.Mode, allowCustomUsername: oidcAllowsCustomUsername(cfg), role: service.MapExternalRole(claims.Groups, cfg.RoleMapping)}
 		if apiRequest != nil {
 			pendingIdentity := h.pending[token]
 			pendingIdentity.apiRequestID = apiRequest.requestID
@@ -842,10 +974,10 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 
 	} else if err != nil {
-		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Callback",
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "admin.pages.oidc_callback"),
 			"provider": provider,
-			"error":    "Database error.",
+			"error":    Translate(r, "errors.server.database_error"),
 		}))
 		return
 	} else {
@@ -854,11 +986,28 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		// produced by SQL's CURRENT_TIMESTAMP, which yields a different type and
 		// zone on PostgreSQL, MySQL and SQL Server than it does on SQLite.
 		now := dbtime.FormatSQLTimestamp(time.Now())
-		groupsJSON, _ := json.Marshal(claims.Groups)
-		_, _ = database.ExecContext(context.Background(), usersDB, database.TimeoutWrite, `
+		groupsJSON, marshalErr := json.Marshal(claims.Groups)
+		if marshalErr != nil {
+			logLoginPersistenceFailure("sync_oidc_identity", marshalErr)
+			h.failOIDCAPIRequest(apiRequest)
+			middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.authentication_is_unavailable")}))
+			return
+		}
+		if _, updateErr := database.ExecContext(r.Context(), usersDB, database.TimeoutWrite, `
 			UPDATE user_oidc_mappings SET last_login_at = ?, email = ?, name = ?, claims = ?, updated_at = ?
 			WHERE provider_name = ? AND provider_user_id = ?
-		`, now, claims.Email, claims.Name, string(groupsJSON), now, provider, claims.Sub)
+		`, now, claims.Email, claims.Name, string(groupsJSON), now, provider, claims.Sub); updateErr != nil {
+			logLoginPersistenceFailure("sync_oidc_identity", updateErr)
+			h.failOIDCAPIRequest(apiRequest)
+			middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.authentication_is_unavailable")}))
+			return
+		}
+		if roleErr := updateExternalUserRole(r.Context(), usersDB, userID, service.MapExternalRole(claims.Groups, cfg.RoleMapping)); roleErr != nil {
+			logLoginPersistenceFailure("sync_oidc_role", roleErr)
+			h.failOIDCAPIRequest(apiRequest)
+			middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.authentication_is_unavailable")}))
+			return
+		}
 
 		// Verify user is still active and not banned
 		var isActive, isBanned bool
@@ -867,36 +1016,39 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		).Scan(&isActive, &isBanned)
 		if err != nil || !isActive || isBanned {
 			h.failOIDCAPIRequest(apiRequest)
-			middleware.RenderHTML(w, r, http.StatusForbidden, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{
-				"title":    "OIDC Callback",
+			middleware.RenderHTML(w, r, http.StatusForbidden, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
+				"title":    Translate(r, "admin.pages.oidc_callback"),
 				"provider": provider,
-				"error":    "Account is not available. Please contact your administrator.",
+				"error":    Translate(r, "errors.server.account_is_not_available_please_contact_your_adminis"),
 			}))
 			return
 		}
 		locked, lockErr := models.AccountLocked(usersDB, models.OwnerTypeUser, userID, time.Now())
 		if lockErr != nil || locked {
 			h.failOIDCAPIRequest(apiRequest)
-			middleware.RenderHTML(w, r, http.StatusForbidden, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{"title": "OIDC Callback", "provider": provider, "error": "Account is not available. Please contact your administrator."}))
+			middleware.RenderHTML(w, r, http.StatusForbidden, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.account_is_not_available_please_contact_your_adminis")}))
 			return
 		}
 	}
 
 	if apiRequest != nil {
-		sessionID, twoFactor, err := createOIDCAPIAuthSession(usersDB, userID, util.TrustedGetClientIP(r), r.UserAgent(), "oidc:"+provider)
+		sessionID, twoFactor, err := createOIDCAPIAuthSession(usersDB, userID, util.TrustedGetClientIP(r), r.UserAgent(), "oidc:"+provider, provider, claims)
 		if err != nil {
 			h.failOIDCAPIRequest(apiRequest)
-			middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{"title": "OIDC Callback", "provider": provider, "error": "Failed to create session."}))
+			middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.failed_to_create_session")}))
 			return
 		}
 		code, ok := h.completeOIDCAPIRequest(apiRequest.requestID, sessionID, twoFactor)
 		if !ok {
-			middleware.RenderHTML(w, r, http.StatusGone, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{"title": "OIDC Callback", "provider": provider, "error": "The sign-in request expired. Start again in your app."}))
+			middleware.RenderHTML(w, r, http.StatusGone, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.the_sign_in_request_expired_start_again_in_your_app")}))
 			return
 		}
 		if !twoFactor {
-			_ = models.ClearAccountLoginFailures(usersDB, models.OwnerTypeUser, userID, time.Now())
-			_ = models.RecordAccountLoginEvent(usersDB, userID, "success", time.Now())
+			if err := persistLoginSuccess(usersDB, userID); err != nil {
+				logLoginPersistenceFailure("record_success", err)
+				middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.authentication_is_unavailable")}))
+				return
+			}
 		}
 		renderOIDCAPIReturn(w, r, provider, apiRequest.requestID, code)
 		return
@@ -906,17 +1058,26 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	session, err := sessionModel.CreateSessionWithSource(userID, util.TrustedGetClientIP(r), r.UserAgent(), middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge, "oidc:"+provider)
 	if err != nil {
 		h.failOIDCAPIRequest(apiRequest)
-		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":    "OIDC Callback",
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":    Translate(r, "admin.pages.oidc_callback"),
 			"provider": provider,
-			"error":    "Failed to create session.",
+			"error":    Translate(r, "errors.server.failed_to_create_session"),
 		}))
+		return
+	}
+	if err := storeOIDCSessionState(usersDB, session.SessionID, provider, claims, false); err != nil {
+		_ = sessionModel.DeleteSession(session.SessionID)
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.authentication_is_unavailable")}))
 		return
 	}
 
 	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, session.SessionID, middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge))
-	_ = models.ClearAccountLoginFailures(usersDB, models.OwnerTypeUser, userID, time.Now())
-	_ = models.RecordAccountLoginEvent(usersDB, userID, "success", time.Now())
+	if err := persistLoginSuccess(usersDB, userID); err != nil {
+		_ = sessionModel.DeleteSession(session.SessionID)
+		logLoginPersistenceFailure("record_success", err)
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.authentication_is_unavailable")}))
+		return
+	}
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
@@ -943,11 +1104,33 @@ func (h *OIDCAuthHandler) ShowExternalUsername(w http.ResponseWriter, r *http.Re
 		http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
 		return
 	}
-	username := suggestOIDCUsername(r.Context(), database.GetUsersStore(), deriveUsernameFromClaims(&pending.claims, pending.provider))
+	candidate := deriveUsernameFromClaims(&pending.claims, pending.provider)
+	username := candidate
+	message := ""
+	pending.usernameBlocked = false
+	available := oidcUsernameAvailable(r.Context(), database.GetUsersStore(), candidate)
 	if pending.admin {
-		username = suggestSAMLAdminUsername(r.Context(), database.GetUsersStore(), deriveUsernameFromClaims(&pending.claims, pending.provider))
+		available = util.ValidateAdminUsername(candidate) == nil && availableSAMLAdminUsername(r.Context(), database.GetUsersStore(), candidate)
 	}
-	h.renderExternalUsername(w, r, pending, username, "", http.StatusOK)
+	if pending.usernameMode != "reject_if_conflict" {
+		if pending.admin {
+			username = suggestSAMLAdminUsername(r.Context(), database.GetUsersStore(), candidate)
+		} else {
+			username = suggestOIDCUsername(r.Context(), database.GetUsersStore(), candidate)
+		}
+	} else if !available {
+		username = ""
+		message = "This account cannot be created automatically; contact the administrator"
+		pending.usernameBlocked = true
+		logSecurityAudit(r, "user.external_username_conflict", pending.provider, "candidate unavailable")
+	}
+	pending.suggestedUsername = username
+	if cookie, err := r.Cookie(oidcPendingCookie); err == nil {
+		h.pendingMu.Lock()
+		h.pending[cookie.Value] = pending
+		h.pendingMu.Unlock()
+	}
+	h.renderExternalUsername(w, r, pending, username, message, http.StatusOK)
 }
 
 // CompleteExternalUsername creates the local account with the username the user selected.
@@ -959,6 +1142,10 @@ func (h *OIDCAuthHandler) CompleteExternalUsername(w http.ResponseWriter, r *htt
 	}
 	username := strings.TrimSpace(r.PostFormValue("username"))
 	usersDB := database.GetUsersStore()
+	if !pending.allowCustomUsername && username != pending.suggestedUsername {
+		h.renderExternalUsername(w, r, pending, pending.suggestedUsername, "This account cannot be created automatically; contact the administrator", http.StatusBadRequest)
+		return
+	}
 	if pending.admin {
 		h.completeOIDCAdminUsername(w, r, pending, username, usersDB)
 		return
@@ -1038,10 +1225,14 @@ func (h *OIDCAuthHandler) CompleteExternalUsername(w http.ResponseWriter, r *htt
 		verified = 1
 	}
 	now := dbtime.FormatSQLTimestamp(time.Now())
-	role, roleErr := models.ConfiguredDefaultRole()
-	if roleErr != nil {
-		InternalError(w, r, Translate(r, "errors.auth.oidc.failed_to_create_account"))
-		return
+	role := pending.role
+	if role == "" {
+		defaultRole, roleErr := models.ConfiguredDefaultRole()
+		if roleErr != nil {
+			InternalError(w, r, Translate(r, "errors.auth.oidc.failed_to_create_account"))
+			return
+		}
+		role = defaultRole
 	}
 	roleID, roleErr := (&models.RoleModel{Store: usersDB}).IDByName(role)
 	if roleErr != nil {
@@ -1098,7 +1289,12 @@ func (h *OIDCAuthHandler) CompleteExternalUsername(w http.ResponseWriter, r *htt
 		if pending.identityKind == "ldap" {
 			source = "ldap:"
 		}
-		sessionID, twoFactor, err := createOIDCAPIAuthSession(usersDB, userID, util.TrustedGetClientIP(r), r.UserAgent(), source+pending.provider)
+		sessionID, twoFactor, err := createOIDCAPIAuthSession(usersDB, userID, util.TrustedGetClientIP(r), r.UserAgent(), source+pending.provider, func() string {
+			if source == "oidc:" {
+				return pending.provider
+			}
+			return ""
+		}(), &pending.claims)
 		if err != nil {
 			h.renderExternalUsername(w, r, pending, username, Translate(r, "errors.auth.external_username_session_failed"), http.StatusInternalServerError)
 			return
@@ -1109,8 +1305,11 @@ func (h *OIDCAuthHandler) CompleteExternalUsername(w http.ResponseWriter, r *htt
 			return
 		}
 		if !twoFactor {
-			_ = models.ClearAccountLoginFailures(usersDB, models.OwnerTypeUser, userID, time.Now())
-			_ = models.RecordAccountLoginEvent(usersDB, userID, "success", time.Now())
+			if err := persistLoginSuccess(usersDB, userID); err != nil {
+				logLoginPersistenceFailure("record_success", err)
+				h.renderExternalUsername(w, r, pending, username, "Authentication is unavailable.", http.StatusInternalServerError)
+				return
+			}
 		}
 		h.consumePendingIdentity(r)
 		http.SetCookie(w, &http.Cookie{Name: oidcPendingCookie, Value: "", Path: "/server/auth/external/username", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
@@ -1127,9 +1326,20 @@ func (h *OIDCAuthHandler) CompleteExternalUsername(w http.ResponseWriter, r *htt
 		h.renderExternalUsername(w, r, pending, username, Translate(r, "errors.auth.external_username_session_failed"), http.StatusInternalServerError)
 		return
 	}
+	if source == "oidc:" {
+		if err := storeOIDCSessionState(usersDB, session.SessionID, pending.provider, &pending.claims, false); err != nil {
+			_ = sessionModel.DeleteSession(session.SessionID)
+			h.renderExternalUsername(w, r, pending, username, "Authentication is unavailable.", http.StatusInternalServerError)
+			return
+		}
+	}
 	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, session.SessionID, middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge))
-	_ = models.ClearAccountLoginFailures(usersDB, models.OwnerTypeUser, userID, time.Now())
-	_ = models.RecordAccountLoginEvent(usersDB, userID, "success", time.Now())
+	if err := persistLoginSuccess(usersDB, userID); err != nil {
+		_ = sessionModel.DeleteSession(session.SessionID)
+		logLoginPersistenceFailure("record_success", err)
+		h.renderExternalUsername(w, r, pending, username, "Authentication is unavailable.", http.StatusInternalServerError)
+		return
+	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -1159,8 +1369,8 @@ func (h *OIDCAuthHandler) consumePendingIdentity(r *http.Request) {
 }
 
 func (h *OIDCAuthHandler) renderExternalUsername(w http.ResponseWriter, r *http.Request, pending pendingOIDCIdentity, username, message string, status int) {
-	middleware.RenderHTML(w, r, status, "page/external_username.tmpl", util.TemplateData(r, map[string]interface{}{
-		"title": Translate(r, "auth.external_username.title"), "username": username, "provider": pending.provider, "IsAdmin": pending.admin, "error": message,
+	middleware.RenderHTML(w, r, status, "page/external_username.tmpl", PublicTemplateData(r, map[string]interface{}{
+		"title": Translate(r, "auth.external_username.title"), "username": username, "provider": pending.provider, "IsAdmin": pending.admin, "AllowCustomUsername": pending.allowCustomUsername, "UsernameBlocked": pending.usernameBlocked, "error": message,
 	}))
 }
 
@@ -1170,14 +1380,10 @@ func (h *OIDCAuthHandler) completeOIDCAdminUsername(w http.ResponseWriter, r *ht
 		h.renderExternalUsername(w, r, pending, suggestSAMLAdminUsername(r.Context(), db, username), Translate(r, "errors.auth.external_admin_username_invalid"), http.StatusBadRequest)
 		return
 	}
-	passwordMinLength := (&models.SettingsModel{Store: database.GetServerStore()}).GetInt("security.password_min_length", 8)
-	if passwordMinLength < 8 {
-		passwordMinLength = 8
-	}
-	if len(password) < passwordMinLength || password != confirmPassword {
+	if models.ValidatePassword(password) != nil || password != confirmPassword {
 		messageKey := "errors.auth.external_admin_password_mismatch"
 		if password == confirmPassword {
-			messageKey = "errors.auth.external_admin_password_too_short"
+			messageKey = "errors.common.password_policy_invalid"
 		}
 		h.renderExternalUsername(w, r, pending, username, Translate(r, messageKey), http.StatusBadRequest)
 		return
@@ -1248,6 +1454,11 @@ func (h *OIDCAuthHandler) completeOIDCAdminUsername(w http.ResponseWriter, r *ht
 		h.pendingMu.Lock()
 		defer h.pendingMu.Unlock()
 		return h.apiRequests[pending.apiRequestID]
+	}(), func() *service.OIDCClaims {
+		if providerType == "oidc" {
+			return &pending.claims
+		}
+		return nil
 	}())
 }
 
@@ -1296,7 +1507,7 @@ func normalizeOIDCUsernameCandidate(raw string) string {
 }
 
 func oidcUsernameAvailable(ctx context.Context, db *database.Store, username string) bool {
-	if util.ValidateUsername(username) != nil {
+	if util.ValidateUsername(username) != nil || util.IsReservedName(username) {
 		return false
 	}
 	var exists int
@@ -1305,7 +1516,7 @@ func oidcUsernameAvailable(ctx context.Context, db *database.Store, username str
 }
 
 // buildOIDCCallbackURL constructs the absolute callback URL for this request.
-// It goes through BuildURL (AI.md PART 12) rather than reading Host and
+// It goes through BuildURL (AI.md requirements) rather than reading Host and
 // X-Forwarded-Proto directly: this URL is registered with the external identity
 // provider, so a forged Host header from an untrusted peer would otherwise send
 // the provider's redirect - and the authorization code in it - to an attacker.
@@ -1325,6 +1536,26 @@ func deriveUsernameFromClaims(claims *service.OIDCClaims, provider string) strin
 		return normalizeOIDCUsernameCandidate(claims.Name)
 	}
 	return normalizeOIDCUsernameCandidate(provider + "_user")
+}
+
+func oidcAllowsCustomUsername(cfg *service.OIDCProviderConfig) bool {
+	if cfg == nil || cfg.UsernameResolution.AllowCustomOnFirstLogin == nil {
+		return true
+	}
+	return *cfg.UsernameResolution.AllowCustomOnFirstLogin
+}
+
+func updateExternalUserRole(ctx context.Context, db *database.Store, userID int64, role string) error {
+	role, err := models.NormalizeRoleName(role)
+	if err != nil {
+		return err
+	}
+	roleID, err := (&models.RoleModel{Store: db}).IDByName(role)
+	if err != nil {
+		return err
+	}
+	_, err = database.ExecContext(ctx, db, database.TimeoutWrite, `UPDATE users SET role=?,role_id=?,updated_at=? WHERE id=?`, role, roleID, dbtime.FormatSQLTimestamp(time.Now()), userID)
+	return err
 }
 
 // sanitizeUsername lowercases ASCII letters and keeps alphanumeric + safe punctuation.

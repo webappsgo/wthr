@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -26,13 +27,22 @@ func NewNotificationMetricsHandler(metrics *service.NotificationMetrics) *Notifi
 func (h *NotificationMetricsHandler) GetSummary(w http.ResponseWriter, r *http.Request) {
 	summary, err := h.metrics.GetSummary()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"error": "Failed to get metrics summary",
-		})
+		RespondErrorCause(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "load notification metrics summary", err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, summary)
+	RespondData(w, r, serverroute.AdminNotificationMetricsSummaryResponse{
+		TotalNotifications: summary.TotalNotifications,
+		ByState:            summary.ByState,
+		ByChannel:          summary.ByChannel,
+		ByPriority:         summary.ByPriority,
+		QueueDepth:         summary.QueueDepth,
+		AvgDeliveryTime:    summary.AvgDeliveryTime,
+		DeliveryRate:       summary.DeliveryRate,
+		ErrorRate:          summary.ErrorRate,
+		Last24Hours:        notificationMetricsTimePeriod(summary.Last24Hours),
+		Last7Days:          notificationMetricsTimePeriod(summary.Last7Days),
+	})
 }
 
 // GetChannelMetrics returns metrics for a specific channel
@@ -42,13 +52,15 @@ func (h *NotificationMetricsHandler) GetChannelMetrics(w http.ResponseWriter, r 
 
 	metrics, err := h.metrics.GetChannelMetrics(channelType)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"error": "Failed to get channel metrics",
-		})
+		RespondErrorCause(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "load notification channel metrics", err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, metrics)
+	RespondData(w, r, serverroute.AdminNotificationChannelMetricsResponse{
+		ChannelType: metrics.ChannelType,
+		Total:       metrics.Total, Delivered: metrics.Delivered, Failed: metrics.Failed, Pending: metrics.Pending,
+		DeliveryRate: metrics.DeliveryRate, AvgDeliveryTime: metrics.AvgDeliveryTime,
+	})
 }
 
 // GetRecentErrors returns recent notification errors
@@ -63,21 +75,39 @@ func (h *NotificationMetricsHandler) GetRecentErrors(w http.ResponseWriter, r *h
 
 	errors, err := h.metrics.GetRecentErrors(limit)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"error": "Failed to get recent errors",
-		})
+		RespondErrorCause(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "load recent notification errors", err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"errors": errors,
-		"count":  len(errors),
-	})
+	response := serverroute.AdminNotificationMetricsErrorsResponse{Errors: make([]serverroute.AdminNotificationMetricError, 0, len(errors)), Count: len(errors)}
+	for _, item := range errors {
+		response.Errors = append(response.Errors, serverroute.AdminNotificationMetricError{
+			ID: int(item["id"].(int)), ChannelType: item["channel_type"].(string), Subject: item["subject"].(string),
+			Error: item["error"].(string), RetryCount: item["retry_count"].(int), CreatedAt: item["created_at"].(string),
+		})
+	}
+	RespondData(w, r, response)
 }
 
 // GetHealthStatus returns the health status of the notification system
 // GET /api/admin/metrics/notifications/health
 func (h *NotificationMetricsHandler) GetHealthStatus(w http.ResponseWriter, r *http.Request) {
 	status := h.metrics.GetHealthStatus()
-	writeJSON(w, http.StatusOK, status)
+	response := serverroute.AdminNotificationMetricsHealthResponse{
+		Healthy: status["healthy"].(bool), Timestamp: status["timestamp"].(string),
+		QueueDepth: status["queue_depth"].(int64), StuckNotifications: status["stuck_notifications"].(int64),
+	}
+	response.QueueDepthError, _ = status["queue_depth_error"].(string)
+	response.Warning, _ = status["warning"].(string)
+	response.RecentErrorRate, _ = status["recent_error_rate"].(string)
+	RespondData(w, r, response)
+}
+
+func notificationMetricsTimePeriod(period *service.TimePeriodMetrics) *serverroute.NotificationMetricsTimePeriod {
+	if period == nil {
+		return nil
+	}
+	return &serverroute.NotificationMetricsTimePeriod{
+		Total: period.Total, Delivered: period.Delivered, Failed: period.Failed, Pending: period.Pending, ByChannel: period.ByChannel,
+	}
 }

@@ -1,8 +1,5 @@
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-md">
     <div>
         <header class="page-header"><h1 class="page-title">📊 {{t .server.Lang "history.page_heading"}}</h1></header>
@@ -21,7 +18,7 @@
         {{end}}
 
         <!-- Search Form -->
-        <form class="history-form" method="GET" action="/history" role="form" aria-label="{{t .server.Lang "history.search_form_aria"}}">
+        <form class="history-form" method="GET" action="{{path "/history"}}" role="form" aria-label="{{t .server.Lang "history.search_form_aria"}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <div class="form-row">
                 <div class="form-group">
@@ -95,60 +92,21 @@
 
         {{if .Historical}}
             <!-- Statistics Summary -->
-            <div class="stats-summary" role="region" aria-labelledby="stats-heading">
+            <section class="section-card stack" aria-labelledby="stats-heading">
                 <h2 id="stats-heading">📈 {{t .server.Lang "history.stats_heading"}} {{.Historical.Date}}</h2>
                 <p>{{t .server.Lang "history.stats_showing_data"}} {{.Historical.TotalYears}} {{t .server.Lang "history.years_word"}} ({{(index .Historical.Years (sub (len .Historical.Years) 1)).Year}} - {{(index .Historical.Years 0).Year}})</p>
 
-                <div class="stats-grid">
-                    <div class="stat-card" role="article" aria-labelledby="warmest-year-label">
-                        <h3 id="warmest-year-label" class="stat-card-title">{{t .server.Lang "history.warmest_year_label"}}</h3>
-                        <div class="stat-card-value">{{.Historical.Stats.WarmestYear}}</div>
-                        <div class="stat-card-label">{{printf "%.1f" .Historical.Stats.MaxTempEver}}°</div>
-                    </div>
-
-                    <div class="stat-card" role="article" aria-labelledby="coldest-year-label">
-                        <h3 id="coldest-year-label" class="stat-card-title">{{t .server.Lang "history.coldest_year_label"}}</h3>
-                        <div class="stat-card-value">{{.Historical.Stats.ColdestYear}}</div>
-                        <div class="stat-card-label">{{printf "%.1f" .Historical.Stats.MinTempEver}}°</div>
-                    </div>
-
-                    <div class="stat-card" role="article" aria-labelledby="wettest-year-label">
-                        <h3 id="wettest-year-label" class="stat-card-title">{{t .server.Lang "history.wettest_year_label"}}</h3>
-                        <div class="stat-card-value">{{.Historical.Stats.WettestYear}}</div>
-                        <div class="stat-card-label">{{printf "%.1f" .Historical.Stats.MaxPrecipitation}} mm</div>
-                    </div>
-
-                    <div class="stat-card" role="article" aria-labelledby="driest-year-label">
-                        <h3 id="driest-year-label" class="stat-card-title">{{t .server.Lang "history.driest_year_label"}}</h3>
-                        <div class="stat-card-value">{{.Historical.Stats.DriestYear}}</div>
-                        <div class="stat-card-label">{{t .server.Lang "history.no_rain_label"}}</div>
-                    </div>
-
-                    <div class="stat-card" role="article" aria-labelledby="avg-high-label">
-                        <h3 id="avg-high-label" class="stat-card-title">{{t .server.Lang "history.avg_high_label"}}</h3>
-                        <div class="stat-card-value">{{printf "%.1f" .Historical.Stats.AvgTempMax}}°</div>
-                        <div class="stat-card-label">{{t .server.Lang "history.across_all_years_label"}}</div>
-                    </div>
-
-                    <div class="stat-card" role="article" aria-labelledby="avg-low-label">
-                        <h3 id="avg-low-label" class="stat-card-title">{{t .server.Lang "history.avg_low_label"}}</h3>
-                        <div class="stat-card-value">{{printf "%.1f" .Historical.Stats.AvgTempMin}}°</div>
-                        <div class="stat-card-label">{{t .server.Lang "history.across_all_years_label"}}</div>
-                    </div>
-
-                    <div class="stat-card" role="article" aria-labelledby="avg-precip-label">
-                        <h3 id="avg-precip-label" class="stat-card-title">{{t .server.Lang "history.avg_precip_label"}}</h3>
-                        <div class="stat-card-value">{{printf "%.1f" .Historical.Stats.AvgPrecipitation}}</div>
-                        <div class="stat-card-label">{{t .server.Lang "history.mm_per_year_label"}}</div>
-                    </div>
-
-                    <div class="stat-card" role="article" aria-labelledby="total-years-label">
-                        <h3 id="total-years-label" class="stat-card-title">{{t .server.Lang "history.total_years_label"}}</h3>
-                        <div class="stat-card-value">{{.Historical.Stats.TotalYears}}</div>
-                        <div class="stat-card-label">{{t .server.Lang "history.data_points_label"}}</div>
-                    </div>
-                </div>
-            </div>
+                <dl class="stats-grid grid">
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.warmest_year_label"}}</dt><dd class="stat-value">{{.Historical.Stats.WarmestYear}} — {{printf "%.1f" .Historical.Stats.MaxTempEver}}°</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.coldest_year_label"}}</dt><dd class="stat-value">{{.Historical.Stats.ColdestYear}} — {{printf "%.1f" .Historical.Stats.MinTempEver}}°</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.wettest_year_label"}}</dt><dd class="stat-value">{{.Historical.Stats.WettestYear}} — {{printf "%.1f" .Historical.Stats.MaxPrecipitation}} mm</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.driest_year_label"}}</dt><dd class="stat-value">{{.Historical.Stats.DriestYear}} — {{t .server.Lang "history.no_rain_label"}}</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.avg_high_label"}}</dt><dd class="stat-value">{{printf "%.1f" .Historical.Stats.AvgTempMax}}°</dd><dd class="stat-label">{{t .server.Lang "history.across_all_years_label"}}</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.avg_low_label"}}</dt><dd class="stat-value">{{printf "%.1f" .Historical.Stats.AvgTempMin}}°</dd><dd class="stat-label">{{t .server.Lang "history.across_all_years_label"}}</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.avg_precip_label"}}</dt><dd class="stat-value">{{printf "%.1f" .Historical.Stats.AvgPrecipitation}}</dd><dd class="stat-label">{{t .server.Lang "history.mm_per_year_label"}}</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.total_years_label"}}</dt><dd class="stat-value">{{.Historical.Stats.TotalYears}}</dd><dd class="stat-label">{{t .server.Lang "history.data_points_label"}}</dd></div>
+                </dl>
+            </section>
 
             <!-- Year-by-Year Data Table -->
             <div role="region" aria-labelledby="yearly-data-heading">
@@ -202,7 +160,5 @@
     </div>
 
       </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

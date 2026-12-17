@@ -46,7 +46,7 @@ func TestLoggerConfiguresAuditFileRetentionAndDisable(t *testing.T) {
 	settings.Enabled = true
 	settings.Filename = "security-audit.jsonl"
 	settings.Keep = "forever"
-	settings.Compress = true
+	settings.Compress = config.OptionalBool{Value: true, Set: true}
 	if err := logger.ConfigureAudit(settings); err != nil {
 		t.Fatal(err)
 	}

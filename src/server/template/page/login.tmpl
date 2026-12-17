@@ -1,29 +1,33 @@
-{{template "head" .}}
-{{template "header" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
-  <div class="container container-md">
-    <div class="login-container">
-        <div class="login-header">
-            <header class="page-header"><h1 class="page-title">🌤️ {{t .server.Lang "login.brand_heading"}}</h1></header>
-            <p class="login-header-description">{{t .server.Lang "login.sign_in_subtitle"}}</p>
-        </div>
+{{define "content"}}
+
+  <div class="container container-sm">
+    <header class="page-header">
+        <h1 class="page-title">🌤️ {{t .server.Lang "login.brand_heading"}}</h1>
+        <p class="page-lead">{{t .server.Lang "login.sign_in_subtitle"}}</p>
+    </header>
+    <section class="section-card" aria-labelledby="login-form-heading">
+        <h2 id="login-form-heading">{{t .server.Lang "login.form_aria"}}</h2>
 
         {{ if .error }}
-        <div class="error-message" role="alert" aria-live="assertive">{{ .error }}</div>
+        <div class="error-message" role="alert" aria-live="assertive">{{ .error }}{{if .showForgotPasswordLink}} <a href="{{path "/server/auth/password/forgot"}}">{{t .server.Lang "forgot.password_heading"}}</a>{{end}}</div>
         {{ end }}
 
         {{ if .verified }}
         <div class="alert alert-success" role="status" aria-live="polite">✅ {{t .server.Lang "login.email_verified_message"}}</div>
         {{ end }}
 
-        <form method="POST" action="/server/auth/login" role="form" aria-label="{{t .server.Lang "login.form_aria"}}">
+        {{if .passwordResetRequested}}
+        <div class="alert alert-success" role="status" aria-live="polite">{{t .server.Lang "login.password_reset_requested_message"}}</div>
+        {{end}}
+
+        <form method="POST" action="{{path "/server/auth/login"}}" role="form" aria-label="{{t .server.Lang "login.form_aria"}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
             <div class="form-group">
                 <label for="identifier" class="form-group-label">{{t .server.Lang "login.identifier_label"}}</label>
                 <input type="text"
                        id="identifier"
                        name="identifier"
+                       autocomplete="username"
                        {{if .identifier}}value="{{.identifier}}" readonly{{end}}
                        required
                        {{if not .require_2fa}}autofocus{{end}}
@@ -37,41 +41,31 @@
                 <input type="password"
                        id="password"
                        name="password"
+                       autocomplete="current-password"
                        required
                        aria-label="{{t .server.Lang "login.password_aria"}}"
                        aria-required="true"
                        title="{{t .server.Lang "login.password_title"}}" class="input">
             </div>
 
-            {{if .require_2fa}}
-            <div class="form-group" id="twoFactorGroup">
-                <label for="two_factor_code" id="twoFactorLabel" class="form-group-label">{{t .server.Lang "login.2fa_code_label"}}</label>
-                <input type="text"
-                       id="two_factor_code"
-                       name="two_factor_code"
-                       required
-                       autofocus
-                       maxlength="19"
-                       placeholder="{{t .server.Lang "login.2fa_code_placeholder"}}"
-                       aria-label="{{t .server.Lang "login.2fa_code_aria"}}"
-                       aria-required="true"
-                       title="{{t .server.Lang "login.2fa_code_title"}}" class="input">
-                <input type="hidden" id="use_recovery_key" name="use_recovery_key" value="false">
-                <div class="form-footer mt-1">
-                    <a href="#" id="toggleRecoveryKey" class="form-footer-link">{{t .server.Lang "login.use_recovery_key_link"}}</a>
-                </div>
-            </div>
-            {{end}}
-
             <button type="submit"
-                    class="btn-primary"
+                    class="btn btn-primary"
                     aria-label="{{t .server.Lang "login.submit_aria"}}"
                     title="{{t .server.Lang "login.submit_title"}}">{{t .server.Lang "login.submit_button"}}</button>
         </form>
 
+        <form method="POST" action="{{path "/server/auth/login"}}" class="settings-form" aria-label="{{t .server.Lang "admin.security.operator_token_heading"}}">
+            <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+            <div class="form-group">
+                <label for="server_token" class="form-group-label">{{t .server.Lang "admin.security.operator_token_heading"}}</label>
+                <input type="password" id="server_token" name="server_token" autocomplete="off" class="input" required>
+            </div>
+            <button type="submit" class="btn btn-secondary">{{t .server.Lang "admin.security.operator_token_heading"}}</button>
+        </form>
+
         {{ if .registrationPublic }}
         <div class="form-footer">
-            <p>{{t .server.Lang "login.no_account_text"}} <a href="/server/auth/register" class="form-footer-link">{{t .server.Lang "login.register_link"}}</a></p>
+            <p>{{t .server.Lang "login.no_account_text"}} <a href="{{path "/server/auth/register"}}" class="form-footer-link">{{t .server.Lang "login.register_link"}}</a></p>
         </div>
         {{ end }}
 
@@ -79,22 +73,7 @@
         <div class="alert alert-success" role="status" aria-live="polite">✅ {{t .server.Lang "login.registration_success_message"}}</div>
         {{ end }}
 
-    </div>
+    </section>
   </div>
-</main>
 
-{{template "nav-panel" .}}
-
-    {{if .require_2fa}}
-    <textarea hidden id="login-data">
-        {
- "twoFactorCodeLabel": "{{t .server.Lang "login.2fa_code_label"}}",
- "recoveryKeyLabel": "{{t .server.Lang "login.recovery_key_label"}}",
- "twoFactorCodePlaceholder": "{{t .server.Lang "login.2fa_code_placeholder_short"}}",
- "recoveryKeyPlaceholder": "{{t .server.Lang "login.recovery_key_placeholder"}}",
- "useRecoveryKeyLink": "{{t .server.Lang "login.use_recovery_key_link"}}",
- "useAuthenticatorCodeLink": "{{t .server.Lang "login.use_authenticator_code_link"}}"
-        }
-    </textarea>
-    {{end}}
-{{template "footer" .}}
+{{end}}

@@ -57,11 +57,16 @@ func TestTorKeys_ImportExportRoundTrip(t *testing.T) {
 		t.Errorf("exported public key mismatch: got %x want %x", gotPub, pub)
 	}
 
-	// ImportKeys stores the 32-byte seed, and the private key passed in was
-	// already a full 64-byte expanded key: the seed is the first 32 bytes.
-	wantSeed := priv.Seed()
-	if string(gotPriv) != string(wantSeed) {
-		t.Errorf("exported private key mismatch: got %x want %x", gotPriv, wantSeed)
+	if string(gotPriv) != string(priv) {
+		t.Errorf("exported private key mismatch: got %x want %x", gotPriv, priv)
+	}
+	privatePath := filepath.Join(km.dataDir, "site", "hs_ed25519_secret_key")
+	privateFile, err := os.ReadFile(privatePath)
+	if err != nil {
+		t.Fatalf("read private key file: %v", err)
+	}
+	if len(privateFile) != 96 {
+		t.Errorf("private key file length = %d, want 96", len(privateFile))
 	}
 
 	// Idempotency: importing the same keys again should succeed and produce

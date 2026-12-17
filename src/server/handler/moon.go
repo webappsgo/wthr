@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -57,32 +58,17 @@ func (h *MoonHandler) HandleMoonAPI(w http.ResponseWriter, r *http.Request) {
 	moon := h.moonService.Calculate(enhanced.Latitude, enhanced.Longitude, time.Now())
 
 	// Calculate sun times
-	sunData := h.calculateSunTimes(coords.Latitude, coords.Longitude, time.Now())
+	sunData := h.calculateSunTimes(r, coords.Latitude, coords.Longitude, time.Now())
 
-	moonData := map[string]interface{}{
-		"location": map[string]interface{}{
-			"name":        enhanced.Name,
-			"shortName":   enhanced.ShortName,
-			"fullName":    enhanced.FullName,
-			"latitude":    enhanced.Latitude,
-			"longitude":   enhanced.Longitude,
-			"timezone":    enhanced.Timezone,
-			"country":     enhanced.Country,
-			"countryCode": enhanced.CountryCode,
+	moonData := route.MoonResponse{
+		Location: moonLocationResponse(enhanced, true),
+		Moon: route.MoonPhase{
+			Phase: moon.Phase, Illumination: moon.Illumination, Icon: moon.Icon,
+			Age: moon.Age, Rise: moon.Rise, Set: moon.Set,
+			NextNewMoon: moon.NextNewMoon, NextFullMoon: moon.NextFullMoon,
+			DistanceKM: moon.Distance, AngularSize: moon.AngularSize,
 		},
-		"moon": map[string]interface{}{
-			"phase":        moon.Phase,
-			"illumination": moon.Illumination,
-			"icon":         moon.Icon,
-			"age":          moon.Age,
-			"rise":         moon.Rise,
-			"set":          moon.Set,
-			"nextNewMoon":  moon.NextNewMoon,
-			"nextFullMoon": moon.NextFullMoon,
-			"distance_km":  moon.Distance,
-			"angular_size": moon.AngularSize,
-		},
-		"sun": sunData,
+		Sun: sunTimesResponse(sunData),
 	}
 
 	RespondNegotiatedData(w, r, http.StatusOK, moonData)
@@ -134,32 +120,16 @@ func (h *MoonHandler) HandleMoonCalendarAPI(w http.ResponseWriter, r *http.Reque
 	startDate := time.Date(year, time.Month(month), 1, 12, 0, 0, 0, time.UTC)
 	daysInMonth := time.Date(year, time.Month(month+1), 0, 0, 0, 0, 0, time.UTC).Day()
 
-	days := make([]map[string]interface{}, daysInMonth)
+	days := make([]route.MoonCalendarDay, daysInMonth)
 	for i := 0; i < daysInMonth; i++ {
 		date := startDate.AddDate(0, 0, i)
 		moon := h.moonService.Calculate(coords.Latitude, coords.Longitude, date)
-		days[i] = map[string]interface{}{
-			"date":         date.Format("2006-01-02"),
-			"phase":        moon.Phase,
-			"illumination": moon.Illumination,
-			"icon":         moon.Icon,
-			"age":          moon.Age,
-		}
+		days[i] = route.MoonCalendarDay{Date: date.Format("2006-01-02"), Phase: moon.Phase, Illumination: moon.Illumination, Icon: moon.Icon, Age: moon.Age}
 	}
 
-	RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{
-		"ok": true,
-		"location": map[string]interface{}{
-			"name":      enhanced.Name,
-			"shortName": enhanced.ShortName,
-			"latitude":  enhanced.Latitude,
-			"longitude": enhanced.Longitude,
-		},
-		"calendar": map[string]interface{}{
-			"year":  year,
-			"month": month,
-			"days":  days,
-		},
+	RespondNegotiatedData(w, r, http.StatusOK, route.MoonCalendarResponse{
+		OK: true, Location: moonLocationResponse(enhanced, false),
+		Calendar: route.MoonCalendar{Year: year, Month: month, Days: days},
 	})
 }
 
@@ -194,23 +164,40 @@ func (h *MoonHandler) HandleSunAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sunData := h.calculateSunTimes(coords.Latitude, coords.Longitude, date)
+	sunData := h.calculateSunTimes(r, coords.Latitude, coords.Longitude, date)
 
-	RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{
-		"ok": true,
-		"location": map[string]interface{}{
-			"name":        enhanced.Name,
-			"shortName":   enhanced.ShortName,
-			"fullName":    enhanced.FullName,
-			"latitude":    enhanced.Latitude,
-			"longitude":   enhanced.Longitude,
-			"timezone":    enhanced.Timezone,
-			"country":     enhanced.Country,
-			"countryCode": enhanced.CountryCode,
-		},
-		"date": date.Format("2006-01-02"),
-		"sun":  sunData,
+	RespondNegotiatedData(w, r, http.StatusOK, route.SunResponse{
+		OK: true, Location: moonLocationResponse(enhanced, true),
+		Date: date.Format("2006-01-02"), Sun: sunTimesResponse(sunData),
 	})
+}
+
+func moonLocationResponse(location *service.Coordinates, includeFull bool) route.MoonLocation {
+	response := route.MoonLocation{
+		Name: location.Name, ShortName: location.ShortName,
+		Latitude: location.Latitude, Longitude: location.Longitude,
+	}
+	if includeFull {
+		response.FullName = location.FullName
+		response.Timezone = location.Timezone
+		response.Country = location.Country
+		response.CountryCode = location.CountryCode
+	}
+	return response
+}
+
+func sunTimesResponse(values map[string]interface{}) route.SunTimes {
+	var response route.SunTimes
+	if value, ok := values["sunrise"].(string); ok {
+		response.Sunrise = &value
+	}
+	if value, ok := values["sunset"].(string); ok {
+		response.Sunset = &value
+	}
+	response.SolarNoon, _ = values["solarNoon"].(string)
+	response.DayLength, _ = values["dayLength"].(string)
+	response.Note, _ = values["note"].(string)
+	return response
 }
 
 // getLocationFromRequest extracts location from request parameters
@@ -238,7 +225,7 @@ func (h *MoonHandler) getLocationFromRequest(w http.ResponseWriter, r *http.Requ
 	} else if location != "" {
 		coords, err = h.weatherService.ParseAndResolveLocation(location, clientIP, r.Context())
 		if err != nil {
-			RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, err.Error())
+			RespondValidationError(w, r, http.StatusBadRequest, ErrValidationFailed, err)
 			return nil, nil, err
 		}
 	} else {
@@ -274,7 +261,7 @@ func (h *MoonHandler) getLocationFromRequest(w http.ResponseWriter, r *http.Requ
 
 // calculateSunTimes calculates sunrise, sunset, and related times
 // Uses basic astronomical algorithms
-func (h *MoonHandler) calculateSunTimes(lat, lon float64, date time.Time) map[string]interface{} {
+func (h *MoonHandler) calculateSunTimes(r *http.Request, lat, lon float64, date time.Time) map[string]interface{} {
 	// Simplified sun calculation based on location and date
 	// For accurate production use, would integrate with Open-Meteo or similar
 
@@ -312,7 +299,7 @@ func (h *MoonHandler) calculateSunTimes(lat, lon float64, date time.Time) map[st
 			"sunset":    nil,
 			"solarNoon": formatTime(12, 0),
 			"dayLength": "0h 0m",
-			"note":      "Polar night - no sunrise",
+			"note":      Translate(r, "admin.logging.notes.polar_night_no_sunrise"),
 		}
 	} else if cosHa < -1 {
 		// No sunset (midnight sun)
@@ -321,7 +308,7 @@ func (h *MoonHandler) calculateSunTimes(lat, lon float64, date time.Time) map[st
 			"sunset":    nil,
 			"solarNoon": formatTime(12, 0),
 			"dayLength": "24h 0m",
-			"note":      "Midnight sun - no sunset",
+			"note":      Translate(r, "admin.logging.notes.midnight_sun_no_sunset"),
 		}
 	}
 

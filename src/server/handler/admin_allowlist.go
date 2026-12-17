@@ -1,8 +1,7 @@
 package handler
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -10,29 +9,25 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/config"
-	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
-type allowlistView struct {
-	ID          string `json:"id"`
-	CIDR        string `json:"cidr"`
-	Description string `json:"description"`
-}
+type allowlistView = route.AllowlistEntry
 
-// ShowFirewall renders the active allowlist as a usable admin page.
+// ShowFirewall renders the read-only overview of active security protections.
 func ShowFirewall(w http.ResponseWriter, r *http.Request) {
-	entries := currentAllowlistViews()
-	blocks, err := readIPBlocks(r.Context(), database.GetServerStore(), false)
-	if err != nil {
-		InternalError(w, r, err.Error())
-		return
+	links := []map[string]string{
+		{"href": adminPagePath(r, "/security/ratelimit"), "label": Translate(r, "admin.ratelimit.title")},
+		{"href": adminPagePath(r, "/network/blocklists"), "label": Translate(r, "admin.blocklists.title")},
+		{"href": adminPagePath(r, "/network/geoip"), "label": Translate(r, "admin.geoip.title")},
+		{"href": adminPagePath(r, "/security/blocked-ips"), "label": Translate(r, "admin.firewall.blocklist_heading")},
+		{"href": adminPagePath(r, "/security/allowlist"), "label": Translate(r, "admin.allowlist.title")},
+		{"href": adminPagePath(r, "/security/locked-accounts"), "label": Translate(r, "admin.locked_accounts.title")},
 	}
 	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_firewall.tmpl", AdminTemplateData(r, map[string]interface{}{
-		"Title":   Translate(r, "admin.firewall.title"),
-		"Entries": entries,
-		"Blocks":  blocks,
-		"flash":   TakeFlash(w, r),
+		"Title": Translate(r, "admin.firewall.title"),
+		"Links": links,
 	}))
 }
 
@@ -46,15 +41,12 @@ func AddAllowlist(w http.ResponseWriter, r *http.Request) {
 	var cidr, description string
 	if wantsFormSubmission(r) {
 		if err := r.ParseForm(); err != nil {
-			redirectAdminForm(w, r, adminPagePath(r, "/security/firewall"), "flash.settings_saved", "flash.settings_save_failed", err)
+			renderAdminAllowlistPage(w, r, http.StatusBadRequest, "errors.invalid_request")
 			return
 		}
 		cidr, description = r.PostForm.Get("cidr"), r.PostForm.Get("description")
 	} else {
-		var request struct {
-			CIDR        string `json:"cidr"`
-			Description string `json:"description"`
-		}
+		var request route.AllowlistCreateRequest
 		if !DecodeAndValidate(w, r, &request) {
 			return
 		}
@@ -62,15 +54,21 @@ func AddAllowlist(w http.ResponseWriter, r *http.Request) {
 	}
 	cidr = strings.TrimSpace(cidr)
 	description = strings.TrimSpace(description)
-	err := validateAllowlistEntry(cidr, description)
+	cidr, err := normalizeAllowlistCIDR(cidr)
+	if err == nil {
+		err = validateAllowlistEntry(cidr, description)
+	}
+	persistenceFailed := false
 	if err == nil {
 		cfg := config.GetGlobalConfig()
 		if cfg == nil {
 			err = fmt.Errorf("configuration is not initialized")
+			persistenceFailed = true
 		} else {
 			entries := append([]config.IPAllowlistEntry(nil), cfg.Server.Security.Allowlist...)
 			for _, existing := range entries {
-				if existing.CIDR == cidr {
+				existingCIDR, _ := normalizeAllowlistCIDR(existing.CIDR)
+				if existingCIDR == cidr {
 					err = fmt.Errorf("IP or CIDR is already allowlisted")
 					break
 				}
@@ -78,6 +76,7 @@ func AddAllowlist(w http.ResponseWriter, r *http.Request) {
 			if err == nil {
 				entries = append(entries, config.IPAllowlistEntry{CIDR: cidr, Description: description})
 				err = config.SaveIPAllowlistArea(entries)
+				persistenceFailed = err != nil
 				if err == nil {
 					cfg.Server.Security.Allowlist = entries
 					config.SetGlobalConfig(cfg)
@@ -87,11 +86,33 @@ func AddAllowlist(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if wantsFormSubmission(r) {
-		redirectAdminForm(w, r, adminPagePath(r, "/security/firewall"), "flash.settings_saved", "flash.settings_save_failed", err)
+		if err != nil {
+			status, key := http.StatusUnprocessableEntity, "errors.validation_failed"
+			if persistenceFailed {
+				status, key = http.StatusInternalServerError, "errors.common.internal_error"
+			}
+			if strings.Contains(err.Error(), "already allowlisted") {
+				status, key = http.StatusConflict, "errors.invalid_request"
+			}
+			renderAdminAllowlistPage(w, r, status, key)
+		} else {
+			SetFlash(w, r, "success", "flash.settings_saved")
+			http.Redirect(w, r, adminPagePath(r, "/security/allowlist"), http.StatusSeeOther)
+		}
 		return
 	}
 	if err != nil {
-		RespondError(w, r, http.StatusBadRequest, "ALLOWLIST_INVALID", err.Error())
+		if persistenceFailed {
+			InternalErrorCause(w, r, "save admin allowlist", err)
+			return
+		}
+		status := http.StatusUnprocessableEntity
+		message := Translate(r, "errors.validation_failed")
+		if strings.Contains(err.Error(), "already allowlisted") {
+			status = http.StatusConflict
+			message = Translate(r, "errors.invalid_request")
+		}
+		RespondError(w, r, status, "ALLOWLIST_INVALID", message)
 		return
 	}
 	RespondCreated(w, r, "Allowlist entry added", allowlistID(cidr))
@@ -101,6 +122,7 @@ func AddAllowlist(w http.ResponseWriter, r *http.Request) {
 func RemoveAllowlist(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var err error
+	persistenceFailed := false
 	cfg := config.GetGlobalConfig()
 	if cfg == nil {
 		err = fmt.Errorf("allowlist entry not found")
@@ -119,6 +141,7 @@ func RemoveAllowlist(w http.ResponseWriter, r *http.Request) {
 			removed := entries[found]
 			entries = append(entries[:found], entries[found+1:]...)
 			err = config.SaveIPAllowlistArea(entries)
+			persistenceFailed = err != nil
 			if err == nil {
 				cfg.Server.Security.Allowlist = entries
 				config.SetGlobalConfig(cfg)
@@ -127,11 +150,24 @@ func RemoveAllowlist(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if wantsFormSubmission(r) {
-		redirectAdminForm(w, r, adminPagePath(r, "/security/firewall"), "flash.settings_saved", "flash.settings_save_failed", err)
+		if err != nil {
+			status, key := http.StatusNotFound, "errors.not_found"
+			if persistenceFailed {
+				status, key = http.StatusInternalServerError, "errors.common.internal_error"
+			}
+			renderAdminAllowlistPage(w, r, status, key)
+		} else {
+			SetFlash(w, r, "success", "flash.settings_saved")
+			http.Redirect(w, r, adminPagePath(r, "/security/allowlist"), http.StatusSeeOther)
+		}
 		return
 	}
 	if err != nil {
-		RespondError(w, r, http.StatusNotFound, "ALLOWLIST_NOT_FOUND", err.Error())
+		if persistenceFailed {
+			InternalErrorCause(w, r, "remove admin allowlist entry", err)
+			return
+		}
+		RespondError(w, r, http.StatusNotFound, "ALLOWLIST_NOT_FOUND", Translate(r, "errors.not_found"))
 		return
 	}
 	RespondSuccess(w, r, "Allowlist entry removed")
@@ -143,10 +179,47 @@ func CheckAllowlist(w http.ResponseWriter, r *http.Request) {
 	if parsed, err := netip.ParseAddr(ip); err == nil {
 		ip = parsed.String()
 	} else {
-		RespondError(w, r, http.StatusBadRequest, "INVALID_IP", "A valid IP address is required")
+		RespondError(w, r, http.StatusBadRequest, "INVALID_IP", Translate(r, "errors.validation_failed"))
 		return
 	}
-	RespondData(w, r, map[string]interface{}{"ip": ip, "allowlisted": config.IsIPAllowlisted(ip)})
+	RespondData(w, r, route.AllowlistCheckResponse{IP: ip, Allowlisted: config.IsIPAllowlisted(ip)})
+}
+
+// CheckAllowlistForm shows whether one address matches the configured allowlist.
+func CheckAllowlistForm(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		renderAdminAllowlistCheck(w, r, http.StatusUnprocessableEntity, "", nil, "errors.validation_failed")
+		return
+	}
+	address, err := netip.ParseAddr(strings.TrimSpace(r.PostForm.Get("ip")))
+	if err != nil {
+		renderAdminAllowlistCheck(w, r, http.StatusUnprocessableEntity, "", nil, "errors.validation_failed")
+		return
+	}
+	ip := address.String()
+	result := route.AllowlistCheckResponse{IP: ip, Allowlisted: config.IsIPAllowlisted(ip)}
+	var match *allowlistView
+	for _, entry := range currentAllowlistViews() {
+		prefix, parseErr := netip.ParsePrefix(entry.CIDR)
+		if parseErr == nil && prefix.Contains(address) {
+			matched := entry
+			match = &matched
+			break
+		}
+	}
+	renderAdminAllowlistCheck(w, r, http.StatusOK, ip, map[string]interface{}{"Result": result, "Match": match}, "")
+}
+
+func renderAdminAllowlistCheck(w http.ResponseWriter, r *http.Request, status int, ip string, result map[string]interface{}, errorKey string) {
+	data := map[string]interface{}{"Title": Translate(r, "admin.allowlist.title"), "Entries": currentAllowlistViews(), "CheckIP": ip, "flash": TakeFlash(w, r)}
+	if result != nil {
+		data["CheckResult"] = result["Result"]
+		data["CheckMatch"] = result["Match"]
+	}
+	if errorKey != "" {
+		data["form_error"] = Translate(r, errorKey)
+	}
+	middleware.RenderHTML(w, r, status, "admin/admin_allowlist.tmpl", AdminTemplateData(r, data))
 }
 
 func currentAllowlistViews() []allowlistView {
@@ -156,28 +229,38 @@ func currentAllowlistViews() []allowlistView {
 	}
 	entries := make([]allowlistView, 0, len(cfg.Server.Security.Allowlist))
 	for _, entry := range cfg.Server.Security.Allowlist {
-		entries = append(entries, allowlistView{ID: allowlistID(entry.CIDR), CIDR: entry.CIDR, Description: entry.Description})
+		cidr, err := normalizeAllowlistCIDR(entry.CIDR)
+		if err != nil {
+			continue
+		}
+		entries = append(entries, allowlistView{ID: allowlistID(cidr), CIDR: cidr, Description: entry.Description})
 	}
 	return entries
 }
 
 func allowlistID(cidr string) string {
-	digest := sha256.Sum256([]byte(cidr))
-	return hex.EncodeToString(digest[:])
+	return base64.RawURLEncoding.EncodeToString([]byte(cidr))
+}
+
+func normalizeAllowlistCIDR(value string) (string, error) {
+	if prefix, err := netip.ParsePrefix(value); err == nil {
+		return prefix.Masked().String(), nil
+	}
+	address, err := netip.ParseAddr(value)
+	if err != nil {
+		return "", fmt.Errorf("a valid IP address or CIDR is required")
+	}
+	bits := 128
+	if address.Is4() {
+		bits = 32
+	}
+	return netip.PrefixFrom(address, bits).String(), nil
 }
 
 func validateAllowlistEntry(cidr, description string) error {
-	if strings.TrimSpace(description) == "" || len(description) > 120 {
-		return fmt.Errorf("description is required and must be 120 characters or fewer")
+	if len(description) > 120 {
+		return fmt.Errorf("description must be 120 characters or fewer")
 	}
-	if prefix, err := netip.ParsePrefix(cidr); err == nil {
-		if prefix != prefix.Masked() {
-			return fmt.Errorf("CIDR must be a network prefix with host bits cleared")
-		}
-		return nil
-	}
-	if _, err := netip.ParseAddr(cidr); err != nil {
-		return fmt.Errorf("a valid IP address or CIDR is required")
-	}
-	return nil
+	_, err := normalizeAllowlistCIDR(cidr)
+	return err
 }

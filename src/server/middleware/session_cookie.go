@@ -15,7 +15,7 @@ import (
 const sessionCookieSignatureSeparator = "."
 
 // signSessionCookieValue returns token + "." + HMAC-SHA256 over the cookie name and token
-// under cookie_signing_key (AI.md PART 11 "Other Project-Level Secrets"). Binding the name
+// under cookie_signing_key (AI.md requirements "Other Project-Level Secrets"). Binding the name
 // stops a value from one session cookie being replayed as another.
 func signSessionCookieValue(key []byte, name, token string) string {
 	mac := hmac.New(sha256.New, key)

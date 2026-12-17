@@ -6,20 +6,20 @@ import (
 	"strings"
 )
 
-// Username validation rules per AI.md PART 22
+// Username validation rules per AI.md requirements
 const (
 	MinUsernameLength = 2
 	MaxUsernameLength = 39
 )
 
-// Username regex per AI.md PART 22:
+// Username regex per AI.md requirements:
 // - Must start with a lowercase letter or digit
 // - Can contain lowercase letters, digits, and hyphens
 // - Must end with a lowercase letter or digit (not a hyphen)
 // - Length 2-39 characters
 var usernameRegex = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`)
 
-// ValidateUsername validates a regular-user username according to AI.md PART 34:
+// ValidateUsername validates a regular-user username according to AI.md requirements:
 // the shared syntax rules of validateUsernameSyntax, then the reserved-name list
 // (PART 16) and the username blocklist. Rejects uppercase letters and
 // surrounding whitespace (does NOT normalize).
@@ -41,7 +41,7 @@ func ValidateUsername(username string) error {
 	return nil
 }
 
-// ValidateAdminUsername validates a Server Admin username (AI.md PART 17 and
+// ValidateAdminUsername validates a Server Admin username (AI.md requirements and
 // PART 34): the same syntax and length rules as any username, exempt from the
 // public username blocklist, but never equal to an admin section name because
 // /server/{admin_path}/{name}/* would then be ambiguous.

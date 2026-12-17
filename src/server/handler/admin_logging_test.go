@@ -3,336 +3,120 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
-// TestNewLoggingHandler verifies the constructor wires the logsDir field
-// as passed.
-func TestNewLoggingHandler(t *testing.T) {
-	h := NewLoggingHandler("/tmp/example/logs")
-	if h == nil {
-		t.Fatal("expected non-nil handler")
+func TestLoggingHandler_GetFormatsReadsConfigAndReturnsChoices(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "server.yml"), []byte("log:\n  access:\n    type: nginx\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if h.logsDir != "/tmp/example/logs" {
-		t.Errorf("logsDir = %q, want %q", h.logsDir, "/tmp/example/logs")
-	}
-}
+	t.Setenv("CONFIG_DIR", dir)
 
-// TestLoggingHandler_GetFormats verifies the static format list is returned
-// with "standard" reported as the only active format.
-func TestLoggingHandler_GetFormats(t *testing.T) {
-	h := NewLoggingHandler("/tmp/logs")
-	c, w := newAPITestContext("/server/administration/logs/logging/formats")
-
-	h.GetFormats(w, c)
-
+	h := NewLoggingHandler(t.TempDir())
+	r, w := newTestContextJSON(t, http.MethodGet, "/api/v1/server/logging/formats", nil)
+	h.GetFormats(w, r)
 	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
-	var body struct {
-		Formats LogFormats `json:"formats"`
-		Active  []string   `json:"active"`
+	var response struct {
+		Data route.AdminLogFormatsResponse `json:"data"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
 	}
-	if !body.Formats.Standard {
-		t.Error("expected Standard format to be true")
+	if !response.Data.OK || response.Data.Current.Access != "nginx" || response.Data.Current.Audit != "json" {
+		t.Fatalf("unexpected current formats: %+v", response.Data.Current)
 	}
-	if body.Formats.JSON || body.Formats.Fail2ban || body.Formats.Syslog || body.Formats.CEF || body.Formats.Apache {
-		t.Errorf("expected all non-standard formats false, got %+v", body.Formats)
-	}
-	if len(body.Active) != 1 || body.Active[0] != "standard" {
-		t.Errorf("active = %v, want [standard]", body.Active)
+	if len(response.Data.Supported.Audit) != 1 || response.Data.Supported.Audit[0] != "json" {
+		t.Fatalf("audit choices=%v, want [json]", response.Data.Supported.Audit)
 	}
 }
 
-// TestLoggingHandler_UpdateFormats_Success verifies a valid JSON body is
-// echoed back with a 200 confirming the update was accepted.
-func TestLoggingHandler_UpdateFormats_Success(t *testing.T) {
-	h := NewLoggingHandler("/tmp/logs")
-	c, w := newTestContextJSON(t, http.MethodPost, "/server/administration/logs/logging/formats", LogFormats{JSON: true, Syslog: true})
-
-	h.UpdateFormats(w, c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
+func TestLoggingHandler_UpdateFormatsPersistsConfigurableFormats(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "server.yml"), []byte("log:\n  audit:\n    type: json\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	var body struct {
-		Formats LogFormats `json:"formats"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-	if !body.Formats.JSON || !body.Formats.Syslog {
-		t.Errorf("expected echoed formats to include JSON+Syslog, got %+v", body.Formats)
-	}
-}
-
-// TestLoggingHandler_UpdateFormats_InvalidJSON verifies malformed bodies are
-// rejected with 400 rather than silently accepted.
-func TestLoggingHandler_UpdateFormats_InvalidJSON(t *testing.T) {
-	h := NewLoggingHandler("/tmp/logs")
-	c, w := newTestContextJSON(t, http.MethodPost, "/server/administration/logs/logging/formats", "{not valid json")
-
-	h.UpdateFormats(w, c)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", w.Code)
-	}
-}
-
-// TestLoggingHandler_GetFail2banConfig verifies the plaintext filter config
-// is returned as a downloadable attachment.
-func TestLoggingHandler_GetFail2banConfig(t *testing.T) {
-	h := NewLoggingHandler("/tmp/logs")
-	c, w := newAPITestContext("/server/administration/logs/logging/fail2ban")
-
-	h.GetFail2banConfig(w, c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
-	}
-	if ct := w.Header().Get("Content-Type"); ct != "text/plain" {
-		t.Errorf("Content-Type = %q, want text/plain", ct)
-	}
-	if cd := w.Header().Get("Content-Disposition"); cd != "attachment; filename=weather.conf" {
-		t.Errorf("Content-Disposition = %q", cd)
-	}
-	if len(w.Body.String()) == 0 {
-		t.Error("expected non-empty fail2ban config body")
-	}
-}
-
-// TestLoggingHandler_GetSyslogConfig verifies the syslog config JSON has the
-// expected fields.
-func TestLoggingHandler_GetSyslogConfig(t *testing.T) {
-	h := NewLoggingHandler("/tmp/logs")
-	c, w := newAPITestContext("/server/administration/logs/logging/syslog")
-
-	h.GetSyslogConfig(w, c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
-	}
-	var body map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-	if body["protocol"] != "UDP" || body["format"] != "RFC5424" {
-		t.Errorf("unexpected syslog config: %+v", body)
-	}
-	if _, ok := body["example"].(string); !ok {
-		t.Error("expected example field to be a string")
-	}
-}
-
-// TestLoggingHandler_GetCEFConfig verifies the CEF config JSON has the
-// expected fields.
-func TestLoggingHandler_GetCEFConfig(t *testing.T) {
-	h := NewLoggingHandler("/tmp/logs")
-	c, w := newAPITestContext("/server/administration/logs/logging/cef")
-
-	h.GetCEFConfig(w, c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
-	}
-	var body map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-	if body["vendor"] != "Weather" {
-		t.Errorf("unexpected CEF config: %+v", body)
-	}
-}
-
-// TestLoggingHandler_ExportLogs covers every dispatch branch of the format
-// query-param switch, including the invalid-format rejection.
-func TestLoggingHandler_ExportLogs(t *testing.T) {
-	tests := []struct {
-		format         string
-		wantStatus     int
-		wantDisposName string
-	}{
-		{"fail2ban", http.StatusOK, "weather_fail2ban.log"},
-		{"syslog", http.StatusOK, "weather_syslog.log"},
-		{"cef", http.StatusOK, "weather_cef.log"},
-		{"json", http.StatusOK, ""},
-		{"bogus", http.StatusBadRequest, ""},
-		{"", http.StatusBadRequest, ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.format, func(t *testing.T) {
-			h := NewLoggingHandler("/tmp/logs")
-			c, w := newAPITestContext("/server/administration/logs/logging/export?format=" + tt.format)
-
-			h.ExportLogs(w, c)
-
-			if w.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d: %s", w.Code, tt.wantStatus, w.Body.String())
-			}
-			if tt.wantDisposName != "" {
-				want := "attachment; filename=" + tt.wantDisposName
-				if got := w.Header().Get("Content-Disposition"); got != want {
-					t.Errorf("Content-Disposition = %q, want %q", got, want)
-				}
-			}
-			if w.Code == http.StatusOK && len(w.Body.Bytes()) == 0 {
-				t.Error("expected non-empty export body")
-			}
-		})
-	}
-}
-
-// TestLoggingHandler_ExportJSON_Shape verifies exportJSON (reached via
-// ExportLogs?format=json) emits the documented logs array shape.
-func TestLoggingHandler_ExportJSON_Shape(t *testing.T) {
-	h := NewLoggingHandler("/tmp/logs")
-	c, w := newAPITestContext("/server/administration/logs/logging/export?format=json")
-
-	h.ExportLogs(w, c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
-	}
-	var body struct {
-		Logs []map[string]interface{} `json:"logs"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-	if len(body.Logs) != 2 {
-		t.Fatalf("expected 2 log entries, got %d", len(body.Logs))
-	}
-	if body.Logs[0]["level"] != "ERROR" || body.Logs[1]["level"] != "INFO" {
-		t.Errorf("unexpected log levels: %+v", body.Logs)
-	}
-}
-
-// TestLoggingHandler_ConfigureFail2ban_Success verifies a valid config body
-// is echoed back with a confirmation message.
-func TestLoggingHandler_ConfigureFail2ban_Success(t *testing.T) {
-	h := NewLoggingHandler("/tmp/logs")
-	payload := map[string]interface{}{
-		"enabled":    true,
-		"filterPath": "/etc/fail2ban/filter.d/weather.conf",
-		"jailPath":   "/etc/fail2ban/jail.d/weather.conf",
-		"banTime":    3600,
-		"maxRetry":   5,
-	}
-	c, w := newTestContextJSON(t, http.MethodPost, "/server/administration/logs/logging/fail2ban/configure", payload)
-
-	h.ConfigureFail2ban(w, c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
-	}
-	if !jsonFieldEquals(t, w.Body.Bytes(), "message", "Fail2ban configuration saved") {
-		t.Errorf("unexpected response body: %s", w.Body.String())
-	}
-}
-
-// TestLoggingHandler_ConfigureFail2ban_InvalidJSON verifies malformed bodies
-// are rejected with 400.
-func TestLoggingHandler_ConfigureFail2ban_InvalidJSON(t *testing.T) {
-	h := NewLoggingHandler("/tmp/logs")
-	c, w := newTestContextJSON(t, http.MethodPost, "/server/administration/logs/logging/fail2ban/configure", "{not valid")
-
-	h.ConfigureFail2ban(w, c)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", w.Code)
-	}
-}
-
-// TestLoggingHandler_ConfigureSyslog_Success verifies a valid config body is
-// echoed back with a confirmation message.
-func TestLoggingHandler_ConfigureSyslog_Success(t *testing.T) {
-	h := NewLoggingHandler("/tmp/logs")
-	payload := map[string]interface{}{
-		"enabled":  true,
-		"protocol": "UDP",
-		"host":     "127.0.0.1",
-		"port":     514,
-		"facility": "local0",
-	}
-	c, w := newTestContextJSON(t, http.MethodPost, "/server/administration/logs/logging/syslog/configure", payload)
-
-	h.ConfigureSyslog(w, c)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
-	}
-	if !jsonFieldEquals(t, w.Body.Bytes(), "message", "Syslog configuration saved") {
-		t.Errorf("unexpected response body: %s", w.Body.String())
-	}
-}
-
-// TestLoggingHandler_ConfigureSyslog_InvalidJSON verifies malformed bodies
-// are rejected with 400.
-func TestLoggingHandler_ConfigureSyslog_InvalidJSON(t *testing.T) {
-	h := NewLoggingHandler("/tmp/logs")
-	c, w := newTestContextJSON(t, http.MethodPost, "/server/administration/logs/logging/syslog/configure", "{not valid")
-
-	h.ConfigureSyslog(w, c)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", w.Code)
-	}
-}
-
-// TestLoggingHandler_TestFormat covers every known sample format plus the
-// unknown-format rejection branch.
-func TestLoggingHandler_TestFormat(t *testing.T) {
-	known := []string{"standard", "json", "fail2ban", "syslog", "cef"}
-	for _, format := range known {
-		t.Run(format, func(t *testing.T) {
-			h := NewLoggingHandler("/tmp/logs")
-			c, w := newAPITestContext("/server/administration/logs/logging/test?format=" + format)
-
-			h.TestFormat(w, c)
-
-			if w.Code != http.StatusOK {
-				t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
-			}
-			var body struct {
-				Format string `json:"format"`
-				Sample string `json:"sample"`
-			}
-			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-				t.Fatalf("unmarshal response: %v", err)
-			}
-			if body.Format != format {
-				t.Errorf("format = %q, want %q", body.Format, format)
-			}
-			if body.Sample == "" {
-				t.Error("expected non-empty sample")
-			}
-		})
-	}
-
-	t.Run("unknown", func(t *testing.T) {
-		h := NewLoggingHandler("/tmp/logs")
-		c, w := newAPITestContext("/server/administration/logs/logging/test?format=bogus")
-
-		h.TestFormat(w, c)
-
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", w.Code)
-		}
+	t.Setenv("CONFIG_DIR", dir)
+	h := NewLoggingHandler(t.TempDir())
+	r, w := newTestContextJSON(t, http.MethodPut, "/api/v1/server/logging/formats", route.AdminLogFormatsUpdateRequest{
+		Access: "json", Server: "json", Error: "text", Security: "cef", Debug: "json",
 	})
+	h.UpdateFormats(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	value, exists, err := config.ReadSetting("log.access.type")
+	if err != nil || !exists || value != "json" {
+		t.Fatalf("persisted access format=(%v,%v,%v), want json", value, exists, err)
+	}
+	value, exists, err = config.ReadSetting("log.audit.type")
+	if err != nil || !exists || value != "json" {
+		t.Fatalf("audit format=(%v,%v,%v), want immutable json", value, exists, err)
+	}
 }
 
-// jsonFieldEquals is a small helper asserting a top-level string field in a
-// JSON response body equals the expected value.
-func jsonFieldEquals(t *testing.T, raw []byte, field, want string) bool {
-	t.Helper()
-	var body map[string]interface{}
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
+func TestValidateSyslogConfiguration(t *testing.T) {
+	base := route.AdminSyslogConfiguration{
+		Enabled: true, Address: "collector.example:6514", Transport: "tls",
+		AppName: "wthr", Facility: "user", TLSVerifyPeer: true,
 	}
-	got, _ := body[field].(string)
-	return got == want
+	if err := validateSyslogConfiguration(base); err != nil {
+		t.Fatalf("valid configuration rejected: %v", err)
+	}
+	base.TLSVerifyPeer = false
+	if err := validateSyslogConfiguration(base); err != nil {
+		t.Fatalf("explicitly disabled TLS peer verification rejected: %v", err)
+	}
+}
+
+func TestConfigureSyslogPersistsTLSVerificationChoice(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "server.yml"), []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONFIG_DIR", dir)
+	h := NewLoggingHandler(t.TempDir())
+	request := route.AdminSyslogConfigureRequest{
+		Enabled: false, Address: "collector.example:6514", Transport: "tls",
+		AppName: "wthr", Facility: "user", TLSVerifyPeer: false,
+	}
+	r, w := newTestContextJSON(t, http.MethodPut, "/api/v1/server/logging/syslog", request)
+	h.ConfigureSyslog(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	value, exists, err := config.ReadSetting("log.syslog.tls_verify_peer")
+	if err != nil || !exists || value != false {
+		t.Fatalf("persisted TLS verification=(%v,%v,%v), want false", value, exists, err)
+	}
+}
+
+func TestLoggingHandlerGetSyslogConfigurationUsesDefaultsAndConfiguredFields(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "server.yml"), []byte("log:\n  syslog:\n    enabled: true\n    address: collector.example:514\n    transport: tcp\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONFIG_DIR", dir)
+	h := NewLoggingHandler(t.TempDir())
+	r, w := newTestContextJSON(t, http.MethodGet, "/api/v1/server/logging/syslog", nil)
+	h.GetSyslogConfig(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var response struct {
+		Data route.AdminSyslogConfiguration `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if !response.Data.Enabled || response.Data.Address != "collector.example:514" || response.Data.Transport != "tcp" || response.Data.AppName == "" || response.Data.Facility == "" || !response.Data.TLSVerifyPeer {
+		t.Fatalf("syslog config=%+v", response.Data)
+	}
 }

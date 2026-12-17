@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -22,6 +23,32 @@ func newEarthquakeTestContext(target string) (*http.Request, *httptest.ResponseR
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, target, nil)
 	return req, w
+}
+
+func TestEarthquakeMapJSONContainsSafeMarkerData(t *testing.T) {
+	earthquake := newTestEarthquake()
+	earthquake.Tsunami = 1
+	data := earthquakeMapJSON(40, -74, true, []service.Earthquake{earthquake})
+	var decoded struct {
+		CenterLat   float64 `json:"centerLat"`
+		CenterLon   float64 `json:"centerLon"`
+		HasLocation bool    `json:"hasLocation"`
+		Earthquakes []struct {
+			Magnitude float64 `json:"mag"`
+			Tsunami   bool    `json:"tsunami"`
+			Place     string  `json:"place"`
+		} `json:"earthquakes"`
+	}
+	if err := json.Unmarshal([]byte(data), &decoded); err != nil {
+		t.Fatalf("earthquakeMapJSON() is invalid JSON: %v", err)
+	}
+	if decoded.CenterLat != 40 || decoded.CenterLon != -74 || !decoded.HasLocation || len(decoded.Earthquakes) != 1 {
+		t.Fatalf("earthquake map data = %+v", decoded)
+	}
+	marker := decoded.Earthquakes[0]
+	if marker.Magnitude != earthquake.Magnitude || !marker.Tsunami || marker.Place != earthquake.Place {
+		t.Fatalf("earthquake marker = %+v, want source earthquake values", marker)
+	}
 }
 
 // ListEarthquakes short-circuits with an error when the handler or its
@@ -92,16 +119,17 @@ func TestEarthquakeHandler_HandleEarthquakeDetail_RendersBrowserPage(t *testing.
 	}))
 	t.Cleanup(feed.Close)
 
-	templates, err := server.LoadTemplates()
-	if err != nil {
-		t.Fatalf("load templates: %v", err)
-	}
 	previousRenderer := middleware.RenderHTML
 	middleware.RenderHTML = func(w http.ResponseWriter, r *http.Request, status int, name string, data map[string]interface{}) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
 		var page bytes.Buffer
-		if err := templates.ExecuteTemplate(&page, name, util.TemplateData(r, data)); err != nil {
+		templates, err := server.LoadTemplateSet(name)
+		if err != nil {
+			t.Errorf("load template %s: %v", name, err)
+			return
+		}
+		if err := templates.ExecuteTemplate(&page, "base", util.TemplateData(r, data)); err != nil {
 			t.Errorf("render %s: %v", name, err)
 			return
 		}

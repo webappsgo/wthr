@@ -10,6 +10,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	models "github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -37,39 +38,15 @@ func TestI2PAdminHandler_GetStatusDisabled(t *testing.T) {
 	}
 
 	var resp struct {
-		Status map[string]interface{} `json:"status"`
-		Config config.I2PConfig       `json:"config"`
+		Data route.AdminI2PSettingsResponse `json:"data"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if resp.Status == nil {
-		t.Fatalf("missing status key: %s", w.Body.String())
+	if resp.Data.Status.State != "disabled" || resp.Data.Status.Provider != "none" || resp.Data.Status.EepsiteAddress != "" || resp.Data.Status.UptimeSeconds != 0 {
+		t.Fatalf("disabled status = %+v", resp.Data.Status)
 	}
-
-	tests := []struct {
-		key  string
-		want interface{}
-	}{
-		{"enabled", false},
-		{"running", false},
-		{"status", "disabled"},
-		{"provider", "none"},
-		{"address", ""},
-	}
-	for _, tt := range tests {
-		t.Run("status "+tt.key, func(t *testing.T) {
-			got, ok := resp.Status[tt.key]
-			if !ok {
-				t.Fatalf("status missing key %q: %+v", tt.key, resp.Status)
-			}
-			if got != tt.want {
-				t.Fatalf("status[%q] = %v, want %v", tt.key, got, tt.want)
-			}
-		})
-	}
-
-	if resp.Config.Enabled {
+	if resp.Data.Config.Enabled {
 		t.Fatalf("config.enabled = true, want false (I2P is opt-in)")
 	}
 }
@@ -159,7 +136,7 @@ func TestI2PAdminHandler_UpdateSettingsValidation(t *testing.T) {
 
 func TestI2PAdminHandler_ValidateAcceptsDefaults(t *testing.T) {
 	h := newI2PTestHandler(t)
-	body := config.DefaultI2PConfig()
+	body := route.AdminI2PSettingsPatch{}
 	c, w := newTestContextJSON(t, http.MethodPost, "/admin/network/i2p/validate", body)
 	h.ValidateI2PConfig(w, c)
 	if w.Code != http.StatusOK {
@@ -419,7 +396,7 @@ func TestI2PAdminHandler_JSONUpdateWithoutGlobalConfig(t *testing.T) {
 	config.SetGlobalConfig(nil)
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
 
-	c, w := newTestContextJSON(t, http.MethodPatch, "/admin/network/i2p", config.DefaultI2PConfig())
+	c, w := newTestContextJSON(t, http.MethodPatch, "/admin/network/i2p", route.AdminI2PSettingsPatch{})
 	h.UpdateSettings(w, c)
 
 	if w.Code != http.StatusBadRequest {
@@ -605,11 +582,11 @@ func TestI2PValidationDetails(t *testing.T) {
 	if len(details) != 2 {
 		t.Fatalf("len(details) = %d, want 2", len(details))
 	}
-	if details["virtual_port"] != "out of range" {
-		t.Errorf("details[virtual_port] = %v, want %q", details["virtual_port"], "out of range")
+	if got, ok := details["virtual_port"].(map[string]string); !ok || got["rule"] != "invalid" {
+		t.Errorf("details[virtual_port] = %v, want safe invalid-rule metadata", details["virtual_port"])
 	}
-	if details["signature_type"] != "unsupported" {
-		t.Errorf("details[signature_type] = %v, want %q", details["signature_type"], "unsupported")
+	if got, ok := details["signature_type"].(map[string]string); !ok || got["rule"] != "invalid" {
+		t.Errorf("details[signature_type] = %v, want safe invalid-rule metadata", details["signature_type"])
 	}
 }
 

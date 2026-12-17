@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
 
 // TestNewUserNotificationHandlers verifies the constructor wires the
@@ -17,6 +17,20 @@ func TestNewUserNotificationHandlers(t *testing.T) {
 	if h.NotificationService != nil {
 		t.Errorf("expected NotificationService to be nil (as passed), got %v", h.NotificationService)
 	}
+}
+
+// TestUserNotificationRouteCatalogUsesCanonicalPath preserves the route
+// coverage after the legacy direct-registration helper was removed.
+func TestUserNotificationRouteCatalogUsesCanonicalPath(t *testing.T) {
+	for _, definition := range serverroute.Catalog() {
+		if definition.Key == "users.notifications.unread" {
+			if definition.Route.Method != http.MethodGet || definition.Route.Path != "/api/{api_version}/users/notifications/unread" {
+				t.Fatalf("notification route = %s %s, want GET /api/{api_version}/users/notifications/unread", definition.Route.Method, definition.Route.Path)
+			}
+			return
+		}
+	}
+	t.Fatal("canonical user notification route is missing from RouteRegistry catalog")
 }
 
 // TestUserNotificationHandlers_GetNotifications_Unauthorized verifies the
@@ -148,21 +162,5 @@ func TestUserNotificationHandlers_UpdatePreferences_Unauthorized(t *testing.T) {
 
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("expected status 401, got %d: %s", w.Code, w.Body.String())
-	}
-}
-
-// TestRegisterUserNotificationRoutes verifies route registration does not
-// panic and wires the "/notifications" route group onto the given router.
-func TestRegisterUserNotificationRoutes(t *testing.T) {
-	h := &UserNotificationHandlers{}
-	r := chi.NewRouter()
-
-	RegisterUserNotificationRoutes(r, h)
-
-	req, w := newAPITestContext("/notifications")
-	r.ServeHTTP(w, req)
-
-	if w.Code == http.StatusNotFound {
-		t.Fatalf("expected /notifications to be registered, got 404")
 	}
 }

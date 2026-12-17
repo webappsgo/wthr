@@ -19,9 +19,9 @@ func TestCheckServerAddressRequiresProjectDiscoveryIdentity(t *testing.T) {
 		body string
 		want bool
 	}{
-		{name: "matching identity", body: `{"ok":true,"name":"wthr"}`, want: true},
-		{name: "other project", body: `{"ok":true,"name":"other"}`},
-		{name: "not a discovery document", body: `{"ok":false,"name":"wthr"}`},
+		{name: "matching identity", body: `{"ok":true,"data":{"name":"wthr"}}`, want: true},
+		{name: "other project", body: `{"ok":true,"data":{"name":"other"}}`},
+		{name: "not a discovery document", body: `{"ok":false,"data":{"name":"wthr"}}`},
 		{name: "invalid json", body: `<html>not found</html>`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -47,7 +47,7 @@ func TestResolveServerAddressUsesValidatedExplicitServer(t *testing.T) {
 	t.Setenv("DOMAIN", "")
 	t.Setenv("PORT", "")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(autodiscoverResponse{OK: true, Name: projectName})
+		_ = json.NewEncoder(w).Encode(autodiscoverResponse{OK: true, Data: autodiscoverData{Name: projectName}})
 	}))
 	defer server.Close()
 
@@ -123,7 +123,7 @@ func TestDomainServerAddressUsesCleanedDomainEntry(t *testing.T) {
 func TestSaveServerIfUnsetPreservesValidPrimary(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	valid := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(autodiscoverResponse{OK: true, Name: projectName})
+		_ = json.NewEncoder(w).Encode(autodiscoverResponse{OK: true, Data: autodiscoverData{Name: projectName}})
 	}))
 	defer valid.Close()
 	config := DefaultConfig()

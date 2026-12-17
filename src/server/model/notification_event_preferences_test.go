@@ -75,7 +75,7 @@ func TestAdminNotificationEventPreferencesPreserveOtherSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if prefs.WebUI["ssl_renewed"] || !prefs.WebUI["login_alert"] || !prefs.Email["login_alert"] {
+	if prefs.WebUI["ssl_renewed"] || !prefs.WebUI["ssl_renewal_failed"] || !prefs.Email["ssl_renewal_failed"] || !prefs.WebUI["login_alert"] || !prefs.Email["login_alert"] {
 		t.Fatalf("admin preferences = %#v", prefs)
 	}
 	prefs.WebUI["backup_complete"] = false

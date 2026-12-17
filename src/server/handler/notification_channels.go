@@ -13,6 +13,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/database"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -21,6 +22,20 @@ type NotificationChannelHandler struct {
 	DB             *database.Store
 	ChannelManager *service.ChannelManager
 	SMTP           *service.SMTPService
+}
+
+func notificationNullTime(value sql.NullTime) *time.Time {
+	if !value.Valid {
+		return nil
+	}
+	return &value.Time
+}
+
+func notificationNullString(value sql.NullString) *string {
+	if !value.Valid {
+		return nil
+	}
+	return &value.String
 }
 
 // NewNotificationChannelHandler creates a new notification channel handler
@@ -91,7 +106,7 @@ func (h *NotificationChannelHandler) ListChannels(w http.ResponseWriter, r *http
 		}
 	}()
 
-	var channels []map[string]interface{}
+	var channels []serverroute.AdminNotificationChannel
 	for rows.Next() {
 		var channelType, channelName, state string
 		var enabled bool
@@ -106,42 +121,16 @@ func (h *NotificationChannelHandler) ListChannels(w http.ResponseWriter, r *http
 			continue
 		}
 
-		channel := map[string]interface{}{
-			"channel_type":    channelType,
-			"channel_name":    channelName,
-			"enabled":         enabled,
-			"state":           state,
-			"failure_count":   failureCount,
-			"last_test_at":    nil,
-			"last_success_at": nil,
-			"last_error":      nil,
-			"created_at":      nil,
-			"updated_at":      nil,
-		}
-
-		if lastTestAt.Valid {
-			channel["last_test_at"] = lastTestAt.Time
-		}
-		if lastSuccessAt.Valid {
-			channel["last_success_at"] = lastSuccessAt.Time
-		}
-		if lastError.Valid {
-			channel["last_error"] = lastError.String
-		}
-		if createdAt.Valid {
-			channel["created_at"] = createdAt.Time
-		}
-		if updatedAt.Valid {
-			channel["updated_at"] = updatedAt.Time
-		}
+		channel := serverroute.AdminNotificationChannel{ChannelType: channelType, ChannelName: channelName,
+			Enabled: enabled, State: state, FailureCount: failureCount,
+			LastTestAt: notificationNullTime(lastTestAt), LastSuccessAt: notificationNullTime(lastSuccessAt),
+			LastError: notificationNullString(lastError), CreatedAt: notificationNullTime(createdAt),
+			UpdatedAt: notificationNullTime(updatedAt)}
 
 		channels = append(channels, channel)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"channels": channels,
-		"total":    len(channels),
-	})
+	writeJSON(w, http.StatusOK, serverroute.AdminNotificationChannelsResponse{Channels: channels, Total: len(channels)})
 }
 
 // GetChannel returns a specific channel
@@ -167,46 +156,36 @@ func (h *NotificationChannelHandler) GetChannel(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	channel := map[string]interface{}{
-		"channel_type":    channelType,
-		"channel_name":    channelName,
-		"enabled":         enabled,
-		"state":           state,
-		"config":          config,
-		"failure_count":   failureCount,
-		"last_test_at":    nil,
-		"last_success_at": nil,
-		"last_error":      nil,
-	}
-
-	if lastTestAt.Valid {
-		channel["last_test_at"] = lastTestAt.Time
-	}
-	if lastSuccessAt.Valid {
-		channel["last_success_at"] = lastSuccessAt.Time
-	}
-	if lastError.Valid {
-		channel["last_error"] = lastError.String
-	}
-
-	writeJSON(w, http.StatusOK, channel)
+	writeJSON(w, http.StatusOK, serverroute.AdminNotificationChannelResponse{ChannelType: channelType,
+		ChannelName: channelName, Enabled: enabled, State: state, Config: config, FailureCount: failureCount,
+		LastTestAt: notificationNullTime(lastTestAt), LastSuccessAt: notificationNullTime(lastSuccessAt),
+		LastError: notificationNullString(lastError)})
 }
 
 // UpdateChannel updates channel configuration
 func (h *NotificationChannelHandler) UpdateChannel(w http.ResponseWriter, r *http.Request) {
 	channelType := chi.URLParam(r, "type")
 
-	var req struct {
-		Enabled bool                   `json:"enabled"`
-		Config  map[string]interface{} `json:"config"`
-	}
-
-	if !DecodeAndValidate(w, r, &req) {
-		return
-	}
+	var req serverroute.AdminNotificationChannelPatch
 
 	if wantsFormSubmission(r) {
+		var formRequest serverroute.AdminNotificationChannelFormPatch
+		if !DecodeAndValidate(w, r, &formRequest) {
+			return
+		}
+		req.Enabled = formRequest.Enabled
+		req.Config = make(map[string]json.RawMessage, len(formRequest.Config))
+		for key, value := range formRequest.Config {
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				InternalError(w, r, Translate(r, "errors.notifications.channels.failed_to_update_channel"))
+				return
+			}
+			req.Config[key] = encoded
+		}
 		req.Config = h.mergeChannelFormConfig(channelType, req.Config)
+	} else if !DecodeAndValidate(w, r, &req) {
+		return
 	}
 
 	if err := h.saveChannel(channelType, req.Enabled, req.Config); err != nil {
@@ -223,9 +202,7 @@ func (h *NotificationChannelHandler) UpdateChannel(w http.ResponseWriter, r *htt
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.notifications.channels.channel_updated_successfully"),
-	})
+	writeJSON(w, http.StatusOK, serverroute.AdminNotificationChannelMessageResponse{Message: Translate(r, "success.notifications.channels.channel_updated_successfully")})
 }
 
 // mergeChannelFormConfig folds a form post's config.* fields over the channel's
@@ -233,8 +210,8 @@ func (h *NotificationChannelHandler) UpdateChannel(w http.ResponseWriter, r *htt
 // update that omits a field would otherwise silently drop the stored value.
 // The merge lives here rather than in the template so the form route and the
 // JSON route agree on what a config update means.
-func (h *NotificationChannelHandler) mergeChannelFormConfig(channelType string, submitted map[string]interface{}) map[string]interface{} {
-	merged := make(map[string]interface{})
+func (h *NotificationChannelHandler) mergeChannelFormConfig(channelType string, submitted map[string]json.RawMessage) map[string]json.RawMessage {
+	merged := make(map[string]json.RawMessage)
 
 	var stored string
 	if err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect, `
@@ -242,7 +219,7 @@ func (h *NotificationChannelHandler) mergeChannelFormConfig(channelType string, 
 		FROM server_notification_channels
 		WHERE channel_type = ?
 	`, channelType).Scan(&stored); err == nil {
-		existing := make(map[string]interface{})
+		existing := make(map[string]json.RawMessage)
 		if json.Unmarshal([]byte(stored), &existing) == nil {
 			for key, value := range existing {
 				merged[key] = value
@@ -259,7 +236,7 @@ func (h *NotificationChannelHandler) mergeChannelFormConfig(channelType string, 
 
 // saveChannel persists the enabled flag and configuration for a channel. It is
 // shared by the token-auth JSON route and the session-auth admin form route.
-func (h *NotificationChannelHandler) saveChannel(channelType string, enabled bool, cfg map[string]interface{}) error {
+func (h *NotificationChannelHandler) saveChannel(channelType string, enabled bool, cfg map[string]json.RawMessage) error {
 	configJSON, err := json.Marshal(cfg)
 	if err != nil {
 		return err
@@ -292,9 +269,7 @@ func (h *NotificationChannelHandler) EnableChannel(w http.ResponseWriter, r *htt
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.notifications.channels.channel_enabled_successfully"),
-	})
+	writeJSON(w, http.StatusOK, serverroute.AdminNotificationChannelMessageResponse{Message: Translate(r, "success.notifications.channels.channel_enabled_successfully")})
 }
 
 // DisableChannel disables a channel
@@ -312,18 +287,14 @@ func (h *NotificationChannelHandler) DisableChannel(w http.ResponseWriter, r *ht
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.notifications.channels.channel_disabled_successfully"),
-	})
+	writeJSON(w, http.StatusOK, serverroute.AdminNotificationChannelMessageResponse{Message: Translate(r, "success.notifications.channels.channel_disabled_successfully")})
 }
 
 // TestChannel tests a channel configuration
 func (h *NotificationChannelHandler) TestChannel(w http.ResponseWriter, r *http.Request) {
 	channelType := chi.URLParam(r, "type")
 
-	var req struct {
-		Recipient string `json:"recipient" binding:"required"`
-	}
+	var req serverroute.AdminNotificationChannelTestRequest
 
 	if !DecodeAndValidate(w, r, &req) {
 		return
@@ -341,15 +312,11 @@ func (h *NotificationChannelHandler) TestChannel(w http.ResponseWriter, r *http.
 	}
 
 	if smtpChannel {
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"message": Translate(r, "success.notifications.channels.test_email_sent_successfully"),
-		})
+		writeJSON(w, http.StatusOK, serverroute.AdminNotificationChannelMessageResponse{Message: Translate(r, "success.notifications.channels.test_email_sent_successfully")})
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.notifications.channels.test_notification_sent_successfully"),
-	})
+	writeJSON(w, http.StatusOK, serverroute.AdminNotificationChannelMessageResponse{Message: Translate(r, "success.notifications.channels.test_notification_sent_successfully")})
 }
 
 // sendChannelTest delivers a test notification through the named channel. The
@@ -383,31 +350,52 @@ func (h *NotificationChannelHandler) GetChannelStats(w http.ResponseWriter, r *h
 		return
 	}
 
-	writeJSON(w, http.StatusOK, stats)
+	writeJSON(w, http.StatusOK, serverroute.AdminNotificationChannelStatsResponse{
+		Enabled: stats["enabled"].(bool), State: stats["state"].(string),
+		FailureCount: stats["failure_count"].(int), LastTestAt: notificationMapTime(stats["last_test_at"]),
+		LastSuccessAt: notificationMapTime(stats["last_success_at"]), LastError: notificationMapString(stats["last_error"]),
+	})
+}
+
+func notificationMapTime(value interface{}) *time.Time {
+	parsed, ok := value.(time.Time)
+	if !ok {
+		return nil
+	}
+	return &parsed
+}
+
+func notificationMapString(value interface{}) *string {
+	parsed, ok := value.(string)
+	if !ok {
+		return nil
+	}
+	return &parsed
 }
 
 // ListSMTPProviders returns available SMTP provider presets
 func (h *NotificationChannelHandler) ListSMTPProviders(w http.ResponseWriter, r *http.Request) {
 	category := r.URL.Query().Get("category")
 
-	var providers []service.SMTPProviderPreset
+	var providerPresets []service.SMTPProviderPreset
 	if category != "" {
-		providers = service.ListProvidersByCategory(category)
+		providerPresets = service.ListProvidersByCategory(category)
 	} else {
-		providers = service.ListProviderPresets()
+		providerPresets = service.ListProviderPresets()
+	}
+	providers := make([]serverroute.AdminSMTPProviderPreset, 0, len(providerPresets))
+	for _, provider := range providerPresets {
+		providers = append(providers, serverroute.AdminSMTPProviderPreset{Name: provider.Name, Host: provider.Host,
+			Port: provider.Port, UseTLS: provider.UseTLS, Category: provider.Category})
 	}
 
 	// Group by category
-	grouped := make(map[string][]service.SMTPProviderPreset)
+	grouped := make(map[string][]serverroute.AdminSMTPProviderPreset)
 	for _, p := range providers {
 		grouped[p.Category] = append(grouped[p.Category], p)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"providers": providers,
-		"grouped":   grouped,
-		"total":     len(providers),
-	})
+	writeJSON(w, http.StatusOK, serverroute.AdminNotificationSMTPProvidersResponse{Providers: providers, Grouped: grouped, Total: len(providers)})
 }
 
 // AutoDetectSMTP attempts to auto-detect SMTP server
@@ -425,11 +413,7 @@ func (h *NotificationChannelHandler) AutoDetectSMTP(w http.ResponseWriter, r *ht
 			return
 		}
 		config := h.SMTP.GetConfig()
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"message": Translate(r, "success.notifications.channels.smtp_server_detected"),
-			"host":    config.Host,
-			"port":    config.Port,
-		})
+		writeJSON(w, http.StatusOK, serverroute.AdminNotificationSMTPDetectionResponse{Message: Translate(r, "success.notifications.channels.smtp_server_detected"), Host: config.Host, Port: config.Port})
 		return
 	}
 
@@ -444,47 +428,45 @@ func (h *NotificationChannelHandler) InitializeChannels(w http.ResponseWriter, r
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.notifications.channels.channels_initialized_successfully"),
-		"total":   len(service.ChannelRegistry),
-	})
+	writeJSON(w, http.StatusOK, serverroute.AdminNotificationChannelInitializationResponse{Message: Translate(r, "success.notifications.channels.channels_initialized_successfully"), Total: len(service.ChannelRegistry)})
 }
 
 // GetChannelDefinitions returns channel definitions from registry
 func (h *NotificationChannelHandler) GetChannelDefinitions(w http.ResponseWriter, r *http.Request) {
 	category := r.URL.Query().Get("category")
 
-	var definitions []service.ChannelDefinition
+	var registryDefinitions []service.ChannelDefinition
 	for _, def := range service.ChannelRegistry {
 		if category == "" || def.Category == category {
-			definitions = append(definitions, def)
+			registryDefinitions = append(registryDefinitions, def)
 		}
+	}
+	definitions := make([]serverroute.AdminNotificationChannelDefinition, 0, len(registryDefinitions))
+	for _, def := range registryDefinitions {
+		configFields := make([]serverroute.AdminNotificationChannelConfigField, 0, len(def.ConfigFields))
+		for _, field := range def.ConfigFields {
+			configFields = append(configFields, serverroute.AdminNotificationChannelConfigField{
+				Key: field.Key, Label: field.Label, Type: field.Type, Required: field.Required,
+				DefaultValue: field.DefaultValue, Placeholder: field.Placeholder, HelpText: field.HelpText,
+				Options: field.Options,
+			})
+		}
+		definitions = append(definitions, serverroute.AdminNotificationChannelDefinition{Type: def.Type, Name: def.Name,
+			Description: def.Description, Category: def.Category, Enabled: def.Enabled, ConfigFields: configFields})
 	}
 
 	// Group by category
-	grouped := make(map[string][]service.ChannelDefinition)
+	grouped := make(map[string][]serverroute.AdminNotificationChannelDefinition)
 	for _, def := range definitions {
 		grouped[def.Category] = append(grouped[def.Category], def)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"definitions": definitions,
-		"grouped":     grouped,
-		"total":       len(definitions),
-	})
+	writeJSON(w, http.StatusOK, serverroute.AdminNotificationChannelDefinitionsResponse{Definitions: definitions, Grouped: grouped, Total: len(definitions)})
 }
 
 // GetQueueStats returns notification queue statistics
 func (h *NotificationChannelHandler) GetQueueStats(w http.ResponseWriter, r *http.Request) {
-	var stats struct {
-		Total       int            `json:"total"`
-		Pending     int            `json:"pending"`
-		Sending     int            `json:"sending"`
-		Delivered   int            `json:"delivered"`
-		Failed      int            `json:"failed"`
-		DeadLetters int            `json:"dead_letters"`
-		ByChannel   map[string]int `json:"by_channel"`
-	}
+	var stats serverroute.AdminNotificationChannelQueueStatsResponse
 
 	for _, item := range []struct {
 		query string
@@ -567,7 +549,7 @@ func (h *NotificationChannelHandler) GetNotificationHistory(w http.ResponseWrite
 	}
 	defer func() { _ = rows.Close() }()
 
-	var history []map[string]interface{}
+	var history []serverroute.AdminNotificationChannelHistoryEntry
 	for rows.Next() {
 		var id, queueID sql.NullInt64
 		var userID sql.NullInt64
@@ -582,28 +564,16 @@ func (h *NotificationChannelHandler) GetNotificationHistory(w http.ResponseWrite
 			return
 		}
 
-		item := map[string]interface{}{
-			"id":           id.Int64,
-			"channel_type": channelType,
-			"status":       status,
-			"subject":      subject,
-		}
-
+		item := serverroute.AdminNotificationChannelHistoryEntry{ID: id.Int64, ChannelType: channelType,
+			Status: status, Subject: subject, CreatedAt: notificationNullTime(createdAt),
+			DeliveredAt: notificationNullTime(deliveredAt)}
 		if queueID.Valid {
-			item["queue_id"] = queueID.Int64
+			item.QueueID = &queueID.Int64
 		}
 		if userID.Valid {
-			item["user_id"] = userID.Int64
+			item.UserID = &userID.Int64
 		}
-		if createdAt.Valid {
-			item["created_at"] = createdAt.Time
-		}
-		if deliveredAt.Valid {
-			item["delivered_at"] = deliveredAt.Time
-		}
-		if errorMessage.Valid {
-			item["error_message"] = errorMessage.String
-		}
+		item.ErrorMessage = notificationNullString(errorMessage)
 
 		history = append(history, item)
 	}
@@ -612,8 +582,5 @@ func (h *NotificationChannelHandler) GetNotificationHistory(w http.ResponseWrite
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"history": history,
-		"total":   len(history),
-	})
+	writeJSON(w, http.StatusOK, serverroute.AdminNotificationChannelHistoryResponse{History: history, Total: len(history)})
 }

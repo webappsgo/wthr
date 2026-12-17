@@ -1,5 +1,5 @@
 // Package metric provides Prometheus-compatible metrics for monitoring
-// per AI.md PART 21: METRICS (NON-NEGOTIABLE)
+// per AI.md requirements: METRICS (NON-NEGOTIABLE)
 package metric
 
 import (
@@ -331,7 +331,7 @@ func RecordDBBusy() { DBBusyTotal.Inc() }
 func RecordDBWriteWait(duration time.Duration) { DBWriteWaitSeconds.Observe(duration.Seconds()) }
 
 // ClassifyDBError maps a database error onto the fixed error_type label set
-// AI.md PART 21 defines for wthr_db_errors_total: connection, timeout,
+// AI.md requirements defines for wthr_db_errors_total: connection, timeout,
 // constraint, duplicate, other. Drivers report these as free-form text, so the
 // message is matched rather than the concrete error type.
 func ClassifyDBError(err error) string {

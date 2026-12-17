@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/paths"
 )
 
 var roleSlugPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -57,15 +59,7 @@ func migrateSQLiteUserRoleID(db *sql.DB) (bool, error) {
 		if roleIDNotNull {
 			return false, nil
 		}
-		var missing int
-		if err := conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM users WHERE role_id IS NULL`).Scan(&missing); err != nil {
-			return false, err
-		}
-		var triggerCount int
-		if err := conn.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('users_role_id_required_insert','users_role_id_required_update')`).Scan(&triggerCount); err != nil {
-			return false, err
-		}
-		return missing != 0 || triggerCount != 2, nil
+		return true, nil
 	}
 	var foreignKeys int
 	if err := conn.QueryRowContext(context.Background(), `PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil {
@@ -216,13 +210,9 @@ func enforceUserRoleID(db *sql.DB, tablePrefix string) error {
 		_, err := db.Exec(statement)
 		return err
 	}
-	for _, statement := range []string{
-		`CREATE TRIGGER IF NOT EXISTS users_role_id_required_insert BEFORE INSERT ON users WHEN NEW.role_id IS NULL BEGIN SELECT RAISE(ABORT, 'users.role_id is required'); END`,
-		`CREATE TRIGGER IF NOT EXISTS users_role_id_required_update BEFORE UPDATE OF role_id ON users WHEN NEW.role_id IS NULL BEGIN SELECT RAISE(ABORT, 'users.role_id is required'); END`,
-	} {
-		if _, err := db.Exec(statement); err != nil {
-			return fmt.Errorf("enforce users.role_id: %w", err)
-		}
+	if err := rebuildSQLiteUsersRoleID(db, paths.GetBackupDir()); err != nil {
+		log.Printf("ERROR: users table migration failed: %v", err)
+		return fmt.Errorf("enforce users.role_id: %w", err)
 	}
 	return nil
 }

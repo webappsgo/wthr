@@ -95,25 +95,33 @@ func ValidSecurityID(db *database.Store, id string) bool {
 // against the previous secret for the grace period. The previous value is stored before the new
 // one is used, so a failure loses nothing.
 func RotateInstallationSecret(db *database.Store, pgp *PGPKeyManager) error {
+	return RotateInstallationSecretWithOptions(db, pgp, secret.RotateOptions{})
+}
+
+// RotateInstallationSecretWithOptions rotates the installation secret with
+// persisted audit context supplied by the invoking interface.
+func RotateInstallationSecretWithOptions(db *database.Store, pgp *PGPKeyManager, options secret.RotateOptions) error {
 	store := secret.Default()
 	if store == nil {
 		store = secret.NewStore(db)
 	}
 	return WithPGPKeyOperation(pgp, func() error {
-		return store.Rotate(secret.InstallationSecret, secret.RotateOptions{
-			Pending: func() (int, error) {
-				if pgp == nil {
-					return 0, nil
-				}
-				return pgp.pendingRebase()
-			},
-			Rebase: func(oldSecret, newSecret []byte) error {
-				if pgp == nil {
-					return nil
-				}
-				return pgp.Rebase(oldSecret, newSecret)
-			},
-		})
+		options.Pending = func() (int, error) {
+			if pgp == nil {
+				return 0, nil
+			}
+			return pgp.pendingRebase()
+		}
+		options.Rebase = func(oldSecret, newSecret []byte) error {
+			if pgp == nil {
+				return nil
+			}
+			return pgp.Rebase(oldSecret, newSecret)
+		}
+		if options.Event == "" {
+			options.Event = "security.installation_secret_rotated"
+		}
+		return store.Rotate(secret.InstallationSecret, options)
 	})
 }
 

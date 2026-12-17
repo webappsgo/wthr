@@ -4,10 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
 )
 
 // legacyServerSchemaSQL is a trimmed copy of the pre-PART-12 server.db layout:
@@ -53,6 +58,11 @@ CREATE TABLE server_admin_passkeys (
 	last_used_at DATETIME,
 	FOREIGN KEY (admin_id) REFERENCES server_admin_credentials(id) ON DELETE CASCADE
 );
+CREATE TABLE admin_webauthn_users (
+	admin_id INTEGER PRIMARY KEY,
+	rp_id TEXT NOT NULL,
+	user_handle TEXT NOT NULL
+);
 CREATE TABLE server_audit_log (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	ulid TEXT UNIQUE NOT NULL,
@@ -88,6 +98,7 @@ INSERT INTO server_admin_sessions (id, token_hash, admin_id, expires_at)
 	VALUES ('sess-1', 'hash-1', 7, '2099-01-01 00:00:00');
 INSERT INTO server_admin_passkeys (admin_id, credential_id, public_key, name)
 	VALUES (7, 'cred-admin', 'pk', 'Admin Key');
+INSERT INTO admin_webauthn_users (admin_id, rp_id, user_handle) VALUES (7, 'example.com', 'admin-stable-handle');
 INSERT INTO server_audit_log (ulid, action) VALUES ('01ULID', 'login');
 INSERT INTO server_join_tokens (id, token, hostname, label, created_by, expires_at)
 	VALUES ('join-1', 'legacy-join-value', 'node.example.test', 'legacy node', 'admin-7', '2099-01-01 00:00:00');
@@ -146,9 +157,15 @@ CREATE TABLE user_passkeys (
 	name TEXT NOT NULL,
 	FOREIGN KEY (user_id) REFERENCES user_accounts(id) ON DELETE CASCADE
 );
+CREATE TABLE usr_webauthn_users (
+	user_id INTEGER PRIMARY KEY,
+	rp_id TEXT NOT NULL,
+	user_handle TEXT NOT NULL
+);
 INSERT INTO user_accounts (id, username, email, password_hash) VALUES (3, 'legacyuser', 'user@example.com', 'user-hash');
 INSERT INTO user_tokens (user_id, token_hash, token_prefix) VALUES (3, 'usr-hash', 'usr_');
 INSERT INTO user_passkeys (user_id, credential_id, public_key, name) VALUES (3, 'cred-user', 'pk', 'User Key');
+INSERT INTO usr_webauthn_users (user_id, rp_id, user_handle) VALUES (3, 'example.com', 'user-stable-handle');
 `
 
 func countRows(t *testing.T, ddb *DualDB, db string, query string, args ...interface{}) int {
@@ -169,6 +186,7 @@ func countRows(t *testing.T, ddb *DualDB, db string, query string, args ...inter
 func seedLegacyDatabases(t *testing.T) string {
 	t.Helper()
 	setDatabaseTestConfig(t)
+	t.Setenv("DOMAIN", "example.com")
 	dataDir := t.TempDir()
 	dbDir := filepath.Join(dataDir, "db")
 	if err := os.MkdirAll(dbDir, 0o755); err != nil {
@@ -183,6 +201,31 @@ func seedLegacyDatabases(t *testing.T) string {
 		if _, err := raw.Exec(ddl); err != nil {
 			_ = raw.Close()
 			t.Fatalf("seed %s: %v", name, err)
+		}
+		credentialID := "cred-user"
+		publicKey := "legacy-user-public-key"
+		if name == "server.db" {
+			credentialID = "cred-admin"
+			publicKey = "legacy-admin-public-key"
+		}
+		credential, err := json.Marshal(&webauthn.Credential{
+			ID:              []byte(credentialID),
+			PublicKey:       []byte(publicKey),
+			AttestationType: "none",
+			Transport:       []protocol.AuthenticatorTransport{protocol.USB},
+			Authenticator:   webauthn.Authenticator{SignCount: 4},
+		})
+		if err != nil {
+			_ = raw.Close()
+			t.Fatalf("serialize legacy credential for %s: %v", name, err)
+		}
+		table := "user_passkeys"
+		if name == "server.db" {
+			table = "server_admin_passkeys"
+		}
+		if _, err := raw.Exec("UPDATE "+table+" SET public_key = ?", string(credential)); err != nil {
+			_ = raw.Close()
+			t.Fatalf("store serialized legacy credential in %s: %v", name, err)
 		}
 		_ = raw.Close()
 	}
@@ -207,11 +250,14 @@ func TestInitDualDB_UpgradesLegacyLayout(t *testing.T) {
 	if got := countRows(t, ddb, "server", "SELECT COUNT(*) FROM admin_sessions WHERE admin_id = 7 AND token_hash = 'hash-1'"); got != 1 {
 		t.Errorf("legacy admin session rows in server.db admin_sessions = %d, want 1", got)
 	}
-	if got := countRows(t, ddb, "users", "SELECT COUNT(*) FROM passkeys WHERE user_type = 'admin' AND user_id = 7 AND credential_id = 'cred-admin'"); got != 1 {
+	if got := countRows(t, ddb, "users", "SELECT COUNT(*) FROM passkeys WHERE user_type = 'admin' AND user_id = 7 AND credential_id = ? AND rp_id = 'example.com' AND state = 'active'", base64.RawURLEncoding.EncodeToString([]byte("cred-admin"))); got != 1 {
 		t.Errorf("admin passkey rows in passkeys = %d, want 1", got)
 	}
-	if got := countRows(t, ddb, "users", "SELECT COUNT(*) FROM passkeys WHERE user_type = 'user' AND user_id = 3 AND credential_id = 'cred-user'"); got != 1 {
+	if got := countRows(t, ddb, "users", "SELECT COUNT(*) FROM passkeys WHERE user_type = 'user' AND user_id = 3 AND credential_id = ? AND rp_id = 'example.com' AND state = 'active'", base64.RawURLEncoding.EncodeToString([]byte("cred-user"))); got != 1 {
 		t.Errorf("user passkey rows in passkeys = %d, want 1", got)
+	}
+	if got := countRows(t, ddb, "users", `SELECT COUNT(*) FROM webauthn_users WHERE (user_type='admin' AND user_id=7 AND rp_id='example.com' AND user_handle='admin-stable-handle') OR (user_type='user' AND user_id=3 AND rp_id='example.com' AND user_handle='user-stable-handle')`); got != 2 {
+		t.Errorf("migrated per-kind WebAuthn handles = %d, want 2", got)
 	}
 	if got := countRows(t, ddb, "server", "SELECT COUNT(*) FROM audit_log WHERE ulid = '01ULID'"); got != 1 {
 		t.Errorf("audit_log rows renamed from server_audit_log = %d, want 1", got)

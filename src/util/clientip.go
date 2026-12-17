@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// maxForwardedHops is how many rightmost chain hops the walk examines (AI.md PART 12).
+// maxForwardedHops is how many rightmost chain hops the walk examines (AI.md requirements).
 const maxForwardedHops = 32
 
 // autoClientIPHeaders is the "auto" header order: the first present one is read.
@@ -15,7 +15,7 @@ var autoClientIPHeaders = []string{
 	"X-Forwarded-For", "Forwarded", "CF-Connecting-IP", "True-Client-IP", "X-Real-IP", "X-Client-IP",
 }
 
-// NormalizeClientIP applies the AI.md PART 12 normalization: strip the port,
+// NormalizeClientIP applies the AI.md requirements normalization: strip the port,
 // brackets and IPv6 zone, parse once, unmap IPv4-mapped IPv6. An invalid value
 // returns false.
 func NormalizeClientIP(raw string) (netip.Addr, bool) {
@@ -72,7 +72,7 @@ func chainHops(h http.Header, name string) []string {
 
 // clientIPFromHeaders resolves the client address from proxy headers for a trusted
 // peer: pick the header, walk the chain from the right, stop at the first hop that
-// is not a trusted proxy (AI.md PART 12). found is false when no header yields a
+// is not a trusted proxy (AI.md requirements). found is false when no header yields a
 // valid address, so the caller falls back to the peer.
 func clientIPFromHeaders(h http.Header, header string, peer netip.Addr) (netip.Addr, bool) {
 	names := autoClientIPHeaders

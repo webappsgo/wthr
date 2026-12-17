@@ -1416,14 +1416,15 @@ func (ws *WeatherService) convertWeatherUnits(weather *CurrentWeather, units str
 
 	converted := *weather
 
-	if units == "imperial" {
+	switch units {
+	case "imperial":
 		converted.Temperature = ws.celsiusToFahrenheit(weather.Temperature)
 		converted.FeelsLike = ws.celsiusToFahrenheit(weather.FeelsLike)
 		converted.Pressure = ws.hpaToInhg(weather.Pressure)
 		converted.WindSpeed = ws.kmhToMph(weather.WindSpeed)
 		converted.WindGusts = ws.kmhToMph(weather.WindGusts)
 		converted.Precipitation = ws.mmToInches(weather.Precipitation)
-	} else if units == "M" {
+	case "M":
 		converted.WindSpeed = weather.WindSpeed / 3.6
 		converted.WindGusts = weather.WindGusts / 3.6
 	}
@@ -1442,7 +1443,8 @@ func (ws *WeatherService) convertForecastUnits(forecast *Forecast, units string)
 
 	for i, day := range forecast.Days {
 		convertedDay := day
-		if units == "imperial" {
+		switch units {
+		case "imperial":
 			convertedDay.TempMax = ws.celsiusToFahrenheit(day.TempMax)
 			convertedDay.TempMin = ws.celsiusToFahrenheit(day.TempMin)
 			convertedDay.FeelsLikeMax = ws.celsiusToFahrenheit(day.FeelsLikeMax)
@@ -1463,7 +1465,7 @@ func (ws *WeatherService) convertForecastUnits(forecast *Forecast, units string)
 				convertedHour.Visibility = ws.metersToMiles(hour.Visibility)
 				convertedDay.Hourly[j] = convertedHour
 			}
-		} else if units == "M" {
+		case "M":
 			convertedDay.WindSpeedMax = day.WindSpeedMax / 3.6
 			convertedDay.WindGustsMax = day.WindGustsMax / 3.6
 			convertedDay.Hourly = make([]ForecastHour, len(day.Hourly))

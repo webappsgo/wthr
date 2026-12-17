@@ -1,6 +1,6 @@
 package database
 
-// ServerSchema contains all server infrastructure tables per TEMPLATE.md PART 31
+// ServerSchema contains all server infrastructure tables per AI.md requirements
 const ServerSchema = `
 CREATE TABLE IF NOT EXISTS update_check_state (
 	id TEXT PRIMARY KEY CHECK (id = 'server'),
@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS update_check_state (
 );
 
 -- Admin Sessions table (admin panel sessions only); admin_id is a logical foreign key to
--- admins.id in users.db (cross-database, not enforced) per AI.md PART 12
+-- admins.id in users.db (cross-database, not enforced) per AI.md requirements
 CREATE TABLE IF NOT EXISTS admin_sessions (
 	id TEXT PRIMARY KEY,
 	token_hash TEXT NOT NULL,
@@ -22,12 +22,19 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	last_used_at DATETIME,
 	source TEXT NOT NULL DEFAULT 'local',
+	auth_method TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token')),
+	idp_sid TEXT,
+	idp_sub TEXT,
 	ip_address TEXT,
 	user_agent TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin ON admin_sessions(admin_id);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_source ON admin_sessions(source);
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_auth_method ON admin_sessions(auth_method);
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_oidc_sid ON admin_sessions(source, idp_sid);
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_oidc_sub ON admin_sessions(source, idp_sub);
 
 CREATE TABLE IF NOT EXISTS saml_replay_cache (
 	assertion_id TEXT PRIMARY KEY,
@@ -79,7 +86,7 @@ CREATE TABLE IF NOT EXISTS cluster_state (
 
 CREATE INDEX IF NOT EXISTS idx_cluster_node ON cluster_state(node_id);
 
-CREATE TABLE IF NOT EXISTS secrets (
+CREATE TABLE IF NOT EXISTS srv_secrets (
 	key VARCHAR(512) PRIMARY KEY,
 	value_enc TEXT NOT NULL,
 	version BIGINT NOT NULL,
@@ -411,6 +418,27 @@ CREATE INDEX IF NOT EXISTS idx_blocklist_type ON server_blocklists(type);
 CREATE INDEX IF NOT EXISTS idx_blocklist_value ON server_blocklists(value);
 CREATE INDEX IF NOT EXISTS idx_blocklist_expires ON server_blocklists(expires_at);
 
+-- Released and expired records remain separately from active blocks so an address can be blocked again.
+CREATE TABLE IF NOT EXISTS server_blocklist_history (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	type TEXT NOT NULL CHECK(type IN ('ip', 'cidr')),
+	value TEXT NOT NULL,
+	reason TEXT,
+	source TEXT NOT NULL,
+	added_by TEXT,
+	added_at DATETIME NOT NULL,
+	expires_at DATETIME,
+	block_type TEXT NOT NULL,
+	offense_count INTEGER NOT NULL DEFAULT 0,
+	auto_blocked BOOLEAN NOT NULL DEFAULT 0,
+	blocked_by TEXT,
+	released_at DATETIME NOT NULL,
+	released_by TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_blocklist_history_value ON server_blocklist_history(type, value, added_at);
+CREATE INDEX IF NOT EXISTS idx_blocklist_history_retention ON server_blocklist_history(released_at);
+
 CREATE TABLE IF NOT EXISTS server_blocklist_hits (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	source_id TEXT NOT NULL,
@@ -562,7 +590,7 @@ CREATE INDEX IF NOT EXISTS idx_cve_alerts_severity ON server_cve_alerts(severity
 CREATE INDEX IF NOT EXISTS idx_cve_alerts_published ON server_cve_alerts(published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_cve_alerts_acknowledged ON server_cve_alerts(acknowledged);
 
--- Project-level cryptographic secrets (AI.md PART 11 "Cryptographic Keys"); values are base64 and leave only in the encrypted cluster join bootstrap
+-- Project-level cryptographic secrets (AI.md requirements "Cryptographic Keys"); values are base64 and leave only in the encrypted cluster join bootstrap
 CREATE TABLE IF NOT EXISTS app_secrets (
 	name TEXT PRIMARY KEY,
 	value TEXT NOT NULL,
@@ -586,7 +614,7 @@ CREATE TABLE IF NOT EXISTS cluster_locks (
 	locked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- Coordinated-disclosure reports (AI.md PART 11 "Security Report Storage & Operator Workflow")
+-- Coordinated-disclosure reports (AI.md requirements "Security Report Storage & Operator Workflow")
 CREATE TABLE IF NOT EXISTS security_reports (
 	tracking_id VARCHAR(32) PRIMARY KEY,
 	security_id VARCHAR(64) NOT NULL,

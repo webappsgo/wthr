@@ -1,14 +1,15 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
   {{- $lang := "en" -}}
   {{- if .lang}}{{$lang = .lang}}{{end -}}
-  <div class="admin-header"><header class="page-header"><h1 class="page-title">🔗 {{t $lang "admin.user_invites.title"}}</h1></header></div>
+  <header class="page-header"><h1 class="page-title">🔗 {{t $lang "admin.user_invites.title"}}</h1></header>
 
   {{if .message}}
   <div class="alert alert-success" role="status">
     <p>{{.message}}</p>
     {{if .invite_url}}
-    <p><a href="{{.invite_url}}">{{.invite_url}}</a></p>
+    <div class="copy-value" id="user-invite-link" dir="ltr">{{.invite_url}}</div>
+    <button class="copy-btn" type="button" data-js-copy data-copy-target="user-invite-link" data-copied-label="{{t $lang "copied"}}" aria-live="polite">{{t $lang "btn.copy"}}</button>
+    <p class="text-muted">{{t $lang "settings.tokens_shown_once"}}</p>
     {{end}}
   </div>
   {{end}}
@@ -18,56 +19,53 @@
     <p>{{.error}}</p>
   </div>
   {{end}}
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{t $lang .form_error}}</p>{{end}}
 
-  <section class="section-card" aria-labelledby="admin_user_invites-section-1">
-    <h2 id="admin_user_invites-section-1">{{t $lang "admin.user_invites.create_heading"}}</h2>
-    <form method="POST" action="{{.admin_path}}/users/invites">
+  <section class="section-card stack" aria-labelledby="admin_user_invites-section-1">
+    <h2 id="admin_user_invites-section-1" class="section-card-title">{{t $lang "admin.user_invites.create_heading"}}</h2>
+    <form class="stack" method="post" action="{{path (printf "%s/users/invites" .admin_path)}}">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-      <label for="username">{{t $lang "admin.admins.col_username"}}</label>
-      <input id="username" name="username" type="text" required autocomplete="username" value="{{.form.Username}}">
+      <div class="form-group"><label class="form-group-label" for="username">{{t $lang "admin.admins.col_username"}}</label>
+      <input class="input" id="username" name="username" type="text" required autocomplete="username" value="{{if .form}}{{.form.Username}}{{end}}"></div>
 
-      <label for="email">{{t $lang "admin.admins.col_email"}}</label>
-      <input id="email" name="email" type="email" required autocomplete="email" value="{{.form.Email}}">
+      <div class="form-group"><label class="form-group-label" for="role">{{t $lang "admin.admins.col_role"}}</label>
+      <select class="input" id="role" name="role"><option value="user" {{if or (not .form) (not .form.Role) (eq .form.Role "user")}}selected{{end}}>{{t $lang "admin.users.default_role"}}</option>{{range .roles}}{{if ne .Name "user"}}<option value="{{.Name}}" {{if and $.form (eq $.form.Role .Name)}}selected{{end}}>{{.Name}}</option>{{end}}{{end}}</select></div>
 
-      <label for="role">{{t $lang "admin.admins.col_role"}}</label>
-      <input id="role" name="role" type="text" value="{{if .form.Role}}{{.form.Role}}{{else}}user{{end}}">
+      <div class="form-group"><label class="form-group-label" for="expires-at">{{t $lang "admin.user_invites.expiration_label"}}</label>
+      <input class="input" id="expires-at" name="expires_at" type="text" autocomplete="off" value="{{if .form}}{{.form.ExpiresAt}}{{end}}" aria-describedby="expires-at-help">
+      <small class="form-group-help" id="expires-at-help">{{t $lang "admin.user_invites.expiration_help"}}</small></div>
 
-      <label for="expires_in_days">{{t $lang "admin.user_invites.expiration_days_label"}}</label>
-      <input id="expires_in_days" name="expires_in_days" type="number" min="1" value="{{if .form.ExpiresInDays}}{{.form.ExpiresInDays}}{{else}}{{.invite_expiration_days}}{{end}}">
-
-      <button type="submit">{{t $lang "admin.user_invites.generate_action"}}</button>
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.user_invites.generate_action"}}</button>
     </form>
   </section>
 
   <section class="section-card" aria-labelledby="admin_user_invites-section-2">
-    <h2 id="admin_user_invites-section-2">{{t $lang "admin.user_invites.list_heading"}}</h2>
+    <h2 id="admin_user_invites-section-2" class="section-card-title">{{t $lang "admin.user_invites.list_heading"}}</h2>
     {{if .invites}}
     <div class="table-wrapper"><table class="data-table">
       <thead>
         <tr>
-          <th>{{t $lang "admin.admins.col_username"}}</th>
-          <th>{{t $lang "admin.admins.col_email"}}</th>
-          <th>{{t $lang "admin.admins.col_role"}}</th>
-          <th>{{t $lang "admin.admins.col_status"}}</th>
-          <th>{{t $lang "admin.admins.col_expires"}}</th>
-          <th>{{t $lang "admin.user_invites.col_invite_url"}}</th>
+          <th scope="col">{{t $lang "admin.admins.col_username"}}</th>
+          <th scope="col">{{t $lang "admin.admins.col_role"}}</th>
+          <th scope="col">{{t $lang "admin.admins.col_status"}}</th>
+          <th scope="col">{{t $lang "admin.admins.col_expires"}}</th>
+          <th scope="col">{{t $lang "admin.user_invites.actions"}}</th>
         </tr>
       </thead>
       <tbody>
         {{range .invites}}
         <tr>
           <td>{{.username}}</td>
-          <td>{{.email}}</td>
           <td>{{.role}}</td>
-          <td>{{.status}}</td>
-          <td>{{.expires_at}}</td>
-          <td><a href="{{.invite_url}}">{{.invite_url}}</a></td>
+          <td>{{if eq .status "pending"}}{{t $lang "admin.user_invites.status.pending"}}{{else if eq .status "used"}}{{t $lang "admin.user_invites.status.used"}}{{else if eq .status "expired"}}{{t $lang "admin.user_invites.status.expired"}}{{else}}{{t $lang "admin.common.not_set"}}{{end}}</td>
+          <td>{{call $.formatTimestamp .expires_at "datetime-zone"}}</td>
+          <td>{{if eq .status "pending"}}<form method="post" action="{{path (printf "%s/users/invites/%v/revoke" $.admin_path .id)}}"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><button class="btn btn-secondary" type="submit">{{t $lang "admin.user_invites.revoke"}}</button></form>{{end}}</td>
         </tr>
         {{end}}
       </tbody>
     </table></div>
     {{else}}
-    <p>{{t $lang "admin.user_invites.empty_message"}}</p>
+    <div class="empty-state"><p class="empty-state-icon" aria-hidden="true">&#128233;</p><h3 class="empty-state-title">{{t $lang "admin.user_invites.empty_message"}}</h3><p class="empty-state-message">{{t $lang "admin.user_invites.empty_explanation"}}</p><a class="btn btn-primary" href="#username">{{t $lang "admin.user_invites.generate_action"}}</a></div>
     {{end}}
   </section>
-{{template "admin_footer" .}}
+{{end}}

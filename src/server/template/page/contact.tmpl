@@ -1,7 +1,5 @@
-{{template "head" .}}
-{{template "navbar" .}}
+{{define "content"}}
 
-<main id="main-content" class="site-main">
   <div class="container container-md">
     <header class="page-header">
       <h1 class="page-title">{{t .server.Lang "contact.heading"}}</h1>
@@ -189,7 +187,5 @@
     </section>
     {{end}}
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

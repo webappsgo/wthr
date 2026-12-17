@@ -1,0 +1,14 @@
+{{define "content"}}
+  <header class="page-header"><h1 class="page-title">{{t .lang "health.status.maintenance"}}</h1></header>
+  <section class="section-card" aria-labelledby="maintenance-state-heading">
+    <h2 id="maintenance-state-heading">{{.maintenance.Message}}</h2>
+    <dl class="info-list">
+      <dt>{{t .lang "health.maintenance.reason"}}</dt><dd>{{.maintenance.Reason}}</dd>
+      <dt>{{t .lang "health.maintenance.since"}}</dt><dd><time datetime="{{.maintenance.Since}}">{{.maintenance.Since}}</time></dd>
+      <dt>{{t .lang "health.maintenance.recovery.label"}}</dt><dd>{{.maintenance_recovery}}</dd>
+    </dl>
+    <p>{{.maintenance_guidance}}</p>
+    <p>{{t .lang "health.maintenance.read_only"}}</p>
+    {{if .admin_contact_missing}}<p role="status">{{t .lang "health.maintenance.contact_missing"}}</p>{{end}}
+  </section>
+{{end}}

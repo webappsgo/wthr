@@ -1,44 +1,21 @@
-{{define "admin/admin_email.tmpl"}}
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 
-            <div class="content-header">
-                <header class="page-header"><h1 class="page-title">📧 {{t $lang "admin.email.title"}}</h1></header>
-                <p class="page-header-subtitle">{{t $lang "admin.email.intro"}}</p>
-            </div>
+<header class="page-header"><h1 class="page-title">📧 {{t $lang "admin.email.title"}}</h1>
+<p class="page-lead">{{t $lang "admin.email.intro"}}</p></header>
             {{if .flash}}<p class="flash-alert flash-{{.flash.Kind}}" role="status" aria-live="polite">{{t $lang .flash.Key}}</p>{{end}}
-
+            {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
             <!-- SMTP Configuration Section -->
-            <section class="admin-section-card" aria-labelledby="smtp-heading">
-                <div class="card-header">
+            <section class="section-card" aria-labelledby="smtp-heading">
+                <div >
                     <h2 id="smtp-heading">{{t $lang "admin.email.smtp_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.email.smtp_description"}}</p>
                 </div>
-                <div class="card-body">
-                    <form id="smtp-form" class="settings-form" method="post" action="{{.admin_path}}/email">
+                <div >
+                    <form id="smtp-form" class="settings-form" method="post" action="{{path (printf "%s/email" .admin_path)}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
     <input type="hidden" name="recipient" value="{{.admin_email}}">
-                        <div class="form-group">
-                            <label class="toggle">
-                                <input
-                                    type="checkbox"
-                                    role="switch"
-                                    id="smtp_enabled"
-                                    name="smtp.enabled"
-                                    value="true"
-                                    {{if .smtp_enabled}}checked{{end}}
-                                    aria-describedby="smtp_enabled_help"
-                                >
-                                <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
-                                <span class="toggle-label">{{t $lang "admin.email.enable_label"}}</span>
-                            </label>
-                            <small id="smtp_enabled_help" class="form-text form-group-help toggle-help">
-                                {{t $lang "admin.email.enable_help"}}
-                            </small>
-                        </div>
-
                         <div id="smtp-fields" class="stack">
                             <div class="form-row">
                                 <div class="form-group">
@@ -49,7 +26,7 @@
                                     <input
                                         type="text"
                                         id="smtp_host"
-                                        name="smtp.host"
+                                        name="notify.email.smtp_host"
                                         class="input"
                                         value="{{.smtp_host}}"
                                         placeholder="smtp.gmail.com"
@@ -70,7 +47,7 @@
                                     <input
                                         type="number"
                                         id="smtp_port"
-                                        name="smtp.port"
+                                        name="notify.email.smtp_port"
                                         class="input"
                                         value="{{.smtp_port}}"
                                         placeholder="587"
@@ -91,7 +68,7 @@
                                 <input
                                     type="text"
                                     id="smtp_username"
-                                    name="smtp.username"
+                                    name="notify.email.smtp_username"
                                     class="input"
                                     value="{{.smtp_username}}"
                                     placeholder="your-email@example.com"
@@ -108,7 +85,7 @@
                                 <input
                                     type="password"
                                     id="smtp_password"
-                                    name="smtp.password"
+                                    name="notify.email.smtp_password"
                                     class="input"
                                     placeholder="••••••••"
                                     autocomplete="current-password"
@@ -124,7 +101,7 @@
                                 <input
                                     type="email"
                                     id="smtp_from"
-                                    name="smtp.from_address"
+                                    name="notify.email.from_email"
                                     class="input"
                                     value="{{.smtp_from_address}}"
                                     placeholder="no-reply@example.com"
@@ -140,7 +117,7 @@
                                 <input
                                     type="text"
                                     id="smtp_from_name"
-                                    name="smtp.from_name"
+                                    name="notify.email.from_name"
                                     class="input"
                                     value="{{.smtp_from_name}}"
                                     placeholder="Weather App"
@@ -153,7 +130,7 @@
 
                             <div class="form-group">
                                 <label for="smtp_encryption" class="form-group-label">{{t $lang "admin.email.encryption_label"}}</label>
-                                <select id="smtp_encryption" name="smtp.tls" class="input" aria-describedby="smtp_encryption_help">
+                                <select id="smtp_encryption" name="notify.email.smtp_tls" class="input" aria-describedby="smtp_encryption_help">
                                     <option value="starttls" {{if eq .smtp_tls "starttls"}}selected{{end}}>{{t $lang "admin.email.encryption_tls"}}</option>
                                     <option value="tls" {{if eq .smtp_tls "tls"}}selected{{end}}>{{t $lang "admin.email.encryption_ssl"}}</option>
                                     <option value="none" {{if eq .smtp_tls "none"}}selected{{end}}>{{t $lang "admin.email.encryption_none"}}</option>
@@ -179,10 +156,10 @@
                             <button type="submit" class="btn btn-primary" aria-label="{{t $lang "admin.email.save_aria"}}">
                                 💾 {{t $lang "admin.email.save_action"}}
                             </button>
-                            <button type="submit" formaction="{{.admin_path}}/email/test" class="btn btn-success" id="test-email-btn" aria-label="{{t $lang "admin.email.send_test_aria"}}">
+                            <button type="submit" formaction="{{path (printf "%s/email/test" .admin_path)}}" class="btn btn-primary" id="test-email-btn" aria-label="{{t $lang "admin.email.send_test_aria"}}">
                                 📨 {{t $lang "admin.email.send_test_action"}}
                             </button>
-                            <button type="submit" formaction="{{.admin_path}}/email/autodetect" class="btn btn-secondary" id="autodetect-btn" aria-label="{{t $lang "admin.email.autodetect_aria"}}">
+                            <button type="submit" formaction="{{path (printf "%s/email/autodetect" .admin_path)}}" class="btn btn-secondary" id="autodetect-btn" aria-label="{{t $lang "admin.email.autodetect_aria"}}">
                                 🔍 {{t $lang "admin.email.autodetect_action"}}
                             </button>
                         </div>
@@ -191,91 +168,91 @@
             </section>
 
             <!-- Email Templates Section -->
-            <section class="admin-section-card" aria-labelledby="templates-heading">
-                <div class="card-header">
+            <section class="stack" aria-labelledby="templates-heading">
+                <div >
                     <h2 id="templates-heading">{{t $lang "admin.email.templates_heading"}}</h2>
                     <p class="card-description">{{t $lang "admin.email.templates_description"}}</p>
                 </div>
-                <div class="card-body">
+                <div >
                     <div class="stack">
-                        <div class="section-card">
+                        <div class="stack">
                             <div >
                                 <strong>{{t $lang "admin.email.template_welcome_title"}}</strong>
                                 <p>{{t $lang "admin.email.template_welcome_desc"}}</p>
                             </div>
-                            <a href="{{.admin_path}}/email/templates/welcome" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
+                            <a href="{{path (printf "%s/email/templates/welcome" .admin_path)}}" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
                         </div>
 
-                        <div class="section-card">
+                        <div class="stack">
                             <div >
                                 <strong>{{t $lang "admin.email.template_password_reset_title"}}</strong>
                                 <p>{{t $lang "admin.email.template_password_reset_desc"}}</p>
                             </div>
-                            <a href="{{.admin_path}}/email/templates/password_reset" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
+                            <a href="{{path (printf "%s/email/templates/password_reset" .admin_path)}}" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
                         </div>
 
-                        <div class="section-card">
+                        <div class="stack">
                             <div >
                                 <strong>{{t $lang "admin.email.template_backup_complete_title"}}</strong>
                                 <p>{{t $lang "admin.email.template_backup_complete_desc"}}</p>
                             </div>
-                            <a href="{{.admin_path}}/email/templates/backup_complete" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
+                            <a href="{{path (printf "%s/email/templates/backup_complete" .admin_path)}}" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
                         </div>
 
-                        <div class="section-card">
+                        <div class="stack">
                             <div >
                                 <strong>{{t $lang "admin.email.template_backup_failed_title"}}</strong>
                                 <p>{{t $lang "admin.email.template_backup_failed_desc"}}</p>
                             </div>
-                            <a href="{{.admin_path}}/email/templates/backup_failed" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
+                            <a href="{{path (printf "%s/email/templates/backup_failed" .admin_path)}}" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
                         </div>
 
-                        <div class="section-card">
+                        <div class="stack">
                             <div >
                                 <strong>{{t $lang "admin.email.template_ssl_expiring_title"}}</strong>
                                 <p>{{t $lang "admin.email.template_ssl_expiring_desc"}}</p>
                             </div>
-                            <a href="{{.admin_path}}/email/templates/ssl_expiring" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
+                            <a href="{{path (printf "%s/email/templates/ssl_expiring" .admin_path)}}" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
                         </div>
 
-                        <div class="section-card">
+                        <div class="stack">
                             <div >
                                 <strong>{{t $lang "admin.email.template_ssl_renewed_title"}}</strong>
                                 <p>{{t $lang "admin.email.template_ssl_renewed_desc"}}</p>
                             </div>
-                            <a href="{{.admin_path}}/email/templates/ssl_renewed" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
+                            <a href="{{path (printf "%s/email/templates/ssl_renewed" .admin_path)}}" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
                         </div>
 
-                        <div class="section-card">
+                        <div class="stack">
                             <div >
                                 <strong>{{t $lang "admin.email.template_login_alert_title"}}</strong>
                                 <p>{{t $lang "admin.email.template_login_alert_desc"}}</p>
                             </div>
-                            <a href="{{.admin_path}}/email/templates/login_alert" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
+                            <a href="{{path (printf "%s/email/templates/login_alert" .admin_path)}}" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
                         </div>
 
-                        <div class="section-card">
+                        <div class="stack">
                             <div >
                                 <strong>{{t $lang "admin.email.template_security_alert_title"}}</strong>
                                 <p>{{t $lang "admin.email.template_security_alert_desc"}}</p>
                             </div>
-                            <a href="{{.admin_path}}/email/templates/security_alert" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
+                            <a href="{{path (printf "%s/email/templates/security_alert" .admin_path)}}" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
                         </div>
 
-                        <div class="section-card">
+                        <div class="stack">
                             <div >
                                 <strong>{{t $lang "admin.email.template_scheduler_error_title"}}</strong>
                                 <p>{{t $lang "admin.email.template_scheduler_error_desc"}}</p>
                             </div>
-                            <a href="{{.admin_path}}/email/templates/scheduler_error" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
+                            <a href="{{path (printf "%s/email/templates/scheduler_error" .admin_path)}}" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
                         </div>
 
-                        <div class="section-card">
+                        <div class="stack">
                             <div >
                                 <strong>{{t $lang "admin.email.template_test_title"}}</strong>
                                 <p>{{t $lang "admin.email.template_test_desc"}}</p>
                             </div>
-                            <a href="{{.admin_path}}/email/templates/test" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
+                            <a href="{{path (printf "%s/email/templates/test" .admin_path)}}" class="btn btn-sm btn-secondary">{{t $lang "admin.email.edit_template_action"}}</a>
                         </div>
                     </div>
 
@@ -289,8 +266,4 @@
 
             <!-- Test Email Result -->
             <div id="test-result" class="alert" role="status" aria-live="polite" hidden></div>
-
-    <textarea hidden id="admin-email-data">{"apiPath": {{.api_path}}, "adminApiPath": {{.admin_api_path}}}</textarea>
-
-{{template "admin_footer" .}}
 {{end}}

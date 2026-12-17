@@ -12,6 +12,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server/route"
 
 	"github.com/webappsgo/wthr/src/server/reqctx"
 )
@@ -59,6 +60,30 @@ func TestShowExamplesPage(t *testing.T) {
 	}
 }
 
+func TestAddUserNotificationPreviewRequiresRegularUserContext(t *testing.T) {
+	previous := database.GetGlobalDualDB()
+	database.SetGlobalDualDB(nil)
+	t.Cleanup(func() { database.SetGlobalDualDB(previous) })
+
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	guestData := map[string]interface{}{"SignedInRegularUser": false}
+	addUserNotificationPreview(request, guestData)
+	if _, exists := guestData["user_notifications_available"]; exists {
+		t.Fatal("guest template context received user notification data")
+	}
+
+	request = request.WithContext(reqctx.SetValue(request.Context(), "user_id", 42))
+	userData := map[string]interface{}{"SignedInRegularUser": true}
+	addUserNotificationPreview(request, userData)
+	if userData["user_notifications_available"] != true || userData["user_unread_notification_count"] != 0 {
+		t.Fatalf("unavailable user preview data = %+v, want safe empty state", userData)
+	}
+	items, ok := userData["user_notifications"].([]Notification)
+	if !ok || len(items) != 0 {
+		t.Fatalf("user notification preview = %#v, want an empty list", userData["user_notifications"])
+	}
+}
+
 func TestShowAboutPage(t *testing.T) {
 	db := newServerPagesTestDB(t)
 	cfg := newServerPagesTestConfig()
@@ -92,10 +117,17 @@ func TestShowContactPage(t *testing.T) {
 func TestShowHelpPage(t *testing.T) {
 	db := newServerPagesTestDB(t)
 	cfg := newServerPagesTestConfig()
+	registry := route.NewPageRegistry()
+	if err := registry.Add(route.Route{Method: http.MethodGet, Kind: route.KindPage, Path: "/server/help/mcp", Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})}, route.PageMetadata{TitleKey: "help_mcp.title", DescKey: "help_mcp.description", Order: 10}); err != nil {
+		t.Fatal(err)
+	}
 	r, w := newJSONNegotiatedContext("/server/help")
-	ShowHelpPage(storeForDB(db), cfg)(w, r)
+	ShowHelpPage(storeForDB(db), cfg, registry)(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", w.Code, http.StatusOK, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "/server/help/mcp") {
+		t.Fatalf("help response omitted registered child page: %s", w.Body.String())
 	}
 }
 
@@ -171,10 +203,23 @@ func TestGetPrivacyAPIFallsBackToConsentTranslation(t *testing.T) {
 func TestGetHelpAPI(t *testing.T) {
 	db := newServerPagesTestDB(t)
 	cfg := newServerPagesTestConfig()
+	registry := route.NewPageRegistry()
+	if err := registry.Add(route.Route{Method: http.MethodGet, Kind: route.KindPage, Path: "/server/help/mcp", Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})}, route.PageMetadata{TitleKey: "help_mcp.title", DescKey: "help_mcp.description", Order: 10}); err != nil {
+		t.Fatal(err)
+	}
 	r, w := newJSONNegotiatedContext("/api/v1/server/help")
-	GetHelpAPI(storeForDB(db), cfg)(w, r)
+	GetHelpAPI(storeForDB(db), cfg, registry)(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", w.Code, http.StatusOK, w.Body.String())
+	}
+	var envelope struct {
+		Data route.HelpResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if len(envelope.Data.Pages) != 1 || envelope.Data.Pages[0].Path != "/server/help/mcp" || envelope.Data.Pages[0].Title != Translate(r, "help_mcp.title") || envelope.Data.Pages[0].Description != Translate(r, "help_mcp.description") {
+		t.Fatalf("help pages = %+v, want localized registered MCP page", envelope.Data.Pages)
 	}
 }
 

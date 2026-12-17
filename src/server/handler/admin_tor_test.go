@@ -74,8 +74,12 @@ func TestTorAdminHandler_GetHealth(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if _, ok := resp["health"]; !ok {
-		t.Fatalf("missing health key: %+v", resp)
+	data, ok := resp["data"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("missing data object: %+v", resp)
+	}
+	if _, ok := data["health"]; !ok {
+		t.Fatalf("missing health key: %+v", data)
 	}
 }
 
@@ -98,21 +102,21 @@ func TestTorAdminHandler_UpdateSettings(t *testing.T) {
 		}
 	})
 
-	t.Run("forbidden enabled field is rejected", func(t *testing.T) {
+	t.Run("supported enabled setting is validated before availability", func(t *testing.T) {
 		h := newTorTestHandler(t)
 		c, w := newTestContextJSON(t, http.MethodPatch, "/admin/tor", map[string]interface{}{"enabled": true})
 		h.UpdateSettings(w, c)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409; body=%s", w.Code, w.Body.String())
 		}
 	})
 
-	t.Run("enabled false is still rejected", func(t *testing.T) {
+	t.Run("supported enabled false setting is validated before availability", func(t *testing.T) {
 		h := newTorTestHandler(t)
 		c, w := newTestContextJSON(t, http.MethodPatch, "/admin/tor", map[string]interface{}{"enabled": false})
 		h.UpdateSettings(w, c)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409; body=%s", w.Code, w.Body.String())
 		}
 	})
 }
@@ -121,44 +125,43 @@ func TestTorAdminHandler_Regenerate(t *testing.T) {
 	h := newTorTestHandler(t)
 	c, w := newTestContext(http.MethodPost, "/admin/tor/regenerate")
 	h.Regenerate(w, c)
-	// Stop() succeeds (never started), then Start() fails (no tor binary).
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500; body=%s", w.Code, w.Body.String())
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body=%s", w.Code, w.Body.String())
 	}
 }
 
 func TestTorAdminHandler_GenerateVanity(t *testing.T) {
-	t.Run("missing prefix returns 400", func(t *testing.T) {
+	t.Run("missing prefix returns 409 when Tor is unavailable", func(t *testing.T) {
 		h := newTorTestHandler(t)
 		c, w := newTestContextJSON(t, http.MethodPost, "/admin/tor/vanity/generate", map[string]interface{}{})
 		h.GenerateVanity(w, c)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409; body=%s", w.Code, w.Body.String())
 		}
 	})
 
-	t.Run("invalid prefix chars returns 400", func(t *testing.T) {
+	t.Run("invalid prefix request is unavailable without Tor", func(t *testing.T) {
 		h := newTorTestHandler(t)
 		c, w := newTestContextJSON(t, http.MethodPost, "/admin/tor/vanity/generate", map[string]interface{}{"prefix": "AB!"})
 		h.GenerateVanity(w, c)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409; body=%s", w.Code, w.Body.String())
 		}
 	})
 
-	t.Run("valid prefix starts generation", func(t *testing.T) {
+	t.Run("valid prefix is rejected when Tor is unavailable", func(t *testing.T) {
 		h := newTorTestHandler(t)
 		stopTorVanityGeneration(t, h)
 		c, w := newTestContextJSON(t, http.MethodPost, "/admin/tor/vanity/generate", map[string]interface{}{"prefix": "zzzzzz"})
 		h.GenerateVanity(w, c)
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want 409; body=%s", w.Code, w.Body.String())
 		}
 	})
 }
 
 func TestTorAdminHandler_GetVanityStatus(t *testing.T) {
-	t.Run("not started returns running=false", func(t *testing.T) {
+	t.Run("not started returns canonical idle status", func(t *testing.T) {
 		h := newTorTestHandler(t)
 		c, w := newTestContext(http.MethodGet, "/admin/tor/vanity/status")
 		h.GetVanityStatus(w, c)
@@ -169,7 +172,8 @@ func TestTorAdminHandler_GetVanityStatus(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if resp["running"] != false {
+		data, ok := resp["data"].(map[string]interface{})
+		if !ok || data["state"] != "idle" {
 			t.Fatalf("unexpected resp: %+v", resp)
 		}
 	})
@@ -190,7 +194,8 @@ func TestTorAdminHandler_GetVanityStatus(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if _, ok := resp["prefix"]; !ok {
+		data, ok := resp["data"].(map[string]interface{})
+		if !ok || data["prefix"] != "zzzzzz" {
 			t.Fatalf("missing prefix field: %+v", resp)
 		}
 	})
@@ -224,15 +229,15 @@ func TestTorAdminHandler_ApplyVanity(t *testing.T) {
 	h := newTorTestHandler(t)
 	c, w := newTestContext(http.MethodPost, "/admin/tor/vanity/apply")
 	h.ApplyVanity(w, c)
-	// No keys have ever been generated, so GetKeys() fails -> NO_KEYS.
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+	// The apply contract requires a selected candidate address.
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422; body=%s", w.Code, w.Body.String())
 	}
 	var resp map[string]interface{}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if resp["ok"] != false || resp["error"] != "NO_KEYS" {
+	if resp["ok"] != false || resp["error"] != "INVALID_INPUT" {
 		t.Fatalf("unexpected error payload: %+v", resp)
 	}
 }
@@ -250,23 +255,6 @@ func TestTorAdminHandler_ImportKeys(t *testing.T) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 	if resp["ok"] != false || resp["error"] != "NO_FILE" {
-		t.Fatalf("unexpected error payload: %+v", resp)
-	}
-}
-
-func TestTorAdminHandler_ExportKeys(t *testing.T) {
-	h := newTorTestHandler(t)
-	c, w := newTestContext(http.MethodGet, "/admin/tor/keys/export")
-	h.ExportKeys(w, c)
-	// No key files on disk yet.
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500; body=%s", w.Code, w.Body.String())
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if resp["ok"] != false || resp["error"] != "EXPORT_FAILED" {
 		t.Fatalf("unexpected error payload: %+v", resp)
 	}
 }
@@ -297,11 +285,5 @@ func TestTorAdminHandler_NonHandlerMethods(t *testing.T) {
 	h.vanityGenerator.Wait()
 	if _, err := h.ApplyVanityKeys(8080); err == nil {
 		t.Fatal("ApplyVanityKeys: expected error (no keys)")
-	}
-	if _, _, err := h.ExportTorKeys(); err == nil {
-		t.Fatal("ExportTorKeys: expected error (no keys on disk)")
-	}
-	if _, err := h.ImportTorKeys([]byte("pub"), make([]byte, 32), 8080); err == nil {
-		t.Fatal("ImportTorKeys: expected error (invalid key material propagates to RegenerateAddress failure)")
 	}
 }

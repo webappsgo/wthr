@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,6 +73,66 @@ func TestBlocklistManagerLoadsAndChecksPersistedSource(t *testing.T) {
 	}
 	if !result.Blocked || len(result.MatchedLists) != 1 || result.MatchedLists[0] != "test_source" {
 		t.Fatalf("unexpected blocklist result: %+v", result)
+	}
+}
+
+func TestBlocklistCacheSummaryOmitsSourceDetails(t *testing.T) {
+	dataDir := t.TempDir()
+	blocklistDir := filepath.Join(dataDir, "security", "blocklists")
+	if err := os.MkdirAll(blocklistDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocklistDir, "test_source.txt"), []byte("203.0.113.0/24\n198.51.100.4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	updated := time.Now().UTC().Truncate(time.Second)
+	if err := os.WriteFile(filepath.Join(blocklistDir, "test_source.last_updated"), []byte(updated.Format(time.RFC3339)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewBlocklistManager(dataDir, config.BlocklistConfig{
+		Enabled: true,
+		ExtraSources: []config.BlocklistSourceConfig{{
+			ID: "test_source", Type: "ip", URL: "https://operator:secret@example.test/list", Format: "auto", Enabled: true,
+		}},
+	})
+	value, err := json.Marshal(manager.CacheSummary())
+	if err != nil {
+		t.Fatalf("marshal blocklist cache summary: %v", err)
+	}
+	if strings.Contains(string(value), "operator") || strings.Contains(string(value), "secret") || strings.Contains(string(value), "example.test") {
+		t.Fatalf("cache summary exposed source configuration: %s", value)
+	}
+	var summary BlocklistCacheSummary
+	if err := json.Unmarshal(value, &summary); err != nil {
+		t.Fatalf("unmarshal blocklist cache summary: %v", err)
+	}
+	var testSource *BlocklistCacheSourceSummary
+	for index := range summary.Sources {
+		if summary.Sources[index].ID == "test_source" {
+			testSource = &summary.Sources[index]
+			break
+		}
+	}
+	if summary.TotalRules != 2 || testSource == nil || testSource.RuleCount != 2 || testSource.UpdatedAt == nil || !testSource.UpdatedAt.Equal(updated) {
+		t.Fatalf("unexpected blocklist cache summary: %+v", summary)
+	}
+}
+
+func TestBlocklistUpdateFailureDoesNotRefreshSummary(t *testing.T) {
+	manager := NewBlocklistManager(t.TempDir(), config.BlocklistConfig{
+		Enabled: true,
+		ExtraSources: []config.BlocklistSourceConfig{{
+			ID: "invalid_source", Type: "ip", URL: "http://127.0.0.1/list", Format: "auto", Enabled: true,
+		}},
+	})
+	updates := 0
+	manager.SetOnChange(func() { updates++ })
+	result := manager.Update(context.Background(), "invalid_source", true)
+	if result.Status != "error" {
+		t.Fatalf("Update() status = %q, want error", result.Status)
+	}
+	if updates != 1 {
+		t.Fatalf("summary refresh count = %d, want only the initial warm", updates)
 	}
 }
 

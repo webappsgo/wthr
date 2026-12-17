@@ -1,12 +1,15 @@
-{{define "page/user/data_request_status_result.tmpl"}}
-<main id="main-content" class="site-main page-user-data">
-  <div class="container container-md">
-  <h1>Data request status</h1>
-  <p>Request <code>{{.request.ID}}</code> is <strong>{{.request.Status}}</strong>.</p>
-  {{if and (eq .request.Kind "export") (eq .request.Status "ready")}}
-  <p><a class="btn btn-primary" href="/users/data/export/{{.request.ID}}">Download your export</a></p>
-  {{end}}
-  <p><a href="/users/data/export">Return to your data requests</a></p>
+{{define "content"}}
+
+  <div class="container container-md stack">
+    <header class="page-header"><h1 class="page-title">{{t .server.Lang "user.data_status.result_title"}}</h1></header>
+    <section class="section-card stack" aria-labelledby="data-request-result-heading">
+      <h2 id="data-request-result-heading" class="section-card-title">{{t .server.Lang "user.data_status.current_heading"}}</h2>
+      <p>{{t .server.Lang "user.data_status.request_label"}} <code class="uuid">{{.request.ID}}</code>:
+        <strong>{{if eq .request.Status "queued"}}{{t .server.Lang "user.data_status.status.queued"}}{{else if eq .request.Status "processing"}}{{t .server.Lang "user.data_status.status.processing"}}{{else if eq .request.Status "ready"}}{{t .server.Lang "user.data_status.status.ready"}}{{else if eq .request.Status "failed"}}{{t .server.Lang "user.data_status.status.failed"}}{{else if eq .request.Status "cancelled"}}{{t .server.Lang "user.data_status.status.cancelled"}}{{end}}</strong>
+      </p>
+      {{if and (eq .request.Kind "export") (eq .request.Status "ready")}}<a class="btn btn-primary" href="{{path (printf "/users/data/export/%s" (urlquery .request.ID))}}">{{t .server.Lang "user.data_status.download"}}</a>{{end}}
+      <a class="btn btn-secondary" href="{{path "/users/data/export"}}">{{t .server.Lang "user.data_status.return"}}</a>
+    </section>
   </div>
-</main>
+
 {{end}}

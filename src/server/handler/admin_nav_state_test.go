@@ -181,7 +181,7 @@ func TestUpdateAdminNavStateFormEncoded(t *testing.T) {
 }
 
 // TestUpdateAdminNavStateIgnoresQueryParams confirms a crafted query string
-// cannot override the collapsed list in the form body. AI.md PART 17 treats
+// cannot override the collapsed list in the form body. AI.md requirements treats
 // this as request state written by the sidebar, so only the POST body counts.
 func TestUpdateAdminNavStateIgnoresQueryParams(t *testing.T) {
 	rec := httptest.NewRecorder()

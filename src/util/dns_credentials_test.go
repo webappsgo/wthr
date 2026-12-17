@@ -1,8 +1,12 @@
 package util
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/config"
 )
 
 const dnsTestKey = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
@@ -84,5 +88,45 @@ func TestRebaseDNSCredentials(t *testing.T) {
 	}
 	if changed, _ := RebaseDNSCredentials(dnsTestKey, newKey, credentials); changed {
 		t.Error("a value already under the new key is skipped")
+	}
+}
+
+func TestSealConfigDNSCredentialsMovesEncryptedValuesToSecretsFile(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	previous := config.GetGlobalConfig()
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+	serverYAML := "server:\n  security:\n    encryption_key: " + dnsTestKey + "\n  ssl:\n    letsencrypt:\n      dns_credentials:\n        CF_DNS_API_TOKEN: plaintext-dns-token\n"
+	serverPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(serverPath, []byte(serverYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("Load(): %v", err)
+	}
+	if err := SealConfigDNSCredentials(cfg); err != nil {
+		t.Fatalf("SealConfigDNSCredentials(): %v", err)
+	}
+	for _, path := range []string{serverPath, filepath.Join(configDir, "secrets.yml")} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", filepath.Base(path), err)
+		}
+		if strings.Contains(string(data), "plaintext-dns-token") {
+			t.Errorf("%s contains DNS credential plaintext", filepath.Base(path))
+		}
+	}
+	stored, exists, err := config.ReadSecretValue("ssl.letsencrypt.dns_credentials")
+	if err != nil || !exists {
+		t.Fatalf("ReadSecretValue(): exists=%v err=%v", exists, err)
+	}
+	credentials, ok := stored.(map[string]interface{})
+	if !ok {
+		t.Fatalf("stored credentials have type %T", stored)
+	}
+	sealed, ok := credentials["CF_DNS_API_TOKEN"].(string)
+	if !ok || !strings.HasPrefix(sealed, DNSCredentialPrefix) {
+		t.Fatalf("stored credential = %q, want encrypted value", sealed)
 	}
 }

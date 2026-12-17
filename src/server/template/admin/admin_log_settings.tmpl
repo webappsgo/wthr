@@ -1,0 +1,70 @@
+{{define "content"}}
+{{- $lang := .lang -}}
+{{- $ap := .admin_path -}}
+<header class="page-header">
+  <h1 class="page-title">{{t $lang "admin.logs.settings_title"}}</h1>
+  <p class="page-lead">{{t $lang "admin.logs.settings_intro"}}</p>
+</header>
+{{if .flash}}<p class="flash-alert flash-{{.flash.Kind}}" role="status" aria-live="polite">{{t $lang .flash.Key}}</p>{{end}}
+{{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+<form class="stack" method="post" action="{{path (printf "%s/logs/settings" $ap)}}">
+  <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+  <section class="section-card" aria-labelledby="log-format-heading">
+    <h2 id="log-format-heading" class="section-card-title">{{t $lang "admin.logs.formats_heading"}}</h2>
+    <div class="form-grid">
+      {{range $kind := (slice "access" "server" "error" "audit" "security" "debug")}}
+      {{$setting := index $.log_kinds $kind}}
+      {{$allowed := index $.settings.AllowedTypes $kind}}
+      <div class="form-group">
+        <label class="form-group-label" for="log-{{$kind}}-type">{{t $lang (printf "admin.logs.kind_%s" $kind)}}</label>
+        <select class="input" id="log-{{$kind}}-type" name="log.{{$kind}}.type">
+          {{range $allowed}}<option value="{{.}}"{{if eq . $setting.Type}} selected{{end}}>{{.}}</option>{{end}}
+        </select>
+      </div>
+      {{end}}
+      <div class="form-group">
+        <label class="form-group-label" for="log-compress">{{t $lang "admin.logs.compress"}}</label><input type="hidden" name="log.compress" value="0"><input class="input" type="checkbox" id="log-compress" name="log.compress" value="true"{{if .settings.Log.Compress}} checked{{end}}>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="log-custom-global">{{t $lang "admin.logs.custom_global"}}</label>
+        <textarea class="input" id="log-custom-global" name="log.custom" rows="3">{{.settings.Log.Custom}}</textarea>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="log-custom-access">{{t $lang "admin.logs.custom_access"}}</label>
+        <textarea class="input" id="log-custom-access" name="log.access.custom" rows="3">{{.settings.Log.Access.Custom}}</textarea>
+      </div>
+    </div>
+  </section>
+  <section class="section-card" aria-labelledby="syslog-heading">
+    <h2 id="syslog-heading" class="section-card-title">{{t $lang "admin.logs.syslog_heading"}}</h2>
+    <div class="form-grid">
+      <div class="form-group"><label class="checkbox-label"><input type="hidden" name="log.syslog.enabled" value="0"><input type="checkbox" name="log.syslog.enabled" value="true"{{if .settings.Log.Syslog.Enabled}} checked{{end}}> {{t $lang "admin.logs.syslog_enabled"}}</label></div>
+      <div class="form-group"><label class="checkbox-label"><input type="hidden" name="log.syslog.forward_debug" value="0"><input type="checkbox" name="log.syslog.forward_debug" value="true"{{if .settings.Log.Syslog.ForwardDebug}} checked{{end}}> {{t $lang "admin.logs.syslog_forward_debug"}}</label></div>
+      <div class="form-group"><label class="form-group-label" for="syslog-address">{{t $lang "admin.logs.syslog_address"}}</label><input class="input" id="syslog-address" name="log.syslog.address" value="{{.settings.Log.Syslog.Address}}" autocomplete="off"></div>
+      <div class="form-group"><label class="form-group-label" for="syslog-transport">{{t $lang "admin.logs.syslog_transport"}}</label><select class="input" id="syslog-transport" name="log.syslog.transport"><option value="udp"{{if eq .settings.Log.Syslog.Transport "udp"}} selected{{end}}>UDP</option><option value="tcp"{{if eq .settings.Log.Syslog.Transport "tcp"}} selected{{end}}>TCP</option><option value="tls"{{if eq .settings.Log.Syslog.Transport "tls"}} selected{{end}}>TLS</option></select></div>
+      <div class="form-group"><label class="form-group-label" for="syslog-app-name">{{t $lang "admin.logs.syslog_app_name"}}</label><input class="input" id="syslog-app-name" name="log.syslog.app_name" value="{{.settings.Log.Syslog.AppName}}" autocomplete="off"></div>
+      <div class="form-group"><label class="form-group-label" for="syslog-facility">{{t $lang "admin.logs.syslog_facility"}}</label><input class="input" id="syslog-facility" name="log.syslog.facility" value="{{.settings.Log.Syslog.Facility}}" autocomplete="off"></div>
+      <div class="form-group"><label class="checkbox-label"><input type="hidden" name="log.syslog.tls_verify_peer" value="0"><input type="checkbox" name="log.syslog.tls_verify_peer" value="true"{{if .settings.Log.Syslog.TLSVerifyPeer}} checked{{end}}> {{t $lang "admin.logs.syslog_tls_verify"}}</label></div>
+      <div class="form-group"><label class="form-group-label" for="syslog-ca-file">{{t $lang "admin.logs.syslog_ca_file"}}</label><input class="input" id="syslog-ca-file" name="log.syslog.tls_ca_file" value="{{.settings.Log.Syslog.TLSCAFile}}" autocomplete="off"></div>
+      <div class="form-group"><label class="form-group-label" for="syslog-client-cert">{{t $lang "admin.logs.syslog_client_cert"}}</label><input class="input" id="syslog-client-cert" name="log.syslog.tls_client_cert_file" value="{{.settings.Log.Syslog.TLSClientCertFile}}" autocomplete="off"></div>
+      <div class="form-group"><label class="form-group-label" for="syslog-client-key">{{t $lang "admin.logs.syslog_client_key"}}</label><input class="input" id="syslog-client-key" name="log.syslog.tls_client_key_file" value="{{.settings.Log.Syslog.TLSClientKeyFile}}" autocomplete="off"></div>
+    </div>
+    <p class="text-muted">{{t $lang "admin.logs.syslog_path_note"}}</p>
+  </section>
+  <div class="form-actions"><button class="btn btn-primary" type="submit">{{t $lang "admin.logs.save_settings"}}</button><a class="btn btn-secondary" href="{{path (printf "%s/logs" $ap)}}">{{t $lang "admin.logs.back_to_logs"}}</a></div>
+</form>
+<section class="section-card" aria-labelledby="format-test-heading">
+  <h2 id="format-test-heading" class="section-card-title">{{t $lang "admin.logs.format_test_heading"}}</h2>
+  <form class="stack" method="post" action="{{path (printf "%s/logs/test-format" $ap)}}">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <div class="form-grid">
+      <div class="form-group"><label class="form-group-label" for="format-test-kind">{{t $lang "admin.logs.format_test_kind"}}</label><select class="input" id="format-test-kind" name="kind"><option value="access">access</option><option value="server">server</option><option value="error">error</option><option value="audit">audit</option><option value="security">security</option><option value="debug">debug</option></select></div>
+      <div class="form-group"><label class="form-group-label" for="format-test-type">{{t $lang "admin.logs.format_test_type"}}</label><select class="input" id="format-test-type" name="type"><option>fail2ban</option><option>syslog</option><option>cef</option><option>json</option><option>text</option><option>apache</option><option>nginx</option><option>custom</option></select></div>
+      <div class="form-group"><label class="form-group-label" for="format-test-custom">{{t $lang "admin.logs.format_test_custom"}}</label><textarea class="input" id="format-test-custom" name="custom" rows="3"></textarea></div>
+    </div>
+    <button class="btn btn-secondary" type="submit">{{t $lang "admin.logs.render_sample"}}</button>
+  </form>
+  {{if .sample_line}}<section aria-labelledby="format-sample-heading"><h3 id="format-sample-heading">{{t $lang "admin.logs.sample_line"}}</h3><pre class="code-block"><code>{{.sample_line}}</code></pre></section>{{end}}
+</section>
+<nav class="section-card" aria-label="{{t $lang "admin.logs.tools_navigation"}}"><h2 class="section-card-title">{{t $lang "admin.logs.tools_heading"}}</h2><ul class="result-list"><li><a href="{{path (printf "%s/logs/security/fail2ban" $ap)}}">{{t $lang "admin.logs.fail2ban_link"}}</a></li>{{range $kind := (slice "access" "server" "error" "audit" "security" "debug")}}<li><a href="{{path (printf "%s/logs/%s/export?format=text" $ap $kind)}}">{{t $lang "admin.logs.export_kind"}}: {{$kind}}</a></li>{{end}}</ul></nav>
+{{end}}

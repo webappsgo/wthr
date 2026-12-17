@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// legacyRename maps a table name used before AI.md PART 12 naming to its
+// legacyRename maps a table name used before AI.md requirements naming to its
 // canonical name.
 type legacyRename struct {
 	oldName string
@@ -155,6 +155,9 @@ func tableRowCount(db *sql.DB, table string) (int, error) {
 // without it rows are appended and INSERT OR IGNORE absorbs duplicates. where,
 // when not empty, restricts the source rows.
 func copyLegacyRows(src, dst *sql.DB, srcTable, dstTable string, columnMap map[string]string, fixed map[string]interface{}, skipColumns map[string]bool, where string, onlyIfEmpty bool) (int, error) {
+	if dstTable == "passkeys" && srcTable == "user_passkeys" {
+		return migrateLegacyPerKindPasskeys(src, dst, srcTable, "user", "user_id", []string{"user_webauthn_users", "usr_webauthn_users"}, "")
+	}
 	srcExists, err := sqliteTableExists(src, srcTable)
 	if err != nil || !srcExists {
 		return 0, err
@@ -245,7 +248,7 @@ func copyLegacyRows(src, dst *sql.DB, srcTable, dstTable string, columnMap map[s
 }
 
 // migrateLegacyAdminTables carries Server Admin data forward from server.db to
-// users.db, where AI.md PART 12 places it, and merges the former per-account-type
+// users.db, where AI.md requirements places it, and merges the former per-account-type
 // passkey tables into the single passkeys table. Nothing is dropped: the legacy
 // tables stay in place, and once the admin credentials have been copied their
 // password and API token hashes are blanked so no stale secret remains. The copy
@@ -267,10 +270,8 @@ func migrateLegacyAdminTables(serverDB, usersDB *sql.DB) error {
 		if err != nil {
 			return err
 		}
-		skipID := map[string]bool{"id": true}
-		if _, err := copyLegacyRows(serverDB, usersDB, "server_admin_passkeys", "passkeys",
-			map[string]string{"admin_id": "user_id"}, map[string]interface{}{"user_type": "admin"}, skipID,
-			"admin_id IN (SELECT id FROM server_admin_credentials WHERE password_hash != '')", false); err != nil {
+		if _, err := migrateLegacyPerKindPasskeys(serverDB, usersDB, "server_admin_passkeys", "admin", "admin_id", []string{"admin_webauthn_users", "server_admin_webauthn_users"},
+			"admin_id IN (SELECT id FROM server_admin_credentials WHERE password_hash != '')"); err != nil {
 			return err
 		}
 		if copied > 0 {

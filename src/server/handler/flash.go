@@ -1,4 +1,4 @@
-// Server-rendered one-shot flash messages per AI.md PART 16
+// Server-rendered one-shot flash messages per AI.md requirements
 package handler
 
 import (
@@ -32,8 +32,18 @@ var flashKinds = map[string]bool{
 var flashKeys = map[string]bool{
 	"flash.settings_saved":                                                          true,
 	"flash.settings_save_failed":                                                    true,
+	"flash.notification_mark_read_failed":                                           true,
+	"flash.notification_marked_read":                                                true,
+	"flash.notifications_mark_read_failed":                                          true,
+	"flash.notifications_marked_read":                                               true,
+	"flash.legacy.errors.user.settings.failed_to_revoke_session":                    true,
+	"flash.legacy.errors.user.settings.session_not_found":                           true,
+	"flash.legacy.success.user.settings.session_revoked":                            true,
 	"flash.admin_invite_create_failed":                                              true,
 	"flash.admin_invite_created":                                                    true,
+	"flash.admin_user_create_failed":                                                true,
+	"flash.admin_user_created":                                                      true,
+	"flash.user_invite_create_failed":                                               true,
 	"flash.backup_password_mismatch":                                                true,
 	"flash.channel_updated":                                                         true,
 	"flash.channel_update_failed":                                                   true,
@@ -201,7 +211,6 @@ var flashKeys = map[string]bool{
 	"flash.legacy.success.admin.invites.created":                                    true,
 	"flash.legacy.success.admin.invites.revoked":                                    true,
 	"flash.legacy.success.admin.logging.fail2ban_configuration_saved":               true,
-	"flash.legacy.success.admin.logging.log_format_updated":                         true,
 	"flash.legacy.success.admin.logging.logging_formats_updated_successfully":       true,
 	"flash.legacy.success.admin.logging.syslog_configuration_saved":                 true,
 	"flash.legacy.success.admin.logs.logs_cleared_successfully":                     true,

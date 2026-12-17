@@ -8,7 +8,7 @@ func LookupAccount(name string) (*Account, error) {
 	return nil, errUnsupportedPlatform
 }
 
-// EnsureAccount is never used on Windows (AI.md PART 24 "Windows Service Account").
+// EnsureAccount is never used on Windows (AI.md requirements "Windows Service Account").
 func EnsureAccount(name, home string) (*Account, error) {
 	return nil, errUnsupportedPlatform
 }

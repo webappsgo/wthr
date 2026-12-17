@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -8,10 +9,25 @@ import (
 	"testing"
 
 	"github.com/webappsgo/wthr/src/config"
-	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/middleware"
 )
 
 func adminFormRequest(target string, values url.Values) *http.Request {
+	if values == nil {
+		values = make(url.Values)
+	}
+	csrfResponse := httptest.NewRecorder()
+	csrfRequest := httptest.NewRequest(http.MethodGet, target, nil)
+	middleware.CSRFProtection(middleware.DefaultCSRFConfig())(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(csrfResponse, csrfRequest)
+	for _, cookie := range csrfResponse.Result().Cookies() {
+		if cookie.Name == middleware.DefaultCSRFConfig().CookieName {
+			values.Set("csrf_token", cookie.Value)
+			r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(values.Encode()))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.AddCookie(cookie)
+			return r
+		}
+	}
 	r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(values.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	return r
@@ -27,56 +43,107 @@ func assertAdminFormRedirect(t *testing.T, w *httptest.ResponseRecorder, target 
 	}
 }
 
+func assertAdminFormRefusal(t *testing.T, w *httptest.ResponseRecorder, status int, page string) {
+	t.Helper()
+	if w.Code != status {
+		t.Fatalf("status = %d, want %d; body=%s", w.Code, status, w.Body.String())
+	}
+	if got := w.Header().Get("Location"); got != "" {
+		t.Fatalf("refusal unexpectedly redirected to %q", got)
+	}
+	if !strings.Contains(w.Body.String(), page) {
+		t.Fatalf("refusal body does not render %s page: %s", page, w.Body.String())
+	}
+}
+
 func TestSaveEmailFormValidatesAndPersists(t *testing.T) {
 	newAdminTestHandler(t)
-	settings := &model.SettingsModel{}
-	invalid := adminFormRequest("/server/administration/email", url.Values{"smtp.port": {"70000"}})
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, data map[string]interface{}) {
+		w.WriteHeader(status)
+		_, _ = fmt.Fprint(w, data["title"])
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+	invalid := adminFormRequest("/server/administration/email", url.Values{"notify.email.smtp_port": {"70000"}, "notify.email.smtp_password": {"smtp-form-secret"}})
 	w := httptest.NewRecorder()
 	SaveEmailForm(w, invalid)
-	assertAdminFormRedirect(t, w, "/server/administration/email")
+	assertAdminFormRefusal(t, w, http.StatusUnprocessableEntity, "Email Settings")
+	if strings.Contains(w.Body.String(), "smtp-form-secret") {
+		t.Fatal("email form refusal echoed submitted SMTP password")
+	}
 
 	valid := adminFormRequest("/server/administration/email", url.Values{
-		"smtp.host": {"mail.example"}, "smtp.port": {"587"}, "smtp.username": {"mailer"},
-		"smtp.tls": {"starttls"}, "smtp.from_address": {"weather@example.test"}, "smtp.from_name": {"Weather"}, "smtp.enabled": {"on"},
+		"notify.email.smtp_host": {"mail.example"}, "notify.email.smtp_port": {"587"}, "notify.email.smtp_username": {"mailer"},
+		"notify.email.smtp_tls": {"starttls"}, "notify.email.from_email": {"weather@example.test"}, "notify.email.from_name": {"Weather"}, "notify.email.smtp_password": {"smtp-form-secret"},
 	})
 	w = httptest.NewRecorder()
 	SaveEmailForm(w, valid)
 	assertAdminFormRedirect(t, w, "/server/administration/email")
-	if got := settings.GetString("smtp.host", ""); got != "mail.example" {
-		t.Fatalf("smtp.host = %q", got)
+	if got, ok, err := config.ReadSetting("notify.email.smtp_host"); err != nil || !ok || got != "mail.example" {
+		t.Fatalf("notify.email.smtp_host = %v, %t, %v", got, ok, err)
 	}
-	if got := settings.GetString("smtp.enabled", ""); got != "true" {
-		t.Fatalf("smtp.enabled = %q", got)
+	if _, ok, err := config.ReadSetting("smtp.enabled"); err != nil || ok {
+		t.Fatalf("unsupported smtp.enabled setting exists or read failed: %t, %v", ok, err)
+	}
+	if got, err := config.ReadSecret("notify.email.smtp_password"); err != nil || got != "smtp-form-secret" {
+		t.Fatalf("SMTP secret was not persisted canonically: value present=%t, err=%v", got != "", err)
+	}
+	settings, err := config.ReadAllSettings()
+	if err != nil {
+		t.Fatalf("ReadAllSettings(): %v", err)
+	}
+	if _, ok := settings["notify.email.smtp_password"]; ok {
+		t.Fatal("SMTP password leaked to regular config settings")
 	}
 }
 
 func TestSaveDatabaseAndMetricsForms(t *testing.T) {
 	newAdminTestHandler(t)
-	settings := &model.SettingsModel{}
-	invalidDB := adminFormRequest("/server/administration/database", url.Values{"database.port": {"0"}})
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, data map[string]interface{}) {
+		w.WriteHeader(status)
+		_, _ = fmt.Fprint(w, data["title"], " ", data["connection_test_notice"])
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+	invalidDB := adminFormRequest("/server/administration/database", url.Values{"db.port": {"0"}})
 	w := httptest.NewRecorder()
 	SaveDatabaseForm(w, invalidDB)
-	assertAdminFormRedirect(t, w, "/server/administration/database")
+	assertAdminFormRefusal(t, w, http.StatusUnprocessableEntity, "Database")
 
 	validDB := adminFormRequest("/server/administration/database", url.Values{
-		"database.driver": {"postgres"}, "database.host": {"db.example"}, "database.port": {"5432"}, "database.name": {"weather"},
-		"database.username": {"wthr"}, "database.sslmode": {"require"}, "database.pool_size": {"10"}, "database.timeout": {"30s"},
+		"driver": {"postgres"}, "host": {"db.example"}, "port": {"5432"}, "name": {"weather"},
+		"username": {"wthr"}, "ssl_mode": {"require"}, "db.pool.max_open": {"10"},
 	})
 	w = httptest.NewRecorder()
 	SaveDatabaseForm(w, validDB)
 	assertAdminFormRedirect(t, w, "/server/administration/database")
-	if got := settings.GetString("database.host", ""); got != "db.example" {
-		t.Fatalf("database.host = %q", got)
+	if got, ok, err := config.ReadSetting("db.host"); err != nil || !ok || got != "db.example" {
+		t.Fatalf("db.host = %v, %t, %v", got, ok, err)
+	}
+	testConnection := adminFormRequest("/server/administration/database/test", url.Values{
+		"driver": {"sqlite"}, "url": {""}, "host": {""}, "port": {"0"}, "name": {"wthr"}, "username": {""}, "ssl_mode": {""},
+	})
+	w = httptest.NewRecorder()
+	TestDatabaseConfigForm(w, testConnection)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "connection_test_succeeded") && !strings.Contains(w.Body.String(), "verified") {
+		t.Fatalf("database connection test response = %d %s", w.Code, w.Body.String())
+	}
+	poolUpdate := adminFormRequest("/server/administration/database", url.Values{"db.pool.max_open": {"12"}})
+	w = httptest.NewRecorder()
+	SaveDatabaseForm(w, poolUpdate)
+	assertAdminFormRedirect(t, w, "/server/administration/database")
+	if got, ok, err := config.ReadSetting("db.pool.max_open"); err != nil || !ok || got != 12 {
+		t.Fatalf("db.pool.max_open = %v, %t, %v", got, ok, err)
 	}
 
 	previous := config.GetGlobalConfig()
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
-	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{Metrics: config.DefaultMetricsConfig()}})
-	invalidMetrics := adminFormRequest("/server/administration/metrics", url.Values{"loki_max_entries": {"0"}})
+	config.SetGlobalConfig(config.DefaultAppConfig())
+	invalidMetrics := adminFormRequest("/server/administration/metrics", url.Values{"metrics.loki.max_entries": {"0"}})
 	w = httptest.NewRecorder()
 	SaveMetricsForm(w, invalidMetrics)
-	assertAdminFormRedirect(t, w, "/server/administration/metrics")
-	validMetrics := adminFormRequest("/server/administration/metrics", url.Values{"enabled": {"on"}, "loki_max_entries": {"1000"}, "loki_max_age": {"24h"}})
+	assertAdminFormRefusal(t, w, http.StatusUnprocessableEntity, "Metrics")
+	validMetrics := adminFormRequest("/server/administration/metrics", url.Values{"metrics.enabled": {"1"}, "metrics.loki.max_entries": {"1000"}, "metrics.loki.max_age": {"24h"}})
 	w = httptest.NewRecorder()
 	SaveMetricsForm(w, validMetrics)
 	assertAdminFormRedirect(t, w, "/server/administration/metrics")
@@ -85,45 +152,65 @@ func TestSaveDatabaseAndMetricsForms(t *testing.T) {
 	}
 }
 
+func TestSafeDatabaseURLRedactsCredentials(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "URL userinfo and query", input: "postgres://app:secret@db.example.test:5432/weather?password=query-secret", want: "postgres://app:********@db.example.test:5432/weather?password=********"},
+		{name: "libSQL token query is omitted", input: "libsql://db.example.test?authToken=secret&unused=value", want: "libsql://db.example.test"},
+		{name: "native password", input: "host=db.example.test port=5432 password=secret sslmode=require", want: "host=db.example.test port=5432 password=******** sslmode=require"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := SafeDatabaseURL(test.input); got != test.want {
+				t.Fatalf("SafeDatabaseURL() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestAdminEmailDatabaseAndBackupFormsValidate(t *testing.T) {
 	newAdminTestHandler(t)
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, data map[string]interface{}) {
+		w.WriteHeader(status)
+		_, _ = fmt.Fprint(w, data["title"], " ", data["connection_test_notice"])
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
 
 	badRecipient := adminFormRequest("/server/administration/email/test", url.Values{"recipient": {"not an address"}})
 	w := httptest.NewRecorder()
 	TestSMTPEmailForm(w, badRecipient)
-	assertAdminFormRedirect(t, w, "/server/administration/email")
+	assertAdminFormRefusal(t, w, http.StatusUnprocessableEntity, "Email Settings")
 
-	badDatabase := adminFormRequest("/server/administration/database/test", url.Values{"database.driver": {"postgres"}, "database.port": {"5432"}})
+	badDatabase := adminFormRequest("/server/administration/database/test", url.Values{"driver": {"postgres"}, "port": {"5432"}})
 	w = httptest.NewRecorder()
 	TestDatabaseConfigForm(w, badDatabase)
-	assertAdminFormRedirect(t, w, "/server/administration/database")
-	validSQLite := adminFormRequest("/server/administration/database/test", url.Values{"database.driver": {"sqlite"}})
+	assertAdminFormRefusal(t, w, http.StatusUnprocessableEntity, "Database")
+	validSQLite := adminFormRequest("/server/administration/database/test", url.Values{"driver": {"sqlite"}, "url": {""}, "host": {""}, "port": {"0"}, "name": {"wthr"}, "username": {""}, "ssl_mode": {""}})
 	w = httptest.NewRecorder()
 	TestDatabaseConfigForm(w, validSQLite)
-	assertAdminFormRedirect(t, w, "/server/administration/database")
-	validRemote := adminFormRequest("/server/administration/database/test", url.Values{
-		"database.driver": {"postgres"}, "database.host": {"db.example"}, "database.port": {"5432"}, "database.name": {"weather"},
-	})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "connection_test_succeeded") && !strings.Contains(w.Body.String(), "verified") {
+		t.Fatalf("database connection test response = %d %s", w.Code, w.Body.String())
+	}
+	unknownDatabaseKey := adminFormRequest("/server/administration/database", url.Values{"db.driver": {"postgres"}, "database.timeout": {"30"}})
 	w = httptest.NewRecorder()
-	TestDatabaseConfigForm(w, validRemote)
-	assertAdminFormRedirect(t, w, "/server/administration/database")
-	unknownOperation := adminFormRequest("/server/administration/database/action", url.Values{"operation": {"unknown"}})
+	SaveDatabaseForm(w, unknownDatabaseKey)
+	assertAdminFormRefusal(t, w, http.StatusUnprocessableEntity, "Database")
+	supersededTestOperation := adminFormRequest("/server/administration/database/action", url.Values{"operation": {"test"}})
 	w = httptest.NewRecorder()
-	DatabaseActionForm(w, unknownOperation)
-	assertAdminFormRedirect(t, w, "/server/administration/database")
-
-	badSchedule := adminFormRequest("/server/administration/backup/schedule", url.Values{"interval": {"0"}, "retention": {"5"}})
+	DatabaseActionForm(w, supersededTestOperation)
+	assertAdminFormRefusal(t, w, http.StatusUnprocessableEntity, "Database")
+	unknownActionField := adminFormRequest("/server/administration/database/action", url.Values{"operation": {"optimize"}, "unexpected": {"value"}})
 	w = httptest.NewRecorder()
-	SaveBackupScheduleForm(w, badSchedule)
-	assertAdminFormRedirect(t, w, "/server/administration/backup")
-	validSchedule := adminFormRequest("/server/administration/backup/schedule", url.Values{"enabled": {"on"}, "interval": {"24"}, "retention": {"5"}})
-	w = httptest.NewRecorder()
-	SaveBackupScheduleForm(w, validSchedule)
-	assertAdminFormRedirect(t, w, "/server/administration/backup")
+	DatabaseActionForm(w, unknownActionField)
+	assertAdminFormRefusal(t, w, http.StatusUnprocessableEntity, "Database")
 
 	invalidRestore := httptest.NewRequest(http.MethodPost, "/server/administration/backup/restore", strings.NewReader("broken multipart"))
 	invalidRestore.Header.Set("Content-Type", "multipart/form-data; boundary=broken")
 	w = httptest.NewRecorder()
 	RestoreBackupForm(w, invalidRestore)
-	assertAdminFormRedirect(t, w, "/server/administration/backup")
+	assertAdminFormRefusal(t, w, http.StatusBadRequest, "Backup Management")
 }

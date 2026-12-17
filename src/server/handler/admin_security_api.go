@@ -1,65 +1,66 @@
 package handler
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"github.com/go-chi/chi/v5"
-	"github.com/webappsgo/wthr/src/common/dbtime"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
-	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 func ListLockedAccountsAPI(w http.ResponseWriter, r *http.Request) {
 	db := database.GetUsersStore()
 	if db == nil {
-		InternalError(w, r, "users database is unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	rows, err := database.QueryContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT kind,id,locked_until FROM (SELECT 'user' AS kind,id,lockout_until AS locked_until FROM users WHERE lockout_until IS NOT NULL UNION ALL SELECT 'admin' AS kind,id,lockout_until AS locked_until FROM admins WHERE lockout_until IS NOT NULL) ORDER BY locked_until`)
 	if err != nil {
-		InternalError(w, r, "locked accounts are unavailable")
+		InternalErrorCause(w, r, "list locked accounts", err)
 		return
 	}
 	defer func() { _ = rows.Close() }()
-	items := make([]map[string]interface{}, 0)
+	items := make([]route.LockedAccount, 0)
 	now := time.Now().UTC()
 	for rows.Next() {
 		var kind string
 		var id int64
 		var until sql.NullString
 		if err := rows.Scan(&kind, &id, &until); err != nil {
-			InternalError(w, r, err.Error())
+			InternalErrorCause(w, r, "process admin security request", err)
 			return
 		}
 		parsed, ok := dbtime.ParseStoredTimestamp(until.String)
 		if ok && parsed.After(now) {
-			items = append(items, map[string]interface{}{"kind": kind, "id": id, "locked_until": parsed.UTC().Format(time.RFC3339)})
+			items = append(items, route.LockedAccount{Kind: kind, ID: id, LockedUntil: parsed.UTC().Format(time.RFC3339)})
 		}
 	}
 	if err := rows.Err(); err != nil {
-		InternalError(w, r, err.Error())
+		InternalErrorCause(w, r, "process admin security request", err)
 		return
 	}
 	RespondData(w, r, items)
 }
-
 func UnlockAccountAPI(w http.ResponseWriter, r *http.Request) {
 	kind := chi.URLParam(r, "kind")
 	if kind != "user" && kind != "admin" {
-		RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "kind must be user or admin")
+		RespondError(w, r, http.StatusBadRequest, ErrValidationFailed, Translate(r, "errors.validation_failed"), map[string]interface{}{"field": "kind", "rule": "supported_value"})
 		return
 	}
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil || id <= 0 {
-		RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "id must be a positive integer")
+		RespondError(w, r, http.StatusBadRequest, ErrValidationFailed, Translate(r, "errors.validation_failed"), map[string]interface{}{"field": "id", "rule": "positive_integer"})
 		return
 	}
 	table := "users"
@@ -68,28 +69,38 @@ func UnlockAccountAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := database.ExecContext(r.Context(), database.GetUsersStore(), database.TimeoutWrite, `UPDATE `+table+` SET lockout_until = NULL WHERE id = ? AND lockout_until IS NOT NULL`, id)
 	if err != nil {
-		InternalError(w, r, err.Error())
+		InternalErrorCause(w, r, "process admin security request", err)
 		return
 	}
 	count, _ := result.RowsAffected()
 	if count == 0 {
-		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "locked account not found")
+		RespondError(w, r, http.StatusNotFound, ErrNotFound, Translate(r, "errors.not_found"))
 		return
 	}
 	logSecurityAudit(r, "security.account_unlocked", strconv.FormatInt(id, 10), "kind="+kind)
-	RespondSuccess(w, r, "Account unlocked")
+	RespondSuccessData(w, r, route.AccountUnlockResponse{Message: "Account unlocked"})
 }
 
 var securitySettingDefaults = map[string]interface{}{
-	"admin_path": "administration", "rate_limit.read.requests": 120, "rate_limit.write.requests": 10, "rate_limit.health.requests": 120, "rate_limit.global_burst": 240,
-	"rate_limit.read.window": 60, "rate_limit.write.window": 60, "rate_limit.health.window": 60,
-	"web.cors": "*", "csp.enabled": true, "hsts.enabled": true, "hsts.max_age": "8760h",
-	"soft_lock_attempts": 5, "soft_lock_duration": "15m", "hard_lock_attempts": 10, "hard_lock_duration": "1h", "permanent_lock_attempts": 15,
-	"soft_lock_window": "15m", "hard_lock_window": "1h", "permanent_lock_window": "24h",
-	"ip_block.enabled": true, "ip_block.escalation": true, "ip_block.first_duration": "1h", "ip_block.max_duration": "168h",
+	"server.admin_path":   "administration",
+	"limit.read.requests": 120, "limit.read.window": 60,
+	"limit.write.requests": 10, "limit.write.window": 60,
+	"limit.health.requests": 120, "limit.health.window": 60,
+	"limit.strict.requests": 10, "limit.strict.window": 900,
+	"limit.auth_failures.requests": 5, "limit.auth_failures.prefix_requests": 20,
+	"limit.auth_failures.global_requests": 1000, "limit.auth_failures.window": 900,
+	"limit.file_upload.requests": 10, "limit.file_upload.window": 3600,
+	"limit.global_burst": 240,
+	"web.cors":           "*", "web.csp.enabled": true, "web.hsts.enabled": true, "web.hsts.max_age_seconds": 63072000,
+	"security.account_lockout.soft_lock_attempts": 5, "security.account_lockout.soft_lock_duration": "15m",
+	"security.account_lockout.soft_lock_window": "15m", "security.account_lockout.hard_lock_attempts": 10,
+	"security.account_lockout.hard_lock_duration": "1h", "security.account_lockout.hard_lock_window": "1h",
+	"security.account_lockout.permanent_lock_attempts": 15, "security.account_lockout.permanent_lock_window": "24h",
+	"security.ip_block.enabled": true, "security.ip_block.escalation": true,
+	"security.ip_block.first_duration": "1h", "security.ip_block.max_duration": "168h",
 }
 
-func securitySettings() map[string]interface{} {
+func securitySettings() route.SecuritySettings {
 	settings := make(map[string]interface{}, len(securitySettingDefaults))
 	for key, fallback := range securitySettingDefaults {
 		value, exists, err := config.ReadSetting(securityStorageKey(key))
@@ -98,14 +109,22 @@ func securitySettings() map[string]interface{} {
 		}
 		settings[key] = securitySettingAPIValue(key, value, fallback)
 	}
-	return nestSecuritySettings(settings)
+	encoded, err := json.Marshal(nestSecuritySettings(settings))
+	if err != nil {
+		return route.SecuritySettings{}
+	}
+	var result route.SecuritySettings
+	if err := json.Unmarshal(encoded, &result); err != nil {
+		return route.SecuritySettings{}
+	}
+	return result
 }
 
 func securitySettingAPIValue(key string, value, fallback interface{}) interface{} {
-	if strings.HasPrefix(key, "rate_limit.") && strings.HasSuffix(key, ".window") {
+	if strings.HasPrefix(key, "limit.") && strings.HasSuffix(key, ".window") {
 		return value
 	}
-	if _, isString := fallback.(string); isString && (strings.HasSuffix(key, "_duration") || strings.HasSuffix(key, "_window") || key == "hsts.max_age") {
+	if _, isString := fallback.(string); isString && (strings.HasSuffix(key, "_duration") || strings.HasSuffix(key, "_window")) {
 		if duration, ok := value.(string); ok {
 			if parsed, err := time.ParseDuration(duration); err == nil {
 				return int64(parsed / time.Second)
@@ -153,19 +172,39 @@ func flattenSecuritySettings(value map[string]interface{}, prefix string, out ma
 }
 
 func GetSecuritySettingsAPI(w http.ResponseWriter, r *http.Request) {
-	RespondData(w, r, map[string]interface{}{"settings": securitySettings()})
+	RespondData(w, r, route.SecuritySettingsResponse{Settings: securitySettings()})
 }
 
 func PatchSecuritySettingsAPI(w http.ResponseWriter, r *http.Request) {
-	var body map[string]interface{}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	decoder.UseNumber()
-	if err := decoder.Decode(&body); err != nil || body == nil {
+	var body route.SecuritySettingsPatch
+	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
 		RespondError(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid security settings")
 		return
 	}
+	if !json.Valid(payload) {
+		RespondError(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid security settings")
+		return
+	}
+	var nested map[string]interface{}
+	valueDecoder := json.NewDecoder(bytes.NewReader(payload))
+	valueDecoder.UseNumber()
+	if err := valueDecoder.Decode(&nested); err != nil || nested == nil {
+		RespondError(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid security settings")
+		return
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil {
+		if strings.Contains(err.Error(), "unknown field") {
+			RespondError(w, r, http.StatusBadRequest, "UNKNOWN_KEY", "unknown security setting")
+		} else {
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "security setting has an invalid value")
+		}
+		return
+	}
 	flat := map[string]interface{}{}
-	flattenSecuritySettings(body, "", flat)
+	flattenSecuritySettings(nested, "", flat)
 	for key, raw := range flat {
 		fallback, allowed := securitySettingDefaults[key]
 		if !allowed {
@@ -174,15 +213,11 @@ func PatchSecuritySettingsAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		value, err := normalizeSecuritySetting(key, raw, fallback)
 		if err != nil {
-			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
+			RespondValidationError(w, r, http.StatusUnprocessableEntity, ErrInvalidInput, err)
 			return
 		}
 		if err := config.WriteSetting(securityStorageKey(key), value); err != nil {
-			InternalError(w, r, err.Error())
-			return
-		}
-		if err := persistSecuritySetting(key, value); err != nil {
-			InternalError(w, r, err.Error())
+			InternalErrorCause(w, r, "process admin security request", err)
 			return
 		}
 	}
@@ -190,14 +225,11 @@ func PatchSecuritySettingsAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func securityStorageKey(key string) string {
-	if key == "web.cors" {
-		return key
-	}
-	return "server." + key
+	return key
 }
 
 func normalizeSecuritySetting(key string, raw, fallback interface{}) (interface{}, error) {
-	if strings.HasPrefix(key, "rate_limit.") && strings.HasSuffix(key, ".window") {
+	if strings.HasPrefix(key, "limit.") && strings.HasSuffix(key, ".window") {
 		n, ok := raw.(json.Number)
 		if !ok {
 			return nil, fmt.Errorf("window must be an integer number of seconds")
@@ -208,7 +240,7 @@ func normalizeSecuritySetting(key string, raw, fallback interface{}) (interface{
 		}
 		return int(seconds), nil
 	}
-	if strings.HasSuffix(key, "_duration") || strings.HasSuffix(key, "_window") || key == "hsts.max_age" {
+	if strings.HasSuffix(key, "_duration") || strings.HasSuffix(key, "_window") {
 		n, ok := raw.(json.Number)
 		if !ok {
 			return nil, fmt.Errorf("duration must be an integer number of seconds")
@@ -233,12 +265,11 @@ func normalizeSecuritySetting(key string, raw, fallback interface{}) (interface{
 		}
 		value, err := n.Int64()
 		min, max := int64(1), int64(1000000)
-		if strings.HasPrefix(key, "rate_limit.") && strings.HasSuffix(key, ".window") {
-			max = 86400
+		if strings.HasPrefix(key, "limit.") && strings.HasSuffix(key, ".window") {
+			min, max = 1, 86400
 		}
-		if strings.HasSuffix(key, "_days") || strings.HasSuffix(key, "_count") {
-			min = 0
-			max = 36500
+		if key == "web.hsts.max_age_seconds" {
+			min, max = 0, 63072000
 		}
 		if err != nil || value < min || value > max {
 			return nil, fmt.Errorf("integer is outside the allowed range")
@@ -250,7 +281,7 @@ func normalizeSecuritySetting(key string, raw, fallback interface{}) (interface{
 			return nil, fmt.Errorf("value must be a string")
 		}
 		value = strings.TrimSpace(value)
-		if key == "admin_path" && (value == "" || len(value) > 64 || strings.ContainsAny(value, "/\\?# ")) {
+		if key == "server.admin_path" && !config.IsValidAdminPath(value) {
 			return nil, fmt.Errorf("admin_path must be a 1 to 64 character path segment")
 		}
 		if key == "web.cors" {
@@ -272,19 +303,5 @@ func normalizeSecuritySetting(key string, raw, fallback interface{}) (interface{
 		return value, nil
 	default:
 		return nil, fmt.Errorf("unsupported setting type")
-	}
-}
-
-func persistSecuritySetting(key string, value interface{}) error {
-	settings := &model.SettingsModel{Store: database.GetServerStore()}
-	switch v := value.(type) {
-	case bool:
-		return settings.SetBool(securityStorageKey(key), v)
-	case int:
-		return settings.SetInt(securityStorageKey(key), v)
-	case string:
-		return settings.SetString(securityStorageKey(key), v)
-	default:
-		return fmt.Errorf("unsupported setting value for %s", strconv.Quote(key))
 	}
 }

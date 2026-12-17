@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,14 +29,17 @@ func (cm *ClusterManager) SyncSecrets() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := database.ExecContext(ctx, cm.db, database.TimeoutWrite, `CREATE TABLE IF NOT EXISTS secrets (key VARCHAR(512) PRIMARY KEY, value_enc TEXT NOT NULL, version BIGINT NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_by VARCHAR(255) NOT NULL)`); err != nil {
+	if _, err := database.ExecContext(ctx, cm.db, database.TimeoutWrite, `CREATE TABLE IF NOT EXISTS srv_secrets (key VARCHAR(512) PRIMARY KEY, value_enc TEXT NOT NULL, version BIGINT NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_by VARCHAR(255) NOT NULL)`); err != nil {
 		return err
+	}
+	if _, err := database.ExecContext(ctx, cm.db, database.TimeoutWrite, `INSERT INTO srv_secrets (key,value_enc,version,updated_at,updated_by) SELECT oldrow.key,oldrow.value_enc,oldrow.version,oldrow.updated_at,oldrow.updated_by FROM secrets oldrow WHERE NOT EXISTS (SELECT 1 FROM srv_secrets newrow WHERE newrow.key=oldrow.key)`); err != nil && !legacySecretsTableMissing(err) {
+		return fmt.Errorf("migrate legacy cluster secrets: %w", err)
 	}
 	local, err := config.ReadClusterSharedSecrets()
 	if err != nil {
 		return err
 	}
-	rows, err := database.QueryContext(ctx, cm.db, database.TimeoutSimpleSelect, `SELECT key, value_enc, version FROM secrets ORDER BY key`)
+	rows, err := database.QueryContext(ctx, cm.db, database.TimeoutSimpleSelect, `SELECT key, value_enc, version FROM srv_secrets ORDER BY key`)
 	if err != nil {
 		return err
 	}
@@ -72,7 +76,12 @@ func (cm *ClusterManager) SyncSecrets() error {
 		return nil
 	}
 	key := ""
-	if cfg := config.GetGlobalConfig(); cfg != nil {
+	cfg := config.GetGlobalConfig()
+	if cfg != nil {
+		if err := cm.syncEncryptionKeyRotation(ctx, remote, cfg); err != nil {
+			return err
+		}
+		cfg = config.GetGlobalConfig()
 		key = cfg.Server.Security.EncryptionKey
 	}
 	if key == "" {
@@ -156,6 +165,62 @@ func (cm *ClusterManager) SyncSecrets() error {
 	return nil
 }
 
+func (cm *ClusterManager) syncEncryptionKeyRotation(ctx context.Context, remote map[string]sharedSecretRow, cfg *config.AppConfig) error {
+	const rotationKey = "security.encryption_key_rotation"
+	row, exists := remote[rotationKey]
+	if !exists {
+		return nil
+	}
+	delete(remote, rotationKey)
+	if cfg.Server.Security.EncryptionKeyVersion < int(row.version) {
+		body, ok := strings.CutPrefix(row.value, "enc:v1:")
+		if !ok {
+			return fmt.Errorf("cluster encryption rotation has unsupported ciphertext format")
+		}
+		plain, err := util.DecryptAtRest(cfg.Server.Security.EncryptionKey, body)
+		if err != nil {
+			return fmt.Errorf("decrypt pending cluster encryption key: %w", err)
+		}
+		var nextKey string
+		if err := json.Unmarshal([]byte(plain), &nextKey); err != nil {
+			return fmt.Errorf("decode pending cluster encryption key: %w", err)
+		}
+		decoded, err := base64.StdEncoding.DecodeString(nextKey)
+		if err != nil || len(decoded) != 32 {
+			return fmt.Errorf("pending cluster encryption key is invalid")
+		}
+		if err := config.StageEncryptionKeyRotation(nextKey, int(row.version)); err != nil {
+			return err
+		}
+		if err := config.PromoteStagedEncryptionKeyRotation(); err != nil {
+			return err
+		}
+		updated, err := config.LoadConfig()
+		if err != nil {
+			return err
+		}
+		config.SetGlobalConfig(updated)
+		cfg = updated
+	}
+	if cm.IsPrimary() && cfg.Server.Security.EncryptionKeyVersion >= int(row.version) {
+		var total, lagging int
+		if err := database.QueryRowContext(ctx, cm.db, database.TimeoutSimpleSelect, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN status <> 'offline' AND server_security_encryption_key_version < ? THEN 1 ELSE 0 END), 0) FROM server_nodes`, row.version).Scan(&total, &lagging); err != nil {
+			return err
+		}
+		if total > 0 && lagging == 0 {
+			if _, err := database.ExecContext(ctx, cm.db, database.TimeoutWrite, `DELETE FROM srv_secrets WHERE key = ? AND version = ?`, rotationKey, row.version); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func legacySecretsTableMissing(err error) bool {
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "no such table: secrets") || strings.Contains(message, "invalid object name 'secrets'") || strings.Contains(message, "relation \"secrets\" does not exist") || (strings.Contains(message, "table '") && strings.Contains(message, "secrets' doesn't exist"))
+}
+
 func jsonValuesEqual(value any, encoded []byte) bool {
 	local, err := json.Marshal(value)
 	return err == nil && string(local) == string(encoded)
@@ -166,7 +231,7 @@ func loadClusterSecrets(ctx context.Context, db *database.Store) (result map[str
 	if cfg == nil || cfg.Server.Security.EncryptionKey == "" {
 		return nil, fmt.Errorf("server.security.encryption_key is required for cluster secrets")
 	}
-	rows, err := database.QueryContext(ctx, db, database.TimeoutSimpleSelect, `SELECT key, value_enc FROM secrets ORDER BY key`)
+	rows, err := database.QueryContext(ctx, db, database.TimeoutSimpleSelect, `SELECT key, value_enc FROM srv_secrets ORDER BY key`)
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +245,9 @@ func loadClusterSecrets(ctx context.Context, db *database.Store) (result map[str
 		var key, stored string
 		if err := rows.Scan(&key, &stored); err != nil {
 			return nil, err
+		}
+		if key == "security.encryption_key_rotation" {
+			continue
 		}
 		body, ok := strings.CutPrefix(stored, "enc:v1:")
 		if !ok {
@@ -227,7 +295,7 @@ func (cm *ClusterManager) writeClusterSecret(ctx context.Context, key string, va
 	if err != nil {
 		return err
 	}
-	result, err := database.ExecContext(ctx, cm.db, database.TimeoutWrite, `INSERT INTO secrets (key,value_enc,version,updated_at,updated_by) VALUES (?,?,?,CURRENT_TIMESTAMP,?) ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc, version=excluded.version, updated_at=CURRENT_TIMESTAMP, updated_by=excluded.updated_by WHERE excluded.version > secrets.version`, key, "enc:v1:"+sealed, version, cm.nodeID)
+	result, err := database.ExecContext(ctx, cm.db, database.TimeoutWrite, `INSERT INTO srv_secrets (key,value_enc,version,updated_at,updated_by) VALUES (?,?,?,CURRENT_TIMESTAMP,?) ON CONFLICT(key) DO UPDATE SET value_enc=excluded.value_enc, version=excluded.version, updated_at=CURRENT_TIMESTAMP, updated_by=excluded.updated_by WHERE excluded.version > srv_secrets.version`, key, "enc:v1:"+sealed, version, cm.nodeID)
 	if err != nil {
 		return err
 	}

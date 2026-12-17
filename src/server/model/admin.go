@@ -1,4 +1,4 @@
-// Package models provides data models per TEMPLATE.md PART 22
+// Package models provides data models per AI.md requirements
 package model
 
 import (
@@ -19,10 +19,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/secret"
+	"github.com/webappsgo/wthr/src/util"
 	"golang.org/x/crypto/argon2"
 )
 
-// Argon2id parameters per TEMPLATE.md PART 0
+// Argon2id parameters per AI.md requirements
 // CRITICAL: NEVER use bcrypt - MUST use Argon2id with these exact parameters
 const (
 	argon2Time = 3
@@ -34,8 +35,8 @@ const (
 )
 
 // Admin represents a server administrator (stored in server.db)
-// Per TEMPLATE.md PART 22: Admins MUST be in server.db, NOT users.db
-// AI.md PART 11: API tokens stored as SHA-256 hash, never plaintext
+// Per AI.md requirements: Admins MUST be in server.db, NOT users.db
+// AI.md requirements: API tokens stored as SHA-256 hash, never plaintext
 type Admin struct {
 	ID                        int64      `json:"id"`
 	Username                  string     `json:"username"`
@@ -56,17 +57,19 @@ type Admin struct {
 }
 
 // AdminSession represents an active admin session
-// Per TEMPLATE.md PART 22: Secure session management required
+// Per AI.md requirements: Secure session management required
 type AdminSession struct {
-	ID         string    `json:"id"`
-	AdminID    int64     `json:"admin_id"`
-	SessionID  string    `json:"-"`
-	IPAddress  string    `json:"ip_address"`
-	UserAgent  string    `json:"user_agent"`
-	CreatedAt  time.Time `json:"created_at"`
-	ExpiresAt  time.Time `json:"expires_at"`
-	LastUsedAt time.Time `json:"last_used_at"`
-	Source     string    `json:"source"`
+	ID         string                 `json:"id"`
+	AdminID    int64                  `json:"admin_id"`
+	SessionID  string                 `json:"-"`
+	IPAddress  string                 `json:"ip_address"`
+	UserAgent  string                 `json:"user_agent"`
+	CreatedAt  time.Time              `json:"created_at"`
+	ExpiresAt  time.Time              `json:"expires_at"`
+	LastUsedAt time.Time              `json:"last_used_at"`
+	Source     string                 `json:"source"`
+	AuthMethod string                 `json:"auth_method"`
+	Data       map[string]interface{} `json:"-"`
 }
 
 // GenerateAdminSessionToken creates a high-entropy admin cookie token with
@@ -111,21 +114,21 @@ type AdminNotification struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// AdminInvite represents an admin invitation
-// TEMPLATE.md PART 22: 15-minute invite tokens REQUIRED
+// AdminInvite represents an anonymous Server Admin invitation.
 type AdminInvite struct {
-	ID           int64     `json:"id"`
-	Token        string    `json:"token"`
-	InvitedEmail string    `json:"invited_email"`
-	InvitedBy    int64     `json:"invited_by"`
-	CreatedAt    time.Time `json:"created_at"`
-	// MUST be 15 minutes from creation
+	ID        int64      `json:"id"`
+	Token     string     `json:"-"`
+	InvitedBy int64      `json:"invited_by"`
+	CreatedAt time.Time  `json:"created_at"`
 	ExpiresAt time.Time  `json:"expires_at"`
 	UsedBy    *int64     `json:"used_by,omitempty"`
 	UsedAt    *time.Time `json:"used_at,omitempty"`
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	UseCount  int        `json:"use_count"`
+	MaxUses   int        `json:"max_uses"`
 }
 
-// HashPassword hashes a password using Argon2id per TEMPLATE.md PART 0
+// HashPassword hashes a password using Argon2id per AI.md requirements
 // CRITICAL: NEVER use bcrypt - MUST use Argon2id with exact parameters
 // Returns hash in PHC string format: $argon2id$v=19$m=65536,t=3,p=4$salt$hash
 func HashPassword(password string) (string, error) {
@@ -135,7 +138,7 @@ func HashPassword(password string) (string, error) {
 		return "", fmt.Errorf("failed to generate salt: %w", err)
 	}
 
-	// Generate Argon2id hash with TEMPLATE.md PART 0 parameters
+	// Generate Argon2id hash with AI.md requirements parameters
 	hash := argon2.IDKey([]byte(password), salt, argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
 
 	// Encode to PHC format for storage
@@ -156,7 +159,7 @@ func VerifyPassword(password, hash string) (bool, error) {
 	}
 
 	if parts[1] != "argon2id" {
-		return false, fmt.Errorf("unsupported algorithm: %s (TEMPLATE.md requires argon2id)", parts[1])
+		return false, fmt.Errorf("unsupported algorithm: %s (password hashes require argon2id)", parts[1])
 	}
 
 	// Parse parameters: m=memory,t=time,p=threads
@@ -200,7 +203,7 @@ func GenerateSecureToken(length int) (string, error) {
 }
 
 // GenerateAPIToken generates a new admin API token with adm_ prefix
-// AI.md PART 11: Format is adm_{32_alphanumeric}
+// AI.md requirements: Format is adm_{32_alphanumeric}
 func GenerateAPIToken() (string, error) {
 	bytes := make([]byte, 16)
 	if _, err := rand.Read(bytes); err != nil {
@@ -209,13 +212,13 @@ func GenerateAPIToken() (string, error) {
 	return "adm_" + hex.EncodeToString(bytes), nil
 }
 
-// HashAPIToken creates SHA-256 hash of API token per AI.md PART 11
+// HashAPIToken creates SHA-256 hash of API token per AI.md requirements
 func HashAPIToken(token string) string {
 	hash := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(hash[:])
 }
 
-// GetAPITokenPrefix returns first 8 chars for display per AI.md PART 11
+// GetAPITokenPrefix returns first 8 chars for display per AI.md requirements
 func GetAPITokenPrefix(token string) string {
 	if len(token) < 8 {
 		return token
@@ -228,7 +231,7 @@ func GenerateInviteToken() (string, error) {
 	return GenerateSecureToken(32)
 }
 
-// IsExpired checks if an invite has expired (15-minute window per TEMPLATE.md PART 22)
+// IsExpired checks if an invite has expired (15-minute window per AI.md requirements)
 func (i *AdminInvite) IsExpired() bool {
 	return time.Now().After(i.ExpiresAt)
 }
@@ -269,7 +272,7 @@ func (m *AdminModel) getDB() *database.Store {
 }
 
 // GetAll returns all admins (with privacy: no passwords, minimal info)
-// TEMPLATE.md PART 22: Admin privacy - can't see other admin details
+// AI.md requirements: Admin privacy - can't see other admin details
 func (m *AdminModel) GetAll() ([]Admin, error) {
 	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
 		SELECT id, username, email, is_super_admin, is_active, created_at, updated_at, last_login_at
@@ -430,7 +433,7 @@ func (m *AdminModel) GetByEmail(email string) (*Admin, error) {
 }
 
 // GetByAPIToken retrieves an admin by API token using SHA-256 hash lookup
-// AI.md PART 11: Query by hash, never store or query plaintext
+// AI.md requirements: Query by hash, never store or query plaintext
 func (m *AdminModel) GetByAPIToken(token string) (*Admin, error) {
 	// Hash the provided token to look up
 	tokenHash := HashAPIToken(token)
@@ -508,7 +511,7 @@ func (m *AdminModel) QueueAPITokenLastUsed(tokenID int64) error {
 }
 
 // GetCount returns the total number of admins
-// TEMPLATE.md Part 31: Admins can see count but not details of others
+// AI.md requirements: Admins can see count but not details of others
 func (m *AdminModel) GetCount() (int, error) {
 	var count int
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
@@ -523,10 +526,13 @@ func (m *AdminModel) GetCount() (int, error) {
 }
 
 // CreateAdminAccount creates a new admin account with Argon2id password hashing
-// Per TEMPLATE.md PART 22: Admin accounts stored in server.db
-// AI.md PART 11: API tokens stored as SHA-256 hash, never plaintext
+// Per AI.md requirements: Admin accounts stored in server.db
+// AI.md requirements: API tokens stored as SHA-256 hash, never plaintext
 func (m *AdminModel) CreateAdminAccount(username, email, password string, isSuperAdmin bool) (*Admin, error) {
-	// Hash password using Argon2id (TEMPLATE.md PART 0 requirement)
+	if err := ValidatePassword(password); err != nil {
+		return nil, err
+	}
+	// Hash password using Argon2id (AI.md requirements requirement)
 	passwordHash, err := HashPassword(password)
 	if err != nil {
 		return nil, fmt.Errorf("failed to hash password: %w", err)
@@ -552,15 +558,18 @@ func (m *AdminModel) CreateAdminAccount(username, email, password string, isSupe
 	tokenLast4 := GetTokenLast4(apiToken)
 	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
 		result, err := tx.Exec(`
-			INSERT INTO admins (username, email, password_hash, is_super_admin, is_active, created_at, updated_at)
-			VALUES (?, ?, ?, ?, 1, ?, ?)
-		`, username, email, passwordHash, isSuperAdmin, sqlTimestamp(now), sqlTimestamp(now))
+			INSERT INTO admins (username, email, password_hash, password_changed_at, is_super_admin, is_active, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+		`, username, email, passwordHash, sqlTimestamp(now), isSuperAdmin, sqlTimestamp(now), sqlTimestamp(now))
 		if err != nil {
 			return fmt.Errorf("failed to create admin: %w", err)
 		}
 		id, err = result.LastInsertId()
 		if err != nil {
 			return fmt.Errorf("failed to get admin ID: %w", err)
+		}
+		if err := RecordPasswordHistory(tx, "admin", id, passwordHash, now); err != nil {
+			return err
 		}
 		// Create default preferences in the same transaction as the admin row.
 		// admin_preferences stores preferences as one JSON blob.
@@ -582,7 +591,7 @@ func (m *AdminModel) CreateAdminAccount(username, email, password string, isSupe
 			INSERT INTO admin_preferences
 				(admin_id, theme, font_size, reduce_motion, date_format, time_format,
 				 notifications, preferences, created_at, updated_at)
-			VALUES (?, 'dark', 'medium', 0, 'YYYY-MM-DD', '24h', '{}', ?, ?, ?)
+			VALUES (?, 'dark', 'medium', 0, 'auto', 'auto', '{}', ?, ?, ?)
 		`, id, string(defaultPrefs), sqlTimestamp(now), sqlTimestamp(now)); err != nil {
 			return fmt.Errorf("failed to create admin preferences: %w", err)
 		}
@@ -633,25 +642,41 @@ func (m *AdminModel) UpdateAdminAccount(id int64, username, email string, opts .
 }
 
 // UpdatePassword updates an admin's password using Argon2id
-// Per TEMPLATE.md PART 0: MUST use Argon2id for password hashing
+// Per AI.md requirements: MUST use Argon2id for password hashing
 func (m *AdminModel) UpdatePassword(id int64, newPassword string) error {
-	// Hash with Argon2id (TEMPLATE.md PART 0 requirement)
-	passwordHash, err := HashPassword(newPassword)
+	if id <= 0 {
+		return errors.New("invalid admin ID")
+	}
+	now := time.Now().UTC()
+	var passwordHash string
+	err := database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
+		var currentHash string
+		if err := tx.QueryRow(`SELECT password_hash FROM admins WHERE id = ?`, id).Scan(&currentHash); err != nil {
+			return fmt.Errorf("load admin password: %w", err)
+		}
+		if err := ValidateNewPasswordTx(tx, "admin", id, newPassword, currentHash); err != nil {
+			return err
+		}
+		var err error
+		passwordHash, err = HashPassword(newPassword)
+		if err != nil {
+			return fmt.Errorf("failed to hash password: %w", err)
+		}
+		result, err := tx.Exec(`UPDATE admins SET password_hash = ?, password_changed_at = ?, must_change_password = 0, updated_at = ? WHERE id = ?`, passwordHash, sqlTimestamp(now), sqlTimestamp(now), id)
+		if err != nil {
+			return fmt.Errorf("failed to update password: %w", err)
+		}
+		changed, err := result.RowsAffected()
+		if err != nil || changed != 1 {
+			return fmt.Errorf("admin account not found")
+		}
+		return RecordPasswordHistory(tx, "admin", id, passwordHash, now)
+	})
 	if err != nil {
-		return fmt.Errorf("failed to hash password: %w", err)
+		return err
 	}
 
-	_, err = database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		UPDATE admins
-		SET password_hash = ?, updated_at = ?
-		WHERE id = ?
-	`, passwordHash, sqlTimestamp(time.Now()), id)
-
-	if err != nil {
-		return fmt.Errorf("failed to update password: %w", err)
-	}
-
-	// AI.md PART 11: csrf_token_secret is rotated on every admin password change, so a CSRF
+	// AI.md requirements: csrf_token_secret is rotated on every admin password change, so a CSRF
 	// token issued before the change stops verifying
 	if store := secret.Default(); store != nil {
 		if rotateErr := store.Rotate(secret.CSRFTokenSecret, secret.RotateOptions{}); rotateErr != nil {
@@ -711,7 +736,7 @@ func (m *AdminModel) StoreDefaultAPIToken(adminID int64, apiToken string) error 
 }
 
 // RegenerateAPIToken generates a new API token for an admin
-// AI.md PART 11: Store SHA-256 hash, return full token only once
+// AI.md requirements: Store SHA-256 hash, return full token only once
 func (m *AdminModel) RegenerateAPIToken(id int64) (string, error) {
 	apiToken, err := GenerateAPIToken()
 	if err != nil {
@@ -774,7 +799,7 @@ func (m *AdminModel) RevokeAPIToken(id int64) error {
 }
 
 // DeleteAdminAccount removes an admin account
-// Per TEMPLATE.md PART 22: Cannot delete the last super admin
+// Per AI.md requirements: Cannot delete the last super admin
 func (m *AdminModel) DeleteAdminAccount(id int64) error {
 	usersStore := m.getDB()
 	err := database.WithTransaction(context.Background(), usersStore, func(tx *sql.Tx) error {
@@ -819,7 +844,7 @@ func (m *AdminModel) UpdateLastLogin(id int64) error {
 }
 
 // VerifyCredentials verifies username/password and returns admin if valid
-// Per TEMPLATE.md PART 0: Uses Argon2id for password verification
+// Per AI.md requirements: Uses Argon2id for password verification
 func (m *AdminModel) VerifyCredentials(username, password string) (*Admin, error) {
 	// Get admin by username (could also be email)
 	admin, err := m.GetByEmail(username)
@@ -886,7 +911,7 @@ type AdminInviteModel struct {
 }
 
 // getDB returns the users.db handle this model was constructed with. The only
-// table AdminInviteModel touches (admin_invites) is declared in
+// table AdminInviteModel touches (invites) is declared in
 // database.UsersSchema, so the injected handle is the correct database for
 // every query below.
 // Fallback: when the injected handle is nil (unit tests, or construction
@@ -904,48 +929,125 @@ func (m *AdminInviteModel) getDB() *database.Store {
 	return database.GetUsersStore()
 }
 
-// CreateInvite creates a new admin invite token.
-func (m *AdminInviteModel) CreateInvite(email string, invitedBy int64, expiresIn time.Duration) (*AdminInvite, error) {
-	// Generate secure invite token
+// CreateAnonymousInvite creates an admin invite without recipient identity.
+func (m *AdminInviteModel) CreateAnonymousInvite(invitedBy int64, expiresAt time.Time, maxUses int) (*AdminInvite, error) {
+	if invitedBy <= 0 || !expiresAt.After(time.Now()) || maxUses < 0 || maxUses > 100 {
+		return nil, fmt.Errorf("invalid admin invite settings")
+	}
 	token, err := GenerateInviteToken()
 	if err != nil {
-		return nil, fmt.Errorf("failed to generate invite token: %w", err)
+		return nil, fmt.Errorf("generate admin invite token: %w", err)
 	}
-
-	if expiresIn <= 0 {
-		return nil, fmt.Errorf("invite expiration must be greater than zero")
-	}
-
-	expiresAt := time.Now().Add(expiresIn)
-
-	tokenHash := HashAPIToken(token)
-
-	// Bind expires_at as canonical UTC text (the same layout CURRENT_TIMESTAMP
-	// emits). Binding a raw time.Time makes the SQLite driver serialize it as
-	// time.Time.String() in the host's LOCAL zone, which no reader can compare
-	// against a UTC instant without guessing the writer's offset.
+	now := time.Now().UTC()
+	expiresAt = expiresAt.UTC()
 	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		INSERT INTO admin_invites (token, invited_email, invited_by, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, tokenHash, email, invitedBy, sqlTimestamp(time.Now()), sqlTimestamp(expiresAt))
-
+		INSERT INTO invites (kind, code_hash, role, max_uses, use_count, status, created_by, created_at, expires_at)
+		VALUES ('server_admin', ?, 'admin', ?, 0, 'active', ?, ?, ?)
+	`, HashAPIToken(token), maxUses, invitedBy, sqlTimestamp(now), sqlTimestamp(expiresAt))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create invite: %w", err)
+		return nil, fmt.Errorf("create anonymous admin invite: %w", err)
 	}
-
 	id, err := result.LastInsertId()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get invite ID: %w", err)
+		return nil, fmt.Errorf("read anonymous admin invite id: %w", err)
 	}
-
 	return &AdminInvite{
-		ID:           id,
-		Token:        token,
-		InvitedEmail: email,
-		InvitedBy:    invitedBy,
-		CreatedAt:    time.Now(),
-		ExpiresAt:    expiresAt,
+		ID:        id,
+		Token:     token,
+		InvitedBy: invitedBy,
+		CreatedAt: now,
+		ExpiresAt: expiresAt,
+		UseCount:  0,
+		MaxUses:   maxUses,
 	}, nil
+}
+
+// CompleteAnonymousInvite creates an admin and consumes one invite use atomically.
+func (m *AdminInviteModel) CompleteAnonymousInvite(token, username, email, password string) (*Admin, error) {
+	token = strings.TrimSpace(token)
+	username = util.NormalizeUsername(username)
+	email = util.NormalizeEmail(email)
+	if token == "" || util.ValidateAdminUsername(username) != nil || util.ValidateEmail(email) != nil {
+		return nil, fmt.Errorf("invalid invite details")
+	}
+	if err := ValidatePassword(password); err != nil {
+		return nil, err
+	}
+	passwordHash, err := HashPassword(password)
+	if err != nil {
+		return nil, fmt.Errorf("hash invited admin password: %w", err)
+	}
+	now := time.Now().UTC()
+	var adminID int64
+	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
+		var expiresAt, usedAt, revokedAt interface{}
+		var useCount, maxUses int
+		if err := tx.QueryRow(`
+			SELECT expires_at, used_at, revoked_at, use_count, max_uses
+			FROM invites WHERE kind = 'server_admin' AND code_hash = ?
+		`, HashAPIToken(token)).Scan(&expiresAt, &usedAt, &revokedAt, &useCount, &maxUses); err != nil {
+			return fmt.Errorf("invalid invite")
+		}
+		expires, ok := parseStoredTimestamp(expiresAt)
+		if !ok || !now.Before(expires) || usedAt != nil || revokedAt != nil || maxUses < 0 || maxUses > 0 && useCount >= maxUses {
+			return fmt.Errorf("invalid invite")
+		}
+		result, err := tx.Exec(`
+			INSERT INTO admins (username, email, email_verified, password_hash, password_changed_at, is_super_admin, is_active, created_at, updated_at)
+			VALUES (?, ?, 1, ?, ?, 0, 1, ?, ?)
+		`, username, email, passwordHash, sqlTimestamp(now), sqlTimestamp(now), sqlTimestamp(now))
+		if err != nil {
+			return fmt.Errorf("create invited admin: %w", err)
+		}
+		adminID, err = result.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("read invited admin id: %w", err)
+		}
+		if err := RecordPasswordHistory(tx, "admin", adminID, passwordHash, now); err != nil {
+			return err
+		}
+		preferences, err := json.Marshal(AdminPreferences{
+			AdminID:              adminID,
+			Theme:                "dark",
+			Language:             "en",
+			Timezone:             "UTC",
+			NotificationsEnabled: true,
+			EmailNotifications:   true,
+		})
+		if err != nil {
+			return fmt.Errorf("encode invited admin preferences: %w", err)
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO admin_preferences
+				(admin_id, theme, font_size, reduce_motion, date_format, time_format,
+				 notifications, preferences, created_at, updated_at)
+			VALUES (?, 'dark', 'medium', 0, 'YYYY-MM-DD', '24h', '{}', ?, ?, ?)
+		`, adminID, string(preferences), sqlTimestamp(now), sqlTimestamp(now)); err != nil {
+			return fmt.Errorf("create invited admin preferences: %w", err)
+		}
+		consumedAt := sqlTimestamp(now)
+		result, err = tx.Exec(`
+			UPDATE invites
+			SET use_count = use_count + 1,
+			    used_by = ?,
+			    used_at = CASE WHEN max_uses > 0 AND use_count + 1 >= max_uses THEN ? ELSE used_at END,
+			    status = CASE WHEN max_uses > 0 AND use_count + 1 >= max_uses THEN 'used' ELSE status END
+			WHERE kind = 'server_admin' AND code_hash = ? AND used_at IS NULL AND revoked_at IS NULL
+			  AND (max_uses = 0 OR use_count < max_uses)
+		`, adminID, consumedAt, HashAPIToken(token))
+		if err != nil {
+			return fmt.Errorf("consume admin invite: %w", err)
+		}
+		changed, err := result.RowsAffected()
+		if err != nil || changed != 1 {
+			return fmt.Errorf("invalid invite")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return (&AdminModel{Store: m.getDB()}).GetByID(adminID)
 }
 
 // GetInvite retrieves an invite by token
@@ -958,24 +1060,23 @@ func (m *AdminInviteModel) GetInvite(token string) (*AdminInvite, error) {
 	// time.Time: rows written before timestamps were normalized still hold the
 	// driver's local-zone time.Time.String() layout, which a direct scan
 	// rejects outright.
-	var storedCreatedAt, storedExpiresAt, storedUsedAt interface{}
+	var storedCreatedAt, storedExpiresAt, storedUsedAt, storedRevokedAt interface{}
 
-	// admin_invites has no "id" column (PK is token); use the
-	// implicit SQLite rowid, matching the value CreateInvite already
-	// returns via LastInsertId().
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT rowid, token, invited_email, invited_by, created_at, expires_at, used_by, used_at
-		FROM admin_invites
-		WHERE token = ?
+		SELECT id, code_hash, created_by, created_at, expires_at, used_by, used_at, revoked_at, use_count, max_uses
+		FROM invites
+		WHERE kind = 'server_admin' AND code_hash = ?
 	`, HashAPIToken(token)).Scan(
 		&invite.ID,
 		&invite.Token,
-		&invite.InvitedEmail,
 		&invite.InvitedBy,
 		&storedCreatedAt,
 		&storedExpiresAt,
 		&usedBy,
 		&storedUsedAt,
+		&storedRevokedAt,
+		&invite.UseCount,
+		&invite.MaxUses,
 	)
 
 	if err == sql.ErrNoRows {
@@ -1000,107 +1101,123 @@ func (m *AdminInviteModel) GetInvite(token string) (*AdminInvite, error) {
 	if parsed, ok := parseStoredTimestamp(storedUsedAt); ok {
 		invite.UsedAt = &parsed
 	}
+	if parsed, ok := parseStoredTimestamp(storedRevokedAt); ok {
+		invite.RevokedAt = &parsed
+	}
 
 	return &invite, nil
 }
 
-// MarkInviteUsed marks an invite as used
-func (m *AdminInviteModel) MarkInviteUsed(token string, usedBy int64) error {
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		UPDATE admin_invites
-		SET used_by = ?, used_at = ?
-		WHERE token = ?
-	`, usedBy, sqlTimestamp(time.Now()), HashAPIToken(token))
-
-	if err != nil {
-		return fmt.Errorf("failed to mark invite as used: %w", err)
-	}
-
-	return nil
-}
-
-// DeleteExpiredInvites removes expired and used invites (cleanup)
-// Per TEMPLATE.md PART 22: Clean up expired invites regularly
+// DeleteExpiredInvites marks expired invitations while preserving shared
+// invite history.
 func (m *AdminInviteModel) DeleteExpiredInvites() error {
-	// Used invites carry no timestamp comparison, so they can go in one
-	// statement.
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutBulk, `
-		DELETE FROM admin_invites WHERE used_at IS NOT NULL
-	`)
-
+	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect,
+		`SELECT id, expires_at FROM invites WHERE kind = 'server_admin' AND status = 'active'`)
 	if err != nil {
-		return fmt.Errorf("failed to delete used invites: %w", err)
+		return fmt.Errorf("failed to query admin invite expirations: %w", err)
 	}
-
-	// Expiry is decided in Go against a UTC cutoff rather than by SQLite's
-	// datetime('now'): expires_at may still hold a local-zone value written by
-	// an older build, and datetime() returns NULL for that layout, so the SQL
-	// comparison silently never matched those rows.
-	if _, err := deleteRowsWithTimestampBefore(m.getDB(), "admin_invites", "rowid", "expires_at", time.Now().UTC(), false); err != nil {
-		return fmt.Errorf("failed to delete expired invites: %w", err)
+	var expiredIDs []int64
+	now := time.Now().UTC()
+	for rows.Next() {
+		var id int64
+		var storedExpiry interface{}
+		if err := rows.Scan(&id, &storedExpiry); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("failed to scan admin invite expiry: %w", err)
+		}
+		if expiresAt, ok := parseStoredTimestamp(storedExpiry); ok && !expiresAt.After(now) {
+			expiredIDs = append(expiredIDs, id)
+		}
 	}
-
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("failed to read admin invite expirations: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close admin invite expirations: %w", err)
+	}
+	for _, id := range expiredIDs {
+		if _, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite,
+			`UPDATE invites SET status = 'expired' WHERE id = ? AND kind = 'server_admin' AND status = 'active'`, id); err != nil {
+			return fmt.Errorf("failed to mark admin invite expired: %w", err)
+		}
+	}
 	return nil
 }
 
-// GetPendingInvites returns all pending (unused, not expired) invites
-func (m *AdminInviteModel) GetPendingInvites() (invites []AdminInvite, retErr error) {
-	// admin_invites has no "id" column (PK is token); use the
-	// implicit SQLite rowid, matching GetInvite.
-	// The unexpired test is applied in Go, not as SQL, for the reason described
-	// in DeleteExpiredInvites: datetime(expires_at) evaluates to NULL for a
-	// local-zone value and compares in the wrong direction for any value whose
-	// text ordering disagrees with its true instant.
+// ListOwnedInvites returns invitation metadata for the creating admin only.
+func (m *AdminInviteModel) ListOwnedInvites(ownerID int64) (invites []AdminInvite, retErr error) {
+	if ownerID <= 0 {
+		return nil, fmt.Errorf("invalid invite owner")
+	}
+	if err := m.DeleteExpiredInvites(); err != nil {
+		return nil, err
+	}
 	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT rowid, token, invited_email, invited_by, created_at, expires_at
-		FROM admin_invites
-		WHERE used_at IS NULL AND expires_at IS NOT NULL
-		ORDER BY created_at DESC
-	`)
-
+		SELECT id, created_by, created_at, expires_at, used_at, revoked_at, use_count, max_uses
+		FROM invites WHERE kind = 'server_admin' AND created_by = ? ORDER BY created_at DESC
+	`, ownerID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query pending invites: %w", err)
+		return nil, fmt.Errorf("list owned admin invites: %w", err)
 	}
 	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
-
-	now := time.Now().UTC()
-
+	invites = make([]AdminInvite, 0)
 	for rows.Next() {
 		var invite AdminInvite
-		var storedCreatedAt, storedExpiresAt interface{}
-		err := rows.Scan(
-			&invite.ID,
-			&invite.Token,
-			&invite.InvitedEmail,
-			&invite.InvitedBy,
-			&storedCreatedAt,
-			&storedExpiresAt,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("failed to scan invite: %w", err)
+		var createdAt, expiresAt, usedAt, revokedAt interface{}
+		if err := rows.Scan(&invite.ID, &invite.InvitedBy, &createdAt, &expiresAt, &usedAt, &revokedAt, &invite.UseCount, &invite.MaxUses); err != nil {
+			return nil, fmt.Errorf("scan owned admin invite: %w", err)
 		}
-
-		expiresAt, ok := parseStoredTimestamp(storedExpiresAt)
-		if !ok || !expiresAt.After(now) {
-			continue
+		invite.CreatedAt, _ = parseStoredTimestamp(createdAt)
+		invite.ExpiresAt, _ = parseStoredTimestamp(expiresAt)
+		if parsed, ok := parseStoredTimestamp(usedAt); ok {
+			invite.UsedAt = &parsed
 		}
-		invite.ExpiresAt = expiresAt
-
-		if parsed, ok := parseStoredTimestamp(storedCreatedAt); ok {
-			invite.CreatedAt = parsed
+		if parsed, ok := parseStoredTimestamp(revokedAt); ok {
+			invite.RevokedAt = &parsed
 		}
-
 		invites = append(invites, invite)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("failed to iterate pending invites: %w", err)
+		return nil, fmt.Errorf("read owned admin invites: %w", err)
 	}
-
 	return invites, nil
 }
 
+// RevokeOwnedInvite invalidates one invitation owned by the given admin.
+func (m *AdminInviteModel) RevokeOwnedInvite(ownerID, inviteID int64) (bool, error) {
+	if ownerID <= 0 || inviteID <= 0 {
+		return false, nil
+	}
+	now := sqlTimestamp(time.Now().UTC())
+	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
+		UPDATE invites SET revoked_at = ?, status = 'revoked'
+		WHERE id = ? AND kind = 'server_admin' AND created_by = ? AND used_at IS NULL AND revoked_at IS NULL
+	`, now, inviteID, ownerID)
+	if err != nil {
+		return false, fmt.Errorf("revoke owned admin invite: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("read revoked admin invite result: %w", err)
+	}
+	if changed == 1 {
+		return true, nil
+	}
+	var exists int
+	err = database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect,
+		`SELECT 1 FROM invites WHERE id = ? AND kind = 'server_admin' AND created_by = ?`, inviteID, ownerID).Scan(&exists)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check owned admin invite: %w", err)
+	}
+	return true, nil
+}
+
 // AdminSessionModel handles admin session operations
-// Per TEMPLATE.md PART 22: Secure session management required
+// Per AI.md requirements: Secure session management required
 type AdminSessionModel struct {
 	Store  *database.Store
 	testDB *sql.DB
@@ -1127,11 +1244,19 @@ func (m *AdminSessionModel) getDB() *database.Store {
 
 // CreateSession creates a new admin session
 func (m *AdminSessionModel) CreateSession(adminID int64, ipAddress, userAgent string, duration time.Duration) (*AdminSession, error) {
-	return m.CreateSessionWithSource(adminID, ipAddress, userAgent, duration, "local")
+	return m.CreateSessionWithAuthMethod(adminID, ipAddress, userAgent, duration, "local", "password")
 }
 
 // CreateSessionWithSource creates an admin session tied to its identity provider.
 func (m *AdminSessionModel) CreateSessionWithSource(adminID int64, ipAddress, userAgent string, duration time.Duration, source string) (*AdminSession, error) {
+	return m.CreateSessionWithAuthMethod(adminID, ipAddress, userAgent, duration, source, "password")
+}
+
+// CreateSessionWithAuthMethod stores the authentication method separately from its source.
+func (m *AdminSessionModel) CreateSessionWithAuthMethod(adminID int64, ipAddress, userAgent string, duration time.Duration, source, authMethod string) (*AdminSession, error) {
+	if authMethod != "password" && authMethod != "server_token" {
+		return nil, errors.New("invalid admin session authentication method")
+	}
 	sessionToken, err := GenerateAdminSessionToken()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate admin session token: %w", err)
@@ -1141,12 +1266,12 @@ func (m *AdminSessionModel) CreateSessionWithSource(adminID int64, ipAddress, us
 	now := time.Now()
 	expiresAt := now.Add(duration)
 
-	// See AdminInviteModel.CreateInvite for why expires_at must be bound
+	// See AdminInviteModel.CreateAnonymousInvite for why expires_at must be bound
 	// as SQLite's own canonical text format rather than a raw time.Time.
 	_, err = database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		INSERT INTO admin_sessions (id, token_hash, admin_id, ip_address, user_agent, created_at, expires_at, last_used_at, source)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, sessionRowID, HashAdminSessionToken(sessionToken), adminID, ipAddress, userAgent, sqlTimestamp(now), sqlTimestamp(expiresAt), sqlTimestamp(now), source)
+		INSERT INTO admin_sessions (id, token_hash, admin_id, ip_address, user_agent, created_at, expires_at, last_used_at, source, auth_method)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, sessionRowID, HashAdminSessionToken(sessionToken), adminID, ipAddress, userAgent, sqlTimestamp(now), sqlTimestamp(expiresAt), sqlTimestamp(now), source, authMethod)
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
@@ -1159,6 +1284,7 @@ func (m *AdminSessionModel) CreateSessionWithSource(adminID int64, ipAddress, us
 		IPAddress:  ipAddress,
 		UserAgent:  userAgent,
 		Source:     source,
+		AuthMethod: authMethod,
 		CreatedAt:  now,
 		ExpiresAt:  expiresAt,
 		LastUsedAt: now,
@@ -1169,6 +1295,7 @@ func (m *AdminSessionModel) CreateSessionWithSource(adminID int64, ipAddress, us
 // used for lookup; ID is the UUID row identifier and SessionID is not exposed.
 func (m *AdminSessionModel) GetSession(rawToken string) (*AdminSession, error) {
 	var session AdminSession
+	var dataJSON sql.NullString
 
 	// created_at and expires_at are parsed with parseStoredTimestamp instead of
 	// scanned directly into a time.Time so that a row written by an older build
@@ -1177,7 +1304,7 @@ func (m *AdminSessionModel) GetSession(rawToken string) (*AdminSession, error) {
 	var storedCreatedAt, storedExpiresAt, storedLastUsedAt interface{}
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, admin_id, ip_address, user_agent, created_at, expires_at, last_used_at, source
+		SELECT id, admin_id, ip_address, user_agent, created_at, expires_at, last_used_at, source, auth_method, data
 		FROM admin_sessions
 		WHERE token_hash = ?
 	`, HashAdminSessionToken(rawToken)).Scan(
@@ -1189,6 +1316,8 @@ func (m *AdminSessionModel) GetSession(rawToken string) (*AdminSession, error) {
 		&storedExpiresAt,
 		&storedLastUsedAt,
 		&session.Source,
+		&session.AuthMethod,
+		&dataJSON,
 	)
 
 	if err == sql.ErrNoRows {
@@ -1210,8 +1339,46 @@ func (m *AdminSessionModel) GetSession(rawToken string) (*AdminSession, error) {
 	} else {
 		session.LastUsedAt = session.CreatedAt
 	}
+	if dataJSON.Valid && dataJSON.String != "" {
+		if err := json.Unmarshal([]byte(dataJSON.String), &session.Data); err != nil {
+			return nil, fmt.Errorf("failed to parse admin session data: %w", err)
+		}
+	}
 
 	return &session, nil
+}
+
+// UpdateData stores private server-side state on an admin session.
+func (m *AdminSessionModel) UpdateData(rawToken string, data map[string]interface{}) error {
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("failed to marshal admin session data: %w", err)
+	}
+	_, err = database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite,
+		`UPDATE admin_sessions SET data = ? WHERE token_hash = ?`, string(encoded), HashAdminSessionToken(rawToken))
+	return err
+}
+
+// UpdateOIDCIdentity stores validated identity claims used for back-channel logout.
+func (m *AdminSessionModel) UpdateOIDCIdentity(rawToken, sid, sub string) error {
+	var storedSID any
+	if sid != "" {
+		storedSID = sid
+	}
+	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite,
+		`UPDATE admin_sessions SET idp_sid = ?, idp_sub = ? WHERE token_hash = ? AND source LIKE 'oidc:%'`,
+		storedSID, sub, HashAdminSessionToken(rawToken))
+	if err != nil {
+		return err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if updated != 1 {
+		return errors.New("OIDC admin session identity was not stored")
+	}
+	return nil
 }
 
 // UpdateSessionLastUsed refreshes the session activity timestamp.
@@ -1252,6 +1419,34 @@ func (m *AdminSessionModel) DeleteAllSessionsForAdmin(adminID int64) error {
 	return nil
 }
 
+// DeleteOtherSessionsForAdmin revokes every session except the current one.
+// An empty currentSessionHash revokes all sessions, as for a token-authenticated request.
+func (m *AdminSessionModel) DeleteOtherSessionsForAdmin(adminID int64, currentSessionHash string) error {
+	if adminID <= 0 {
+		return errors.New("invalid admin ID")
+	}
+	if currentSessionHash == "" {
+		return m.DeleteAllSessionsForAdmin(adminID)
+	}
+	if _, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite,
+		`DELETE FROM admin_sessions WHERE admin_id = ? AND token_hash <> ?`, adminID, currentSessionHash); err != nil {
+		return fmt.Errorf("failed to delete other admin sessions: %w", err)
+	}
+	return nil
+}
+
+// DeleteSessionsByAuthMethod revokes sessions created with one credential type.
+func (m *AdminSessionModel) DeleteSessionsByAuthMethod(authMethod string) error {
+	if authMethod != "password" && authMethod != "server_token" {
+		return errors.New("invalid admin session authentication method")
+	}
+	if _, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite,
+		`DELETE FROM admin_sessions WHERE auth_method = ?`, authMethod); err != nil {
+		return fmt.Errorf("failed to delete admin sessions by authentication method: %w", err)
+	}
+	return nil
+}
+
 // DeleteExpiredSessions deletes all expired sessions (cleanup)
 func (m *AdminSessionModel) DeleteExpiredSessions() error {
 	// Expiry is decided in Go against a UTC cutoff. The SQL comparison this
@@ -1273,7 +1468,7 @@ func (m *AdminSessionModel) GetActiveSessions(adminID int64) (sessions []AdminSe
 	// DeleteExpiredSessions - the SQL comparison could not be trusted across
 	// timezones or across the two on-disk layouts this column can hold.
 	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, admin_id, ip_address, user_agent, created_at, expires_at, last_used_at
+		SELECT id, admin_id, ip_address, user_agent, created_at, expires_at, last_used_at, source, auth_method
 		FROM admin_sessions
 		WHERE admin_id = ? AND expires_at IS NOT NULL
 		ORDER BY created_at DESC
@@ -1297,6 +1492,8 @@ func (m *AdminSessionModel) GetActiveSessions(adminID int64) (sessions []AdminSe
 			&storedCreatedAt,
 			&storedExpiresAt,
 			&storedLastUsedAt,
+			&session.Source,
+			&session.AuthMethod,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan session: %w", err)

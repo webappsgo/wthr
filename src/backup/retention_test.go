@@ -1,4 +1,4 @@
-// Package backup - retention config tests per AI.md PART 22 (Backup Retention)
+// Package backup - retention config tests per AI.md requirements (Backup Retention)
 package backup
 
 import "testing"

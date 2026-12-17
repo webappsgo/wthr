@@ -447,7 +447,7 @@ func TestHandleEarthquakesAndHurricanesCommandFlags(t *testing.T) {
 	})
 }
 
-// TestClientCommandHelp covers the command-flag help pre-scan (AI.md PART 8).
+// TestClientCommandHelp covers the command-flag help pre-scan (AI.md requirements).
 func TestClientCommandHelp(t *testing.T) {
 	if name, ok := commandHelp([]string{"--shell", "--help"}, "shell", "update"); !ok || name != "shell" {
 		t.Errorf("shell --help = %q,%v", name, ok)

@@ -246,10 +246,7 @@ func (m *BreachModel) Update(id string, status *BreachStatus, containment, rootC
 		if changed != 1 {
 			return errors.New("breach changed concurrently")
 		}
-		if status != nil && previousStatus != b.Status {
-			return addBreachEventTx(context.Background(), tx, id, b.Status, "status_changed", actor, fmt.Sprintf("%s -> %s", previousStatus, b.Status), now)
-		}
-		return nil
+		return addBreachEventTx(context.Background(), tx, id, b.Status, "updated", actor, fmt.Sprintf("%s -> %s", previousStatus, b.Status), now)
 	})
 	if err != nil {
 		return nil, err

@@ -6,206 +6,195 @@ package graphql
 
 import (
 	"context"
+
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
 
-// Autodiscover is the resolver for the autodiscover field.
-func (r *queryResolver) Autodiscover(ctx context.Context) (*APIDiscoveryData, error) {
-	return resolvePublicObject[APIDiscoveryData](r, ctx, "autodiscover", nil)
-}
-
-// Health is the resolver for the health field.
-func (r *queryResolver) Health(ctx context.Context) (*PublicHealthData, error) {
-	return resolvePublicObject[PublicHealthData](r, ctx, "health", nil)
-}
-
-// Swagger is the resolver for the swagger field.
-func (r *queryResolver) Swagger(ctx context.Context) (*OpenAPIDocument, error) {
-	return resolvePublicObject[OpenAPIDocument](r, ctx, "swagger", nil)
-}
-
 // API is the resolver for the api field.
-func (r *queryResolver) API(ctx context.Context, apiVersion string) (*APIIndexData, error) {
-	return resolvePublicObject[APIIndexData](r, ctx, "api", publicArgs(apiVersion, nil))
+func (r *queryResolver) API(ctx context.Context, apiVersion string) (*APIDiscoveryResponse, error) {
+	return resolvePublicObject[APIDiscoveryResponse](r, ctx, "api", publicArgs(apiVersion, nil))
 }
 
 // Blocklist is the resolver for the blocklist field.
-func (r *queryResolver) Blocklist(ctx context.Context, apiVersion string) (*BlocklistData, error) {
-	return resolvePublicObject[BlocklistData](r, ctx, "blocklist", publicArgs(apiVersion, nil))
+func (r *queryResolver) Blocklist(ctx context.Context, apiVersion string) (*PublicBlocklistResponse, error) {
+	return resolvePublicObject[PublicBlocklistResponse](r, ctx, "blocklist", publicArgs(apiVersion, nil))
 }
 
 // Docs is the resolver for the docs field.
-func (r *queryResolver) Docs(ctx context.Context, apiVersion string) (*APIDocsData, error) {
-	return resolvePublicObject[APIDocsData](r, ctx, "docs", publicArgs(apiVersion, nil))
+func (r *queryResolver) Docs(ctx context.Context, apiVersion string) (*APIDocsResponse, error) {
+	return resolvePublicObject[APIDocsResponse](r, ctx, "docs", publicArgs(apiVersion, nil))
 }
 
 // Earthquakes is the resolver for the earthquakes field.
-func (r *queryResolver) Earthquakes(ctx context.Context, apiVersion string, feed *string) (*EarthquakeCollectionData, error) {
-	return resolvePublicObject[EarthquakeCollectionData](r, ctx, "earthquakes", publicArgs(apiVersion, map[string]interface{}{"feed": feed}))
+func (r *queryResolver) Earthquakes(ctx context.Context, apiVersion string, feed *string) (*EarthquakeCollection, error) {
+	return resolvePublicObject[EarthquakeCollection](r, ctx, "earthquakes", publicArgs(apiVersion, map[string]interface{}{"feed": feed}))
 }
 
 // EarthquakesID is the resolver for the earthquakesId field.
-func (r *queryResolver) EarthquakesID(ctx context.Context, apiVersion string, id string) (*EarthquakeDetailData, error) {
-	return resolvePublicObject[EarthquakeDetailData](r, ctx, "earthquakesId", publicArgs(apiVersion, map[string]interface{}{"id": id}))
+func (r *queryResolver) EarthquakesID(ctx context.Context, apiVersion string, id string) (*EarthquakeResponse, error) {
+	return resolvePublicObject[EarthquakeResponse](r, ctx, "earthquakesId", publicArgs(apiVersion, map[string]interface{}{"id": id}))
 }
 
 // Forecasts is the resolver for the forecasts field.
-func (r *queryResolver) Forecasts(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, days *int, units *string) (*ForecastData, error) {
-	return resolvePublicObject[ForecastData](r, ctx, "forecasts", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "days": days, "units": units}))
+func (r *queryResolver) Forecasts(ctx context.Context, apiVersion string, days *int, lat *float64, location *string, lon *float64, units *string) (*ForecastResponse, error) {
+	return resolvePublicObject[ForecastResponse](r, ctx, "forecasts", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "days": days, "units": units}))
 }
 
 // ForecastsLocation is the resolver for the forecastsLocation field.
-func (r *queryResolver) ForecastsLocation(ctx context.Context, apiVersion string, location string, days *int, units *string) (*ForecastData, error) {
-	return resolvePublicObject[ForecastData](r, ctx, "forecastsLocation", publicArgs(apiVersion, map[string]interface{}{"location": location, "days": days, "units": units}))
+func (r *queryResolver) ForecastsLocation(ctx context.Context, apiVersion string, days *int, location string, units *string) (*ForecastResponse, error) {
+	return resolvePublicObject[ForecastResponse](r, ctx, "forecastsLocation", publicArgs(apiVersion, map[string]interface{}{"location": location, "days": days, "units": units}))
+}
+
+// Health is the resolver for the health field.
+func (r *queryResolver) Health(ctx context.Context, apiVersion string) (*PublicHealthResponse, error) {
+	return resolvePublicObject[PublicHealthResponse](r, ctx, "health", publicArgs(apiVersion, nil))
 }
 
 // History is the resolver for the history field.
-func (r *queryResolver) History(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, date *string, years *int) (*HistoricalData, error) {
-	return resolvePublicObject[HistoricalData](r, ctx, "history", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "date": date, "years": years}))
+func (r *queryResolver) History(ctx context.Context, apiVersion string, date *string, lat *float64, location *string, lon *float64, years *int) (*HistoricalResponse, error) {
+	return resolvePublicObject[HistoricalResponse](r, ctx, "history", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "date": date, "years": years}))
 }
 
 // IP is the resolver for the ip field.
-func (r *queryResolver) IP(ctx context.Context, apiVersion string) (*ClientIPData, error) {
-	return resolvePublicObject[ClientIPData](r, ctx, "ip", publicArgs(apiVersion, nil))
+func (r *queryResolver) IP(ctx context.Context, apiVersion string) (*IPResponse, error) {
+	return resolvePublicObject[IPResponse](r, ctx, "ip", publicArgs(apiVersion, nil))
 }
 
-// LocationsLookupCoords is the resolver for the locationsLookupCoords field.
-func (r *queryResolver) LocationsLookupCoords(ctx context.Context, apiVersion string, lat float64, lon float64) (*CoordinateLocationData, error) {
-	return resolvePublicObject[CoordinateLocationData](r, ctx, "locationsLookupCoords", publicArgs(apiVersion, map[string]interface{}{"lat": lat, "lon": lon}))
+func (r *queryResolver) LDAPProviders(ctx context.Context, apiVersion string) (*serverroute.LDAPLoginProvidersResponse, error) {
+	return resolvePublicObject[serverroute.LDAPLoginProvidersResponse](r, ctx, "lDAPProviders", publicArgs(apiVersion, nil))
 }
 
-// LocationsLookupZipCode is the resolver for the locationsLookupZipCode field.
-func (r *queryResolver) LocationsLookupZipCode(ctx context.Context, apiVersion string, code string) (*CoordinateLocationData, error) {
-	return resolvePublicObject[CoordinateLocationData](r, ctx, "locationsLookupZipCode", publicArgs(apiVersion, map[string]interface{}{"code": code}))
+// LookupLocationCoordinates is the resolver for the lookupLocationCoordinates field.
+func (r *queryResolver) LookupLocationCoordinates(ctx context.Context, apiVersion string, lat float64, lon float64) (*LocationLookupResponse, error) {
+	return resolvePublicObject[LocationLookupResponse](r, ctx, "lookupLocationCoordinates", publicArgs(apiVersion, map[string]interface{}{"lat": lat, "lon": lon}))
 }
 
-// LocationsSearch is the resolver for the locationsSearch field.
-func (r *queryResolver) LocationsSearch(ctx context.Context, apiVersion string, q string) ([]*LocationSearchAPIData, error) {
-	return resolvePublicList[LocationSearchAPIData](r, ctx, "locationsSearch", publicArgs(apiVersion, map[string]interface{}{"q": q}))
+// LookupLocationZip is the resolver for the lookupLocationZip field.
+func (r *queryResolver) LookupLocationZip(ctx context.Context, apiVersion string, code string) (*LocationLookupResponse, error) {
+	return resolvePublicObject[LocationLookupResponse](r, ctx, "lookupLocationZip", publicArgs(apiVersion, map[string]interface{}{"code": code}))
 }
 
 // Moon is the resolver for the moon field.
-func (r *queryResolver) Moon(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64) (*MoonAPIData, error) {
-	return resolvePublicObject[MoonAPIData](r, ctx, "moon", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon}))
+func (r *queryResolver) Moon(ctx context.Context, apiVersion string, lat *float64, location *string, lon *float64) (*MoonResponse, error) {
+	return resolvePublicObject[MoonResponse](r, ctx, "moon", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon}))
 }
 
 // MoonCalendar is the resolver for the moonCalendar field.
-func (r *queryResolver) MoonCalendar(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, year *int, month *int) (*MoonCalendarData, error) {
-	return resolvePublicObject[MoonCalendarData](r, ctx, "moonCalendar", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "year": year, "month": month}))
+func (r *queryResolver) MoonCalendar(ctx context.Context, apiVersion string, lat *float64, location *string, lon *float64, month *int, year *int) (*MoonCalendarResponse, error) {
+	return resolvePublicObject[MoonCalendarResponse](r, ctx, "moonCalendar", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "year": year, "month": month}))
 }
 
-// PublicUsersUsername is the resolver for the publicUsersUsername field.
-func (r *queryResolver) PublicUsersUsername(ctx context.Context, apiVersion string, username string) (*PublicUserAPIProfile, error) {
-	return resolvePublicObject[PublicUserAPIProfile](r, ctx, "publicUsersUsername", publicArgs(apiVersion, map[string]interface{}{"username": username}))
+// PublicUserProfile is the resolver for the publicUserProfile field.
+func (r *queryResolver) PublicUserProfile(ctx context.Context, apiVersion string, username string) (*PublicUserAPIProfile, error) {
+	return resolvePublicObject[PublicUserAPIProfile](r, ctx, "publicUserProfile", publicArgs(apiVersion, map[string]interface{}{"username": username}))
+}
+
+// SearchLocations is the resolver for the searchLocations field.
+func (r *queryResolver) SearchLocations(ctx context.Context, apiVersion string, q string) (*LocationsSearchResponse, error) {
+	return resolvePublicObject[LocationsSearchResponse](r, ctx, "searchLocations", publicArgs(apiVersion, map[string]interface{}{"q": q}))
 }
 
 // ServerAbout is the resolver for the serverAbout field.
-func (r *queryResolver) ServerAbout(ctx context.Context, apiVersion string) (*ServerAboutData, error) {
-	return resolvePublicObject[ServerAboutData](r, ctx, "serverAbout", publicArgs(apiVersion, nil))
+func (r *queryResolver) ServerAbout(ctx context.Context, apiVersion string) (*AboutResponse, error) {
+	return resolvePublicObject[AboutResponse](r, ctx, "serverAbout", publicArgs(apiVersion, nil))
 }
 
-// ServerContact is the resolver for the serverContact field.
-func (r *queryResolver) ServerContact(ctx context.Context, apiVersion string) (*ServerContactData, error) {
-	return resolvePublicObject[ServerContactData](r, ctx, "serverContact", publicArgs(apiVersion, nil))
+func (r *queryResolver) ServerAuthSaml(ctx context.Context, apiVersion string) ([]*serverroute.SAMLAPIProvider, error) {
+	providers, err := resolvePublicObject[[]*serverroute.SAMLAPIProvider](r, ctx, "serverAuthSaml", publicArgs(apiVersion, nil))
+	if err != nil {
+		return nil, err
+	}
+	return *providers, nil
 }
 
 // ServerDpo is the resolver for the serverDpo field.
-func (r *queryResolver) ServerDpo(ctx context.Context, apiVersion string) (*ServerDPOData, error) {
-	return resolvePublicObject[ServerDPOData](r, ctx, "serverDpo", publicArgs(apiVersion, nil))
-}
-
-// ServerHealthz is the resolver for the serverHealthz field.
-func (r *queryResolver) ServerHealthz(ctx context.Context, apiVersion string) (*PublicHealthData, error) {
-	return resolvePublicObject[PublicHealthData](r, ctx, "serverHealthz", publicArgs(apiVersion, nil))
+func (r *queryResolver) ServerDpo(ctx context.Context, apiVersion string) (*DPOResponse, error) {
+	return resolvePublicObject[DPOResponse](r, ctx, "serverDpo", publicArgs(apiVersion, nil))
 }
 
 // ServerHelp is the resolver for the serverHelp field.
-func (r *queryResolver) ServerHelp(ctx context.Context, apiVersion string) (*ServerHelpData, error) {
-	return resolvePublicObject[ServerHelpData](r, ctx, "serverHelp", publicArgs(apiVersion, nil))
+func (r *queryResolver) ServerHelp(ctx context.Context, apiVersion string) (*HelpResponse, error) {
+	return resolvePublicObject[HelpResponse](r, ctx, "serverHelp", publicArgs(apiVersion, nil))
 }
 
 // ServerHelpMcp is the resolver for the serverHelpMcp field.
-func (r *queryResolver) ServerHelpMcp(ctx context.Context, apiVersion string) (*ServerMCPHelpData, error) {
-	return resolvePublicObject[ServerMCPHelpData](r, ctx, "serverHelpMcp", publicArgs(apiVersion, nil))
+func (r *queryResolver) ServerHelpMcp(ctx context.Context, apiVersion string) (*MCPHelpResponse, error) {
+	return resolvePublicObject[MCPHelpResponse](r, ctx, "serverHelpMcp", publicArgs(apiVersion, nil))
 }
 
 // ServerPrivacy is the resolver for the serverPrivacy field.
-func (r *queryResolver) ServerPrivacy(ctx context.Context, apiVersion string) (*ServerPrivacyData, error) {
-	return resolvePublicObject[ServerPrivacyData](r, ctx, "serverPrivacy", publicArgs(apiVersion, nil))
+func (r *queryResolver) ServerPrivacy(ctx context.Context, apiVersion string) (*PrivacyResponse, error) {
+	return resolvePublicObject[PrivacyResponse](r, ctx, "serverPrivacy", publicArgs(apiVersion, nil))
 }
 
 // ServerSecurity is the resolver for the serverSecurity field.
-func (r *queryResolver) ServerSecurity(ctx context.Context, apiVersion string) (*SecurityOverviewData, error) {
-	return resolvePublicObject[SecurityOverviewData](r, ctx, "serverSecurity", publicArgs(apiVersion, nil))
+func (r *queryResolver) ServerSecurity(ctx context.Context, apiVersion string) (*SecurityOverviewResponse, error) {
+	return resolvePublicObject[SecurityOverviewResponse](r, ctx, "serverSecurity", publicArgs(apiVersion, nil))
 }
 
 // ServerSecurityPolicy is the resolver for the serverSecurityPolicy field.
-func (r *queryResolver) ServerSecurityPolicy(ctx context.Context, apiVersion string) (*SecurityPolicyData, error) {
-	return resolvePublicObject[SecurityPolicyData](r, ctx, "serverSecurityPolicy", publicArgs(apiVersion, nil))
+func (r *queryResolver) ServerSecurityPolicy(ctx context.Context, apiVersion string) (*PublicSecurityPolicyResponse, error) {
+	return resolvePublicObject[PublicSecurityPolicyResponse](r, ctx, "serverSecurityPolicy", publicArgs(apiVersion, nil))
 }
 
 // ServerSecurityThanks is the resolver for the serverSecurityThanks field.
-func (r *queryResolver) ServerSecurityThanks(ctx context.Context, apiVersion string) (*SecurityThanksData, error) {
-	return resolvePublicObject[SecurityThanksData](r, ctx, "serverSecurityThanks", publicArgs(apiVersion, nil))
-}
-
-// ServerSwagger is the resolver for the serverSwagger field.
-func (r *queryResolver) ServerSwagger(ctx context.Context, apiVersion string) (*OpenAPIDocument, error) {
-	return resolvePublicObject[OpenAPIDocument](r, ctx, "serverSwagger", publicArgs(apiVersion, nil))
+func (r *queryResolver) ServerSecurityThanks(ctx context.Context, apiVersion string) (*SecurityThanksResponse, error) {
+	return resolvePublicObject[SecurityThanksResponse](r, ctx, "serverSecurityThanks", publicArgs(apiVersion, nil))
 }
 
 // ServerTerms is the resolver for the serverTerms field.
-func (r *queryResolver) ServerTerms(ctx context.Context, apiVersion string) (*ServerTermsData, error) {
-	return resolvePublicObject[ServerTermsData](r, ctx, "serverTerms", publicArgs(apiVersion, nil))
+func (r *queryResolver) ServerTerms(ctx context.Context, apiVersion string) (*TermsResponse, error) {
+	return resolvePublicObject[TermsResponse](r, ctx, "serverTerms", publicArgs(apiVersion, nil))
 }
 
 // SevereWeather is the resolver for the severeWeather field.
-func (r *queryResolver) SevereWeather(ctx context.Context, apiVersion string, location *string) (*SevereWeatherAPIData, error) {
-	return resolvePublicObject[SevereWeatherAPIData](r, ctx, "severeWeather", publicArgs(apiVersion, map[string]interface{}{"location": location}))
+func (r *queryResolver) SevereWeather(ctx context.Context, apiVersion string, location *string) (*SevereWeatherData, error) {
+	return resolvePublicObject[SevereWeatherData](r, ctx, "severeWeather", publicArgs(apiVersion, map[string]interface{}{"location": location}))
 }
 
 // SevereWeatherID is the resolver for the severeWeatherId field.
-func (r *queryResolver) SevereWeatherID(ctx context.Context, apiVersion string, id string) (*SevereWeatherDetailData, error) {
-	return resolvePublicObject[SevereWeatherDetailData](r, ctx, "severeWeatherId", publicArgs(apiVersion, map[string]interface{}{"id": id}))
+func (r *queryResolver) SevereWeatherID(ctx context.Context, apiVersion string, id string) (*SevereWeatherAlertResponse, error) {
+	return resolvePublicObject[SevereWeatherAlertResponse](r, ctx, "severeWeatherId", publicArgs(apiVersion, map[string]interface{}{"id": id}))
 }
 
 // Sun is the resolver for the sun field.
-func (r *queryResolver) Sun(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, date *string) (*SunAPIData, error) {
-	return resolvePublicObject[SunAPIData](r, ctx, "sun", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "date": date}))
+func (r *queryResolver) Sun(ctx context.Context, apiVersion string, date *string, lat *float64, location *string, lon *float64) (*SunResponse, error) {
+	return resolvePublicObject[SunResponse](r, ctx, "sun", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "date": date}))
 }
 
 // Weather is the resolver for the weather field.
-func (r *queryResolver) Weather(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, cityID *int, nearest *bool, units *string) (*WeatherAPIData, error) {
-	return resolvePublicObject[WeatherAPIData](r, ctx, "weather", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "cityId": cityID, "nearest": nearest, "units": units}))
+func (r *queryResolver) Weather(ctx context.Context, apiVersion string, cityID *int, lat *float64, location *string, lon *float64, nearest *bool, units *string) (*WeatherResponse, error) {
+	return resolvePublicObject[WeatherResponse](r, ctx, "weather", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "cityId": cityID, "nearest": nearest, "units": units}))
 }
 
 // WeatherAlerts is the resolver for the weatherAlerts field.
-func (r *queryResolver) WeatherAlerts(ctx context.Context, apiVersion string, location *string) (*WeatherAlertsAPIData, error) {
-	return resolvePublicObject[WeatherAlertsAPIData](r, ctx, "weatherAlerts", publicArgs(apiVersion, map[string]interface{}{"location": location}))
+func (r *queryResolver) WeatherAlerts(ctx context.Context, apiVersion string, location *string) (*SevereWeatherData, error) {
+	return resolvePublicObject[SevereWeatherData](r, ctx, "weatherAlerts", publicArgs(apiVersion, map[string]interface{}{"location": location}))
 }
 
 // WeatherForecast is the resolver for the weatherForecast field.
-func (r *queryResolver) WeatherForecast(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, days *int, units *string) (*ForecastData, error) {
-	return resolvePublicObject[ForecastData](r, ctx, "weatherForecast", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "days": days, "units": units}))
+func (r *queryResolver) WeatherForecast(ctx context.Context, apiVersion string, days *int, lat *float64, location *string, lon *float64, units *string) (*ForecastResponse, error) {
+	return resolvePublicObject[ForecastResponse](r, ctx, "weatherForecast", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "days": days, "units": units}))
 }
 
 // WeatherHistory is the resolver for the weatherHistory field.
-func (r *queryResolver) WeatherHistory(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, date *string, years *int) (*WeatherHistoryAPIData, error) {
-	return resolvePublicObject[WeatherHistoryAPIData](r, ctx, "weatherHistory", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "date": date, "years": years}))
-}
-
-// WeatherLocations is the resolver for the weatherLocations field.
-func (r *queryResolver) WeatherLocations(ctx context.Context, apiVersion string) (*WeatherLocationsAPIData, error) {
-	return resolvePublicObject[WeatherLocationsAPIData](r, ctx, "weatherLocations", publicArgs(apiVersion, nil))
-}
-
-// WeatherMoon is the resolver for the weatherMoon field.
-func (r *queryResolver) WeatherMoon(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64) (*WeatherMoonAPIData, error) {
-	return resolvePublicObject[WeatherMoonAPIData](r, ctx, "weatherMoon", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon}))
+func (r *queryResolver) WeatherHistory(ctx context.Context, apiVersion string, date *string, lat *float64, location *string, lon *float64, years *int) (*HistoricalResponse, error) {
+	return resolvePublicObject[HistoricalResponse](r, ctx, "weatherHistory", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon, "date": date, "years": years}))
 }
 
 // WeatherLocation is the resolver for the weatherLocation field.
-func (r *queryResolver) WeatherLocation(ctx context.Context, apiVersion string, location string, units *string) (*WeatherLocationAPIData, error) {
-	return resolvePublicObject[WeatherLocationAPIData](r, ctx, "weatherLocation", publicArgs(apiVersion, map[string]interface{}{"location": location, "units": units}))
+func (r *queryResolver) WeatherLocation(ctx context.Context, apiVersion string, location string, units *string) (*WeatherResponse, error) {
+	return resolvePublicObject[WeatherResponse](r, ctx, "weatherLocation", publicArgs(apiVersion, map[string]interface{}{"location": location, "units": units}))
+}
+
+// WeatherLocations is the resolver for the weatherLocations field.
+func (r *queryResolver) WeatherLocations(ctx context.Context, apiVersion string) (*LocationFromIPResponse, error) {
+	return resolvePublicObject[LocationFromIPResponse](r, ctx, "weatherLocations", publicArgs(apiVersion, nil))
+}
+
+// WeatherMoon is the resolver for the weatherMoon field.
+func (r *queryResolver) WeatherMoon(ctx context.Context, apiVersion string, lat *float64, location *string, lon *float64) (*MoonResponse, error) {
+	return resolvePublicObject[MoonResponse](r, ctx, "weatherMoon", publicArgs(apiVersion, map[string]interface{}{"location": location, "lat": lat, "lon": lon}))
 }
 
 // Query returns QueryResolver implementation.

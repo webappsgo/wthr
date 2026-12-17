@@ -1,26 +1,13 @@
-{{template "head" .}}
-
-
-{{template "header" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
-  <div class="container container-sm">
-    <header class="page-header"><h1 class="page-title">{{t .server.Lang "error.title"}}</h1></header>
-    <div class="error-container">
-        <div class="error-icon">⚠️</div>
-        <div class="error-message">
-            {{ if .error }}
-                {{ .error }}
-            {{ else }}
-                {{t .server.Lang "error.unexpected"}}
-            {{ end }}
-        </div>
-        <div class="error-actions">
-            <a href="/" class="btn btn-primary">{{t .server.Lang "error.go_home"}}</a>
-        </div>
-    </div>
+{{define "content"}}
+<section class="stack text-center" aria-labelledby="error-title">
+  <div class="container container-md">
+    <header class="page-header">
+      <h1 class="page-title" id="error-title">{{.StatusCode}}</h1>
+    </header>
+  <p class="page-lead">{{.StatusText}}</p>
+  <p>{{.Message}}</p>
+  {{if .SecurityURL}}<p><a href="{{path .SecurityURL}}" class="btn">{{t .lang "security.2fa_heading"}}</a></p>{{end}}
+  <p><a href="{{path "/"}}" class="btn">{{t .lang "error.go_home"}}</a></p>
   </div>
-</main>
-
-{{template "nav-panel" .}}
-{{template "footer" .}}
+</section>
+{{end}}

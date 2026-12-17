@@ -1,15 +1,10 @@
-{{template "head" .}}
+{{define "content"}}
 
-
-    {{template "header" .}}
-    {{template "navbar" .}}
-
-    <main id="main-content" class="site-main">
   <div class="container container-md">
         <header class="page-header"><h1 class="page-title">{{t .server.Lang "severe.weather_heading"}}</h1></header>
 
         <!-- Location Search Form - Mobile First (matching moon.html) -->
-        <form id="severe-weather-form" class="moon-form" action="/severe-weather" method="get" role="search" aria-label="{{t .server.Lang "severe.weather_form_aria_label"}}">
+        <form id="severe-weather-form" class="moon-form" action="{{path "/severe-weather"}}" method="get" role="search" aria-label="{{t .server.Lang "severe.weather_form_aria_label"}}" data-api-path="{{.api_path}}" data-no-results="{{t .server.Lang "add.location_search_no_results"}}">
             <div class="moon-form-wrapper">
                 <!-- First row: Location input with type and distance filters to the right -->
                 <div class="moon-form-row">
@@ -67,7 +62,10 @@
                             id="location-btn"
                             class="search-button moon-form-button--location"
                             aria-label="{{t .server.Lang "severe.weather_my_location_aria"}}"
-                            title="{{t .server.Lang "severe.weather_my_location_title"}}">
+                            title="{{t .server.Lang "severe.weather_my_location_title"}}"
+                            data-loading-label="{{t .server.Lang "severe.weather_getting_location_button"}}"
+                            data-success-label="{{t .server.Lang "severe.weather_location_found_button"}}"
+                            data-error-message="{{t .server.Lang "severe.weather_location_error_message"}}">
                         📍 {{t .server.Lang "severe.weather_my_location_button"}}
                     </button>
                 </div>
@@ -216,10 +214,5 @@
         {{end}}
 
       </div>
-</main>
 
-{{template "nav-panel" .}}
-
-    <textarea hidden id="severe-weather-page-data">{"apiPath": {{.api_path}}, "gettingLocation": {{t .server.Lang "severe.weather_getting_location_button"}}, "foundLocation": {{t .server.Lang "severe.weather_location_found_button"}}, "locationError": {{t .server.Lang "severe.weather_location_error_message"}}}</textarea>
-
-{{template "footer" .}}
+{{end}}

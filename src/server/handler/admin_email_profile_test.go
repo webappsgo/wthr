@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
 )
 
@@ -112,22 +113,24 @@ func TestAdminEmailProfileUpdateAPIAndForm(t *testing.T) {
 		t.Fatalf("successful API status = %d, body %s", w.Code, w.Body.String())
 	}
 	var response struct {
-		OK      bool   `json:"ok"`
-		Status  string `json:"status"`
-		Profile struct {
-			Username       string `json:"username"`
-			PasswordHash   string `json:"password_hash"`
-			APITokenPrefix string `json:"api_token_prefix"`
-		} `json:"profile"`
+		OK   bool `json:"ok"`
+		Data struct {
+			Status  string `json:"status"`
+			Profile struct {
+				Username       string `json:"username"`
+				PasswordHash   string `json:"password_hash"`
+				APITokenPrefix string `json:"api_token_prefix"`
+			} `json:"profile"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode API response: %v", err)
 	}
-	if !response.OK || response.Status != "updated" || response.Profile.Username != "renamed-admin" {
+	if !response.OK || response.Data.Status != "updated" || response.Data.Profile.Username != "renamed-admin" {
 		t.Fatalf("unexpected API response: %+v", response)
 	}
-	if response.Profile.PasswordHash != "" || response.Profile.APITokenPrefix != "" {
-		t.Fatalf("API exposed secret admin fields: %+v", response.Profile)
+	if response.Data.Profile.PasswordHash != "" || response.Data.Profile.APITokenPrefix != "" {
+		t.Fatalf("API exposed secret admin fields: %+v", response.Data.Profile)
 	}
 
 	form := url.Values{"username": {"form-admin"}}
@@ -145,5 +148,44 @@ func TestAdminEmailProfileUpdateAPIAndForm(t *testing.T) {
 	}
 	if updated.Username != "form-admin" {
 		t.Fatalf("form username = %q, want form-admin", updated.Username)
+	}
+}
+
+func TestAdminEmailProfileFormRefusalRendersSamePageWithoutSecrets(t *testing.T) {
+	oldConfig := config.GetGlobalConfig()
+	config.SetGlobalConfig(nil)
+	t.Cleanup(func() { config.SetGlobalConfig(oldConfig) })
+	db := newTestServerDB(t)
+	setGlobalTestDualDB(t, db, db)
+	admin, err := (&model.AdminModel{Store: storeForDB(db)}).CreateAdminAccount("profile-refusal", "profile-refusal@example.test", "A-Strong-Password-123!", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &AdminEmailProfileHandler{DB: storeForDB(db)}
+	previousRenderer := middleware.RenderHTML
+	var page string
+	var data map[string]interface{}
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, values map[string]interface{}) {
+		page, data = name, values
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+	form := url.Values{"username": {"safe-name"}, "email": {"invalid address"}, "notification_email": {"alerts@example.test"}, "current_password": {"A-Strong-Password-123!"}, "totp_code": {"123456"}}
+	r := withAdminID(httptest.NewRequest(http.MethodPost, "/profile", strings.NewReader(form.Encode())), int(admin.ID))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	h.UpdateForm(w, r)
+	if w.Code != http.StatusBadRequest || w.Header().Get("Location") != "" || page != "admin/admin_profile.tmpl" {
+		t.Fatalf("refusal response=%d location=%q page=%q", w.Code, w.Header().Get("Location"), page)
+	}
+	if data["profile_form_error"] != "errors.admin.admins.invalid_email" || data["profile_form_username"] != "safe-name" || data["profile_form_email"] != "invalid address" || data["profile_form_notification_email"] != "alerts@example.test" {
+		t.Fatalf("safe refusal values/error not preserved: %#v", data)
+	}
+	if _, exists := data["current_password"]; exists {
+		t.Fatal("password included in rerender data")
+	}
+	updated, err := (&model.AdminModel{Store: storeForDB(db)}).GetByID(int64(admin.ID))
+	if err != nil || updated.Email != admin.Email || updated.Username != admin.Username {
+		t.Fatalf("refusal mutated admin: admin=%+v err=%v", updated, err)
 	}
 }

@@ -1,0 +1,26 @@
+{{define "content"}}
+{{- $lang := .lang -}}
+{{- $ap := .admin_path -}}
+<header class="page-header">
+  <h1 class="page-title">{{t $lang "admin.logs.fail2ban_title"}}</h1>
+  <p class="page-lead">{{t $lang "admin.logs.fail2ban_intro"}}</p>
+</header>
+{{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+{{if .files}}
+<p class="alert alert-info" role="note">{{t $lang "admin.logs.fail2ban_note"}}</p>
+<section class="section-card" aria-labelledby="fail2ban-filter-heading">
+  <h2 id="fail2ban-filter-heading" class="section-card-title">{{.files.Filter.File}}</h2>
+  <p>{{t $lang "admin.logs.install_to"}} <code>{{.files.Filter.InstallTo}}</code></p>
+  <div class="code-block"><pre><code>{{.files.Filter.Content}}</code></pre><button class="copy-btn" type="button" aria-live="polite" data-js-copy data-copy="{{.files.Filter.Content}}" data-copied-label="{{t $lang "copied"}}">{{t $lang "btn.copy"}}</button></div>
+  <p><a class="btn btn-secondary" href="{{path .install_filter_url}}">{{t $lang "admin.logs.download_filter"}}</a></p>
+</section>
+<section class="section-card" aria-labelledby="fail2ban-jail-heading">
+  <h2 id="fail2ban-jail-heading" class="section-card-title">{{.files.Jail.File}}</h2>
+  <p>{{t $lang "admin.logs.install_to"}} <code>{{.files.Jail.InstallTo}}</code></p>
+  <div class="code-block"><pre><code>{{.files.Jail.Content}}</code></pre><button class="copy-btn" type="button" aria-live="polite" data-js-copy data-copy="{{.files.Jail.Content}}" data-copied-label="{{t $lang "copied"}}">{{t $lang "btn.copy"}}</button></div>
+  <p><a class="btn btn-secondary" href="{{path .install_jail_url}}">{{t $lang "admin.logs.download_jail"}}</a></p>
+</section>
+<p>{{t $lang "admin.logs.fail2ban_operator_steps"}}</p>
+{{end}}
+<p><a class="btn btn-secondary" href="{{path (printf "%s/logs/settings" $ap)}}">{{t $lang "admin.logs.settings_title"}}</a></p>
+{{end}}

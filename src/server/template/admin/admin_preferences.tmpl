@@ -1,33 +1,37 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
 {{- $self := $ap -}}
 {{- if .admin_self_path}}{{$self = .admin_self_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.preferences.title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.preferences.intro"}}</p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.preferences.title"}}</h1><p class="page-lead">{{t $lang "admin.preferences.intro"}}</p></header>
 
-  <section class="admin-section" aria-labelledby="preferences-language-heading">
+  <section class="section-card" aria-labelledby="preferences-language-heading">
     <div class="section-header">
       <h2 id="preferences-language-heading" class="section-header-title">{{t $lang "admin.preferences.language_heading"}}</h2>
     </div>
     <p class="form-hint">{{t $lang "admin.preferences.language_hint"}}</p>
-    <a class="btn btn-secondary" href="/server/preferences#language">{{t $lang "admin.preferences.language_action"}}</a>
+    <a class="btn btn-secondary" href="{{path "/server/preferences#language"}}">{{t $lang "admin.preferences.language_action"}}</a>
   </section>
 
-  <section class="admin-section" aria-labelledby="preferences-other-heading">
+  {{if .flash}}<p class="flash-alert flash-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</p>{{end}}
+  <section class="section-card" aria-labelledby="preferences-other-heading">
     <div class="section-header">
-      <h2 id="preferences-other-heading" class="section-header-title">{{t $lang "admin.preferences.other_heading"}}</h2>
+      <h2 id="preferences-other-heading" class="section-header-title">{{t $lang "admin.preferences.appearance_heading"}}</h2>
     </div>
-    <div class="empty-state">
-      <p class="empty-state-icon" aria-hidden="true">&#9881;</p>
-      <h3 class="empty-state-title">{{t $lang "admin.preferences.other_empty_title"}}</h3>
-      <p class="empty-state-message">{{t $lang "admin.preferences.other_empty_message"}}</p>
-      <a class="btn btn-secondary" href="{{$self}}/profile">{{t $lang "admin.preferences.other_empty_action"}}</a>
-    </div>
+    <form method="post" action="{{path (printf "%s/preferences" $self)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <label for="admin-theme">{{t $lang "admin.preferences.theme_label"}}</label>
+      <select id="admin-theme" name="theme" required><option value="dark" {{if eq .Preferences.Theme "dark"}}selected{{end}}>{{t $lang "admin.preferences.theme_dark"}}</option><option value="light" {{if eq .Preferences.Theme "light"}}selected{{end}}>{{t $lang "admin.preferences.theme_light"}}</option><option value="auto" {{if eq .Preferences.Theme "auto"}}selected{{end}}>{{t $lang "admin.preferences.theme_auto"}}</option></select>
+      <label for="admin-font-size">{{t $lang "admin.preferences.font_size_label"}}</label>
+      <select id="admin-font-size" name="font_size" required><option value="small" {{if eq .Preferences.FontSize "small"}}selected{{end}}>{{t $lang "admin.preferences.font_size_small"}}</option><option value="medium" {{if eq .Preferences.FontSize "medium"}}selected{{end}}>{{t $lang "admin.preferences.font_size_medium"}}</option><option value="large" {{if eq .Preferences.FontSize "large"}}selected{{end}}>{{t $lang "admin.preferences.font_size_large"}}</option></select>
+      <input type="hidden" name="reduce_motion" value="0"><label><input type="checkbox" name="reduce_motion" value="1" {{if .Preferences.ReduceMotion}}checked{{end}}> {{t $lang "admin.preferences.reduce_motion"}}</label>
+      <label for="admin-date-format">{{t $lang "admin.preferences.date_format_label"}}</label>
+      <select id="admin-date-format" name="date_format" required><option value="auto" {{if eq .Preferences.DateFormat "auto"}}selected{{end}}>{{t $lang "admin.preferences.format_auto"}}</option><option value="YYYY-MM-DD" {{if eq .Preferences.DateFormat "YYYY-MM-DD"}}selected{{end}}>YYYY-MM-DD</option><option value="MM/DD/YYYY" {{if eq .Preferences.DateFormat "MM/DD/YYYY"}}selected{{end}}>MM/DD/YYYY</option><option value="DD/MM/YYYY" {{if eq .Preferences.DateFormat "DD/MM/YYYY"}}selected{{end}}>DD/MM/YYYY</option></select>
+      <label for="admin-time-format">{{t $lang "admin.preferences.time_format_label"}}</label>
+      <select id="admin-time-format" name="time_format" required><option value="auto" {{if eq .Preferences.TimeFormat "auto"}}selected{{end}}>{{t $lang "admin.preferences.format_auto"}}</option><option value="12h" {{if eq .Preferences.TimeFormat "12h"}}selected{{end}}>12h</option><option value="24h" {{if eq .Preferences.TimeFormat "24h"}}selected{{end}}>24h</option></select>
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.preferences.save"}}</button>
+    </form>
   </section>
-{{template "admin_footer" .}}
+{{end}}

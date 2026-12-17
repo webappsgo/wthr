@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
 
 // textNode is one decoded JSON value that remembers object key order, so the
-// text form follows the model's declared field order (AI.md PART 14 "Text Serializer").
+// text form follows the model's declared field order (AI.md requirements "Text Serializer").
 type textNode struct {
 	kind   byte
 	keys   []string
@@ -120,10 +122,14 @@ func flattenText(out *[]string, prefix string, node *textNode) {
 	}
 }
 
-// TextFromData maps a response model to the AI.md PART 14 text form. okMessage is the
+// TextFromData maps a response model to the AI.md requirements text form. okMessage is the
 // text after "OK:" for objects, and itemsFound formats the "{n} items found" header
 // for lists. A scalar model is the bare value.
 func TextFromData(data interface{}, okMessage string, itemsFound func(n int) string) string {
+	return textFromData(data, okMessage, itemsFound, "")
+}
+
+func textFromData(data interface{}, okMessage string, itemsFound func(n int) string, primary string) string {
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return "ERROR: " + ErrInternal + "\n"
@@ -141,6 +147,14 @@ func TextFromData(data interface{}, okMessage string, itemsFound func(n int) str
 		if flag, present := node.fields["ok"]; present && flag.scalar == "true" {
 			node = data
 		}
+	}
+	if primary != "" && node.kind == textObject {
+		if value, exists := node.fields[primary]; exists && value.kind == textScalar {
+			return value.scalar + "\n"
+		}
+	}
+	if node.kind == textScalar && node.scalar == "" {
+		return "OK: " + okMessage + "\n"
 	}
 	var lines []string
 	switch node.kind {
@@ -186,9 +200,18 @@ func TextFromData(data interface{}, okMessage string, itemsFound func(n int) str
 
 // writeTextData writes a response model in the text form with the request language.
 func writeTextData(w http.ResponseWriter, r *http.Request, status int, data interface{}) {
+	route, hasRoute := serverroute.FromContext(r.Context())
 	retrieved := Translate(r, "api.text_retrieved")
-	text := TextFromData(data, retrieved, func(n int) string {
+	if hasRoute && route.Message != "" {
+		retrieved = route.Message
+	}
+	text := textFromData(data, retrieved, func(n int) string {
 		return TranslateFormat(r, "api.text_items_found", map[string]string{"n": strconv.Itoa(n)})
-	})
+	}, func() string {
+		if hasRoute {
+			return route.Primary
+		}
+		return ""
+	}())
 	writeText(w, status, "%s", text)
 }

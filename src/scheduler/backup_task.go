@@ -1,5 +1,5 @@
-// Package scheduler - automated backup task per AI.md PART 19 (Built-in Tasks:
-// backup_hourly) implementing the backup behavior defined in AI.md PART 22
+// Package scheduler - automated backup task per AI.md requirements (Built-in Tasks:
+// backup_hourly) implementing the backup behavior defined in AI.md requirements
 // (Backup Files Created).
 package scheduler
 
@@ -31,7 +31,7 @@ func scheduledBackupPassword() (string, error) {
 	if !complianceMode && !cfg.Server.Maintenance.Backup.Encryption.Enabled {
 		return "", nil
 	}
-	sealed, err := config.ReadSecret("server.backup.encryption_password")
+	sealed, err := config.ReadBackupEncryptionPassword()
 	if err != nil {
 		return "", fmt.Errorf("stored backup password could not be read")
 	}
@@ -51,7 +51,7 @@ func scheduledBackupPassword() (string, error) {
 	return password, nil
 }
 
-// BackupHourlyTask performs automated hourly incremental backups per AI.md PART 19 (Built-in Tasks: backup_hourly)
+// BackupHourlyTask performs automated hourly incremental backups per AI.md requirements (Built-in Tasks: backup_hourly)
 // Schedule: @hourly (disabled by default)
 // Creates: {projectname}-hourly.tar.gz[.enc] (single file, replaced each hour)
 func BackupHourlyTask(configDir, dataDir string) func() error {
@@ -70,7 +70,7 @@ func BackupHourlyTask(configDir, dataDir string) func() error {
 		svc := backup.New(configDir, dataDir)
 
 		// Create hourly backup with specific filename
-		// Per AI.md PART 22 (Backup Files Created): always 1 file, replaced each hour
+		// Per AI.md requirements (Backup Files Created): always 1 file, replaced each hour
 		opts := backup.BackupOptions{
 			ConfigDir:   configDir,
 			DataDir:     dataDir,

@@ -13,7 +13,7 @@ var (
 )
 
 // BindPrivilegedPorts binds every port below 1024 while the process is still root and
-// keeps the sockets for the HTTP server to adopt after the privilege drop (AI.md PART 8
+// keeps the sockets for the HTTP server to adopt after the privilege drop (AI.md requirements
 // step 8f). Any failure closes the sockets already bound and is returned, so startup
 // exits instead of running half bound. Ports at or above 1024 are bound later.
 func BindPrivilegedPorts(host string, ports []int) error {

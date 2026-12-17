@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/mode"
 )
 
@@ -68,10 +69,8 @@ func logNormalizedDomainEntry(original, normalized string) {
 	}
 }
 
-// OverlayHostFromRequest returns the overlay-network host when the request's
-// Host header is a Tor `.onion` or I2P `.b32.i2p` address, else an empty string.
-// AI.md PART 12 and PART 32: overlay detection is priority 0 - the Host header
-// is matched directly, with no proxy-header inspection and no trusted-proxy check.
+// OverlayHostFromRequest returns the exposed Tor or I2P address only when the
+// request Host exactly matches this server's published overlay address.
 func OverlayHostFromRequest(r *http.Request) string {
 	if r == nil {
 		return ""
@@ -80,9 +79,13 @@ func OverlayHostFromRequest(r *http.Request) string {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	lower := strings.ToLower(strings.TrimSuffix(host, "."))
-	if strings.HasSuffix(lower, ".onion") || strings.HasSuffix(lower, ".i2p") {
-		return lower
+	lower := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	cfg := config.GetGlobalConfig()
+	if address, _ := TorTemplateInfo(cfg)["OnionAddress"].(string); address != "" && strings.EqualFold(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(address)), "."), lower) {
+		return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(address)), ".")
+	}
+	if address, _ := I2PTemplateInfo(cfg)["Address"].(string); address != "" && strings.EqualFold(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(address)), "."), lower) {
+		return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(address)), ".")
 	}
 	return ""
 }
@@ -108,7 +111,7 @@ func GetHostInfo(r *http.Request) *HostInfo {
 	}
 }
 
-// GetHostFromRequest resolves hostname from request (TEMPLATE.md compliant)
+// GetHostFromRequest resolves hostname from request (AI.md compliant)
 // Priority: X-Forwarded-Host > X-Real-Host > X-Original-Host > GetFQDN()
 func GetHostFromRequest(r *http.Request) string {
 	// 0. Overlay networks (Tor/I2P) win over every proxy header
@@ -269,7 +272,7 @@ func IsLocalhost(ip string) bool {
 }
 
 // IsBrowser detects if the request is from a web browser
-// AI.md PART 13: Content negotiation based on Accept header first, then User-Agent
+// AI.md requirements: Content negotiation based on Accept header first, then User-Agent
 func IsBrowser(r *http.Request) bool {
 	// Priority 1: Check Accept header (SPEC requirement)
 	accept := r.Header.Get("Accept")
@@ -401,7 +404,7 @@ func GetDockerBridgeIPs() []string {
 }
 
 // IsTorAvailable checks if Tor binary is available on the system
-// AI.md PART 32: Tor hidden service auto-enabled when Tor binary found
+// AI.md requirements: Tor hidden service auto-enabled when Tor binary found
 func IsTorAvailable() bool {
 	// Check common Tor binary locations
 	torPaths := []string{"tor", "/usr/bin/tor", "/usr/local/bin/tor"}

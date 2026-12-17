@@ -17,6 +17,7 @@
 - Keep elevated operations isolated behind the specified privilege boundary and validate every path/argument.
 - Bind privileged sockets before dropping identity/capabilities, then retain only the capabilities required by the selected server mode.
 - Keep install, upgrade, repair, uninstall, and control operations explicit and report refused or unsupported operations.
+- For runit, link the service into the running `runsvdir` scan directory, wait for `supervise/ok`, and issue service controls against that resolved directory.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

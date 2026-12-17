@@ -1,4 +1,4 @@
-// Package backup implements backup and restore functionality per AI.md PART 22
+// Package backup implements backup and restore functionality per AI.md requirements
 // (Backup & Restore Command).
 package backup
 
@@ -50,7 +50,7 @@ const manifestEntryName = "manifest.json"
 var ErrComplianceEncryptionRequired = errors.New("compliance mode requires an encryption password for backups")
 
 // ResolveDir returns the directory that holds backup archives for a given data dir
-// (AI.md PART 8 GetBackupDir): BACKUP_DIR, then the system backup directory when writable,
+// (AI.md requirements GetBackupDir): BACKUP_DIR, then the system backup directory when writable,
 // then {data_dir}/backup in system mode or the user backup directory in user mode. Every
 // reader and writer (admin API, scheduler retention sweep, CLI) resolves the directory
 // through this one function, so a backup stays visible to all of them.
@@ -61,7 +61,7 @@ func ResolveDir(dataDir string) string {
 		privilege.InternalOrg, privilege.InternalName, dataDir)
 }
 
-// Manifest represents backup metadata per AI.md PART 22 (Backup Format)
+// Manifest represents backup metadata per AI.md requirements (Backup Format)
 type Manifest struct {
 	Version          string         `json:"version"`
 	CreatedAt        time.Time      `json:"created_at"`
@@ -108,7 +108,7 @@ const (
 	KindHourlyIncremental = "hourly_incremental"
 )
 
-// BackupOptions configures backup creation per AI.md PART 22
+// BackupOptions configures backup creation per AI.md requirements
 type BackupOptions struct {
 	ConfigDir   string
 	DataDir     string
@@ -125,7 +125,7 @@ type BackupOptions struct {
 	// empty - see the Kind* constants above. Ignored when OutputPath is set
 	// explicitly.
 	Kind string
-	// Retention controls the tiered pruning sweep per AI.md PART 22
+	// Retention controls the tiered pruning sweep per AI.md requirements
 	// (Backup Retention). Nil uses DefaultRetention().
 	Retention *RetentionConfig
 	// BaseBackup is set by incremental backup callers; the name is recorded in
@@ -295,7 +295,7 @@ func SweepUnverifiedBackups(directory, password string) ([]string, error) {
 	return removed, nil
 }
 
-// BackupService handles backup operations per AI.md PART 22
+// BackupService handles backup operations per AI.md requirements
 type BackupService struct {
 	configDir string
 	dataDir   string
@@ -309,10 +309,10 @@ func New(configDir, dataDir string) *BackupService {
 	}
 }
 
-// CreateBackupArchive creates a new backup per AI.md PART 22 (Backup & Restore)
+// CreateBackupArchive creates a new backup per AI.md requirements (Backup & Restore)
 // Follows complete backup workflow with verification and cleanup.
 // The second return value lists backup filenames deleted by the tiered
-// retention sweep (AI.md PART 22's "backup.retention_cleanup" audit event) -
+// retention sweep (AI.md requirements's "backup.retention_cleanup" audit event) -
 // callers with DB access log it, callers without (the CLI) may discard it.
 func (s *BackupService) CreateBackupArchive(opts BackupOptions) (string, []string, error) {
 	if cfg := config.GetGlobalConfig(); cfg != nil && cfg.Server.Compliance.Enabled() && opts.Password == "" {
@@ -376,18 +376,18 @@ func (s *BackupService) CreateBackupArchive(opts BackupOptions) (string, []strin
 		var filename string
 		switch opts.Kind {
 		case KindDailyFull:
-			// Date-only per AI.md PART 22's "Backup Files Created" table -
+			// Date-only per AI.md requirements's "Backup Files Created" table -
 			// one full backup per calendar day, distinct from the
 			// timestamped manual/CLI/API format.
 			filename = fmt.Sprintf("wthr_backup_%s%s", opts.SnapshotAt.Format("2006-01-02"), ext)
 		case KindDailyIncremental:
-			// Fixed filename, replaced in place every run - AI.md PART 22:
+			// Fixed filename, replaced in place every run - AI.md requirements:
 			// "always exactly 1 file".
 			filename = "wthr-daily" + ext
 		case KindHourlyIncremental:
 			filename = "wthr-hourly" + ext
 		default:
-			// Manual/CLI/API backups per AI.md PART 22 (Backup Files Created):
+			// Manual/CLI/API backups per AI.md requirements (Backup Files Created):
 			// wthr_backup_YYYY-MM-DD_HHMMSS.tar.gz[.enc]
 			filename = fmt.Sprintf("wthr_backup_%s%s", opts.SnapshotAt.Format("2006-01-02_150405"), ext)
 		}
@@ -436,7 +436,7 @@ func (s *BackupService) CreateBackupArchive(opts BackupOptions) (string, []strin
 		defer func() { _ = snapshots.Close() }()
 	}
 
-	// Collect files to backup per AI.md PART 22 (Backup Contents)
+	// Collect files to backup per AI.md requirements (Backup Contents)
 	files, err := s.collectFiles(opts)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to collect files: %w", err)
@@ -466,7 +466,7 @@ func (s *BackupService) CreateBackupArchive(opts BackupOptions) (string, []strin
 		return "", nil, fmt.Errorf("failed to export application secrets: %w", err)
 	}
 
-	// Create manifest per AI.md PART 22 (Backup Format)
+	// Create manifest per AI.md requirements (Backup Format)
 	manifest := Manifest{
 		Version:    "1.0.0",
 		CreatedAt:  opts.SnapshotAt,
@@ -521,11 +521,11 @@ func (s *BackupService) CreateBackupArchive(opts BackupOptions) (string, []strin
 		}
 	}
 	if manifest.Encrypted {
-		// Per AI.md PART 22 (Encryption)
+		// Per AI.md requirements (Encryption)
 		manifest.EncryptionMethod = "AES-256-GCM"
 	}
 
-	// Create tar.gz archive in memory per AI.md PART 22 (Backup Format)
+	// Create tar.gz archive in memory per AI.md requirements (Backup Format)
 	// "Unencrypted archive never touches disk"
 	// createArchive embeds the content checksum in the archived manifest itself
 	archiveData, _, err := s.createArchiveWithPayloads(opts.ConfigDir, opts.DataDir, files, manifest, appSecrets, archiveSources)
@@ -533,7 +533,7 @@ func (s *BackupService) CreateBackupArchive(opts BackupOptions) (string, []strin
 		return "", nil, fmt.Errorf("failed to create archive: %w", err)
 	}
 
-	// Encrypt if password provided per AI.md PART 22 (Encryption)
+	// Encrypt if password provided per AI.md requirements (Encryption)
 	var finalData []byte
 	if opts.Password != "" {
 		encrypted, err := s.encryptWithBase(archiveData, opts.Password, manifest.BaseBackup)
@@ -561,7 +561,7 @@ func (s *BackupService) CreateBackupArchive(opts BackupOptions) (string, []strin
 		return "", nil, fmt.Errorf("failed to write backup file: %w", err)
 	}
 
-	// Verify backup per AI.md PART 22 (Verification)
+	// Verify backup per AI.md requirements (Verification)
 	// "Every backup is verified immediately after creation"
 	if err := s.Verify(partialPath, opts.Password); err != nil {
 		return "", nil, fmt.Errorf("backup verification failed: %w", err)
@@ -570,7 +570,7 @@ func (s *BackupService) CreateBackupArchive(opts BackupOptions) (string, []strin
 		return "", nil, fmt.Errorf("publish verified backup file: %w", err)
 	}
 
-	// Apply tiered retention per AI.md PART 22 (Backup Retention)
+	// Apply tiered retention per AI.md requirements (Backup Retention)
 	// "Only delete old backups if new backup passes ALL verification checks"
 	retention := DefaultRetention()
 	if opts.Retention != nil {
@@ -626,11 +626,11 @@ func ActivateVerifiedBackup(candidatePath, slotPath string) error {
 	return replaceBackupFile(candidatePath, slotPath)
 }
 
-// collectFiles identifies files to include in backup per AI.md PART 22 (Backup Contents)
+// collectFiles identifies files to include in backup per AI.md requirements (Backup Contents)
 func (s *BackupService) collectFiles(opts BackupOptions) ([]string, error) {
 	var files []string
 
-	// server.yml - Always included per AI.md PART 22 (Backup Contents)
+	// server.yml - Always included per AI.md requirements (Backup Contents)
 	serverYML := filepath.Join(opts.ConfigDir, "server.yml")
 	if _, err := os.Stat(serverYML); err != nil {
 		return nil, fmt.Errorf("required server.yml is unavailable: %w", err)
@@ -656,13 +656,13 @@ func (s *BackupService) collectFiles(opts BackupOptions) ([]string, error) {
 		}
 	}
 
-	// Drop-in config files - If exists per AI.md PART 22 (Backup Contents)
-	dropinDir := filepath.Join(opts.ConfigDir, "yaml.d")
+	// Drop-in config files - If exists per AI.md requirements (Backup Contents)
+	dropinDir := filepath.Join(opts.ConfigDir, "server.d")
 	if info, err := os.Stat(dropinDir); err == nil && info.IsDir() {
-		files = append(files, "yaml.d/")
+		files = append(files, "server.d/")
 	}
 
-	assetsDir := filepath.Join(opts.ConfigDir, "assets")
+	assetsDir := filepath.Join(opts.DataDir, "assets")
 	if info, err := os.Stat(assetsDir); err == nil && info.IsDir() {
 		files = append(files, "assets/")
 	}
@@ -674,19 +674,19 @@ func (s *BackupService) collectFiles(opts BackupOptions) ([]string, error) {
 		files = append(files, "security/")
 	}
 
-	// Custom templates - If exists per AI.md PART 22 (Backup Contents)
+	// Custom templates - If exists per AI.md requirements (Backup Contents)
 	templatesDir := filepath.Join(opts.ConfigDir, "template")
 	if _, err := os.Stat(templatesDir); err == nil {
 		files = append(files, "template/")
 	}
 
-	// Custom themes - If exists per AI.md PART 22 Backup Contents
+	// Custom themes - If exists per AI.md requirements Backup Contents
 	themeDir := filepath.Join(opts.ConfigDir, "theme")
 	if _, err := os.Stat(themeDir); err == nil {
 		files = append(files, "theme/")
 	}
 
-	// SSL certificates - Optional per AI.md PART 22 (Backup Contents)
+	// SSL certificates - Optional per AI.md requirements (Backup Contents)
 	if opts.IncludeSSL {
 		sslDir := filepath.Join(opts.ConfigDir, "ssl")
 		if _, err := os.Stat(sslDir); err == nil {
@@ -694,7 +694,7 @@ func (s *BackupService) collectFiles(opts BackupOptions) ([]string, error) {
 		}
 	}
 
-	// Data files - Optional per AI.md PART 22 (Backup Contents)
+	// Data files - Optional per AI.md requirements (Backup Contents)
 	if opts.IncludeData {
 		files = append(files, "data/")
 	}
@@ -722,7 +722,7 @@ func collectTLSFiles(configDir string) (map[string]string, []string, error) {
 	}
 	external := make(map[string]string)
 	var referenced []string
-	for _, key := range []string{"server.database.ssl_ca", "server.database.ssl_cert", "server.database.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
+	for _, key := range []string{"server.database.ssl_ca", "server.database.ssl_cert", "server.database.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key", "log.syslog.tls_ca_file", "log.syslog.tls_client_cert_file", "log.syslog.tls_client_key_file"} {
 		value := yamlStringAtPath(root, strings.Split(key, "."))
 		if value == "" {
 			continue
@@ -755,6 +755,11 @@ func collectTLSFiles(configDir string) (map[string]string, []string, error) {
 			return nil, nil, fmt.Errorf("referenced TLS file %s for %s is unavailable", path, key)
 		}
 		referenced = append(referenced, filepath.ToSlash(filepath.Join("ssl", rel)))
+		if key == "log.syslog.tls_client_key_file" {
+			if err := os.Chmod(resolvedPath, 0600); err != nil {
+				return nil, nil, fmt.Errorf("set syslog client key permissions: %w", err)
+			}
+		}
 	}
 	for _, item := range []struct {
 		key     string
@@ -909,7 +914,7 @@ func addAppSecretsToArchive(tw *tar.Writer, hasher hash.Hash, secrets []appSecre
 }
 
 // createArchive creates tar.gz archive and returns data + checksum
-// Per AI.md PART 22 (Backup Format)
+// Per AI.md requirements (Backup Format)
 func (s *BackupService) createArchive(configDir, dataDir string, files []string, manifest Manifest) ([]byte, string, error) {
 	return s.createArchiveWithAppSecrets(configDir, dataDir, files, manifest, nil)
 }
@@ -932,7 +937,7 @@ func (s *BackupService) createArchiveWithPayloads(configDir, dataDir string, fil
 		}
 		manifest.Files, manifest.SHA256 = manifestFiles, checksum
 	}
-	// Create in-memory buffer (unencrypted archive never touches disk per AI.md PART 22 (Backup Format))
+	// Create in-memory buffer (unencrypted archive never touches disk per AI.md requirements (Backup Format))
 	var buf []byte
 	writer := &memoryWriter{data: buf}
 
@@ -961,7 +966,7 @@ func (s *BackupService) createArchiveWithPayloads(configDir, dataDir string, fil
 			continue
 		}
 		var sourcePath string
-		if file == "server.yml" || file == "secrets.yml" || strings.HasPrefix(file, "yaml.d/") || strings.HasPrefix(file, "assets/") || strings.HasPrefix(file, "template/") ||
+		if file == "server.yml" || file == "secrets.yml" || strings.HasPrefix(file, "server.d/") || strings.HasPrefix(file, "yaml.d/") || strings.HasPrefix(file, "template/") ||
 			strings.HasPrefix(file, "theme/") || strings.HasPrefix(file, "ssl/") || strings.HasPrefix(file, "security/") {
 			sourcePath = filepath.Join(configDir, file)
 		} else {
@@ -979,7 +984,7 @@ func (s *BackupService) createArchiveWithPayloads(configDir, dataDir string, fil
 	}
 
 	// The manifest is written last so it can carry the checksum of everything
-	// that precedes it per AI.md PART 22 (Verification: checksum matches manifest)
+	// that precedes it per AI.md requirements (Verification: checksum matches manifest)
 	checksumStr := fmt.Sprintf("sha256:%s", hex.EncodeToString(contentHasher.Sum(nil)))
 	manifestData, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -1025,7 +1030,7 @@ func collectManifestFiles(configDir, dataDir string, files []string, secrets []a
 		}
 		source, ok := externalTLS[name]
 		if !ok {
-			if name == "server.yml" || name == "secrets.yml" || strings.HasPrefix(name, "yaml.d/") || strings.HasPrefix(name, "assets/") || strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "theme/") || strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "security/") {
+			if name == "server.yml" || name == "secrets.yml" || strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "yaml.d/") || strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "theme/") || strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "security/") {
 				source = filepath.Join(configDir, name)
 			} else {
 				source = filepath.Join(dataDir, name)
@@ -1285,7 +1290,7 @@ func (w *memoryWriter) Write(p []byte) (n int, err error) {
 	return len(p), nil
 }
 
-// encrypt encrypts data with AES-256-GCM per AI.md PART 22 (Encryption)
+// encrypt encrypts data with AES-256-GCM per AI.md requirements (Encryption)
 func (s *BackupService) encrypt(data []byte, password string) ([]byte, error) {
 	return s.encryptWithBase(data, password, "")
 }
@@ -1334,7 +1339,7 @@ func (s *BackupService) encryptWithBase(data []byte, password, baseBackup string
 	return result, nil
 }
 
-// Verify verifies backup integrity per AI.md PART 22 (Verification)
+// Verify verifies backup integrity per AI.md requirements (Verification)
 func (s *BackupService) Verify(backupPath, password string) error {
 	return s.VerifyWithLimits(backupPath, password, defaultRestoreLimits())
 }
@@ -1345,13 +1350,13 @@ func (s *BackupService) VerifyWithLimits(backupPath, password string, limits Res
 }
 
 func (s *BackupService) verifyWithLimits(backupPath, password string, limits RestoreLimits) error {
-	// File exists check per AI.md PART 22 (Verification)
+	// File exists check per AI.md requirements (Verification)
 	info, err := os.Stat(backupPath)
 	if err != nil {
 		return fmt.Errorf("backup file does not exist: %w", err)
 	}
 
-	// Size > 0 check per AI.md PART 22 (Verification)
+	// Size > 0 check per AI.md requirements (Verification)
 	if info.Size() == 0 {
 		return fmt.Errorf("backup file is empty")
 	}
@@ -1375,7 +1380,7 @@ func (s *BackupService) verifyDataWithLimits(backupPath, password string, data [
 		return fmt.Errorf("backup archive exceeds maximum size of %d bytes", limits.MaxArchiveSize)
 	}
 	var encryptedBaseBackup string
-	// Decrypt test if encrypted per AI.md PART 22 (Verification: decrypt test).
+	// Decrypt test if encrypted per AI.md requirements (Verification: decrypt test).
 	// Encryption is keyed off the .enc extension alone: a password supplied for
 	// a plaintext archive must not turn into a bogus decrypt failure.
 	if filepath.Ext(backupPath) == ".enc" {
@@ -1396,7 +1401,7 @@ func (s *BackupService) verifyDataWithLimits(backupPath, password string, data [
 	}
 
 	// Extract every member to a temp dir, recompute the content checksum and
-	// parse the manifest per AI.md PART 22 (Verification)
+	// parse the manifest per AI.md requirements (Verification)
 	extractDir, err := verifyTempDir()
 	if err != nil {
 		return fmt.Errorf("failed to create verification directory: %w", err)
@@ -1432,7 +1437,7 @@ func (s *BackupService) verifyDataWithLimits(backupPath, password string, data [
 		return fmt.Errorf("PGP keypair verification failed: %w", err)
 	}
 
-	// Database integrity per AI.md PART 22 (Verification: database integrity)
+	// Database integrity per AI.md requirements (Verification: database integrity)
 	return verifyDatabases(extractDir)
 }
 
@@ -1621,12 +1626,7 @@ func readArchivedAppSecrets(path string) ([]appSecretBackupRow, error) {
 // verifyTempDir creates the org/project scoped temp directory used to test
 // extract a backup, never a bare /tmp path
 func verifyTempDir() (string, error) {
-	base := filepath.Join(os.TempDir(), "webappsgo")
-	if err := os.MkdirAll(base, 0700); err != nil {
-		return "", err
-	}
-
-	return os.MkdirTemp(base, "wthr-verify-*")
+	return projectpaths.CreateTempRunDir()
 }
 
 func extractArchiveWithLimits(data []byte, destDir string, limits RestoreLimits) (*Manifest, string, error) {

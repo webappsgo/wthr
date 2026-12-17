@@ -24,6 +24,7 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/scheduler"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -33,19 +34,14 @@ type backupSetting struct {
 }
 
 var backupSettings = map[string]backupSetting{
-	"backup.enabled":                  {"server.scheduler.tasks.backup_daily.enabled", true},
-	"backup.hourly_enabled":           {"server.scheduler.tasks.backup_hourly.enabled", false},
-	"backup.schedule":                 {"server.scheduler.tasks.backup_daily.schedule", "0 2 * * *"},
+	"backup.enabled":                  {"scheduler.backup_daily.enabled", true},
+	"backup.hourly_enabled":           {"scheduler.backup_hourly.enabled", false},
+	"backup.schedule":                 {"scheduler.backup_daily.schedule", "0 2 * * *"},
 	"backup.retention.max_backups":    {"server.backup.retention.max_backups", 1},
 	"backup.retention.keep_weekly":    {"server.backup.retention.keep_weekly", 0},
 	"backup.retention.keep_monthly":   {"server.backup.retention.keep_monthly", 0},
 	"backup.retention.keep_yearly":    {"server.backup.retention.keep_yearly", 0},
 	"backup.retention.max_total_size": {"server.backup.retention.max_total_size", "10%"},
-	"import.max_archive_size":         {"server.backup.import.max_archive_size", "1G"},
-	"import.max_expanded_size":        {"server.backup.import.max_expanded_size", "4G"},
-	"import.max_files":                {"server.backup.import.max_files", 10000},
-	"import.max_file_size":            {"server.backup.import.max_file_size", "512M"},
-	"import.max_ratio":                {"server.backup.import.max_ratio", 100},
 }
 
 // GetBackupSettings returns backup settings without exposing the encryption secret.
@@ -54,7 +50,7 @@ func GetBackupSettings(w http.ResponseWriter, r *http.Request) {
 	for name, setting := range backupSettings {
 		value, found, err := config.ReadSetting(setting.configKey)
 		if err != nil {
-			InternalError(w, r, "Failed to read backup settings")
+			InternalError(w, r, Translate(r, "errors.common.internal_error"))
 			return
 		}
 		if !found {
@@ -62,41 +58,121 @@ func GetBackupSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		values[name] = value
 	}
-	secretValue, secretExists, secretErr := config.ReadSecretValue("server.backup.encryption_password")
+	encryptionEnabled, secretErr := backupEncryptionPasswordConfigured()
 	if secretErr != nil {
-		InternalError(w, r, "Failed to read backup encryption status")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
-	password, isString := secretValue.(string)
-	values["backup.encryption.enabled"] = secretExists && isString && strings.TrimSpace(password) != ""
-	RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]interface{}{"settings": nestBackupSettings(values)}})
+	values["backup.encryption.enabled"] = encryptionEnabled
+	RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{"ok": true, "data": route.BackupSettingsResponse{Settings: backupSettingsFromValues(values)}})
+}
+
+func backupEncryptionPasswordConfigured() (bool, error) {
+	secretValue, err := config.ReadBackupEncryptionPassword()
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(secretValue) != "", nil
+}
+
+// BackupSettingsForPage returns the non-secret dotted settings for the admin form.
+func BackupSettingsForPage() map[string]interface{} {
+	values := make(map[string]interface{}, len(backupSettings)+1)
+	var readError bool
+	for name, setting := range backupSettings {
+		value, found, err := config.ReadSetting(setting.configKey)
+		if err != nil {
+			readError = true
+			continue
+		}
+		if !found {
+			value = setting.defaultValue
+		}
+		values[name] = value
+	}
+	encryptionEnabled, secretErr := backupEncryptionPasswordConfigured()
+	if secretErr != nil {
+		readError = true
+	} else {
+		values["backup.encryption.enabled"] = encryptionEnabled
+	}
+	if readError {
+		values["backup_settings_error"] = "Backup settings could not be read."
+	}
+	return values
+}
+
+func backupSettingsFromValues(values map[string]interface{}) route.BackupSettings {
+	boolean := func(key string) bool {
+		value, _ := values[key].(bool)
+		return value
+	}
+	integer := func(key string) int {
+		switch value := values[key].(type) {
+		case int:
+			return value
+		case int64:
+			return int(value)
+		case json.Number:
+			parsed, _ := value.Int64()
+			return int(parsed)
+		default:
+			return 0
+		}
+	}
+	stringValue := func(key string) string {
+		value, _ := values[key].(string)
+		return value
+	}
+	return route.BackupSettings{Backup: route.BackupSettingsValues{
+		Enabled:       boolean("backup.enabled"),
+		HourlyEnabled: boolean("backup.hourly_enabled"),
+		Schedule:      stringValue("backup.schedule"),
+		Retention: route.BackupRetentionSettings{
+			MaxBackups:   integer("backup.retention.max_backups"),
+			KeepWeekly:   integer("backup.retention.keep_weekly"),
+			KeepMonthly:  integer("backup.retention.keep_monthly"),
+			KeepYearly:   integer("backup.retention.keep_yearly"),
+			MaxTotalSize: stringValue("backup.retention.max_total_size"),
+		},
+		Encryption: route.BackupEncryptionSettings{Enabled: boolean("backup.encryption.enabled")},
+	}}
 }
 
 // PatchBackupSettings validates all supplied values before persisting any of them.
 func PatchBackupSettings(w http.ResponseWriter, r *http.Request) {
 	decoder := json.NewDecoder(r.Body)
-	decoder.UseNumber()
-	var payload map[string]interface{}
-	if err := decoder.Decode(&payload); err != nil || payload == nil {
-		BadRequest(w, r, "Invalid request data")
+	decoder.DisallowUnknownFields()
+	var payload *route.BackupSettingsPatch
+	if err := decoder.Decode(&payload); err != nil {
+		BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
 		return
 	}
-	flat := make(map[string]interface{})
-	if err := flattenBackupSettings(payload, "", flat); err != nil {
-		BadRequest(w, r, err.Error())
+	if payload == nil {
+		BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
+		return
+	}
+	var extra interface{}
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
+		return
+	}
+	flat, err := flattenBackupSettingsPatch(*payload)
+	if err != nil {
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
 		return
 	}
 	for name, value := range flat {
 		if name == "backup.encryption.enabled" {
-			BadRequest(w, r, "backup.encryption.enabled is read-only")
+			BadRequest(w, r, Translate(r, "errors.invalid_request"), map[string]interface{}{"field": "backup.encryption.enabled"})
 			return
 		}
 		if _, ok := backupSettings[name]; !ok {
-			BadRequest(w, r, "Unknown backup setting: "+name)
+			BadRequest(w, r, Translate(r, "errors.invalid_request"))
 			return
 		}
 		if err := validateBackupSetting(name, value); err != nil {
-			RespondError(w, r, http.StatusUnprocessableEntity, ErrValidationFailed, err.Error())
+			RespondError(w, r, http.StatusUnprocessableEntity, ErrValidationFailed, Translate(r, "errors.validation_failed"), map[string]interface{}{"field": name})
 			return
 		}
 	}
@@ -110,7 +186,7 @@ func PatchBackupSettings(w http.ResponseWriter, r *http.Request) {
 		setting := backupSettings[name]
 		value, found, err := config.ReadSetting(setting.configKey)
 		if err != nil {
-			InternalError(w, r, "Failed to read backup settings")
+			InternalError(w, r, Translate(r, "errors.common.internal_error"))
 			return
 		}
 		if !found {
@@ -123,7 +199,7 @@ func PatchBackupSettings(w http.ResponseWriter, r *http.Request) {
 			for _, rollback := range keys[:i] {
 				_ = config.WriteSetting(backupSettings[rollback].configKey, previous[rollback])
 			}
-			InternalError(w, r, "Failed to save backup settings")
+			InternalErrorCause(w, r, "save backup settings", err)
 			return
 		}
 	}
@@ -137,24 +213,53 @@ func PatchBackupSettings(w http.ResponseWriter, r *http.Request) {
 	GetBackupSettings(w, r)
 }
 
-func flattenBackupSettings(values map[string]interface{}, prefix string, result map[string]interface{}) error {
-	for key, value := range values {
-		name := key
-		if prefix != "" {
-			name = prefix + "." + key
-		}
-		if nested, ok := value.(map[string]interface{}); ok {
-			if len(nested) == 0 {
-				return fmt.Errorf("empty settings object: %s", name)
-			}
-			if err := flattenBackupSettings(nested, name, result); err != nil {
-				return err
-			}
-			continue
-		}
-		result[name] = value
+func flattenBackupSettingsPatch(patch route.BackupSettingsPatch) (map[string]interface{}, error) {
+	flat := make(map[string]interface{})
+	if patch.Backup == nil {
+		return flat, nil
 	}
-	return nil
+	values := patch.Backup
+	if values.Enabled != nil {
+		flat["backup.enabled"] = *values.Enabled
+	}
+	if values.HourlyEnabled != nil {
+		flat["backup.hourly_enabled"] = *values.HourlyEnabled
+	}
+	if values.Schedule != nil {
+		flat["backup.schedule"] = *values.Schedule
+	}
+	if values.Retention != nil {
+		retention := values.Retention
+		if retention.MaxBackups != nil {
+			flat["backup.retention.max_backups"] = *retention.MaxBackups
+		}
+		if retention.KeepWeekly != nil {
+			flat["backup.retention.keep_weekly"] = *retention.KeepWeekly
+		}
+		if retention.KeepMonthly != nil {
+			flat["backup.retention.keep_monthly"] = *retention.KeepMonthly
+		}
+		if retention.KeepYearly != nil {
+			flat["backup.retention.keep_yearly"] = *retention.KeepYearly
+		}
+		if retention.MaxTotalSize != nil {
+			flat["backup.retention.max_total_size"] = *retention.MaxTotalSize
+		}
+		if retention.MaxBackups == nil && retention.KeepWeekly == nil && retention.KeepMonthly == nil && retention.KeepYearly == nil && retention.MaxTotalSize == nil {
+			return nil, fmt.Errorf("empty settings object: backup.retention")
+		}
+	}
+	if values.Encryption != nil {
+		if values.Encryption.Enabled != nil {
+			flat["backup.encryption.enabled"] = *values.Encryption.Enabled
+		} else {
+			return nil, fmt.Errorf("empty settings object: backup.encryption")
+		}
+	}
+	if len(flat) == 0 {
+		return nil, fmt.Errorf("empty settings object: backup")
+	}
+	return flat, nil
 }
 
 func validateBackupSetting(name string, value interface{}) error {
@@ -233,6 +338,9 @@ func backupSizeSetting(settings interface{ GetString(string, string) string }, k
 }
 
 func backupSettingInt(value interface{}) (int, bool) {
+	if parsed, ok := value.(int); ok {
+		return parsed, true
+	}
 	number, ok := value.(json.Number)
 	if !ok {
 		return 0, false
@@ -244,67 +352,54 @@ func backupSettingInt(value interface{}) (int, bool) {
 	return int(parsed), true
 }
 
-func nestBackupSettings(values map[string]interface{}) map[string]interface{} {
-	result := map[string]interface{}{"backup": map[string]interface{}{}, "import": map[string]interface{}{}}
-	for key, value := range values {
-		parts := strings.Split(key, ".")
-		current := result
-		for _, part := range parts[:len(parts)-1] {
-			child, ok := current[part].(map[string]interface{})
-			if !ok {
-				child = map[string]interface{}{}
-				current[part] = child
-			}
-			current = child
-		}
-		current[parts[len(parts)-1]] = value
-	}
-	return result
-}
-
 // GetBackupDetails returns safe metadata for an archive identified by filename.
 func GetBackupDetails(w http.ResponseWriter, r *http.Request) {
 	path, err := resolveBackupFile(backupRequestID(r))
 	if err != nil {
-		BadRequest(w, r, err.Error())
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
 		return
 	}
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		NotFound(w, r, "Backup file not found")
+		NotFound(w, r, Translate(r, "errors.admin.backup.archive_not_found"))
 		return
 	}
 	if err != nil {
-		InternalError(w, r, "Failed to inspect backup")
+		InternalErrorCause(w, r, "inspect backup archive", err)
 		return
 	}
-	RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]interface{}{"backup": map[string]interface{}{
-		"id": filepath.Base(path), "filename": filepath.Base(path), "size": info.Size(),
-		"created": info.ModTime(), "encrypted": strings.HasSuffix(path, ".enc"),
+	RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{"ok": true, "data": route.BackupDetailsResponse{Backup: route.BackupDetails{
+		ID: filepath.Base(path), Filename: filepath.Base(path), Size: info.Size(),
+		Created: info.ModTime(), Encrypted: strings.HasSuffix(path, ".enc"),
 	}}})
 }
 
 // TestBackup verifies the selected archive(s) without restoring into live data.
 func TestBackup(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		BackupFile string `json:"backup_file"`
-		Password   string `json:"password"`
-	}
+	var request route.BackupTestRequest
 	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
-		BadRequest(w, r, "Invalid request data")
+		BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
 		return
 	}
 	var extra interface{}
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		BadRequest(w, r, "Invalid request data")
+		BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
 		return
 	}
 	files := []string{}
 	if request.BackupFile != "" {
 		path, err := resolveBackupFile(request.BackupFile)
 		if err != nil {
-			BadRequest(w, r, err.Error())
+			BadRequest(w, r, Translate(r, "errors.invalid_request"))
+			return
+		}
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			NotFound(w, r, Translate(r, "errors.not_found"))
+			return
+		} else if err != nil {
+			InternalErrorCause(w, r, "inspect backup archive", err)
 			return
 		}
 		files = append(files, path)
@@ -312,14 +407,14 @@ func TestBackup(w http.ResponseWriter, r *http.Request) {
 		files = defaultBackupTestSet()
 	}
 	if len(files) == 0 {
-		NotFound(w, r, "No backup archives are available to test")
+		NotFound(w, r, Translate(r, "errors.admin.backup.no_archives_to_test"))
 		return
 	}
 	configDir, dataDir := adminBackupRoots()
 	service := backup.New(configDir, dataDir)
 	settings, err := adminSettingsModel(r)
 	if err != nil {
-		InternalError(w, r, "Backup settings are unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	archiveLimit := backupSizeSetting(settings, "server.restore.max_archive_size", "20G", 20<<30)
@@ -330,13 +425,13 @@ func TestBackup(w http.ResponseWriter, r *http.Request) {
 		MaxPathLength: settings.GetInt("server.restore.max_path_length", 4096),
 		MaxFileSize:   expandedLimit,
 	}
-	results := make([]map[string]interface{}, 0, len(files))
+	results := make([]route.BackupTestResult, 0, len(files))
 	passed := true
 	for _, path := range files {
 		err := service.VerifyWithLimits(path, request.Password, limits)
-		item := map[string]interface{}{"backup_file": filepath.Base(path), "ok": err == nil}
+		item := route.BackupTestResult{BackupFile: filepath.Base(path), OK: err == nil}
 		if err != nil {
-			item["error"] = "Backup verification failed"
+			item.Error = Translate(r, "errors.validation_failed")
 			passed = false
 			writeBackupAudit(r, "backup.verification_failed", filepath.Base(path), []byte(`{"check":"archive_integrity"}`), "failure")
 		}
@@ -346,7 +441,7 @@ func TestBackup(w http.ResponseWriter, r *http.Request) {
 	if !passed {
 		status = http.StatusUnprocessableEntity
 	}
-	RespondNegotiatedData(w, r, status, map[string]interface{}{"ok": passed, "data": map[string]interface{}{"results": results}})
+	RespondNegotiatedData(w, r, status, map[string]interface{}{"ok": passed, "data": route.BackupTestResponse{Results: results}})
 }
 
 func defaultBackupTestSet() []string {
@@ -473,32 +568,34 @@ func DeleteBackupByID(w http.ResponseWriter, r *http.Request) {
 	name := backupRequestID(r)
 	path, err := resolveBackupFile(name)
 	if err != nil {
-		BadRequest(w, r, err.Error())
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
 		return
 	}
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		NotFound(w, r, "Backup file not found")
+		NotFound(w, r, Translate(r, "errors.admin.backup.archive_not_found"))
 		return
 	} else if err != nil {
-		InternalError(w, r, "Failed to inspect backup")
+		InternalErrorCause(w, r, "inspect backup archive", err)
 		return
 	}
 	dependents, err := backupDependents(name)
 	if err != nil {
-		InternalError(w, r, "Failed to inspect backup dependencies")
+		InternalErrorCause(w, r, "inspect backup dependencies", err)
 		return
 	}
 	if len(dependents) > 0 {
 		logBackupDeleteRejected(r, name, dependents)
-		RespondError(w, r, http.StatusConflict, "BACKUP_BASE_IN_USE", "Backup is required by retained incrementals")
+		RespondError(w, r, http.StatusConflict, "BACKUP_BASE_IN_USE", Translate(r, "errors.admin.backup.backup_required_by_incrementals"), map[string]interface{}{
+			"backup_id": name, "dependent_incremental_ids": dependents,
+		})
 		return
 	}
 	if err := os.Remove(path); err != nil {
-		InternalError(w, r, "Failed to delete backup")
+		InternalErrorCause(w, r, "delete backup archive", err)
 		return
 	}
 	logBackupDeleted(r, name)
-	RespondSuccess(w, r, "Backup deleted successfully")
+	RespondSuccessData(w, r, route.BackupDeleteResponse{Message: "Backup deleted successfully"})
 }
 
 func logBackupDeleteRejected(r *http.Request, name string, dependents []string) {

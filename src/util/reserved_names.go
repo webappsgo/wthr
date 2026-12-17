@@ -7,7 +7,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// reservedNames is the complete reserved list from AI.md PART 16 ("Reserved
+// reservedNames is the complete reserved list from AI.md requirements ("Reserved
 // Names (MUST block from registration)"). It is never loosened by configuration.
 var reservedNames = []string{
 	"api", "server", "static", "assets", "healthz", "health", "status", "metrics", "version",
@@ -25,7 +25,8 @@ var reservedNames = []string{
 	"login", "logout", "register", "signup", "signin", "signout", "auth", "oauth", "callback",
 	"account", "accounts", "profile", "settings", "dashboard", "user", "users", "org", "orgs",
 	"organization", "organizations", "team", "teams", "group", "groups", "password", "reset",
-	"verify", "invite", "invites", "preferences",
+	"verify", "invite", "invites", "preferences", "tokens", "avatar", "consents", "security",
+	"locations", "notifications", "data", "reauthenticate",
 
 	"search", "explore", "discover", "trending", "help", "support", "docs", "documentation",
 	"about", "contact", "terms", "privacy", "legal", "security", "info", "new", "edit", "delete",
@@ -70,7 +71,7 @@ func buildNameSet(names []string) map[string]bool {
 }
 
 // IsReservedName reports whether a user, org, team, project slug, vanity route
-// or short code is reserved (AI.md PART 16 "Reserved-name matching"). The
+// or short code is reserved (AI.md requirements "Reserved-name matching"). The
 // candidate is trimmed, lowercased, NFKC-normalized and stripped of one
 // leading "@" first, so Unicode lookalikes cannot slip past the list. Callers
 // return the same validation error as a taken name so the matching rule is

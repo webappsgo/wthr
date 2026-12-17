@@ -65,6 +65,7 @@ type Session struct {
 	ExpiresAt  time.Time              `json:"expires_at"`
 	CreatedAt  time.Time              `json:"created_at"`
 	LastUsedAt time.Time              `json:"last_used_at"`
+	Source     string                 `json:"source"`
 }
 
 // SessionModel handles session database operations
@@ -184,9 +185,9 @@ func (m *SessionModel) GetByID(rawToken string) (*Session, error) {
 	var storedLastUsedAt interface{}
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT token_hash, user_id, data, expires_at, created_at, last_used_at
+		SELECT token_hash, user_id, data, expires_at, created_at, last_used_at, source
 		FROM user_sessions WHERE token_hash = ?
-	`, hashToken(rawToken)).Scan(&session.ID, &session.UserID, &dataJSON, &storedExpiresAt, &storedCreatedAt, &storedLastUsedAt)
+	`, hashToken(rawToken)).Scan(&session.ID, &session.UserID, &dataJSON, &storedExpiresAt, &storedCreatedAt, &storedLastUsedAt, &session.Source)
 
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("session not found")
@@ -256,6 +257,28 @@ func (m *SessionModel) UpdateData(rawToken string, data map[string]interface{}) 
 		WHERE token_hash = ?
 	`, string(dataJSON), hashToken(rawToken))
 	return err
+}
+
+// UpdateOIDCIdentity stores validated identity claims used for back-channel logout.
+func (m *SessionModel) UpdateOIDCIdentity(rawToken, sid, sub string) error {
+	var storedSID any
+	if sid != "" {
+		storedSID = sid
+	}
+	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite,
+		`UPDATE user_sessions SET idp_sid = ?, idp_sub = ? WHERE token_hash = ? AND source LIKE 'oidc:%'`,
+		storedSID, sub, hashToken(rawToken))
+	if err != nil {
+		return err
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if updated != 1 {
+		return fmt.Errorf("OIDC user session identity was not stored")
+	}
+	return nil
 }
 
 // Extend pushes the session expiry forward by sessionTimeout seconds.

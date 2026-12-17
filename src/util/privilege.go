@@ -13,7 +13,7 @@ import (
 
 // ErrCannotEscalate is returned by EscalatePrivileges when the current user has no way
 // to gain root/administrator access. Callers inform the user or fall back to a user-level
-// alternative; they never prompt for a password that cannot work (AI.md PART 5).
+// alternative; they never prompt for a password that cannot work (AI.md requirements).
 var ErrCannotEscalate = errors.New("the current user cannot escalate privileges")
 
 // IsPrivileged reports whether the current process runs as root (Unix) or with an

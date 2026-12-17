@@ -124,6 +124,30 @@ func TestSaveValidateDeleteSetupToken(t *testing.T) {
 	}
 }
 
+func TestInitializeSetupTokenLifecycle(t *testing.T) {
+	configDir := t.TempDir()
+	token, err := InitializeSetupToken(configDir, false)
+	if err != nil {
+		t.Fatalf("InitializeSetupToken pending: %v", err)
+	}
+	if token == "" || !SetupTokenExists(configDir) {
+		t.Fatal("pending initialization did not create and return a setup token")
+	}
+	valid, err := ValidateSetupToken(configDir, token)
+	if err != nil || !valid {
+		t.Fatalf("generated setup token validation = (%v, %v), want true", valid, err)
+	}
+	if replacement, err := InitializeSetupToken(configDir, false); err != nil || replacement != "" {
+		t.Fatalf("existing token initialization = (%q, %v), want empty token and no error", replacement, err)
+	}
+	if _, err := InitializeSetupToken(configDir, true); err != nil {
+		t.Fatalf("completed initialization: %v", err)
+	}
+	if SetupTokenExists(configDir) {
+		t.Fatal("active primary administrator left a stale setup token file")
+	}
+}
+
 // TestValidateSetupToken_MissingFile verifies a clear error when no
 // token file exists yet.
 func TestValidateSetupToken_MissingFile(t *testing.T) {
@@ -163,11 +187,10 @@ func TestCreateDefaultServerYML(t *testing.T) {
 	for _, want := range []string{
 		"port:",
 		"mode: production",
-		"database:",
+		"db:",
 		"cache:",
 		"ssl:",
-		"# This node only",
-		"credentials are in secrets.yml.",
+		"# Base configuration. Files in server.d/ override it, credentials are in secrets.yml; see docs/configuration.md.",
 	} {
 		if !findSubstring(content, want) {
 			t.Errorf("server.yml missing expected content %q", want)
@@ -210,7 +233,7 @@ func TestCreateDefaultServerYML_NoSMTPDetected(t *testing.T) {
 	}
 }
 
-// TestCreateDefaultServerYML_PreservesExisting guards the AI.md PART 5 rule
+// TestCreateDefaultServerYML_PreservesExisting guards the AI.md requirements rule
 // that an operator-supplied server.yml is the Single Instance source of truth
 // and must never be clobbered by the first-run defaults.
 func TestCreateDefaultServerYML_PreservesExisting(t *testing.T) {

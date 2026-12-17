@@ -23,6 +23,7 @@ import (
 	"github.com/microsoft/go-mssqldb/msdsn"
 	"github.com/tursodatabase/libsql-client-go/libsql"
 	appconfig "github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/paths"
 	moderncsqlite "modernc.org/sqlite"
 )
 
@@ -39,7 +40,7 @@ func IsDatabaseAnomalyError(err error, dialect string) bool {
 			return false
 		}
 		switch engineErr.Code() & 0xff {
-		case 10, 11, 26:
+		case 3, 8, 10, 11, 13, 14, 26:
 			return true
 		}
 	case "postgres", "postgresql", "pgsql", "pgx":
@@ -70,8 +71,12 @@ func IsDatabaseAnomalyError(err error, dialect string) bool {
 	return false
 }
 
+func IsDatabaseCriticalFailure(err error, dialect string) bool {
+	return IsDatabaseAnomalyError(err, dialect) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn)
+}
+
 // DatabaseConfig holds database connection configuration
-// AI.md PART 10: Connection pooling required
+// AI.md requirements: Connection pooling required
 type DatabaseConfig struct {
 	// sqlite, libsql, postgres, mysql, mssql
 	Type     string
@@ -83,7 +88,7 @@ type DatabaseConfig struct {
 	// For PostgreSQL
 	SSLMode string
 	Options map[string]string
-	// Connection pool settings per AI.md PART 10
+	// Connection pool settings per AI.md requirements
 	Pool PoolConfig
 }
 
@@ -699,8 +704,93 @@ func OpenConfiguredServer(driver, connectionURL, host string, port int, name, us
 	return openConfiguredScoped(driver, connectionURL, host, port, name, username, password, sslmode, "srv_")
 }
 
+// OpenConfiguredServerWithToken opens a server database using credentials
+// supplied by a caller without persisting them to application configuration.
+func OpenConfiguredServerWithToken(driver, connectionURL, host string, port int, name, username, password, token, sslmode string) (*sql.DB, error) {
+	return openConfiguredScopedWithToken(driver, connectionURL, host, port, name, username, password, &token, sslmode, "srv_")
+}
+
+// ResolveSQLiteDatabaseURL converts a SQLite file path or file URL to one
+// absolute file path under the configured database directory when relative.
+func ResolveSQLiteDatabaseURL(databaseURL string) (string, error) {
+	raw := strings.TrimSpace(databaseURL)
+	if raw == "" || raw == ":memory:" {
+		return "", fmt.Errorf("SQLite database path is required")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid SQLite database path")
+	}
+	path := raw
+	switch strings.ToLower(parsed.Scheme) {
+	case "file":
+		if parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Host != "" && parsed.Host != "localhost") {
+			return "", fmt.Errorf("invalid SQLite file URL")
+		}
+		path = parsed.Path
+	case "sqlite":
+		if parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Host != "" && parsed.Host != "localhost" {
+			return "", fmt.Errorf("invalid SQLite URL")
+		}
+		path = strings.TrimPrefix(raw, "sqlite:")
+		path = strings.TrimPrefix(path, "//")
+	default:
+		if parsed.Scheme != "" {
+			return "", fmt.Errorf("unsupported SQLite URL scheme")
+		}
+		if strings.Contains(raw, "?") || strings.Contains(raw, "#") {
+			return "", fmt.Errorf("SQLite paths must not include query or fragment values")
+		}
+	}
+	if path == "" {
+		return "", fmt.Errorf("SQLite database path is required")
+	}
+	relativeRoot := ""
+	if !filepath.IsAbs(path) {
+		directories, err := paths.GetAppDirectories()
+		if err != nil {
+			return "", fmt.Errorf("resolve SQLite database directory")
+		}
+		relativeRoot, err = filepath.Abs(paths.GetDatabaseDir(directories))
+		if err != nil {
+			return "", fmt.Errorf("resolve SQLite database directory")
+		}
+		path = filepath.Join(relativeRoot, path)
+	}
+	absolute, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return "", fmt.Errorf("resolve SQLite database path")
+	}
+	if relativeRoot != "" {
+		relative, err := filepath.Rel(relativeRoot, absolute)
+		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("relative SQLite database path escapes the database directory")
+		}
+	}
+	return absolute, nil
+}
+
+func openSQLiteConnectionTest(databaseURL string) (*sql.DB, error) {
+	path, err := ResolveSQLiteDatabaseURL(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	dsn, err := sqliteStoreDSN(path)
+	if err != nil {
+		return nil, err
+	}
+	return sql.Open("sqlite", dsn)
+}
+
 func openConfiguredScoped(driver, connectionURL, host string, port int, name, username, password, sslmode, tablePrefix string) (*sql.DB, error) {
+	return openConfiguredScopedWithToken(driver, connectionURL, host, port, name, username, password, nil, sslmode, tablePrefix)
+}
+
+func openConfiguredScopedWithToken(driver, connectionURL, host string, port int, name, username, password string, tokenOverride *string, sslmode, tablePrefix string) (*sql.DB, error) {
 	driver = strings.ToLower(strings.TrimSpace(driver))
+	if driver == "sqlite" && strings.TrimSpace(connectionURL) != "" {
+		return openSQLiteConnectionTest(connectionURL)
+	}
 	if strings.TrimSpace(connectionURL) != "" {
 		parsed, err := ParseConnectionString(connectionURL)
 		if err != nil {
@@ -708,11 +798,17 @@ func openConfiguredScoped(driver, connectionURL, host string, port int, name, us
 		}
 		driver = parsed.Type
 		if driver == "libsql" {
-			token, _, err := appconfig.ReadSetting("server.database.token")
-			if err != nil {
-				return nil, fmt.Errorf("read libSQL authentication token: %w", err)
+			token := ""
+			if tokenOverride != nil {
+				token = *tokenOverride
+			} else {
+				configuredToken, _, err := appconfig.ReadSetting("server.database.token")
+				if err != nil {
+					return nil, fmt.Errorf("read libSQL authentication token: %w", err)
+				}
+				token = settingText(configuredToken)
 			}
-			return openLibSQLScoped(connectionURL, settingText(token), tablePrefix)
+			return openLibSQLScoped(connectionURL, token, tablePrefix)
 		}
 		if driver == "postgres" {
 			db, err := openRemoteSQLDriverScoped("postgres", connectionURL, tablePrefix)
@@ -728,11 +824,21 @@ func openConfiguredScoped(driver, connectionURL, host string, port int, name, us
 	}
 	switch driver {
 	case "libsql", "turso":
-		token, _, err := appconfig.ReadSetting("server.database.token")
-		if err != nil {
-			return nil, fmt.Errorf("read libSQL authentication token: %w", err)
+		token := ""
+		if tokenOverride != nil {
+			token = *tokenOverride
+		} else {
+			configuredToken, _, err := appconfig.ReadSetting("server.database.token")
+			if err != nil {
+				return nil, fmt.Errorf("read libSQL authentication token: %w", err)
+			}
+			token = settingText(configuredToken)
 		}
-		return openLibSQLScoped("", settingText(token), tablePrefix)
+		libsqlURL := strings.TrimSpace(host)
+		if libsqlURL != "" && !strings.Contains(libsqlURL, "://") {
+			libsqlURL = "libsql://" + libsqlURL
+		}
+		return openLibSQLScoped(libsqlURL, token, tablePrefix)
 	case "postgres", "postgresql", "pgsql":
 		if port == 0 {
 			port = 5432
@@ -742,11 +848,28 @@ func openConfiguredScoped(driver, connectionURL, host string, port int, name, us
 			query.Set("sslmode", sslmode)
 		}
 		u := &url.URL{Scheme: "postgres", Host: net.JoinHostPort(host, strconv.Itoa(port)), Path: "/" + name}
+		if strings.HasPrefix(host, "unix://") {
+			socketURL, parseErr := url.Parse(host)
+			if parseErr != nil || !filepath.IsAbs(socketURL.Path) {
+				return nil, fmt.Errorf("invalid PostgreSQL Unix socket directory")
+			}
+			u.Host = ""
+			query.Set("host", socketURL.Path)
+			query.Set("port", strconv.Itoa(port))
+		}
 		if username != "" {
 			u.User = url.UserPassword(username, password)
 		}
 		u.RawQuery = query.Encode()
-		db, err := openRemoteSQLDriverScoped("postgres", u.String(), tablePrefix)
+		connectionString := u.String()
+		if strings.HasPrefix(host, "unix://") {
+			userinfo := ""
+			if username != "" {
+				userinfo = url.UserPassword(username, password).String() + "@"
+			}
+			connectionString = "postgres://" + userinfo + "/" + url.PathEscape(name) + "?" + query.Encode()
+		}
+		db, err := openRemoteSQLDriverScoped("postgres", connectionString, tablePrefix)
 		if err != nil {
 			return nil, fmt.Errorf("open PostgreSQL database: %w", err)
 		}
@@ -1042,7 +1165,15 @@ func openMySQLFromParts(host string, port int, name, username, password string, 
 		port = 3306
 	}
 	cfg := mysql.NewConfig()
-	cfg.User, cfg.Passwd, cfg.Net, cfg.Addr, cfg.DBName, cfg.ParseTime = username, password, "tcp", net.JoinHostPort(host, strconv.Itoa(port)), name, true
+	network, address := "tcp", net.JoinHostPort(host, strconv.Itoa(port))
+	if strings.HasPrefix(host, "unix://") {
+		socketURL, parseErr := url.Parse(host)
+		if parseErr != nil || !filepath.IsAbs(socketURL.Path) {
+			return nil, fmt.Errorf("invalid MySQL Unix socket path")
+		}
+		network, address = "unix", socketURL.Path
+	}
+	cfg.User, cfg.Passwd, cfg.Net, cfg.Addr, cfg.DBName, cfg.ParseTime = username, password, network, address, name, true
 	if cfg.Params == nil {
 		cfg.Params = make(map[string]string)
 	}

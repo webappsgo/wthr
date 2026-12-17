@@ -108,7 +108,7 @@ func (h *WeatherHandler) HandleRoot(w http.ResponseWriter, r *http.Request) {
 		coords, err = h.weatherService.GetCoordinatesFromIP(clientIP, r.Context())
 		if err != nil {
 			if isBrowser {
-				middleware.RenderHTML(w, r, http.StatusOK, "page/index.tmpl", util.TemplateData(r, map[string]interface{}{
+				middleware.RenderHTML(w, r, http.StatusOK, "page/index.tmpl", PublicTemplateData(r, map[string]interface{}{
 					"Title":    Translate(r, "weather.forecasts_title"),
 					"Units":    util.GetUnits(params, ""),
 					"Location": "",
@@ -283,7 +283,7 @@ func (h *WeatherHandler) serveHTMLWeather(w http.ResponseWriter, r *http.Request
 	// Get current weather and forecast
 	current, err := h.weatherService.GetCurrentWeatherContext(r.Context(), location.Latitude, location.Longitude, units)
 	if err != nil {
-		middleware.RenderHTML(w, r, http.StatusInternalServerError, templateName, util.TemplateData(r, map[string]interface{}{
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, templateName, PublicTemplateData(r, map[string]interface{}{
 			"Error":    Translate(r, "error.unexpected"),
 			"HostInfo": util.GetHostInfo(r),
 			"Title":    title,
@@ -384,7 +384,7 @@ func (h *WeatherHandler) serveHTMLWeather(w http.ResponseWriter, r *http.Request
 	// This shows "Albany, NY" instead of just "Albany"
 	displayLocation := location.ShortName
 
-	middleware.RenderHTML(w, r, http.StatusOK, templateName, util.TemplateData(r, map[string]interface{}{
+	middleware.RenderHTML(w, r, http.StatusOK, templateName, PublicTemplateData(r, map[string]interface{}{
 		"Title": title,
 		"WeatherData": map[string]interface{}{
 			"Location":   locationData,
@@ -681,7 +681,7 @@ func (h *WeatherHandler) handleMoonRequest(w http.ResponseWriter, r *http.Reques
 		moonData := moonService.Calculate(lat, lon, time.Now())
 
 		// Serve moon HTML page
-		middleware.RenderHTML(w, r, http.StatusOK, "page/moon.tmpl", util.TemplateData(r, map[string]interface{}{
+		middleware.RenderHTML(w, r, http.StatusOK, "page/moon.tmpl", PublicTemplateData(r, map[string]interface{}{
 			"Title":    Translate(r, "moon.title"),
 			"Location": location,
 			"Units":    units,
@@ -765,7 +765,7 @@ func (h *WeatherHandler) handleError(w http.ResponseWriter, r *http.Request, err
 	errMsg := err.Error()
 
 	if isBrowser {
-		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/weather.tmpl", util.TemplateData(r, map[string]interface{}{
+		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/weather.tmpl", PublicTemplateData(r, map[string]interface{}{
 			"error":    Translate(r, "error.unexpected"),
 			"hostInfo": hostInfo,
 			"page":     "weather",

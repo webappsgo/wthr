@@ -1,12 +1,9 @@
-{{template "head" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-
-<main id="main-content" class="site-main">
   <div class="container container-md">
     <header class="page-header">
-      <nav class="breadcrumb" aria-label="Breadcrumb">
-        <a href="/server/preferences">← {{t .lang "preferences.heading"}}</a>
+      <nav class="breadcrumb" aria-label="{{t .lang "aria.breadcrumb"}}">
+        <a class="nav-link" href="{{path "/server/preferences"}}">← {{t .lang "preferences.heading"}}</a>
       </nav>
       <h1 class="page-title">{{t .lang "preferences.sync.title"}}</h1>
       <p class="page-lead">{{t .lang "preferences.sync.description"}}</p>
@@ -33,7 +30,7 @@
 
     <section class="section-card" aria-labelledby="preferences-sync-import">
       <h2 class="text-muted" id="preferences-sync-import">{{t .lang "preferences.import_heading"}}</h2>
-      <form action="/server/preferences/sync" method="post">
+      <form action="{{path "/server/preferences/sync"}}" method="post">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
         <div class="form-group">
           <label for="preferences-sync-import-code">{{t .lang "preferences.import_label"}}</label>
@@ -43,8 +40,5 @@
       </form>
     </section>
   </div>
-</main>
 
-{{template "nav-panel" .}}
-
-{{template "footer" .}}
+{{end}}

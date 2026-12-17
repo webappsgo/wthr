@@ -59,7 +59,7 @@ func openSetupTestServerDB(t *testing.T) *sql.DB {
 	if _, err := db.Exec(database.ServerSchema); err != nil {
 		t.Fatalf("apply ServerSchema: %v", err)
 	}
-	// Server Admin accounts live in users.db (AI.md PART 12); this single connection serves as both
+	// Server Admin accounts live in users.db (AI.md requirements); this single connection serves as both
 	if _, err := db.Exec(database.UsersSchema); err != nil {
 		t.Fatalf("apply UsersSchema: %v", err)
 	}
@@ -86,8 +86,8 @@ func seedSetupAdmin(t *testing.T, db *sql.DB) {
 	// Bound through dbtime rather than left to CURRENT_TIMESTAMP so the fixture
 	// uses the same writer convention as production code.
 	if _, err := db.Exec(`
-		INSERT INTO admins (username, email, password_hash, created_at)
-		VALUES (?, ?, ?, ?)
+		INSERT INTO admins (username, email, password_hash, is_super_admin, is_active, created_at)
+		VALUES (?, ?, ?, 1, 1, ?)
 	`, "root", "root@example.com", "x", dbtime.FormatSQLTimestamp(time.Now())); err != nil {
 		t.Fatalf("seed admin credential: %v", err)
 	}
@@ -100,15 +100,6 @@ func testAppConfig() *config.AppConfig {
 	cfg := &config.AppConfig{}
 	cfg.Server.Security.EncryptionKey = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 	return cfg
-}
-
-// signedProofCookie returns a setup_token_verified cookie carrying a valid
-// signed proof for cfg, matching what the verify handler issues.
-func signedProofCookie(cfg *config.AppConfig) *http.Cookie {
-	return &http.Cookie{
-		Name:  "setup_token_verified",
-		Value: utils.SignSetupProof(cfg.Server.Security.EncryptionKey, time.Now()),
-	}
 }
 
 // removeSetupToken guarantees a clean, token-file-absent starting state
@@ -257,30 +248,6 @@ func TestSetupTokenRequired_NoAdminAdminSubPathRedirectsToRoot(t *testing.T) {
 	}
 }
 
-// TestSetupTokenRequired_VerifiedTokenCookieRedirectsToWizard verifies that
-// with a validly signed setup_token_verified cookie, the request is
-// redirected straight to the setup wizard.
-func TestSetupTokenRequired_VerifiedTokenCookieRedirectsToWizard(t *testing.T) {
-	openSetupTestServerDB(t)
-	cfg := testAppConfig()
-	writeSetupToken(t)
-
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Error("wrapped handler reached, want a redirect instead")
-		w.WriteHeader(http.StatusOK)
-	})
-	req := httptest.NewRequest(http.MethodGet, "/server/administration", nil)
-	req.AddCookie(signedProofCookie(cfg))
-	w := serveThroughMiddleware(t, SetupTokenRequired(cfg), req, next)
-
-	if w.Code != http.StatusFound {
-		t.Errorf("status = %d, want 302 redirect to the setup wizard", w.Code)
-	}
-	if loc := w.Header().Get("Location"); loc != "/server/administration/setup" {
-		t.Errorf("Location = %q, want %q", loc, "/server/administration/setup")
-	}
-}
-
 // TestBlockSetupAfterComplete_AdminExistsRedirects verifies that once an
 // admin exists, setup routes redirect to the admin dashboard instead of
 // letting the setup wizard run again.
@@ -296,11 +263,11 @@ func TestBlockSetupAfterComplete_AdminExistsRedirects(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/server/administration/setup", nil)
 	w := serveThroughMiddleware(t, BlockSetupAfterComplete(cfg), req, next)
 
-	if w.Code != http.StatusFound {
-		t.Errorf("status = %d, want 302 redirect once setup is complete", w.Code)
+	if w.Code != http.StatusSeeOther {
+		t.Errorf("status = %d, want 303 redirect once setup is complete", w.Code)
 	}
-	if loc := w.Header().Get("Location"); loc != "/server/administration/dashboard" {
-		t.Errorf("Location = %q, want %q", loc, "/server/administration/dashboard")
+	if loc := w.Header().Get("Location"); loc != "/server/auth/login" {
+		t.Errorf("Location = %q, want %q", loc, "/server/auth/login")
 	}
 }
 
@@ -336,51 +303,25 @@ func TestBlockSetupAfterComplete_NoAdminNoTokenRedirectsToAdminRoot(t *testing.T
 	req := httptest.NewRequest(http.MethodGet, "/server/administration/setup", nil)
 	w := serveThroughMiddleware(t, BlockSetupAfterComplete(cfg), req, next)
 
-	if w.Code != http.StatusFound {
-		t.Errorf("status = %d, want 302 redirect for the inconsistent no-admin/no-token state", w.Code)
+	if w.Code != http.StatusSeeOther {
+		t.Errorf("status = %d, want 303 for the inconsistent no-admin/no-token state", w.Code)
 	}
-	if loc := w.Header().Get("Location"); loc != "/server/administration" {
-		t.Errorf("Location = %q, want %q", loc, "/server/administration")
+	if loc := w.Header().Get("Location"); loc != "/server/auth/login" {
+		t.Errorf("Location = %q, want %q", loc, "/server/auth/login")
 	}
 }
 
-// TestRequireSetupTokenVerified covers both the verified and unverified
-// cookie branches; this middleware never touches the DB or filesystem.
+// TestRequireSetupTokenVerified leaves per-request credentials to setup handlers.
 func TestRequireSetupTokenVerified(t *testing.T) {
-	cfg := testAppConfig()
-
-	tests := []struct {
-		name       string
-		cookie     *http.Cookie
-		wantStatus int
-		wantReach  bool
-	}{
-		{"no cookie redirects", nil, http.StatusFound, false},
-		{"wrong value redirects", &http.Cookie{Name: "setup_token_verified", Value: "nope"}, http.StatusFound, false},
-		{"literal true is rejected", &http.Cookie{Name: "setup_token_verified", Value: "true"}, http.StatusFound, false},
-		{"verified cookie reaches handler", signedProofCookie(cfg), http.StatusOK, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			reached := false
-			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				reached = true
-				w.WriteHeader(http.StatusOK)
-			})
-
-			req := httptest.NewRequest(http.MethodGet, "/server/administration/setup", nil)
-			if tt.cookie != nil {
-				req.AddCookie(tt.cookie)
-			}
-			w := serveThroughMiddleware(t, RequireSetupTokenVerified(cfg), req, next)
-
-			if w.Code != tt.wantStatus {
-				t.Errorf("status = %d, want %d", w.Code, tt.wantStatus)
-			}
-			if reached != tt.wantReach {
-				t.Errorf("handler reached = %v, want %v", reached, tt.wantReach)
-			}
-		})
+	reached := false
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached = true
+		w.WriteHeader(http.StatusOK)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/server/administration/setup/account", nil)
+	w := serveThroughMiddleware(t, RequireSetupTokenVerified(testAppConfig()), req, next)
+	if w.Code != http.StatusOK || !reached {
+		t.Fatalf("status=%d reached=%v, want 200 and handler reached", w.Code, reached)
 	}
 }
 
@@ -399,8 +340,8 @@ func TestBlockSetupAfterAdminExists(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/server/administration/setup", nil)
 		w := serveThroughMiddleware(t, BlockSetupAfterAdminExists(cfg), req, next)
 
-		if w.Code != http.StatusFound {
-			t.Errorf("status = %d, want 302 redirect when an admin already exists", w.Code)
+		if w.Code != http.StatusSeeOther {
+			t.Errorf("status = %d, want 303 redirect when an admin already exists", w.Code)
 		}
 	})
 

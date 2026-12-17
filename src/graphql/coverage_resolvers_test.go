@@ -4,6 +4,8 @@ import (
 	"context"
 	"reflect"
 	"time"
+
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
 
 type coverageResolver struct {
@@ -59,162 +61,150 @@ func fixtureGraphQLValue(value reflect.Value, depth int) {
 	}
 }
 
-func (coverageQueryResolver) Autodiscover(ctx context.Context) (*APIDiscoveryData, error) {
-	return graphQLCoverageFixture[*APIDiscoveryData](), nil
+func (coverageQueryResolver) API(ctx context.Context, apiVersion string) (*APIDiscoveryResponse, error) {
+	return graphQLCoverageFixture[*APIDiscoveryResponse](), nil
 }
 
-func (coverageQueryResolver) Health(ctx context.Context) (*PublicHealthData, error) {
-	return graphQLCoverageFixture[*PublicHealthData](), nil
+func (coverageQueryResolver) Blocklist(ctx context.Context, apiVersion string) (*PublicBlocklistResponse, error) {
+	return graphQLCoverageFixture[*PublicBlocklistResponse](), nil
 }
 
-func (coverageQueryResolver) Swagger(ctx context.Context) (*OpenAPIDocument, error) {
-	return graphQLCoverageFixture[*OpenAPIDocument](), nil
+func (coverageQueryResolver) Docs(ctx context.Context, apiVersion string) (*APIDocsResponse, error) {
+	return graphQLCoverageFixture[*APIDocsResponse](), nil
 }
 
-func (coverageQueryResolver) API(ctx context.Context, apiVersion string) (*APIIndexData, error) {
-	return graphQLCoverageFixture[*APIIndexData](), nil
+func (coverageQueryResolver) Earthquakes(ctx context.Context, apiVersion string, feed *string) (*EarthquakeCollection, error) {
+	return graphQLCoverageFixture[*EarthquakeCollection](), nil
 }
 
-func (coverageQueryResolver) Blocklist(ctx context.Context, apiVersion string) (*BlocklistData, error) {
-	return graphQLCoverageFixture[*BlocklistData](), nil
+func (coverageQueryResolver) EarthquakesID(ctx context.Context, apiVersion string, id string) (*EarthquakeResponse, error) {
+	return graphQLCoverageFixture[*EarthquakeResponse](), nil
 }
 
-func (coverageQueryResolver) Docs(ctx context.Context, apiVersion string) (*APIDocsData, error) {
-	return graphQLCoverageFixture[*APIDocsData](), nil
+func (coverageQueryResolver) Forecasts(ctx context.Context, apiVersion string, days *int, lat *float64, location *string, lon *float64, units *string) (*ForecastResponse, error) {
+	return graphQLCoverageFixture[*ForecastResponse](), nil
 }
 
-func (coverageQueryResolver) Earthquakes(ctx context.Context, apiVersion string, feed *string) (*EarthquakeCollectionData, error) {
-	return graphQLCoverageFixture[*EarthquakeCollectionData](), nil
+func (coverageQueryResolver) ForecastsLocation(ctx context.Context, apiVersion string, days *int, location string, units *string) (*ForecastResponse, error) {
+	return graphQLCoverageFixture[*ForecastResponse](), nil
 }
 
-func (coverageQueryResolver) EarthquakesID(ctx context.Context, apiVersion string, id string) (*EarthquakeDetailData, error) {
-	return graphQLCoverageFixture[*EarthquakeDetailData](), nil
+func (coverageQueryResolver) Health(ctx context.Context, apiVersion string) (*PublicHealthResponse, error) {
+	return graphQLCoverageFixture[*PublicHealthResponse](), nil
 }
 
-func (coverageQueryResolver) Forecasts(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, days *int, units *string) (*ForecastData, error) {
-	return graphQLCoverageFixture[*ForecastData](), nil
+func (coverageQueryResolver) History(ctx context.Context, apiVersion string, date *string, lat *float64, location *string, lon *float64, years *int) (*HistoricalResponse, error) {
+	return graphQLCoverageFixture[*HistoricalResponse](), nil
 }
 
-func (coverageQueryResolver) ForecastsLocation(ctx context.Context, apiVersion string, location string, days *int, units *string) (*ForecastData, error) {
-	return graphQLCoverageFixture[*ForecastData](), nil
+func (coverageQueryResolver) IP(ctx context.Context, apiVersion string) (*IPResponse, error) {
+	return graphQLCoverageFixture[*IPResponse](), nil
 }
 
-func (coverageQueryResolver) History(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, date *string, years *int) (*HistoricalData, error) {
-	return graphQLCoverageFixture[*HistoricalData](), nil
+func (coverageQueryResolver) LDAPProviders(ctx context.Context, apiVersion string) (*serverroute.LDAPLoginProvidersResponse, error) {
+	return graphQLCoverageFixture[*serverroute.LDAPLoginProvidersResponse](), nil
 }
 
-func (coverageQueryResolver) IP(ctx context.Context, apiVersion string) (*ClientIPData, error) {
-	return graphQLCoverageFixture[*ClientIPData](), nil
+func (coverageQueryResolver) LookupLocationCoordinates(ctx context.Context, apiVersion string, lat float64, lon float64) (*LocationLookupResponse, error) {
+	return graphQLCoverageFixture[*LocationLookupResponse](), nil
 }
 
-func (coverageQueryResolver) LocationsLookupCoords(ctx context.Context, apiVersion string, lat float64, lon float64) (*CoordinateLocationData, error) {
-	return graphQLCoverageFixture[*CoordinateLocationData](), nil
+func (coverageQueryResolver) LookupLocationZip(ctx context.Context, apiVersion string, code string) (*LocationLookupResponse, error) {
+	return graphQLCoverageFixture[*LocationLookupResponse](), nil
 }
 
-func (coverageQueryResolver) LocationsLookupZipCode(ctx context.Context, apiVersion string, code string) (*CoordinateLocationData, error) {
-	return graphQLCoverageFixture[*CoordinateLocationData](), nil
+func (coverageQueryResolver) Moon(ctx context.Context, apiVersion string, lat *float64, location *string, lon *float64) (*MoonResponse, error) {
+	return graphQLCoverageFixture[*MoonResponse](), nil
 }
 
-func (coverageQueryResolver) LocationsSearch(ctx context.Context, apiVersion string, q string) ([]*LocationSearchAPIData, error) {
-	return graphQLCoverageFixture[[]*LocationSearchAPIData](), nil
+func (coverageQueryResolver) MoonCalendar(ctx context.Context, apiVersion string, lat *float64, location *string, lon *float64, month *int, year *int) (*MoonCalendarResponse, error) {
+	return graphQLCoverageFixture[*MoonCalendarResponse](), nil
 }
 
-func (coverageQueryResolver) Moon(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64) (*MoonAPIData, error) {
-	return graphQLCoverageFixture[*MoonAPIData](), nil
-}
-
-func (coverageQueryResolver) MoonCalendar(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, year *int, month *int) (*MoonCalendarData, error) {
-	return graphQLCoverageFixture[*MoonCalendarData](), nil
-}
-
-func (coverageQueryResolver) PublicUsersUsername(ctx context.Context, apiVersion string, username string) (*PublicUserAPIProfile, error) {
+func (coverageQueryResolver) PublicUserProfile(ctx context.Context, apiVersion string, username string) (*PublicUserAPIProfile, error) {
 	return graphQLCoverageFixture[*PublicUserAPIProfile](), nil
 }
 
-func (coverageQueryResolver) ServerAbout(ctx context.Context, apiVersion string) (*ServerAboutData, error) {
-	return graphQLCoverageFixture[*ServerAboutData](), nil
+func (coverageQueryResolver) SearchLocations(ctx context.Context, apiVersion string, q string) (*LocationsSearchResponse, error) {
+	return graphQLCoverageFixture[*LocationsSearchResponse](), nil
 }
 
-func (coverageQueryResolver) ServerContact(ctx context.Context, apiVersion string) (*ServerContactData, error) {
-	return graphQLCoverageFixture[*ServerContactData](), nil
+func (coverageQueryResolver) ServerAbout(ctx context.Context, apiVersion string) (*AboutResponse, error) {
+	return graphQLCoverageFixture[*AboutResponse](), nil
 }
 
-func (coverageQueryResolver) ServerDpo(ctx context.Context, apiVersion string) (*ServerDPOData, error) {
-	return graphQLCoverageFixture[*ServerDPOData](), nil
+func (coverageQueryResolver) ServerAuthSaml(ctx context.Context, apiVersion string) ([]*serverroute.SAMLAPIProvider, error) {
+	return graphQLCoverageFixture[[]*serverroute.SAMLAPIProvider](), nil
 }
 
-func (coverageQueryResolver) ServerHealthz(ctx context.Context, apiVersion string) (*PublicHealthData, error) {
-	return graphQLCoverageFixture[*PublicHealthData](), nil
+func (coverageQueryResolver) ServerDpo(ctx context.Context, apiVersion string) (*DPOResponse, error) {
+	return graphQLCoverageFixture[*DPOResponse](), nil
 }
 
-func (coverageQueryResolver) ServerHelp(ctx context.Context, apiVersion string) (*ServerHelpData, error) {
-	return graphQLCoverageFixture[*ServerHelpData](), nil
+func (coverageQueryResolver) ServerHelp(ctx context.Context, apiVersion string) (*HelpResponse, error) {
+	return graphQLCoverageFixture[*HelpResponse](), nil
 }
 
-func (coverageQueryResolver) ServerHelpMcp(ctx context.Context, apiVersion string) (*ServerMCPHelpData, error) {
-	return graphQLCoverageFixture[*ServerMCPHelpData](), nil
+func (coverageQueryResolver) ServerHelpMcp(ctx context.Context, apiVersion string) (*MCPHelpResponse, error) {
+	return graphQLCoverageFixture[*MCPHelpResponse](), nil
 }
 
-func (coverageQueryResolver) ServerPrivacy(ctx context.Context, apiVersion string) (*ServerPrivacyData, error) {
-	return graphQLCoverageFixture[*ServerPrivacyData](), nil
+func (coverageQueryResolver) ServerPrivacy(ctx context.Context, apiVersion string) (*PrivacyResponse, error) {
+	return graphQLCoverageFixture[*PrivacyResponse](), nil
 }
 
-func (coverageQueryResolver) ServerSecurity(ctx context.Context, apiVersion string) (*SecurityOverviewData, error) {
-	return graphQLCoverageFixture[*SecurityOverviewData](), nil
+func (coverageQueryResolver) ServerSecurity(ctx context.Context, apiVersion string) (*SecurityOverviewResponse, error) {
+	return graphQLCoverageFixture[*SecurityOverviewResponse](), nil
 }
 
-func (coverageQueryResolver) ServerSecurityPolicy(ctx context.Context, apiVersion string) (*SecurityPolicyData, error) {
-	return graphQLCoverageFixture[*SecurityPolicyData](), nil
+func (coverageQueryResolver) ServerSecurityPolicy(ctx context.Context, apiVersion string) (*PublicSecurityPolicyResponse, error) {
+	return graphQLCoverageFixture[*PublicSecurityPolicyResponse](), nil
 }
 
-func (coverageQueryResolver) ServerSecurityThanks(ctx context.Context, apiVersion string) (*SecurityThanksData, error) {
-	return graphQLCoverageFixture[*SecurityThanksData](), nil
+func (coverageQueryResolver) ServerSecurityThanks(ctx context.Context, apiVersion string) (*SecurityThanksResponse, error) {
+	return graphQLCoverageFixture[*SecurityThanksResponse](), nil
 }
 
-func (coverageQueryResolver) ServerSwagger(ctx context.Context, apiVersion string) (*OpenAPIDocument, error) {
-	return graphQLCoverageFixture[*OpenAPIDocument](), nil
+func (coverageQueryResolver) ServerTerms(ctx context.Context, apiVersion string) (*TermsResponse, error) {
+	return graphQLCoverageFixture[*TermsResponse](), nil
 }
 
-func (coverageQueryResolver) ServerTerms(ctx context.Context, apiVersion string) (*ServerTermsData, error) {
-	return graphQLCoverageFixture[*ServerTermsData](), nil
+func (coverageQueryResolver) SevereWeather(ctx context.Context, apiVersion string, location *string) (*SevereWeatherData, error) {
+	return graphQLCoverageFixture[*SevereWeatherData](), nil
 }
 
-func (coverageQueryResolver) SevereWeather(ctx context.Context, apiVersion string, location *string) (*SevereWeatherAPIData, error) {
-	return graphQLCoverageFixture[*SevereWeatherAPIData](), nil
+func (coverageQueryResolver) SevereWeatherID(ctx context.Context, apiVersion string, id string) (*SevereWeatherAlertResponse, error) {
+	return graphQLCoverageFixture[*SevereWeatherAlertResponse](), nil
 }
 
-func (coverageQueryResolver) SevereWeatherID(ctx context.Context, apiVersion string, id string) (*SevereWeatherDetailData, error) {
-	return graphQLCoverageFixture[*SevereWeatherDetailData](), nil
+func (coverageQueryResolver) Sun(ctx context.Context, apiVersion string, date *string, lat *float64, location *string, lon *float64) (*SunResponse, error) {
+	return graphQLCoverageFixture[*SunResponse](), nil
 }
 
-func (coverageQueryResolver) Sun(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, date *string) (*SunAPIData, error) {
-	return graphQLCoverageFixture[*SunAPIData](), nil
+func (coverageQueryResolver) Weather(ctx context.Context, apiVersion string, cityID *int, lat *float64, location *string, lon *float64, nearest *bool, units *string) (*WeatherResponse, error) {
+	return graphQLCoverageFixture[*WeatherResponse](), nil
 }
 
-func (coverageQueryResolver) Weather(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, cityID *int, nearest *bool, units *string) (*WeatherAPIData, error) {
-	return graphQLCoverageFixture[*WeatherAPIData](), nil
+func (coverageQueryResolver) WeatherAlerts(ctx context.Context, apiVersion string, location *string) (*SevereWeatherData, error) {
+	return graphQLCoverageFixture[*SevereWeatherData](), nil
 }
 
-func (coverageQueryResolver) WeatherAlerts(ctx context.Context, apiVersion string, location *string) (*WeatherAlertsAPIData, error) {
-	return graphQLCoverageFixture[*WeatherAlertsAPIData](), nil
+func (coverageQueryResolver) WeatherForecast(ctx context.Context, apiVersion string, days *int, lat *float64, location *string, lon *float64, units *string) (*ForecastResponse, error) {
+	return graphQLCoverageFixture[*ForecastResponse](), nil
 }
 
-func (coverageQueryResolver) WeatherForecast(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, days *int, units *string) (*ForecastData, error) {
-	return graphQLCoverageFixture[*ForecastData](), nil
+func (coverageQueryResolver) WeatherHistory(ctx context.Context, apiVersion string, date *string, lat *float64, location *string, lon *float64, years *int) (*HistoricalResponse, error) {
+	return graphQLCoverageFixture[*HistoricalResponse](), nil
 }
 
-func (coverageQueryResolver) WeatherHistory(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64, date *string, years *int) (*WeatherHistoryAPIData, error) {
-	return graphQLCoverageFixture[*WeatherHistoryAPIData](), nil
+func (coverageQueryResolver) WeatherLocation(ctx context.Context, apiVersion string, location string, units *string) (*WeatherResponse, error) {
+	return graphQLCoverageFixture[*WeatherResponse](), nil
 }
 
-func (coverageQueryResolver) WeatherLocations(ctx context.Context, apiVersion string) (*WeatherLocationsAPIData, error) {
-	return graphQLCoverageFixture[*WeatherLocationsAPIData](), nil
+func (coverageQueryResolver) WeatherLocations(ctx context.Context, apiVersion string) (*LocationFromIPResponse, error) {
+	return graphQLCoverageFixture[*LocationFromIPResponse](), nil
 }
 
-func (coverageQueryResolver) WeatherMoon(ctx context.Context, apiVersion string, location *string, lat *float64, lon *float64) (*WeatherMoonAPIData, error) {
-	return graphQLCoverageFixture[*WeatherMoonAPIData](), nil
-}
-
-func (coverageQueryResolver) WeatherLocation(ctx context.Context, apiVersion string, location string, units *string) (*WeatherLocationAPIData, error) {
-	return graphQLCoverageFixture[*WeatherLocationAPIData](), nil
+func (coverageQueryResolver) WeatherMoon(ctx context.Context, apiVersion string, lat *float64, location *string, lon *float64) (*MoonResponse, error) {
+	return graphQLCoverageFixture[*MoonResponse](), nil
 }

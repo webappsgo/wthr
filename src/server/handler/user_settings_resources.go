@@ -91,7 +91,7 @@ func (h *UserSettingsHandler) PatchPrivacySettingsAPI(w http.ResponseWriter, r *
 		Visibility:       updated.Visibility,
 		ShowEmail:        updated.ShowEmail,
 		UseTorNetwork:    updated.UseTorNetwork,
-		useTorNetworkSet: fieldsContain(fields, "use_tor_network"),
+		UseTorNetworkSet: fieldsContain(fields, "use_tor_network"),
 	}); err != nil {
 		InternalError(w, r, Translate(r, "errors.user.settings.failed_to_update_settings"))
 		return

@@ -32,7 +32,7 @@ func LaunchdPlistPath(user bool) (string, error) {
 	return (&launchdManager{user: user}).plistPath()
 }
 
-// linuxInit names the Linux service managers AI.md PART 25 requires.
+// linuxInit names the Linux service managers AI.md requirements requires.
 type linuxInit string
 
 const (
@@ -69,7 +69,7 @@ func detectLinuxInit() (linuxInit, error) {
 }
 
 // serviceTemplate fills the {placeholders} of a service file template with the system
-// binary path of AI.md PART 25.
+// binary path of AI.md requirements.
 func serviceTemplate(text string) string {
 	return serviceTemplateFor(text, serviceBinary)
 }
@@ -102,10 +102,11 @@ RestartSec=5
 StandardOutput=journal
 StandardError=journal
 
-ProtectSystem=strict
+# true keeps /etc writable for service-account creation while protecting /usr and /boot
+ProtectSystem=true
 ProtectHome=yes
 PrivateTmp=yes
-# The + prefix runs the command with full privileges outside the sandbox, so the directories exist before ProtectSystem=strict applies
+# The + prefix runs the command with full privileges outside the sandbox, creating directories before the sandbox applies
 ExecStartPre=+/usr/bin/install -d -m 0755 /etc/{internal_org}/{internal_name} /var/lib/{internal_org}/{internal_name} /var/cache/{internal_org}/{internal_name} /var/log/{internal_org}/{internal_name} /var/run/{internal_org}/{internal_name}
 # A leading - makes a path optional, so a path that does not exist yet never fails the namespace setup
 ReadWritePaths=-/etc/{internal_org}/{internal_name}
@@ -114,6 +115,7 @@ ReadWritePaths=-/var/cache/{internal_org}/{internal_name}
 ReadWritePaths=-/var/log/{internal_org}/{internal_name}
 ReadWritePaths=-/var/run/{internal_org}/{internal_name}
 ReadWritePaths=-/mnt/Backups/{internal_org}/{internal_name}
+ReadWritePaths=-/usr/local/bin
 
 [Install]
 WantedBy=multi-user.target

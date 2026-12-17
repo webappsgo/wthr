@@ -74,7 +74,7 @@ func TestWithTransactionDoesNotRetryCallback(t *testing.T) {
 }
 
 // TestDefaultPoolConfig and TestDevPoolConfig assert the exact numeric
-// contract from AI.md PART 10 (small deployment vs development tiers).
+// contract from AI.md requirements (small deployment vs development tiers).
 func TestDefaultPoolConfig(t *testing.T) {
 	cfg := DefaultPoolConfig()
 	if cfg.MaxOpen != 25 {

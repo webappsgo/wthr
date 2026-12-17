@@ -4,7 +4,7 @@ import (
 	"testing"
 )
 
-// TestIsUsernameBlocked tests the username blocklist per AI.md PART 34
+// TestIsUsernameBlocked tests the username blocklist per AI.md requirements
 func TestIsUsernameBlocked(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -22,7 +22,7 @@ func TestIsUsernameBlocked(t *testing.T) {
 		{"official", "official@example.com", true},
 		{"verified", "verified@example.com", true},
 
-		// Critical terms as substrings (should be blocked per AI.md PART 22)
+		// Critical terms as substrings (should be blocked per AI.md requirements)
 		{"contains_admin", "myadmin@example.com", true},
 		{"contains_admin_middle", "myadminuser@example.com", true},
 		{"contains_root", "rootuser@example.com", true},
@@ -78,7 +78,7 @@ func TestBlocklistSize(t *testing.T) {
 		t.Error("UsernameBlocklist should not be empty")
 	}
 	if size < 100 {
-		t.Errorf("UsernameBlocklist size = %d, expected at least 100 entries per AI.md PART 22", size)
+		t.Errorf("UsernameBlocklist size = %d, expected at least 100 entries per AI.md requirements", size)
 	}
 	t.Logf("Blocklist contains %d entries", size)
 }

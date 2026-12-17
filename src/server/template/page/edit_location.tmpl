@@ -1,19 +1,17 @@
-{{template "head" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-md">
 
 
     <div >
         <header class="page-header"><h1 class="page-title">{{t .server.Lang "edit.location_heading"}}</h1>
-            <a href="/users/dashboard" class="back-link">← {{t .server.Lang "add.location_back_to_dashboard"}}</a>
+            <a href="{{path "/users/dashboard"}}" class="back-link">← {{t .server.Lang "add.location_back_to_dashboard"}}</a>
         </header>
 
         <div class="section-card stack">
             <div id="message" role="alert" aria-live="polite"></div>
 
-            <form id="locationForm" role="form" aria-label="{{t .server.Lang "edit.location_form_aria"}}">
+            <form id="locationForm" method="post" action="{{path (printf "/users/locations/%d/edit" .location.ID)}}" role="form" aria-label="{{t .server.Lang "edit.location_form_aria"}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="form-group">
                     <label for="name" class="form-group-label">{{t .server.Lang "add.location_name_label"}}</label>
@@ -92,28 +90,13 @@
                             class="btn btn-primary"
                             aria-label="{{t .server.Lang "edit.location_update_aria"}}"
                             title="{{t .server.Lang "edit.location_update_title"}}">{{t .server.Lang "edit.location_update_label"}}</button>
-                    <button type="button"
-                            class="btn btn-secondary"
-                            data-action="navigate"
-                            data-href="/users/dashboard"
-                            aria-label="{{t .server.Lang "edit.location_cancel_aria"}}"
-                            title="{{t .server.Lang "add.location_cancel_title"}}">{{t .server.Lang "action.cancel"}}</button>
-                    <button type="button"
-                            class="btn btn-danger"
-                            data-action="edit-location-delete"
-                            aria-label="{{t .server.Lang "edit.location_delete_aria"}}"
-                            title="{{t .server.Lang "edit.location_delete_title"}}">{{t .server.Lang "action.delete"}}</button>
+                    <a class="btn btn-secondary" href="{{path "/users/dashboard"}}" aria-label="{{t .server.Lang "edit.location_cancel_aria"}}" title="{{t .server.Lang "add.location_cancel_title"}}">{{t .server.Lang "action.cancel"}}</a>
+                    <button type="submit" class="btn btn-danger" name="_action" value="delete" aria-label="{{t .server.Lang "edit.location_delete_aria"}}" title="{{t .server.Lang "edit.location_delete_title"}}">{{t .server.Lang "action.delete"}}</button>
                 </div>
             </form>
         </div>
     </div>
 
-    <textarea hidden id="edit-location-data">
-    {"apiPath": "{{.api_path}}", "locationId": {{ .location.ID }}}
-    </textarea>
-
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

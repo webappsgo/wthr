@@ -21,6 +21,7 @@
 - Keep system-only commands API/CLI-only where AI.md says no browser credential exists.
 - Treat `agents.id` as the sole agent identity; project host or workspace records reference that UUID as `agent_id` and never invent a second agent identifier.
 - Use the shared startup-banner renderer only for the server and enabled agent; the CLI has no startup banner, and its TUI/GUI title bar is drawn by the interface. Follow the exact PART 7/33 lines for binaries that print a banner.
+- Render the non-TTY startup banner as plain text; never emit terminal-only formatting to a pipe or file.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

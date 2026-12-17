@@ -1,15 +1,13 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.updates.title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.updates.intro"}}</p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.updates.title"}}</h1><p class="page-lead">{{t $lang "admin.updates.intro"}}</p></header>
+  {{if .flash}}<p class="flash-alert flash-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</p>{{end}}
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
 
-  <section class="admin-section" aria-labelledby="updates-current-heading">
+  <section class="section-card" aria-labelledby="updates-current-heading">
     <div class="section-header">
       <h2 id="updates-current-heading" class="section-header-title">{{t $lang "admin.updates.current_heading"}}</h2>
     </div>
@@ -19,16 +17,15 @@
     </dl>
   </section>
 
-  <section class="admin-section" aria-labelledby="updates-settings-heading">
+  <section class="section-card" aria-labelledby="updates-settings-heading">
     <div class="section-header">
       <h2 id="updates-settings-heading" class="section-header-title">{{t $lang "admin.updates.settings_heading"}}</h2>
     </div>
-    {{if .saved}}<p role="status" class="alert alert-success">{{t $lang "admin.updates.saved"}}</p>{{end}}
-    <form method="post" action="{{$ap}}/updates">
+    <form method="post" action="{{path (printf "%s/updates" $ap)}}">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       <div class="form-group">
         <label for="update-branch" class="form-group-label">{{t $lang "admin.updates.release_channel"}}</label>
-        <select id="update-branch" name="branch" class="input">
+        <select id="update-branch" name="update.branch" class="input">
           <option value="stable" {{if eq .update_branch "stable"}}selected{{end}}>{{t $lang "admin.updates.stable"}}</option>
           <option value="beta" {{if eq .update_branch "beta"}}selected{{end}}>{{t $lang "admin.updates.beta"}}</option>
           <option value="devel" {{if eq .update_branch "devel"}}selected{{end}}>{{t $lang "admin.updates.devel"}}</option>
@@ -36,23 +33,56 @@
       </div>
       <div class="form-group">
         <label for="update-defer-days" class="form-group-label">{{t $lang "admin.updates.defer_label"}}</label>
-        <input id="update-defer-days" name="defer_days" type="number" min="0" max="365" value="{{.defer_days}}" required class="input">
+        <input id="update-defer-days" name="update.defer_days" type="number" min="0" max="365" value="{{.defer_days}}" required class="input">
       </div>
       <div class="form-group">
-        <label class="form-group-label"><input type="checkbox" name="auto_install" value="true" {{if .auto_install}}checked{{end}} class="input"> {{t $lang "admin.updates.auto_install"}}</label>
+        <input type="hidden" name="update.auto_install" value="false">
+        <label class="form-group-label"><input type="checkbox" name="update.auto_install" value="true" {{if .auto_install}}checked{{end}} class="input"> {{t $lang "admin.updates.auto_install"}}</label>
+      </div>
+      <div class="form-group">
+        <label for="update-cli-min-version" class="form-group-label">{{t $lang "admin.updates.cli_min_version_label"}}</label>
+        <input id="update-cli-min-version" name="update.cli_min_version" type="text" value="{{.cli_min_version}}" aria-describedby="update-cli-min-version-help" class="input" autocomplete="off">
+        <p class="help-text" id="update-cli-min-version-help">{{t $lang "admin.updates.cli_min_version_help"}}</p>
+      </div>
+      <div class="form-group">
+        <label for="update-agent-min-version" class="form-group-label">{{t $lang "admin.updates.agent_min_version_label"}}</label>
+        <input id="update-agent-min-version" name="update.agent_min_version" type="text" value="{{.agent_min_version}}" aria-describedby="update-agent-min-version-help" class="input" autocomplete="off">
+        <p class="help-text" id="update-agent-min-version-help">{{t $lang "admin.updates.agent_min_version_help"}}</p>
       </div>
       <button class="btn btn-primary" type="submit">{{t $lang "admin.updates.save"}}</button>
     </form>
   </section>
 
-  <section class="admin-section" aria-labelledby="updates-available-heading">
+  <section class="section-card" aria-labelledby="updates-available-heading">
     <div class="section-header">
       <h2 id="updates-available-heading" class="section-header-title">{{t $lang "admin.updates.available_heading"}}</h2>
     </div>
     {{if .available_version}}
     <p>{{t $lang "admin.updates.available_version"}} <strong>{{.available_version}}</strong></p>
+    <form method="post" action="{{path (printf "%s/updates/dismiss" $ap)}}"><input type="hidden" name="csrf_token" value="{{.csrf_token}}"><input type="hidden" name="version" value="{{.available_version}}"><button class="btn btn-secondary" type="submit">{{t $lang "admin.updates.dismiss_update"}}</button></form>
+    <form method="post" action="{{path (printf "%s/updates/apply" $ap)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <label for="update-confirm">{{t $lang "admin.updates.apply_confirm_label"}}</label>
+      <input id="update-confirm" name="confirm" required autocomplete="off">
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.updates.apply_submit"}}</button>
+    </form>
     {{else}}
     <p>{{t $lang "admin.updates.none_detected"}}</p>
     {{end}}
+    <form method="post" action="{{path (printf "%s/updates/check" $ap)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <button class="btn btn-secondary" type="submit">{{t $lang "admin.updates.check_now"}}</button>
+    </form>
   </section>
-{{template "admin_footer" .}}
+
+  <section class="section-card" aria-labelledby="updates-restart-heading">
+    <h2 id="updates-restart-heading">{{t $lang "admin.updates.restart_heading"}}</h2>
+    <p>{{t $lang "admin.updates.restart_help"}}</p>
+    <form method="post" action="{{path (printf "%s/restart" $ap)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <label for="restart-confirm">{{t $lang "admin.updates.restart_confirm_label"}}</label>
+      <input id="restart-confirm" name="confirm" required autocomplete="off">
+      <button class="btn btn-danger" type="submit">{{t $lang "admin.updates.restart_submit"}}</button>
+    </form>
+  </section>
+{{end}}

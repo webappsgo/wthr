@@ -17,10 +17,10 @@ var adminSystemStartedAt = time.Now()
 
 // ShowAdminSystemInfo renders the core server/runtime details without requiring JavaScript.
 func ShowAdminSystemInfo(w http.ResponseWriter, r *http.Request) {
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_system.tmpl", AdminTemplateData(r, adminSystemInfoData()))
+	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_system.tmpl", AdminTemplateData(r, adminSystemInfoData(r)))
 }
 
-func adminSystemInfoData() map[string]interface{} {
+func adminSystemInfoData(r *http.Request) map[string]interface{} {
 	var stats runtime.MemStats
 	runtime.ReadMemStats(&stats)
 	hostname, _ := os.Hostname()
@@ -36,7 +36,7 @@ func adminSystemInfoData() map[string]interface{} {
 		torEnabled = cfg.Server.Tor.Enabled
 	}
 	data := map[string]interface{}{
-		"title": "Server Information - Admin", "page": "info", "breadcrumb": "Server Info", "server_info": true,
+		"title": Translate(r, "admin.pages.server_information_admin"), "page": "info", "breadcrumb": Translate(r, "admin.nav.info"), "server_info": true,
 		"version": Version, "build_date": BuildDate, "go_version": runtime.Version(),
 		"os": runtime.GOOS, "arch": runtime.GOARCH, "hostname": hostname, "working_dir": workingDir,
 		"pid": os.Getpid(), "uptime": time.Since(adminSystemStartedAt).Round(time.Second).String(),
@@ -58,8 +58,8 @@ func adminSystemInfoData() map[string]interface{} {
 func ExportAdminSystemInfo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", "attachment; filename=system-info.json")
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(adminSystemInfoData()); err != nil {
-		http.Error(w, "failed to encode system information", http.StatusInternalServerError)
+	if err := json.NewEncoder(w).Encode(adminSystemInfoData(r)); err != nil {
+		http.Error(w, Translate(r, "errors.admin.system.encode_failed"), http.StatusInternalServerError)
 	}
 }
 

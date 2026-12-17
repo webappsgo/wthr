@@ -1,4 +1,4 @@
-// Package handler provides auth API handlers per AI.md PART 33
+// Package handler provides auth API handlers per AI.md requirements
 package handler
 
 import (
@@ -6,8 +6,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -18,11 +21,12 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
 
-// AuthAPIHandler handles auth API endpoints per AI.md PART 33
+// AuthAPIHandler handles auth API endpoints per AI.md requirements
 type AuthAPIHandler struct {
 	DB *database.Store
 }
@@ -32,29 +36,16 @@ func NewAuthAPIHandler(db *database.Store) *AuthAPIHandler {
 	return &AuthAPIHandler{DB: db}
 }
 
-// APILoginRequest represents login API request per AI.md PART 33
-type APILoginRequest struct {
-	// Can be username, email, user_id, or phone
-	Identifier    string `json:"identifier" binding:"required"`
-	Password      string `json:"password" binding:"required"`
-	TwoFactorCode string `json:"two_factor_code,omitempty"`
-	RecoveryKey   string `json:"recovery_key,omitempty"`
-}
+// APILoginRequest represents login API request per AI.md requirements
+type APILoginRequest = serverroute.APILoginRequest
 
-// APIRegisterRequest represents registration API request per AI.md PART 33
-type APIRegisterRequest struct {
-	Username string `json:"username" binding:"required"`
-	Email    string `json:"email" binding:"required"`
-	Password string `json:"password" binding:"required,min=8"`
-}
+// APIRegisterRequest represents registration API request per AI.md requirements
+type APIRegisterRequest = serverroute.APIRegisterRequest
 
-type API2FARequest struct {
-	SessionToken  string `json:"session_token" binding:"required"`
-	TwoFactorCode string `json:"two_factor_code" binding:"required"`
-}
+type API2FARequest = serverroute.API2FARequest
 
 type APIRecoveryUseRequest struct {
-	SessionToken string `json:"session_token" binding:"required"`
+	PartialToken string `json:"partial_token" binding:"required"`
 	RecoveryKey  string `json:"recovery_key" binding:"required"`
 }
 
@@ -62,78 +53,57 @@ type APIVerifyEmailRequest struct {
 	Token string `json:"token" binding:"required"`
 }
 
-type APIPasswordForgotRequest struct {
-	Email string `json:"email" binding:"required"`
+type APIPasswordForgotRequest = serverroute.APIPasswordForgotRequest
+type AuthEmailRequest = serverroute.AuthEmailRequest
+type APIPasswordResetRequest = serverroute.APIPasswordResetRequest
+type APIPasswordResetContext = serverroute.APIPasswordResetContext
+
+type UserInviteValidationResponse = serverroute.UserInviteValidationResponse
+type ServerInviteValidationResponse = serverroute.ServerInviteValidationResponse
+type UserInviteCompletionResponse = serverroute.UserInviteCompletionResponse
+type ServerInviteCompletionResponse = serverroute.ServerInviteCompletionResponse
+
+type userInviteCompletion struct {
+	Response *UserInviteCompletionResponse
+	Verify   *models.UserEmailVerification
 }
 
-type APIPasswordResetRequest struct {
-	Token    string `json:"token" binding:"required"`
-	Password string `json:"password" binding:"required,min=8"`
-}
-
-type APIPasswordResetContext struct {
-	ClientIP string
-	FullHost string
-	Language string
-}
-
-type UserInviteValidationResponse struct {
-	Username  string    `json:"username"`
-	Email     string    `json:"email"`
-	Role      string    `json:"role"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
-
-type ServerInviteValidationResponse struct {
-	Email     string    `json:"email"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
-
-type UserInviteCompletionResponse struct {
-	Message string           `json:"message,omitempty"`
-	Token   string           `json:"token,omitempty"`
-	User    *AuthUserSummary `json:"user,omitempty"`
-}
-
-type InvitedAdminSummary struct {
-	ID       int64  `json:"id"`
-	Username string `json:"username"`
-	Email    string `json:"email"`
-}
-
-type ServerInviteCompletionResponse struct {
-	Message string               `json:"message"`
-	Admin   *InvitedAdminSummary `json:"admin"`
-}
-
-type AuthUserSummary struct {
-	ID       int64  `json:"id"`
-	Username string `json:"username"`
-	Email    string `json:"email"`
-	Role     string `json:"role"`
-}
-
-type AuthLoginResponse struct {
-	RequiresTwoFactor bool             `json:"requires_2fa"`
-	SessionToken      string           `json:"session_token,omitempty"`
-	Token             string           `json:"token,omitempty"`
-	User              *AuthUserSummary `json:"user,omitempty"`
-	ExpiresAt         *time.Time       `json:"expires_at,omitempty"`
-	RemainingKeys     *int             `json:"remaining_keys,omitempty"`
-}
-
-type AuthRegisterResponse struct {
-	Status               string           `json:"status"`
-	VerificationRequired bool             `json:"verification_required"`
-	Token                string           `json:"token,omitempty"`
-	User                 *AuthUserSummary `json:"user"`
-}
+type AuthUserSummary = serverroute.AuthUserSummary
+type AuthLoginResponse = serverroute.AuthLoginResponse
+type AuthRegisterResponse = serverroute.AuthRegisterResponse
 
 const (
 	authSessionTTLSeconds        = 30 * 24 * 60 * 60
-	authPendingSessionTTLSeconds = 15 * 60
+	authPendingSessionTTLSeconds = 5 * 60
 	authPendingStageTwoFactor    = "pending_2fa"
 )
+
+var (
+	accountLoginFailureRecorder = models.RecordAccountLoginFailure
+	accountLoginFailureClearer  = models.ClearAccountLoginFailures
+	accountLoginEventRecorder   = models.RecordAccountLoginEvent
+	partialSessionTTLWarning    sync.Once
+)
+
+func persistLoginFailure(db *database.Store, userID int64) error {
+	if err := accountLoginFailureRecorder(db, models.OwnerTypeUser, userID, time.Now()); err != nil {
+		return err
+	}
+	return accountLoginEventRecorder(db, userID, "failed", time.Now())
+}
+
+func persistLoginSuccess(db *database.Store, userID int64) error {
+	if err := accountLoginFailureClearer(db, models.OwnerTypeUser, userID, time.Now()); err != nil {
+		return err
+	}
+	return accountLoginEventRecorder(db, userID, "success", time.Now())
+}
+
+func logLoginPersistenceFailure(action string, err error) {
+	if err != nil {
+		log.Printf("authentication persistence failed action=%s: %v", action, err)
+	}
+}
 
 func buildAuthUserSummary(user *models.User) *AuthUserSummary {
 	return &AuthUserSummary{
@@ -158,6 +128,13 @@ func validateAuthUser(user *models.User) error {
 }
 
 func createFullAuthSession(db *database.Store, user *models.User, source ...string) (*AuthLoginResponse, error) {
+	passwordChangeRequired, err := models.PasswordChangeRequired(db, "user", user.ID, time.Now().UTC())
+	if err != nil {
+		return nil, fmt.Errorf("check password lifecycle: %w", err)
+	}
+	if err := persistLoginSuccess(db, user.ID); err != nil {
+		return nil, fmt.Errorf("persist successful login state: %w", err)
+	}
 	sessionModel := &models.SessionModel{Store: db}
 	loginSource := "local"
 	if len(source) > 0 && source[0] != "" {
@@ -167,18 +144,90 @@ func createFullAuthSession(db *database.Store, user *models.User, source ...stri
 	if err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
-	_ = models.ClearAccountLoginFailures(db, models.OwnerTypeUser, user.ID, time.Now())
-	_ = models.RecordAccountLoginEvent(db, user.ID, "success", time.Now())
-
-	return &AuthLoginResponse{
+	response := &AuthLoginResponse{
 		Token:     session.ID,
 		User:      buildAuthUserSummary(user),
 		ExpiresAt: &session.ExpiresAt,
-	}, nil
+	}
+	if passwordChangeRequired {
+		response.PasswordChangeRequired = true
+		response.Redirect = "/server/auth/password/change-required"
+	}
+	return response, nil
+}
+
+func createFullAPIAuthToken(db *database.Store, user *models.User) (*AuthLoginResponse, error) {
+	passwordChangeRequired, err := models.PasswordChangeRequired(db, "user", user.ID, time.Now().UTC())
+	if err != nil {
+		return nil, fmt.Errorf("check password lifecycle: %w", err)
+	}
+	if err := persistLoginSuccess(db, user.ID); err != nil {
+		return nil, fmt.Errorf("persist successful login state: %w", err)
+	}
+	token, err := (&models.TokenModelV2{Store: db}).CreateToken(models.OwnerTypeUser, user.ID, "login", models.ScopeGlobal, 24*time.Hour)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create login token: %w", err)
+	}
+	response := &AuthLoginResponse{Token: token.Token, LoginTokenID: token.ID, User: buildAuthUserSummary(user), ExpiresAt: token.ExpiresAt}
+	if passwordChangeRequired {
+		response.PasswordChangeRequired = true
+		response.Redirect = "/server/auth/password/change-required"
+	}
+	return response, nil
+}
+
+func createFullAPIAdminToken(db *database.Store, admin *models.Admin) (*AuthLoginResponse, error) {
+	passwordChangeRequired, err := models.PasswordChangeRequired(db, models.OwnerTypeAdmin, admin.ID, time.Now().UTC())
+	if err != nil {
+		return nil, fmt.Errorf("check password lifecycle: %w", err)
+	}
+	token, err := (&models.TokenModelV2{Store: db}).CreateToken(models.OwnerTypeAdmin, admin.ID, "login", models.ScopeGlobal, 24*time.Hour)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create login token: %w", err)
+	}
+	if err := (&models.AdminModel{Store: db}).UpdateLastLogin(admin.ID); err != nil {
+		logLoginPersistenceFailure("update_admin_last_login", err)
+	}
+	response := &AuthLoginResponse{
+		Token: token.Token, LoginTokenID: token.ID, ExpiresAt: token.ExpiresAt,
+		User: &AuthUserSummary{ID: admin.ID, Username: admin.Username, Email: admin.Email, Role: "server_admin"},
+	}
+	if passwordChangeRequired {
+		response.PasswordChangeRequired = true
+		response.Redirect = "/server/auth/password/change-required"
+	}
+	return response, nil
+}
+
+func loginAPIAdmin(db *database.Store, admin *models.Admin, clientIP string) (*AuthLoginResponse, error) {
+	if locked, err := models.AccountLocked(db, models.OwnerTypeAdmin, admin.ID, time.Now()); err != nil {
+		return nil, fmt.Errorf("failed to check account lockout: %w", err)
+	} else if locked {
+		return nil, fmt.Errorf("invalid credentials")
+	}
+	hasPasskeys, err := AdminHasPasskeys(db, admin.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load passkey status: %w", err)
+	}
+	totpStatus, err := models.AdminTOTPStatusFor(db, admin.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load admin MFA status: %w", err)
+	}
+	if hasPasskeys || totpStatus.Enabled {
+		partial, err := createAPIPartialSession(db, models.OwnerTypeAdmin, admin.ID, "local")
+		if err != nil {
+			return nil, fmt.Errorf("failed to create pending session: %w", err)
+		}
+		if hasPasskeys {
+			registerAdminPendingSession(partial.Token, admin.ID, clientIP, "", "password", true)
+		}
+		return &AuthLoginResponse{RequiresTwoFactor: true, PartialToken: partial.Token}, nil
+	}
+	return createFullAPIAdminToken(db, admin)
 }
 
 // requestUsesHTTPS reports whether the request reached the server over TLS.
-// X-Forwarded-Proto is honored only from a trusted proxy (AI.md PART 12),
+// X-Forwarded-Proto is honored only from a trusted proxy (AI.md requirements),
 // so an attacker reaching the binary directly cannot influence cookie flags.
 func requestUsesHTTPS(r *http.Request) bool {
 	return util.TrustedIsHTTPS(r)
@@ -199,12 +248,16 @@ func userHasPasskeys(db *database.Store, userID int64) (bool, error) {
 }
 
 func createPendingTwoFactorSession(db *database.Store, userID int64, source ...string) (*models.Session, error) {
+	return createPendingTwoFactorSessionWithTTL(db, userID, authPendingSessionTTLSeconds, source...)
+}
+
+func createPendingTwoFactorSessionWithTTL(db *database.Store, userID int64, ttl int, source ...string) (*models.Session, error) {
 	sessionModel := &models.SessionModel{Store: db}
 	loginSource := "local"
 	if len(source) > 0 && source[0] != "" {
 		loginSource = source[0]
 	}
-	session, err := sessionModel.CreateSessionWithSource(userID, authPendingSessionTTLSeconds, loginSource)
+	session, err := sessionModel.CreateSessionWithSource(userID, ttl, loginSource)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create pending session: %w", err)
 	}
@@ -218,7 +271,9 @@ func createPendingTwoFactorSession(db *database.Store, userID int64, source ...s
 		pendingData["session_source"] = source[0]
 	}
 	if err := sessionModel.UpdateData(session.ID, pendingData); err != nil {
-		_ = sessionModel.DeleteSession(session.ID)
+		if cleanupErr := sessionModel.DeleteSession(session.ID); cleanupErr != nil {
+			logLoginPersistenceFailure("delete_incomplete_pending_session", cleanupErr)
+		}
 		return nil, fmt.Errorf("failed to store pending session: %w", err)
 	}
 
@@ -226,11 +281,51 @@ func createPendingTwoFactorSession(db *database.Store, userID int64, source ...s
 	return session, nil
 }
 
+func createAPIPartialSession(db *database.Store, ownerType string, ownerID int64, source string) (*models.PartialSession, error) {
+	return (&models.PartialSessionModel{Store: db}).Create(ownerType, ownerID, apiPartialSessionTTL(), source)
+}
+
+func apiPartialSessionTTL() time.Duration {
+	const fallback = 5 * time.Minute
+	value, exists, err := config.ReadSetting("user.auth.partial_session_ttl")
+	if err != nil || !exists {
+		return fallback
+	}
+	text, ok := value.(string)
+	if !ok {
+		partialSessionTTLWarning.Do(func() { log.Printf("WARN: invalid user.auth.partial_session_ttl; using 5m") })
+		return fallback
+	}
+	ttl, err := time.ParseDuration(strings.TrimSpace(text))
+	if err != nil || ttl < time.Minute || ttl > 15*time.Minute {
+		partialSessionTTLWarning.Do(func() { log.Printf("WARN: invalid user.auth.partial_session_ttl; using 5m") })
+		return fallback
+	}
+	return ttl
+}
+
 func loadPendingTwoFactorSession(db *database.Store, sessionToken string) (*models.Session, error) {
 	sessionModel := &models.SessionModel{Store: db}
 	session, err := sessionModel.GetByID(strings.TrimSpace(sessionToken))
 	if err != nil {
-		return nil, fmt.Errorf("invalid session token")
+		partial, partialErr := (&models.PartialSessionModel{Store: db}).Get(strings.TrimSpace(sessionToken))
+		if partialErr != nil || partial.OwnerType != models.OwnerTypeUser {
+			return nil, fmt.Errorf("invalid session token")
+		}
+		session = &models.Session{
+			ID:        sessionToken,
+			UserID:    int(partial.OwnerID),
+			Source:    partial.Source,
+			CreatedAt: partial.CreatedAt,
+			ExpiresAt: partial.ExpiresAt,
+			Data: map[string]interface{}{
+				"auth_stage":        authPendingStageTwoFactor,
+				"requires_2fa":      true,
+				"temporary_session": true,
+				"session_source":    partial.Source,
+				"partial_session":   true,
+			},
+		}
 	}
 	if session.Data == nil {
 		return nil, fmt.Errorf("invalid session token")
@@ -245,11 +340,30 @@ func loadPendingTwoFactorSession(db *database.Store, sessionToken string) (*mode
 	return session, nil
 }
 
+func consumePendingTwoFactorSession(db *database.Store, session *models.Session) error {
+	if session == nil {
+		return fmt.Errorf("invalid session token")
+	}
+	if partial, _ := session.Data["partial_session"].(bool); partial {
+		_, err := (&models.PartialSessionModel{Store: db}).Consume(session.ID)
+		return err
+	}
+	return (&models.SessionModel{Store: db}).DeleteSession(session.ID)
+}
+
 func LoginAPIUser(db *database.Store, req *APILoginRequest, clientIP string) (*AuthLoginResponse, error) {
 	req.Identifier = strings.TrimSpace(req.Identifier)
 
 	if req.Password != strings.TrimSpace(req.Password) {
 		return nil, fmt.Errorf("password cannot start or end with whitespace")
+	}
+
+	admin, adminErr := (&models.AdminModel{Store: db}).VerifyCredentials(req.Identifier, req.Password)
+	if adminErr == nil && admin != nil {
+		return loginAPIAdmin(db, admin, clientIP)
+	}
+	if adminErr != nil && adminErr.Error() != "invalid credentials" {
+		return nil, adminErr
 	}
 
 	userModel := &models.UserModel{Store: db}
@@ -266,16 +380,12 @@ func LoginAPIUser(db *database.Store, req *APILoginRequest, clientIP string) (*A
 	}
 
 	if !userModel.CheckPassword(user, req.Password) {
-		_ = models.RecordAccountLoginEvent(db, user.ID, "failed", time.Now())
-		if lockErr := models.RecordAccountLoginFailure(db, models.OwnerTypeUser, user.ID, time.Now()); lockErr != nil {
+		if lockErr := persistLoginFailure(db, user.ID); lockErr != nil {
+			logLoginPersistenceFailure("record_failure", lockErr)
 			return nil, fmt.Errorf("failed to record authentication failure")
 		}
 		return nil, fmt.Errorf("invalid credentials")
 	}
-	if lockErr := models.ClearAccountLoginFailures(db, models.OwnerTypeUser, user.ID, time.Now()); lockErr != nil {
-		return nil, fmt.Errorf("failed to clear authentication failures")
-	}
-
 	if err := validateAuthUser(user); err != nil {
 		return nil, err
 	}
@@ -296,22 +406,21 @@ func LoginAPIUser(db *database.Store, req *APILoginRequest, clientIP string) (*A
 			return loginWithTwoFactorCode(db, user, req.TwoFactorCode, clientIP)
 		}
 
-		pendingSession, err := createPendingTwoFactorSession(db, user.ID)
+		pendingSession, err := createAPIPartialSession(db, models.OwnerTypeUser, user.ID, "local")
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to create pending session: %w", err)
 		}
 
-		return &AuthLoginResponse{
-			RequiresTwoFactor: true,
-			SessionToken:      pendingSession.ID,
-		}, nil
+		return &AuthLoginResponse{RequiresTwoFactor: true, PartialToken: pendingSession.Token}, nil
 	}
 
-	response, err := createFullAuthSession(db, user)
+	response, err := createFullAPIAuthToken(db, user)
 	if err != nil {
 		return nil, err
 	}
-	_ = userModel.UpdateLastLogin(user.ID, clientIP)
+	if err := userModel.UpdateLastLogin(user.ID, clientIP); err != nil {
+		logLoginPersistenceFailure("update_user_last_login", err)
+	}
 	return response, nil
 }
 
@@ -323,18 +432,22 @@ func loginWithTwoFactorCode(db *database.Store, user *models.User, code string, 
 
 	verified, err := util.VerifyTOTP(secret, code)
 	if err != nil || !verified {
-		_ = models.RecordAccountLoginFailure(db, models.OwnerTypeUser, user.ID, time.Now())
-		_ = models.RecordAccountLoginEvent(db, user.ID, "failed", time.Now())
+		if persistErr := persistLoginFailure(db, user.ID); persistErr != nil {
+			logLoginPersistenceFailure("record_failure", persistErr)
+			return nil, fmt.Errorf("failed to record authentication failure")
+		}
 		return nil, fmt.Errorf("invalid two-factor code")
 	}
 
-	response, err := createFullAuthSession(db, user, source...)
+	response, err := createFullAPIAuthToken(db, user)
 	if err != nil {
 		return nil, err
 	}
 
 	userModel := &models.UserModel{Store: db}
-	_ = userModel.UpdateLastLogin(user.ID, clientIP)
+	if err := userModel.UpdateLastLogin(user.ID, clientIP); err != nil {
+		logLoginPersistenceFailure("update_user_last_login", err)
+	}
 	return response, nil
 }
 
@@ -342,29 +455,86 @@ func loginWithRecoveryKey(db *database.Store, user *models.User, recoveryKey str
 	recoveryKeyModel := &models.RecoveryKeyModel{Store: db}
 	verified, err := recoveryKeyModel.VerifyAndUseRecoveryKey(int(user.ID), recoveryKey)
 	if err != nil || !verified {
-		_ = models.RecordAccountLoginFailure(db, models.OwnerTypeUser, user.ID, time.Now())
-		_ = models.RecordAccountLoginEvent(db, user.ID, "failed", time.Now())
+		if persistErr := persistLoginFailure(db, user.ID); persistErr != nil {
+			logLoginPersistenceFailure("record_failure", persistErr)
+			return nil, fmt.Errorf("failed to record authentication failure")
+		}
 		return nil, fmt.Errorf("invalid recovery key")
 	}
 
-	response, err := createFullAuthSession(db, user, source...)
+	response, err := createFullAPIAuthToken(db, user)
 	if err != nil {
 		return nil, err
 	}
 
 	remainingKeys, err := recoveryKeyModel.GetUnusedKeysCount(int(user.ID))
 	if err != nil {
+		if revokeErr := (&models.TokenModelV2{Store: db}).DeleteToken(response.LoginTokenID, models.OwnerTypeUser, user.ID); revokeErr != nil {
+			return nil, errors.Join(fmt.Errorf("failed to load remaining recovery keys: %w", err), fmt.Errorf("failed to revoke login token: %w", revokeErr))
+		}
 		return nil, fmt.Errorf("failed to load remaining recovery keys: %w", err)
 	}
 	response.RemainingKeys = &remainingKeys
 
 	userModel := &models.UserModel{Store: db}
-	_ = userModel.UpdateLastLogin(user.ID, clientIP)
+	if err := userModel.UpdateLastLogin(user.ID, clientIP); err != nil {
+		logLoginPersistenceFailure("update_user_last_login", err)
+	}
 	return response, nil
 }
 
 func CompleteAPIUserTwoFactor(db *database.Store, req *API2FARequest, clientIP string) (*AuthLoginResponse, error) {
-	pendingSession, err := loadPendingTwoFactorSession(db, req.SessionToken)
+	if pendingAdmin, err := LoadAdminPendingSession(req.PartialToken); err == nil {
+		_, allowed := adminMFASettings()
+		if !allowed["totp"] {
+			return nil, fmt.Errorf("two-factor method is not allowed")
+		}
+		verified, verifyErr := models.VerifyAdminTOTP(db, pendingAdmin.AdminID, req.TwoFactorCode, false)
+		if verifyErr != nil || !verified {
+			return nil, fmt.Errorf("invalid two-factor code")
+		}
+		admin, err := (&models.AdminModel{Store: db}).GetByID(pendingAdmin.AdminID)
+		if err != nil || admin == nil || !admin.IsActive {
+			return nil, fmt.Errorf("invalid session token")
+		}
+		response, err := createFullAPIAdminToken(db, admin)
+		if err != nil {
+			return nil, err
+		}
+		if err := ConsumeAdminPendingSession(req.PartialToken, db); err != nil {
+			if revokeErr := (&models.TokenModelV2{Store: db}).DeleteToken(response.LoginTokenID, models.OwnerTypeAdmin, admin.ID); revokeErr != nil {
+				return nil, errors.Join(fmt.Errorf("failed to consume partial session: %w", err), fmt.Errorf("failed to revoke login token: %w", revokeErr))
+			}
+			return nil, fmt.Errorf("failed to consume partial session: %w", err)
+		}
+		return response, nil
+	}
+	if partial, err := (&models.PartialSessionModel{Store: db}).Get(req.PartialToken); err == nil && partial.OwnerType == models.OwnerTypeAdmin {
+		_, allowed := adminMFASettings()
+		if !allowed["totp"] {
+			return nil, fmt.Errorf("two-factor method is not allowed")
+		}
+		verified, verifyErr := models.VerifyAdminTOTP(db, partial.OwnerID, req.TwoFactorCode, false)
+		if verifyErr != nil || !verified {
+			return nil, fmt.Errorf("invalid two-factor code")
+		}
+		admin, err := (&models.AdminModel{Store: db}).GetByID(partial.OwnerID)
+		if err != nil || admin == nil || !admin.IsActive {
+			return nil, fmt.Errorf("invalid session token")
+		}
+		response, err := createFullAPIAdminToken(db, admin)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := (&models.PartialSessionModel{Store: db}).Consume(req.PartialToken); err != nil {
+			if revokeErr := (&models.TokenModelV2{Store: db}).DeleteToken(response.LoginTokenID, models.OwnerTypeAdmin, admin.ID); revokeErr != nil {
+				return nil, errors.Join(fmt.Errorf("failed to consume partial session: %w", err), fmt.Errorf("failed to revoke login token: %w", revokeErr))
+			}
+			return nil, fmt.Errorf("failed to consume partial session: %w", err)
+		}
+		return response, nil
+	}
+	pendingSession, err := loadPendingTwoFactorSession(db, req.PartialToken)
 	if err != nil {
 		return nil, err
 	}
@@ -384,15 +554,83 @@ func CompleteAPIUserTwoFactor(db *database.Store, req *API2FARequest, clientIP s
 	if err != nil {
 		return nil, err
 	}
+	if err := attachSAMLMappingAfterTwoFactor(db, pendingSession, response.Token); err != nil {
+		if rollbackErr := (&models.TokenModelV2{Store: db}).DeleteToken(response.LoginTokenID, models.OwnerTypeUser, user.ID); rollbackErr != nil {
+			return nil, errors.Join(fmt.Errorf("failed to complete SAML session mapping: %w", err), fmt.Errorf("failed to revoke new session: %w", rollbackErr))
+		}
+		return nil, fmt.Errorf("failed to complete SAML session mapping: %w", err)
+	}
 
-	sessionModel := &models.SessionModel{Store: db}
-	_ = sessionModel.DeleteSession(pendingSession.ID)
+	if err := consumePendingTwoFactorSession(db, pendingSession); err != nil {
+		if rollbackErr := (&models.TokenModelV2{Store: db}).DeleteToken(response.LoginTokenID, models.OwnerTypeUser, user.ID); rollbackErr != nil {
+			return nil, errors.Join(fmt.Errorf("failed to consume pending authentication session: %w", err), fmt.Errorf("failed to revoke new session: %w", rollbackErr))
+		}
+		return nil, fmt.Errorf("failed to consume pending authentication session: %w", err)
+	}
 
 	return response, nil
 }
 
 func UseAPIUserRecoveryKey(db *database.Store, req *APIRecoveryUseRequest, clientIP string) (*AuthLoginResponse, error) {
-	pendingSession, err := loadPendingTwoFactorSession(db, req.SessionToken)
+	if pendingAdmin, err := LoadAdminPendingSession(req.PartialToken); err == nil {
+		verified, verifyErr := models.VerifyAdminTOTP(db, pendingAdmin.AdminID, req.RecoveryKey, true)
+		if verifyErr != nil || !verified {
+			return nil, fmt.Errorf("invalid recovery key")
+		}
+		admin, err := (&models.AdminModel{Store: db}).GetByID(pendingAdmin.AdminID)
+		if err != nil || admin == nil || !admin.IsActive {
+			return nil, fmt.Errorf("invalid session token")
+		}
+		response, err := createFullAPIAdminToken(db, admin)
+		if err != nil {
+			return nil, err
+		}
+		if err := ConsumeAdminPendingSession(req.PartialToken, db); err != nil {
+			if revokeErr := (&models.TokenModelV2{Store: db}).DeleteToken(response.LoginTokenID, models.OwnerTypeAdmin, admin.ID); revokeErr != nil {
+				return nil, errors.Join(fmt.Errorf("failed to consume partial session: %w", err), fmt.Errorf("failed to revoke login token: %w", revokeErr))
+			}
+			return nil, fmt.Errorf("failed to consume partial session: %w", err)
+		}
+		remaining, err := (&models.RecoveryKeyModel{Store: db}).GetUnusedKeysCountForOwner(models.OwnerTypeAdmin, int(admin.ID))
+		if err != nil {
+			if revokeErr := (&models.TokenModelV2{Store: db}).DeleteToken(response.LoginTokenID, models.OwnerTypeAdmin, admin.ID); revokeErr != nil {
+				return nil, errors.Join(fmt.Errorf("failed to load remaining recovery keys: %w", err), fmt.Errorf("failed to revoke login token: %w", revokeErr))
+			}
+			return nil, fmt.Errorf("failed to load remaining recovery keys: %w", err)
+		}
+		response.RemainingKeys = &remaining
+		return response, nil
+	}
+	if partial, err := (&models.PartialSessionModel{Store: db}).Get(req.PartialToken); err == nil && partial.OwnerType == models.OwnerTypeAdmin {
+		verified, verifyErr := models.VerifyAdminTOTP(db, partial.OwnerID, req.RecoveryKey, true)
+		if verifyErr != nil || !verified {
+			return nil, fmt.Errorf("invalid recovery key")
+		}
+		admin, err := (&models.AdminModel{Store: db}).GetByID(partial.OwnerID)
+		if err != nil || admin == nil || !admin.IsActive {
+			return nil, fmt.Errorf("invalid session token")
+		}
+		response, err := createFullAPIAdminToken(db, admin)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := (&models.PartialSessionModel{Store: db}).Consume(req.PartialToken); err != nil {
+			if revokeErr := (&models.TokenModelV2{Store: db}).DeleteToken(response.LoginTokenID, models.OwnerTypeAdmin, admin.ID); revokeErr != nil {
+				return nil, errors.Join(fmt.Errorf("failed to consume partial session: %w", err), fmt.Errorf("failed to revoke login token: %w", revokeErr))
+			}
+			return nil, fmt.Errorf("failed to consume partial session: %w", err)
+		}
+		remaining, err := (&models.RecoveryKeyModel{Store: db}).GetUnusedKeysCountForOwner(models.OwnerTypeAdmin, int(admin.ID))
+		if err != nil {
+			if revokeErr := (&models.TokenModelV2{Store: db}).DeleteToken(response.LoginTokenID, models.OwnerTypeAdmin, admin.ID); revokeErr != nil {
+				return nil, errors.Join(fmt.Errorf("failed to load remaining recovery keys: %w", err), fmt.Errorf("failed to revoke login token: %w", revokeErr))
+			}
+			return nil, fmt.Errorf("failed to load remaining recovery keys: %w", err)
+		}
+		response.RemainingKeys = &remaining
+		return response, nil
+	}
+	pendingSession, err := loadPendingTwoFactorSession(db, req.PartialToken)
 	if err != nil {
 		return nil, err
 	}
@@ -412,9 +650,19 @@ func UseAPIUserRecoveryKey(db *database.Store, req *APIRecoveryUseRequest, clien
 	if err != nil {
 		return nil, err
 	}
+	if err := attachSAMLMappingAfterTwoFactor(db, pendingSession, response.Token); err != nil {
+		if rollbackErr := (&models.TokenModelV2{Store: db}).DeleteToken(response.LoginTokenID, models.OwnerTypeUser, user.ID); rollbackErr != nil {
+			return nil, errors.Join(fmt.Errorf("failed to complete SAML session mapping: %w", err), fmt.Errorf("failed to revoke new session: %w", rollbackErr))
+		}
+		return nil, fmt.Errorf("failed to complete SAML session mapping: %w", err)
+	}
 
-	sessionModel := &models.SessionModel{Store: db}
-	_ = sessionModel.DeleteSession(pendingSession.ID)
+	if err := consumePendingTwoFactorSession(db, pendingSession); err != nil {
+		if rollbackErr := (&models.TokenModelV2{Store: db}).DeleteToken(response.LoginTokenID, models.OwnerTypeUser, user.ID); rollbackErr != nil {
+			return nil, errors.Join(fmt.Errorf("failed to consume pending authentication session: %w", err), fmt.Errorf("failed to revoke new session: %w", rollbackErr))
+		}
+		return nil, fmt.Errorf("failed to consume pending authentication session: %w", err)
+	}
 
 	return response, nil
 }
@@ -430,7 +678,7 @@ func RegisterAPIUser(db *database.Store, req *APIRegisterRequest, request ...*ht
 	req.Username = strings.TrimSpace(req.Username)
 	req.Email = strings.TrimSpace(req.Email)
 
-	// Normalize username first (per AI.md PART 22: validation accepts lowercase only)
+	// Normalize username first (per AI.md requirements: validation accepts lowercase only)
 	username := util.NormalizeUsername(req.Username)
 
 	if err := util.ValidateUsername(username); err != nil {
@@ -442,30 +690,31 @@ func RegisterAPIUser(db *database.Store, req *APIRegisterRequest, request ...*ht
 	if len(req.Password) < 8 {
 		return nil, fmt.Errorf("password must be at least 8 characters")
 	}
+	verificationRequired := requiresEmailVerification()
+	if verificationRequired {
+		if len(request) == 0 || request[0] == nil {
+			return nil, fmt.Errorf("PUBLIC_ORIGIN_REQUIRED")
+		}
+		if _, ok := util.BuildAbsoluteURL(request[0], ""); !ok {
+			return nil, fmt.Errorf("PUBLIC_ORIGIN_REQUIRED")
+		}
+	}
 
 	userModel := &models.UserModel{Store: db}
 	user, err := userModel.CreateUserAccount(username, req.Email, req.Password)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed") || strings.Contains(err.Error(), "duplicate key") {
+		if isDuplicateAccountError(err) {
+			if verificationRequired {
+				return &AuthRegisterResponse{Status: "pending_verification"}, nil
+			}
 			return nil, fmt.Errorf("username or email already exists")
 		}
 		return nil, fmt.Errorf("failed to create account")
 	}
 
-	verificationRequired := requiresEmailVerification()
 	if err := setUserRegistrationEmailState(db, user.ID, !verificationRequired); err != nil {
 		return nil, fmt.Errorf("failed to update registration state")
 	}
-	user.EmailVerified = !verificationRequired
-	user.AccountStatus = "active"
-	if verificationRequired {
-		user.AccountStatus = "pending_verification"
-	}
-	response := &AuthRegisterResponse{
-		Status: string(user.AccountStatus),
-		User:   buildAuthUserSummary(user),
-	}
-
 	if verificationRequired {
 		verification, err := createUserEmailVerification(user.ID, user.Email)
 		if err != nil {
@@ -476,17 +725,20 @@ func RegisterAPIUser(db *database.Store, req *APIRegisterRequest, request ...*ht
 				return nil, fmt.Errorf("failed to send email verification")
 			}
 		}
-		response.VerificationRequired = true
-		return response, nil
+		return &AuthRegisterResponse{Status: "pending_verification"}, nil
 	}
+	return &AuthRegisterResponse{Status: "active"}, nil
+}
 
-	sessionResponse, err := createFullAuthSession(db, user)
-	if err != nil {
-		return nil, fmt.Errorf("account created but failed to login")
+func isDuplicateAccountError(err error) bool {
+	if err == nil {
+		return false
 	}
-	response.Token = sessionResponse.Token
-
-	return response, nil
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "unique constraint failed") ||
+		strings.Contains(message, "duplicate key") ||
+		strings.Contains(message, "duplicate entry") ||
+		strings.Contains(message, "unique violation")
 }
 
 func LogoutCurrentUserSession(db *database.Store, session *models.Session) error {
@@ -627,7 +879,7 @@ func VerifyAndConsumeUserEmailVerification(db *database.Store, token string, now
 // lose. Production code never sets it. Tests that exercise
 // RequestAPIUserPasswordReset set it to await the goroutine's completion
 // before tearing down their test DB, instead of racing a leaked goroutine
-// against a closed connection (AI.md PART 29).
+// against a closed connection (AI.md requirements).
 var passwordResetGoroutineDone func()
 
 // SetPasswordResetGoroutineDoneHookForTesting sets (or clears, with nil) the
@@ -638,10 +890,44 @@ func SetPasswordResetGoroutineDoneHookForTesting(hook func()) {
 	passwordResetGoroutineDone = hook
 }
 
+func removeUndeliveredPasswordReset(db *database.Store, userID int64, token string) {
+	if _, err := database.ExecContext(context.Background(), db, database.TimeoutWrite,
+		`DELETE FROM password_resets WHERE user_id = ? AND token = ?`, userID, models.HashAPIToken(token)); err != nil {
+		log.Printf("password reset cleanup failed action=remove_undelivered")
+	}
+}
+
+func resolvePasswordResetEmail(db *database.Store, email, username string) (string, error) {
+	email = strings.TrimSpace(email)
+	username = strings.TrimSpace(username)
+	if (email == "") == (username == "") {
+		return "", fmt.Errorf("provide exactly one email or username")
+	}
+	if email != "" {
+		if err := util.ValidateEmail(email); err != nil {
+			return "", fmt.Errorf("invalid email format")
+		}
+		return strings.ToLower(email), nil
+	}
+	var resolved string
+	err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
+		`SELECT email FROM users WHERE username = ? AND is_active = 1 AND email_verified = 1`, util.NormalizeUsername(username)).Scan(&resolved)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("resolve password reset recipient")
+	}
+	return resolved, nil
+}
+
 func RequestAPIUserPasswordReset(db *database.Store, req *APIPasswordForgotRequest, resetContext *APIPasswordResetContext) error {
-	email := strings.TrimSpace(req.Email)
-	if err := util.ValidateEmail(email); err != nil {
-		return fmt.Errorf("invalid email format")
+	email, err := resolvePasswordResetEmail(db, req.Email, req.Username)
+	if err != nil {
+		return err
+	}
+	if email == "" {
+		return nil
 	}
 
 	clientIP := ""
@@ -653,6 +939,9 @@ func RequestAPIUserPasswordReset(db *database.Store, req *APIPasswordForgotReque
 		if language := strings.TrimSpace(resetContext.Language); language != "" {
 			userLang = language
 		}
+	}
+	if fullHost == "" {
+		return nil
 	}
 
 	go func(emailAddress string, requestIP string, baseURL string, userLang string) {
@@ -666,7 +955,7 @@ func RequestAPIUserPasswordReset(db *database.Store, req *APIPasswordForgotReque
 		}
 
 		err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect, `
-			SELECT id, email FROM users WHERE email = ? AND is_active = 1
+			SELECT id, email FROM users WHERE email = ? AND is_active = 1 AND email_verified = 1
 		`, emailAddress).Scan(&user.ID, &user.Email)
 		if err != nil {
 			return
@@ -697,7 +986,7 @@ func RequestAPIUserPasswordReset(db *database.Store, req *APIPasswordForgotReque
 			return
 		}
 
-		resetURL := fmt.Sprintf("%s/auth/password/reset?token=%s", baseURL, token)
+		resetURL := fmt.Sprintf("%s/server/auth/password/reset/%s", baseURL, url.PathEscape(token))
 
 		// The SMTP service reads file-backed configuration and server_notification_channels,
 		// the latter declared in database.ServerSchema, so it must be given the SERVER
@@ -706,7 +995,7 @@ func RequestAPIUserPasswordReset(db *database.Store, req *APIPasswordForgotReque
 		// so passing it made the service look for its configuration in the wrong
 		// database and silently find no SMTP settings at all.
 		smtpService := service.SharedSMTPService(database.GetServerStore())
-		if err := smtpService.LoadConfig(); err == nil {
+		if err := smtpService.LoadConfig(); err == nil && smtpService.IsEnabled() {
 			appName := "Weather"
 			if inst := i18n.GetGlobalI18n(); inst != nil {
 				if translated := inst.T(userLang, "app.name"); translated != "app.name" {
@@ -729,8 +1018,16 @@ func RequestAPIUserPasswordReset(db *database.Store, req *APIPasswordForgotReque
 				"ip":              requestIP,
 			})
 			if renderErr == nil {
-				_ = smtpService.SendEmail(user.Email, subject, body)
+				if sendErr := smtpService.SendEmail(user.Email, subject, body); sendErr != nil {
+					log.Printf("password reset email delivery failed action=send")
+					removeUndeliveredPasswordReset(db, user.ID, token)
+				}
+			} else {
+				log.Printf("password reset email rendering failed action=render")
+				removeUndeliveredPasswordReset(db, user.ID, token)
 			}
+		} else {
+			removeUndeliveredPasswordReset(db, user.ID, token)
 		}
 	}(email, clientIP, fullHost, userLang)
 
@@ -738,8 +1035,8 @@ func RequestAPIUserPasswordReset(db *database.Store, req *APIPasswordForgotReque
 }
 
 func ResetAPIUserPassword(db *database.Store, req *APIPasswordResetRequest) error {
-	if len(req.Password) < 8 {
-		return fmt.Errorf("invalid request format")
+	if err := models.ValidatePassword(req.Password); err != nil {
+		return err
 	}
 
 	var reset struct {
@@ -755,13 +1052,8 @@ func ResetAPIUserPassword(db *database.Store, req *APIPasswordResetRequest) erro
 	//
 	// Looked up by SHA-256 hash, matching what both writers of this table
 	// store; see RequestAPIUserPasswordReset above.
-	hashedPassword, err := util.HashPassword(req.Password)
-	if err != nil {
-		return fmt.Errorf("failed to process password")
-	}
-
 	lookupStage := true
-	err = db.Write(context.Background(), func(tx *sql.Tx) error {
+	err := db.Write(context.Background(), func(tx *sql.Tx) error {
 		var storedExpiresAt interface{}
 		if err := tx.QueryRowContext(context.Background(), `
 			SELECT id, user_id, expires_at
@@ -777,11 +1069,30 @@ func ResetAPIUserPassword(db *database.Store, req *APIPasswordResetRequest) erro
 			reset.ExpiresAt = parsed
 		}
 		lookupStage = false
+		var currentHash sql.NullString
+		if err := tx.QueryRowContext(context.Background(), `SELECT password_hash FROM users WHERE id = ?`, reset.UserID).Scan(&currentHash); err != nil {
+			return err
+		}
+		oldHash := ""
+		if currentHash.Valid {
+			oldHash = currentHash.String
+		}
+		if err := models.ValidateNewPasswordTx(tx, "user", reset.UserID, req.Password, oldHash); err != nil {
+			return err
+		}
+		hashedPassword, err := util.HashPassword(req.Password)
+		if err != nil {
+			return fmt.Errorf("failed to process password")
+		}
+		now := time.Now().UTC()
 		if _, err := tx.ExecContext(context.Background(), `
 			UPDATE users
-			SET password_hash = ?, updated_at = ?
+			SET password_hash = ?, password_changed_at = ?, updated_at = ?
 			WHERE id = ?
-		`, hashedPassword, dbtime.FormatSQLTimestamp(time.Now()), reset.UserID); err != nil {
+		`, hashedPassword, dbtime.FormatSQLTimestamp(now), dbtime.FormatSQLTimestamp(now), reset.UserID); err != nil {
+			return err
+		}
+		if err := models.RecordPasswordHistory(tx, "user", reset.UserID, hashedPassword, now); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(context.Background(), `DELETE FROM password_resets WHERE id = ?`, reset.ID); err != nil {
@@ -790,12 +1101,15 @@ func ResetAPIUserPassword(db *database.Store, req *APIPasswordResetRequest) erro
 		if _, err := tx.ExecContext(context.Background(), `DELETE FROM user_saml_sessions WHERE session_id IN (SELECT id FROM user_sessions WHERE user_id = ?)`, reset.UserID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(context.Background(), `DELETE FROM user_sessions WHERE user_id = ?`, reset.UserID)
+		_, err = tx.ExecContext(context.Background(), `DELETE FROM user_sessions WHERE user_id = ?`, reset.UserID)
 		return err
 	})
 	if err != nil {
 		if lookupStage {
-			return fmt.Errorf("invalid or expired reset token")
+			if errors.Is(err, sql.ErrNoRows) || err.Error() == "reset token expired" {
+				return fmt.Errorf("invalid or expired reset token")
+			}
+			return fmt.Errorf("failed to look up reset token")
 		}
 		return fmt.Errorf("failed to reset password")
 	}
@@ -815,67 +1129,28 @@ func ValidateAPIUserInvite(db *database.Store, token string) (*UserInviteValidat
 	}
 
 	return &UserInviteValidationResponse{
+		Valid:     true,
 		Username:  invite.Username,
-		Email:     util.MaskEmail(invite.Email),
-		Role:      invite.Role,
 		ExpiresAt: invite.ExpiresAt,
 	}, nil
 }
 
-func CompleteAPIUserInvite(db *database.Store, token string, username string, password string) (*UserInviteCompletionResponse, error) {
+func CompleteAPIUserInvite(db *database.Store, token string, email string, password string, requireVerification bool) (*userInviteCompletion, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, fmt.Errorf("token required")
 	}
-
-	inviteModel := &models.UserInviteModel{Store: db}
-	invite, err := inviteModel.VerifyInvite(token)
+	user, verification, err := (&models.UserInviteModel{Store: db}).CompleteInvite(token, email, password, requireVerification)
 	if err != nil {
 		return nil, err
 	}
-
-	username = util.NormalizeUsername(username)
-	if err := util.ValidateUsername(username); err != nil {
-		return nil, err
+	status := "active"
+	if verification != nil {
+		status = "pending_verification"
 	}
-
-	if invite.Username != "" && username != util.NormalizeUsername(invite.Username) {
-		return nil, fmt.Errorf("invite username does not match")
-	}
-
-	if invite.Email == "" {
-		return nil, fmt.Errorf("invite is missing an email address")
-	}
-
-	userModel := &models.UserModel{Store: db}
-	user, err := userModel.CreateUserAccount(username, invite.Email, password, invite.Role)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create account")
-	}
-
-	// updated_at is bound as canonical UTC text rather than produced by SQL's
-	// CURRENT_TIMESTAMP, which yields a different type and zone on PostgreSQL,
-	// MySQL and SQL Server than it does on SQLite.
-	if _, err := database.ExecContext(context.Background(), db, database.TimeoutWrite, `UPDATE users SET email_verified = 1, updated_at = ? WHERE id = ?`, dbtime.FormatSQLTimestamp(time.Now()), user.ID); err != nil {
-		return nil, fmt.Errorf("failed to finalize account")
-	}
-
-	if err := inviteModel.MarkUsed(token, user.ID); err != nil {
-		return nil, fmt.Errorf("failed to finalize invite")
-	}
-
-	sessionModel := &models.SessionModel{Store: db}
-	session, err := sessionModel.CreateSession(user.ID, authSessionTTLSeconds)
-	if err != nil {
-		return &UserInviteCompletionResponse{
-			Message: "Account created. Please log in.",
-		}, nil
-	}
-
-	return &UserInviteCompletionResponse{
-		Token: session.ID,
-		User:  buildAuthUserSummary(user),
-	}, nil
+	return &userInviteCompletion{Response: &UserInviteCompletionResponse{
+		ID: user.ID, Username: user.Username, Email: util.MaskEmail(user.Email), Status: status,
+	}, Verify: verification}, nil
 }
 
 func ValidateAPIServerInvite(token string) (*ServerInviteValidationResponse, error) {
@@ -891,42 +1166,40 @@ func ValidateAPIServerInvite(token string) (*ServerInviteValidationResponse, err
 	}
 
 	return &ServerInviteValidationResponse{
-		Email:     util.MaskEmail(invite.InvitedEmail),
+		Valid:     true,
 		ExpiresAt: invite.ExpiresAt,
 	}, nil
 }
 
-func CompleteAPIServerInvite(token string, username string, password string) (*ServerInviteCompletionResponse, error) {
+func CompleteAPIServerInvite(token string, username string, email string, password string) (*ServerInviteCompletionResponse, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, fmt.Errorf("token required")
 	}
 
 	inviteService := service.NewAdminInviteService(database.GetUsersStore(), "", nil)
-	admin, err := inviteService.AcceptInvite(token, username, password)
+	admin, err := inviteService.AcceptAnonymousInvite(token, username, email, password)
 	if err != nil {
 		return nil, err
 	}
 
 	return &ServerInviteCompletionResponse{
-		Message: "Admin account created successfully. Please log in.",
-		Admin: &InvitedAdminSummary{
-			ID:       admin.ID,
+		Status: "active",
+		Admin: serverroute.InvitedAdminSummary{
 			Username: admin.Username,
 			Email:    util.MaskEmail(admin.Email),
 		},
 	}, nil
 }
 
-// HandleAPILogin handles POST /api/v1/server/auth/login per AI.md PART 33
+// HandleAPILogin handles POST /api/v1/server/auth/login per AI.md requirements
 // @Summary Login
-// @Description Authenticate with username/email and password. Returns session token or pending-2fa token.
+// @Description Authenticate an administrator or user. Returns a revocable 24-hour Bearer token, or a partial token when a second factor is required.
 // @Tags Auth
 // @Accept json
 // @Produce json
 // @Param body body APILoginRequest true "Login credentials"
-// @Success 200 {object} map[string]interface{} "Login successful — session_token returned"
-// @Success 202 {object} map[string]interface{} "2FA required — pending session token returned"
+// @Success 200 {object} map[string]interface{} "Login successful — Bearer token or partial token returned"
 // @Failure 400 {object} map[string]interface{} "Bad request"
 // @Failure 401 {object} map[string]interface{} "Invalid credentials"
 // @Failure 403 {object} map[string]interface{} "Account disabled or suspended"
@@ -954,17 +1227,24 @@ func (h *AuthAPIHandler) HandleAPILogin(w http.ResponseWriter, r *http.Request) 
 			status = http.StatusInternalServerError
 		}
 
-		if strings.Contains(err.Error(), "failed to create") || strings.Contains(err.Error(), "failed to store pending session") {
+		if strings.Contains(err.Error(), "failed to create") || strings.Contains(err.Error(), "failed to store pending session") || strings.Contains(err.Error(), "failed to record authentication failure") || strings.Contains(err.Error(), "persist successful login state") {
 			status = http.StatusInternalServerError
 		}
 		if status == http.StatusUnauthorized {
 			recordLoginFailure(r, req.Identifier)
 		}
 
-		writeJSON(w, status, map[string]interface{}{
-			"ok":    false,
-			"error": err.Error(),
-		})
+		messageKey := "errors.admin.invalid_credentials"
+		code := "UNAUTHORIZED"
+		switch status {
+		case http.StatusBadRequest:
+			messageKey, code = "errors.common.invalid_request_body", "INVALID_INPUT"
+		case http.StatusForbidden:
+			messageKey, code = "errors.server.account_is_not_available_please_contact_your_adminis", "FORBIDDEN"
+		case http.StatusInternalServerError:
+			messageKey, code = "errors.server.authentication_is_unavailable", ErrInternal
+		}
+		RespondError(w, r, status, code, Translate(r, messageKey))
 		return
 	}
 
@@ -974,7 +1254,7 @@ func (h *AuthAPIHandler) HandleAPILogin(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// HandleAPIRegister handles POST /api/v1/server/auth/register per AI.md PART 33
+// HandleAPIRegister handles POST /api/v1/server/auth/register per AI.md requirements
 // @Summary Register
 // @Description Register a new user account. Requires open registration mode.
 // @Tags Auth
@@ -984,7 +1264,7 @@ func (h *AuthAPIHandler) HandleAPILogin(w http.ResponseWriter, r *http.Request) 
 // @Success 201 {object} map[string]interface{} "Account created"
 // @Failure 400 {object} map[string]interface{} "Validation error"
 // @Failure 404 {object} map[string]interface{} "Registration disabled"
-// @Failure 409 {object} map[string]interface{} "Username or email already exists"
+// @Failure 422 {object} map[string]interface{} "Registration could not be completed"
 // @Router /api/v1/server/auth/register [post]
 func (h *AuthAPIHandler) HandleAPIRegister(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
@@ -1004,7 +1284,11 @@ func (h *AuthAPIHandler) HandleAPIRegister(w http.ResponseWriter, r *http.Reques
 		case "registration is not available", "public registration is not available":
 			status = http.StatusNotFound
 		case "username or email already exists":
-			status = http.StatusConflict
+			status = http.StatusUnprocessableEntity
+		case "PUBLIC_ORIGIN_REQUIRED":
+			log.Printf("WARN: registration unavailable because no absolute origin resolves for email verification")
+			RespondError(w, r, http.StatusServiceUnavailable, "PUBLIC_ORIGIN_REQUIRED", Translate(r, "errors.server.authentication_is_unavailable"))
+			return
 		case "password must be at least 8 characters":
 			status = http.StatusBadRequest
 		default:
@@ -1013,20 +1297,24 @@ func (h *AuthAPIHandler) HandleAPIRegister(w http.ResponseWriter, r *http.Reques
 			}
 		}
 
-		writeJSON(w, status, map[string]interface{}{
-			"ok":    false,
-			"error": err.Error(),
-		})
+		messageKey := "errors.server.unable_to_complete_registration"
+		code := "REGISTRATION_FAILED"
+		if status == http.StatusBadRequest {
+			messageKey, code = "errors.common.invalid_request_body", "INVALID_INPUT"
+		}
+		RespondError(w, r, status, code, Translate(r, messageKey))
 		return
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]interface{}{
-		"ok":   true,
-		"data": response,
+		"ok": true,
+		"data": map[string]string{
+			"status": response.Status,
+		},
 	})
 }
 
-// HandleAPILogout handles POST /api/v1/server/auth/logout per AI.md PART 33
+// HandleAPILogout handles POST /api/v1/server/auth/logout per AI.md requirements
 // @Summary Logout
 // @Description Invalidate the current session token.
 // @Tags Auth
@@ -1038,35 +1326,29 @@ func (h *AuthAPIHandler) HandleAPIRegister(w http.ResponseWriter, r *http.Reques
 func (h *AuthAPIHandler) HandleAPILogout(w http.ResponseWriter, r *http.Request) {
 	session, ok := middleware.GetCurrentSession(r)
 	if !ok || session == nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{
-			"ok":    false,
-			"error": "session authentication required",
-		})
+		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", Translate(r, "errors.server.session_authentication_required"))
 		return
 	}
 
 	if err := LogoutCurrentUserSession(h.DB, session); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"ok":    false,
-			"error": err.Error(),
-		})
+		RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.common.internal_error"))
 		return
 	}
+	clearSiteDataOnLogout(w)
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":      true,
-		"message": Translate(r, "success.auth.logout"),
+	writeJSON(w, http.StatusOK, serverroute.AuthPasswordMessageResponse{
+		OK: true, Message: Translate(r, "success.auth.logout"),
 	})
 }
 
-// HandleAPI2FA handles POST /api/v1/server/auth/2fa per AI.md PART 33
+// HandleAPI2FA handles POST /api/v1/server/auth/2fa per AI.md requirements
 // @Summary Complete 2FA
 // @Description Complete login with a TOTP code when 2FA is required.
 // @Tags Auth
 // @Accept json
 // @Produce json
-// @Param body body API2FARequest true "2FA request with pending session token and TOTP code"
-// @Success 200 {object} map[string]interface{} "Session token returned"
+// @Param body body API2FARequest true "2FA request with partial token and TOTP code"
+// @Success 200 {object} map[string]interface{} "Bearer token returned"
 // @Failure 400 {object} map[string]interface{} "Bad request"
 // @Failure 401 {object} map[string]interface{} "Invalid code or expired session"
 // @Router /api/v1/server/auth/2fa [post]
@@ -1082,14 +1364,18 @@ func (h *AuthAPIHandler) HandleAPI2FA(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusUnauthorized
 		if err.Error() == "Invalid request format" {
 			status = http.StatusBadRequest
-		} else if strings.Contains(err.Error(), "failed to create session") {
+		} else if strings.Contains(err.Error(), "failed to create") {
 			status = http.StatusInternalServerError
 		}
 
-		writeJSON(w, status, map[string]interface{}{
-			"ok":    false,
-			"error": err.Error(),
-		})
+		messageKey, code := "errors.server.authentication_failed_please_try_again", "UNAUTHORIZED"
+		switch status {
+		case http.StatusBadRequest:
+			messageKey, code = "errors.common.invalid_request_body", "BAD_REQUEST"
+		case http.StatusInternalServerError:
+			messageKey, code = "errors.server.authentication_is_unavailable", ErrInternal
+		}
+		RespondError(w, r, status, code, Translate(r, messageKey))
 		return
 	}
 
@@ -1099,14 +1385,14 @@ func (h *AuthAPIHandler) HandleAPI2FA(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// HandleAPIRecoveryUse handles POST /api/v1/server/auth/recovery/use per AI.md PART 33
+// HandleAPIRecoveryUse handles POST /api/v1/server/auth/recovery/use per AI.md requirements
 // @Summary Login with recovery key
 // @Description Complete login using a one-time recovery key when 2FA device is unavailable.
 // @Tags Auth
 // @Accept json
 // @Produce json
-// @Param body body APIRecoveryUseRequest true "Pending session token and recovery key"
-// @Success 200 {object} map[string]interface{} "Session token returned"
+// @Param body body APIRecoveryUseRequest true "Partial token and recovery key"
+// @Success 200 {object} map[string]interface{} "Bearer token returned"
 // @Failure 400 {object} map[string]interface{} "Bad request"
 // @Failure 401 {object} map[string]interface{} "Invalid key or expired session"
 // @Router /api/v1/server/auth/recovery/use [post]
@@ -1120,14 +1406,15 @@ func (h *AuthAPIHandler) HandleAPIRecoveryUse(w http.ResponseWriter, r *http.Req
 	response, err := UseAPIUserRecoveryKey(h.DB, &req, util.TrustedGetClientIP(r))
 	if err != nil {
 		status := http.StatusUnauthorized
-		if strings.Contains(err.Error(), "failed to create session") || strings.Contains(err.Error(), "failed to load remaining recovery keys") {
+		if strings.Contains(err.Error(), "failed to create") || strings.Contains(err.Error(), "failed to load remaining recovery keys") {
 			status = http.StatusInternalServerError
 		}
 
-		writeJSON(w, status, map[string]interface{}{
-			"ok":    false,
-			"error": err.Error(),
-		})
+		messageKey, code := "errors.server.authentication_failed_please_try_again", "UNAUTHORIZED"
+		if status == http.StatusInternalServerError {
+			messageKey, code = "errors.server.authentication_is_unavailable", ErrInternal
+		}
+		RespondError(w, r, status, code, Translate(r, messageKey))
 		return
 	}
 
@@ -1137,50 +1424,129 @@ func (h *AuthAPIHandler) HandleAPIRecoveryUse(w http.ResponseWriter, r *http.Req
 	})
 }
 
-// HandleAPIRefresh handles POST /api/v1/server/auth/refresh per AI.md PART 33
+// HandleAPIRefresh handles POST /api/v1/server/auth/refresh per AI.md requirements
 // @Summary Refresh session
-// @Description Extend the current session expiry and return a refreshed token.
+// @Description Rotate the current web session cookie and return its expiry.
 // @Tags Auth
-// @Security BearerAuth
 // @Produce json
-// @Success 200 {object} map[string]interface{} "Refreshed session token"
+// @Success 200 {object} map[string]interface{} "Refreshed session expiry"
 // @Failure 401 {object} map[string]interface{} "Not authenticated"
 // @Router /api/v1/server/auth/refresh [post]
 func (h *AuthAPIHandler) HandleAPIRefresh(w http.ResponseWriter, r *http.Request) {
-	session, ok := middleware.GetCurrentSession(r)
-	if !ok || session == nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{
-			"ok":    false,
-			"error": "session authentication required",
-		})
+	adminCookieName := middleware.AdminSessionCookieName()
+	userCookieName := middleware.UserSessionCookieName()
+	var adminToken, userToken string
+	adminCookies, userCookies := 0, 0
+	for _, cookie := range r.Cookies() {
+		switch cookie.Name {
+		case adminCookieName:
+			adminCookies++
+			adminToken = cookie.Value
+		case userCookieName:
+			userCookies++
+			userToken = cookie.Value
+		}
+	}
+	if adminCookieName == userCookieName && adminCookies+userCookies > 0 || adminCookies > 0 && userCookies > 0 || adminCookies > 1 || userCookies > 1 {
+		RespondError(w, r, http.StatusBadRequest, "AMBIGUOUS_SESSION", Translate(r, "errors.invalid_request"))
+		return
+	}
+	if adminCookies+userCookies != 1 {
+		if r.Header.Get("Authorization") != "" {
+			RespondError(w, r, http.StatusBadRequest, "BEARER_NOT_REFRESHABLE", Translate(r, "errors.invalid_request"))
+			return
+		}
+		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", Translate(r, "errors.server.session_authentication_required"))
+		return
+	}
+	if r.Header.Get("Authorization") != "" {
+		RespondError(w, r, http.StatusBadRequest, "BEARER_NOT_REFRESHABLE", Translate(r, "errors.invalid_request"))
 		return
 	}
 
-	user, ok := middleware.GetCurrentUser(r)
-	if !ok || user == nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{
-			"ok":    false,
-			"error": "Not authenticated",
-		})
+	now := time.Now().UTC()
+	if userCookies == 1 {
+		sessionModel := &models.SessionModel{Store: h.DB}
+		session, err := sessionModel.GetByID(userToken)
+		if err != nil {
+			RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", Translate(r, "errors.server.session_authentication_required"))
+			return
+		}
+		settings := middleware.SessionSettingsFor(middleware.SessionAccountUser)
+		lastUsed := session.LastUsedAt
+		if lastUsed.IsZero() {
+			lastUsed = session.CreatedAt
+		}
+		if settings.IdleTimeout > 0 && (lastUsed.IsZero() || !now.Before(lastUsed.Add(settings.IdleTimeout))) {
+			if cleanupErr := sessionModel.DeleteSession(userToken); cleanupErr != nil {
+				logLoginPersistenceFailure("expire_user_session", cleanupErr)
+			}
+			RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", Translate(r, "errors.server.session_authentication_required"))
+			return
+		}
+		user, err := (&models.UserModel{Store: h.DB}).GetByID(int64(session.UserID))
+		if err != nil || validateAuthUser(user) != nil {
+			RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", Translate(r, "errors.server.session_authentication_required"))
+			return
+		}
+		newSession, err := sessionModel.CreateSessionWithSource(user.ID, int(settings.MaxAge.Seconds()), "local")
+		if err != nil {
+			RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.common.internal_error"))
+			return
+		}
+		if err := sessionModel.DeleteSession(userToken); err != nil {
+			if cleanupErr := sessionModel.DeleteSession(newSession.ID); cleanupErr != nil {
+				logLoginPersistenceFailure("rollback_user_session_refresh", cleanupErr)
+			}
+			RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.common.internal_error"))
+			return
+		}
+		http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, newSession.ID, newSession.ExpiresAt.Sub(now)))
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": serverroute.SessionRefreshResponse{ExpiresAt: newSession.ExpiresAt}})
 		return
 	}
 
-	response, err := RefreshCurrentUserSession(h.DB, session, user)
+	serverStore := database.GetServerStore()
+	adminSessionModel := &models.AdminSessionModel{Store: serverStore}
+	adminSession, err := adminSessionModel.GetSession(adminToken)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{
-			"ok":    false,
-			"error": err.Error(),
-		})
+		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", Translate(r, "errors.server.session_authentication_required"))
 		return
 	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":   true,
-		"data": response,
-	})
+	settings := middleware.SessionSettingsFor(middleware.SessionAccountAdmin)
+	lastUsed := adminSession.LastUsedAt
+	if lastUsed.IsZero() {
+		lastUsed = adminSession.CreatedAt
+	}
+	if adminSession.SessionExpired() || settings.IdleTimeout > 0 && (lastUsed.IsZero() || !now.Before(lastUsed.Add(settings.IdleTimeout))) {
+		if cleanupErr := adminSessionModel.DeleteSession(adminToken); cleanupErr != nil {
+			logLoginPersistenceFailure("expire_admin_session", cleanupErr)
+		}
+		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", Translate(r, "errors.server.session_authentication_required"))
+		return
+	}
+	admin, err := (&models.AdminModel{Store: h.DB}).GetByID(adminSession.AdminID)
+	if err != nil || !admin.IsActive {
+		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", Translate(r, "errors.server.session_authentication_required"))
+		return
+	}
+	newAdminSession, err := adminSessionModel.CreateSessionWithAuthMethod(admin.ID, util.TrustedGetClientIP(r), r.UserAgent(), settings.MaxAge, adminSession.Source, adminSession.AuthMethod)
+	if err != nil {
+		RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.common.internal_error"))
+		return
+	}
+	if err := adminSessionModel.DeleteSession(adminToken); err != nil {
+		if cleanupErr := adminSessionModel.DeleteSession(newAdminSession.SessionID); cleanupErr != nil {
+			logLoginPersistenceFailure("rollback_admin_session_refresh", cleanupErr)
+		}
+		RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.common.internal_error"))
+		return
+	}
+	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountAdmin, newAdminSession.SessionID, newAdminSession.ExpiresAt.Sub(now)))
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": serverroute.SessionRefreshResponse{ExpiresAt: newAdminSession.ExpiresAt}})
 }
 
-// HandleAPIVerifyEmail handles POST /api/v1/server/auth/verify per AI.md PART 33
+// HandleAPIVerifyEmail handles POST /api/v1/server/auth/verify per AI.md requirements
 // @Summary Verify email
 // @Description Verify a user's email address using the verification code sent by email.
 // @Tags Auth
@@ -1209,27 +1575,30 @@ func (h *AuthAPIHandler) HandleAPIVerifyEmail(w http.ResponseWriter, r *http.Req
 			status = http.StatusInternalServerError
 			message = "failed to verify email"
 		}
-		writeJSON(w, status, map[string]interface{}{
-			"ok":    false,
-			"error": message,
-		})
+		messageKey := "errors.common.invalid_request_body"
+		code := "INVALID_INPUT"
+		if status == http.StatusInternalServerError {
+			messageKey, code = "errors.common.internal_error", ErrInternal
+		} else if strings.HasPrefix(message, "invalid") || strings.Contains(message, "expired") {
+			messageKey = "errors.server.authentication_failed_please_try_again"
+		}
+		RespondError(w, r, status, code, Translate(r, messageKey))
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":      true,
-		"message": Translate(r, "success.auth.email_verified"),
+	writeJSON(w, http.StatusOK, serverroute.AuthPasswordMessageResponse{
+		OK: true, Message: Translate(r, "success.auth.email_verified"),
 	})
 }
 
-// HandleAPIPasswordForgot handles POST /api/v1/server/auth/password/forgot per AI.md PART 33
+// HandleAPIPasswordForgot handles POST /api/v1/server/auth/password/forgot per AI.md requirements
 // @Summary Request password reset
-// @Description Send a password reset email. Always returns 200 to prevent enumeration.
+// @Description Send a password reset email. Always returns 202 to prevent enumeration.
 // @Tags Auth
 // @Accept json
 // @Produce json
-// @Param body body APIPasswordForgotRequest true "Email address"
-// @Success 200 {object} map[string]interface{} "Reset email sent (or silently skipped)"
+// @Param body body APIPasswordForgotRequest true "Exactly one email or username"
+// @Success 202 {object} serverroute.AuthPasswordMessageResponse "Generic reset request response"
 // @Failure 400 {object} map[string]interface{} "Bad request"
 // @Router /api/v1/server/auth/password/forgot [post]
 func (h *AuthAPIHandler) HandleAPIPasswordForgot(w http.ResponseWriter, r *http.Request) {
@@ -1246,22 +1615,43 @@ func (h *AuthAPIHandler) HandleAPIPasswordForgot(w http.ResponseWriter, r *http.
 		FullHost: util.GetHostInfo(r).FullHost,
 		Language: Lang(r),
 	}); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{
-			"ok":    false,
-			"error": err.Error(),
-		})
+		RespondError(w, r, http.StatusBadRequest, "INVALID_INPUT", Translate(r, "errors.common.invalid_request_body"))
 		return
 	}
 
 	// Always return success to prevent email enumeration
 	// Per AI.md security requirements
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":      true,
-		"message": Translate(r, "success.auth.password_reset_link_sent_v2"),
+	writeJSON(w, http.StatusAccepted, serverroute.AuthPasswordMessageResponse{
+		OK: true, Message: "If an account exists, instructions have been sent.",
 	})
 }
 
-// HandleAPIPasswordReset handles POST /api/v1/server/auth/password/reset per AI.md PART 33
+// HandleAPIUsernameForgot sends an enumeration-safe username reminder.
+func (h *AuthAPIHandler) HandleAPIUsernameForgot(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
+	var req AuthEmailRequest
+	if !DecodeAndValidate(w, r, &req) {
+		return
+	}
+	if h.DB != nil {
+		var username, emailAddress string
+		err := database.QueryRowContext(r.Context(), h.DB, database.TimeoutSimpleSelect, `
+			SELECT username, email FROM users WHERE lower(email)=lower(?) AND is_active=1 AND is_banned=0 AND email_verified=1 AND account_status='active'
+		`, strings.TrimSpace(req.Email)).Scan(&username, &emailAddress)
+		if err == nil {
+			go func() {
+				smtpService := service.SharedSMTPService(database.GetServerStore())
+				if smtpService.LoadConfig() == nil && smtpService.IsEnabled() {
+					_ = smtpService.SendEmail(emailAddress, "Your username", "Your username is: "+username)
+				}
+			}()
+		}
+	}
+	writeJSON(w, http.StatusAccepted, serverroute.AuthPasswordMessageResponse{OK: true, Message: "If an account exists, the username reminder has been sent."})
+}
+
+// HandleAPIPasswordReset handles POST /api/v1/server/auth/password/reset per AI.md requirements
 // @Summary Reset password
 // @Description Complete password reset using the token from the reset email.
 // @Tags Auth
@@ -1282,13 +1672,14 @@ func (h *AuthAPIHandler) HandleAPIPasswordReset(w http.ResponseWriter, r *http.R
 
 	if err := ResetAPIUserPassword(h.DB, &req); err != nil {
 		status := http.StatusBadRequest
-		if err.Error() == "failed to process password" || err.Error() == "failed to reset password" {
+		if err.Error() == "failed to process password" || err.Error() == "failed to reset password" || err.Error() == "failed to look up reset token" {
 			status = http.StatusInternalServerError
 		}
-		writeJSON(w, status, map[string]interface{}{
-			"ok":    false,
-			"error": err.Error(),
-		})
+		messageKey := "errors.server.authentication_failed_please_try_again"
+		if status == http.StatusInternalServerError {
+			messageKey = "errors.common.internal_error"
+		}
+		RespondError(w, r, status, map[bool]string{true: ErrInternal, false: "INVALID_INPUT"}[status == http.StatusInternalServerError], Translate(r, messageKey))
 		return
 	}
 
@@ -1298,27 +1689,24 @@ func (h *AuthAPIHandler) HandleAPIPasswordReset(w http.ResponseWriter, r *http.R
 	})
 }
 
-// HandleAPIUserInviteValidate handles GET /api/v1/server/auth/invite/user/{token} per AI.md PART 33
+// HandleAPIUserInviteValidate handles GET /api/v1/server/auth/invite/user/{token} per AI.md requirements
 // @Summary Validate user invite
-// @Description Validate a user invite token before completion.
+// @Description Validate a user invite without consuming it; return only validity, the fixed username, and expiry.
 // @Tags Auth
 // @Produce json
 // @Param token path string true "Invite token"
 // @Success 200 {object} map[string]interface{} "Invite is valid"
-// @Failure 400 {object} map[string]interface{} "Token required"
-// @Failure 410 {object} map[string]interface{} "Token expired or invalid"
+// @Failure 404 {object} map[string]interface{} "Invalid, expired, or consumed invite"
 // @Router /api/v1/server/auth/invite/user/{token} [get]
 func (h *AuthAPIHandler) HandleAPIUserInviteValidate(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
 	response, err := ValidateAPIUserInvite(h.DB, chi.URLParam(r, "token"))
 	if err != nil {
-		status := http.StatusGone
-		if err.Error() == "Token required" {
-			status = http.StatusBadRequest
-		}
-		writeJSON(w, status, map[string]interface{}{
-			"ok":    false,
-			"error": err.Error(),
-		})
+		RespondError(w, r, http.StatusNotFound, "INVALID_INVITE", Translate(r, "errors.admin.admins.invalid_invite"))
 		return
 	}
 
@@ -1328,59 +1716,72 @@ func (h *AuthAPIHandler) HandleAPIUserInviteValidate(w http.ResponseWriter, r *h
 	})
 }
 
-// HandleAPIUserInviteComplete handles POST /api/v1/server/auth/invite/user/{token} per AI.md PART 33
+// HandleAPIUserInviteComplete handles POST /api/v1/server/auth/invite/user/{token} per AI.md requirements
 // @Summary Complete user invite
-// @Description Accept a user invite and create the account.
+// @Description Atomically consume a user invite and create the fixed-username account with the supplied email and password.
 // @Tags Auth
 // @Accept json
 // @Produce json
 // @Param token path string true "Invite token"
-// @Param body body object true "Username and password"
-// @Success 201 {object} map[string]interface{} "Account created"
+// @Param body body object true "Email and password"
+// @Success 201 {object} map[string]interface{} "Account created with active or pending_verification status"
 // @Failure 400 {object} map[string]interface{} "Validation error"
-// @Failure 410 {object} map[string]interface{} "Token expired or invalid"
+// @Failure 404 {object} map[string]interface{} "Invalid, expired, or consumed invite"
 // @Router /api/v1/server/auth/invite/user/{token} [post]
 func (h *AuthAPIHandler) HandleAPIUserInviteComplete(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username string `json:"username" binding:"required,min=3"`
-		Password string `json:"password" binding:"required,min=8"`
-	}
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
+	var req serverroute.UserInviteCompletionRequest
 
 	if !DecodeAndValidate(w, r, &req) {
 		return
 	}
 
-	response, err := CompleteAPIUserInvite(h.DB, chi.URLParam(r, "token"), req.Username, req.Password)
+	requireVerification := requiresEmailVerification()
+	response, err := CompleteAPIUserInvite(h.DB, chi.URLParam(r, "token"), req.Email, req.Password, requireVerification)
 	if err != nil {
 		status := http.StatusBadRequest
-		switch err.Error() {
-		case "Token required", "Invite username does not match", "Invite is missing an email address":
-			status = http.StatusBadRequest
-		case "Failed to create account", "Failed to finalize account", "Failed to finalize invite":
+		if strings.Contains(strings.ToLower(err.Error()), "invalid invite") || strings.Contains(strings.ToLower(err.Error()), "invite token") {
+			status = http.StatusNotFound
+		} else if strings.Contains(err.Error(), "create invited account") && strings.Contains(strings.ToLower(err.Error()), "unique") {
+			status = http.StatusNotFound
+		} else if strings.Contains(err.Error(), "create invited account") || strings.Contains(err.Error(), "create email verification") {
 			status = http.StatusInternalServerError
-		default:
-			if strings.Contains(err.Error(), "invite token") {
-				status = http.StatusGone
-			}
 		}
-		writeJSON(w, status, map[string]interface{}{
-			"ok":    false,
-			"error": err.Error(),
-		})
+		code := "INVALID_INPUT"
+		switch status {
+		case http.StatusNotFound:
+			code = "INVALID_INVITE"
+		case http.StatusInternalServerError:
+			code = ErrInternal
+		}
+		messageKey := "errors.common.invalid_request_body"
+		switch status {
+		case http.StatusNotFound:
+			messageKey = "errors.admin.admins.invalid_invite"
+		case http.StatusInternalServerError:
+			messageKey = "errors.common.internal_error"
+		}
+		RespondError(w, r, status, code, Translate(r, messageKey))
 		return
 	}
-
-	if strings.TrimSpace(response.Message) != "" && response.Token == "" && response.User == nil {
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"ok":      true,
-			"message": response.Message,
-		})
-		return
+	if response.Verify != nil {
+		delivered, deliveryErr := DeliverUserInviteVerification(h.DB, r, response.Verify.Email, response.Verify)
+		if deliveryErr != nil {
+			log.Printf("user invite verification delivery fallback failed")
+			RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.common.internal_error"))
+			return
+		}
+		if !delivered {
+			response.Response.Status = "active"
+		}
 	}
-
 	writeJSON(w, http.StatusCreated, map[string]interface{}{
 		"ok":   true,
-		"data": response,
+		"data": response.Response,
 	})
 }
 
@@ -1391,20 +1792,17 @@ func (h *AuthAPIHandler) HandleAPIUserInviteComplete(w http.ResponseWriter, r *h
 // @Produce json
 // @Param token path string true "Invite token"
 // @Success 200 {object} map[string]interface{} "Invite is valid"
-// @Failure 400 {object} map[string]interface{} "Token required"
-// @Failure 410 {object} map[string]interface{} "Token expired or invalid"
+// @Failure 404 {object} ErrorResponse "Invalid, expired, consumed, or revoked invite"
 // @Router /api/v1/server/auth/invite/server/{token} [get]
 func (h *AuthAPIHandler) HandleAPIServerInviteValidate(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
 	response, err := ValidateAPIServerInvite(chi.URLParam(r, "token"))
 	if err != nil {
-		status := http.StatusGone
-		if err.Error() == "Token required" {
-			status = http.StatusBadRequest
-		}
-		writeJSON(w, status, map[string]interface{}{
-			"ok":    false,
-			"error": err.Error(),
-		})
+		RespondError(w, r, http.StatusNotFound, "INVALID_INVITE", Translate(r, "errors.admin.admins.invalid_invite"))
 		return
 	}
 
@@ -1421,39 +1819,42 @@ func (h *AuthAPIHandler) HandleAPIServerInviteValidate(w http.ResponseWriter, r 
 // @Accept json
 // @Produce json
 // @Param token path string true "Invite token"
-// @Param body body object true "Username and password"
+// @Param body body object true "Username, email, and password"
 // @Success 201 {object} map[string]interface{} "Admin account created"
-// @Failure 400 {object} map[string]interface{} "Validation error"
-// @Failure 410 {object} map[string]interface{} "Token expired or invalid"
+// @Failure 400 {object} ErrorResponse "Validation error"
+// @Failure 404 {object} ErrorResponse "Invalid, expired, consumed, or revoked invite"
 // @Router /api/v1/server/auth/invite/server/{token} [post]
 func (h *AuthAPIHandler) HandleAPIServerInviteComplete(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username string `json:"username" binding:"required,min=3"`
-		Password string `json:"password" binding:"required,min=8"`
-	}
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
+	var req serverroute.ServerInviteCompletionRequest
 
 	if !DecodeAndValidate(w, r, &req) {
 		return
 	}
 
-	response, err := CompleteAPIServerInvite(chi.URLParam(r, "token"), req.Username, req.Password)
+	token := chi.URLParam(r, "token")
+	response, err := CompleteAPIServerInvite(token, req.Username, req.Email, req.Password)
 	if err != nil {
-		status := http.StatusBadRequest
-		if err.Error() == "Token required" {
-			status = http.StatusBadRequest
+		if strings.Contains(strings.ToLower(err.Error()), "invite token") || strings.Contains(strings.ToLower(err.Error()), "invite") {
+			RespondError(w, r, http.StatusNotFound, "INVALID_INVITE", Translate(r, "errors.admin.admins.invalid_invite"))
+		} else {
+			RespondError(w, r, http.StatusBadRequest, "INVALID_INPUT", Translate(r, "errors.common.invalid_request_body"))
 		}
-		writeJSON(w, status, map[string]interface{}{
-			"ok":    false,
-			"error": err.Error(),
-		})
 		return
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]interface{}{
-		"ok":      true,
-		"message": response.Message,
+		"ok": true,
 		"data": map[string]interface{}{
-			"admin": response.Admin,
+			"admin": map[string]interface{}{
+				"username": response.Admin.Username,
+				"email":    response.Admin.Email,
+			},
+			"status": "active",
 		},
 	})
 }

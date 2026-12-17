@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
 
 func TestNewDebugHandlers(t *testing.T) {
@@ -32,6 +34,11 @@ func TestDebugHandlers_ListRoutes(t *testing.T) {
 	router.Get("/example", func(w http.ResponseWriter, r *http.Request) {})
 
 	h := NewDebugHandlers(storeForDB(db), router)
+	routes := serverroute.NewRegistry(router, nil)
+	if err := routes.Add(serverroute.Route{Method: http.MethodGet, Kind: serverroute.KindPage, Path: "/example", Auth: "none", Handler: func(http.ResponseWriter, *http.Request) {}}); err != nil {
+		t.Fatalf("add test route: %v", err)
+	}
+	h.SetRouteRegistry(routes)
 
 	r := httptest.NewRequest(http.MethodGet, "/debug/routes", nil)
 	w := httptest.NewRecorder()
@@ -41,8 +48,19 @@ func TestDebugHandlers_ListRoutes(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Errorf("expected status 200, got %d", w.Code)
 	}
-	if !strings.Contains(w.Body.String(), "routes") {
-		t.Error("expected response to contain 'routes'")
+	var response struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Routes []struct {
+				Path string `json:"path"`
+			} `json:"routes"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode route response: %v", err)
+	}
+	if !response.OK || len(response.Data.Routes) != 1 || response.Data.Routes[0].Path != "/example" {
+		t.Errorf("route response = %#v, want /example in data envelope", response)
 	}
 }
 
@@ -89,41 +107,5 @@ func TestDebugHandlers_ShowMemory(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "alloc_mb") {
 		t.Error("expected response to contain 'alloc_mb'")
-	}
-}
-
-func TestDebugHandlers_TriggerGC(t *testing.T) {
-	db := newTestServerDB(t)
-	router := chi.NewRouter()
-	h := NewDebugHandlers(storeForDB(db), router)
-
-	r := httptest.NewRequest(http.MethodPost, "/debug/gc", nil)
-	w := httptest.NewRecorder()
-
-	h.TriggerGC(w, r)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("expected status 200, got %d", w.Code)
-	}
-	if !strings.Contains(w.Body.String(), "Garbage collection triggered") {
-		t.Error("expected response to contain 'Garbage collection triggered'")
-	}
-}
-
-func TestDebugHandlers_ReloadConfig(t *testing.T) {
-	db := newTestServerDB(t)
-	router := chi.NewRouter()
-	h := NewDebugHandlers(storeForDB(db), router)
-
-	r := httptest.NewRequest(http.MethodPost, "/debug/reload", nil)
-	w := httptest.NewRecorder()
-
-	h.ReloadConfig(w, r)
-
-	if w.Code != http.StatusOK {
-		t.Errorf("expected status 200, got %d", w.Code)
-	}
-	if !strings.Contains(w.Body.String(), "Configuration reload triggered") {
-		t.Error("expected response to contain 'Configuration reload triggered'")
 	}
 }

@@ -15,7 +15,7 @@ import (
 )
 
 // TestHealthReportsShuttingDown verifies readiness turns not-ready (503
-// shutting_down) as soon as shutdown begins (AI.md PART 8 shutdown flow, a).
+// shutting_down) as soon as shutdown begins (AI.md requirements shutdown flow, a).
 func TestHealthReportsShuttingDown(t *testing.T) {
 	t.Setenv("DATA_DIR", t.TempDir())
 	t.Setenv("LOG_DIR", t.TempDir())
@@ -49,7 +49,7 @@ func TestHealthReportsShuttingDown(t *testing.T) {
 // delay and ends with `event: shutdown` when the server shuts down (b).
 func TestStreamLogsSendsShutdownEvent(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "wthr.log"), []byte("x\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "server.log"), []byte("x\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	lifecycle.Reset()

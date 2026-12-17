@@ -8,7 +8,40 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/config"
 )
+
+func TestConfiguredBodyLimitAppliesReloadedValue(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	configured := config.DefaultAppConfig()
+	configured.Server.Limits.MaxBodySize = "4B"
+	config.SetGlobalConfig(configured)
+	handler := ConfiguredBodySizeLimitMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	request := func() *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("12345")))
+		return response
+	}
+	if response := request(); response.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("initial body limit status = %d, want 413", response.Code)
+	}
+
+	reloaded := config.DefaultAppConfig()
+	reloaded.Server.Limits.MaxBodySize = "6B"
+	config.SetGlobalConfig(reloaded)
+	if response := request(); response.Code != http.StatusOK {
+		t.Fatalf("reloaded body limit status = %d, want 200", response.Code)
+	}
+}
 
 // TestBodySizeLimitMiddleware_RejectsOverLimitByContentLength verifies the
 // early rejection path (Content-Length header exceeds max) returns 413

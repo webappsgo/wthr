@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,10 +14,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/service"
 )
 
 func TestIdentityProviderKindUsesRouteParameter(t *testing.T) {
-	for _, tc := range []struct{ kind, want string }{{"oidc", "oidc"}, {"ldap", "ldap"}, {"unknown", ""}} {
+	for _, tc := range []struct{ kind, want string }{{"oidc", "oidc"}, {"ldap", "ldap"}, {"saml", "saml"}, {"unknown", ""}} {
 		r := httptest.NewRequest("GET", "/", nil)
 		ctx := chi.NewRouteContext()
 		ctx.URLParams.Add("kind", tc.kind)
@@ -24,6 +26,44 @@ func TestIdentityProviderKindUsesRouteParameter(t *testing.T) {
 		if got := identityProviderKind(r); got != tc.want {
 			t.Errorf("identityProviderKind(%q) = %q, want %q", tc.kind, got, tc.want)
 		}
+	}
+}
+
+func TestIdentityProviderKindUsesConcreteAdminRoutes(t *testing.T) {
+	for _, kind := range []string{"oidc", "ldap", "saml"} {
+		for _, suffix := range []string{"", "/new", "/provider", "/provider/enabled"} {
+			path := "/server/custom-admin/security/auth/" + kind + suffix
+			r := httptest.NewRequest(http.MethodGet, path, nil)
+			if got := identityProviderKind(r); got != kind {
+				t.Errorf("identityProviderKind(%q) = %q, want %q", path, got, kind)
+			}
+		}
+	}
+	for _, path := range []string{"/server/custom-admin/security/auth/unknown", "/server/custom-admin/security/other/oidc", "/"} {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		if got := identityProviderKind(r); got != "" {
+			t.Errorf("identityProviderKind(%q) = %q, want empty", path, got)
+		}
+	}
+}
+
+func TestSAMLIdentityProviderFormExcludesFilesystemPathsAndPrivateKey(t *testing.T) {
+	provider := service.SAMLProviderConfig{
+		Name: "example", DisplayName: "Example SAML", SPCertPath: "/private/cert.pem", SPKeyPath: "/private/key.pem",
+		IDPMetadataXML: "<EntityDescriptor/>",
+	}
+	form := makeSAMLIdentityProviderForm(provider, httptest.NewRequest(http.MethodGet, "/server/administration/security/auth/saml/example", nil))
+	encoded, err := json.Marshal(form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{provider.SPCertPath, provider.SPKeyPath, "SPCertPath", "SPKeyPath", "sp_private_key"} {
+		if strings.Contains(string(encoded), forbidden) {
+			t.Errorf("SAML form context exposed %q", forbidden)
+		}
+	}
+	if form.CertificateRegenerateURL != "/server/administration/security/auth/saml/example/certificate" {
+		t.Errorf("certificate action = %q, want registered POST route", form.CertificateRegenerateURL)
 	}
 }
 
@@ -47,7 +87,7 @@ func TestIdentityProviderPagesCreateAndActionForms(t *testing.T) {
 	}
 	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
 
-	for _, kind := range []string{"oidc", "ldap"} {
+	for _, kind := range []string{"oidc", "ldap", "saml"} {
 		request := withIdentityProviderParams(httptest.NewRequest(http.MethodGet, "/server/administration/security/auth/"+kind, nil), kind, "", "")
 		response := httptest.NewRecorder()
 		h.ShowIdentityProviderList(response, request)

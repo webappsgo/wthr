@@ -1,15 +1,12 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.security_reports.detail_title"}} <code>{{.Report.TrackingID}}</code></h1></header>
-    <p class="admin-page-intro"><a href="{{$ap}}/security/reports">{{t $lang "admin.security_reports.back"}}</a></p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.security_reports.detail_title"}} <code>{{.Report.TrackingID}}</code></h1><p class="page-lead"><a href="{{path (printf "%s/security/reports" $ap)}}">{{t $lang "admin.security_reports.back"}}</a></p></header>
   {{template "flash" .}}
-  <section class="admin-section" aria-labelledby="meta-heading">
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+  <section class="section-card" aria-labelledby="meta-heading">
     <h2 id="meta-heading">{{t $lang "admin.security_reports.meta_heading"}}</h2>
     <dl>
       <dt>{{t $lang "admin.security_reports.col_severity"}}</dt><dd>{{t $lang (printf "security.report.opt.%s" .Report.Severity)}}</dd>
@@ -19,7 +16,7 @@
       <dt>{{t $lang "admin.security_reports.cve"}}</dt><dd>{{if .Report.CVERequested}}{{t $lang "admin.security_reports.yes"}}{{else}}{{t $lang "admin.security_reports.no"}}{{end}}</dd>
     </dl>
   </section>
-  <section class="admin-section" aria-labelledby="body-heading">
+  <section class="section-card" aria-labelledby="body-heading">
     <h2 id="body-heading">{{t $lang "admin.security_reports.body_heading"}}</h2>
     {{if .BodyUnreadable}}
     <p role="alert">{{t $lang "admin.security_reports.unreadable"}}</p>
@@ -40,15 +37,25 @@
     {{end}}
     {{end}}
   </section>
-  <section class="admin-section" aria-labelledby="update-heading">
+  <section class="section-card" aria-labelledby="update-heading">
     <h2 id="update-heading">{{t $lang "admin.security_reports.update_heading"}}</h2>
-    <form method="post" action="{{$ap}}/security/reports/{{.Report.TrackingID}}">
+    <form method="post" action="{{path (printf "%s/security/reports/%s" $ap (urlquery .Report.TrackingID))}}">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       <div class="form-group">
         <label for="status" class="form-label form-group-label">{{t $lang "admin.security_reports.col_status"}}</label>
         <select id="status" name="status" class="form-input input">
           {{range .Statuses}}<option value="{{.}}"{{if eq . $.Report.Status}} selected{{end}}>{{t $lang (printf "security.report.state.%s" .)}}</option>{{end}}
         </select>
+      </div>
+      <div class="form-group">
+        <label for="severity" class="form-label form-group-label">{{t $lang "admin.security_reports.col_severity"}}</label>
+        <select id="severity" name="severity" class="form-input input">
+          {{range .Severities}}<option value="{{.}}"{{if eq . $.Report.Severity}} selected{{end}}>{{t $lang (printf "security.report.opt.%s" .)}}</option>{{end}}
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="cve_id" class="form-label form-group-label">{{t $lang "admin.security_reports.cve"}}</label>
+        <input type="text" id="cve_id" name="cve_id" class="form-input input" value="{{.Report.CVEID}}" maxlength="32">
       </div>
       <div class="form-group">
         <label for="researcher_comment" class="form-label form-group-label">{{t $lang "admin.security_reports.comment"}}</label>
@@ -62,4 +69,4 @@
       <button type="submit" class="btn btn-primary">{{t $lang "admin.security_reports.save"}}</button>
     </form>
   </section>
-{{template "admin_footer" .}}
+{{end}}

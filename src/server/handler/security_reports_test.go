@@ -18,6 +18,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
 	"github.com/webappsgo/wthr/src/server/service"
@@ -329,6 +330,11 @@ func TestSecurityReportStatusPage(t *testing.T) {
 }
 
 func TestAdminSecurityReportUpdateAndThanks(t *testing.T) {
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, _ map[string]interface{}) {
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
 	_, id := securityTestEnv(t)
 	store := newSecurityStore()
 	tracking, _, _ := store.Create(id, service.SecurityReport{Severity: "high", Component: "api", CreditPreference: "handle", CreditHandle: "ada77", ResearcherName: "Ada"}, service.ReportContact{})
@@ -391,11 +397,11 @@ func TestServePGPKeyIs404WithoutKeypair(t *testing.T) {
 func TestSecurityOverviewListsContactsInPreferenceOrder(t *testing.T) {
 	cfg, id := securityTestEnv(t)
 	cfg.Server.Contact.Security.Email = "sec@example.com"
-	t.Setenv("DOMAIN", "wthr.example")
+	t.Setenv("DOMAIN", "example.com")
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/server/security", nil)
 	overview := securityOverview(r, cfg)
 	contacts := overview["contacts"].([]map[string]string)
-	if len(contacts) != 2 || contacts[0]["type"] != "form" || !strings.HasSuffix(contacts[0]["url"], "/server/contact?security_id="+id) || contacts[1]["address"] != "sec@example.com" {
+	if len(contacts) != 2 || contacts[0]["type"] != "contact_form" || !strings.HasSuffix(contacts[0]["url"], "/server/contact?security_id="+id) || contacts[1]["type"] != "email" || contacts[1]["address"] != "sec@example.com" {
 		t.Fatalf("contacts = %+v", contacts)
 	}
 	if pgp := overview["pgp"].(map[string]interface{}); pgp["available"] != false {
@@ -414,22 +420,30 @@ func TestSanitizeLogToken(t *testing.T) {
 
 // adminKeypairRequest builds a keypair-action POST as the signed-in admin "ops".
 func adminKeypairRequest(form url.Values) (*httptest.ResponseRecorder, *http.Request) {
-	r := httptest.NewRequest(http.MethodPost, "/server/administration/security/keypair", strings.NewReader(form.Encode()))
+	path := map[string]string{
+		"generate": "/generate", "publish": "/publish", "rotate": "/rotate",
+		"export_private": "/export", "import_private": "/import", "delete": "/delete",
+	}[form.Get("action")]
+	r := httptest.NewRequest(http.MethodPost, "/server/administration/security/keypair"+path, strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r = r.WithContext(reqctx.SetValue(r.Context(), "admin_username", "ops"))
 	return httptest.NewRecorder(), r
 }
 
 func TestSecurityKeypairActions(t *testing.T) {
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, _ map[string]interface{}) {
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
 	cfg, _ := securityTestEnv(t)
 	cfg.Server.Branding.Title = "Weather"
+	cfg.Web.Security.Keyservers = []string{}
 	dir := t.TempDir()
 	oldDir := securityKeyDir
 	securityKeyDir = func() string { return dir }
 	t.Cleanup(func() { securityKeyDir = oldDir })
 	db := database.GetServerDB()
-	settings := &model.SettingsModel{Store: storeForDB(db)}
-	_ = settings.SetString("web.security.keyservers", " ")
 	hash, err := model.HashPassword("correct horse battery")
 	if err != nil {
 		t.Fatal(err)
@@ -448,7 +462,7 @@ func TestSecurityKeypairActions(t *testing.T) {
 		t.Fatalf("generate = %d exists=%v", w.Code, store.PGP.Exists())
 	}
 	first, _ := store.PGP.Info()
-	do(url.Values{"action": {"rotate"}})
+	do(url.Values{"action": {"rotate"}, "password": {"correct horse battery"}, "confirm": {"ROTATE PGP KEY"}, "reason": {"routine key rotation"}})
 	if second, _ := store.PGP.Info(); second.Fingerprint == first.Fingerprint || second.LastRotatedAt == nil {
 		t.Error("rotate must replace the keypair")
 	}
@@ -456,29 +470,29 @@ func TestSecurityKeypairActions(t *testing.T) {
 	do(url.Values{"action": {"bogus"}})
 
 	// sensitive operations: the password is asked again
-	if w := do(url.Values{"action": {"export_private"}, "password": {"wrong"}, "reason": {"backup"}}); strings.Contains(w.Body.String(), "PRIVATE KEY") {
-		t.Fatal("a wrong password must not export the key")
+	if w := do(url.Values{"action": {"export_private"}, "password": {"wrong"}, "confirm": {"EXPORT PGP KEY"}, "reason": {"routine backup"}}); w.Code != http.StatusForbidden || w.Header().Get("Location") != "" || strings.Contains(w.Body.String(), "PRIVATE KEY") {
+		t.Fatalf("wrong password refusal = %d, location=%q, body contains key=%t", w.Code, w.Header().Get("Location"), strings.Contains(w.Body.String(), "PRIVATE KEY"))
 	}
-	if w := do(url.Values{"action": {"export_private"}, "password": {"correct horse battery"}}); strings.Contains(w.Body.String(), "PRIVATE KEY") {
+	if w := do(url.Values{"action": {"export_private"}, "password": {"correct horse battery"}, "confirm": {"EXPORT PGP KEY"}}); w.Code != http.StatusUnprocessableEntity || w.Header().Get("Location") != "" || strings.Contains(w.Body.String(), "PRIVATE KEY") {
 		t.Fatal("a missing reason must not export the key")
 	}
-	w := do(url.Values{"action": {"export_private"}, "password": {"correct horse battery"}, "reason": {"migrating to a new host"}})
+	w := do(url.Values{"action": {"export_private"}, "password": {"correct horse battery"}, "confirm": {"EXPORT PGP KEY"}, "reason": {"migrating to a new host"}})
 	if !strings.Contains(w.Body.String(), "BEGIN PGP PRIVATE KEY BLOCK") || !strings.Contains(w.Header().Get("Content-Disposition"), "pgp.priv.asc") {
 		t.Fatalf("export = %d %q", w.Code, w.Header())
 	}
-	if w := do(url.Values{"action": {"export_private"}, "password": {"correct horse battery"}, "reason": {"again"}}); strings.Contains(w.Body.String(), "PRIVATE KEY") {
+	if w := do(url.Values{"action": {"export_private"}, "password": {"correct horse battery"}, "confirm": {"EXPORT PGP KEY"}, "reason": {"another approved export"}}); strings.Contains(w.Body.String(), "PRIVATE KEY") {
 		t.Fatal("the export is limited to once per hour")
 	}
 	exported, _ := store.PGP.PrivateKey()
 
-	if do(url.Values{"action": {"delete"}, "password": {"correct horse battery"}, "confirm": {"yes"}}); !store.PGP.Exists() {
+	if w := do(url.Values{"action": {"delete"}, "password": {"correct horse battery"}, "confirm": {"DELETE"}, "reason": {"remove obsolete keypair"}}); !store.PGP.Exists() || w.Code != http.StatusUnprocessableEntity || w.Header().Get("Location") != "" {
 		t.Fatal("delete needs the typed confirmation")
 	}
-	do(url.Values{"action": {"delete"}, "password": {"correct horse battery"}, "confirm": {"DELETE"}})
+	do(url.Values{"action": {"delete"}, "password": {"correct horse battery"}, "confirm": {"DELETE PGP KEY"}, "reason": {"remove obsolete keypair"}})
 	if store.PGP.Exists() {
 		t.Fatal("delete must remove the keypair")
 	}
-	do(url.Values{"action": {"import_private"}, "password": {"correct horse battery"}, "private_key": {exported}})
+	do(url.Values{"action": {"import_private"}, "password": {"correct horse battery"}, "confirm": {"IMPORT PGP KEY"}, "reason": {"restore approved backup"}, "private_key": {exported}})
 	if !store.PGP.Exists() {
 		t.Fatal("import must restore the keypair")
 	}

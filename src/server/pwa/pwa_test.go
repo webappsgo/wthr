@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -67,7 +69,7 @@ func TestStaticCache(t *testing.T) {
 	}
 }
 
-// TestServiceWorkerFollowsLifecycleRules checks the AI.md PART 16 safety rules: an
+// TestServiceWorkerFollowsLifecycleRules checks the AI.md requirements safety rules: an
 // updated worker waits for the user, navigations are bounded, and a redirect or an
 // error response is never cached.
 func TestServiceWorkerFollowsLifecycleRules(t *testing.T) {
@@ -105,7 +107,72 @@ func TestServiceWorkerFollowsLifecycleRules(t *testing.T) {
 	if strings.Contains(body, "'/offline.html'") {
 		t.Error("the worker must synthesize its offline document instead of precaching a static page")
 	}
-	if !strings.Contains(body, "async function offlineFallbackResponse()") || !strings.Contains(body, "offline-strings.json") {
+	if !strings.Contains(body, "async function offlineFallbackResponse(request)") || !strings.Contains(body, "offline-strings.json") {
 		t.Error("the offline document must be synthesized from the translated strings stored by the page")
+	}
+	for _, required := range []string{"OFFLINE_STRINGS", "self.navigator.onLine === false", "offline ? strings.message : strings.unavailable_message", "unavailable_title", "unavailable_heading", "color-scheme", "http-equiv=\"refresh\"", "strings.reload"} {
+		if !strings.Contains(body, required) {
+			t.Errorf("offline fallback is missing %q", required)
+		}
+	}
+	for _, required := range []string{"OFFLINE_VARIANT", "X-Offline-Variant", "X-Offline-Cache", "/__offline/", "currentVariant(cache)", "deleteOfflineCopies(cache, url)"} {
+		if !strings.Contains(body, required) {
+			t.Errorf("offline variant behavior is missing %q", required)
+		}
+	}
+}
+
+func TestAppBootWatchdogRecoversFromStaleStorage(t *testing.T) {
+	app, err := os.ReadFile(filepath.Join("..", "static", "js", "app.js"))
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	for _, required := range []string{"setTimeout(function ()", "}, 10000)", "sessionStorage.getItem('wthr_recovered')", "getRegistrations()", "win.caches.keys()", "showBootFailure()", "wthr-offline-' + name", "type: 'OFFLINE_STRINGS'"} {
+		if !strings.Contains(string(app), required) {
+			t.Errorf("boot watchdog is missing %q", required)
+		}
+	}
+}
+
+func TestOfflineVariantIsRenderedAndReportedByThePage(t *testing.T) {
+	head, err := os.ReadFile(filepath.Join("..", "template", "partial", "head.tmpl"))
+	if err != nil {
+		t.Fatalf("read shared head: %v", err)
+	}
+	app, err := os.ReadFile(filepath.Join("..", "static", "js", "app.js"))
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	for _, source := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "shared head", body: string(head), want: `<meta name="offline-variant" content="{{.server.OfflineVariant}}">`},
+		{name: "page worker message", body: string(app), want: `type: 'OFFLINE_VARIANT'`},
+		{name: "private page clears active variant", body: string(app), want: `variant: variantMeta ? variantMeta.content : ''`},
+	} {
+		if !strings.Contains(source.body, source.want) {
+			t.Errorf("%s is missing %q", source.name, source.want)
+		}
+	}
+}
+
+func TestAppUpdateLifecycleWaitsForAcceptance(t *testing.T) {
+	app, err := os.ReadFile(filepath.Join("..", "static", "js", "app.js"))
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	dock, err := os.ReadFile(filepath.Join("..", "template", "partial", "banner_dock.tmpl"))
+	if err != nil {
+		t.Fatalf("read banner dock: %v", err)
+	}
+	for _, required := range []string{"registration.addEventListener('updatefound'", "registration.waiting", "type: 'SKIP_WAITING'", "controllerchange", "}, 5000)", "display-mode: standalone", "data-update-banner", "X-Build", "wthr-build-stamp"} {
+		if !strings.Contains(string(app), required) {
+			t.Errorf("app update flow is missing %q", required)
+		}
+	}
+	if !strings.Contains(string(dock), `data-update-later="{{t .lang "update.later"}}"`) {
+		t.Error("banner dock is missing its translated later label")
 	}
 }

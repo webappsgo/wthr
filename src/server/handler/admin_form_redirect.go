@@ -6,7 +6,7 @@ import (
 )
 
 // wantsFormSubmission reports whether the request is a browser HTML form
-// submission rather than a JSON API call. AI.md PART 16 requires the admin
+// submission rather than a JSON API call. AI.md requirements requires the admin
 // panel to work with JavaScript disabled, so form posts bind through
 // DecodeAndValidate and answer with a flash plus a POST-redirect-GET back to
 // the originating page instead of a JSON body. The check is positive rather

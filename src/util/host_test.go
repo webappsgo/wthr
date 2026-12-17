@@ -8,7 +8,27 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/config"
 )
+
+func withExposedOverlayAddresses(t *testing.T) {
+	t.Helper()
+	previous := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Tor.Enabled = true
+	cfg.Server.Tor.Expose = true
+	cfg.Server.I2P.Enabled = true
+	cfg.Server.I2P.Expose = true
+	config.SetGlobalConfig(cfg)
+	SetTorAddressProvider(func() (string, bool) { return "abcdefghij234567.onion", true })
+	SetI2PLinkProvider(func() (string, bool) { return "abcdefghij234567.b32.i2p", true })
+	t.Cleanup(func() {
+		config.SetGlobalConfig(previous)
+		SetTorAddressProvider(nil)
+		SetI2PLinkProvider(nil)
+	})
+}
 
 func newTestRequest(method, target string, headers map[string]string) *http.Request {
 	req := httptest.NewRequest(method, target, nil)
@@ -307,9 +327,9 @@ func TestResolveFQDNUsesConfiguredFallbackOrderAndAllowsEmpty(t *testing.T) {
 func TestResolveFQDNValidatesConfiguredHostsForMode(t *testing.T) {
 	tests := []struct {
 		name, domain, hostname, env string
-		ipv4                       string
-		devMode                    bool
-		want                       string
+		ipv4                        string
+		devMode                     bool
+		want                        string
 	}{
 		{name: "production skips dev domain", domain: "dev.local", hostname: "valid.example.com", want: "valid.example.com"},
 		{name: "development accepts dev domain", domain: "dev.local", devMode: true, want: "dev.local"},
@@ -417,9 +437,10 @@ func TestGetGlobalIPv4(t *testing.T) {
 	}
 }
 
-// AI.md PART 12/32: overlay Host headers are matched at priority 0 and always
-// resolve to plain http, ignoring proxy headers and TLS state.
+// Exposed overlay addresses are matched at priority 0 and always resolve to
+// plain http, ignoring proxy headers and TLS state.
 func TestOverlayHostFromRequest(t *testing.T) {
+	withExposedOverlayAddresses(t)
 	tests := []struct {
 		name string
 		host string
@@ -428,8 +449,9 @@ func TestOverlayHostFromRequest(t *testing.T) {
 		{"tor onion", "abcdefghij234567.onion", "abcdefghij234567.onion"},
 		{"i2p b32", "abcdefghij234567.b32.i2p", "abcdefghij234567.b32.i2p"},
 		{"onion with port", "abcdefghij234567.onion:8080", "abcdefghij234567.onion"},
-		{"uppercase onion", "ABCDEF.ONION", "abcdef.onion"},
-		{"trailing dot i2p", "abcdef.b32.i2p.", "abcdef.b32.i2p"},
+		{"uppercase onion", "ABCDEFGHIJ234567.ONION", "abcdefghij234567.onion"},
+		{"unconfigured onion", "different.onion", ""},
+		{"trailing dot i2p", "abcdefghij234567.b32.i2p.", "abcdefghij234567.b32.i2p"},
 		{"clearnet host", "example.com", ""},
 		{"empty host", "", ""},
 	}
@@ -450,6 +472,7 @@ func TestOverlayHostFromRequest(t *testing.T) {
 }
 
 func TestGetHostInfoOverlayIsAlwaysHTTP(t *testing.T) {
+	withExposedOverlayAddresses(t)
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Host = "abcdefghij234567.b32.i2p"
 	req.Header.Set("X-Forwarded-Proto", "https")
@@ -468,6 +491,7 @@ func TestGetHostInfoOverlayIsAlwaysHTTP(t *testing.T) {
 }
 
 func TestGetHostFromRequestOverlayBeatsProxyHeaders(t *testing.T) {
+	withExposedOverlayAddresses(t)
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Host = "abcdefghij234567.onion"
 	req.Header.Set("X-Forwarded-Host", "proxy.example.com")

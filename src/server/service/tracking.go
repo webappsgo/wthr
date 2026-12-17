@@ -11,7 +11,7 @@ import (
 )
 
 // TrackingScriptPath is the same-origin route that serves every tracker's
-// inline script body, so pages never carry inline JavaScript (AI.md PART 12).
+// inline script body, so pages never carry inline JavaScript (AI.md requirements).
 const TrackingScriptPath = "/server/tracking.js"
 
 // Tracker is what one analytics provider contributes: external tags for the

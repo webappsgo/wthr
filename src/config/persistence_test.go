@@ -10,152 +10,208 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestCanonicalConfigOwner(t *testing.T) {
-	tests := map[string]string{
-		"server.port":                                "server.yml",
-		"server.database.host":                       "server.yml",
-		"server.security.encryption_key":             "secrets.yml",
-		"server.branding.title":                      "yaml.d/branding.yml",
-		"web.cors":                                   "yaml.d/web.yml",
-		"server.pages.contact.captcha_secret_key":    "secrets.yml",
-		"server.contact.admin.webhooks.url":          "secrets.yml",
-		"server.logs.level":                          "yaml.d/logs.yml",
-		"server.compliance.gdpr":                     "yaml.d/privacy.yml",
-		"server.auth.oidc.providers.0.client_secret": "secrets.yml",
-		"server.metrics.auth.tokens.prometheus":      "secrets.yml",
-		"project.custom.setting":                     "yaml.d/app.yml",
-	}
-	for key, want := range tests {
-		if got := CanonicalConfigOwner(key); got != want {
-			t.Errorf("CanonicalConfigOwner(%q) = %q, want %q", key, got, want)
-		}
-	}
-}
-
-func TestSaveComplianceConfigUsesPrivacyDropin(t *testing.T) {
+func TestCanonicalConfigOwnerUsesCurrentDropinSource(t *testing.T) {
 	configDir := t.TempDir()
 	t.Setenv("CONFIG_DIR", configDir)
 	serverPath := filepath.Join(configDir, "server.yml")
-	if err := os.WriteFile(serverPath, []byte("server:\n  address: '[::]'\n"), 0o600); err != nil {
-		t.Fatalf("create server config: %v", err)
+	if err := os.WriteFile(serverPath, []byte("server:\n  port: 8080\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	cfg := DefaultAppConfig()
-	cfg.Server.Compliance.GDPR = true
-	if err := SaveComplianceConfig(cfg); err != nil {
-		t.Fatalf("save compliance config: %v", err)
-	}
-	privacyPath := filepath.Join(configDir, DropinDirName, "privacy.yml")
-	privacyData, err := os.ReadFile(privacyPath)
+	writeLayerFile(t, filepath.Join(configDir, DropinDirName, "20-operator.yml"), "web:\n  cors: fqdn\n", 0o600)
+	_, report, err := loadLayers(serverPath, false)
 	if err != nil {
-		t.Fatalf("read canonical privacy config: %v", err)
+		t.Fatal(err)
 	}
-	if !strings.Contains(string(privacyData), "compliance:") || !strings.Contains(string(privacyData), "gdpr: true") {
-		t.Fatalf("privacy drop-in missing compliance setting: %s", privacyData)
+	setLayerReport(report)
+	if got := CanonicalConfigOwner("server.port"); got != "server.yml" {
+		t.Errorf("server.port owner = %q, want server.yml", got)
 	}
-	serverData, err := os.ReadFile(serverPath)
-	if err != nil {
-		t.Fatalf("read server config: %v", err)
+	if got := CanonicalConfigOwner("web.cors"); got != "server.d/20-operator.yml" {
+		t.Errorf("web.cors owner = %q, want current supplying drop-in", got)
 	}
-	if strings.Contains(string(serverData), "compliance:") {
-		t.Fatalf("server.yml contains drop-in-owned compliance setting: %s", serverData)
+	if got := CanonicalConfigOwner("server.token"); got != "secrets.yml" {
+		t.Errorf("server.token owner = %q, want secrets.yml", got)
+	}
+	for _, key := range []string{
+		"security.encryption_key", "db.password", "db.token", "cache.password",
+		"builds.egress_proxy_token", "notify.email.smtp_password", "backup.encryption.password",
+		"metrics.loki.token.push", "auth.oidc.providers.0.client_secret",
+	} {
+		if got := CanonicalConfigOwner(key); got != "secrets.yml" {
+			t.Errorf("%s owner = %q, want secrets.yml", key, got)
+		}
 	}
 }
 
-func TestSaveConfigFilesPartitionsAndPreservesAppSettings(t *testing.T) {
-	configDir := t.TempDir()
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(configDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+func TestIsNodeLocalConfigKeyClusterIdentity(t *testing.T) {
+	tests := []struct {
+		key  string
+		want bool
+	}{
+		{key: "server.cluster.node_id", want: true},
+		{key: "server.cluster.display_name", want: true},
+		{key: "server.cluster.public_url", want: true},
+		{key: "server.cluster.prune_after", want: false},
+		{key: "cluster.node_id", want: true},
+		{key: "cluster.display_name", want: true},
+		{key: "cluster.public_url", want: true},
+		{key: "cluster.prune_after", want: false},
+		{key: "cluster.enabled", want: false},
+		{key: "cluster.project_setting", want: false},
+		{key: "server.cluster.project_setting", want: false},
 	}
-	t.Setenv("CONFIG_DIR", configDir)
-	configPath := filepath.Join(configDir, "server.yml")
-	areaDir := DropinDir(configPath)
-	if err := os.MkdirAll(areaDir, 0o700); err != nil {
+	for _, test := range tests {
+		t.Run(test.key, func(t *testing.T) {
+			if got := IsNodeLocalConfigKey(test.key); got != test.want {
+				t.Errorf("IsNodeLocalConfigKey(%q) = %t, want %t", test.key, got, test.want)
+			}
+		})
+	}
+}
+
+func TestValidateSettingKeyRejectsDerivedClusterStatus(t *testing.T) {
+	for _, key := range []string{"cluster.enabled", "server.cluster.enabled"} {
+		t.Run(key, func(t *testing.T) {
+			if err := validateSettingKey(key); err == nil {
+				t.Fatalf("validateSettingKey(%q) accepted a derived status", key)
+			}
+		})
+	}
+}
+
+func TestFlattenSettingNodesOmitsDerivedClusterStatus(t *testing.T) {
+	var document yaml.Node
+	if err := yaml.Unmarshal([]byte("cluster:\n  enabled: true\n  id: legacy-id\n  node_id: local\n"), &document); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(areaDir, "app.yml"), []byte("project:\n  custom_setting: kept\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	input := []byte(`server:
-  address: "[::]"
-  token: operator-secret-value
-  branding:
-    title: Weather
-  auth:
-    oidc:
-      providers:
-        - name: login
-          client_secret: oidc-secret-value
-weather:
-  forecast_days: 7
-project:
-  active: true
-`)
-	if err := saveConfigFiles(configPath, input); err != nil {
-		t.Fatalf("saveConfigFiles() error = %v", err)
-	}
-
-	serverData, err := os.ReadFile(configPath)
+	root, err := rootMapping(&document)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(serverData), "operator-secret-value") || strings.Contains(string(serverData), "oidc-secret-value") {
-		t.Fatal("server.yml contains a credential")
+	values := make(map[string]any)
+	flattenSettingNodes(root, "", values)
+	if _, exists := values["cluster.enabled"]; exists {
+		t.Fatal("derived cluster.enabled was exposed as a configuration setting")
 	}
-	if !strings.Contains(string(serverData), "address: '[::]'") && !strings.Contains(string(serverData), `address: "[::]"`) {
-		t.Fatal("server.yml did not retain the node-local address")
+	if _, exists := values["cluster.id"]; exists {
+		t.Fatal("legacy cluster.id was exposed as a configuration setting")
 	}
-	if runtime.GOOS != "windows" {
-		configInfo, err := os.Stat(configDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if configInfo.Mode().Perm() != 0o700 {
-			t.Fatalf("config directory mode = %04o; want 0700", configInfo.Mode().Perm())
-		}
-		areaInfo, err := os.Stat(areaDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if areaInfo.Mode().Perm() != 0o700 {
-			t.Fatalf("yaml.d mode = %04o; want 0700", areaInfo.Mode().Perm())
-		}
-		brandingInfo, err := os.Stat(filepath.Join(areaDir, "branding.yml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if brandingInfo.Mode().Perm() != 0o600 {
-			t.Fatalf("branding.yml mode = %04o; want 0600", brandingInfo.Mode().Perm())
-		}
-		serverInfo, err := os.Stat(configPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if serverInfo.Mode().Perm() != 0o600 {
-			t.Fatalf("server.yml mode = %04o; want 0600", serverInfo.Mode().Perm())
-		}
-		secretsInfo, err := os.Stat(filepath.Join(configDir, "secrets.yml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if secretsInfo.Mode().Perm() != 0o600 {
-			t.Fatalf("secrets.yml mode = %04o; want 0600", secretsInfo.Mode().Perm())
-		}
+	if got := values["cluster.node_id"]; got != "local" {
+		t.Fatalf("cluster.node_id = %#v, want local", got)
 	}
+}
 
-	brandingData, err := os.ReadFile(filepath.Join(areaDir, "branding.yml"))
-	if err != nil || !strings.Contains(string(brandingData), "title: Weather") {
-		t.Fatalf("branding.yml missing branding setting: err=%v data=%s", err, brandingData)
+func TestCanonicalCredentialClassification(t *testing.T) {
+	tests := []struct {
+		key, value string
+		want       bool
+	}{
+		{key: "security.encryption_key", want: true},
+		{key: "security.encryption_key_version", want: true},
+		{key: "builds.egress_proxy_token", want: true},
+		{key: "notify.email.smtp_password", want: true},
+		{key: "auth.ldap.providers.0.bind_password", want: true},
+		{key: "auth.saml.providers.2.sp_private_key_pem_next", want: true},
+		{key: "contact.admin.webhooks_email", value: "https://hooks.example.test/secret", want: true},
+		{key: "contact.admin.webhooks.email.url", value: "https://hooks.example.test/secret", want: true},
+		{key: "metrics.loki.username", value: "operator", want: true},
+		{key: "metrics.loki.token.pull", value: "pull-secret", want: true},
+		{key: "db.url", value: "postgresql://user:secret@db.example.test/app", want: true},
+		{key: "db.url", value: "host=db.example.test user=app password=secret", want: true},
+		{key: "cache.url", value: "valkey://cache.example.test:6379/0", want: false},
+		{key: "user.tokens.default_expiry", want: false},
 	}
-	appData, err := os.ReadFile(filepath.Join(areaDir, "app.yml"))
-	if err != nil || !strings.Contains(string(appData), "custom_setting: kept") || !strings.Contains(string(appData), "active: true") {
-		t.Fatalf("app.yml did not preserve and update project settings: err=%v data=%s", err, appData)
+	for _, test := range tests {
+		if got := isSecretConfigKey(test.key, test.value); got != test.want {
+			t.Errorf("isSecretConfigKey(%q, %q) = %t, want %t", test.key, test.value, got, test.want)
+		}
 	}
-	secretsData, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
-	if err != nil || !strings.Contains(string(secretsData), "operator-secret-value") || !strings.Contains(string(secretsData), "oidc-secret-value") {
-		t.Fatalf("secrets.yml missing extracted credentials: err=%v data=%s", err, secretsData)
+}
+
+func TestMigrateCanonicalCredentialsIntoSecretsFile(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	configPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("db:\n  password: db-secret\nnotify:\n  email:\n    smtp_password: smtp-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateServerFileSecrets(configPath); err != nil {
+		t.Fatalf("migrateServerFileSecrets(): %v", err)
+	}
+	secrets, err := readSecretsFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := secrets["db"].(map[string]interface{})["password"]; got != "db-secret" {
+		t.Errorf("db.password = %v, want migrated credential", got)
+	}
+	if got := secrets["notify"].(map[string]interface{})["email"].(map[string]interface{})["smtp_password"]; got != "smtp-secret" {
+		t.Errorf("notify.email.smtp_password = %v, want migrated credential", got)
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "db-secret") || strings.Contains(string(data), "smtp-secret") {
+		t.Fatalf("source config retains credentials: %s", data)
+	}
+}
+
+func TestSaveConfigWritesChangedKeyToSupplyingFile(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	serverPath := filepath.Join(configDir, "server.yml")
+	serverData := []byte("# operator comment\nserver:\n  address: '[::]'\n  port: 8080\n")
+	if err := os.WriteFile(serverPath, serverData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropinPath := filepath.Join(configDir, DropinDirName, "30-custom.yml")
+	writeLayerFile(t, dropinPath, "weather:\n  forecast_days: 5\n", 0o600)
+
+	cfg := DefaultAppConfig()
+	cfg.Server.Port = 8090
+	cfg.Weather.ForecastDays = 7
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig(): %v", err)
+	}
+	gotServer, err := os.ReadFile(serverPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gotServer), "# operator comment") || !strings.Contains(string(gotServer), "port: 8090") {
+		t.Fatalf("server.yml did not preserve comment and update its key:\n%s", gotServer)
+	}
+	gotDropin, err := os.ReadFile(dropinPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(gotDropin), "forecast_days: 7") {
+		t.Fatalf("supplying drop-in was not updated in place:\n%s", gotDropin)
+	}
+	entries, err := os.ReadDir(DropinDir(serverPath))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "30-custom.yml" {
+		t.Fatalf("save created or moved drop-ins: entries=%v err=%v", entries, err)
+	}
+}
+
+func TestSaveConfigPreservesRobotsPathPlaceholders(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	serverPath := filepath.Join(configDir, "server.yml")
+	if err := os.WriteFile(serverPath, []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultAppConfig()
+	cfg.Web.Robots.Deny = []string{"/server/{admin_path}", "/private"}
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig(): %v", err)
+	}
+	loaded, err := LoadConfigStrict()
+	if err != nil {
+		t.Fatalf("LoadConfigStrict(): %v", err)
+	}
+	if len(loaded.Web.Robots.Deny) != 2 || loaded.Web.Robots.Deny[0] != "/server/{admin_path}" || loaded.Web.Robots.Deny[1] != "/private" {
+		t.Fatalf("robots deny = %q, want both literal paths", loaded.Web.Robots.Deny)
 	}
 }
 
@@ -220,7 +276,7 @@ func TestMigrateDropinSecretsPreservesWinnerAndRemovesSourceValues(t *testing.T)
 	if got := secrets["server"].(map[string]interface{})["token"]; got != "existing-secret" {
 		t.Fatalf("secrets token = %v, want existing winner", got)
 	}
-	if got := secrets["server"].(map[string]interface{})["notifications"].(map[string]interface{})["email"].(map[string]interface{})["smtp"].(map[string]interface{})["password"]; got != "smtp-secret" {
+	if got := secrets["notify"].(map[string]interface{})["email"].(map[string]interface{})["smtp_password"]; got != "smtp-secret" {
 		t.Fatalf("smtp password = %v, want migrated value", got)
 	}
 	for _, name := range []string{"10-early.yml", "20-late.yml"} {

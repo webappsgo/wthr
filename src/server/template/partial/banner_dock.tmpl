@@ -1,0 +1,9 @@
+{{define "banner_dock"}}
+<div class="banner-dock" id="banner-dock"
+     data-update-available="{{t .lang "update.available"}}"
+     data-update-now="{{t .lang "update.now"}}"
+     data-update-later="{{t .lang "update.later"}}">
+  {{if .server.ConsentRequired}}<p class="alert alert-info" role="status" aria-live="polite">{{t .lang "preferences.consent_required"}} <a href="{{path "/server/preferences#preferences-privacy"}}">{{t .lang "preferences.cookie_heading"}}</a></p>{{end}}
+  {{template "cookie_consent" .}}
+</div>
+{{end}}

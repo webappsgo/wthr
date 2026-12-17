@@ -40,7 +40,7 @@ func TestLanguageSelectorIsLimitedToPublicPreferencesPage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read footer template: %v", err)
 	}
-	if !strings.Contains(string(footer), `href="/server/preferences#language"`) {
+	if !strings.Contains(string(footer), `path "/server/preferences#language"`) || !strings.Contains(string(footer), `.NativeName`) {
 		t.Fatal("footer does not link the active language to public preferences")
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 )
 
-// T translates a cli.* key per AI.md PART 31 (Server CLI Output: help text,
+// T translates a cli.* key per AI.md requirements (Server CLI Output: help text,
 // status messages, error messages, startup banners must all be translatable).
 //
 // Language resolution follows the CLI fallback chain (--lang flag → config

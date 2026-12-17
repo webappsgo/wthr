@@ -1,23 +1,66 @@
 package config
 
-import "strings"
+import (
+	"fmt"
+	"runtime"
+	"strconv"
+	"strings"
 
-// LogsConfig contains shared log settings from AI.md PART 11.
+	"gopkg.in/yaml.v3"
+)
+
+// LogsConfig contains shared log settings from AI.md requirements.
 type LogsConfig struct {
 	Audit AuditLogConfig `yaml:"audit"`
 }
 
 // AuditLogConfig controls structured audit history retention.
 type AuditLogConfig struct {
-	Enabled  bool   `yaml:"enabled"`
-	Filename string `yaml:"filename"`
-	Format   string `yaml:"format"`
-	Rotate   string `yaml:"rotate"`
-	Keep     string `yaml:"keep"`
-	Compress bool   `yaml:"compress"`
+	Enabled  bool         `yaml:"enabled"`
+	Filename string       `yaml:"filename"`
+	Group    string       `yaml:"group"`
+	Format   string       `yaml:"format"`
+	Rotate   string       `yaml:"rotate"`
+	Keep     string       `yaml:"keep"`
+	Compress OptionalBool `yaml:"compress"`
 }
 
-// DefaultLogsConfig returns AI.md PART 11 audit log defaults.
+// OptionalBool distinguishes an omitted audit compression override from an explicit false value.
+type OptionalBool struct {
+	Value bool
+	Set   bool
+}
+
+func (value *OptionalBool) UnmarshalYAML(node *yaml.Node) error {
+	if node.Tag == "!!null" || (node.Tag == "!!str" && node.Value == "") {
+		value.Value = false
+		value.Set = false
+		return nil
+	}
+	var parsed bool
+	if err := node.Decode(&parsed); err != nil {
+		return fmt.Errorf("expected a boolean or empty value: %w", err)
+	}
+	value.Value = parsed
+	value.Set = true
+	return nil
+}
+
+func (value OptionalBool) MarshalYAML() (any, error) {
+	if !value.Set {
+		return "", nil
+	}
+	return value.Value, nil
+}
+
+func (value OptionalBool) Or(fallback bool) bool {
+	if value.Set {
+		return value.Value
+	}
+	return fallback
+}
+
+// DefaultLogsConfig returns AI.md requirements audit log defaults.
 func DefaultLogsConfig() LogsConfig {
 	return LogsConfig{Audit: AuditLogConfig{
 		Enabled:  true,
@@ -28,14 +71,15 @@ func DefaultLogsConfig() LogsConfig {
 	}}
 }
 
-// This file holds the server.yml settings trees defined by AI.md PART 12:
+// This file holds the server.yml settings trees defined by AI.md requirements:
 // base URL, request limits, response compression, session, rate limiting,
 // i18n, contact roles, analytics tracking, privacy/consent, and cache.
 
-// LimitsConfig represents request limits per AI.md PART 12
+// LimitsConfig represents request limits per AI.md requirements
 type LimitsConfig struct {
 	// Maximum request body size
-	MaxBodySize string `yaml:"max_body_size"`
+	MaxBodySize       string `yaml:"max_body_size"`
+	MaxActiveRequests any    `yaml:"max_active_requests,omitempty"`
 	// Read timeout
 	ReadTimeout string `yaml:"read_timeout"`
 	// Write timeout
@@ -44,7 +88,35 @@ type LimitsConfig struct {
 	IdleTimeout string `yaml:"idle_timeout"`
 }
 
-// DefaultLimitsConfig returns the AI.md PART 12 request limit defaults
+// EffectiveMaxActiveRequests returns the validated override or the CPU-scaled default.
+func (c LimitsConfig) EffectiveMaxActiveRequests() int {
+	if value, ok := parseActiveRequestOverride(c.MaxActiveRequests); ok && value >= 1 && value <= 65536 {
+		return value
+	}
+	return defaultMaxActiveRequests()
+}
+
+// EffectiveMaxBodyBytes returns the configured body size or the documented 10 MiB default.
+func (c LimitsConfig) EffectiveMaxBodyBytes() int64 {
+	if value, err := parseRequestBodySize(c.MaxBodySize); err == nil {
+		return value
+	}
+	return 10 << 20
+}
+
+func defaultMaxActiveRequests() int {
+	return min(4096, max(32, runtime.NumCPU()*64))
+}
+
+func parseActiveRequestOverride(raw any) (int, bool) {
+	if raw == nil {
+		return 0, false
+	}
+	value, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(raw)))
+	return value, err == nil
+}
+
+// DefaultLimitsConfig returns the AI.md requirements request limit defaults
 func DefaultLimitsConfig() LimitsConfig {
 	return LimitsConfig{
 		MaxBodySize:  "10MB",
@@ -54,7 +126,7 @@ func DefaultLimitsConfig() LimitsConfig {
 	}
 }
 
-// CompressionConfig represents response compression per AI.md PART 12
+// CompressionConfig represents response compression per AI.md requirements
 type CompressionConfig struct {
 	Enabled bool `yaml:"enabled"`
 	// Compression level 1-9
@@ -63,7 +135,7 @@ type CompressionConfig struct {
 	Types []string `yaml:"types"`
 }
 
-// DefaultCompressionConfig returns the AI.md PART 12 compression defaults
+// DefaultCompressionConfig returns the AI.md requirements compression defaults
 func DefaultCompressionConfig() CompressionConfig {
 	return CompressionConfig{
 		Enabled: true,
@@ -78,7 +150,7 @@ func DefaultCompressionConfig() CompressionConfig {
 	}
 }
 
-// SessionConfig represents session cookie settings per AI.md PART 12.
+// SessionConfig represents session cookie settings per AI.md requirements.
 // Admin and user sessions are separate cookies with separate lifetimes; the
 // remaining fields are shared by both.
 type SessionConfig struct {
@@ -103,7 +175,7 @@ type SessionRoleConfig struct {
 	IdleTimeout string `yaml:"idle_timeout"`
 }
 
-// DefaultSessionConfig returns the AI.md PART 12 session defaults
+// DefaultSessionConfig returns the AI.md requirements session defaults
 func DefaultSessionConfig() SessionConfig {
 	return SessionConfig{
 		Admin: SessionRoleConfig{
@@ -123,14 +195,14 @@ func DefaultSessionConfig() SessionConfig {
 	}
 }
 
-// I18nConfig represents server language settings per AI.md PART 12
+// I18nConfig represents server language settings per AI.md requirements
 type I18nConfig struct {
 	DefaultLanguage string `yaml:"default_language"`
-	// Enabled languages; never fewer than RequiredLanguages (AI.md PART 31)
+	// Enabled languages; never fewer than RequiredLanguages (AI.md requirements)
 	AvailableLanguages []string `yaml:"available_languages"`
 }
 
-// RequiredLanguages is the AI.md PART 31 minimum: every project supports at least these six.
+// RequiredLanguages is the AI.md requirements minimum: every project supports at least these six.
 var RequiredLanguages = []string{"en", "es", "fr", "de", "it", "ar"}
 
 // EmbeddedLanguages is the full set of locale files shipped in the binary (the required
@@ -138,7 +210,7 @@ var RequiredLanguages = []string{"en", "es", "fr", "de", "it", "ar"}
 // src/common/i18n/locales.
 var EmbeddedLanguages = []string{"en", "es", "fr", "de", "it", "ar", "zh", "ja"}
 
-// DefaultI18nConfig returns the AI.md PART 12 i18n defaults
+// DefaultI18nConfig returns the AI.md requirements i18n defaults
 func DefaultI18nConfig() I18nConfig {
 	return I18nConfig{
 		DefaultLanguage:    "en",
@@ -146,7 +218,7 @@ func DefaultI18nConfig() I18nConfig {
 	}
 }
 
-// ContactConfig represents the notification recipient roles per AI.md PART 12.
+// ContactConfig represents the notification recipient roles per AI.md requirements.
 // Empty role-specific values fall back through the documented chain, resolved
 // per dispatch by ResolveContactEmail - never cached across requests.
 type ContactConfig struct {
@@ -157,7 +229,7 @@ type ContactConfig struct {
 	DPO      ContactDPOConfig  `yaml:"dpo"`
 }
 
-// ContactDPOConfig is the data protection officer contact shown on /server/dpo (AI.md PART 12).
+// ContactDPOConfig is the data protection officer contact shown on /server/dpo (AI.md requirements).
 // Both fields default to empty: the server never invents a DPO address.
 type ContactDPOConfig struct {
 	Name  string `yaml:"name"`
@@ -173,7 +245,7 @@ func (c ContactConfig) ResolveDPOEmail() string {
 	return strings.TrimSpace(c.General.Email)
 }
 
-// PagesConfig holds editable public page content and the contact-form captcha (AI.md PART 16).
+// PagesConfig holds editable public page content and the contact-form captcha (AI.md requirements).
 type PagesConfig struct {
 	Help    PagesHelpConfig    `yaml:"help"`
 	Contact PagesContactConfig `yaml:"contact"`
@@ -188,7 +260,7 @@ type PagesHelpConfig struct {
 	Body    interface{} `yaml:"body"`
 }
 
-// PagesContactConfig holds the contact form captcha settings (AI.md PART 16 "Captcha providers").
+// PagesContactConfig holds the contact form captcha settings (AI.md requirements "Captcha providers").
 type PagesContactConfig struct {
 	Enabled        bool   `yaml:"enabled"`
 	SuccessMessage string `yaml:"success_message"`
@@ -201,7 +273,7 @@ type PagesContactConfig struct {
 	Antispam         ContactAntispamConfig `yaml:"antispam"`
 }
 
-// ContactAntispamConfig controls the server-side contact form defenses in AI.md PART 16.
+// ContactAntispamConfig controls the server-side contact form defenses in AI.md requirements.
 type ContactAntispamConfig struct {
 	Honeypot             *bool    `yaml:"honeypot"`
 	MinFillSeconds       int      `yaml:"min_fill_seconds"`
@@ -221,19 +293,19 @@ type ContactAntispamConfig struct {
 	DuplicateWindowHours int      `yaml:"duplicate_window_hours"`
 }
 
-// Captcha provider names (AI.md PART 16).
+// Captcha provider names (AI.md requirements).
 const (
 	CaptchaSimple    = "simple"
 	CaptchaReCaptcha = "recaptcha"
 	CaptchaHCaptcha  = "hcaptcha"
 )
 
-// DefaultPagesConfig returns the AI.md PART 16 page defaults.
+// DefaultPagesConfig returns the AI.md requirements page defaults.
 func DefaultPagesConfig() PagesConfig {
 	return PagesConfig{Contact: PagesContactConfig{Enabled: true, SuccessMessage: "Thank you for your message. We'll respond soon.", Captcha: CaptchaSimple, Antispam: DefaultContactAntispamConfig()}}
 }
 
-// DefaultContactAntispamConfig returns the documented AI.md PART 16 defaults.
+// DefaultContactAntispamConfig returns the documented AI.md requirements defaults.
 func DefaultContactAntispamConfig() ContactAntispamConfig {
 	honeypot, rejectMarkup := true, true
 	return ContactAntispamConfig{Honeypot: &honeypot, MinFillSeconds: 3, MaxAgeSeconds: 43200,
@@ -263,11 +335,55 @@ func (p PagesContactConfig) EffectiveCaptcha(overlay bool) string {
 	return CaptchaSimple
 }
 
-// ContactRoleConfig represents one contact role per AI.md PART 12.
+// ContactRoleConfig represents one contact role per AI.md requirements.
 // The webhooks map is open - any key is treated as a transport name.
 type ContactRoleConfig struct {
 	Email    string            `yaml:"email"`
-	Webhooks map[string]string `yaml:"webhooks"`
+	Webhooks map[string]string `yaml:"-"`
+}
+
+// UnmarshalYAML accepts canonical flat webhook keys and the legacy nested map.
+func (c *ContactRoleConfig) UnmarshalYAML(node *yaml.Node) error {
+	var values map[string]yaml.Node
+	if err := node.Decode(&values); err != nil {
+		return err
+	}
+	c.Webhooks = make(map[string]string)
+	for key, value := range values {
+		if key == "email" {
+			if err := value.Decode(&c.Email); err != nil {
+				return err
+			}
+			continue
+		}
+		if key == "webhooks" {
+			var legacy map[string]string
+			if err := value.Decode(&legacy); err != nil {
+				return err
+			}
+			for transport, endpoint := range legacy {
+				c.Webhooks[transport] = endpoint
+			}
+			continue
+		}
+		if strings.HasPrefix(key, "webhooks_") {
+			var endpoint string
+			if err := value.Decode(&endpoint); err != nil {
+				return err
+			}
+			c.Webhooks[strings.TrimPrefix(key, "webhooks_")] = endpoint
+		}
+	}
+	return nil
+}
+
+// MarshalYAML writes each transport under its canonical contact key.
+func (c ContactRoleConfig) MarshalYAML() (interface{}, error) {
+	values := map[string]string{"email": c.Email}
+	for transport, endpoint := range c.Webhooks {
+		values["webhooks_"+transport] = endpoint
+	}
+	return values, nil
 }
 
 func removeWebhookSecretValues(contact *ContactConfig) {
@@ -281,12 +397,12 @@ func removeWebhookSecretValues(contact *ContactConfig) {
 	}
 }
 
-// DefaultContactConfig returns the AI.md PART 12 contact defaults for a given
+// DefaultContactConfig returns the AI.md requirements contact defaults for a given
 // FQDN. Only admin and security get an auto-populated address; abuse and
 // general stay empty so an unprovisioned mailbox is never advertised.
 func DefaultContactConfig(fqdn string) ContactConfig {
 	return ContactConfig{
-		Admin:    ContactRoleConfig{Email: "admin@" + fqdn, Webhooks: map[string]string{}},
+		Admin:    ContactRoleConfig{Email: "webmaster@" + fqdn, Webhooks: map[string]string{}},
 		Security: ContactRoleConfig{Email: "security@" + fqdn, Webhooks: map[string]string{}},
 		Abuse:    ContactRoleConfig{Email: "", Webhooks: map[string]string{}},
 		General:  ContactRoleConfig{Email: "", Webhooks: map[string]string{}},
@@ -294,7 +410,7 @@ func DefaultContactConfig(fqdn string) ContactConfig {
 }
 
 // ResolveContactEmail returns the effective recipient for a role per the
-// AI.md PART 12 resolution table. Computed per dispatch, never cached.
+// AI.md requirements resolution table. Computed per dispatch, never cached.
 func (c ContactConfig) ResolveContactEmail(role string) string {
 	switch role {
 	case "security":
@@ -339,7 +455,7 @@ func (c ContactConfig) ResolveContactWebhook(role, transport string) string {
 	return c.Admin.Webhooks[transport]
 }
 
-// TrackingConfig represents analytics tracking settings per AI.md PART 12
+// TrackingConfig represents analytics tracking settings per AI.md requirements
 type TrackingConfig struct {
 	// google, matomo, piwik, owa, fathom, plausible, umami, simple,
 	// cloudflare, or empty for none
@@ -350,7 +466,7 @@ type TrackingConfig struct {
 	URL string `yaml:"url"`
 }
 
-// ValidTrackingTypes lists the analytics platforms AI.md PART 12 recognizes
+// ValidTrackingTypes lists the analytics platforms AI.md requirements recognizes
 var ValidTrackingTypes = []string{
 	"google", "matomo", "piwik", "owa", "fathom",
 	"plausible", "umami", "simple", "cloudflare",
@@ -365,7 +481,7 @@ var trackingTypesRequiringURL = map[string]bool{
 	"umami":  true,
 }
 
-// PrivacyConfig represents the privacy and consent settings per AI.md PART 12
+// PrivacyConfig represents the privacy and consent settings per AI.md requirements
 type PrivacyConfig struct {
 	Data       PrivacyDataConfig       `yaml:"data" json:"data"`
 	Retention  PrivacyRetentionConfig  `yaml:"retention" json:"retention"`
@@ -376,7 +492,7 @@ type PrivacyConfig struct {
 }
 
 // ComplianceConfig exposes the individual server.compliance standards
-// documented in AI.md PART 11. Backup encryption is mandatory when any
+// documented in AI.md requirements. Backup encryption is mandatory when any
 // standard is enabled (PART 22).
 type ComplianceConfig struct {
 	GDPR     bool `yaml:"gdpr"`
@@ -398,7 +514,7 @@ func (c ComplianceConfig) Enabled() bool {
 		c.FedRAMP || c.LGPD || c.PIPEDA || c.APPI || c.PDPA
 }
 
-// PrivacyDataConfig represents the data-handling disclosure per AI.md PART 12
+// PrivacyDataConfig represents the data-handling disclosure per AI.md requirements
 type PrivacyDataConfig struct {
 	// Whether user data is sold or shared for value - drives the dynamic
 	// consent and privacy page messaging
@@ -415,14 +531,14 @@ type PrivacySharingItem struct {
 	Data      string `yaml:"data" json:"data"`
 }
 
-// PrivacyRetentionConfig represents the retention statement per AI.md PART 12
+// PrivacyRetentionConfig represents the retention statement per AI.md requirements
 type PrivacyRetentionConfig struct {
 	Period            string `yaml:"period" json:"period"`
 	ExportAvailable   bool   `yaml:"export_available" json:"export_available"`
 	DeletionAvailable bool   `yaml:"deletion_available" json:"deletion_available"`
 }
 
-// PrivacyConsentConfig represents the consent banner per AI.md PART 12
+// PrivacyConsentConfig represents the consent banner per AI.md requirements
 type PrivacyConsentConfig struct {
 	ShowUntilAcknowledged bool                       `yaml:"show_until_acknowledged" json:"show_until_acknowledged"`
 	Message               string                     `yaml:"message" json:"message"`
@@ -450,7 +566,7 @@ type PrivacyConsentButtonConfig struct {
 
 // PrivacyCookiesConfig represents the per-category cookie disclosure
 type PrivacyCookiesConfig struct {
-	Essential   PrivacyCookieCategory `yaml:"essential" json:"essential"`
+	Essential   PrivacyCookieCategory `yaml:"-" json:"-"`
 	Preferences PrivacyCookieCategory `yaml:"preferences" json:"preferences"`
 	Analytics   PrivacyCookieCategory `yaml:"analytics" json:"analytics"`
 }
@@ -489,7 +605,7 @@ type PrivacyContentConfig struct {
 	DataSecurity    string `yaml:"data_security" json:"data_security"`
 }
 
-// DefaultPrivacyConfig returns the AI.md PART 12 privacy defaults
+// DefaultPrivacyConfig returns the AI.md requirements privacy defaults
 func DefaultPrivacyConfig() PrivacyConfig {
 	return PrivacyConfig{
 		Data: PrivacyDataConfig{
@@ -563,7 +679,7 @@ func DefaultPrivacyConfig() PrivacyConfig {
 	}
 }
 
-// Privacy page prose defaults per AI.md PART 12
+// Privacy page prose defaults per AI.md requirements
 const (
 	defaultPrivacyDataCollection = `**We collect only what is necessary to provide our service:**
 
@@ -624,7 +740,7 @@ const (
 `
 )
 
-// CacheConfig represents the cache backend settings per AI.md PART 12.
+// CacheConfig represents the cache backend settings per AI.md requirements.
 // memory works standalone for single-instance mode; valkey/redis is required
 // for cluster mode. URL takes precedence over the discrete fields.
 type CacheConfig struct {
@@ -658,7 +774,7 @@ type CacheConfig struct {
 	ClusterNodes []string `yaml:"cluster_nodes"`
 }
 
-// DefaultCacheConfig returns the AI.md PART 12 cache defaults
+// DefaultCacheConfig returns the AI.md requirements cache defaults
 func DefaultCacheConfig() CacheConfig {
 	return CacheConfig{
 		Type:          "memory",
@@ -669,7 +785,7 @@ func DefaultCacheConfig() CacheConfig {
 		Password:      "",
 		DB:            0,
 		TLS:           false,
-		TLSSkipVerify: false,
+		TLSSkipVerify: true,
 		TLSCA:         "",
 		TLSCert:       "",
 		TLSKey:        "",
@@ -684,7 +800,7 @@ func DefaultCacheConfig() CacheConfig {
 }
 
 // RequiresSharedCache reports whether the configured database or cluster state
-// requires a Valkey/Redis backend per AI.md PART 12.
+// requires a Valkey/Redis backend per AI.md requirements.
 func RequiresSharedCache(cfg *AppConfig, clusterEnabled bool) bool {
 	if clusterEnabled {
 		return true
@@ -692,18 +808,15 @@ func RequiresSharedCache(cfg *AppConfig, clusterEnabled bool) bool {
 	if cfg == nil {
 		return false
 	}
-	if len(cfg.Server.Database.Replicas) > 0 {
-		return true
-	}
 	switch strings.ToLower(strings.TrimSpace(cfg.Server.Database.Driver)) {
-	case "", "file", "sqlite":
-		return false
-	default:
+	case "postgres", "mysql", "mariadb", "mssql":
 		return true
+	default:
+		return false
 	}
 }
 
-// RateLimitConfig represents rate limiting configuration per AI.md PART 12.
+// RateLimitConfig represents rate limiting configuration per AI.md requirements.
 // Limits are enforced as a sliding window per client IP.
 type RateLimitConfig struct {
 	// GET and other safe methods
@@ -717,37 +830,37 @@ type RateLimitConfig struct {
 	// Token reveal, rotation, and restore actions; per IP or authenticated owner.
 	Strict RateLimitBucket `yaml:"strict"`
 	// Invalid, revoked, or expired Bearer tokens; per IP.
-	AuthFailures RateLimitBucket     `yaml:"auth_failures"`
-	Auth         RateLimitAuthConfig `yaml:"auth"`
+	AuthFailures AuthFailuresConfig `yaml:"auth_failures"`
+	FileUpload   RateLimitBucket    `yaml:"file_upload"`
 }
 
-// RateLimitBucket represents one sliding-window limit per AI.md PART 12
+// AuthFailuresConfig holds the per-IP, per-token-prefix and server-wide failure budgets.
+type AuthFailuresConfig struct {
+	RateLimitBucket `yaml:",inline"`
+	PrefixRequests  int `yaml:"prefix_requests"`
+	GlobalRequests  int `yaml:"global_requests"`
+}
+
+// RateLimitBucket represents one sliding-window limit per AI.md requirements
 type RateLimitBucket struct {
 	Requests int `yaml:"requests"`
 	// Window in seconds
 	Window int `yaml:"window"`
 }
 
-// RateLimitAuthConfig represents the auth-specific limits per AI.md PART 12
-type RateLimitAuthConfig struct {
-	Login         RateLimitBucket `yaml:"login"`
-	PasswordReset RateLimitBucket `yaml:"password_reset"`
-	Registration  RateLimitBucket `yaml:"registration"`
-}
-
-// DefaultRateLimitConfig returns the AI.md PART 12 rate limit defaults
+// DefaultRateLimitConfig returns the AI.md requirements rate limit defaults
 func DefaultRateLimitConfig() RateLimitConfig {
 	return RateLimitConfig{
-		Read:         RateLimitBucket{Requests: 120, Window: 60},
-		Write:        RateLimitBucket{Requests: 10, Window: 60},
-		Health:       RateLimitBucket{Requests: 120, Window: 60},
-		GlobalBurst:  240,
-		Strict:       RateLimitBucket{Requests: 10, Window: 900},
-		AuthFailures: RateLimitBucket{Requests: 5, Window: 900},
-		Auth: RateLimitAuthConfig{
-			Login:         RateLimitBucket{Requests: 5, Window: 900},
-			PasswordReset: RateLimitBucket{Requests: 3, Window: 3600},
-			Registration:  RateLimitBucket{Requests: 5, Window: 3600},
+		Read:        RateLimitBucket{Requests: 120, Window: 60},
+		Write:       RateLimitBucket{Requests: 10, Window: 60},
+		Health:      RateLimitBucket{Requests: 120, Window: 60},
+		GlobalBurst: 240,
+		Strict:      RateLimitBucket{Requests: 10, Window: 900},
+		AuthFailures: AuthFailuresConfig{
+			RateLimitBucket: RateLimitBucket{Requests: 5, Window: 900},
+			PrefixRequests:  20,
+			GlobalRequests:  1000,
 		},
+		FileUpload: RateLimitBucket{Requests: 10, Window: 3600},
 	}
 }

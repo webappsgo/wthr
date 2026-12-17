@@ -3,12 +3,14 @@ package handler
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 func identityProviderRequest(method, target, provider, body string) *http.Request {
@@ -30,6 +32,17 @@ func TestOIDCProviderAPICreatesRedactsAndUpdates(t *testing.T) {
 	h.CreateOIDCProviderAPI(w, identityProviderRequest(http.MethodPost, "/providers", "", body))
 	if w.Code != http.StatusCreated || bytes.Contains(w.Body.Bytes(), []byte("private")) {
 		t.Fatalf("create response = %d %s", w.Code, w.Body.String())
+	}
+	if bytes.Contains(w.Body.Bytes(), []byte("client_secret")) {
+		t.Fatalf("create response included a client secret field: %s", w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	h.ListOIDCProvidersAPI(w, identityProviderRequest(http.MethodGet, "/providers", "", ""))
+	var oidcList struct {
+		Data route.OIDCProvidersResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &oidcList); err != nil || len(oidcList.Data.Providers) != 1 || bytes.Contains(w.Body.Bytes(), []byte("client_secret")) {
+		t.Fatalf("list response = %d %s, err=%v", w.Code, w.Body.String(), err)
 	}
 	w = httptest.NewRecorder()
 	h.GetOIDCProviderAPI(w, identityProviderRequest(http.MethodGet, "/providers/example", "example", ""))
@@ -60,6 +73,17 @@ func TestLDAPProviderAPICreatesRedactsAndValidatesTransport(t *testing.T) {
 	h.CreateLDAPProviderAPI(w, identityProviderRequest(http.MethodPost, "/providers", "", body))
 	if w.Code != http.StatusCreated || bytes.Contains(w.Body.Bytes(), []byte("private")) {
 		t.Fatalf("create response = %d %s", w.Code, w.Body.String())
+	}
+	if bytes.Contains(w.Body.Bytes(), []byte("bind_password")) {
+		t.Fatalf("create response included a bind password field: %s", w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	h.ListLDAPProvidersAPI(w, identityProviderRequest(http.MethodGet, "/providers", "", ""))
+	var ldapList struct {
+		Data route.LDAPProvidersResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &ldapList); err != nil || len(ldapList.Data.Providers) != 1 || bytes.Contains(w.Body.Bytes(), []byte("bind_password")) {
+		t.Fatalf("list response = %d %s, err=%v", w.Code, w.Body.String(), err)
 	}
 	w = httptest.NewRecorder()
 	h.GetLDAPProviderAPI(w, identityProviderRequest(http.MethodGet, "/providers/directory", "directory", ""))

@@ -19,14 +19,14 @@ func (h *AdminWebHandler) ShowURLDetection(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	view := urlDetectionSettingsView(cfg)
-	domains, _ := view["detected_domains"].([]string)
+	domains := view.DetectedDomains
 	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_url.tmpl", AdminTemplateData(r, map[string]interface{}{
 		"title":             Translate(r, "admin.url.title"),
 		"page":              "url",
 		"settings":          cfg.Server.URLDetection,
 		"public_origin":     cfg.Server.PublicOrigin,
 		"detected_domains":  domains,
-		"inferred_wildcard": view["inferred_wildcard"],
+		"inferred_wildcard": view.InferredWildcard,
 		"flash":             TakeFlash(w, r),
 	}))
 }

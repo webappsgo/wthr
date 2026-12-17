@@ -11,6 +11,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	"github.com/webappsgo/wthr/src/auditlog"
+	"github.com/webappsgo/wthr/src/config"
 )
 
 // EventType represents the type of audit event
@@ -69,7 +70,6 @@ const (
 	EventAdminUserCreate        EventType = "admin.user.create"
 	EventAdminUserUpdate        EventType = "admin.user.update"
 	EventAdminUserDelete        EventType = "admin.user.delete"
-	EventAdminUserImpersonate   EventType = "admin.user.impersonate"
 	EventAdminRoleCreate        EventType = "admin.role.create"
 	EventAdminRoleUpdate        EventType = "admin.role.update"
 	EventAdminRoleDelete        EventType = "admin.role.delete"
@@ -105,46 +105,47 @@ const (
 	EventAdminWebSecurityUpdate EventType = "admin.web.security.update"
 
 	// System Events (81-120)
-	EventSystemStartup       EventType = "system.startup"
-	EventSystemShutdown      EventType = "system.shutdown"
-	EventSystemRestart       EventType = "system.restart"
-	EventSystemError         EventType = "system.error"
-	EventSystemWarning       EventType = "system.warning"
-	EventSystemPanic         EventType = "system.panic"
-	EventSystemConfigChange  EventType = "system.config.change"
-	EventSystemUpdate        EventType = "system.update"
-	EventSystemMaintenance   EventType = "system.maintenance"
-	EventSystemBackupStart   EventType = "system.backup.start"
-	EventSystemBackupFinish  EventType = "system.backup.finish"
-	EventSystemBackupFail    EventType = "system.backup.fail"
-	EventSystemRestoreStart  EventType = "system.restore.start"
-	EventSystemRestoreFinish EventType = "system.restore.finish"
-	EventSystemRestoreFail   EventType = "system.restore.fail"
-	EventSystemTaskStart     EventType = "system.task.start"
-	EventSystemTaskFinish    EventType = "system.task.finish"
-	EventSystemTaskFail      EventType = "system.task.fail"
-	EventSystemDiskLow       EventType = "system.disk.low"
-	EventSystemMemoryHigh    EventType = "system.memory.high"
-	EventSystemCPUHigh       EventType = "system.cpu.high"
-	EventSystemDBConnect     EventType = "system.db.connect"
-	EventSystemDBDisconnect  EventType = "system.db.disconnect"
-	EventSystemDBError       EventType = "system.db.error"
-	EventSystemCacheConnect  EventType = "system.cache.connect"
-	EventSystemCacheError    EventType = "system.cache.error"
-	EventSystemSMTPConnect   EventType = "system.smtp.connect"
-	EventSystemSMTPError     EventType = "system.smtp.error"
-	EventSystemAPIError      EventType = "system.api.error"
-	EventSystemRateLimit     EventType = "system.ratelimit.trigger"
-	EventSystemFirewall      EventType = "system.firewall.block"
-	EventSystemSSLError      EventType = "system.ssl.error"
-	EventSystemSSLExpiring   EventType = "system.ssl.expiring"
-	EventSystemSSLRenew      EventType = "system.ssl.renew"
-	EventSystemTorStart      EventType = "system.tor.start"
-	EventSystemTorStop       EventType = "system.tor.stop"
-	EventSystemTorRegenerate EventType = "system.tor.regenerate"
-	EventSystemTorError      EventType = "system.tor.error"
-	EventSystemGeoIPUpdate   EventType = "system.geoip.update"
-	EventSystemGeoIPError    EventType = "system.geoip.error"
+	EventSystemStartup        EventType = "system.startup"
+	EventSystemShutdown       EventType = "system.shutdown"
+	EventSystemRestart        EventType = "system.restart"
+	EventSystemError          EventType = "system.error"
+	EventSystemWarning        EventType = "system.warning"
+	EventSystemPanic          EventType = "system.panic"
+	EventSystemConfigChange   EventType = "system.config.change"
+	EventConfigReloadRejected EventType = "config.reload_rejected"
+	EventSystemUpdate         EventType = "system.update"
+	EventSystemMaintenance    EventType = "system.maintenance"
+	EventSystemBackupStart    EventType = "system.backup.start"
+	EventSystemBackupFinish   EventType = "system.backup.finish"
+	EventSystemBackupFail     EventType = "system.backup.fail"
+	EventSystemRestoreStart   EventType = "system.restore.start"
+	EventSystemRestoreFinish  EventType = "system.restore.finish"
+	EventSystemRestoreFail    EventType = "system.restore.fail"
+	EventSystemTaskStart      EventType = "system.task.start"
+	EventSystemTaskFinish     EventType = "system.task.finish"
+	EventSystemTaskFail       EventType = "system.task.fail"
+	EventSystemDiskLow        EventType = "system.disk.low"
+	EventSystemMemoryHigh     EventType = "system.memory.high"
+	EventSystemCPUHigh        EventType = "system.cpu.high"
+	EventSystemDBConnect      EventType = "system.db.connect"
+	EventSystemDBDisconnect   EventType = "system.db.disconnect"
+	EventSystemDBError        EventType = "system.db.error"
+	EventSystemCacheConnect   EventType = "system.cache.connect"
+	EventSystemCacheError     EventType = "system.cache.error"
+	EventSystemSMTPConnect    EventType = "system.smtp.connect"
+	EventSystemSMTPError      EventType = "system.smtp.error"
+	EventSystemAPIError       EventType = "system.api.error"
+	EventSystemRateLimit      EventType = "system.ratelimit.trigger"
+	EventSystemFirewall       EventType = "system.firewall.block"
+	EventSystemSSLError       EventType = "system.ssl.error"
+	EventSystemSSLExpiring    EventType = "system.ssl.expiring"
+	EventSystemSSLRenew       EventType = "system.ssl.renew"
+	EventSystemTorStart       EventType = "system.tor.start"
+	EventSystemTorStop        EventType = "system.tor.stop"
+	EventSystemTorRegenerate  EventType = "system.tor.regenerate"
+	EventSystemTorError       EventType = "system.tor.error"
+	EventSystemGeoIPUpdate    EventType = "system.geoip.update"
+	EventSystemGeoIPError     EventType = "system.geoip.error"
 
 	// API Events (121-150)
 	EventAPIRequest         EventType = "api.request"
@@ -231,7 +232,7 @@ type Target struct {
 	ID string `json:"id"`
 }
 
-// AuditEvent represents a single audit log entry (TEMPLATE.md spec)
+// AuditEvent represents a single audit log entry (AI.md spec)
 type AuditEvent struct {
 	// ULID format
 	ID string `json:"id"`
@@ -257,6 +258,8 @@ type AuditEvent struct {
 	NodeID string `json:"node_id,omitempty"`
 	// Optional reason
 	Reason string `json:"reason,omitempty"`
+	// Where a network or autonomous action originated, when known.
+	Source string `json:"source,omitempty"`
 
 	// Legacy fields for backwards compatibility
 	// Internal use only
@@ -283,6 +286,68 @@ type AuditLogger struct {
 	closed  bool
 }
 
+var configReloadRejectedAudit = struct {
+	sync.RWMutex
+	write func(AuditEvent) error
+}{}
+
+var remoteAuditForwarder = struct {
+	sync.RWMutex
+	forward func(AuditEvent)
+}{}
+
+// SetRemoteAuditForwarder installs the optional remote-delivery hook for
+// successfully persisted audit events.
+func SetRemoteAuditForwarder(forward func(AuditEvent)) {
+	remoteAuditForwarder.Lock()
+	remoteAuditForwarder.forward = forward
+	remoteAuditForwarder.Unlock()
+}
+
+// SetConfigReloadRejectedAuditHook installs the audit sink used by the
+// configuration watcher for rejected hot reloads.
+func SetConfigReloadRejectedAuditHook(write func(AuditEvent) error) {
+	configReloadRejectedAudit.Lock()
+	configReloadRejectedAudit.write = write
+	configReloadRejectedAudit.Unlock()
+}
+
+// RecordConfigReloadRejected emits a sanitized event for a rejected hot reload.
+func RecordConfigReloadRejected(path string, cause error) error {
+	configReloadRejectedAudit.RLock()
+	write := configReloadRejectedAudit.write
+	configReloadRejectedAudit.RUnlock()
+	if write == nil {
+		return fmt.Errorf("configuration reload audit sink is unavailable")
+	}
+	name := filepath.Base(filepath.Clean(path))
+	if name == "." || name == string(filepath.Separator) {
+		name = "configuration"
+	}
+	reason := configReloadRejectReason(cause)
+	details := map[string]interface{}{
+		"rejected_keys": []string{},
+		"source":        "config_file",
+		"path":          name,
+	}
+	line, column := configReloadFailureLocation(cause)
+	if line > 0 {
+		details["parse_error_line"] = line
+	}
+	if column > 0 {
+		details["parse_error_column"] = column
+	}
+	return write(AuditEvent{
+		Event:    string(EventConfigReloadRejected),
+		Category: "configuration",
+		Severity: "warn",
+		Actor:    Actor{Type: "system"},
+		Details:  details,
+		Reason:   reason,
+		Result:   "failure",
+	})
+}
+
 // NewAuditLogger creates a new audit logger
 func NewAuditLogger(logDir string) (*AuditLogger, error) {
 	// Ensure log directory exists
@@ -290,7 +355,14 @@ func NewAuditLogger(logDir string) (*AuditLogger, error) {
 		return nil, fmt.Errorf("failed to create log directory: %w", err)
 	}
 
-	logFile := filepath.Join(logDir, "audit.log")
+	filename := "audit.log"
+	if cfg := config.GetGlobalConfig(); cfg != nil && cfg.Server.Logs.Audit.Filename != "" {
+		filename = cfg.Server.Logs.Audit.Filename
+	}
+	if filepath.Base(filename) != filename || filename == "." || filename == ".." {
+		filename = "audit.log"
+	}
+	logFile := filepath.Join(logDir, filename)
 	chain, err := auditlog.Open(logFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open audit log: %w", err)
@@ -314,7 +386,7 @@ func (al *AuditLogger) Log(event AuditEvent) error {
 		event.Time = event.Time.UTC().Truncate(time.Millisecond)
 	}
 
-	// Generate ID if not set (use ULID per AI.md PART 18 line 18898)
+	// Generate ID if not set (use ULID per AI.md requirements)
 	if event.ID == "" {
 		event.ID = ulid.MustNew(ulid.Timestamp(event.Time), rand.Reader).String()
 	}
@@ -338,6 +410,12 @@ func (al *AuditLogger) Log(event AuditEvent) error {
 	entry["time"], _ = json.Marshal(event.Time.Format("2006-01-02T15:04:05.000Z"))
 	if _, err := al.chain.AppendJSON(entry); err != nil {
 		return fmt.Errorf("failed to write audit log: %w", err)
+	}
+	remoteAuditForwarder.RLock()
+	forward := remoteAuditForwarder.forward
+	remoteAuditForwarder.RUnlock()
+	if forward != nil {
+		forward(event)
 	}
 	return nil
 }
@@ -423,7 +501,7 @@ func GetEventTypes() []EventType {
 
 		// Admin Actions
 		EventAdminLogin, EventAdminLogout, EventAdminSettingsChange, EventAdminUserCreate,
-		EventAdminUserUpdate, EventAdminUserDelete, EventAdminUserImpersonate,
+		EventAdminUserUpdate, EventAdminUserDelete,
 		EventAdminRoleCreate, EventAdminRoleUpdate, EventAdminRoleDelete, EventAdminRoleAssign,
 		EventAdminDatabaseBackup, EventAdminDatabaseRestore, EventAdminDatabaseOptimize,
 		EventAdminDatabaseVacuum, EventAdminCacheClear, EventAdminCacheFlush,
@@ -438,7 +516,7 @@ func GetEventTypes() []EventType {
 
 		// System Events
 		EventSystemStartup, EventSystemShutdown, EventSystemRestart, EventSystemError,
-		EventSystemWarning, EventSystemPanic, EventSystemConfigChange, EventSystemUpdate,
+		EventSystemWarning, EventSystemPanic, EventSystemConfigChange, EventConfigReloadRejected, EventSystemUpdate,
 		EventSystemMaintenance, EventSystemBackupStart, EventSystemBackupFinish,
 		EventSystemBackupFail, EventSystemRestoreStart, EventSystemRestoreFinish,
 		EventSystemRestoreFail, EventSystemTaskStart, EventSystemTaskFinish,

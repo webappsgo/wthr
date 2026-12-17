@@ -4,25 +4,83 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
 
 // AdminEmailProfileHandler implements the signed-in administrator's email settings.
 type AdminEmailProfileHandler struct{ DB *database.Store }
 
-type adminEmailProfileRequest struct {
-	Username          *string `json:"username"`
-	Email             *string `json:"email"`
-	NotificationEmail *string `json:"notification_email"`
-	CurrentPassword   string  `json:"current_password"`
-	TOTPCode          string  `json:"totp_code"`
+type adminEmailProfileRequest = route.AdminEmailProfileUpdateRequest
+
+func (h *AdminEmailProfileHandler) ShowPage(w http.ResponseWriter, r *http.Request) {
+	h.renderPage(w, r, http.StatusOK, "", nil)
+}
+
+func (h *AdminEmailProfileHandler) renderPage(w http.ResponseWriter, r *http.Request, status int, errorKey string, values map[string]string) {
+	admin, err := (&model.AdminModel{Store: h.DB}).GetByID(AdminID(r))
+	if err != nil || admin == nil {
+		http.Error(w, Translate(r, "errors.admin.admins.failed_to_load_profile"), http.StatusInternalServerError)
+		return
+	}
+	var pendingAccount, pendingNotification string
+	pendingRows, pendingErr := database.QueryContext(r.Context(), h.DB, database.TimeoutSimpleSelect,
+		`SELECT email, purpose FROM email_verifications WHERE user_type = 'admin' AND user_id = ? AND verified_at IS NULL AND used_at IS NULL AND expires_at > ? ORDER BY created_at DESC`,
+		admin.ID, dbtime.FormatSQLTimestamp(time.Now().UTC()))
+	if pendingErr == nil {
+		for pendingRows.Next() {
+			var email, purpose string
+			if pendingRows.Scan(&email, &purpose) == nil {
+				if purpose == "account" && pendingAccount == "" {
+					pendingAccount = email
+				}
+				if purpose == "notification" && pendingNotification == "" {
+					pendingNotification = email
+				}
+			}
+		}
+		_ = pendingRows.Close()
+	}
+	var registered bool
+	var publicKey sql.NullString
+	if err := database.QueryRowContext(r.Context(), h.DB, database.TimeoutSimpleSelect,
+		"SELECT personal_pgp_public_key FROM admins WHERE id = ?", AdminID(r)).Scan(&publicKey); err == nil {
+		registered = publicKey.Valid && strings.TrimSpace(publicKey.String) != ""
+	}
+	var tokenPrefix, tokenScope sql.NullString
+	if err := database.QueryRowContext(r.Context(), h.DB, database.TimeoutSimpleSelect,
+		"SELECT token_prefix, scope FROM tokens WHERE owner_type = 'admin' AND owner_id = ? AND name = 'profile'", AdminID(r)).Scan(&tokenPrefix, &tokenScope); err != nil {
+		tokenPrefix = sql.NullString{}
+		tokenScope = sql.NullString{}
+	}
+	var tokenMetadata map[string]interface{}
+	if tokenPrefix.Valid {
+		tokenMetadata = map[string]interface{}{"prefix": tokenPrefix.String, "scope": tokenScope.String}
+	}
+	hasAdminPasskeys, passkeyErr := (&model.AdminPasskeyModel{Store: h.DB}).HasPasskeys(admin.ID)
+	formActive := values != nil
+	if values == nil {
+		values = map[string]string{}
+	}
+	middleware.RenderHTML(w, r, status, "admin/admin_profile.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"title": "Admin Profile", "page": "profile", "admin": admin,
+		"pending_account_email": pendingAccount, "pending_notification_email": pendingNotification,
+		"pgp_registered": registered, "profile_token_metadata": tokenMetadata,
+		"has_admin_passkeys": passkeyErr == nil && hasAdminPasskeys,
+		"profile_form_error": errorKey, "profile_form_active": formActive,
+		"profile_form_username": values["username"], "profile_form_email": values["email"],
+		"profile_form_notification_email": values["notification_email"],
+		"flash":                           TakeFlash(w, r),
+	}))
 }
 
 func (h *AdminEmailProfileHandler) update(r *http.Request, req adminEmailProfileRequest) (*model.Admin, bool, string) {
@@ -160,27 +218,38 @@ func (h *AdminEmailProfileHandler) UpdateAPI(w http.ResponseWriter, r *http.Requ
 		RespondError(w, r, status, "PROFILE_UPDATE_FAILED", Translate(r, "errors.admin.admins.failed_to_update_profile"))
 		return
 	}
-	admin.PasswordHash = ""
-	admin.APITokenPrefix = ""
-	response := map[string]interface{}{"ok": true, "status": state, "profile": admin}
+	profile := route.AdminEmailProfile{
+		Username:                  admin.Username,
+		Email:                     admin.Email,
+		EmailVerified:             admin.EmailVerified,
+		NotificationEmail:         admin.NotificationEmail,
+		NotificationEmailVerified: admin.NotificationEmailVerified,
+	}
+	response := route.AdminEmailProfileUpdateResponse{OK: true, Status: state, Profile: profile}
 	if state == "verification_pending" {
-		pending := map[string]string{}
+		pending := &route.AdminEmailPendingAddresses{}
 		if req.Email != nil {
-			pending["account"] = util.NormalizeEmail(*req.Email)
+			pending.Account = util.NormalizeEmail(*req.Email)
 		}
 		if req.NotificationEmail != nil {
-			pending["notification"] = util.NormalizeEmail(*req.NotificationEmail)
+			pending.Notification = util.NormalizeEmail(*req.NotificationEmail)
 		}
-		response["pending_emails"] = pending
+		response.PendingEmails = pending
 	}
-	writeJSON(w, http.StatusOK, response)
+	RespondData(w, r, response)
 }
 
 // UpdateForm is the CSRF-protected browser form endpoint.
 func (h *AdminEmailProfileHandler) UpdateForm(w http.ResponseWriter, r *http.Request) {
 	if r.ParseForm() != nil {
-		http.Redirect(w, r, "profile", http.StatusSeeOther)
+		h.renderPage(w, r, http.StatusBadRequest, "errors.admin.admins.invalid_request_body", nil)
 		return
+	}
+	for field := range r.PostForm {
+		if field != "csrf_token" && field != "username" && field != "email" && field != "notification_email" && field != "current_password" && field != "totp_code" {
+			h.renderPage(w, r, http.StatusUnprocessableEntity, "errors.admin.admins.invalid_request_body", profileFormValues(r))
+			return
+		}
 	}
 	req := adminEmailProfileRequest{CurrentPassword: r.PostFormValue("current_password"), TOTPCode: r.PostFormValue("totp_code")}
 	if value, ok := r.Form["username"]; ok {
@@ -193,21 +262,50 @@ func (h *AdminEmailProfileHandler) UpdateForm(w http.ResponseWriter, r *http.Req
 		req.NotificationEmail = &value[0]
 	}
 	_, ok, state := h.update(r, req)
-	level := "success"
 	if !ok {
-		level = "error"
-	}
-	message := "flash.settings_saved"
-	if !ok {
-		message = "flash.settings_save_failed"
+		status := http.StatusBadRequest
+		if state == "not_authenticated" {
+			status = http.StatusUnauthorized
+		}
+		h.renderPage(w, r, status, profileFormErrorKey(state), profileFormValues(r))
+		return
 	}
 	if state == "verification_pending" {
-		message = "user.email.pending"
+		SetFlash(w, r, "success", "user.email.pending")
+	} else {
+		SetFlash(w, r, "success", "flash.settings_saved")
 	}
-	SetFlash(w, r, level, message)
 	adminPath := config.DefaultAdminPath
 	if cfg := config.GetGlobalConfig(); cfg != nil {
 		adminPath = cfg.GetAdminPath()
 	}
 	http.Redirect(w, r, "/server/"+adminPath+"/"+chi.URLParam(r, "admin_username")+"/profile", http.StatusSeeOther)
+}
+
+func profileFormValues(r *http.Request) map[string]string {
+	return map[string]string{
+		"username": r.PostFormValue("username"), "email": r.PostFormValue("email"),
+		"notification_email": r.PostFormValue("notification_email"),
+	}
+}
+
+func profileFormErrorKey(state string) string {
+	switch state {
+	case "not_authenticated":
+		return "errors.admin.admins.not_authenticated"
+	case "invalid_username":
+		return "errors.admin.admins.invalid_username"
+	case "invalid_password":
+		return "errors.admin.admins.failed_to_verify_password"
+	case "invalid_email":
+		return "errors.admin.admins.invalid_email"
+	case "invalid_totp":
+		return "errors.admin.totp.code_invalid"
+	case "email_unavailable":
+		return "errors.admin.admins.email_in_use"
+	case "email_delivery_failed":
+		return "errors.common.internal_error"
+	default:
+		return "errors.admin.admins.failed_to_update_profile"
+	}
 }

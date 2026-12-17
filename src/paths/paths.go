@@ -1,4 +1,4 @@
-// Package paths provides OS-specific directory path detection per TEMPLATE.md PART 3
+// Package paths provides OS-specific directory path detection per AI.md requirements
 // Supports: Linux, macOS, BSD (FreeBSD/OpenBSD/NetBSD), Windows
 // Handles both privileged (root/service) and unprivileged (user) scenarios
 package paths
@@ -42,20 +42,21 @@ type Paths struct {
 	AppName      string
 }
 
-// GetDefaultPaths returns the AI.md PART 4 directories for this OS and the mode decided at
+// GetDefaultPaths returns the AI.md requirements directories for this OS and the mode decided at
 // process start. The per-OS tables live in paths.DefaultDirectories, the one place they are
 // defined.
 func GetDefaultPaths(appName string) *Paths {
 	home, _ := os.UserHomeDir()
 	systemMode := systemModeAtStart
 	dirs := DefaultDirectories(runtime.GOOS, systemMode, home, os.Getenv, privilege.InternalOrg, appName)
+	tempDir, _ := ProjectTempPath()
 
 	return &Paths{
 		DataDir:      dirs.Data,
 		ConfigDir:    dirs.Config,
 		LogDir:       dirs.Log,
 		CacheDir:     dirs.Cache,
-		TempDir:      filepath.Join(os.TempDir(), privilege.InternalOrg, appName),
+		TempDir:      tempDir,
 		IsPrivileged: systemMode,
 		GOOS:         runtime.GOOS,
 		AppName:      appName,
@@ -63,14 +64,13 @@ func GetDefaultPaths(appName string) *Paths {
 }
 
 // EnsureDirectories creates all directories if they don't exist
-// AI.md PART 7: Permissions - root: 0755, user: 0700
+// AI.md requirements: Permissions - root: 0755, user: 0700
 func (p *Paths) EnsureDirectories() error {
 	dirs := []string{
 		p.DataDir,
 		p.ConfigDir,
 		p.LogDir,
 		p.CacheDir,
-		p.TempDir,
 	}
 
 	for _, dir := range dirs {
@@ -78,12 +78,15 @@ func (p *Paths) EnsureDirectories() error {
 			return err
 		}
 	}
+	if err := ensureProjectTempRoot(p.TempDir, os.Getenv("PROJECT_TMP_DIR") == ""); err != nil {
+		return err
+	}
 
 	return nil
 }
 
 // EnsureDir creates directory with proper permissions if it doesn't exist
-// AI.md PART 7: Permissions - root: 0755, user: 0700
+// AI.md requirements: Permissions - root: 0755, user: 0700
 func EnsureDir(path string, isRoot bool) error {
 	perm := os.FileMode(0700)
 	if isRoot {
@@ -120,7 +123,7 @@ func EnsureDir(path string, isRoot bool) error {
 }
 
 // EnsureFile creates/updates a file with correct permissions
-// AI.md PART 7: Permissions - root: 0644, user: 0600
+// AI.md requirements: Permissions - root: 0644, user: 0600
 func EnsureFile(path string, content []byte, isRoot bool) error {
 	perm := os.FileMode(0600)
 	if isRoot {
@@ -155,7 +158,7 @@ func EnsureFile(path string, content []byte, isRoot bool) error {
 }
 
 // EnsurePIDFile creates PID file directory and validates path
-// AI.md PART 7: PID file permissions - root: 0644, user: 0600
+// AI.md requirements: PID file permissions - root: 0644, user: 0600
 func EnsurePIDFile(path string, isRoot bool) error {
 	dir := filepath.Dir(path)
 	return EnsureDir(dir, isRoot)
@@ -184,7 +187,7 @@ func (p *Paths) Override() {
 }
 
 // initializeSubdirectories sets up additional directory paths
-// AI.md PART 4: SSL and security directories go in ConfigDir (user-editable)
+// AI.md requirements: SSL and security directories go in ConfigDir (user-editable)
 // Tor, backups, and runtime data go in DataDir (application-managed)
 func (p *Paths) initializeSubdirectories() {
 	// ConfigDir: User-editable configuration and security data
@@ -349,14 +352,13 @@ func GetConfigFilePath() string {
 }
 
 // EnsureAllDirectories creates all standard directories including subdirectories
-// AI.md PART 7: Permissions - root: 0755, user: 0700
+// AI.md requirements: Permissions - root: 0755, user: 0700
 func (p *Paths) EnsureAllDirectories() error {
 	dirs := []string{
 		p.DataDir,
 		p.ConfigDir,
 		p.LogDir,
 		p.CacheDir,
-		p.TempDir,
 		p.SSLDir,
 		p.TorDir,
 		p.GeoIPDir,
@@ -373,6 +375,9 @@ func (p *Paths) EnsureAllDirectories() error {
 		if err := EnsureDir(dir, p.IsPrivileged); err != nil {
 			return fmt.Errorf("failed to create directory %s: %w", dir, err)
 		}
+	}
+	if err := ensureProjectTempRoot(p.TempDir, os.Getenv("PROJECT_TMP_DIR") == ""); err != nil {
+		return fmt.Errorf("failed to create project temp directory: %w", err)
 	}
 
 	return nil

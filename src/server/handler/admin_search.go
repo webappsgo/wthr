@@ -12,6 +12,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 // adminSearchLimit caps how many rows each searched source contributes so a
@@ -19,13 +20,8 @@ import (
 const adminSearchLimit = 10
 
 // AdminSearchResult is a single hit returned by the admin global search.
-// AI.md PART 17 header spec: "Search | Center | Global search (settings, logs, etc.)"
-type AdminSearchResult struct {
-	Category string `json:"category"`
-	Title    string `json:"title"`
-	Detail   string `json:"detail"`
-	URL      string `json:"url"`
-}
+// AI.md requirements header spec: "Search | Center | Global search (settings, logs, etc.)"
+type AdminSearchResult = route.AdminSettingsSearchResult
 
 // adminSearchPage is one entry of the admin page catalog, mapping a route under
 // /{admin_path}/ to the translation key its sidebar link already uses.
@@ -78,12 +74,12 @@ func AdminSearchAPI(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	results := adminSearchAll(r, query, adminPathFromData(AdminTemplateData(r, map[string]interface{}{})))
 
-	RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{
-		"ok": true,
-		"data": map[string]interface{}{
-			"query":   query,
-			"results": results,
-			"count":   len(results),
+	RespondNegotiatedData(w, r, http.StatusOK, route.AdminSettingsSearchEnvelope{
+		OK: true,
+		Data: route.AdminSettingsSearchResponse{
+			Query:   query,
+			Results: results,
+			Count:   len(results),
 		},
 	})
 }
@@ -210,7 +206,7 @@ func adminSearchAuditLog(r *http.Request, query, adminPath string) []AdminSearch
 }
 
 // adminSearchUsers matches user accounts by username or display name. Email is
-// deliberately not returned: AI.md PART 34 keeps a user's full email hidden from
+// deliberately not returned: AI.md requirements keeps a user's full email hidden from
 // the Server Admin surface.
 func adminSearchUsers(r *http.Request, query, adminPath string) []AdminSearchResult {
 	db := database.GetUsersStore()

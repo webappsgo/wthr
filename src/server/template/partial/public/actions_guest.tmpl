@@ -1,0 +1,15 @@
+{{define "public/actions_guest"}}
+<a href="{{path "/server/preferences"}}" class="site-header-link" aria-label="{{t .lang "nav.preferences"}}">
+  <span aria-hidden="true">⚙</span>
+  <span class="visually-hidden">{{t .lang "nav.preferences"}}</span>
+</a>
+{{if ne .page "preferences"}}
+<form action="{{path "/server/preferences"}}" method="post" class="theme-toggle-form">
+  <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+  <input type="hidden" name="theme" value="{{nextTheme (or .server.Theme "dark")}}">
+  <button type="submit" class="theme-button" aria-label="{{t .lang "theme.switch"}} ({{t .lang (printf "theme.%s" (or .server.Theme "dark"))}})" title="{{t .lang "theme.switch"}}">
+    {{t .lang (printf "theme.%s" (or .server.Theme "dark"))}}
+  </button>
+</form>
+{{end}}
+{{end}}

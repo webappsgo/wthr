@@ -7,8 +7,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -28,8 +28,13 @@ func NewUserNotificationHandlers(notificationService *service.NotificationServic
 // GET /{api_version}/users/notifications
 func (h *UserNotificationHandlers) GetNotifications(w http.ResponseWriter, r *http.Request) {
 	// Get authenticated user ID from context
-	userID, exists := reqctx.GetValue(r.Context(), "user_id")
+	userIDValue, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
+		return
+	}
+	userID, ok := userIDValue.(int)
+	if !ok || userID <= 0 {
 		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
@@ -52,84 +57,94 @@ func (h *UserNotificationHandlers) GetNotifications(w http.ResponseWriter, r *ht
 	}
 
 	// Get notifications
-	notifications, err := h.NotificationService.GetUserNotifications(userID.(int), limit, offset)
+	notifications, err := h.NotificationService.GetUserNotifications(userID, limit, offset)
 	if err != nil {
 		InternalError(w, r, Translate(r, "errors.user.notifications.failed_to_retrieve_notifications"))
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"notifications": notifications,
-		"limit":         limit,
-		"offset":        offset,
-		"count":         len(notifications),
-	})
+	RespondData(w, r, route.NotificationList{Notifications: notificationResponses(notifications), Limit: limit, Offset: offset, Count: len(notifications)})
 }
 
 // GetUnreadNotifications returns unread notifications for the authenticated user
 // GET /{api_version}/users/notifications/unread
 func (h *UserNotificationHandlers) GetUnreadNotifications(w http.ResponseWriter, r *http.Request) {
-	userID, exists := reqctx.GetValue(r.Context(), "user_id")
+	userIDValue, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
 		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
+	userID, ok := userIDValue.(int)
+	if !ok || userID <= 0 {
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
+		return
+	}
 
-	notifications, err := h.NotificationService.GetUserUnreadNotifications(userID.(int))
+	notifications, err := h.NotificationService.GetUserUnreadNotifications(userID)
 	if err != nil {
 		InternalError(w, r, Translate(r, "errors.user.notifications.failed_to_retrieve_unread_notifications"))
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"notifications": notifications,
-		"count":         len(notifications),
-	})
+	RespondData(w, r, route.NotificationList{Notifications: notificationResponses(notifications), Count: len(notifications)})
 }
 
 // GetUnreadCount returns the count of unread notifications
 // GET /{api_version}/users/notifications/count
 func (h *UserNotificationHandlers) GetUnreadCount(w http.ResponseWriter, r *http.Request) {
-	userID, exists := reqctx.GetValue(r.Context(), "user_id")
+	userIDValue, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
 		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
+	userID, ok := userIDValue.(int)
+	if !ok || userID <= 0 {
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
+		return
+	}
 
-	count, err := h.NotificationService.GetUserUnreadCount(userID.(int))
+	count, err := h.NotificationService.GetUserUnreadCount(userID)
 	if err != nil {
 		InternalError(w, r, Translate(r, "errors.user.notifications.failed_to_get_unread_count"))
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"count": count,
-	})
+	RespondData(w, r, route.NotificationCount{Count: count})
 }
 
 // GetStatistics returns notification statistics for the authenticated user
 // GET /{api_version}/users/notifications/stats
 func (h *UserNotificationHandlers) GetStatistics(w http.ResponseWriter, r *http.Request) {
-	userID, exists := reqctx.GetValue(r.Context(), "user_id")
+	userIDValue, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
 		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
+	userID, ok := userIDValue.(int)
+	if !ok || userID <= 0 {
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
+		return
+	}
 
-	stats, err := h.NotificationService.GetUserStatistics(userID.(int))
+	stats, err := h.NotificationService.GetUserStatistics(userID)
 	if err != nil {
 		InternalError(w, r, Translate(r, "errors.user.notifications.failed_to_get_statistics"))
 		return
 	}
 
-	writeJSON(w, http.StatusOK, stats)
+	RespondData(w, r, notificationStatisticsResponse(stats))
 }
 
 // MarkAsRead marks a notification as read
 // PATCH /{api_version}/users/notifications/{id}/read
 func (h *UserNotificationHandlers) MarkAsRead(w http.ResponseWriter, r *http.Request) {
-	userID, exists := reqctx.GetValue(r.Context(), "user_id")
+	userIDValue, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
+		return
+	}
+	userID, ok := userIDValue.(int)
+	if !ok || userID <= 0 {
 		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
@@ -140,43 +155,48 @@ func (h *UserNotificationHandlers) MarkAsRead(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	err := h.NotificationService.MarkUserNotificationAsRead(notificationID, userID.(int))
+	err := h.NotificationService.MarkUserNotificationAsRead(notificationID, userID)
 	if err != nil {
 		NotFound(w, r, Translate(r, "errors.user.notifications.notification_not_found_or_access_denied"))
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.user.notifications.notification_marked_as_read"),
-		"id":      notificationID,
-	})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 // MarkAllAsRead marks all notifications as read
 // PATCH /{api_version}/users/notifications/read
 func (h *UserNotificationHandlers) MarkAllAsRead(w http.ResponseWriter, r *http.Request) {
-	userID, exists := reqctx.GetValue(r.Context(), "user_id")
+	userIDValue, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
 		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
+	userID, ok := userIDValue.(int)
+	if !ok || userID <= 0 {
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
+		return
+	}
 
-	err := h.NotificationService.MarkAllUserNotificationsAsRead(userID.(int))
+	err := h.NotificationService.MarkAllUserNotificationsAsRead(userID)
 	if err != nil {
 		InternalError(w, r, Translate(r, "errors.user.notifications.failed_to_mark_notifications_as_read"))
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.user.notifications.all_notifications_marked_as_read"),
-	})
+	RespondData(w, r, route.NotificationMessageResponse{Message: Translate(r, "success.user.notifications.all_notifications_marked_as_read")})
 }
 
 // Dismiss dismisses a notification
 // PATCH /{api_version}/users/notifications/{id}/dismiss
 func (h *UserNotificationHandlers) Dismiss(w http.ResponseWriter, r *http.Request) {
-	userID, exists := reqctx.GetValue(r.Context(), "user_id")
+	userIDValue, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
+		return
+	}
+	userID, ok := userIDValue.(int)
+	if !ok || userID <= 0 {
 		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
@@ -187,23 +207,25 @@ func (h *UserNotificationHandlers) Dismiss(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	err := h.NotificationService.DismissUserNotification(notificationID, userID.(int))
+	err := h.NotificationService.DismissUserNotification(notificationID, userID)
 	if err != nil {
 		NotFound(w, r, Translate(r, "errors.user.notifications.notification_not_found_or_access_denied"))
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.user.notifications.notification_dismissed"),
-		"id":      notificationID,
-	})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 // DeleteUserNotification deletes a notification
 // DELETE /{api_version}/users/notifications/{id}
 func (h *UserNotificationHandlers) DeleteUserNotification(w http.ResponseWriter, r *http.Request) {
-	userID, exists := reqctx.GetValue(r.Context(), "user_id")
+	userIDValue, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
+		return
+	}
+	userID, ok := userIDValue.(int)
+	if !ok || userID <= 0 {
 		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
@@ -214,95 +236,77 @@ func (h *UserNotificationHandlers) DeleteUserNotification(w http.ResponseWriter,
 		return
 	}
 
-	err := h.NotificationService.DeleteUserNotification(notificationID, userID.(int))
+	err := h.NotificationService.DeleteUserNotification(notificationID, userID)
 	if err != nil {
 		NotFound(w, r, Translate(r, "errors.user.notifications.notification_not_found_or_access_denied"))
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.user.notifications.notification_deleted"),
-		"id":      notificationID,
-	})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 // GetPreferences returns notification preferences for the authenticated user
 // GET /{api_version}/users/notifications/preferences
 func (h *UserNotificationHandlers) GetPreferences(w http.ResponseWriter, r *http.Request) {
-	userID, exists := reqctx.GetValue(r.Context(), "user_id")
+	userIDValue, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
 		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
+	userID, ok := userIDValue.(int)
+	if !ok || userID <= 0 {
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
+		return
+	}
 
-	prefs, err := h.NotificationService.GetUserPreferences(userID.(int))
+	prefs, err := h.NotificationService.GetUserEventPreferences(userID)
 	if err != nil {
 		InternalError(w, r, Translate(r, "errors.user.notifications.failed_to_get_preferences"))
 		return
 	}
 
-	writeJSON(w, http.StatusOK, prefs)
+	RespondData(w, r, notificationPreferencesResponse(false, prefs))
 }
 
 // UpdatePreferences updates notification preferences for the authenticated user
 // PATCH /{api_version}/users/notifications/preferences
 func (h *UserNotificationHandlers) UpdatePreferences(w http.ResponseWriter, r *http.Request) {
-	userID, exists := reqctx.GetValue(r.Context(), "user_id")
+	userIDValue, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
 		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
+	userID, ok := userIDValue.(int)
+	if !ok || userID <= 0 {
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
+		return
+	}
 
-	var prefs model.NotificationPreferences
-	if err := json.NewDecoder(r.Body).Decode(&prefs); err != nil {
+	var request route.NotificationPreferencesPatch
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil || request.Notifications == nil {
 		BadRequest(w, r, Translate(r, "errors.user.notifications.invalid_request_body"))
 		return
 	}
-
-	// Validate toast durations (1-60 seconds)
-	if prefs.ToastDurationSuccess < 1 || prefs.ToastDurationSuccess > 60 {
-		BadRequest(w, r, Translate(r, "errors.user.notifications.toast_duration_success_must_be_between_1_and_60"))
-		return
-	}
-	if prefs.ToastDurationInfo < 1 || prefs.ToastDurationInfo > 60 {
-		BadRequest(w, r, Translate(r, "errors.user.notifications.toast_duration_info_must_be_between_1_and_60"))
-		return
-	}
-	if prefs.ToastDurationWarning < 1 || prefs.ToastDurationWarning > 60 {
-		BadRequest(w, r, Translate(r, "errors.user.notifications.toast_duration_warning_must_be_between_1_and_60"))
-		return
-	}
-
-	err := h.NotificationService.UpdateUserPreferences(userID.(int), &prefs)
+	current, err := h.NotificationService.GetUserEventPreferences(userID)
 	if err != nil {
+		InternalError(w, r, Translate(r, "errors.user.notifications.failed_to_get_preferences"))
+		return
+	}
+	prefs, err := mergeNotificationPreferences(false, current, request.Notifications)
+	if err != nil {
+		RespondValidationError(w, r, http.StatusBadRequest, ErrValidationFailed, err)
+		return
+	}
+	if err := h.NotificationService.UpdateUserEventPreferences(userID, prefs); err != nil {
 		InternalError(w, r, Translate(r, "errors.user.notifications.failed_to_update_preferences"))
 		return
 	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.user.notifications.preferences_updated_successfully"),
-	})
-}
-
-// RegisterUserNotificationRoutes registers all user notification routes
-func RegisterUserNotificationRoutes(router chi.Router, handlers *UserNotificationHandlers) {
-	router.Route("/notifications", func(notifications chi.Router) {
-		// List and retrieve
-		notifications.Get("/", handlers.GetNotifications)
-		notifications.Get("/unread", handlers.GetUnreadNotifications)
-		notifications.Get("/count", handlers.GetUnreadCount)
-		notifications.Get("/stats", handlers.GetStatistics)
-
-		// Mark as read
-		notifications.Patch("/{id}/read", handlers.MarkAsRead)
-		notifications.Patch("/read", handlers.MarkAllAsRead)
-
-		// Dismiss and delete
-		notifications.Patch("/{id}/dismiss", handlers.Dismiss)
-		notifications.Delete("/{id}", handlers.DeleteUserNotification)
-
-		// Preferences
-		notifications.Get("/preferences", handlers.GetPreferences)
-		notifications.Patch("/preferences", handlers.UpdatePreferences)
-	})
+	resolved, err := h.NotificationService.GetUserEventPreferences(userID)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.user.notifications.failed_to_get_preferences"))
+		return
+	}
+	RespondData(w, r, notificationPreferencesResponse(false, resolved))
 }

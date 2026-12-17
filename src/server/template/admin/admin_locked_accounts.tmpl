@@ -1,0 +1,29 @@
+{{define "content"}}
+{{$lang := .lang}}
+{{$ap := .admin_path}}
+<div>
+  <header class="page-header">
+    <h1 class="page-title">{{t $lang "admin.locked_accounts.title"}}</h1>
+    <p class="page-lead">{{t $lang "admin.locked_accounts.description"}}</p>
+  </header>
+  {{template "flash" .}}
+  <section class="section-card" aria-labelledby="locked-accounts-heading">
+    <h2 id="locked-accounts-heading">{{t $lang "admin.locked_accounts.heading"}}</h2>
+    {{if .Accounts}}
+    <div class="table-wrapper"><table>
+      <thead><tr><th scope="col">{{t $lang "admin.locked_accounts.kind"}}</th><th scope="col">{{t $lang "admin.locked_accounts.identifier"}}</th><th scope="col">{{t $lang "admin.locked_accounts.until"}}</th><th scope="col">{{t $lang "admin.locked_accounts.actions"}}</th></tr></thead>
+      <tbody>{{range .Accounts}}
+        <tr><td>{{if eq .Kind "admin"}}{{t $lang "admin.locked_accounts.admin"}}{{else}}{{t $lang "admin.locked_accounts.user"}}{{end}}</td><td><code class="long-string">{{.ID}}</code></td><td><time datetime="{{.LockedUntil}}">{{formatTimestamp .LockedUntil "datetime-zone"}}</time></td><td>
+          <form method="post" action="{{path (printf "%s/security/locked-accounts/%s/%d/unlock" $ap (urlquery .Kind) .ID)}}">
+            <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+            <button class="btn btn-secondary btn-sm" type="submit">{{t $lang "admin.locked_accounts.unlock_action"}}</button>
+          </form>
+        </td></tr>
+      {{end}}</tbody>
+    </table></div>
+    {{else}}
+    <div class="empty-state"><h3 class="empty-state-title">{{t $lang "admin.locked_accounts.empty_title"}}</h3><p class="empty-state-message">{{t $lang "admin.locked_accounts.empty_message"}}</p></div>
+    {{end}}
+  </section>
+</div>
+{{end}}

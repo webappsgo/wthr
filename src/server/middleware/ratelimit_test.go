@@ -90,7 +90,7 @@ func TestAuthenticationFailureLockoutThreshold(t *testing.T) {
 	original := config.GetGlobalConfig()
 	t.Cleanup(func() { config.SetGlobalConfig(original) })
 	limits := config.DefaultRateLimitConfig()
-	limits.AuthFailures = config.RateLimitBucket{Requests: 2, Window: 60}
+	limits.AuthFailures.RateLimitBucket = config.RateLimitBucket{Requests: 2, Window: 60}
 	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{RateLimit: limits}})
 	request := httptest.NewRequest(http.MethodGet, "/api/protected", nil)
 	request.RemoteAddr = "203.0.113.250:1234"
@@ -103,6 +103,31 @@ func TestAuthenticationFailureLockoutThreshold(t *testing.T) {
 	}
 	if locked, _ := authenticationFailureLocked(request); !locked {
 		t.Fatal("threshold-reaching IP was not locked")
+	}
+}
+
+func TestAuthenticationFailureGlobalBudget(t *testing.T) {
+	original := config.GetGlobalConfig()
+	t.Cleanup(func() { config.SetGlobalConfig(original) })
+	limits := config.DefaultRateLimitConfig()
+	limits.AuthFailures.Requests = 10
+	limits.AuthFailures.GlobalRequests = 1
+	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{RateLimit: limits}})
+	first := httptest.NewRequest(http.MethodGet, "/api/protected", nil)
+	first.RemoteAddr = "203.0.113.251:1234"
+	second := httptest.NewRequest(http.MethodGet, "/api/protected", nil)
+	second.RemoteAddr = "203.0.113.252:1234"
+	clearRateLimitTestCounter(t, rateLimitAuthFailures, "failure-global")
+	clearRateLimitTestCounter(t, rateLimitAuthFailures, "203.0.113.251")
+	clearRateLimitTestCounter(t, rateLimitAuthFailures, "203.0.113.252")
+	if locked, _ := recordAuthenticationFailure(first); !locked {
+		t.Fatal("first failure did not exhaust global budget")
+	}
+	if locked, _ := authenticationFailureLocked(second); locked {
+		t.Fatal("global failure budget incorrectly blocked pre-checks for a valid credential")
+	}
+	if locked, _ := recordAuthenticationFailure(second); !locked {
+		t.Fatal("failure from another IP was not blocked by exhausted global budget")
 	}
 }
 
@@ -145,17 +170,16 @@ func TestLoginIdentifierRateLimitUsesIPAndIdentifierPair(t *testing.T) {
 	original := config.GetGlobalConfig()
 	t.Cleanup(func() { config.SetGlobalConfig(original) })
 	limits := config.DefaultRateLimitConfig()
-	limits.Auth.Login = config.RateLimitBucket{Requests: 2, Window: 60}
 	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{RateLimit: limits}})
 	request := httptest.NewRequest(http.MethodPost, "/server/auth/login", nil)
 	request.RemoteAddr = "203.0.113.252:1234"
 	key := "203.0.113.252\x00user@example.test"
 	clearRateLimitTestCounter(t, rateLimitLoginIdentifier, key)
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt <= LoginRequestsPerWindow; attempt++ {
 		response := httptest.NewRecorder()
 		limited := LoginIdentifierRateLimit(response, request, "User@example.test")
-		if limited != (attempt == 2) {
-			t.Errorf("attempt %d limited = %v, want %v", attempt+1, limited, attempt == 2)
+		if limited != (attempt == LoginRequestsPerWindow) {
+			t.Errorf("attempt %d limited = %v, want %v", attempt+1, limited, attempt == LoginRequestsPerWindow)
 		}
 	}
 }
@@ -402,7 +426,7 @@ func TestAPIRateLimitMiddleware_AppliesAuthenticatedLimit(t *testing.T) {
 }
 
 // TestResolveRateLimitBuckets_FallsBackToSpecDefaults verifies that an unset
-// or non-positive config value is replaced by the AI.md PART 12 default
+// or non-positive config value is replaced by the AI.md requirements default
 // instead of disabling the limit.
 func TestResolveRateLimitBuckets_FallsBackToSpecDefaults(t *testing.T) {
 	original := config.GetGlobalConfig()
@@ -448,12 +472,8 @@ func TestResolveRateLimitBuckets_UsesConfiguredValues(t *testing.T) {
 				Health:       config.RateLimitBucket{Requests: 9, Window: 30},
 				GlobalBurst:  11,
 				Strict:       config.RateLimitBucket{Requests: 8, Window: 90},
-				AuthFailures: config.RateLimitBucket{Requests: 4, Window: 45},
-				Auth: config.RateLimitAuthConfig{
-					Login:         config.RateLimitBucket{Requests: 2, Window: 60},
-					PasswordReset: config.RateLimitBucket{Requests: 4, Window: 120},
-					Registration:  config.RateLimitBucket{Requests: 6, Window: 180},
-				},
+				AuthFailures: config.AuthFailuresConfig{RateLimitBucket: config.RateLimitBucket{Requests: 4, Window: 45}, PrefixRequests: 2, GlobalRequests: 3},
+				FileUpload:   config.RateLimitBucket{Requests: 12, Window: 240},
 			},
 		},
 	})
@@ -474,14 +494,17 @@ func TestResolveRateLimitBuckets_UsesConfiguredValues(t *testing.T) {
 	if buckets.StrictLimit != 8 || buckets.StrictWindow != 90*time.Second || buckets.AuthFailuresLimit != 4 || buckets.AuthFailuresWindow != 45*time.Second {
 		t.Errorf("strict/auth-failure buckets = %d/%s and %d/%s, want 8/90s and 4/45s", buckets.StrictLimit, buckets.StrictWindow, buckets.AuthFailuresLimit, buckets.AuthFailuresWindow)
 	}
-	if buckets.LoginLimit != 2 || buckets.LoginWindow != time.Minute {
-		t.Errorf("login bucket = %d/%v, want 2/1m", buckets.LoginLimit, buckets.LoginWindow)
+	if buckets.LoginLimit != LoginRequestsPerWindow || buckets.LoginWindow != LoginWindowDuration {
+		t.Errorf("login bucket = %d/%v, want fixed %d/%s", buckets.LoginLimit, buckets.LoginWindow, LoginRequestsPerWindow, LoginWindowDuration)
 	}
-	if buckets.PasswordReset != 4 || buckets.PasswordResetT != 2*time.Minute {
-		t.Errorf("password reset bucket = %d/%v, want 4/2m", buckets.PasswordReset, buckets.PasswordResetT)
+	if buckets.PasswordReset != PasswordResetRequestsPerWindow || buckets.PasswordResetT != PasswordResetWindowDuration {
+		t.Errorf("password reset bucket = %d/%v, want fixed %d/%s", buckets.PasswordReset, buckets.PasswordResetT, PasswordResetRequestsPerWindow, PasswordResetWindowDuration)
 	}
-	if buckets.Registration != 6 || buckets.RegistrationT != 3*time.Minute {
-		t.Errorf("registration bucket = %d/%v, want 6/3m", buckets.Registration, buckets.RegistrationT)
+	if buckets.Registration != RegistrationRequestsPerWindow || buckets.RegistrationT != RegistrationWindowDuration {
+		t.Errorf("registration bucket = %d/%v, want fixed %d/%s", buckets.Registration, buckets.RegistrationT, RegistrationRequestsPerWindow, RegistrationWindowDuration)
+	}
+	if buckets.FileUpload != 12 || buckets.FileUploadT != 240*time.Second || buckets.AuthPrefixLimit != 2 || buckets.AuthGlobalLimit != 3 {
+		t.Errorf("additional buckets = file %d/%v prefix %d global %d, want file 12/240s prefix 2 global 3", buckets.FileUpload, buckets.FileUploadT, buckets.AuthPrefixLimit, buckets.AuthGlobalLimit)
 	}
 }
 
@@ -547,7 +570,7 @@ func TestWriteRateLimitMiddleware_BlocksAfterLimit(t *testing.T) {
 }
 
 // TestRateLimitResponse_RetryAfterHeader verifies the 429 carries the
-// canonical RATE_LIMITED body plus the Retry-After header, per AI.md PART 12.
+// canonical RATE_LIMITED body plus the Retry-After header, per AI.md requirements.
 func TestRateLimitResponse_RetryAfterHeader(t *testing.T) {
 	ip := uniqueTestIP()
 
@@ -583,7 +606,7 @@ func TestRateLimitResponse_RetryAfterHeader(t *testing.T) {
 
 // TestRateLimitMiddleware_CanonicalRejectionShape verifies the 429 response
 // body follows the PART 9/14 error envelope and carries retry timing only in
-// the Retry-After header, as required by AI.md PART 12 and PART 14.
+// the Retry-After header, as required by AI.md requirements and.
 func TestRateLimitMiddleware_CanonicalRejectionShape(t *testing.T) {
 	ip := uniqueTestIP()
 
@@ -631,7 +654,7 @@ func TestRateLimitMiddleware_CanonicalRejectionShape(t *testing.T) {
 }
 
 // TestGlobalRateLimitMiddleware_AllowsWithinBurst is a smoke test that the
-// global limiter (GlobalBurst=240 per AI.md PART 12) does not reject ordinary,
+// global limiter (GlobalBurst=240 per AI.md requirements) does not reject ordinary,
 // low-volume traffic.
 func TestGlobalRateLimitMiddleware_AllowsWithinBurst(t *testing.T) {
 	ip := uniqueTestIP()
@@ -650,7 +673,7 @@ func TestGlobalRateLimitMiddleware_AllowsWithinBurst(t *testing.T) {
 	}
 }
 
-// TestRateLimitMiddleware_LiveReloadsConfigChange verifies the AI.md PART 5
+// TestRateLimitMiddleware_LiveReloadsConfigChange verifies the AI.md requirements
 // live-reload requirement: a rate limit changed at runtime takes effect
 // without rebuilding the router or restarting the process.
 //

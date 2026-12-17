@@ -25,35 +25,45 @@ import (
 // server serves no HTTPS. The ssl_renewal task reads it.
 var activeTLSRuntime atomic.Pointer[tlsRuntime]
 
-// prepareTLS loads the certificate the HTTPS listener serves (AI.md PART 15): the
+// prepareTLS loads the certificate the HTTPS listener serves (AI.md requirements): the
 // operator's ssl.cert/ssl.key when set, else the first usable certificate in the lookup
 // order, else a new self-signed one in {config_dir}/ssl/local/{fqdn}/.
 func prepareTLS(manager *ssl.SSLManager, settings config.SSLConfig, fqdn string) (*tls.Config, error) {
-	switch {
-	case strings.TrimSpace(settings.Cert) != "" || strings.TrimSpace(settings.Key) != "":
-		if err := manager.LoadManualCertificate(strings.TrimSpace(settings.Cert), strings.TrimSpace(settings.Key)); err != nil {
-			return nil, fmt.Errorf("ssl.cert/ssl.key: %w", err)
+	certPath := strings.TrimSpace(settings.Cert)
+	keyPath := strings.TrimSpace(settings.Key)
+	if certPath != "" && keyPath == "" {
+		keyPath = certPath
+	}
+	if certPath == "" && keyPath != "" {
+		log.Printf("WARNING: ssl.key is set without ssl.cert; ignoring the key path and checking discovered certificates")
+	} else if certPath != "" {
+		if err := manager.LoadManualCertificate(certPath, keyPath); err == nil {
+			return manager.GetTLSConfig(settings.MinVersion)
+		} else {
+			log.Printf("WARNING: manual SSL certificate could not be loaded; checking discovered certificates")
 		}
-	default:
-		found, err := manager.CheckExistingCerts(fqdn)
-		if err != nil {
-			return nil, err
+	}
+	found, err := manager.CheckExistingCerts(fqdn)
+	if err != nil {
+		return nil, err
+	}
+	for _, reason := range manager.SkippedCertificates(fqdn) {
+		log.Printf("WARNING: certificate skipped: %s", reason)
+	}
+	if !found {
+		if !settings.LetsEncrypt.Enabled {
+			sslDir := manager.SSLDir()
+			return nil, fmt.Errorf("no usable certificate found; checked /etc/letsencrypt/live/domain/, /etc/letsencrypt/live/%s/, %s/, and %s/; HTTPS cannot start while ssl.letsencrypt.enabled is false", fqdn, ssl.AppCertDir(sslDir, fqdn), ssl.LocalCertDir(sslDir, fqdn))
 		}
-		for _, reason := range manager.SkippedCertificates(fqdn) {
-			log.Printf("WARNING: certificate skipped: %s", reason)
-		}
-		if !found {
-			if err := manager.GenerateSelfSignedCert(fqdn); err != nil {
-				return nil, fmt.Errorf("self-signed certificate for %s: %w", fqdn, err)
-			}
-			log.Printf("INFO: no certificate found for %s, serving a self-signed one", fqdn)
+		if err := manager.GenerateTemporarySelfSignedCert(fqdn); err != nil {
+			return nil, fmt.Errorf("temporary certificate for ACME startup %s: %w", fqdn, err)
 		}
 	}
 	return manager.GetTLSConfig(settings.MinVersion)
 }
 
 // planListeners decides which listen ports serve plain HTTP and which serve HTTPS
-// (AI.md PART 5 port rules): a dual-port setting is HTTP then HTTPS; a single port is HTTP
+// (AI.md requirements port rules): a dual-port setting is HTTP then HTTPS; a single port is HTTP
 // unless it is 443 (HTTPS-only) or ssl.enabled is on, which turns that port into HTTPS.
 // A zero result means that kind of listener does not exist.
 func planListeners(httpPort, httpsPort int, sslEnabled bool) (plain, secure int) {
@@ -76,14 +86,14 @@ func isLoopbackPeer(remoteAddr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// redirectToHTTPS sends clearnet plain-HTTP requests to the HTTPS port (AI.md PART 12:
+// redirectToHTTPS sends clearnet plain-HTTP requests to the HTTPS port (AI.md requirements:
 // clearnet keeps the redirect). Three kinds of request are never redirected: the ACME
 // HTTP-01 challenge (the CA validates over plain HTTP), overlay requests, because a
 // .onion/.i2p address has no HTTPS endpoint, and requests addressed to this machine
 // itself, which is how the container health check reaches the server.
 func redirectToHTTPS(next http.Handler, securePort int, fqdn string, domains []string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") || util.OverlayHostFromRequest(r) != "" {
+		if strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") || isOverlayRequestHost(r.Host) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -122,6 +132,14 @@ func redirectToHTTPS(next http.Handler, securePort int, fqdn string, domains []s
 		}
 		http.Redirect(w, r, "https://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)
 	})
+}
+
+func isOverlayRequestHost(host string) bool {
+	if hostname, _, err := net.SplitHostPort(host); err == nil {
+		host = hostname
+	}
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	return strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".i2p")
 }
 
 func normalizedRedirectHost(host string) string {
@@ -182,7 +200,7 @@ func isACMEEligibleHost(host string) bool {
 
 // tlsRuntime owns the certificate lifecycle of the running server: it requests a
 // Let's Encrypt certificate when none exists and renews an app-managed one when 30 days
-// before expiry (AI.md PART 15).
+// before expiry (AI.md requirements).
 type tlsRuntime struct {
 	manager  *ssl.SSLManager
 	settings config.SSLConfig
@@ -278,14 +296,14 @@ func (t *tlsRuntime) challenge() string {
 }
 
 // Provision requests a Let's Encrypt certificate when Let's Encrypt is enabled and the
-// server has no certificate managed by certbot or by the app (AI.md PART 15 "not found
+// server has no certificate managed by certbot or by the app (AI.md requirements "not found
 // anywhere"). It saves to {config_dir}/ssl/letsencrypt/{fqdn}/ and serves the new
 // certificate at once. It does nothing when there is nothing to request.
 func (t *tlsRuntime) Provision() error {
 	if !t.settings.LetsEncrypt.Enabled {
 		return nil
 	}
-	if owner := t.manager.Owner(); owner == ssl.CertOwnerSystem || owner == ssl.CertOwnerApp {
+	if owner := t.manager.Owner(); owner == ssl.CertOwnerSystem || owner == ssl.CertOwnerApp || owner == ssl.CertOwnerUser {
 		return nil
 	}
 	if !isACMEEligibleHost(t.fqdn) {

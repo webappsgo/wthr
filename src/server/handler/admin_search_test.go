@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 // TestAdminSearchPattern proves LIKE wildcards in the query are escaped so a
@@ -82,14 +85,7 @@ func TestAdminSearchAPIEnvelope(t *testing.T) {
 		t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
 	}
 
-	var body struct {
-		OK   bool `json:"ok"`
-		Data struct {
-			Query   string              `json:"query"`
-			Count   int                 `json:"count"`
-			Results []AdminSearchResult `json:"results"`
-		} `json:"data"`
-	}
+	var body route.AdminSettingsSearchEnvelope
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatalf("unmarshal body %q: %v", w.Body.String(), err)
 	}
@@ -106,5 +102,26 @@ func TestAdminSearchAPIEnvelope(t *testing.T) {
 		if !strings.HasPrefix(result.URL, "/server/") {
 			t.Errorf("result URL %q should be an admin panel path", result.URL)
 		}
+	}
+}
+
+func TestAdminSearchAPIDoesNotReturnSecretValues(t *testing.T) {
+	newAdminSettingsTestHandler(t)
+	const secret = "must-not-appear-in-search"
+	if err := (&model.SettingsModel{}).SetString("db.password", secret); err != nil {
+		t.Fatal(err)
+	}
+	r, w := newTestContext(http.MethodGet, "/api/v1/server/administration/settings/search?q=db.password")
+	r.Header.Set("Accept", "application/json")
+	AdminSearchAPI(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var response route.AdminSettingsSearchEnvelope
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal search response: %v", err)
+	}
+	if strings.Contains(w.Body.String(), secret) {
+		t.Fatal("search response contains the secret value")
 	}
 }

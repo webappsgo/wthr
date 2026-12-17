@@ -1,17 +1,13 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.branding.title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.branding.intro"}}</p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.branding.title"}}</h1><p class="page-lead">{{t $lang "admin.branding.intro"}}</p></header>
 
-  <form class="stack" method="post" enctype="multipart/form-data" action="{{$ap}}/branding">
+  <form class="stack" method="post" enctype="multipart/form-data" action="{{path (printf "%s/branding" $ap)}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-    <section class="admin-section" aria-labelledby="branding-identity-heading">
+    <section class="section-card" aria-labelledby="branding-identity-heading">
       <div class="section-header">
         <h2 id="branding-identity-heading" class="section-header-title">{{t $lang "admin.branding.identity_heading"}}</h2>
       </div>
@@ -47,7 +43,7 @@
       </div>
     </section>
 
-    <section class="admin-section" aria-labelledby="branding-content-heading">
+    <section class="section-card" aria-labelledby="branding-content-heading">
       <div class="section-header">
         <h2 id="branding-content-heading" class="section-header-title">{{t $lang "admin.branding.content_heading"}}</h2>
       </div>
@@ -58,7 +54,7 @@
       <div class="form-group"><label for="branding-terms-content" class="form-group-label">{{t $lang "admin.branding.terms_content_label"}}</label><textarea id="branding-terms-content" name="terms_content" class="input" rows="5">{{.TermsContent}}</textarea></div>
     </section>
 
-    <section class="admin-section" aria-labelledby="branding-seo-heading">
+    <section class="section-card" aria-labelledby="branding-seo-heading">
       <div class="section-header">
         <h2 id="branding-seo-heading" class="section-header-title">{{t $lang "admin.web.seo_heading"}}</h2>
         <p class="page-lead">{{t $lang "admin.web.seo_desc"}}</p>
@@ -126,4 +122,4 @@
       <button type="submit" class="btn btn-primary">{{t $lang "admin.web.save_branding_action"}}</button>
     </section>
   </form>
-{{template "admin_footer" .}}
+{{end}}

@@ -1,22 +1,44 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
-<div class="admin-header"><header class="page-header"><h1 class="page-title">👥 {{t $lang "admin.users.title"}}</h1></header></div>
+<header class="page-header"><h1 class="page-title">👥 {{t $lang "admin.users.title"}}</h1></header>
 {{template "flash" .}}
-<form id="userSettingsForm" method="post" action="{{.admin_path}}/users/settings">
+{{if .settings_error}}<p class="alert alert-error" role="alert">{{.settings_error}}</p>{{end}}
+{{if .settings}}
+<form id="userSettingsForm" method="post" action="{{path (printf "%s/users/settings" .admin_path)}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-<section class="section-card" aria-labelledby="admin_users-section-1"><h2 id="admin_users-section-1">{{t $lang "admin.users.multi_user_heading"}}</h2>
-<label><input type="checkbox" name="enabled" value="true" {{if .settings.enabled}}checked{{end}}> {{t $lang "admin.users.enable_multi_user_label"}}</label>
+<section class="section-card" aria-labelledby="admin_users-section-1"><h2 id="admin_users-section-1" class="section-card-title">{{t $lang "admin.users.multi_user_heading"}}</h2>
+<input type="hidden" name="enabled" value="0"><label class="checkbox-label"><input type="checkbox" name="enabled" value="1" {{if .settings.enabled}}checked{{end}}> <span>{{t $lang "admin.users.enable_multi_user_label"}}</span></label>
 </section>
-<section class="section-card" aria-labelledby="admin_users-section-2"><h2 id="admin_users-section-2">{{t $lang "admin.users.registration_heading"}}</h2>
-<label for="registration_mode">{{t $lang "admin.users.registration_mode_label"}}</label>
-<select id="registration_mode" name="registration_mode">
+<section class="section-card stack" aria-labelledby="admin_users-section-2"><h2 id="admin_users-section-2" class="section-card-title">{{t $lang "admin.users.registration_heading"}}</h2>
+<div class="form-group"><label class="form-group-label" for="registration_mode">{{t $lang "admin.users.registration_mode_label"}}</label>
+<select class="input" id="registration_mode" name="registration_mode">
     <option value="open" {{if eq .settings.registration_mode "open"}}selected{{end}}>{{t $lang "admin.users.registration_mode_open"}}</option>
     <option value="private" {{if eq .settings.registration_mode "private"}}selected{{end}}>{{t $lang "admin.users.registration_mode_private"}}</option>
 </select>
-<label><input type="checkbox" name="registration_require_email_verification" value="true" {{if .settings.require_email_verification}}checked{{end}}> {{t $lang "admin.users.require_email_verification_label"}}</label>
+ </div>
+<input type="hidden" name="registration_require_email_verification" value="0"><label class="checkbox-label"><input type="checkbox" name="registration_require_email_verification" value="1" {{if .settings.require_email_verification}}checked{{end}}> <span>{{t $lang "admin.users.require_email_verification_label"}}</span></label>
 </section>
-<button type="submit">{{t $lang "admin.common.save_settings"}}</button>
+<button class="btn btn-primary" type="submit">{{t $lang "admin.common.save_settings"}}</button>
 </form>
-{{template "admin_footer" .}}
+{{end}}
+{{if eq .page "users"}}
+<section class="section-card stack" aria-labelledby="create-user-heading">
+  <h2 id="create-user-heading" class="section-card-title">{{t $lang "admin.users.create_user_heading"}}</h2>
+  <p>{{t $lang "admin.users.create_user_intro"}}</p>
+  {{if .activation_url}}<div class="alert alert-success" role="status"><p>{{t $lang "admin.users.activation_ready"}}</p><div class="copy-value" id="user-activation-link" dir="ltr">{{.activation_url}}</div><button class="copy-btn" type="button" data-js-copy data-copy-target="user-activation-link" data-copied-label="{{t $lang "copied"}}" aria-live="polite">{{t $lang "btn.copy"}}</button><p class="text-muted">{{t $lang "settings.tokens_shown_once"}}</p></div>{{end}}
+  {{if .error}}<p class="alert alert-error" role="alert">{{.error}}</p>{{end}}
+  <form class="stack" method="post" action="{{path (printf "%s/users" .admin_path)}}">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <div class="form-group"><label class="form-group-label" for="new-user-username">{{t $lang "admin.users.create_username"}}</label><input class="input" id="new-user-username" name="username" type="text" autocomplete="username" minlength="2" maxlength="39" value="{{if .form}}{{.form.Username}}{{end}}" required></div>
+    <div class="form-group"><label class="form-group-label" for="new-user-email">{{t $lang "admin.users.create_email"}}</label><input class="input" id="new-user-email" name="email" type="email" autocomplete="email" value="{{if .form}}{{.form.Email}}{{end}}" required></div>
+    <div class="form-group"><label class="form-group-label" for="new-user-role">{{t $lang "admin.users.create_role"}}</label><select class="input" id="new-user-role" name="role">
+      <option value="user" {{if or (not .form) (not .form.Role) (eq .form.Role "user")}}selected{{end}}>{{t $lang "admin.users.role_user"}}</option>
+      <option value="moderator" {{if and .form (eq .form.Role "moderator")}}selected{{end}}>{{t $lang "admin.users.role_moderator"}}</option>
+      <option value="admin" {{if and .form (eq .form.Role "admin")}}selected{{end}}>{{t $lang "admin.users.role_admin"}}</option>
+    </select></div>
+    <button class="btn btn-primary" type="submit">{{t $lang "admin.users.create_user_action"}}</button>
+  </form>
+</section>
+{{end}}
+{{end}}

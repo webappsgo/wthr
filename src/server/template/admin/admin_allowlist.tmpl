@@ -1,0 +1,59 @@
+{{define "content"}}
+{{$lang := .lang}}
+{{$ap := .admin_path}}
+<div>
+  <header class="page-header">
+    <h1 class="page-title">{{t $lang "admin.allowlist.title"}}</h1>
+    <p class="page-lead">{{t $lang "admin.allowlist.description"}}</p>
+  </header>
+  {{template "flash" .}}
+{{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+  <section class="section-card" aria-labelledby="allowlist-check-heading">
+    <h2 id="allowlist-check-heading">{{t $lang "admin.allowlist.check_heading"}}</h2>
+    <form method="post" action="{{path (printf "%s/security/allowlist/check" $ap)}}" class="form-grid">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <div class="form-group">
+        <label class="form-group-label" for="allowlist-check-ip">{{t $lang "admin.allowlist.cidr_label"}}</label>
+        <input class="input ip-address" id="allowlist-check-ip" name="ip" value="{{.CheckIP}}" required maxlength="64" autocomplete="off" spellcheck="false">
+      </div>
+      <button class="btn btn-secondary" type="submit">{{t $lang "admin.allowlist.check_action"}}</button>
+    </form>
+    {{if .CheckResult}}
+    <p class="alert alert-info" role="status">{{if .CheckResult.Allowlisted}}{{t $lang "admin.allowlist.check_allowed"}}{{else}}{{t $lang "admin.allowlist.check_not_allowed"}}{{end}}: <code class="ip-address">{{.CheckResult.IP}}</code>{{with .CheckMatch}} — {{.CIDR}}{{if .Description}} ({{.Description}}){{end}}{{end}}</p>
+    {{end}}
+  </section>
+  <section class="section-card" aria-labelledby="allowlist-add-heading">
+    <h2 id="allowlist-add-heading">{{t $lang "admin.allowlist.add_heading"}}</h2>
+    <form method="post" action="{{path (printf "%s/security/allowlist" $ap)}}" class="form-grid">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <div class="form-group">
+        <label class="form-group-label" for="allowlist-cidr">{{t $lang "admin.allowlist.cidr_label"}}</label>
+        <input class="input ip-address" id="allowlist-cidr" name="cidr" required maxlength="64" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="allowlist-description">{{t $lang "admin.allowlist.description_label"}}</label>
+        <input class="input" id="allowlist-description" name="description" maxlength="120">
+      </div>
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.allowlist.add_action"}}</button>
+    </form>
+  </section>
+  <section class="section-card" aria-labelledby="allowlist-list-heading">
+    <h2 id="allowlist-list-heading">{{t $lang "admin.allowlist.list_heading"}}</h2>
+    {{if .Entries}}
+    <div class="table-wrapper"><table>
+      <thead><tr><th scope="col">{{t $lang "admin.allowlist.cidr_label"}}</th><th scope="col">{{t $lang "admin.allowlist.description_label"}}</th><th scope="col">{{t $lang "admin.allowlist.actions"}}</th></tr></thead>
+      <tbody>{{range .Entries}}
+        <tr><td><code class="ip-address">{{.CIDR}}</code></td><td>{{if .Description}}{{.Description}}{{else}}—{{end}}</td><td>
+          <form method="post" action="{{path (printf "%s/security/allowlist/%s/delete" $ap (urlquery .ID))}}">
+            <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+            <button class="btn btn-danger btn-sm" type="submit">{{t $lang "admin.allowlist.remove_action"}}</button>
+          </form>
+        </td></tr>
+      {{end}}</tbody>
+    </table></div>
+    {{else}}
+    <div class="empty-state"><h3 class="empty-state-title">{{t $lang "admin.allowlist.empty_title"}}</h3><p class="empty-state-message">{{t $lang "admin.allowlist.empty_message"}}</p></div>
+    {{end}}
+  </section>
+</div>
+{{end}}

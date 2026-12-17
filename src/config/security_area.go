@@ -2,109 +2,114 @@ package config
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
-	"sync"
-
-	"gopkg.in/yaml.v3"
+	"log"
+	"strings"
 )
 
-var securityAreaMu sync.Mutex
-
-// SaveIPAllowlistArea writes trusted IP entries to server.security.allowlist
-// in the owning security.yml area file.
+// SaveIPAllowlistArea persists trusted IP entries at the security.allowlist key.
 func SaveIPAllowlistArea(entries []IPAllowlistEntry) error {
-	return updateSecurityArea(func(server map[string]interface{}) error {
-		security, ok := server["security"].(map[string]interface{})
-		if !ok {
-			security = make(map[string]interface{})
-			server["security"] = security
-		}
-		data, err := yaml.Marshal(entries)
-		if err != nil {
-			return err
-		}
-		var values interface{}
-		if err := yaml.Unmarshal(data, &values); err != nil {
-			return err
-		}
-		security["allowlist"] = values
-		return nil
-	})
-}
-
-func updateSecurityArea(update func(map[string]interface{}) error) error {
-	securityAreaMu.Lock()
-	defer securityAreaMu.Unlock()
-	configPath := secretsConfigPath()
-	dir := filepath.Join(filepath.Dir(configPath), "yaml.d")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("create yaml.d: %w", err)
-	}
-	if err := os.Chmod(dir, 0700); err != nil {
-		return fmt.Errorf("secure yaml.d: %w", err)
-	}
-	path := filepath.Join(dir, "security.yml")
-	values := make(map[string]interface{})
-	info, err := os.Lstat(path)
-	if err == nil {
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("security.yml is not a regular file")
-		}
-		if info.Mode().Perm() != 0600 {
-			if err := os.Chmod(path, 0600); err != nil {
-				return fmt.Errorf("secure security.yml: %w", err)
-			}
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("read security.yml: %w", err)
-		}
-		if err := yaml.Unmarshal(data, &values); err != nil {
-			return fmt.Errorf("parse security.yml: %w", err)
-		}
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("inspect security.yml: %w", err)
-	}
-	server, ok := values["server"].(map[string]interface{})
-	if !ok {
-		server = make(map[string]interface{})
-		values["server"] = server
-	}
-	if err := update(server); err != nil {
-		return fmt.Errorf("update security.yml: %w", err)
-	}
-	data, err := yaml.Marshal(values)
-	if err != nil {
-		return fmt.Errorf("encode security.yml: %w", err)
-	}
-	temporary, err := os.CreateTemp(dir, ".security-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temporary security.yml: %w", err)
-	}
-	temporaryPath := temporary.Name()
-	defer func() { _ = os.Remove(temporaryPath) }()
-	if err := temporary.Chmod(0600); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("secure temporary security.yml: %w", err)
-	}
-	if _, err := temporary.Write(data); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("write security.yml: %w", err)
-	}
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("sync security.yml: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close security.yml: %w", err)
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
-		return fmt.Errorf("replace security.yml: %w", err)
-	}
-	if directory, err := os.Open(dir); err == nil {
-		_ = directory.Sync()
-		_ = directory.Close()
+	if err := WriteSetting("security.allowlist", entries); err != nil {
+		return fmt.Errorf("save security allowlist: %w", err)
 	}
 	return nil
+}
+
+// CurrentPasswordPolicy returns the merged policy, including shared settings
+// written by the admin API and compliance minimums.
+func CurrentPasswordPolicy() PasswordPolicyConfig {
+	cfg := GetGlobalConfig()
+	policy := DefaultPasswordPolicyConfig()
+	var compliance ComplianceConfig
+	if cfg != nil {
+		policy = cfg.Server.Security.Password
+		if policy.MinLength == 0 {
+			policy = DefaultPasswordPolicyConfig()
+		}
+		compliance = cfg.Server.Compliance
+	}
+	values := []struct {
+		key string
+		set func(any)
+	}{
+		{"min_length", func(v any) {
+			if n, ok := settingInt(v); ok {
+				policy.MinLength = n
+			}
+		}},
+		{"require_uppercase", func(v any) {
+			if b, ok := v.(bool); ok {
+				policy.RequireUppercase = b
+			}
+		}},
+		{"require_lowercase", func(v any) {
+			if b, ok := v.(bool); ok {
+				policy.RequireLowercase = b
+			}
+		}},
+		{"require_number", func(v any) {
+			if b, ok := v.(bool); ok {
+				policy.RequireNumber = b
+			}
+		}},
+		{"require_special", func(v any) {
+			if b, ok := v.(bool); ok {
+				policy.RequireSpecial = b
+			}
+		}},
+		{"max_age_days", func(v any) {
+			if n, ok := settingInt(v); ok {
+				policy.MaxAgeDays = n
+			}
+		}},
+		{"history_count", func(v any) {
+			if n, ok := settingInt(v); ok {
+				policy.HistoryCount = n
+			}
+		}},
+	}
+	for _, item := range values {
+		value, exists, err := ReadSetting("server.security.password." + item.key)
+		if err != nil {
+			log.Printf("WARN: unable to read password policy %s", item.key)
+			continue
+		}
+		if exists {
+			item.set(value)
+		}
+	}
+	return EffectivePasswordPolicy(policy, compliance)
+}
+
+func settingInt(value any) (int, bool) {
+	switch n := value.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case uint64:
+		return int(n), uint64(int(n)) == n
+	case string:
+		var parsed int
+		_, err := fmt.Sscanf(strings.TrimSpace(n), "%d", &parsed)
+		return parsed, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func validateServerPasswordPolicy(cfg *AppConfig) {
+	policy := &cfg.Server.Security.Password
+	if policy.MinLength < 8 || policy.MinLength > 256 {
+		warnConfig("invalid security.password.min_length; using default 8")
+		policy.MinLength = 8
+	}
+	if policy.MaxAgeDays < 0 || policy.MaxAgeDays > 3650 {
+		warnConfig("invalid security.password.max_age_days; using default 0")
+		policy.MaxAgeDays = 0
+	}
+	if policy.HistoryCount < 0 || policy.HistoryCount > 100 {
+		warnConfig("invalid security.password.history_count; using default 0")
+		policy.HistoryCount = 0
+	}
+	*policy = EffectivePasswordPolicy(*policy, cfg.Server.Compliance)
 }

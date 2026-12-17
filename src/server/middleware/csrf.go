@@ -1,4 +1,4 @@
-// Package middleware - CSRF protection per AI.md PART 16 (Web Frontend -> CSRF Protection)
+// Package middleware - CSRF protection per AI.md requirements (Web Frontend -> CSRF Protection)
 package middleware
 
 import (
@@ -18,7 +18,7 @@ import (
 	"github.com/webappsgo/wthr/src/util"
 )
 
-// CSRFConfig holds CSRF protection configuration per AI.md PART 16
+// CSRFConfig holds CSRF protection configuration per AI.md requirements
 type CSRFConfig struct {
 	Enabled     bool
 	TokenLength int
@@ -31,7 +31,7 @@ type CSRFConfig struct {
 	ExemptPaths []string
 }
 
-// DefaultCSRFConfig returns the default CSRF configuration per AI.md PART 16
+// DefaultCSRFConfig returns the default CSRF configuration per AI.md requirements
 func DefaultCSRFConfig() CSRFConfig {
 	return CSRFConfig{
 		Enabled:     true,
@@ -39,7 +39,7 @@ func DefaultCSRFConfig() CSRFConfig {
 		CookieName:  "csrf_token",
 		HeaderName:  "X-CSRF-Token",
 		Secure:      "auto",
-		// AI.md PART 16: exempt_paths is for frontend paths only; the backend
+		// AI.md requirements: exempt_paths is for frontend paths only; the backend
 		// (/api/**, compatibility layers) is outside CSRF scope and needs no entry.
 		ExemptPaths: []string{},
 	}
@@ -64,7 +64,7 @@ func CurrentCSRFConfig() CSRFConfig {
 }
 
 // CSRFProtectionLive applies CSRF protection with the live web.csrf settings, so an
-// admin change takes effect on the next request without a restart (AI.md PART 0 "Live Reload").
+// admin change takes effect on the next request without a restart (AI.md requirements "Live Reload").
 func CSRFProtectionLive() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -108,7 +108,7 @@ func CSRFProtection(cfg CSRFConfig) func(http.Handler) http.Handler {
 				return
 			}
 
-			// AI.md PART 16 "Scope - Frontend Only": CSRF never applies to the backend.
+			// AI.md requirements "Scope - Frontend Only": CSRF never applies to the backend.
 			// No token is issued, required or checked on /api/** or the MCP aliases;
 			// SameSite=Strict cookies and CORS still stop cross-site browsers.
 			if isBackendRoute(r.URL.Path) {
@@ -116,7 +116,7 @@ func CSRFProtection(cfg CSRFConfig) func(http.Handler) http.Handler {
 				return
 			}
 
-			// AI.md PART 16: the token is regenerated on login, logout and privilege change, so a
+			// AI.md requirements: the token is regenerated on login, logout and privilege change, so a
 			// response that sets or clears a session cookie also issues a fresh token
 			w = &csrfSessionWriter{ResponseWriter: w, request: r, config: cfg}
 
@@ -149,7 +149,7 @@ func CSRFProtection(cfg CSRFConfig) func(http.Handler) http.Handler {
 				return
 			}
 
-			// AI.md PART 16 bypasses CSRF only for callers a browser cannot
+			// AI.md requirements bypasses CSRF only for callers a browser cannot
 			// forge a request on behalf of: bearer/API-token credentials,
 			// WebSocket upgrades, genuinely public endpoints, and the
 			// configured exempt-path allow-list. A path prefix alone is not
@@ -162,7 +162,7 @@ func CSRFProtection(cfg CSRFConfig) func(http.Handler) http.Handler {
 				return
 			}
 
-			// AI.md PART 11 Sec-Fetch-* layer: a cross-site state-changing request to a
+			// AI.md requirements Sec-Fetch-* layer: a cross-site state-changing request to a
 			// frontend route is rejected outright
 			if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
 				logCSRFFailure(r, "cross-site request rejected by Sec-Fetch-Site")
@@ -229,27 +229,27 @@ func hasSessionCookie(r *http.Request) bool {
 }
 
 // writeCSRFForbidden writes the canonical CSRF-rejection body using the
-// CSRF_FAILED error code from AI.md PART 14's standard error code table.
+// CSRF_FAILED error code from AI.md requirements's standard error code table.
 func writeCSRFForbidden(w http.ResponseWriter, message string) {
 	writeAPIError(w, http.StatusForbidden, "CSRF_FAILED", message)
 }
 
 // hasBearerCredential reports whether the caller presented a credential the
-// browser does not attach on its own. AI.md PART 16 bypasses CSRF for these,
+// browser does not attach on its own. AI.md requirements bypasses CSRF for these,
 // because a cross-site page cannot make the victim's browser send them.
 func hasBearerCredential(r *http.Request) bool {
 	return strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
 // isBackendRoute reports whether the path belongs to the backend (every /api/**
-// route and the MCP aliases), which is outside CSRF scope (AI.md PART 16).
+// route and the MCP aliases), which is outside CSRF scope (AI.md requirements).
 func isBackendRoute(requestPath string) bool {
 	return requestPath == "/api" || strings.HasPrefix(requestPath, "/api/") ||
 		requestPath == "/mcp" || strings.HasPrefix(requestPath, "/mcp/")
 }
 
 // isWebSocketUpgrade reports whether this is a WebSocket handshake, which
-// AI.md PART 16 exempts because the handshake is authenticated by the
+// AI.md requirements exempts because the handshake is authenticated by the
 // subsequent protocol rather than by a form post.
 func isWebSocketUpgrade(r *http.Request) bool {
 	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
@@ -376,7 +376,7 @@ func (c *csrfSessionWriter) rotateOnSessionChange() {
 const csrfSignatureSeparator = "."
 
 // newCSRFToken returns a double-submit token: random bytes plus an HMAC-SHA256 over them
-// under csrf_token_secret (AI.md PART 11 "Other Project-Level Secrets"), so a token an
+// under csrf_token_secret (AI.md requirements "Other Project-Level Secrets"), so a token an
 // attacker plants in a cookie cannot be forged. Before a secret store exists (tests,
 // early startup) the token is the random part alone.
 func newCSRFToken(length int) (string, error) {
@@ -436,7 +436,7 @@ func setCSRFCookie(w http.ResponseWriter, r *http.Request, cfg CSRFConfig, token
 		secure = true
 	}
 
-	// AI.md PART 16 requires SameSite to be set explicitly rather than left
+	// AI.md requirements requires SameSite to be set explicitly rather than left
 	// to the browser default, and the token cookie to be Strict. MaxAge is
 	// omitted so the cookie lives as long as the browsing session: a fixed
 	// one-hour expiry silently invalidated tokens already rendered into open
@@ -447,7 +447,7 @@ func setCSRFCookie(w http.ResponseWriter, r *http.Request, cfg CSRFConfig, token
 		Path:   "/",
 		Domain: "",
 		Secure: secure,
-		// AI.md PART 16 "Implementation Rules": HttpOnly=false, because the page script reads
+		// AI.md requirements "Implementation Rules": HttpOnly=false, because the page script reads
 		// the token to send it back in the X-CSRF-Token header
 		HttpOnly: false,
 		SameSite: http.SameSiteStrictMode,
@@ -455,7 +455,7 @@ func setCSRFCookie(w http.ResponseWriter, r *http.Request, cfg CSRFConfig, token
 }
 
 // RegenerateCSRFToken regenerates the CSRF token and must be called on login.
-// AI.md PART 16 requires the token to change on login, logout, and privilege change.
+// AI.md requirements requires the token to change on login, logout, and privilege change.
 func RegenerateCSRFToken(w http.ResponseWriter, r *http.Request, cfg CSRFConfig) error {
 	token, err := newCSRFToken(cfg.TokenLength)
 	if err != nil {
@@ -474,7 +474,7 @@ func RegenerateCSRFTokenLive(w http.ResponseWriter, r *http.Request) error {
 }
 
 // logCSRFFailure logs CSRF validation failure to audit log
-// Per AI.md PART 11: All security events must be logged
+// Per AI.md requirements: All security events must be logged
 func logCSRFFailure(r *http.Request, reason string) {
 	// Get audit logger from context
 	if auditLogger, exists := reqctx.GetValue(r.Context(), "auditLogger"); exists {

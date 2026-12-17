@@ -8,13 +8,12 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/reqctx"
 	_ "modernc.org/sqlite"
@@ -70,30 +69,31 @@ func TestIsAdminRoute(t *testing.T) {
 // derives the admin prefix from the configured admin.path (via
 // config.LoadConfig()/cfg.GetAdminPath(), same pattern as auth.go) instead
 // of hardcoding "/server/administration". This is a regression test for a real
-// production bug that was fixed in audit.go: previously the prefix was
-// hardcoded, so audit logging silently stopped matching admin routes
-// whenever admin.path was customized away from the default "admin".
-//
-// isAdminRoute loads config via config.LoadConfig(), which reads
-// {CONFIG_DIR}/server.yml (src/config/config.go findConfigFile). TestMain
-// pins CONFIG_DIR to setupTestConfigDir for the whole test binary, so this
-// test writes a server.yml there with a non-default admin_path, then
-// restores the directory to its previous (no server.yml) state so it
-// doesn't leak into other tests in this package.
+// production bug where audit route matching ignored the configured
+// server.admin_path. The test installs runtime config directly so it exercises
+// the same source of truth used by the middleware.
 func TestIsAdminRoute_ConfiguredAdminPathNotDefault(t *testing.T) {
 	customAdminPath := "/server/backoffice" // admin.path: backoffice
-
-	configFile := filepath.Join(setupTestConfigDir, "server.yml")
-	if err := os.WriteFile(configFile, []byte("server:\n  admin_path: backoffice\n"), 0o600); err != nil {
-		t.Fatalf("write server.yml fixture: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Remove(configFile) })
+	setAuditTestConfig(t, "backoffice", "v2")
 
 	if got := isAdminRoute(customAdminPath + "/users"); !got {
 		t.Errorf("isAdminRoute(%q) = false, want true - audit.go should derive "+
 			"the admin prefix from the configured admin.path (%q) instead of a "+
 			"hardcoded \"/server/administration\"", customAdminPath+"/users", customAdminPath)
 	}
+	if got := isAdminRoute("/api/v2" + customAdminPath + "/users"); !got {
+		t.Errorf("isAdminRoute(%q) = false, want true for configured API version", "/api/v2"+customAdminPath+"/users")
+	}
+	if got := isAdminRoute(customAdminPath + "-other/users"); got {
+		t.Errorf("isAdminRoute(%q) = true, want false for a non-boundary prefix", customAdminPath+"-other/users")
+	}
+}
+
+func setAuditTestConfig(t *testing.T, adminPath, apiVersion string) {
+	t.Helper()
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{AdminPath: adminPath, APIVersion: apiVersion}})
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
 }
 
 // TestGetActionFromRequest covers the method-to-action mapping.
@@ -152,15 +152,10 @@ func TestGetResourceFromPath(t *testing.T) {
 // - the same value for every admin action, making the audit trail useless for
 // telling one action apart from another.
 //
-// Both helpers now share adminRoutePrefixes, so they cannot drift again. The
-// config fixture follows the same write-then-remove pattern as the isAdminRoute
-// test above, since config.LoadConfig reads CONFIG_DIR/server.yml.
+// Both helpers share adminRoutePrefixes, and this test configures that runtime
+// source directly so the resource parser follows the active server settings.
 func TestGetResourceFromPath_ConfiguredAdminPathNotDefault(t *testing.T) {
-	configFile := filepath.Join(setupTestConfigDir, "server.yml")
-	if err := os.WriteFile(configFile, []byte("server:\n  admin_path: backoffice\n"), 0o600); err != nil {
-		t.Fatalf("write server.yml fixture: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Remove(configFile) })
+	setAuditTestConfig(t, "backoffice", "v2")
 
 	tests := []struct {
 		path string
@@ -169,8 +164,8 @@ func TestGetResourceFromPath_ConfiguredAdminPathNotDefault(t *testing.T) {
 		{"/server/backoffice", "dashboard"},
 		{"/server/backoffice/users", "users"},
 		{"/server/backoffice/users/42", "users"},
-		{"/api/v1/server/backoffice/settings", "settings"},
-		{"/api/v1/server/backoffice", "dashboard"},
+		{"/api/v2/server/backoffice/settings", "settings"},
+		{"/api/v2/server/backoffice", "dashboard"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {

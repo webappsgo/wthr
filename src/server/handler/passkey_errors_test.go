@@ -31,6 +31,7 @@ func TestPasskeyErrorKeySentinels(t *testing.T) {
 		{"credential not found", ErrPasskeyCredentialNotFound, "errors.passkey.credential_not_found", true},
 		{"ceremony token required", ErrPasskeyCeremonyTokenRequired, "errors.passkey.ceremony_token_required", true},
 		{"missing request host", ErrPasskeyMissingRequestHost, "errors.passkey.missing_request_host", true},
+		{"IP relying-party host", ErrPasskeyHostnameRequired, "errors.passkey.hostname_required", true},
 		{"unrecognized error", errors.New("boom"), "", false},
 	}
 	for _, tt := range tests {

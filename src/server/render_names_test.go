@@ -18,7 +18,7 @@ import (
 // name(s) they declare. This mirrors exactly how gin resolves the name passed
 // to c.HTML/NegotiateResponse, so a name that fails to register here is a
 // guaranteed HTTP 500 at runtime.
-func buildProductionLikeTemplate(t *testing.T) map[string]bool {
+func buildProductionLikeTemplate(t *testing.T) *template.Template {
 	t.Helper()
 	sub, err := fs.Sub(GetTemplatesFS(), "template")
 	if err != nil {
@@ -42,6 +42,7 @@ func buildProductionLikeTemplate(t *testing.T) map[string]bool {
 		"nextTheme":             NextTheme,
 		"dict":                  TemplateDict,
 		"path":                  func(p string) string { return p },
+		"destination":           func(value string) string { return value },
 		"asset":                 func(p string) string { return p },
 		"runtimeCSSAsset":       func() string { return "/static/css/runtime.css" },
 		"timestampRFC3339":      func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
@@ -68,13 +69,7 @@ func buildProductionLikeTemplate(t *testing.T) map[string]bool {
 			t.Fatalf("parse %s: %v", path, err)
 		}
 	}
-	names := map[string]bool{}
-	for _, x := range tmpl.Templates() {
-		if x.Name() != "" {
-			names[x.Name()] = true
-		}
-	}
-	return names
+	return tmpl
 }
 
 // mustResolveRenderNames is every template name a handler passes to
@@ -94,12 +89,10 @@ var mustResolveRenderNames = []string{
 	"admin/admin_logs.tmpl",
 	"admin/admin_metrics.tmpl",
 	"admin/admin_notifications.tmpl",
-	"admin/admin_passkey_login.tmpl",
 	"admin/admin_scheduler.tmpl",
 	"admin/admin_scheduler_task.tmpl",
 	"admin/admin_search.tmpl",
 	"admin/admin_security.tmpl",
-	"admin/admin_settings.tmpl",
 	"admin/admin_settings_form.tmpl",
 	"admin/admin_ssl.tmpl",
 	"admin/admin_system.tmpl",
@@ -110,7 +103,7 @@ var mustResolveRenderNames = []string{
 	"admin/admin_web.tmpl",
 	"admin/login.tmpl",
 	"admin/setup_token.tmpl",
-	"component/loading.tmpl",
+	"page/loading.tmpl",
 	"page/about.tmpl",
 	"page/add_location.tmpl",
 	"page/api_docs.tmpl",
@@ -135,7 +128,6 @@ var mustResolveRenderNames = []string{
 	"page/passkey.tmpl",
 	"page/preferences.tmpl",
 	"page/privacy.tmpl",
-	"page/recovery_key.tmpl",
 	"page/register.tmpl",
 	"page/reset_password.tmpl",
 	"page/server_invite.tmpl",
@@ -167,10 +159,18 @@ var mustResolveRenderNames = []string{
 // shipping page/user/*, hyphen-vs-underscore define names, bare vs page/ vs
 // admin/ prefixes) — all of which produce a silent 500 with no build error.
 func TestRenderNamesResolve(t *testing.T) {
-	names := buildProductionLikeTemplate(t)
+	fsys := GetTemplatesFS()
 	for _, want := range mustResolveRenderNames {
-		if !names[want] {
-			t.Errorf("render name %q does not resolve under the production loader (route would 500)", want)
+		tmpl, err := LoadTemplateSet(want)
+		if err != nil {
+			t.Errorf("render name %q does not load through the production page loader: %v", want, err)
+			continue
+		}
+		if tmpl.Lookup("base") == nil || tmpl.Lookup("content") == nil {
+			t.Errorf("render name %q is missing the shared base or page content", want)
+		}
+		if _, err := fs.Stat(fsys, "template/"+want); err != nil {
+			t.Errorf("render name %q has no embedded page file: %v", want, err)
 		}
 	}
 }
@@ -185,8 +185,14 @@ func TestHomepageUsesDeclaredSharedComponents(t *testing.T) {
 		t.Fatal(err)
 	}
 	markup := string(page)
+	layout, err := fs.ReadFile(root, "layout/public.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(layout), `<main id="main-content" class="site-main{{if eq .page_template "page/index.tmpl"}} page-home{{end}}">`) {
+		t.Fatal("the shared public layout must apply the documented home-page hook to the root page")
+	}
 	for _, fragment := range []string{
-		`<main id="main-content" class="site-main page-home">`,
 		`<header id="homepage-section-weather_lookup" class="page-header page-header--hero text-center stack">`,
 		`<h1 class="page-title">`,
 		`<p class="page-lead">`,
@@ -217,7 +223,13 @@ var templateRefPattern = regexp.MustCompile(`\{\{-?\s*template\s+"([^"]+)"`)
 // Go build both miss (this is exactly how admin/admin_web.tmpl shipped a broken
 // /server/web referencing the never-defined components/admin-{header,sidebar}).
 func TestTemplatePartialsResolve(t *testing.T) {
-	names := buildProductionLikeTemplate(t)
+	tmpl := buildProductionLikeTemplate(t)
+	names := map[string]bool{}
+	for _, x := range tmpl.Templates() {
+		if x.Name() != "" {
+			names[x.Name()] = true
+		}
+	}
 	sub, err := fs.Sub(GetTemplatesFS(), "template")
 	if err != nil {
 		t.Fatalf("fs.Sub(template): %v", err)
@@ -241,5 +253,45 @@ func TestTemplatePartialsResolve(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("walk templates: %v", err)
+	}
+}
+
+func TestMCPHelpTemplateExecutesWithExportedResponseFields(t *testing.T) {
+	templates, err := fs.Sub(GetTemplatesFS(), "template")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := fs.ReadFile(templates, "page/help_mcp.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl, err := template.New("page/help_mcp.tmpl").Funcs(template.FuncMap{
+		"path": func(value string) string { return value },
+		"t":    func(_, key string) string { return key },
+	}).Parse(string(content))
+	if err != nil {
+		t.Fatalf("parse MCP help page template: %v", err)
+	}
+	data := map[string]interface{}{
+		"server": map[string]interface{}{"Lang": "en"},
+		"MCP": struct {
+			URL     string
+			Aliases []string
+			Tools   []struct {
+				Name        string
+				Description string
+			}
+		}{URL: "https://weather.example/api/v1/server/mcp", Aliases: []string{"https://weather.example/mcp"}},
+		"MCP_name": "wthr",
+		"Project":  "",
+	}
+	var rendered strings.Builder
+	if err := tmpl.ExecuteTemplate(&rendered, "content", data); err != nil {
+		t.Fatalf("execute MCP help page template: %v", err)
+	}
+	for _, want := range []string{"https://weather.example/api/v1/server/mcp", "https://weather.example/mcp"} {
+		if !strings.Contains(rendered.String(), want) {
+			t.Errorf("MCP help page is missing %q", want)
+		}
 	}
 }

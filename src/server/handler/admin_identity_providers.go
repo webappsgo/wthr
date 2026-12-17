@@ -13,55 +13,20 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	models "github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
-// LDAPProviderConfig describes one named LDAP directory.
-type LDAPProviderConfig struct {
-	Name              string            `json:"name"`
-	DisplayName       string            `json:"display_name"`
-	Enabled           bool              `json:"enabled"`
-	AutoRegister      bool              `json:"auto_register"`
-	Server            string            `json:"server"`
-	Port              int               `json:"port"`
-	TLSMode           string            `json:"tls_mode"`
-	BindDN            string            `json:"bind_dn"`
-	BindPassword      string            `json:"bind_password,omitempty"`
-	BaseDN            string            `json:"base_dn"`
-	UserFilter        string            `json:"user_filter"`
-	UsernameAttribute string            `json:"username_attribute"`
-	EmailAttribute    string            `json:"email_attribute"`
-	NameAttribute     string            `json:"name_attribute"`
-	GroupsAttribute   string            `json:"groups_attribute"`
-	UniqueIDAttribute string            `json:"unique_id_attribute"`
-	AdminGroups       []string          `json:"admin_groups"`
-	AttributeMapping  map[string]string `json:"attribute_mapping,omitempty"`
-}
-
-type oidcProviderInput struct {
-	Name                   string   `json:"name"`
-	DisplayName            string   `json:"display_name"`
-	Enabled                bool     `json:"enabled"`
-	ClientID               string   `json:"client_id"`
-	ClientSecret           string   `json:"client_secret,omitempty"`
-	IssuerURL              string   `json:"issuer_url"`
-	RedirectURL            string   `json:"redirect_url"`
-	Scopes                 []string `json:"scopes,omitempty"`
-	AutoRegister           bool     `json:"auto_register"`
-	AdminGroups            []string `json:"admin_groups,omitempty"`
-	GroupsClaim            string   `json:"groups_claim,omitempty"`
-	UsernameClaim          string   `json:"username_claim,omitempty"`
-	EmailClaim             string   `json:"email_claim,omitempty"`
-	NameClaim              string   `json:"name_claim,omitempty"`
-	RevokeSessionsOnDelete *bool    `json:"revoke_sessions_on_delete,omitempty"`
-}
+type LDAPProviderConfig = route.LDAPProviderRequest
+type oidcProviderInput = route.OIDCProviderRequest
 
 func (h *AdminAuthSettingsHandler) ListOIDCProvidersAPI(w http.ResponseWriter, r *http.Request) {
 	providers := readOIDCProviderInputs()
-	for i := range providers {
-		providers[i].ClientSecret = ""
+	responses := make([]route.OIDCProviderResponse, 0, len(providers))
+	for _, provider := range providers {
+		responses = append(responses, route.OIDCProviderResponseFromRequest(provider))
 	}
-	RespondData(w, r, map[string]interface{}{"providers": providers})
+	RespondData(w, r, route.OIDCProvidersResponse{Providers: responses})
 }
 
 func (h *AdminAuthSettingsHandler) CreateOIDCProviderAPI(w http.ResponseWriter, r *http.Request) {
@@ -96,8 +61,7 @@ func (h *AdminAuthSettingsHandler) CreateOIDCProviderAPI(w http.ResponseWriter, 
 		InternalError(w, r, "OIDC provider could not be saved")
 		return
 	}
-	provider.ClientSecret = ""
-	writeJSON(w, http.StatusCreated, map[string]interface{}{"ok": true, "data": provider})
+	writeJSON(w, http.StatusCreated, map[string]interface{}{"ok": true, "data": route.OIDCProviderResponseFromRequest(provider)})
 }
 
 func (h *AdminAuthSettingsHandler) GetOIDCProviderAPI(w http.ResponseWriter, r *http.Request) {
@@ -106,8 +70,7 @@ func (h *AdminAuthSettingsHandler) GetOIDCProviderAPI(w http.ResponseWriter, r *
 		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "OIDC provider not found")
 		return
 	}
-	provider.ClientSecret = ""
-	RespondData(w, r, provider)
+	RespondData(w, r, route.OIDCProviderResponseFromRequest(provider))
 }
 
 func (h *AdminAuthSettingsHandler) UpdateOIDCProviderAPI(w http.ResponseWriter, r *http.Request) {
@@ -129,24 +92,12 @@ func (h *AdminAuthSettingsHandler) UpdateOIDCProviderAPI(w http.ResponseWriter, 
 		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "OIDC provider not found")
 		return
 	}
-	var updates map[string]json.RawMessage
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&updates) != nil {
+	var patch route.OIDCProviderPatch
+	if !decodeIdentityProvider(w, r, &patch) {
 		RespondError(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid OIDC provider")
 		return
 	}
-	currentJSON, _ := json.Marshal(provider)
-	merged := make(map[string]json.RawMessage)
-	_ = json.Unmarshal(currentJSON, &merged)
-	for key, value := range updates {
-		merged[key] = value
-	}
-	encoded, _ := json.Marshal(merged)
-	if json.Unmarshal(encoded, &provider) != nil {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "invalid OIDC provider configuration")
-		return
-	}
+	provider = patch.Apply(provider)
 	provider.Name = name
 	provider.DisplayName = strings.TrimSpace(provider.DisplayName)
 	if !validOIDCProviderName(name) || !validOIDCInput(provider, false) {
@@ -171,8 +122,7 @@ func (h *AdminAuthSettingsHandler) UpdateOIDCProviderAPI(w http.ResponseWriter, 
 		InternalError(w, r, "OIDC provider could not be saved")
 		return
 	}
-	provider.ClientSecret = ""
-	RespondData(w, r, provider)
+	RespondData(w, r, route.OIDCProviderResponseFromRequest(provider))
 }
 
 func (h *AdminAuthSettingsHandler) DeleteOIDCProviderAPI(w http.ResponseWriter, r *http.Request) {
@@ -197,15 +147,15 @@ func (h *AdminAuthSettingsHandler) DeleteOIDCProviderAPI(w http.ResponseWriter, 
 		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "OIDC provider not found")
 		return
 	}
-	if err := storeOIDCProviders(r.Context(), remaining); err != nil {
-		InternalError(w, r, "OIDC provider could not be removed")
-		return
-	}
 	if removed.RevokeSessionsOnDelete == nil || *removed.RevokeSessionsOnDelete {
 		if err := revokeOIDCProviderState(r.Context(), name); err != nil {
 			InternalError(w, r, "OIDC provider sessions could not be revoked")
 			return
 		}
+	}
+	if err := storeOIDCProviders(r.Context(), remaining); err != nil {
+		InternalError(w, r, "OIDC provider could not be removed")
+		return
 	}
 	RespondData(w, r, map[string]interface{}{})
 }
@@ -220,18 +170,19 @@ func (h *AdminAuthSettingsHandler) TestOIDCProviderAPI(w http.ResponseWriter, r 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	if _, err := service.NewOIDCService().TestProvider(ctx, name); err != nil {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]interface{}{"provider": name, "reachable": false, "error": "provider discovery failed"}})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": route.OIDCProviderTestResponse{Provider: name, Reachable: false, Error: "provider discovery failed"}})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]interface{}{"provider": name, "reachable": true, "client_id_configured": provider.ClientID != ""}})
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": route.OIDCProviderTestResponse{Provider: name, Reachable: true, ClientIDConfigured: provider.ClientID != ""}})
 }
 
 func (h *AdminAuthSettingsHandler) ListLDAPProvidersAPI(w http.ResponseWriter, r *http.Request) {
 	providers := readLDAPProviderInputs()
-	for i := range providers {
-		providers[i].BindPassword = ""
+	responses := make([]route.LDAPProviderResponse, 0, len(providers))
+	for _, provider := range providers {
+		responses = append(responses, route.LDAPProviderResponseFromRequest(provider))
 	}
-	RespondData(w, r, map[string]interface{}{"providers": providers})
+	RespondData(w, r, route.LDAPProvidersResponse{Providers: responses})
 }
 
 func (h *AdminAuthSettingsHandler) CreateLDAPProviderAPI(w http.ResponseWriter, r *http.Request) {
@@ -265,8 +216,7 @@ func (h *AdminAuthSettingsHandler) CreateLDAPProviderAPI(w http.ResponseWriter, 
 		InternalError(w, r, "LDAP provider could not be saved")
 		return
 	}
-	provider.BindPassword = ""
-	writeJSON(w, http.StatusCreated, map[string]interface{}{"ok": true, "data": provider})
+	writeJSON(w, http.StatusCreated, map[string]interface{}{"ok": true, "data": route.LDAPProviderResponseFromRequest(provider)})
 }
 
 func (h *AdminAuthSettingsHandler) GetLDAPProviderAPI(w http.ResponseWriter, r *http.Request) {
@@ -275,8 +225,7 @@ func (h *AdminAuthSettingsHandler) GetLDAPProviderAPI(w http.ResponseWriter, r *
 		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "LDAP provider not found")
 		return
 	}
-	provider.BindPassword = ""
-	RespondData(w, r, provider)
+	RespondData(w, r, route.LDAPProviderResponseFromRequest(provider))
 }
 
 func (h *AdminAuthSettingsHandler) UpdateLDAPProviderAPI(w http.ResponseWriter, r *http.Request) {
@@ -298,24 +247,12 @@ func (h *AdminAuthSettingsHandler) UpdateLDAPProviderAPI(w http.ResponseWriter, 
 		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", "LDAP provider not found")
 		return
 	}
-	var updates map[string]json.RawMessage
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&updates) != nil {
+	var patch route.LDAPProviderPatch
+	if !decodeIdentityProvider(w, r, &patch) {
 		RespondError(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid LDAP provider")
 		return
 	}
-	currentJSON, _ := json.Marshal(provider)
-	merged := make(map[string]json.RawMessage)
-	_ = json.Unmarshal(currentJSON, &merged)
-	for key, value := range updates {
-		merged[key] = value
-	}
-	encoded, _ := json.Marshal(merged)
-	if json.Unmarshal(encoded, &provider) != nil {
-		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "invalid LDAP provider configuration")
-		return
-	}
+	provider = patch.Apply(provider)
 	provider.Name = name
 	for i := range providers {
 		if providers[i].Name == name {
@@ -338,8 +275,7 @@ func (h *AdminAuthSettingsHandler) UpdateLDAPProviderAPI(w http.ResponseWriter, 
 		InternalError(w, r, "LDAP provider could not be saved")
 		return
 	}
-	provider.BindPassword = ""
-	RespondData(w, r, provider)
+	RespondData(w, r, route.LDAPProviderResponseFromRequest(provider))
 }
 
 func (h *AdminAuthSettingsHandler) DeleteLDAPProviderAPI(w http.ResponseWriter, r *http.Request) {
@@ -387,7 +323,7 @@ func (h *AdminAuthSettingsHandler) TestLDAPProviderAPI(w http.ResponseWriter, r 
 		RespondError(w, r, http.StatusUnprocessableEntity, "PROVIDER_UNAVAILABLE", "LDAP provider test failed")
 		return
 	}
-	RespondData(w, r, map[string]interface{}{"provider": name, "tls_mode": provider.TLSMode, "bind_result": "ok", "sample_groups": result.Groups})
+	RespondData(w, r, route.LDAPProviderTestResponse{Provider: name, TLSMode: provider.TLSMode, BindResult: "ok", SampleGroups: result.Groups})
 }
 
 func decodeIdentityProvider(w http.ResponseWriter, r *http.Request, target any) bool {
@@ -400,7 +336,21 @@ func validOIDCInput(provider oidcProviderInput, requireSecret bool) bool {
 	if provider.ClientID == "" || len(provider.ClientID) > 512 || len(provider.ClientSecret) > 4096 || provider.IssuerURL == "" || provider.RedirectURL == "" || len(provider.IssuerURL) > 2048 || len(provider.RedirectURL) > 2048 || requireSecret && provider.ClientSecret == "" {
 		return false
 	}
+	if provider.UsernameResolution.Mode != "" && provider.UsernameResolution.Mode != "prompt_on_first_login" && provider.UsernameResolution.Mode != "reject_if_conflict" {
+		return false
+	}
+	if !validConfiguredDuration(provider.DiscoveryCacheTTL, false) || !validConfiguredDuration(provider.ClockSkew, true) || !validConfiguredDuration(provider.TokenRefreshInterval, true) {
+		return false
+	}
 	return safeProviderHTTPSURL(provider.IssuerURL) && safeProviderHTTPSURL(provider.RedirectURL)
+}
+
+func validConfiguredDuration(value string, allowZero bool) bool {
+	if strings.TrimSpace(value) == "" {
+		return true
+	}
+	parsed, err := time.ParseDuration(value)
+	return err == nil && parsed >= 0 && (allowZero || parsed > 0)
 }
 
 func safeProviderHTTPSURL(raw string) bool {
@@ -415,6 +365,9 @@ func validLDAPProviderInput(provider LDAPProviderConfig, requirePassword bool) b
 	if provider.TLSMode != "ldaps" && provider.TLSMode != "starttls" && provider.TLSMode != "none" {
 		return false
 	}
+	if provider.UsernameResolution.Mode != "" && provider.UsernameResolution.Mode != "prompt_on_first_login" && provider.UsernameResolution.Mode != "reject_if_conflict" {
+		return false
+	}
 	if provider.TLSMode == "none" && provider.Server != "localhost" && provider.Server != "127.0.0.1" && provider.Server != "::1" {
 		return false
 	}
@@ -424,7 +377,49 @@ func validLDAPProviderInput(provider LDAPProviderConfig, requirePassword bool) b
 func readOIDCProviderInputs() []oidcProviderInput {
 	var providers []oidcProviderInput
 	readIdentityProviderList("server.auth.oidc.providers", &providers)
+	rawSetting, exists, _ := config.ReadSetting("server.auth.oidc.providers")
+	encoded, _ := json.Marshal(rawSetting)
+	var rawProviders []map[string]json.RawMessage
+	if exists {
+		_ = json.Unmarshal(encoded, &rawProviders)
+	}
 	for i := range providers {
+		if i >= len(rawProviders) || rawProviders[i]["enabled"] == nil {
+			providers[i].Enabled = true
+		}
+		providers[i].PKCE, providers[i].UseState, providers[i].UseNonce = true, true, true
+		if providers[i].ClaimsMapping.Username == "" {
+			providers[i].ClaimsMapping.Username = "preferred_username"
+		}
+		if providers[i].ClaimsMapping.Email == "" {
+			providers[i].ClaimsMapping.Email = "email"
+		}
+		if providers[i].ClaimsMapping.Name == "" {
+			providers[i].ClaimsMapping.Name = "name"
+		}
+		if providers[i].ClaimsMapping.Groups == "" {
+			providers[i].ClaimsMapping.Groups = "groups"
+		}
+		if providers[i].UsernameResolution.Mode == "" {
+			providers[i].UsernameResolution.Mode = "prompt_on_first_login"
+		}
+		if providers[i].UsernameResolution.AllowCustomOnFirstLogin == nil {
+			allow := true
+			providers[i].UsernameResolution.AllowCustomOnFirstLogin = &allow
+		}
+		if providers[i].DiscoveryCacheTTL == "" {
+			providers[i].DiscoveryCacheTTL = "1h"
+		}
+		if providers[i].ClockSkew == "" {
+			providers[i].ClockSkew = "2m"
+		}
+		if providers[i].TokenRefreshInterval == "" {
+			providers[i].TokenRefreshInterval = "15m"
+		}
+		if providers[i].RPInitiatedLogout == nil {
+			enabled := true
+			providers[i].RPInitiatedLogout = &enabled
+		}
 		if providers[i].RevokeSessionsOnDelete == nil {
 			revoke := true
 			providers[i].RevokeSessionsOnDelete = &revoke
@@ -491,7 +486,26 @@ func findOIDCProvider(name string) (oidcProviderInput, bool) {
 func readLDAPProviderInputs() []LDAPProviderConfig {
 	var providers []LDAPProviderConfig
 	readIdentityProviderList("server.auth.ldap.providers", &providers)
+	rawSetting, exists, _ := config.ReadSetting("server.auth.ldap.providers")
+	encoded, _ := json.Marshal(rawSetting)
+	var rawProviders []map[string]json.RawMessage
+	if exists {
+		_ = json.Unmarshal(encoded, &rawProviders)
+	}
 	for i := range providers {
+		if i >= len(rawProviders) || rawProviders[i]["enabled"] == nil {
+			providers[i].Enabled = true
+		}
+		if providers[i].UsernameResolution.Mode == "" {
+			providers[i].UsernameResolution.Mode = "prompt_on_first_login"
+		}
+		if providers[i].UsernameResolution.AllowCustomOnFirstLogin == nil {
+			allow := true
+			providers[i].UsernameResolution.AllowCustomOnFirstLogin = &allow
+		}
+		if providers[i].RoleMapping == nil {
+			providers[i].RoleMapping = map[string][]string{}
+		}
 		secret, _ := config.ReadSecret("server.auth.ldap.providers." + providers[i].Name + ".bind_password")
 		providers[i].BindPassword = secret
 		if providers[i].Port == 0 {

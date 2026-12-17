@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -26,7 +29,7 @@ var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
 	CheckOrigin: func(r *http.Request) bool {
-		// Implement proper origin checking per AI.md PART 17
+		// Implement proper origin checking per AI.md requirements
 		// Development mode: allow all origins
 		if !mode.IsAppModeProd() {
 			return true
@@ -80,6 +83,109 @@ func NewNotificationAPIHandlers(notificationService *service.NotificationService
 	}
 }
 
+func notificationResponses(notifications []*model.Notification) []route.Notification {
+	responses := make([]route.Notification, 0, len(notifications))
+	for _, notification := range notifications {
+		if notification == nil {
+			continue
+		}
+		response := route.Notification{
+			ID: notification.ID, Type: string(notification.Type), Title: notification.Title,
+			Message: notification.Message, Read: notification.Read, CreatedAt: notification.CreatedAt,
+		}
+		if notification.Action != nil {
+			response.Link = notification.Action.URL
+		}
+		responses = append(responses, response)
+	}
+	return responses
+}
+
+func notificationStatisticsResponse(stats *model.NotificationStatistics) route.NotificationStatistics {
+	response := route.NotificationStatistics{ByType: make(map[string]int), ByDisplay: make(map[string]int)}
+	if stats == nil {
+		return response
+	}
+	response.Total = stats.Total
+	response.Unread = stats.Unread
+	response.Read = stats.Read
+	for kind, count := range stats.ByType {
+		response.ByType[string(kind)] = count
+	}
+	for display, count := range stats.ByDisplay {
+		response.ByDisplay[string(display)] = count
+	}
+	return response
+}
+
+func notificationPreferencesResponse(admin bool, prefs *model.NotificationEventPreferences) route.NotificationPreferencesResponse {
+	response := route.NotificationPreferencesResponse{Notifications: route.NotificationPreferences{WebUI: map[string]bool{}, Email: map[string]bool{}}, Required: []string{}}
+	if !admin {
+		response.Notifications.WebPush = map[string]bool{}
+	}
+	if prefs != nil {
+		response.Notifications.WebUI = prefs.WebUI
+		response.Notifications.Email = prefs.Email
+		response.Notifications.WebPush = prefs.WebPush
+	}
+	for _, event := range model.NotificationPreferenceEvents(admin) {
+		if event.Required {
+			response.Required = append(response.Required, event.Key)
+		}
+	}
+	return response
+}
+
+func mergeNotificationPreferences(admin bool, current *model.NotificationEventPreferences, patch map[string]map[string]json.RawMessage) (*model.NotificationEventPreferences, error) {
+	if current == nil {
+		current = model.DefaultNotificationEventPreferences(admin)
+	}
+	merged := &model.NotificationEventPreferences{
+		WebUI: cloneBoolMap(current.WebUI), Email: cloneBoolMap(current.Email), WebPush: cloneBoolMap(current.WebPush),
+	}
+	channels := map[string]map[string]bool{"webui": merged.WebUI, "email": merged.Email}
+	if !admin {
+		channels["webpush"] = merged.WebPush
+	}
+	events := make(map[string]model.NotificationEventDefinition)
+	for _, definition := range model.NotificationPreferenceEvents(admin) {
+		events[definition.Key] = definition
+	}
+	for channel, values := range patch {
+		if _, ok := channels[channel]; !ok {
+			return nil, fmt.Errorf("unknown notification preference channel %q", channel)
+		}
+		for key, raw := range values {
+			event, ok := events[key]
+			if !ok || (channel == "email" && !event.HasEmail) || (channel == "webpush" && admin) {
+				return nil, fmt.Errorf("unknown notification preference key %q", channel+"."+key)
+			}
+			var enabled bool
+			switch string(bytes.TrimSpace(raw)) {
+			case "true":
+				enabled = true
+			case "false":
+				enabled = false
+			default:
+				return nil, fmt.Errorf("notification preference %q must be boolean", channel+"."+key)
+			}
+			if event.Required && !enabled {
+				return nil, fmt.Errorf("required notification preference %q cannot be disabled", channel+"."+key)
+			}
+			channels[channel][key] = enabled
+		}
+	}
+	return merged, nil
+}
+
+func cloneBoolMap(source map[string]bool) map[string]bool {
+	copy := make(map[string]bool, len(source))
+	for key, value := range source {
+		copy[key] = value
+	}
+	return copy
+}
+
 // ========== USER NOTIFICATION ENDPOINTS ==========
 
 // GetUserNotifications returns all notifications for the authenticated user
@@ -87,12 +193,12 @@ func NewNotificationAPIHandlers(notificationService *service.NotificationService
 func (h *NotificationAPIHandlers) GetUserNotifications(w http.ResponseWriter, r *http.Request) {
 	userIDVal, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	userID, ok := userIDVal.(int)
 	if !ok || userID <= 0 {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
@@ -113,16 +219,11 @@ func (h *NotificationAPIHandlers) GetUserNotifications(w http.ResponseWriter, r 
 
 	notifications, err := h.NotificationService.GetUserNotifications(userID, limit, offset)
 	if err != nil {
-		InternalError(w, r, "failed to retrieve notifications")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
 		return
 	}
 
-	RespondData(w, r, map[string]interface{}{
-		"notifications": notifications,
-		"limit":         limit,
-		"offset":        offset,
-		"count":         len(notifications),
-	})
+	RespondData(w, r, route.NotificationList{Notifications: notificationResponses(notifications), Limit: limit, Offset: offset, Count: len(notifications)})
 }
 
 // GetUserUnreadNotifications returns unread notifications for the authenticated user
@@ -130,25 +231,22 @@ func (h *NotificationAPIHandlers) GetUserNotifications(w http.ResponseWriter, r 
 func (h *NotificationAPIHandlers) GetUserUnreadNotifications(w http.ResponseWriter, r *http.Request) {
 	userIDVal, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	userID, ok := userIDVal.(int)
 	if !ok || userID <= 0 {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	notifications, err := h.NotificationService.GetUserUnreadNotifications(userID)
 	if err != nil {
-		InternalError(w, r, "failed to retrieve unread notifications")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
 		return
 	}
 
-	RespondData(w, r, map[string]interface{}{
-		"notifications": notifications,
-		"count":         len(notifications),
-	})
+	RespondData(w, r, route.NotificationList{Notifications: notificationResponses(notifications), Count: len(notifications)})
 }
 
 // GetUserUnreadCount returns the count of unread notifications
@@ -156,24 +254,22 @@ func (h *NotificationAPIHandlers) GetUserUnreadNotifications(w http.ResponseWrit
 func (h *NotificationAPIHandlers) GetUserUnreadCount(w http.ResponseWriter, r *http.Request) {
 	userIDVal, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	userID, ok := userIDVal.(int)
 	if !ok {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	count, err := h.NotificationService.GetUserUnreadCount(userID)
 	if err != nil {
-		InternalError(w, r, "failed to get unread count")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_get_unread_count"))
 		return
 	}
 
-	RespondData(w, r, map[string]interface{}{
-		"count": count,
-	})
+	RespondData(w, r, route.NotificationCount{Count: count})
 }
 
 // GetUserNotificationStats returns notification statistics
@@ -181,22 +277,22 @@ func (h *NotificationAPIHandlers) GetUserUnreadCount(w http.ResponseWriter, r *h
 func (h *NotificationAPIHandlers) GetUserNotificationStats(w http.ResponseWriter, r *http.Request) {
 	userIDVal, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	userID, ok := userIDVal.(int)
 	if !ok {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	stats, err := h.NotificationService.GetUserStatistics(userID)
 	if err != nil {
-		InternalError(w, r, "failed to get statistics")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
 		return
 	}
 
-	RespondData(w, r, stats)
+	RespondData(w, r, notificationStatisticsResponse(stats))
 }
 
 // MarkUserNotificationRead marks a notification as read
@@ -204,30 +300,28 @@ func (h *NotificationAPIHandlers) GetUserNotificationStats(w http.ResponseWriter
 func (h *NotificationAPIHandlers) MarkUserNotificationRead(w http.ResponseWriter, r *http.Request) {
 	userIDVal, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	userID, ok := userIDVal.(int)
 	if !ok {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	notificationID := notificationIDFromRequest(r)
 	if notificationID == "" {
-		BadRequest(w, r, "notification ID required")
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
 		return
 	}
 
 	err := h.NotificationService.MarkUserNotificationAsRead(notificationID, userID)
 	if err != nil {
-		NotFound(w, r, "notification not found or access denied")
+		NotFound(w, r, Translate(r, "errors.notifications.core.notification_not_found"))
 		return
 	}
 
-	RespondSuccess(w, r, "notification marked as read", map[string]interface{}{
-		"id": notificationID,
-	})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 // MarkAllUserNotificationsRead marks all notifications as read
@@ -235,22 +329,22 @@ func (h *NotificationAPIHandlers) MarkUserNotificationRead(w http.ResponseWriter
 func (h *NotificationAPIHandlers) MarkAllUserNotificationsRead(w http.ResponseWriter, r *http.Request) {
 	userIDVal, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	userID, ok := userIDVal.(int)
 	if !ok {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	err := h.NotificationService.MarkAllUserNotificationsAsRead(userID)
 	if err != nil {
-		InternalError(w, r, "failed to mark notifications as read")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_mark_notifications_as_read"))
 		return
 	}
 
-	RespondSuccess(w, r, "all notifications marked as read")
+	RespondData(w, r, route.NotificationMessageResponse{Message: "all notifications marked as read"})
 }
 
 // DismissUserNotification dismisses a notification
@@ -258,30 +352,28 @@ func (h *NotificationAPIHandlers) MarkAllUserNotificationsRead(w http.ResponseWr
 func (h *NotificationAPIHandlers) DismissUserNotification(w http.ResponseWriter, r *http.Request) {
 	userIDVal, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	userID, ok := userIDVal.(int)
 	if !ok {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	notificationID := notificationIDFromRequest(r)
 	if notificationID == "" {
-		BadRequest(w, r, "notification ID required")
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
 		return
 	}
 
 	err := h.NotificationService.DismissUserNotification(notificationID, userID)
 	if err != nil {
-		NotFound(w, r, "notification not found or access denied")
+		NotFound(w, r, Translate(r, "errors.notifications.core.notification_not_found"))
 		return
 	}
 
-	RespondSuccess(w, r, "notification dismissed", map[string]interface{}{
-		"id": notificationID,
-	})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 // DeleteUserNotification deletes a notification
@@ -289,53 +381,51 @@ func (h *NotificationAPIHandlers) DismissUserNotification(w http.ResponseWriter,
 func (h *NotificationAPIHandlers) DeleteUserNotification(w http.ResponseWriter, r *http.Request) {
 	userIDVal, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	userID, ok := userIDVal.(int)
 	if !ok {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	notificationID := notificationIDFromRequest(r)
 	if notificationID == "" {
-		BadRequest(w, r, "notification ID required")
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
 		return
 	}
 
 	err := h.NotificationService.DeleteUserNotification(notificationID, userID)
 	if err != nil {
-		NotFound(w, r, "notification not found or access denied")
+		NotFound(w, r, Translate(r, "errors.notifications.core.notification_not_found"))
 		return
 	}
 
-	RespondSuccess(w, r, "notification deleted", map[string]interface{}{
-		"id": notificationID,
-	})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 // ClearUserNotifications removes all center entries belonging to the caller.
 func (h *NotificationAPIHandlers) ClearUserNotifications(w http.ResponseWriter, r *http.Request) {
 	userIDValue, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	userID, ok := userIDValue.(int)
 	if !ok || userID <= 0 {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	if h.NotificationService == nil {
-		InternalError(w, r, "notification service is unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	if err := h.NotificationService.DeleteAllUserNotifications(userID); err != nil {
-		InternalError(w, r, "failed to clear notifications")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_delete_notification"))
 		return
 	}
-	RespondSuccess(w, r, "notifications cleared")
+	RespondData(w, r, route.NotificationMessageResponse{Message: "notifications cleared"})
 }
 
 // GetUserNotificationPreferences returns notification preferences
@@ -343,26 +433,26 @@ func (h *NotificationAPIHandlers) ClearUserNotifications(w http.ResponseWriter, 
 func (h *NotificationAPIHandlers) GetUserNotificationPreferences(w http.ResponseWriter, r *http.Request) {
 	userIDVal, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	userID, ok := userIDVal.(int)
 	if !ok || userID <= 0 {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	if h.NotificationService == nil {
-		InternalError(w, r, "notification service is unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	prefs, err := h.NotificationService.GetUserEventPreferences(userID)
 	if err != nil {
-		InternalError(w, r, "failed to get preferences")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
 		return
 	}
 
-	RespondData(w, r, map[string]interface{}{"notifications": prefs})
+	RespondData(w, r, notificationPreferencesResponse(false, prefs))
 }
 
 // UpdateUserNotificationPreferences updates notification preferences
@@ -370,33 +460,47 @@ func (h *NotificationAPIHandlers) GetUserNotificationPreferences(w http.Response
 func (h *NotificationAPIHandlers) UpdateUserNotificationPreferences(w http.ResponseWriter, r *http.Request) {
 	userIDVal, exists := reqctx.GetValue(r.Context(), "user_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	userID, ok := userIDVal.(int)
 	if !ok || userID <= 0 {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
-	var request struct {
-		Notifications *model.NotificationEventPreferences `json:"notifications"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Notifications == nil {
-		BadRequest(w, r, "invalid request body")
+	var request route.NotificationPreferencesPatch
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil || request.Notifications == nil {
+		ValidationFailed(w, r, Translate(r, "errors.common.invalid_request_body"), nil)
 		return
 	}
 	if h.NotificationService == nil {
-		InternalError(w, r, "notification service is unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
-	err := h.NotificationService.UpdateUserEventPreferences(userID, request.Notifications)
+	current, err := h.NotificationService.GetUserEventPreferences(userID)
 	if err != nil {
-		InternalError(w, r, "failed to update preferences")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
 		return
 	}
-
-	RespondSuccess(w, r, "preferences updated successfully")
+	updated, err := mergeNotificationPreferences(false, current, request.Notifications)
+	if err != nil {
+		ValidationFailed(w, r, Translate(r, "errors.invalid_request"), nil)
+		return
+	}
+	err = h.NotificationService.UpdateUserEventPreferences(userID, updated)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_mark_notifications_as_read"))
+		return
+	}
+	resolved, err := h.NotificationService.GetUserEventPreferences(userID)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
+		return
+	}
+	RespondData(w, r, notificationPreferencesResponse(false, resolved))
 }
 
 // UpdateUserNotificationPreferencesForm saves the no-JavaScript preferences form.
@@ -431,7 +535,7 @@ func (h *NotificationAPIHandlers) UpdateUserNotificationPreferencesForm(w http.R
 func (h *NotificationAPIHandlers) GetAdminNotifications(w http.ResponseWriter, r *http.Request) {
 	adminID, exists := reqctx.GetValue(r.Context(), "admin_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
@@ -452,16 +556,11 @@ func (h *NotificationAPIHandlers) GetAdminNotifications(w http.ResponseWriter, r
 
 	notifications, err := h.NotificationService.GetAdminNotifications(adminID.(int), limit, offset)
 	if err != nil {
-		InternalError(w, r, "failed to retrieve notifications")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
 		return
 	}
 
-	RespondData(w, r, map[string]interface{}{
-		"notifications": notifications,
-		"limit":         limit,
-		"offset":        offset,
-		"count":         len(notifications),
-	})
+	RespondData(w, r, route.NotificationList{Notifications: notificationResponses(notifications), Limit: limit, Offset: offset, Count: len(notifications)})
 }
 
 // GetAdminUnreadNotifications returns unread notifications for the authenticated admin
@@ -469,20 +568,17 @@ func (h *NotificationAPIHandlers) GetAdminNotifications(w http.ResponseWriter, r
 func (h *NotificationAPIHandlers) GetAdminUnreadNotifications(w http.ResponseWriter, r *http.Request) {
 	adminID, exists := reqctx.GetValue(r.Context(), "admin_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	notifications, err := h.NotificationService.GetAdminUnreadNotifications(adminID.(int))
 	if err != nil {
-		InternalError(w, r, "failed to retrieve unread notifications")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
 		return
 	}
 
-	RespondData(w, r, map[string]interface{}{
-		"notifications": notifications,
-		"count":         len(notifications),
-	})
+	RespondData(w, r, route.NotificationList{Notifications: notificationResponses(notifications), Count: len(notifications)})
 }
 
 // GetAdminUnreadCount returns the count of unread notifications
@@ -490,19 +586,17 @@ func (h *NotificationAPIHandlers) GetAdminUnreadNotifications(w http.ResponseWri
 func (h *NotificationAPIHandlers) GetAdminUnreadCount(w http.ResponseWriter, r *http.Request) {
 	adminID, exists := reqctx.GetValue(r.Context(), "admin_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	count, err := h.NotificationService.GetAdminUnreadCount(adminID.(int))
 	if err != nil {
-		InternalError(w, r, "failed to get unread count")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_get_unread_count"))
 		return
 	}
 
-	RespondData(w, r, map[string]interface{}{
-		"count": count,
-	})
+	RespondData(w, r, route.NotificationCount{Count: count})
 }
 
 // GetAdminNotificationStats returns notification statistics
@@ -510,17 +604,17 @@ func (h *NotificationAPIHandlers) GetAdminUnreadCount(w http.ResponseWriter, r *
 func (h *NotificationAPIHandlers) GetAdminNotificationStats(w http.ResponseWriter, r *http.Request) {
 	adminID, exists := reqctx.GetValue(r.Context(), "admin_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	stats, err := h.NotificationService.GetAdminStatistics(adminID.(int))
 	if err != nil {
-		InternalError(w, r, "failed to get statistics")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
 		return
 	}
 
-	RespondData(w, r, stats)
+	RespondData(w, r, notificationStatisticsResponse(stats))
 }
 
 // MarkAdminNotificationRead marks a notification as read
@@ -528,25 +622,48 @@ func (h *NotificationAPIHandlers) GetAdminNotificationStats(w http.ResponseWrite
 func (h *NotificationAPIHandlers) MarkAdminNotificationRead(w http.ResponseWriter, r *http.Request) {
 	adminID, exists := reqctx.GetValue(r.Context(), "admin_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	notificationID := notificationIDFromRequest(r)
 	if notificationID == "" {
-		BadRequest(w, r, "notification ID required")
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
 		return
 	}
 
 	err := h.NotificationService.MarkAdminNotificationAsRead(notificationID, adminID.(int))
 	if err != nil {
-		NotFound(w, r, "notification not found or access denied")
+		NotFound(w, r, Translate(r, "errors.notifications.core.notification_not_found"))
 		return
 	}
 
-	RespondSuccess(w, r, "notification marked as read", map[string]interface{}{
-		"id": notificationID,
-	})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
+}
+
+// MarkAdminNotificationReadForm handles the no-JavaScript admin notification action.
+func (h *NotificationAPIHandlers) MarkAdminNotificationReadForm(w http.ResponseWriter, r *http.Request) {
+	redirectTo := adminNotificationFormRedirectTarget(r, "")
+	if err := r.ParseForm(); err != nil {
+		SetFlash(w, r, "error", "flash.notification_mark_read_failed")
+		http.Redirect(w, r, redirectTo, http.StatusSeeOther)
+		return
+	}
+	redirectTo = adminNotificationFormRedirectTarget(r, r.PostForm.Get("redirect_to"))
+	adminID := AdminID(r)
+	notificationID := chi.URLParam(r, "notification_id")
+	if adminID <= 0 || notificationID == "" || h.NotificationService == nil {
+		SetFlash(w, r, "error", "flash.notification_mark_read_failed")
+		http.Redirect(w, r, adminNotificationFormRedirectTarget(r, ""), http.StatusSeeOther)
+		return
+	}
+	if err := h.NotificationService.MarkAdminNotificationAsRead(notificationID, int(adminID)); err != nil {
+		SetFlash(w, r, "error", "flash.notification_mark_read_failed")
+		http.Redirect(w, r, adminNotificationFormRedirectTarget(r, ""), http.StatusSeeOther)
+		return
+	}
+	SetFlash(w, r, "success", "flash.notification_marked_read")
+	http.Redirect(w, r, redirectTo, http.StatusSeeOther)
 }
 
 // MarkAllAdminNotificationsRead marks all notifications as read
@@ -554,30 +671,68 @@ func (h *NotificationAPIHandlers) MarkAdminNotificationRead(w http.ResponseWrite
 func (h *NotificationAPIHandlers) MarkAllAdminNotificationsRead(w http.ResponseWriter, r *http.Request) {
 	adminID, exists := reqctx.GetValue(r.Context(), "admin_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	err := h.NotificationService.MarkAllAdminNotificationsAsRead(adminID.(int))
 	if err != nil {
-		InternalError(w, r, "failed to mark notifications as read")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_mark_notifications_as_read"))
 		return
 	}
 
-	RespondSuccess(w, r, "all notifications marked as read")
+	RespondData(w, r, route.NotificationMessageResponse{Message: "all notifications marked as read"})
+}
+
+// MarkAllAdminNotificationsReadForm handles the no-JavaScript admin form.
+func (h *NotificationAPIHandlers) MarkAllAdminNotificationsReadForm(w http.ResponseWriter, r *http.Request) {
+	redirectTo := adminNotificationFormRedirectTarget(r, "")
+	if err := r.ParseForm(); err != nil {
+		SetFlash(w, r, "error", "flash.notifications_mark_read_failed")
+		http.Redirect(w, r, redirectTo, http.StatusSeeOther)
+		return
+	}
+	adminID := AdminID(r)
+	if adminID <= 0 || h.NotificationService == nil {
+		SetFlash(w, r, "error", "flash.notifications_mark_read_failed")
+		http.Redirect(w, r, redirectTo, http.StatusSeeOther)
+		return
+	}
+	if err := h.NotificationService.MarkAllAdminNotificationsAsRead(int(adminID)); err != nil {
+		SetFlash(w, r, "error", "flash.notifications_mark_read_failed")
+		http.Redirect(w, r, redirectTo, http.StatusSeeOther)
+		return
+	}
+	SetFlash(w, r, "success", "flash.notifications_marked_read")
+	http.Redirect(w, r, redirectTo, http.StatusSeeOther)
+}
+
+func adminNotificationFormRedirectTarget(r *http.Request, candidate string) string {
+	if safeCandidate := util.SafeRedirectPath(candidate); safeCandidate != "" {
+		return safeCandidate
+	}
+	fallbackPage := "/"
+	if username := AdminUsername(r); username != "" {
+		fallbackPage = "/" + url.PathEscape(username) + "/notifications"
+	}
+	fallback := adminPagePath(r, fallbackPage)
+	if safeFallback := util.SafeRedirectPath(fallback); safeFallback != "" {
+		return safeFallback
+	}
+	return "/"
 }
 
 func (h *NotificationAPIHandlers) ClearAdminNotificationsAPI(w http.ResponseWriter, r *http.Request) {
 	adminID, exists := reqctx.GetValue(r.Context(), "admin_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	if err := h.NotificationService.DeleteAllAdminNotifications(adminID.(int)); err != nil {
-		InternalError(w, r, "failed to clear notifications")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_delete_notification"))
 		return
 	}
-	RespondSuccess(w, r, "notifications cleared")
+	RespondData(w, r, route.NotificationMessageResponse{Message: "notifications cleared"})
 }
 
 // DismissAdminNotification dismisses a notification
@@ -585,25 +740,23 @@ func (h *NotificationAPIHandlers) ClearAdminNotificationsAPI(w http.ResponseWrit
 func (h *NotificationAPIHandlers) DismissAdminNotification(w http.ResponseWriter, r *http.Request) {
 	adminID, exists := reqctx.GetValue(r.Context(), "admin_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	notificationID := notificationIDFromRequest(r)
 	if notificationID == "" {
-		BadRequest(w, r, "notification ID required")
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
 		return
 	}
 
 	err := h.NotificationService.DismissAdminNotification(notificationID, adminID.(int))
 	if err != nil {
-		NotFound(w, r, "notification not found or access denied")
+		NotFound(w, r, Translate(r, "errors.notifications.core.notification_not_found"))
 		return
 	}
 
-	RespondSuccess(w, r, "notification dismissed", map[string]interface{}{
-		"id": notificationID,
-	})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 // DeleteAdminNotification deletes a notification
@@ -611,44 +764,42 @@ func (h *NotificationAPIHandlers) DismissAdminNotification(w http.ResponseWriter
 func (h *NotificationAPIHandlers) DeleteAdminNotification(w http.ResponseWriter, r *http.Request) {
 	adminID, exists := reqctx.GetValue(r.Context(), "admin_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	notificationID := notificationIDFromRequest(r)
 	if notificationID == "" {
-		BadRequest(w, r, "notification ID required")
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
 		return
 	}
 
 	err := h.NotificationService.DeleteAdminNotification(notificationID, adminID.(int))
 	if err != nil {
-		NotFound(w, r, "notification not found or access denied")
+		NotFound(w, r, Translate(r, "errors.notifications.core.notification_not_found"))
 		return
 	}
 
-	RespondSuccess(w, r, "notification deleted", map[string]interface{}{
-		"id": notificationID,
-	})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 func (h *NotificationAPIHandlers) ClearAdminNotificationsForm(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil || !middleware.ValidateCSRFRequest(r) {
-		http.Error(w, "Invalid request", http.StatusForbidden)
+		http.Error(w, Translate(r, "errors.invalid_request"), http.StatusForbidden)
 		return
 	}
 	adminID := AdminID(r)
 	if adminID <= 0 {
-		Unauthorized(w, r, "authentication required")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	if err := h.NotificationService.DeleteAllAdminNotifications(int(adminID)); err != nil {
-		InternalError(w, r, "failed to clear notifications")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_delete_notification"))
 		return
 	}
 	cfg := config.GetGlobalConfig()
 	if cfg == nil {
-		InternalError(w, r, "server configuration unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	target := "/server/" + cfg.GetAdminPath() + "/" + chi.URLParam(r, "admin_username") + "/notifications"
@@ -660,26 +811,26 @@ func (h *NotificationAPIHandlers) ClearAdminNotificationsForm(w http.ResponseWri
 func (h *NotificationAPIHandlers) GetAdminNotificationPreferences(w http.ResponseWriter, r *http.Request) {
 	adminID, exists := reqctx.GetValue(r.Context(), "admin_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	adminIDInt, ok := adminID.(int)
 	if !ok || adminIDInt <= 0 {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 	if h.NotificationService == nil {
-		InternalError(w, r, "notification service is unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 	prefs, err := h.NotificationService.GetAdminEventPreferences(adminIDInt)
 	if err != nil {
-		InternalError(w, r, "failed to get preferences")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
 		return
 	}
 
-	RespondData(w, r, map[string]interface{}{"notifications": prefs})
+	RespondData(w, r, notificationPreferencesResponse(true, prefs))
 }
 
 // UpdateAdminNotificationPreferences updates notification preferences
@@ -687,33 +838,47 @@ func (h *NotificationAPIHandlers) GetAdminNotificationPreferences(w http.Respons
 func (h *NotificationAPIHandlers) UpdateAdminNotificationPreferences(w http.ResponseWriter, r *http.Request) {
 	adminID, exists := reqctx.GetValue(r.Context(), "admin_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	adminIDInt, ok := adminID.(int)
 	if !ok || adminIDInt <= 0 {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
-	var request struct {
-		Notifications *model.NotificationEventPreferences `json:"notifications"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Notifications == nil {
-		BadRequest(w, r, "invalid request body")
+	var request route.NotificationPreferencesPatch
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil || request.Notifications == nil {
+		ValidationFailed(w, r, Translate(r, "errors.common.invalid_request_body"), nil)
 		return
 	}
 	if h.NotificationService == nil {
-		InternalError(w, r, "notification service is unavailable")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
-	err := h.NotificationService.UpdateAdminEventPreferences(adminIDInt, request.Notifications)
+	current, err := h.NotificationService.GetAdminEventPreferences(adminIDInt)
 	if err != nil {
-		InternalError(w, r, "failed to update preferences")
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
 		return
 	}
-
-	RespondSuccess(w, r, "preferences updated successfully")
+	updated, err := mergeNotificationPreferences(true, current, request.Notifications)
+	if err != nil {
+		ValidationFailed(w, r, Translate(r, "errors.invalid_request"), nil)
+		return
+	}
+	err = h.NotificationService.UpdateAdminEventPreferences(adminIDInt, updated)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_mark_notifications_as_read"))
+		return
+	}
+	resolved, err := h.NotificationService.GetAdminEventPreferences(adminIDInt)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
+		return
+	}
+	RespondData(w, r, notificationPreferencesResponse(true, resolved))
 }
 
 // SendTestNotification sends a test notification to the authenticated admin
@@ -721,7 +886,7 @@ func (h *NotificationAPIHandlers) UpdateAdminNotificationPreferences(w http.Resp
 func (h *NotificationAPIHandlers) SendTestNotification(w http.ResponseWriter, r *http.Request) {
 	adminID, exists := reqctx.GetValue(r.Context(), "admin_id")
 	if !exists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
@@ -734,12 +899,12 @@ func (h *NotificationAPIHandlers) SendTestNotification(w http.ResponseWriter, r 
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, r, "invalid request body")
+		BadRequest(w, r, Translate(r, "errors.notifications.channels.invalid_request"))
 		return
 	}
 
 	if req.Type == "" || req.Display == "" || req.Title == "" || req.Message == "" {
-		BadRequest(w, r, "invalid request body")
+		BadRequest(w, r, Translate(r, "errors.notifications.channels.invalid_request"))
 		return
 	}
 
@@ -752,7 +917,7 @@ func (h *NotificationAPIHandlers) SendTestNotification(w http.ResponseWriter, r 
 		model.NotificationTypeSecurity: true,
 	}
 	if !validTypes[req.Type] {
-		BadRequest(w, r, "invalid notification type")
+		BadRequest(w, r, Translate(r, "errors.notifications.channels.invalid_request"))
 		return
 	}
 
@@ -763,7 +928,7 @@ func (h *NotificationAPIHandlers) SendTestNotification(w http.ResponseWriter, r 
 		model.NotificationDisplayCenter: true,
 	}
 	if !validDisplays[req.Display] {
-		BadRequest(w, r, "invalid display type")
+		BadRequest(w, r, Translate(r, "errors.notifications.channels.invalid_request"))
 		return
 	}
 
@@ -777,7 +942,7 @@ func (h *NotificationAPIHandlers) SendTestNotification(w http.ResponseWriter, r 
 		req.Action,
 	)
 	if err != nil {
-		InternalError(w, r, "failed to send test notification")
+		InternalError(w, r, Translate(r, "errors.notifications.channels.test_notification_failed"))
 		return
 	}
 
@@ -796,14 +961,14 @@ func (h *NotificationAPIHandlers) HandleWebSocketConnection(w http.ResponseWrite
 	adminIDRaw, adminExists := reqctx.GetValue(r.Context(), "admin_id")
 
 	if !userExists && !adminExists {
-		Unauthorized(w, r, "unauthorized")
+		Unauthorized(w, r, Translate(r, "errors.notifications.core.unauthorized"))
 		return
 	}
 
 	// Upgrade HTTP connection to WebSocket
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		InternalError(w, r, "failed to upgrade connection")
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
 
@@ -812,7 +977,7 @@ func (h *NotificationAPIHandlers) HandleWebSocketConnection(w http.ResponseWrite
 	if userExists {
 		userIDInt, ok := userIDRaw.(int)
 		if !ok {
-			InternalError(w, r, "invalid user context")
+			InternalError(w, r, Translate(r, "errors.common.internal_error"))
 			return
 		}
 		client = &service.WebSocketClient{
@@ -826,7 +991,7 @@ func (h *NotificationAPIHandlers) HandleWebSocketConnection(w http.ResponseWrite
 	} else {
 		adminIDInt, ok := adminIDRaw.(int)
 		if !ok {
-			InternalError(w, r, "invalid admin context")
+			InternalError(w, r, Translate(r, "errors.common.internal_error"))
 			return
 		}
 		client = &service.WebSocketClient{
@@ -887,56 +1052,4 @@ func (h *NotificationAPIHandlers) GetAdminPreferences(w http.ResponseWriter, r *
 // UpdateAdminPreferences is an alias for UpdateAdminNotificationPreferences
 func (h *NotificationAPIHandlers) UpdateAdminPreferences(w http.ResponseWriter, r *http.Request) {
 	h.UpdateAdminNotificationPreferences(w, r)
-}
-
-// RegisterNotificationAPIRoutes registers all notification API routes
-func RegisterNotificationAPIRoutes(router chi.Router, handlers *NotificationAPIHandlers, userAuth, adminAuth func(http.Handler) http.Handler) {
-	// WebSocket endpoint (must be registered before /api/v1 to avoid conflicts)
-	router.Get("/ws/notifications", handlers.HandleWebSocketConnection)
-
-	// User notification endpoints
-	router.Route("/api/v1/user", func(userAPI chi.Router) {
-		if userAuth != nil {
-			userAPI.Use(userAuth)
-		}
-		userAPI.Route("/notifications", func(notifications chi.Router) {
-			notifications.Get("/", handlers.GetUserNotifications)
-			notifications.Get("/unread", handlers.GetUserUnreadNotifications)
-			notifications.Get("/count", handlers.GetUserUnreadCount)
-			notifications.Get("/stats", handlers.GetUserNotificationStats)
-
-			notifications.Patch("/{id}/read", handlers.MarkUserNotificationRead)
-			notifications.Patch("/read", handlers.MarkAllUserNotificationsRead)
-
-			notifications.Patch("/{id}/dismiss", handlers.DismissUserNotification)
-			notifications.Delete("/{id}", handlers.DeleteUserNotification)
-
-			notifications.Get("/preferences", handlers.GetUserNotificationPreferences)
-			notifications.Patch("/preferences", handlers.UpdateUserNotificationPreferences)
-		})
-	})
-
-	// Admin notification endpoints
-	router.Route("/api/v1/server/administration", func(adminAPI chi.Router) {
-		if adminAuth != nil {
-			adminAPI.Use(adminAuth)
-		}
-		adminAPI.Route("/notifications", func(notifications chi.Router) {
-			notifications.Get("/", handlers.GetAdminNotifications)
-			notifications.Get("/unread", handlers.GetAdminUnreadNotifications)
-			notifications.Get("/count", handlers.GetAdminUnreadCount)
-			notifications.Get("/stats", handlers.GetAdminNotificationStats)
-
-			notifications.Patch("/{id}/read", handlers.MarkAdminNotificationRead)
-			notifications.Patch("/read", handlers.MarkAllAdminNotificationsRead)
-
-			notifications.Patch("/{id}/dismiss", handlers.DismissAdminNotification)
-			notifications.Delete("/{id}", handlers.DeleteAdminNotification)
-
-			notifications.Get("/preferences", handlers.GetAdminNotificationPreferences)
-			notifications.Patch("/preferences", handlers.UpdateAdminNotificationPreferences)
-
-			notifications.Post("/send", handlers.SendTestNotification)
-		})
-	})
 }

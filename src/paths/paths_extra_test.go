@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/privilege"
 )
 
 // TestInitializeAndGetInstance verifies Initialize populates the global
@@ -214,7 +216,7 @@ func TestEnsureAllDirectories(t *testing.T) {
 		ConfigDir:    filepath.Join(base, "config"),
 		LogDir:       filepath.Join(base, "log"),
 		CacheDir:     filepath.Join(base, "cache"),
-		TempDir:      filepath.Join(base, "tmp"),
+		TempDir:      filepath.Join(base, privilege.InternalOrg, privilege.InternalName),
 		IsPrivileged: false,
 	}
 	p.initializeSubdirectories()
@@ -238,6 +240,9 @@ func TestEnsureAllDirectories(t *testing.T) {
 		}
 		if !info.IsDir() {
 			t.Errorf("expected %q to be a directory", dir)
+		}
+		if dir == p.TempDir && info.Mode().Perm() != 0o700 {
+			t.Errorf("project temp root mode = %04o, want 0700", info.Mode().Perm())
 		}
 	}
 }

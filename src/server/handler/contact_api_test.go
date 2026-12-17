@@ -63,11 +63,18 @@ func TestGetContactFormAPIDescribesTheForm(t *testing.T) {
 		t.Fatal("the contact API must not expose any recipient other than the abuse address")
 	}
 
+	var envelope struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode envelope: %v\n%s", err, w.Body.String())
+	}
 	var body struct {
 		Fields []struct {
-			Name      string `json:"name"`
-			Required  bool   `json:"required"`
-			MaxLength *int   `json:"max_length"`
+			Name      string   `json:"name"`
+			Required  bool     `json:"required"`
+			MaxLength *int     `json:"max_length"`
+			Options   []string `json:"options"`
 		} `json:"fields"`
 		Types       []string               `json:"types"`
 		Captcha     map[string]interface{} `json:"captcha"`
@@ -75,11 +82,16 @@ func TestGetContactFormAPIDescribesTheForm(t *testing.T) {
 		AbuseEmail  string                 `json:"abuse_email"`
 		FormToken   string                 `json:"form_token"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+	if err := json.Unmarshal(envelope.Data, &body); err != nil {
 		t.Fatalf("decode: %v\n%s", err, w.Body.String())
 	}
 	if len(body.Fields) != 13 || body.Fields[0].Name != "name" || body.Fields[3].MaxLength == nil || *body.Fields[3].MaxLength != 5000 {
 		t.Errorf("fields = %+v", body.Fields)
+	}
+	for _, field := range body.Fields {
+		if len(field.Options) > 0 {
+			t.Errorf("contact field %q exposed options outside the documented descriptor: %v", field.Name, field.Options)
+		}
 	}
 	if strings.Join(body.Types, ",") != "abuse,dmca,privacy" {
 		t.Errorf("types = %v", body.Types)

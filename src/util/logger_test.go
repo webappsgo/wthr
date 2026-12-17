@@ -2,11 +2,15 @@ package util
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/webappsgo/wthr/src/config"
 )
 
 // TestNewLogger verifies the log directory and all standard log files are
@@ -99,6 +103,65 @@ func TestLogger_WriteMethods(t *testing.T) {
 	}
 }
 
+func TestLogger_RuntimeConsoleSilence(t *testing.T) {
+	t.Setenv("MODE", "development")
+	stdoutRead, stdoutWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderrRead, stderrWrite, err := os.Pipe()
+	if err != nil {
+		_ = stdoutRead.Close()
+		_ = stdoutWrite.Close()
+		t.Fatal(err)
+	}
+	previousStdout, previousStderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = stdoutWrite, stderrWrite
+	defer func() {
+		os.Stdout, os.Stderr = previousStdout, previousStderr
+		_ = stdoutRead.Close()
+		_ = stderrRead.Close()
+	}()
+
+	logDir := filepath.Join(t.TempDir(), "logs")
+	logger, err := NewLogger(logDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger.Info("routine info")
+	logger.Server("routine server event")
+	logger.Debug("routine debug event")
+	logger.Access("127.0.0.1", "", "GET", "/", "HTTP/1.1", 200, 0, "", "")
+	logger.Warn("visible warning")
+	logger.Error("visible error")
+	_ = stdoutWrite.Close()
+	_ = stderrWrite.Close()
+	os.Stdout, os.Stderr = previousStdout, previousStderr
+	stdout, err := io.ReadAll(stdoutRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr, err := io.ReadAll(stderrRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stdout) != 0 {
+		t.Errorf("routine log events reached stdout: %q", stdout)
+	}
+	if !strings.Contains(string(stderr), "visible warning") || !strings.Contains(string(stderr), "visible error") {
+		t.Errorf("warning/error conditions were not written to stderr: %q", stderr)
+	}
+	for file, want := range map[string]string{
+		"server.log": "routine info",
+		"debug.log":  "routine debug event",
+		"access.log": "127.0.0.1",
+	} {
+		if contents := readLogFile(t, logDir, file); !strings.Contains(contents, want) {
+			t.Errorf("%s missing routine event %q: %q", file, want, contents)
+		}
+	}
+}
+
 // TestLogger_Access verifies Apache Combined Log Format and the "-"
 // defaults for empty user/referer/userAgent.
 func TestLogger_Access(t *testing.T) {
@@ -124,26 +187,58 @@ func TestLogger_Access(t *testing.T) {
 	if strings.Count(access, "\"-\"") < 1 && !strings.Contains(access, " - ") {
 		t.Error("access.log does not appear to default empty fields to \"-\"")
 	}
+	if !regexp.MustCompile(`"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"`).MatchString(access) {
+		t.Errorf("access.log does not include a UUID request ID: %q", access)
+	}
 }
 
 // TestLogger_Security verifies the fail2ban-style security log entry.
 func TestLogger_Security(t *testing.T) {
 	logDir := filepath.Join(t.TempDir(), "logs")
+	configDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("log:\n  security:\n    type: fail2ban\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONFIG_DIR", configDir)
 	t.Setenv("MODE", "production")
 	logger, err := NewLogger(logDir)
 	if err != nil {
 		t.Fatalf("NewLogger: %v", err)
 	}
-	logger.Security("5.6.7.8", "failed_login", "bad password")
+	logger.Security("5.6.7.8", "failed_login", "admin")
 	sec := readLogFile(t, logDir, "security.log")
-	if !strings.Contains(sec, "5.6.7.8") {
-		t.Error("security.log missing IP")
+	if !strings.Contains(sec, " [security] Failed login attempt from 5.6.7.8 for user admin") {
+		t.Errorf("security.log line=%q, want AI.md Fail2ban line", sec)
 	}
-	if !strings.Contains(sec, "failed_login") {
-		t.Error("security.log missing event")
+}
+
+func TestLoggerConfiguredServerFormatHotReloads(t *testing.T) {
+	configDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("log:\n  server:\n    type: json\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(sec, "bad password") {
-		t.Error("security.log missing details")
+	t.Setenv("CONFIG_DIR", configDir)
+	t.Setenv("MODE", "production")
+	logDir := filepath.Join(t.TempDir(), "logs")
+	logger, err := NewLogger(logDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger.Info("structured event")
+	var entry map[string]any
+	line := strings.TrimSpace(readLogFile(t, logDir, "server.log"))
+	if err := json.Unmarshal([]byte(line), &entry); err != nil {
+		t.Fatalf("server log is not JSON: %v (%s)", err, line)
+	}
+	if entry["msg"] != "structured event" {
+		t.Fatalf("server entry=%v", entry)
+	}
+	if err := config.WriteSetting("log.server.type", "text"); err != nil {
+		t.Fatal(err)
+	}
+	logger.Server("plain event")
+	if !strings.Contains(readLogFile(t, logDir, "server.log"), " [SERVER] plain event") {
+		t.Fatal("updated text format was not applied")
 	}
 }
 
@@ -265,19 +360,8 @@ func TestLogger_RotateLogs(t *testing.T) {
 		t.Errorf("access.log size = %d after rotation, want 0", info.Size())
 	}
 
-	// An archived copy with a date suffix should exist somewhere in logDir.
-	entries, err := os.ReadDir(logDir)
-	if err != nil {
-		t.Fatalf("ReadDir: %v", err)
-	}
-	foundArchive := false
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "access.log.") {
-			foundArchive = true
-		}
-	}
-	if !foundArchive {
-		t.Error("no archived access.log.<date> file found after RotateLogs")
+	if _, err := os.Stat(filepath.Join(logDir, "server.log")); err != nil {
+		t.Errorf("server.log was not retained: %v", err)
 	}
 }
 
@@ -291,7 +375,7 @@ func TestLogger_CleanOldLogs(t *testing.T) {
 		t.Fatalf("NewLogger: %v", err)
 	}
 
-	oldFile := filepath.Join(logDir, "access-old.log")
+	oldFile := filepath.Join(logDir, "access.log.2020-01-01")
 	if err := os.WriteFile(oldFile, []byte("old"), 0644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
@@ -300,7 +384,7 @@ func TestLogger_CleanOldLogs(t *testing.T) {
 		t.Fatalf("Chtimes: %v", err)
 	}
 
-	newFile := filepath.Join(logDir, "access-new.log")
+	newFile := filepath.Join(logDir, "access.log.2099-01-01")
 	if err := os.WriteFile(newFile, []byte("new"), 0644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
@@ -309,11 +393,11 @@ func TestLogger_CleanOldLogs(t *testing.T) {
 		t.Fatalf("cleanOldLogs: %v", err)
 	}
 
-	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
-		t.Errorf("old file still exists after cleanOldLogs: err = %v", err)
+	if _, err := os.Stat(oldFile); err != nil {
+		t.Errorf("old archive was removed despite retention=none: %v", err)
 	}
 	if _, err := os.Stat(newFile); err != nil {
-		t.Errorf("new file was removed, want kept: %v", err)
+		t.Errorf("new archive was removed: %v", err)
 	}
 }
 

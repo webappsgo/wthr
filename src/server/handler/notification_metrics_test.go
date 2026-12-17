@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -24,6 +23,7 @@ func TestNotificationMetricsHandler_GetSummary(t *testing.T) {
 	h := NewNotificationMetricsHandler(service.NewNotificationMetrics(storeForDB(db)))
 
 	r := httptest.NewRequest(http.MethodGet, "/api/admin/metrics/notifications/summary", nil)
+	r.Header.Set("Accept", "application/json")
 	w := httptest.NewRecorder()
 	h.GetSummary(w, r)
 
@@ -32,9 +32,7 @@ func TestNotificationMetricsHandler_GetSummary(t *testing.T) {
 	}
 
 	var summary service.MetricsSummary
-	if err := json.Unmarshal(w.Body.Bytes(), &summary); err != nil {
-		t.Fatalf("failed to decode response body: %v", err)
-	}
+	decodeNotificationResponseData(t, w.Body.Bytes(), &summary)
 	if summary.TotalNotifications != 1 {
 		t.Errorf("expected TotalNotifications 1, got %d", summary.TotalNotifications)
 	}
@@ -55,6 +53,7 @@ func TestNotificationMetricsHandler_GetChannelMetrics(t *testing.T) {
 	h := NewNotificationMetricsHandler(service.NewNotificationMetrics(storeForDB(db)))
 
 	r := httptest.NewRequest(http.MethodGet, "/api/admin/metrics/notifications/channels/sms", nil)
+	r.Header.Set("Accept", "application/json")
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("type", "sms")
 	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
@@ -66,9 +65,7 @@ func TestNotificationMetricsHandler_GetChannelMetrics(t *testing.T) {
 	}
 
 	var metrics service.ChannelMetrics
-	if err := json.Unmarshal(w.Body.Bytes(), &metrics); err != nil {
-		t.Fatalf("failed to decode response body: %v", err)
-	}
+	decodeNotificationResponseData(t, w.Body.Bytes(), &metrics)
 	if metrics.ChannelType != "sms" {
 		t.Errorf("expected ChannelType 'sms', got %q", metrics.ChannelType)
 	}
@@ -89,6 +86,7 @@ func TestNotificationMetricsHandler_GetRecentErrors(t *testing.T) {
 	h := NewNotificationMetricsHandler(service.NewNotificationMetrics(storeForDB(db)))
 
 	r := httptest.NewRequest(http.MethodGet, "/api/admin/metrics/notifications/errors?limit=10", nil)
+	r.Header.Set("Accept", "application/json")
 	w := httptest.NewRecorder()
 	h.GetRecentErrors(w, r)
 
@@ -100,9 +98,7 @@ func TestNotificationMetricsHandler_GetRecentErrors(t *testing.T) {
 		Errors []map[string]interface{} `json:"errors"`
 		Count  int                      `json:"count"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to decode response body: %v", err)
-	}
+	decodeNotificationResponseData(t, w.Body.Bytes(), &resp)
 	if resp.Count != 1 {
 		t.Fatalf("expected count 1, got %d", resp.Count)
 	}
@@ -120,6 +116,7 @@ func TestNotificationMetricsHandler_GetRecentErrors_InvalidLimit(t *testing.T) {
 	h := NewNotificationMetricsHandler(service.NewNotificationMetrics(storeForDB(db)))
 
 	r := httptest.NewRequest(http.MethodGet, "/api/admin/metrics/notifications/errors?limit=not-a-number", nil)
+	r.Header.Set("Accept", "application/json")
 	w := httptest.NewRecorder()
 	h.GetRecentErrors(w, r)
 
@@ -136,6 +133,7 @@ func TestNotificationMetricsHandler_GetHealthStatus(t *testing.T) {
 	h := NewNotificationMetricsHandler(service.NewNotificationMetrics(storeForDB(db)))
 
 	r := httptest.NewRequest(http.MethodGet, "/api/admin/metrics/notifications/health", nil)
+	r.Header.Set("Accept", "application/json")
 	w := httptest.NewRecorder()
 	h.GetHealthStatus(w, r)
 
@@ -144,9 +142,7 @@ func TestNotificationMetricsHandler_GetHealthStatus(t *testing.T) {
 	}
 
 	var status map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil {
-		t.Fatalf("failed to decode response body: %v", err)
-	}
+	decodeNotificationResponseData(t, w.Body.Bytes(), &status)
 	if healthy, ok := status["healthy"].(bool); !ok || !healthy {
 		t.Errorf("expected healthy=true on an empty queue, got %v", status["healthy"])
 	}

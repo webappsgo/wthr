@@ -1,4 +1,4 @@
-// Package cli provides command-line interface per TEMPLATE.md PART 6
+// Package cli provides command-line interface per AI.md requirements
 package cli
 
 import (
@@ -8,7 +8,7 @@ import (
 )
 
 // StatusCommand shows server status, node info, cluster info, Tor status
-// Per TEMPLATE.md PART 6: Works without root privileges
+// Per AI.md requirements: Works without root privileges
 type StatusCommand struct {
 	// Will be populated by main.go when server is running
 	ServerRunning bool
@@ -58,7 +58,7 @@ func (s *StatusCommand) Execute() error {
 	}
 	fmt.Println()
 
-	// Cluster Information (per TEMPLATE.md PART 6)
+	// Cluster Information (per AI.md requirements)
 	fmt.Println(T("cli.status.cluster_heading"))
 	if s.ClusterMode {
 		fmt.Println(T("cli.status.cluster_mode_cluster"))
@@ -72,7 +72,7 @@ func (s *StatusCommand) Execute() error {
 	}
 	fmt.Println()
 
-	// Tor Hidden Service (per TEMPLATE.md PART 6)
+	// Tor Hidden Service (per AI.md requirements)
 	fmt.Println(T("cli.status.tor_heading"))
 	if s.TorEnabled {
 		if s.TorConnected {

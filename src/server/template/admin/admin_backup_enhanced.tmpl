@@ -1,171 +1,213 @@
-{{define "admin/admin_backup_enhanced.tmpl"}}
-{{template "head" .}}
-{{template "admin_header" .}}
-{{- $lang := "en" -}}
-{{- if .lang}}{{$lang = .lang}}{{end -}}
-    <div class="content-header">
-        <header class="page-header"><h1 class="page-title">💾 {{t $lang "admin.backup.mgmt_title"}}</h1></header>
+{{define "content"}}
+{{- $lang := .lang -}}
+{{- $ap := .admin_path -}}
+<header class="page-header">
+  <h1 class="page-title">{{t $lang "admin.backup.mgmt_title"}}</h1>
+  <p class="page-lead">{{t $lang "admin.backup.intro"}}</p>
+</header>
+
+{{if .flash}}
+<p class="alert alert-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</p>
+{{end}}
+
+{{if .restore_in_progress}}
+<section class="section-card" aria-labelledby="backup-restoring-heading" role="status">
+  <h2 id="backup-restoring-heading">{{t $lang "admin.backup.msg_restoring"}}</h2>
+  <p>{{t $lang "admin.backup.restore_while_serving"}}</p>
+</section>
+{{end}}
+
+{{if not (index .settings "backup.encryption.enabled")}}
+<section class="section-card" aria-labelledby="backup-encryption-warning-heading">
+  <h2 id="backup-encryption-warning-heading">{{t $lang "admin.backup.encryption_warning_heading"}}</h2>
+  <p class="alert alert-warning" role="status">{{t $lang "admin.backup.unencrypted_warning"}}</p>
+</section>
+{{end}}
+
+<section class="section-card" aria-labelledby="backup-settings-heading">
+  <h2 id="backup-settings-heading">{{t $lang "admin.backup.settings_heading"}}</h2>
+  {{if .backup_settings_error}}
+  <p class="alert alert-error" role="alert">{{t $lang "admin.backup.msg_load_failed"}}</p>
+  {{else}}
+  <form method="post" action="{{path (printf "%s/backup/settings" $ap)}}">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <div class="form-grid">
+      <div class="form-group">
+        <label class="form-group-label" for="backup-enabled">
+          <input type="hidden" name="backup.enabled" value="false">
+          <input class="input" id="backup-enabled" type="checkbox" name="backup.enabled" value="true"{{if index .settings "backup.enabled"}} checked{{end}}>
+          {{t $lang "admin.backup.enable_daily_label"}}
+        </label>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="backup-hourly-enabled">
+          <input type="hidden" name="backup.hourly_enabled" value="false">
+          <input class="input" id="backup-hourly-enabled" type="checkbox" name="backup.hourly_enabled" value="true"{{if index .settings "backup.hourly_enabled"}} checked{{end}}>
+          {{t $lang "admin.backup.enable_hourly_label"}}
+        </label>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="backup-schedule">{{t $lang "admin.backup.daily_schedule_label"}}</label>
+        <input class="input" id="backup-schedule" type="text" name="backup.schedule" value="{{index .settings "backup.schedule"}}" required autocomplete="off" spellcheck="false">
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="backup-max-backups">{{t $lang "admin.backup.max_backups_label"}}</label>
+        <input class="input" id="backup-max-backups" type="number" name="backup.retention.max_backups" value="{{index .settings "backup.retention.max_backups"}}" min="1" max="365" step="1" required>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="backup-keep-weekly">{{t $lang "admin.backup.keep_weekly_label"}}</label>
+        <input class="input" id="backup-keep-weekly" type="number" name="backup.retention.keep_weekly" value="{{index .settings "backup.retention.keep_weekly"}}" min="0" max="52" step="1" required>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="backup-keep-monthly">{{t $lang "admin.backup.keep_monthly_label"}}</label>
+        <input class="input" id="backup-keep-monthly" type="number" name="backup.retention.keep_monthly" value="{{index .settings "backup.retention.keep_monthly"}}" min="0" max="12" step="1" required>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="backup-keep-yearly">{{t $lang "admin.backup.keep_yearly_label"}}</label>
+        <input class="input" id="backup-keep-yearly" type="number" name="backup.retention.keep_yearly" value="{{index .settings "backup.retention.keep_yearly"}}" min="0" max="10" step="1" required>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="backup-max-total-size">{{t $lang "admin.backup.max_total_size_label"}}</label>
+        <input class="input" id="backup-max-total-size" type="text" name="backup.retention.max_total_size" value="{{index .settings "backup.retention.max_total_size"}}" required autocomplete="off">
+      </div>
     </div>
+    <button class="btn btn-primary" type="submit">{{t $lang "admin.backup.save_settings_action"}}</button>
+  </form>
+  {{end}}
+</section>
 
-    <div class="admin-page-container admin-page-container--wide">
-        <p class="text-muted">{{t $lang "admin.backup.intro"}}</p>
-
-        {{if .flash}}
-        <div class="admin-alert admin-alert-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</div>
-        {{end}}
-
-        {{if not .backup_encryption_configured}}
-        <div class="admin-alert admin-alert-warning" role="alert">{{t $lang "admin.backup.unencrypted_warning"}}</div>
-        {{end}}
-
-        {{if .backup_encryption_required}}
-        <dialog open class="modal" aria-labelledby="backup-encryption-heading">
-            <p class="admin-alert admin-alert-warning" role="alert">{{t $lang "admin.backup.compliance_required"}}</p>
-        {{end}}
-        <section class="section-card" aria-labelledby="backup-encryption-heading">
-            <h2 id="backup-encryption-heading">{{t $lang "admin.backup.encryption_heading"}}</h2>
-            <p>{{t $lang "admin.backup.encryption_help"}}</p>
-            <form method="post" action="{{.admin_path}}/backup/encryption">
-                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-                <div class="form-group">
-                    <label for="scheduledBackupPassword" class="form-group-label">{{t $lang "admin.backup.password_label"}}</label>
-                    <input type="password" id="scheduledBackupPassword" name="password" autocomplete="new-password" required class="input">
-                </div>
-                <div class="form-group">
-                    <label for="scheduledBackupPasswordConfirm" class="form-group-label">{{t $lang "setup.security_confirm_backup_password_label"}}</label>
-                    <input type="password" id="scheduledBackupPasswordConfirm" name="password_confirm" autocomplete="new-password" required class="input">
-                </div>
-                <button type="submit" class="btn btn-primary">{{t $lang "admin.backup.encryption_save_action"}}</button>
-            </form>
-        </section>
-        {{if .backup_encryption_required}}</dialog>{{end}}
-
-        <div class="admin-alert admin-alert-success" id="successAlert" role="status" aria-live="polite" hidden></div>
-        <div class="admin-alert admin-alert-error" id="errorAlert" role="alert" aria-live="assertive" hidden></div>
-
-        <!-- Statistics -->
-        <div class="stats-grid">
-            <div class="stat-box">
-                <div class="stat-value" id="totalBackups">0</div>
-                <div class="stat-label">{{t $lang "admin.backup.stat_total_backups"}}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-value" id="totalSize">0 B</div>
-                <div class="stat-label">{{t $lang "admin.backup.stat_total_size"}}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-value" id="lastBackup">-</div>
-                <div class="stat-label">{{t $lang "admin.backup.stat_last_backup"}}</div>
-            </div>
-            <div class="stat-box">
-                <div class="stat-value" id="nextBackup">-</div>
-                <div class="stat-label">{{t $lang "admin.backup.stat_next_scheduled"}}</div>
-            </div>
-        </div>
-
-        <div class="grid">
-            <!-- Create Backup -->
-            <div class="card">
-                <h2>➕ {{t $lang "admin.backup.create_backup_heading"}}</h2>
-                <form id="createForm" method="post" action="{{.admin_path}}/backup/create">
-                    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-
-                    <div class="form-group">
-                        <label for="backupPassword" class="form-group-label">{{t $lang "admin.backup.password_label"}}</label>
-                        <input type="password" id="backupPassword" name="password" autocomplete="new-password" class="input">
-                        <small class="form-group-help">{{t $lang "admin.backup.password_hint"}}</small>
-                    </div>
-
-                    <div class="form-group">
-                        <label class="form-group-label">
-                            <input type="checkbox" id="includeSSL" name="include_ssl" value="true" class="input">
-                            {{t $lang "admin.backup.include_ssl_label"}}
-                        </label>
-                    </div>
-
-                    <div class="form-group">
-                        <label class="form-group-label">
-                            <input type="checkbox" id="includeData" name="include_data" value="true" class="input">
-                            {{t $lang "admin.backup.include_data_label"}}
-                        </label>
-                    </div>
-
-                    <button type="submit" class="btn btn-success" id="createBtn">
-                        💾 {{t $lang "admin.backup.create_action"}}
-                    </button>
-                </form>
-            </div>
-
-            <!-- Automated Backups -->
-            <div class="card">
-                <h2>⏰ {{t $lang "admin.backup.automated_heading"}}</h2>
-                <form id="scheduleForm" method="post" action="{{.admin_path}}/backup/schedule">
-                    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-                    <div class="form-group">
-                        <label class="form-group-label">
-                            <input type="checkbox" id="autoBackup" name="enabled" value="true" checked class="input">
-                            {{t $lang "admin.backup.enable_auto_label"}}
-                        </label>
-                    </div>
-
-                    <div class="form-group">
-                        <label for="interval" class="form-group-label">{{t $lang "admin.backup.interval_label"}}</label>
-                        <input type="number" id="interval" name="interval" value="6" min="1" max="168" class="input">
-                        <small class="form-group-help">{{t $lang "admin.backup.interval_hint"}}</small>
-                    </div>
-
-                    <div class="form-group">
-                        <label for="retention" class="form-group-label">{{t $lang "admin.backup.retention_label"}}</label>
-                        <input type="number" id="retention" name="retention" value="30" min="1" max="3650" class="input">
-                        <small class="form-group-help">{{t $lang "admin.backup.retention_hint"}}</small>
-                    </div>
-
-                    <fieldset>
-                        <legend>{{t $lang "admin.backup.restore_limits"}}</legend>
-                        <label for="restoreMaxArchiveSize">{{t $lang "admin.backup.limit_archive_size"}}</label>
-                        <input id="restoreMaxArchiveSize" type="text" value="1G" autocomplete="off">
-                        <label for="restoreMaxExpandedSize">{{t $lang "admin.backup.limit_expanded_size"}}</label>
-                        <input id="restoreMaxExpandedSize" type="text" value="4G" autocomplete="off">
-                        <label for="restoreMaxFiles">{{t $lang "admin.backup.limit_entries"}}</label>
-                        <input id="restoreMaxFiles" type="number" min="1" max="1000000" value="10000">
-                        <label for="restoreMaxFileSize">{{t $lang "admin.backup.limit_file_size"}}</label>
-                        <input id="restoreMaxFileSize" type="text" value="512M" autocomplete="off">
-                        <label for="restoreMaxRatio">{{t $lang "admin.backup.limit_ratio"}}</label>
-                        <input id="restoreMaxRatio" type="number" min="1" max="10000" value="100">
-                    </fieldset>
-
-                    <button type="submit" class="btn btn-primary" id="scheduleBtn">💾 {{t $lang "admin.backup.save_schedule_action"}}</button>
-                </form>
-            </div>
-        </div>
-
-        <!-- Backup List -->
-        <div class="card mt-3">
-            <h2>📋 {{t $lang "admin.backup.history_heading"}}</h2>
-            {{if .backup_files}}
-            <div class="table-wrapper">
-                <table class="data-table">
-                    <thead><tr><th scope="col">{{t $lang "admin.backup.history_heading"}}</th><th scope="col">{{t $lang "admin.backup.limit_archive_size"}}</th><th scope="col">{{t $lang "admin.backup.password_label"}}</th></tr></thead>
-                    <tbody>{{range .backup_files}}<tr><td><a class="admin-action-link" href="{{$.admin_path}}/backup/{{.Filename}}/download">{{.Filename}}</a></td><td>{{.Size}}</td><td>{{.Created}}</td></tr>{{end}}</tbody>
-                </table>
-            </div>
-            {{else}}
-            <p class="text-center text-muted">{{t $lang "admin.backup.empty_message"}}</p>
-            {{end}}
-        </div>
-
-        <div class="card mt-3">
-            <h2>{{t $lang "admin.backup.restore_action"}}</h2>
-            <form method="post" action="{{.admin_path}}/backup/restore" enctype="multipart/form-data">
-                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-                <div class="form-group"><label for="restoreFile" class="form-group-label">{{t $lang "admin.backup.history_heading"}}</label><input type="file" id="restoreFile" name="backup" accept=".tar.gz,.enc" required class="input"></div>
-                <div class="form-group"><label for="restorePassword" class="form-group-label">{{t $lang "admin.backup.password_label"}}</label><input type="password" id="restorePassword" name="password" autocomplete="current-password" class="input"></div>
-                <button class="btn btn-warning" type="submit">{{t $lang "admin.backup.restore_action"}}</button>
-            </form>
-        </div>
+<section class="section-card" aria-labelledby="backup-password-heading">
+  <h2 id="backup-password-heading">{{t $lang "admin.backup.encryption_heading"}}</h2>
+  <p>{{if index .settings "backup.encryption.enabled"}}{{t $lang "admin.backup.password_status_enabled"}}{{else}}{{t $lang "admin.backup.password_status_disabled"}}{{end}}</p>
+  {{if .backup_encryption_required}}
+  <p class="alert alert-warning" role="alert">{{t $lang "admin.backup.compliance_required"}}</p>
+  {{end}}
+  <p>{{t $lang "admin.backup.encryption_help"}}</p>
+  <form method="post" action="{{path (printf "%s/backup/password" $ap)}}">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <div class="form-group">
+      <label class="form-group-label" for="backup-current-password">{{t $lang "admin.backup.current_password_label"}}</label>
+      <input class="input" id="backup-current-password" type="password" name="current_password" autocomplete="current-password" required>
     </div>
+    <div class="form-group">
+      <label class="form-group-label" for="backup-new-password">{{t $lang "admin.backup.password_label"}}</label>
+      <input class="input" id="backup-new-password" type="password" name="password" autocomplete="new-password" required>
+    </div>
+    <div class="form-group">
+      <label class="form-group-label" for="backup-confirm-password">{{t $lang "admin.backup.password_confirm_label"}}</label>
+      <input class="input" id="backup-confirm-password" type="password" name="confirm_password" autocomplete="new-password" required>
+    </div>
+    <button class="btn btn-primary" type="submit">{{t $lang "admin.backup.encryption_save_action"}}</button>
+  </form>
+  {{if index .settings "backup.encryption.enabled"}}
+  <form method="post" action="{{path (printf "%s/backup/password/remove" $ap)}}" class="form-actions">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <div class="form-group">
+      <label class="form-group-label" for="backup-remove-current-password">{{t $lang "admin.backup.current_password_label"}}</label>
+      <input class="input" id="backup-remove-current-password" type="password" name="current_password" autocomplete="current-password" required>
+    </div>
+    <button class="btn btn-danger" type="submit">{{t $lang "admin.backup.password_remove_action"}}</button>
+  </form>
+  {{end}}
+</section>
 
-    <textarea hidden id="admin-backup-data">{"adminApiPath": {{.admin_api_path}}, "text": {"never": {{t $lang "admin.backup.msg_never"}}, "empty": {{t $lang "admin.backup.empty_message"}}, "created": {{t $lang "admin.backup.msg_created"}}, "creating": {{t $lang "admin.backup.msg_creating"}}, "createFailed": {{t $lang "admin.backup.msg_create_failed"}}, "deleteConfirm": {{t $lang "admin.backup.msg_delete_confirm"}}, "deleted": {{t $lang "admin.backup.msg_deleted"}}, "deleteFailed": {{t $lang "admin.backup.msg_delete_failed"}}, "restoreConfirm": {{t $lang "admin.backup.msg_restore_confirm"}}, "restored": {{t $lang "admin.backup.msg_restored"}}, "restoreFailed": {{t $lang "admin.backup.msg_restore_failed"}}, "loadFailed": {{t $lang "admin.backup.msg_load_failed"}}, "scheduleSaved": {{t $lang "admin.backup.msg_schedule_saved"}}, "scheduleFailed": {{t $lang "admin.backup.msg_schedule_failed"}}, "createAction": {{t $lang "admin.backup.create_action"}}, "downloadAction": {{t $lang "admin.backup.download_action"}}, "restoreAction": {{t $lang "admin.backup.restore_action"}}, "deleteAction": {{t $lang "admin.backup.delete_action"}}, "saveScheduleAction": {{t $lang "admin.backup.save_schedule_action"}}, "encryptedYes": {{t $lang "admin.backup.encrypted_yes"}}, "encryptedNo": {{t $lang "admin.backup.encrypted_no"}}}}</textarea>
+<div class="grid">
+  <section class="section-card" aria-labelledby="backup-create-heading">
+    <h2 id="backup-create-heading">{{t $lang "admin.backup.create_backup_heading"}}</h2>
+    <form method="post" action="{{path $ap}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <div class="form-group">
+        <label class="form-group-label" for="backup-create-password">{{t $lang "admin.backup.password_label"}}</label>
+        <input class="input" id="backup-create-password" type="password" name="password" autocomplete="new-password">
+        <small class="form-group-help">{{t $lang "admin.backup.password_hint"}}</small>
+      </div>
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.backup.create_action"}}</button>
+    </form>
+  </section>
 
-{{template "admin_footer" .}}
+  <section class="section-card" aria-labelledby="backup-test-heading">
+    <h2 id="backup-test-heading">{{t $lang "admin.backup.test_heading"}}</h2>
+    <form method="post" action="{{path (printf "%s/backup/test" $ap)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <div class="form-group">
+        <label class="form-group-label" for="backup-test-file">{{t $lang "admin.backup.test_file_label"}}</label>
+        <select class="input" id="backup-test-file" name="backup_file">
+          <option value="">{{t $lang "admin.backup.test_default_set"}}</option>
+          {{range .backup_files}}<option value="{{.Filename}}">{{.Filename}}</option>{{end}}
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="backup-test-password">{{t $lang "admin.backup.password_label"}}</label>
+        <input class="input" id="backup-test-password" type="password" name="password" autocomplete="current-password">
+      </div>
+      <button class="btn btn-secondary" type="submit">{{t $lang "admin.backup.test_action"}}</button>
+    </form>
+  </section>
+</div>
+
+<section class="section-card" aria-labelledby="backup-history-heading">
+  <h2 id="backup-history-heading">{{t $lang "admin.backup.history_heading"}}</h2>
+  {{if .backup_files}}
+  <div class="table-wrapper">
+    <table class="data-table">
+      <caption class="visually-hidden">{{t $lang "admin.backup.history_heading"}}</caption>
+      <thead><tr>
+        <th scope="col">{{t $lang "admin.backup.file_column"}}</th>
+        <th scope="col">{{t $lang "admin.backup.size_column"}}</th>
+        <th scope="col">{{t $lang "admin.backup.created_column"}}</th>
+        <th scope="col">{{t $lang "admin.backup.actions_column"}}</th>
+      </tr></thead>
+      <tbody>
+        {{range $i, $file := .backup_files}}
+        <tr>
+          <td class="long-string">{{$file.Filename}}</td>
+          <td>{{$file.Size}}</td>
+          <td><time datetime="{{call $.timestampRFC3339 $file.Created}}">{{call $.formatTimestamp $file.Created "datetime-zone"}}</time></td>
+          <td>
+            <div class="form-actions">
+
+              <form method="post" action="{{path (printf "%s/backup/%s/delete" $ap (urlquery $file.Filename))}}">
+                <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+                <label class="form-group-label" for="backup-delete-confirm-{{$i}}">{{t $lang "admin.backup.delete_confirm_label"}} {{$file.Filename}}</label>
+                <input class="input" id="backup-delete-confirm-{{$i}}" type="text" name="confirm" required autocomplete="off" spellcheck="false">
+                <button class="btn btn-danger" type="submit">{{t $lang "admin.backup.delete_action"}}</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <p class="empty-state-message">{{t $lang "admin.backup.empty_message"}}</p>
+  {{end}}
+</section>
+
+<section class="section-card" aria-labelledby="backup-restore-heading">
+  <h2 id="backup-restore-heading">{{t $lang "admin.backup.restore_action"}}</h2>
+  <p>{{t $lang "admin.backup.restore_password_help"}}</p>
+  <form method="post" action="{{path (printf "%s/backup/restore" $ap)}}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <div class="form-group">
+      <label class="form-group-label" for="restore-file">{{t $lang "admin.backup.file_column"}}</label>
+      <input class="input" id="restore-file" type="file" name="backup_file" accept=".tar.gz,.tar.gz.enc" required>
+    </div>
+    <div class="form-group">
+      <label class="form-group-label" for="restore-password">{{t $lang "admin.backup.password_label"}}</label>
+      <input class="input" id="restore-password" type="password" name="password" autocomplete="current-password">
+    </div>
+    <div class="form-group">
+      <label class="form-group-label" for="scheduled-backup-password">{{t $lang "admin.backup.scheduled_password_label"}}</label>
+      <input class="input" id="scheduled-backup-password" type="password" name="scheduled_backup_password" autocomplete="new-password">
+      <small class="form-group-help">{{t $lang "admin.backup.scheduled_password_help"}}</small>
+    </div>
+    <div class="form-group">
+      <label class="form-group-label" for="restore-confirm">{{t $lang "admin.backup.restore_confirm_label"}}</label>
+      <input class="input" id="restore-confirm" type="text" name="confirm" required pattern="RESTORE" autocomplete="off" spellcheck="false" aria-describedby="restore-confirm-help">
+      <small class="form-group-help" id="restore-confirm-help">{{t $lang "admin.backup.restore_confirm_help"}}</small>
+    </div>
+    <button class="btn btn-danger" type="submit">{{t $lang "admin.backup.restore_action"}}</button>
+  </form>
+</section>
 {{end}}

@@ -1,5 +1,5 @@
 // Package database provides database connection and query helpers
-// AI.md PART 10: All database queries MUST have timeouts
+// AI.md requirements: All database queries MUST have timeouts
 package database
 
 import (
@@ -17,7 +17,7 @@ import (
 	"github.com/webappsgo/wthr/src/server/metric"
 )
 
-// Query timeout constants per AI.md PART 10
+// Query timeout constants per AI.md requirements
 const (
 	TimeoutSimpleSelect  = 5 * time.Second
 	TimeoutComplexSelect = 15 * time.Second
@@ -27,9 +27,10 @@ const (
 	TimeoutReport        = 2 * time.Minute
 	TimeoutTransaction   = 30 * time.Second
 	TimeoutPing          = 5 * time.Second
+	TimeoutCheckpoint    = 30 * time.Second
 )
 
-// PoolConfig holds connection pool settings per AI.md PART 10
+// PoolConfig holds connection pool settings per AI.md requirements
 type PoolConfig struct {
 	MaxOpen     int
 	MaxIdle     int
@@ -38,7 +39,7 @@ type PoolConfig struct {
 }
 
 // DefaultPoolConfig returns pool settings for small deployment
-// AI.md PART 10: Small (1-2 nodes) = 25 open, 5 idle
+// AI.md requirements: Small (1-2 nodes) = 25 open, 5 idle
 func DefaultPoolConfig() PoolConfig {
 	return PoolConfig{
 		MaxOpen:     25,
@@ -49,7 +50,7 @@ func DefaultPoolConfig() PoolConfig {
 }
 
 // DevPoolConfig returns pool settings for development
-// AI.md PART 10: Development = 5 open, 2 idle
+// AI.md requirements: Development = 5 open, 2 idle
 func DevPoolConfig() PoolConfig {
 	return PoolConfig{
 		MaxOpen:     5,
@@ -197,7 +198,7 @@ func WithTimeout(timeout time.Duration) (context.Context, context.CancelFunc) {
 }
 
 // HandleQueryError returns appropriate error message based on error type
-// AI.md PART 10: Proper error handling for timeouts
+// AI.md requirements: Proper error handling for timeouts
 func HandleQueryError(err error) error {
 	if err == nil {
 		return nil
@@ -216,7 +217,7 @@ func HandleQueryError(err error) error {
 }
 
 // WithTransaction executes a function within a transaction with timeout
-// AI.md PART 10: Transaction timeout = 30 seconds. On SQLite, the callback is
+// AI.md requirements: Transaction timeout = 30 seconds. On SQLite, the callback is
 // invoked at most once because it may perform non-database side effects.
 func WithTransaction(ctx context.Context, db interface{}, fn func(*sql.Tx) error) error {
 	ctx, cancel := context.WithTimeout(ctx, TimeoutTransaction)

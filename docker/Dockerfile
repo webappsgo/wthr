@@ -8,7 +8,8 @@ ARG VERSION=dev
 ARG BUILD_DATE
 ARG BUILD_EPOCH
 ARG COMMIT_ID
-ARG PROJECT_TMP_DIR=/tmp/webappsgo/wthr
+ARG PROJECT_ORG
+ARG INTERNAL_NAME
 # Optional: set via --build-arg OFFICIAL_SITE=... (empty by default)
 ARG OFFICIAL_SITE
 
@@ -21,8 +22,11 @@ RUN go mod download
 # Copy source and build
 COPY . .
 RUN set -eu; \
+    : "${PROJECT_ORG:?PROJECT_ORG build arg is required}"; \
+    : "${INTERNAL_NAME:?INTERNAL_NAME build arg is required}"; \
+    PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}"; \
     mkdir -p "${PROJECT_TMP_DIR}/runs"; \
-    API_RUN="$(mktemp -d "${PROJECT_TMP_DIR}/runs/wthr-docker-XXXXXX")"; \
+    API_RUN="$(mktemp -d "${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-docker-XXXXXX")"; \
     trap 'rm -r -- "$API_RUN"' EXIT; \
     mkdir -m 0700 "${API_RUN}/generated-api"; \
     go run ./src/swagger/generate --output-dir "${API_RUN}/generated-api"; \
@@ -97,7 +101,7 @@ EXPOSE 80
 STOPSIGNAL SIGRTMIN+3
 
 # Health check
-HEALTHCHECK --start-period=90s --interval=10s --timeout=5s --retries=3 \
+HEALTHCHECK --start-period=10m --interval=5m --timeout=15s --retries=3 \
     CMD /usr/local/bin/wthr --status || exit 1
 
 # Use tini as init with signal propagation

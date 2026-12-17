@@ -1,5 +1,5 @@
 // Package middleware provides HTTP middleware for security and request processing
-// per AI.md PART 5: Path Normalization & Validation
+// per AI.md requirements: Path Normalization & Validation
 package middleware
 
 import (
@@ -15,10 +15,10 @@ import (
 
 // TextRequestKey records in the request context that the client asked for a
 // plain-text response using the .txt extension, the highest-priority signal
-// in the AI.md PART 14 content-negotiation chain.
+// in the AI.md requirements content-negotiation chain.
 const TextRequestKey = "text_request"
 
-// Path security errors per AI.md PART 5
+// Path security errors per AI.md requirements
 var (
 	ErrPathTraversal = errors.New("path traversal attempt detected")
 	ErrInvalidPath   = errors.New("invalid path characters")
@@ -28,7 +28,7 @@ var (
 	validPathSegment = regexp.MustCompile(`^[a-z0-9_-]+$`)
 )
 
-// normalizePath cleans a path for safe use per AI.md PART 5
+// normalizePath cleans a path for safe use per AI.md requirements
 // - Strips leading/trailing slashes
 // - Collapses multiple slashes (// → /)
 // - Removes path traversal (.., .)
@@ -53,7 +53,7 @@ func normalizePath(input string) string {
 	return cleaned
 }
 
-// validatePathSegment checks a single path segment per AI.md PART 5
+// validatePathSegment checks a single path segment per AI.md requirements
 func validatePathSegment(segment string) error {
 	if segment == "" {
 		return ErrInvalidPath
@@ -70,7 +70,7 @@ func validatePathSegment(segment string) error {
 	return nil
 }
 
-// validatePath checks an entire path per AI.md PART 5
+// validatePath checks an entire path per AI.md requirements
 // Validates total length, traversal attempts, and each path segment
 func validatePath(p string) error {
 	if len(p) > 2048 {
@@ -82,7 +82,7 @@ func validatePath(p string) error {
 		return ErrPathTraversal
 	}
 
-	// Validate each path segment per AI.md PART 5
+	// Validate each path segment per AI.md requirements
 	normalized := strings.Trim(p, "/")
 	if normalized == "" {
 		return nil
@@ -98,7 +98,7 @@ func validatePath(p string) error {
 	return nil
 }
 
-// SafePath normalizes and validates - returns error if invalid per AI.md PART 5
+// SafePath normalizes and validates - returns error if invalid per AI.md requirements
 func SafePath(input string) (string, error) {
 	if err := validatePath(input); err != nil {
 		return "", err
@@ -106,7 +106,7 @@ func SafePath(input string) (string, error) {
 	return normalizePath(input), nil
 }
 
-// SafeFilePath ensures path stays within base directory per AI.md PART 5
+// SafeFilePath ensures path stays within base directory per AI.md requirements
 func SafeFilePath(baseDir, userPath string) (string, error) {
 	// Normalize user input
 	safe, err := SafePath(userPath)
@@ -136,7 +136,7 @@ func SafeFilePath(baseDir, userPath string) (string, error) {
 	return absPath, nil
 }
 
-// PathSecurityMiddleware normalizes paths and blocks traversal attempts per AI.md PART 5
+// PathSecurityMiddleware normalizes paths and blocks traversal attempts per AI.md requirements
 // This middleware MUST be first in the chain - before auth, before routing.
 func PathSecurityMiddleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -187,9 +187,13 @@ var literalTxtPaths = map[string]bool{
 	"/.well-known/security.txt": true,
 }
 
-// URLNormalizeMiddleware normalizes URLs (trailing slash, case, etc.) per AI.md PART 5
+func isWellKnownPreviewPath(path string) bool {
+	return strings.HasSuffix(path, "/web/well-known/preview/security.txt") || strings.HasSuffix(path, "/web/well-known/preview/llms.txt")
+}
+
+// URLNormalizeMiddleware normalizes URLs (trailing slash, case, etc.) per AI.md requirements
 // This should be the FIRST middleware in the chain. It also strips the
-// content-negotiation .txt suffix (AI.md PART 14: .txt outranks Accept headers)
+// content-negotiation .txt suffix (AI.md requirements: .txt outranks Accept headers)
 // so a request to /api/v1/weather.txt routes to the same handler as
 // /api/v1/weather; handlers then pick plain text from the same signal.
 func URLNormalizeMiddleware() func(http.Handler) http.Handler {
@@ -200,6 +204,18 @@ func URLNormalizeMiddleware() func(http.Handler) http.Handler {
 			for strings.Contains(r.URL.Path, "//") {
 				r.URL.Path = strings.ReplaceAll(r.URL.Path, "//", "/")
 			}
+			if r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/") && !strings.Contains(r.URL.Path[strings.LastIndex(r.URL.Path, "/"):], ".") {
+				canonical := strings.TrimSuffix(r.URL.Path, "/")
+				if r.URL.RawQuery != "" {
+					canonical += "?" + r.URL.RawQuery
+				}
+				status := http.StatusMovedPermanently
+				if r.Method != http.MethodGet && r.Method != http.MethodHead {
+					status = http.StatusPermanentRedirect
+				}
+				http.Redirect(w, r, canonical, status)
+				return
+			}
 
 			// If path was normalized, we might want to redirect in the future
 			// For now, just process with normalized path
@@ -207,7 +223,7 @@ func URLNormalizeMiddleware() func(http.Handler) http.Handler {
 
 			// Strip the .txt content-negotiation suffix, leaving the bare
 			// ".txt" root documents alone.
-			if strings.HasSuffix(r.URL.Path, ".txt") && !literalTxtPaths[r.URL.Path] {
+			if strings.HasSuffix(r.URL.Path, ".txt") && !literalTxtPaths[r.URL.Path] && !isWellKnownPreviewPath(r.URL.Path) {
 				trimmed := strings.TrimSuffix(r.URL.Path, ".txt")
 				if trimmed == "" {
 					trimmed = "/"

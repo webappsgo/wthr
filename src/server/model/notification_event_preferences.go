@@ -40,6 +40,7 @@ var notificationPreferenceEvents = []NotificationEventDefinition{
 	{Key: "profile_updated", Category: "account", DefaultWebUI: true, User: true},
 	{Key: "ssl_expiring", Category: "server", HasEmail: true, DefaultWebUI: true, DefaultEmail: true, Admin: true},
 	{Key: "ssl_renewed", Category: "server", HasEmail: true, DefaultWebUI: true, Admin: true},
+	{Key: "ssl_renewal_failed", Category: "server", HasEmail: true, DefaultWebUI: true, DefaultEmail: true, Admin: true},
 	{Key: "update_available", Category: "server", HasEmail: true, DefaultWebUI: true, Admin: true},
 	{Key: "disk_space_low", Category: "server", HasEmail: true, DefaultWebUI: true, DefaultEmail: true, Admin: true},
 	{Key: "backup_complete", Category: "backup", HasEmail: true, DefaultWebUI: true, Admin: true},

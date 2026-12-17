@@ -6,7 +6,7 @@ import (
 )
 
 func TestRenderServerBannerKeepsLinesAndFirstRunDisclosureOrdered(t *testing.T) {
-	got := RenderServerBanner(ServerBannerInfo{
+	info := ServerBannerInfo{
 		AppName:         "wthr",
 		Version:         "1.2.3",
 		AppMode:         "production",
@@ -16,17 +16,31 @@ func TestRenderServerBannerKeepsLinesAndFirstRunDisclosureOrdered(t *testing.T) 
 		I2PURL:          "http://example.b32.i2p",
 		AdminToken:      "adm_tokenvalue",
 		SetupURL:        "https://weather.example/server/administration/setup",
-	})
+		RunUser:         "operator",
+		RunGroup:        "webapps",
+		GlobalIP:        "203.0.113.5",
+		Listeners:       []string{"8080"},
+	}
+	banner := serverBanner(info)
+	var lines []string
+	for _, group := range banner.Groups {
+		for _, line := range group {
+			lines = append(lines, line.Plain)
+		}
+	}
+	got := strings.Join(append(lines, banner.After...), "\n")
 
 	ordered := []string{
-		"wthr · 1.2.3",
-		"Running in mode: production",
-		"Tor: http://example.onion",
-		"I2P: http://example.b32.i2p",
-		"Listening on https://weather.example",
-		"Listening on http://weather.example:8080",
-		"Server started on December 05, 2026 at 12:00:00 UTC",
-		"Admin token (shown once): adm_tokenvalue",
+		"wthr: 1.2.3",
+		"mode: production",
+		"running as: operator webapps",
+		"listening on: 203.0.113.5:8080",
+		"http://example.onion",
+		"http://example.b32.i2p",
+		"https://weather.example",
+		"http://weather.example:8080",
+		"token: adm_tokenvalue (shown once)",
+		"started on December 05, 2026 at 12:00:00 UTC",
 		"Setup URL: https://weather.example/server/administration/setup",
 	}
 	last := -1
@@ -47,7 +61,7 @@ func TestRenderServerBannerSmallLayoutUsesFirstURL(t *testing.T) {
 		AppName: "wthr",
 		URLs:    []string{"https://weather.example", "http://weather.example:8080"},
 	})
-	if want := "wthr https://weather.example"; banner.Micro != want {
-		t.Fatalf("small banner = %q, want %q", banner.Micro, want)
+	if banner.Micro != "wthr" || banner.MicroURL != "https://weather.example" {
+		t.Fatalf("small banner = %q %q, want app and first URL", banner.Micro, banner.MicroURL)
 	}
 }

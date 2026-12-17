@@ -1,6 +1,6 @@
 package i18n
 
-// LanguageSpec is one registry entry per AI.md PART 31: the language code, its
+// LanguageSpec is one registry entry per AI.md requirements: the language code, its
 // English and native names, text direction and CLDR plural categories.
 type LanguageSpec struct {
 	Code       string

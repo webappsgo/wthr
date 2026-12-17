@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -50,7 +51,7 @@ func (h *HurricaneHandler) HandleHurricaneRequest(w http.ResponseWriter, r *http
 	}
 
 	if wantsExplicitJSON(r) || isOurCLIClient(r) {
-		RespondNegotiatedData(w, r, http.StatusOK, data)
+		RespondNegotiatedData(w, r, http.StatusOK, hurricaneDataResponse(data))
 		return
 	}
 
@@ -60,6 +61,10 @@ func (h *HurricaneHandler) HandleHurricaneRequest(w http.ResponseWriter, r *http
 		"Count":    len(data.ActiveStorms),
 		"HostInfo": util.GetHostInfo(r),
 	})
+}
+
+func hurricaneDataResponse(data *service.HurricaneData) route.HurricaneData {
+	return route.HurricaneData{ActiveStorms: hurricaneStormsResponse(data.ActiveStorms)}
 }
 
 // Helper functions

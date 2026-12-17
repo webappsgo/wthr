@@ -1,6 +1,6 @@
 package swagger
 
-// AI.md PART 19: Swagger/OpenAPI Annotations
+// AI.md requirements: Swagger/OpenAPI Annotations
 // These annotations are used by swag to auto-generate OpenAPI specification
 // Generate with: swag init -g src/main.go --output src/swagger/docs
 

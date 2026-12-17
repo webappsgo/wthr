@@ -1,16 +1,13 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-  <div class="admin-header">
-    <header class="page-header"><h1 class="page-title">{{t $lang "admin.security_reports.policy_title"}}</h1></header>
-    <p class="admin-page-intro">{{t $lang "admin.security_reports.policy_intro"}}</p>
-  </div>
+  <header class="page-header"><h1 class="page-title">{{t $lang "admin.security_reports.policy_title"}}</h1><p class="page-lead">{{t $lang "admin.security_reports.policy_intro"}}</p></header>
   {{template "flash" .}}
-  <section class="admin-section">
-    <form method="post" action="{{$ap}}/security/policy">
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+  <section class="section-card">
+    <form method="post" action="{{path (printf "%s/security/policy" $ap)}}">
       <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
       <div class="form-group">
         <label for="policy" class="form-label form-group-label">{{t $lang "admin.security_reports.policy_label"}}</label>
@@ -18,7 +15,10 @@
         <small id="policy-help" class="form-help form-group-help">{{t $lang "admin.security_reports.policy_help"}}</small>
       </div>
       <button type="submit" class="btn btn-primary">{{t $lang "admin.security_reports.save"}}</button>
-      <button type="submit" class="btn btn-secondary" name="reset" value="true">{{t $lang "admin.security_reports.reset_policy"}}</button>
+    </form>
+    <form method="post" action="{{path (printf "%s/security/policy/reset" $ap)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <button type="submit" class="btn btn-secondary">{{t $lang "admin.security_reports.reset_policy"}}</button>
     </form>
   </section>
-{{template "admin_footer" .}}
+{{end}}

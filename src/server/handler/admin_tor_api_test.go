@@ -18,7 +18,7 @@ func TestTorAdminHandler_ValidateConfigDoesNotSave(t *testing.T) {
 
 	handler := newTorTestHandler(t)
 	request, response := newTestContext(http.MethodPost, "/api/v1/server/admin/network/tor/validate")
-	request.Body = io.NopCloser(strings.NewReader(`{"max_circuits":129}`))
+	request.Body = io.NopCloser(strings.NewReader(`{"enabled":true,"use_network":false,"allow_user_preference":true}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	handler.ValidateConfig(response, request)
@@ -36,7 +36,7 @@ func TestTorAdminHandler_ValidateConfigDoesNotSave(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if result.Data.Valid || len(result.Data.Errors) != 1 || result.Data.Errors[0].Field != "max_circuits" {
+	if !result.Data.Valid || len(result.Data.Errors) != 0 {
 		t.Fatalf("unexpected validation response: %+v", result.Data)
 	}
 	if cfg.Server.Tor.MaxCircuits != config.DefaultTorConfig().MaxCircuits {

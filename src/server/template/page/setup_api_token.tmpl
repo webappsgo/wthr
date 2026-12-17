@@ -1,14 +1,11 @@
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-sm">
     <div class="login-container">
         <div class="login-card setup-card">
             <div class="login-header">
                 <header class="page-header"><h1 class="page-title">{{t .server.Lang "setup.api_token_title"}}</h1></header>
-                <p class="login-subtitle login-header-description">{{t .server.Lang "setup.api_token_step_subtitle"}}</p>
+                <p class="login-subtitle">{{t .server.Lang "setup.api_token_step_subtitle"}}</p>
             </div>
 
             <div class="setup-progress">
@@ -34,27 +31,55 @@
             <div class="error-message" role="alert">{{ .error }}</div>
             {{ end }}
 
-            <div class="token-display">
-                <label class="form-label">{{t .server.Lang "setup.api_token_your_token_label"}}</label>
-                <div class="token-box">
-                    <code id="api-token" class="api-token token-value copy-value">{{ .APIToken }}</code>
-                    <button type="button" class="copy-btn" data-js-copy data-copy-target="api-token" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "btn.copy"}}</button>
-                </div>
-                <small class="form-hint">{{t .server.Lang "setup.api_token_usage_hint"}} <code>Bearer {token}</code></small>
-            </div>
-
-            <div class="form-group checkbox-confirm">
-                <label class="checkbox-label form-group-label">
-                    <input type="checkbox" id="token-copied" data-enables="#submit-btn" required class="input">
-                    <span>{{t .server.Lang "setup.api_token_confirm_checkbox"}}</span>
-                </label>
-            </div>
-
-            <form method="POST" action="{{.admin_path}}/setup/token" id="token-form">
+            <form method="POST" action="{{path (printf "%s/setup/config" .admin_path)}}" id="server-form" autocomplete="off">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <input type="hidden" name="setup_token" value="{{.SetupToken}}">
-                <input type="hidden" name="token_acknowledged" value="true">
-                <button type="submit" id="submit-btn" class="btn-login" disabled>{{t .server.Lang "setup.api_token_continue_button"}}</button>
+                <section class="section-card stack" aria-labelledby="api-token-heading">
+                    <h2 id="api-token-heading">{{t .server.Lang "setup.api_token_your_token_label"}}</h2>
+                    <div class="token-box">
+                        <code id="api-token" class="api-token token-value copy-value">{{.APIToken}}</code>
+                        <button type="button" class="copy-btn" data-js-copy data-copy-target="api-token" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "btn.copy"}}</button>
+                    </div>
+                    <small class="form-hint">{{t .server.Lang "setup.api_token_usage_hint"}} <code>Bearer {token}</code></small>
+                    {{if .GeneratedPassword}}
+                    <div class="form-group">
+                        <label class="form-label form-group-label" for="generated-admin-password">{{t .server.Lang "setup.admin_password_label"}}</label>
+                        <div class="token-box"><code id="generated-admin-password" class="api-token token-value copy-value">{{.GeneratedPassword}}</code><button type="button" class="copy-btn" data-js-copy data-copy-target="generated-admin-password" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "btn.copy"}}</button></div>
+                        <small class="form-hint">{{t .server.Lang "setup.generated_password_copy_warning"}}</small>
+                    </div>
+                    {{end}}
+                    <label class="checkbox-label form-group-label">
+                        <input type="checkbox" id="token-copied" name="token_ack" value="1" required class="input">
+                        <span>{{t .server.Lang "setup.api_token_confirm_checkbox"}}</span>
+                    </label>
+                </section>
+                <section class="section-card stack" aria-labelledby="server-config-heading">
+                    <h2 id="server-config-heading">{{t .server.Lang "setup.server_config_title"}}</h2>
+                    <div class="form-group">
+                        <label class="form-label form-group-label" for="app_name">{{t .server.Lang "setup.server_config_app_name_label"}}</label>
+                        <input type="text" id="app_name" name="app_name" class="form-input input" value="{{.DefaultAppName}}" required maxlength="120" aria-describedby="app-name-help">
+                        <small class="form-hint form-group-help" id="app-name-help">{{t .server.Lang "setup.server_config_app_name_hint"}}</small>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label form-group-label" for="domain">{{t .server.Lang "setup.server_config_domain_label"}}</label>
+                        <input type="text" id="domain" name="domain" class="form-input input" value="{{.DefaultDomain}}" maxlength="253" autocomplete="url">
+                        <small class="form-hint form-group-help">{{t .server.Lang "setup.server_config_domain_hint"}}</small>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label form-group-label" for="mode">{{t .server.Lang "setup.server_config_mode_label"}}</label>
+                        <select id="mode" name="mode" class="form-input input">
+                            <option value="production" {{if eq .DefaultMode "production"}}selected{{end}}>{{t .server.Lang "setup.server_config_mode_production"}}</option>
+                            <option value="development" {{if eq .DefaultMode "development"}}selected{{end}}>{{t .server.Lang "setup.server_config_mode_development"}}</option>
+                        </select>
+                        <small class="form-hint form-group-help">{{t .server.Lang "setup.server_config_mode_hint"}}</small>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label form-group-label" for="timezone">{{t .server.Lang "setup.server_config_timezone_label"}}</label>
+                        <output id="timezone" class="form-input input" aria-describedby="timezone-help">{{.DefaultTimezone}}</output>
+                        <small class="form-hint form-group-help" id="timezone-help">{{t .server.Lang "setup.server_config_timezone_readonly"}}</small>
+                    </div>
+                </section>
+                <button type="submit" id="submit-btn" class="btn btn-primary btn--block" data-loading-text="{{t .server.Lang "setup.security_saving_button"}}">{{t .server.Lang "setup.server_config_continue_button"}}</button>
             </form>
         </div>
 
@@ -67,7 +92,5 @@
 
 
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

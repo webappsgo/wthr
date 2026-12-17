@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/reqctx"
 )
 
@@ -18,12 +20,20 @@ import (
 // sandboxed test directory.
 func setSafeConfigDir(t *testing.T) {
 	t.Helper()
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(nil)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "server.yml")
 	if err := os.WriteFile(cfgPath, []byte("server:\n  admin_path: admin\n"), 0644); err != nil {
 		t.Fatalf("WriteFile server.yml: %v", err)
 	}
 	t.Setenv("CONFIG_DIR", dir)
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	config.SetGlobalConfig(cfg)
 
 	// GetHostFromRequest falls back to GetFQDN() (never raw r.Host) once no
 	// forwarded-host header is present, so pin DOMAIN to the same host the
@@ -66,6 +76,9 @@ func TestTemplateData_Defaults(t *testing.T) {
 	if server["Title"] != "wthr" {
 		t.Errorf("server[Title] = %v, want wthr", server["Title"])
 	}
+	if server["Theme"] != "dark" || server["ThemeClass"] != "theme-dark" {
+		t.Errorf("server theme = %v/%v, want dark/theme-dark", server["Theme"], server["ThemeClass"])
+	}
 
 	user, ok := got["user"].(map[string]string)
 	if !ok {
@@ -81,8 +94,8 @@ func TestTemplateData_Defaults(t *testing.T) {
 	if got["lang"] != "en" {
 		t.Errorf("lang = %v, want en", got["lang"])
 	}
-	if got["current_url"] != "http://example.com/London" {
-		t.Errorf("current_url = %v, want http://example.com/London", got["current_url"])
+	if want := BuildURL(r, r.URL.Path); got["current_url"] != want {
+		t.Errorf("current_url = %v, want %v", got["current_url"], want)
 	}
 	if got["admin_path"] == "" || got["api_path"] == "" || got["admin_api_path"] == "" {
 		t.Error("admin_path/api_path/admin_api_path should be non-empty")
@@ -92,6 +105,30 @@ func TestTemplateData_Defaults(t *testing.T) {
 			t.Errorf("available_languages = %v, want empty/nil without an i18n provider", langs)
 		}
 	}
+}
+
+func TestTemplateDataFallbackThemeCookie(t *testing.T) {
+	setSafeConfigDir(t)
+	for _, theme := range []string{"dark", "light", "auto"} {
+		t.Run(theme, func(t *testing.T) {
+			r := newTemplateDataRequest()
+			r.AddCookie(&http.Cookie{Name: "theme", Value: theme})
+			got := TemplateData(r, nil)
+			server := got["server"].(map[string]interface{})
+			if server["Theme"] != theme || server["ThemeClass"] != "theme-"+theme {
+				t.Errorf("server theme = %v/%v, want %s/theme-%s", server["Theme"], server["ThemeClass"], theme, theme)
+			}
+		})
+	}
+	t.Run("invalid cookie", func(t *testing.T) {
+		r := newTemplateDataRequest()
+		r.AddCookie(&http.Cookie{Name: "theme", Value: "invalid"})
+		got := TemplateData(r, nil)
+		server := got["server"].(map[string]interface{})
+		if server["Theme"] != "dark" || server["ThemeClass"] != "theme-dark" {
+			t.Errorf("server theme = %v/%v, want dark/theme-dark", server["Theme"], server["ThemeClass"])
+		}
+	})
 }
 
 func TestTemplateDataGPCOptOutFlag(t *testing.T) {
@@ -180,11 +217,29 @@ func TestTemplateData_MergesUserData(t *testing.T) {
 	}
 }
 
+func TestTemplateDataFormatsBuildDatetimeForCurrentRequest(t *testing.T) {
+	setSafeConfigDir(t)
+	r := withValue(newTemplateDataRequest(), "operator_build_datetime", "2025-12-04T13:05:13Z")
+
+	data := TemplateData(r, nil)
+	format, ok := data["formatBuildDatetime"].(func(...string) string)
+	if !ok {
+		t.Fatal("formatBuildDatetime template helper is missing")
+	}
+	buildAt, err := time.Parse(time.RFC3339, "2025-12-04T13:05:13Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := format(), FormatTimestamp(r, buildAt, "datetime-zone"); got != want {
+		t.Fatalf("formatted build timestamp = %q, want %q", got, want)
+	}
+}
+
 // TestTemplateData_HTTPSScheme verifies current_url uses https:// when
 // r.TLS is set.
 func TestTemplateData_HTTPSScheme(t *testing.T) {
 	setSafeConfigDir(t)
-	req := httptest.NewRequest(http.MethodGet, "https://example.com/path", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://example.com:443/path", nil)
 	req.TLS = &tls.ConnectionState{}
 
 	got := TemplateData(req, map[string]interface{}{})
@@ -259,4 +314,29 @@ func TestSetI2PLinkProvider(t *testing.T) {
 
 	// Cleanup
 	SetI2PLinkProvider(nil)
+}
+
+func TestOverlayTemplateInfoRequiresExposure(t *testing.T) {
+	SetTorAddressProvider(func() (string, bool) { return "abc.onion", true })
+	SetI2PLinkProvider(func() (string, bool) { return "abc.b32.i2p", true })
+	t.Cleanup(func() {
+		SetTorAddressProvider(nil)
+		SetI2PLinkProvider(nil)
+	})
+
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Tor.Enabled = true
+	cfg.Server.I2P.Enabled = true
+	tor := TorTemplateInfo(cfg)
+	i2p := I2PTemplateInfo(cfg)
+	if tor["OnionAddress"] != "" || i2p["Address"] != "" {
+		t.Fatalf("unexposed addresses leaked: Tor=%v I2P=%v", tor["OnionAddress"], i2p["Address"])
+	}
+	cfg.Server.Tor.Expose = true
+	cfg.Server.I2P.Expose = true
+	tor = TorTemplateInfo(cfg)
+	i2p = I2PTemplateInfo(cfg)
+	if tor["OnionAddress"] != "abc.onion" || i2p["Address"] != "abc.b32.i2p" {
+		t.Fatalf("exposed address data = Tor %v I2P %v", tor["OnionAddress"], i2p["Address"])
+	}
 }

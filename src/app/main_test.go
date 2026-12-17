@@ -21,6 +21,7 @@ import (
 	"github.com/webappsgo/wthr/src/mcp"
 	"github.com/webappsgo/wthr/src/server/handler"
 	"github.com/webappsgo/wthr/src/server/model"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -31,16 +32,18 @@ func TestRegisterAdminMetricsAPIRoutes(t *testing.T) {
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
 
 	router := chi.NewRouter()
-	registerAdminMetricsAPIRoutes(router, handler.NewAdminMetricsHandler(nil))
+	cfg := config.DefaultAppConfig()
+	registry := serverroute.NewRegistry(router, serverroute.Conditions{}, serverroute.WithPrefix("/", "/", map[string]string{"api_version": cfg.GetAPIVersion(), "admin_path": cfg.GetAdminPath()}))
+	registerAdminMetricsAPIRoutes(registry, handler.NewAdminMetricsHandler(nil))
 
 	get := httptest.NewRecorder()
-	router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/api/v1/server/administration/metrics", nil))
 	if get.Code != http.StatusOK {
 		t.Fatalf("GET /metrics status = %d, want %d", get.Code, http.StatusOK)
 	}
 
 	patch := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPatch, "/metrics", strings.NewReader("{invalid"))
+	request := httptest.NewRequest(http.MethodPatch, "/api/v1/server/administration/metrics", strings.NewReader("{invalid"))
 	request.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(patch, request)
 	if patch.Code != http.StatusBadRequest {
@@ -56,7 +59,7 @@ func TestRegisterAdminMetricsAPIRoutes(t *testing.T) {
 
 func TestRuntimeCacheConfigForModeRequiresSharedBackend(t *testing.T) {
 	t.Run("cluster rejects memory backend at runtime", func(t *testing.T) {
-		cfg := &config.AppConfig{Server: config.ServerSettings{Cache: config.DefaultCacheConfig()}}
+		cfg := &config.AppConfig{Server: config.ServerSettings{Database: config.DatabaseConfig{Driver: "postgres"}, Cache: config.DefaultCacheConfig()}}
 		got, misconfigured := runtimeCacheConfigForMode(cfg, true)
 		if !misconfigured || got.Type != "unavailable" {
 			t.Fatalf("runtime cache = %#v, misconfigured = %t; want unavailable, true", got, misconfigured)
@@ -66,7 +69,7 @@ func TestRuntimeCacheConfigForModeRequiresSharedBackend(t *testing.T) {
 		}
 	})
 	t.Run("cluster accepts redis backend", func(t *testing.T) {
-		cfg := &config.AppConfig{Server: config.ServerSettings{Cache: config.CacheConfig{Type: "redis"}}}
+		cfg := &config.AppConfig{Server: config.ServerSettings{Database: config.DatabaseConfig{Driver: "postgres"}, Cache: config.CacheConfig{Type: "redis"}}}
 		got, misconfigured := runtimeCacheConfigForMode(cfg, true)
 		if misconfigured || got.Type != "redis" {
 			t.Fatalf("runtime cache = %#v, misconfigured = %t; want redis, false", got, misconfigured)
@@ -419,34 +422,11 @@ func TestRunServerConfiguresProductionHooks(t *testing.T) {
 	}
 }
 
-func TestServeLocaleNotFoundAndETag(t *testing.T) {
-	request := func(lang, etag string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodGet, "/locales/"+lang+".json", nil)
-		rctx := chi.NewRouteContext()
-		rctx.URLParams.Add("lang", lang)
-		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
-		if etag != "" {
-			r.Header.Set("If-None-Match", etag)
+func TestLocaleAssetIsNotRegisteredAsAWebRoute(t *testing.T) {
+	for _, definition := range serverroute.Catalog() {
+		if definition.Route.Path == "/locales/{lang}.json" {
+			t.Fatalf("locale asset route remains registered: %#v", definition)
 		}
-		response := httptest.NewRecorder()
-		serveLocale(response, r)
-		return response
-	}
-
-	english := request("en", "")
-	if english.Code != http.StatusOK || english.Header().Get("Content-Type") != "application/json; charset=utf-8" || english.Body.Len() == 0 {
-		t.Fatalf("English locale response = %d %q %q", english.Code, english.Header().Get("Content-Type"), english.Body.String())
-	}
-	if english.Header().Get("Cache-Control") != "no-cache" {
-		t.Fatalf("locale Cache-Control = %q, want no-cache", english.Header().Get("Cache-Control"))
-	}
-	unknown := request("unknown", "")
-	if unknown.Code != http.StatusNotFound {
-		t.Fatalf("unknown locale status = %d, want 404", unknown.Code)
-	}
-	unchanged := request("en", english.Header().Get("ETag"))
-	if unchanged.Code != http.StatusNotModified || unchanged.Body.Len() != 0 {
-		t.Fatalf("conditional locale response = %d %q, want 304 with empty body", unchanged.Code, unchanged.Body.String())
 	}
 }
 
@@ -530,7 +510,8 @@ func TestStartupAndMetricsRouteHelpers(t *testing.T) {
 			{rootEnabled: true, path: "/metrics/prometheus", want: http.StatusNoContent},
 		} {
 			router := chi.NewRouter()
-			registerMetricsRoutes(router, "/api/v1", test.rootEnabled, serve)
+			registry := serverroute.NewRegistry(router, serverroute.Conditions{"metrics.enabled": true, "metrics.root.enabled": test.rootEnabled}, serverroute.WithPrefix("/", "/", map[string]string{"api_version": "v1"}))
+			registerMetricsRoutes(registry, serve)
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, test.path, nil))
 			if response.Code != test.want {
@@ -723,40 +704,12 @@ func TestRunServerWithHooksRejectsInvalidStartupPort(t *testing.T) {
 		"LOG_DIR": logDir, "DATABASE_DIR": filepath.Join(dataDir, "db"), "BACKUP_DIR": filepath.Join(dataDir, "backups"),
 		"MODE": "production", "DEBUG": "false", "PORT": "", "LISTEN": "", "SERVER_ADDRESS": "",
 		"CLI_COMMAND_HANDLED": "", "CLI_HEALTHCHECK_FLAG": "", "CLI_STATUS_FLAG": "",
-		"CLUSTER_JOIN_URL": "", "CLUSTER_JOIN_TOKEN": "", "DAEMON": "", "_DAEMON_CHILD": "1", "REVERSE_PROXY": "", "NO_COLOR": "1",
+		"DAEMON": "", "_DAEMON_CHILD": "1", "REVERSE_PROXY": "", "NO_COLOR": "1",
 	} {
 		t.Setenv(key, value)
 	}
 	if got := runServerWithParserUntilExit(t, func(*cli.CLI, []string) error { return nil }); got != 2 {
 		t.Fatalf("invalid startup port exit code = %d, want 2", got)
-	}
-}
-
-func TestRunServerWithHooksRejectsHTTPClusterEnrollment(t *testing.T) {
-	root := t.TempDir()
-	configDir := filepath.Join(root, "config")
-	dataDir := filepath.Join(root, "data")
-	logDir := filepath.Join(root, "log")
-	for _, dir := range []string{configDir, dataDir, logDir} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server:\n  port: 8080\n  daemonize: false\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for key, value := range map[string]string{
-		"CONFIG_DIR": configDir, "DATA_DIR": dataDir, "CACHE_DIR": filepath.Join(root, "cache"),
-		"LOG_DIR": logDir, "DATABASE_DIR": filepath.Join(dataDir, "db"), "BACKUP_DIR": filepath.Join(dataDir, "backups"),
-		"MODE": "production", "DEBUG": "false", "PORT": "", "LISTEN": "", "SERVER_ADDRESS": "",
-		"CLI_COMMAND_HANDLED": "", "CLI_HEALTHCHECK_FLAG": "", "CLI_STATUS_FLAG": "",
-		"CLUSTER_JOIN_URL": "http://cluster.example/join", "CLUSTER_JOIN_TOKEN": "node_01234567890123456789012345678901",
-		"DAEMON": "", "_DAEMON_CHILD": "1", "REVERSE_PROXY": "", "NO_COLOR": "1",
-	} {
-		t.Setenv(key, value)
-	}
-	if got := runServerWithParserUntilExit(t, func(*cli.CLI, []string) error { return nil }); got != 3 {
-		t.Fatalf("invalid cluster enrollment exit code = %d, want 3", got)
 	}
 }
 

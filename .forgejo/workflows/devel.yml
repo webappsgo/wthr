@@ -7,18 +7,23 @@ on:
   push:
     branches:
       - main
-      - master
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
   workflow_dispatch:
 
 concurrency:
   group: devel-${{ forgejo.ref }}-${{ forgejo.event_name }}
-  cancel-in-progress: ${{ forgejo.ref == 'refs/heads/main' || forgejo.ref == 'refs/heads/master' }}
+  cancel-in-progress: ${{ forgejo.ref == 'refs/heads/main' }}
 
 permissions:
   contents: read
 
 env:
   PROJECT_NAME: wthr
+  PROJECT_ORG: webappsgo
+  INTERNAL_NAME: wthr
 
 jobs:
   version:
@@ -27,6 +32,19 @@ jobs:
       version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Configure project-scoped Go paths
+        id: paths
+        run: |
+          TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+          PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "TMPDIR=$TMP_ROOT"
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+          } >> "$FORGEJO_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$FORGEJO_OUTPUT"
       - name: Compute version
         id: v
         run: |
@@ -66,31 +84,45 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      - name: Configure project-scoped Go paths
+        id: paths
+        run: |
+          TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+          PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "TMPDIR=$TMP_ROOT"
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+          } >> "$FORGEJO_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$FORGEJO_OUTPUT"
       - name: Set build info
         run: |
-          echo "VERSION=${{ needs.version.outputs.version }}" >> $FORGEJO_ENV
-          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $FORGEJO_ENV
+          echo "VERSION=${{ needs.version.outputs.version }}" >> "$FORGEJO_ENV"
+          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$FORGEJO_ENV"
           BUILD_EPOCH=$(date -u +%s)
-          echo "BUILD_EPOCH=$BUILD_EPOCH" >> $FORGEJO_ENV
-          echo "BUILD_DATE=$(date -u -d @$BUILD_EPOCH +"%Y-%m-%dT%H:%M:%SZ")" >> $FORGEJO_ENV
+          echo "BUILD_EPOCH=$BUILD_EPOCH" >> "$FORGEJO_ENV"
+          echo "BUILD_DATE=$(date -u -d "@$BUILD_EPOCH" +"%Y-%m-%dT%H:%M:%SZ")" >> "$FORGEJO_ENV"
           # OFFICIAL_SITE (optional): site.txt wins; otherwise use repository secrets or leave empty
           # Never guess or assume - must be explicitly defined by user
           if [ -f site.txt ]; then
-            echo "OFFICIAL_SITE=$(cat site.txt)" >> $FORGEJO_ENV
+            echo "OFFICIAL_SITE=$(cat site.txt)" >> "$FORGEJO_ENV"
           else
-            echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> $FORGEJO_ENV
+            echo "OFFICIAL_SITE=${{ secrets.OFFICIAL_SITE }}" >> "$FORGEJO_ENV"
           fi
 
       - name: Check generated API snapshots
-        run: PROJECT_TMP_DIR=/tmp/webappsgo/wthr go run ./src/swagger/generate --check
+        run: go run ./src/swagger/generate --check
       - name: Build server
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
-          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src
+          mkdir -p "$PROJECT_TMP_DIR/go/bin"
+          LDFLAGS="-s -w -X 'main.Version=$VERSION' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/bin/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src
 
       # CLI build - only if src/client/ directory exists
       - name: Build CLI
@@ -100,21 +132,22 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
-          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/client
+          mkdir -p "$PROJECT_TMP_DIR/go/bin"
+          LDFLAGS="-s -w -X 'main.Version=$VERSION' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/bin/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/client
 
       - name: Upload server artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: ${{ steps.paths.outputs.project_tmp_dir }}/go/bin/${{ env.PROJECT_NAME }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
       - name: Upload CLI artifact
         if: hashFiles('src/client/**') != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: ${{ steps.paths.outputs.project_tmp_dir }}/go/bin/${{ env.PROJECT_NAME }}-cli-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
       # Agent build - only if src/agent/ directory exists
       - name: Build Agent
@@ -124,27 +157,28 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
-          LDFLAGS="-s -w -X 'main.Version=${{ env.VERSION }}' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
-          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./src/agent
+          mkdir -p "$PROJECT_TMP_DIR/go/bin"
+          LDFLAGS="-s -w -X 'main.Version=$VERSION' -X 'main.CommitID=${{ env.COMMIT_ID }}' -X 'main.BuildEpoch=${{ env.BUILD_EPOCH }}' -X 'main.OfficialSite=${{ env.OFFICIAL_SITE }}'"
+          go build -buildvcs=false -trimpath -ldflags "${LDFLAGS}" -o "$PROJECT_TMP_DIR/go/bin/${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./src/agent
 
       - name: Upload Agent artifact
         if: hashFiles('src/agent/**') != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: ${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          path: ${{ steps.paths.outputs.project_tmp_dir }}/go/bin/${{ env.PROJECT_NAME }}-agent-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
 
       # SBOM is release-level - generate once on the linux/amd64 leg (cyclonedx-gomod is pre-installed in the image)
       - name: Generate SBOM
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
-        run: cyclonedx-gomod mod -json -output ${{ env.PROJECT_NAME }}-sbom.cdx.json
+        run: mkdir -p "$PROJECT_TMP_DIR/go/bin" && cyclonedx-gomod mod -json -output "$PROJECT_TMP_DIR/go/bin/${{ env.PROJECT_NAME }}-sbom.cdx.json"
 
       - name: Upload SBOM artifact
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ${{ env.PROJECT_NAME }}-sbom
-          path: ${{ env.PROJECT_NAME }}-sbom.cdx.json
+          path: ${{ steps.paths.outputs.project_tmp_dir }}/go/bin/${{ env.PROJECT_NAME }}-sbom.cdx.json
 
   release:
     needs: [version, build]
@@ -155,32 +189,46 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      - name: Configure project-scoped Go paths
+        id: paths
+        run: |
+          TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+          PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "TMPDIR=$TMP_ROOT"
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+          } >> "$FORGEJO_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$FORGEJO_OUTPUT"
       - name: Download all artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
-          path: binaries
+          path: ${{ steps.paths.outputs.project_tmp_dir }}/go/release
           merge-multiple: true
 
       - name: Set version
-        run: echo "VERSION=${{ needs.version.outputs.version }}" >> $FORGEJO_ENV
+        run: echo "VERSION=${{ needs.version.outputs.version }}" >> "$FORGEJO_ENV"
 
       - name: Create version.txt
-        run: echo "${{ env.VERSION }}" > binaries/version.txt
+        run: echo "$VERSION" > "$PROJECT_TMP_DIR/go/release/version.txt"
 
       - name: Create source archive
         run: |
           tar --exclude='.git' --exclude='.github' --exclude='.gitea' --exclude='.forgejo' \
             --exclude='binaries' --exclude='releases' --exclude='*.tar.gz' \
-            -czf binaries/${{ env.PROJECT_NAME }}-${{ env.VERSION }}-source.tar.gz .
+            -czf "$PROJECT_TMP_DIR/go/release/${{ env.PROJECT_NAME }}-$VERSION-source.tar.gz" .
 
       - name: Generate checksums
         run: |
-          cd binaries
-          FILES="$(ls)"
-          sha256sum $FILES > sha256.txt
-          sha512sum $FILES > sha512.txt
+          cd "$PROJECT_TMP_DIR/go/release"
+          shopt -s nullglob
+          FILES=(*)
+          sha256sum "${FILES[@]}" > sha256.txt
+          sha512sum "${FILES[@]}" > sha512.txt
           # Per-asset .sha256 sidecars are required by the self-update flow (PART 23)
-          for f in $FILES; do
+          for f in "${FILES[@]}"; do
             sha256sum "$f" > "$f.sha256"
           done
 
@@ -196,7 +244,7 @@ jobs:
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64  # v3.0.3
         with:
           tag_name: devel
-          name: "Devel Build ${{ env.VERSION }}"
-          files: binaries/*
+          name: "Devel Build $VERSION"
+          files: ${{ steps.paths.outputs.project_tmp_dir }}/go/release/*
           prerelease: true
-          body: "Devel build: ${{ env.VERSION }}"
+          body: "Devel build: $VERSION"

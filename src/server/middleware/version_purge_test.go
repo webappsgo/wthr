@@ -5,7 +5,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/buildstamp"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 func purgeHandler(contentType string, status int) http.Handler {
@@ -36,6 +38,9 @@ func TestVersionPurge(t *testing.T) {
 	w := doPurge(html, http.MethodGet, nil, "")
 	if w.Header().Get("Clear-Site-Data") != "" {
 		t.Error("a first visit never purges")
+	}
+	if got := w.Header().Get("ETag"); got != buildstamp.ETag() {
+		t.Errorf("HTML ETag = %q, want build stamp %q", got, buildstamp.ETag())
 	}
 	cookies := w.Result().Cookies()
 	if len(cookies) != 1 || cookies[0].Name != buildCookieName || cookies[0].Value != stamp || cookies[0].SameSite != http.SameSiteLaxMode || cookies[0].MaxAge != 31536000 {
@@ -94,5 +99,22 @@ func TestVersionPurge(t *testing.T) {
 	secure := doPurge(html, http.MethodGet, map[string]string{"X-Forwarded-Proto": "https"}, "")
 	if c := secure.Result().Cookies(); len(c) != 1 || !c[0].Secure {
 		t.Error("the cookie is Secure behind https")
+	}
+	previous := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	cfg.Server.I2P.Enabled = true
+	cfg.Server.I2P.Expose = true
+	config.SetGlobalConfig(cfg)
+	util.SetI2PLinkProvider(func() (string, bool) { return "abcdefghij234567.b32.i2p", true })
+	t.Cleanup(func() {
+		config.SetGlobalConfig(previous)
+		util.SetI2PLinkProvider(nil)
+	})
+	i2pRequest := httptest.NewRequest(http.MethodGet, "https://abcdefghij234567.b32.i2p/", nil)
+	i2pRequest.Header.Set("X-Forwarded-Proto", "https")
+	i2pRecorder := httptest.NewRecorder()
+	html.ServeHTTP(i2pRecorder, i2pRequest)
+	if cookies := i2pRecorder.Result().Cookies(); len(cookies) != 1 || cookies[0].Secure {
+		t.Errorf("I2P build cookie = %v, want Secure=false", i2pRecorder.Result().Cookies())
 	}
 }

@@ -5,15 +5,15 @@
     <p class="cookie-message">
       {{if .server.ConsentMessage}}{{.server.ConsentMessage}}{{else}}{{t .server.Lang "privacy.consent.message"}}{{end}}
       <a class="policy-link" href="{{.server.ConsentPolicyURL}}">{{if .server.ConsentPolicyText}}{{.server.ConsentPolicyText}}{{else}}{{t .server.Lang "privacy.consent.policy"}}{{end}}</a>
-      {{if .server.ConsentShowPreferences}}<a class="policy-link" href="/server/privacy#cookie-preferences">{{if .server.ConsentPreferencesText}}{{.server.ConsentPreferencesText}}{{else}}{{t .server.Lang "privacy.consent.preferences"}}{{end}}</a>{{end}}
+      {{if .server.ConsentShowPreferences}}<a class="policy-link" href="{{path "/server/privacy#cookie-preferences"}}">{{if .server.ConsentPreferencesText}}{{.server.ConsentPreferencesText}}{{else}}{{t .server.Lang "privacy.consent.preferences"}}{{end}}</a>{{end}}
     </p>
     <div class="cookie-buttons">
-      <form class="cookie-button-form" method="post" action="/server/consent">
+      <form class="cookie-button-form" method="post" action="{{path "/server/consent"}}">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
         <input type="hidden" name="choice" value="decline">
         <button class="btn btn-secondary btn-sm cookie-banner-button" type="submit">{{if .server.ConsentDeclineText}}{{.server.ConsentDeclineText}}{{else}}{{t .server.Lang "privacy.consent.decline"}}{{end}}</button>
       </form>
-      <form class="cookie-button-form" method="post" action="/server/consent">
+      <form class="cookie-button-form" method="post" action="{{path "/server/consent"}}">
         <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
         <input type="hidden" name="choice" value="accept">
         <button class="btn btn-primary btn-sm cookie-banner-button" type="submit">{{if .server.ConsentAcceptText}}{{.server.ConsentAcceptText}}{{else}}{{t .server.Lang "privacy.consent.accept"}}{{end}}</button>

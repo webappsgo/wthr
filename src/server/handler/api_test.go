@@ -13,6 +13,7 @@ import (
 func newAPITestRequest(target string) (*http.Request, *httptest.ResponseRecorder) {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, target, nil)
+	r.Header.Set("Accept", "application/json")
 	return r, w
 }
 

@@ -2,7 +2,7 @@ package util
 
 import "strings"
 
-// AI.md PART 16 "Robots Directive": {robots} is computed server-side per
+// AI.md requirements "Robots Directive": {robots} is computed server-side per
 // route and defaults to noindex,nofollow for every route that is not
 // explicitly marked public (fail closed).
 const (

@@ -18,6 +18,7 @@
 - Keep committed team AI configuration synchronized with AI.md and preserve personal settings.
 - Record provenance and license compatibility before embedding datasets; regenerate license attribution when dependency lockfiles change.
 - Keep Go source directories singular and match the exact allowed layout and root-file rules in PART 3.
+- Declare project API operations in the IDEA.md route inventory with complete request, response, auth, status, persistence, and audit contracts; route metadata and generated schemas implement that inventory.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

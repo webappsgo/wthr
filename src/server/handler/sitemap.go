@@ -6,35 +6,9 @@ import (
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
-
-// sitemapPage is one public frontend page the sitemap may list (AI.md PART 16).
-type sitemapPage struct {
-	path       string
-	priority   string
-	changefreq string
-	// dynamic pages show data that changes daily, so they carry a lastmod
-	dynamic bool
-}
-
-// sitemapPages are the public HTML GET routes an anonymous visitor can open.
-// Admin, auth, account and API routes, feeds and files never appear here.
-var sitemapPages = []sitemapPage{
-	{"/", "1.0", "daily", true},
-	{"/weather", "0.9", "daily", true},
-	{"/severe-weather", "0.8", "daily", true},
-	{"/earthquakes", "0.8", "hourly", true},
-	{"/hurricanes", "0.8", "daily", true},
-	{"/moon", "0.7", "daily", true},
-	{"/server/about", "0.8", "weekly", false},
-	{"/server/help", "0.8", "weekly", false},
-	{"/server/privacy", "0.8", "weekly", false},
-	{"/server/terms", "0.8", "weekly", false},
-	{"/server/security", "0.8", "weekly", false},
-	{"/server/docs/swagger", "0.7", "weekly", false},
-	{"/server/docs/graphql", "0.7", "weekly", false},
-}
 
 type sitemapURL struct {
 	Loc        string `xml:"loc"`
@@ -50,8 +24,8 @@ type sitemapURLSet struct {
 }
 
 // buildSitemap lists the public pages that robots.txt allows, as absolute URLs
-// built for the request host, capped at max_urls (AI.md PART 16 "Scope").
-func buildSitemap(r *http.Request) sitemapURLSet {
+// built for the request host, capped at max_urls (AI.md requirements "Scope").
+func buildSitemap(r *http.Request, registry *serverroute.PageRegistry) (sitemapURLSet, error) {
 	robots := config.DefaultRobotsConfig()
 	adminPath := config.DefaultAdminPath
 	maxURLs := config.DefaultSitemapMaxURLs
@@ -63,33 +37,38 @@ func buildSitemap(r *http.Request) sitemapURLSet {
 		}
 	}
 
+	pages, err := registry.Pages()
+	if err != nil {
+		return sitemapURLSet{}, err
+	}
 	today := time.Now().UTC().Format("2006-01-02")
 	set := sitemapURLSet{XMLNS: "http://www.sitemaps.org/schemas/sitemap/0.9"}
-	for _, page := range sitemapPages {
+	for _, page := range pages {
 		if len(set.URLs) >= maxURLs {
 			break
 		}
-		if !robots.Allows(page.path, adminPath) {
+		if !page.Metadata.Sitemap || !robots.Allows(page.Path, adminPath) {
 			continue
 		}
-		entry := sitemapURL{
-			Loc:        util.BuildURL(r, page.path),
-			ChangeFreq: page.changefreq,
-			Priority:   page.priority,
-		}
-		if page.dynamic {
+		entry := sitemapURL{Loc: util.BuildURL(r, page.Path), ChangeFreq: page.Metadata.ChangeFreq, Priority: page.Metadata.Priority}
+		if page.Metadata.Dynamic {
 			entry.LastMod = today
 		}
 		set.URLs = append(set.URLs, entry)
 	}
-	return set
+	return set, nil
 }
 
 // ServeSitemap serves /sitemap.xml. It is always served; there is no setting
-// that turns it off (AI.md PART 16). It is a fixed-format file: no content
+// that turns it off (AI.md requirements). It is a fixed-format file: no content
 // negotiation, GET and HEAD only.
 func (h *AdminWebHandler) ServeSitemap(w http.ResponseWriter, r *http.Request) {
-	body, err := xml.MarshalIndent(buildSitemap(r), "", "  ")
+	sitemap, err := buildSitemap(r, h.pageRegistry)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.internal_error"))
+		return
+	}
+	body, err := xml.MarshalIndent(sitemap, "", "  ")
 	if err != nil {
 		InternalError(w, r, Translate(r, "errors.internal_error"))
 		return

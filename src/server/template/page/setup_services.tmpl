@@ -1,15 +1,13 @@
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-sm">
     <div class="login-container">
-        <div class="login-card setup-card">
+        <section class="section-card" aria-labelledby="setup-step-heading">
             <div class="login-header">
                 <header class="page-header"><h1 class="page-title">{{t .server.Lang "setup.services_title"}}</h1></header>
-                <p class="login-subtitle login-header-description">{{t .server.Lang "setup.services_step_subtitle"}}</p>
+                <p class="login-subtitle">{{t .server.Lang "setup.services_step_subtitle"}}</p>
             </div>
+            <h2 id="setup-step-heading">{{t .server.Lang "setup.step_services"}}</h2>
 
             <div class="setup-progress">
                 <div class="progress-bar">
@@ -33,7 +31,7 @@
             <div class="error-message" role="alert">{{ .error }}</div>
             {{ end }}
 
-            <form method="POST" action="{{.admin_path}}/setup/services" id="services-form" autocomplete="off">
+            <form method="POST" action="{{path (printf "%s/setup/services" .admin_path)}}" id="services-form" autocomplete="off">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <input type="hidden" name="setup_token" value="{{.SetupToken}}">
 
@@ -43,12 +41,16 @@
                                id="enable_ssl"
                                name="enable_ssl"
                                value="true"
-                               data-toggle-target="#ssl-options">
+                               {{if .EnableSSL}}checked{{end}}>
                         <span>{{t .server.Lang "setup.services_enable_ssl_label"}}</span>
                     </label>
                     <p class="form-hint">{{t .server.Lang "setup.services_enable_ssl_hint"}}</p>
 
-                    <div id="ssl-options" class="sub-options" hidden>
+                    <div id="ssl-options" class="sub-options">
+                        <label class="checkbox-label" for="enable_letsencrypt">
+                            <input type="checkbox" id="enable_letsencrypt" name="enable_letsencrypt" value="true" {{if .LetsEncryptEnabled}}checked{{end}}>
+                            <span>{{t .server.Lang "setup.services_enable_letsencrypt_label"}}</span>
+                        </label>
                         <div class="form-group">
                             <label class="form-label form-group-label" for="ssl_domain">{{t .server.Lang "setup.services_ssl_domain_label"}}</label>
                             <input type="text"
@@ -72,20 +74,6 @@
                     </div>
                 </div>
 
-                <input type="hidden" name="enable_multiuser" value="true">
-                <div class="service-option">
-                    <h2 class="section-header-title">{{t .server.Lang "setup.services_enable_multiuser_label"}}</h2>
-                    <p class="form-hint">{{t .server.Lang "setup.services_enable_multiuser_hint"}}</p>
-
-                    <div class="form-group">
-                        <label class="form-label form-group-label" for="registration_mode">{{t .server.Lang "setup.services_registration_mode_label"}}</label>
-                        <select id="registration_mode" name="registration_mode" class="form-input input">
-                            <option value="open" selected>{{t .server.Lang "setup.services_registration_mode_open"}}</option>
-                            <option value="private">{{t .server.Lang "setup.services_registration_mode_private"}}</option>
-                        </select>
-                    </div>
-                </div>
-
                 {{ if .TorAvailable }}
                 <div class="service-option">
                     <div class="service-status">
@@ -102,16 +90,10 @@
                 </div>
                 {{ end }}
 
-                <button type="submit" id="submit-btn" class="btn-login" data-loading-text="{{t .server.Lang "setup.services_completing_button"}}">{{t .server.Lang "setup.services_complete_button"}}</button>
+                <button type="submit" id="submit-btn" class="btn btn-primary btn--block" data-loading-text="{{t .server.Lang "setup.services_completing_button"}}">{{t .server.Lang "setup.services_complete_button"}}</button>
             </form>
 
-            <form method="POST" action="{{.admin_path}}/setup/services" class="setup-skip">
-                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-                <input type="hidden" name="setup_token" value="{{.SetupToken}}">
-                <input type="hidden" name="skip" value="true">
-                <button type="submit" class="btn btn-ghost setup-skip-link">{{t .server.Lang "setup.services_skip_step"}}</button>
-            </form>
-        </div>
+        </section>
 
         {{ if .version }}
         <div class="login-footer">
@@ -121,7 +103,5 @@
     </div>
 
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

@@ -35,6 +35,7 @@ func TestAdminSecuritySessionsListAndRevoke(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/server/admin/alice/profile/security/sessions", nil)
+	req.Header.Set("Accept", "application/json")
 	req.AddCookie(&http.Cookie{Name: middleware.AdminSessionCookieName(), Value: current.SessionID})
 	req = req.WithContext(reqctx.SetValue(req.Context(), "admin_id", int64(31)))
 	rec := httptest.NewRecorder()
@@ -43,16 +44,19 @@ func TestAdminSecuritySessionsListAndRevoke(t *testing.T) {
 		t.Fatalf("list status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var response struct {
-		Sessions []adminSecuritySession `json:"sessions"`
+		OK   bool `json:"ok"`
+		Data struct {
+			Sessions []adminSecuritySession `json:"sessions"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Sessions) != 2 {
-		t.Fatalf("listed %d sessions, want 2", len(response.Sessions))
+	if !response.OK || len(response.Data.Sessions) != 2 {
+		t.Fatalf("listed %d sessions, want 2", len(response.Data.Sessions))
 	}
 	currentCount := 0
-	for _, item := range response.Sessions {
+	for _, item := range response.Data.Sessions {
 		if item.Current {
 			currentCount++
 			if item.ID != current.ID {
@@ -74,6 +78,7 @@ func TestAdminSecuritySessionsListAndRevoke(t *testing.T) {
 
 	deleteRequest := func(id string) *http.Request {
 		r := httptest.NewRequest(http.MethodDelete, "/api/v1/server/admin/alice/profile/security/sessions/"+id, nil)
+		r.Header.Set("Accept", "application/json")
 		r.AddCookie(&http.Cookie{Name: middleware.AdminSessionCookieName(), Value: current.SessionID})
 		r = r.WithContext(reqctx.SetValue(r.Context(), "admin_id", int64(31)))
 		return withURLParam(r, "id", id)

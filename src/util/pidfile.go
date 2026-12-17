@@ -21,7 +21,7 @@ type PIDFile struct {
 	Path string
 }
 
-// pidFileOrg and pidFileName are the on-disk identity of this service (AI.md PART 4:
+// pidFileOrg and pidFileName are the on-disk identity of this service (AI.md requirements:
 // {internal_org} and {internal_name}); they never change when the project is renamed.
 const (
 	pidFileOrg  = privilege.InternalOrg
@@ -29,13 +29,13 @@ const (
 )
 
 // SystemPIDFilePath is the root-mode PID file: one directory per service so a service
-// account can remove only its own PID file (AI.md PART 8 "PID directory (root)").
+// account can remove only its own PID file (AI.md requirements "PID directory (root)").
 func SystemPIDFilePath() string {
 	return filepath.Join("/var/run", pidFileOrg, pidFileName, pidFileName+".pid")
 }
 
 // NewPIDFile creates a new PID file manager.
-// AI.md PART 8: root mode uses /var/run/{internal_org}/{internal_name}/{internal_name}.pid,
+// AI.md requirements: root mode uses /var/run/{internal_org}/{internal_name}/{internal_name}.pid,
 // user mode uses {data_dir}/{internal_name}.pid.
 func NewPIDFile(dataDir string) *PIDFile {
 	var pidPath string
@@ -53,7 +53,7 @@ func NewPIDFile(dataDir string) *PIDFile {
 
 // CheckStalePID verifies if a PID file exists and if the process is still running
 // Returns: (isRunning bool, pid int, err error)
-// Per TEMPLATE.md PART 6 lines 3474-3548: Implement stale PID detection
+// Per AI.md requirements: Implement stale PID detection
 func (p *PIDFile) CheckStalePID() (bool, int, error) {
 	// Check if PID file exists
 	data, err := os.ReadFile(p.Path)
@@ -120,7 +120,7 @@ func (p *PIDFile) CreatePIDFile() error {
 	}
 
 	// Create directory if it doesn't exist
-	// AI.md PART 7: Permissions - root: 0755/0644, user: 0700/0600
+	// AI.md requirements: Permissions - root: 0755/0644, user: 0700/0600
 	dirPerm := os.FileMode(0700)
 	filePerm := os.FileMode(0600)
 	if privilege.StartedAsRoot() {
@@ -169,7 +169,7 @@ func (p *PIDFile) GetPID() (int, error) {
 
 // isOurProcess verifies pid runs this same binary. The comparison is an exact
 // match on the executable name, never a substring, so the companion
-// {project_name}-cli binary is not mistaken for the server (AI.md PART 8).
+// {project_name}-cli binary is not mistaken for the server (AI.md requirements).
 func isOurProcess(pid int) bool {
 	own := executableBaseName()
 	if own == "" {
@@ -190,7 +190,7 @@ func isOurProcess(pid int) bool {
 
 // StartPIDFile creates the PID file for this process. Containers skip it
 // entirely: PIDs are namespace-local and the runtime supervises the process
-// (AI.md PART 8). The returned file is nil when none was created.
+// (AI.md requirements). The returned file is nil when none was created.
 func StartPIDFile(dataDir string) (*PIDFile, error) {
 	if IsContainer() {
 		return nil, nil

@@ -39,6 +39,39 @@ func TestShowServerAdminsPageRendersOnlyCurrentAdmin(t *testing.T) {
 	}
 }
 
+func TestRenderServerAdminsFormErrorPreservesStatusAndHidesInviteSecret(t *testing.T) {
+	_, _, usersDB := newAdminTestHandler(t)
+	result, err := usersDB.Exec(`INSERT INTO admins (username, email, password_hash, is_super_admin) VALUES ('alice', 'alice@example.test', 'hash', 1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, page string, data map[string]interface{}) {
+		w.WriteHeader(status)
+		if page != "admin/admin_admins.tmpl" {
+			t.Errorf("template = %q", page)
+		}
+		if data["invite_url"] != "" {
+			t.Errorf("invite URL exposed after refused form action: %#v", data["invite_url"])
+		}
+		if data["form_error"] == "" {
+			t.Error("form error was not rendered")
+		}
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previous })
+	r := httptest.NewRequest(http.MethodPost, "/server/administration/admins", nil)
+	r = r.WithContext(reqctx.SetValue(r.Context(), "admin_id", id))
+	w := httptest.NewRecorder()
+	RenderServerAdminsFormError(w, r, http.StatusUnprocessableEntity, "errors.admin.admins.invalid_invite")
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d", w.Code)
+	}
+}
+
 func TestShowAdminDetailPageRestrictsLegacyNumericRoute(t *testing.T) {
 	for _, test := range []struct {
 		name      string

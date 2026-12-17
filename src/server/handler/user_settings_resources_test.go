@@ -16,10 +16,13 @@ func TestUserSettingsResourceAPIs(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("GET status = %d, want 200: %s", w.Code, w.Body.String())
 		}
-		var got map[string]any
-		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		var envelope struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
 			t.Fatal(err)
 		}
+		got := envelope.Data
 		if len(got) != 3 || got["visibility"] != "public" || got["show_email"] != false || got["use_tor_network"] != nil {
 			t.Fatalf("GET privacy = %#v, want public visibility, show_email=false, and inherited Tor preference", got)
 		}
@@ -71,10 +74,13 @@ func TestUserSettingsResourceAPIs(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("GET status = %d, want 200: %s", w.Code, w.Body.String())
 		}
-		var get map[string]any
-		if err := json.Unmarshal(w.Body.Bytes(), &get); err != nil {
+		var envelope struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
 			t.Fatal(err)
 		}
+		get := envelope.Data
 		if _, exists := get["account"]; exists || get["theme"] != "dark" {
 			t.Fatalf("GET appearance is not a flat resource: %#v", get)
 		}

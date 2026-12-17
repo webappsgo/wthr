@@ -2,9 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
   pull_request:
-    branches: [main, master]
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
   schedule:
     - cron: '0 6 * * 1'
   workflow_dispatch:
@@ -18,6 +26,8 @@ concurrency:
 
 env:
   PROJECT_NAME: wthr
+  PROJECT_ORG: webappsgo
+  INTERNAL_NAME: wthr
 
 jobs:
   lint:
@@ -28,6 +38,19 @@ jobs:
       options: "--user 0:0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Configure project-scoped Go paths
+        id: paths
+        run: |
+          TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+          PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "TMPDIR=$TMP_ROOT"
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+          } >> "$FORGEJO_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$FORGEJO_OUTPUT"
       - run: go vet ./...
       - run: staticcheck ./...
 
@@ -41,12 +64,26 @@ jobs:
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Configure project-scoped Go paths
+        id: paths
+        run: |
+          TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+          PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "TMPDIR=$TMP_ROOT"
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+          } >> "$FORGEJO_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$FORGEJO_OUTPUT"
       - name: Check generated API snapshots
-        run: PROJECT_TMP_DIR=/tmp/webappsgo/wthr go run ./src/swagger/generate --check
+        run: go run ./src/swagger/generate --check
       - name: Run tests with coverage
         run: |
-          mkdir -p "/tmp/${{ forgejo.repository_owner }}"
-          COVDIR=$(mktemp -d "/tmp/${{ forgejo.repository_owner }}/$(basename "${{ forgejo.repository }}")-XXXXXX")
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/runs"
+          COVDIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
           echo "COVDIR=$COVDIR" >> "$FORGEJO_ENV"
           mkdir "$COVDIR/data"
           go test -timeout 30m -cover ./... -args -test.gocoverdir="$COVDIR/data"
@@ -72,16 +109,38 @@ jobs:
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Configure project-scoped Go paths
+        id: paths
+        run: |
+          TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+          PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "TMPDIR=$TMP_ROOT"
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+          } >> "$FORGEJO_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$FORGEJO_OUTPUT"
       - name: Check generated API snapshots
-        run: PROJECT_TMP_DIR=/tmp/webappsgo/wthr go run ./src/swagger/generate --check
+        run: go run ./src/swagger/generate --check
       - name: Build server
-        run: go build -buildvcs=false -trimpath -o binaries/${{ env.PROJECT_NAME }} ./src
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/bin"
+          go build -buildvcs=false -trimpath -o "$PROJECT_TMP_DIR/go/bin/${{ env.PROJECT_NAME }}" ./src
       - name: Build CLI
         if: ${{ hashFiles('src/client/*.go') != '' }}
-        run: go build -buildvcs=false -trimpath -o binaries/${{ env.PROJECT_NAME }}-cli ./src/client
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/bin"
+          go build -buildvcs=false -trimpath -o "$PROJECT_TMP_DIR/go/bin/${{ env.PROJECT_NAME }}-cli" ./src/client
       - name: Build agent
         if: ${{ hashFiles('src/agent/*.go') != '' }}
-        run: go build -buildvcs=false -trimpath -o binaries/${{ env.PROJECT_NAME }}-agent ./src/agent
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/bin"
+          go build -buildvcs=false -trimpath -o "$PROJECT_TMP_DIR/go/bin/${{ env.PROJECT_NAME }}-agent" ./src/agent
 
   vuln-scan:
     runs-on: ubuntu-26.04
@@ -90,6 +149,19 @@ jobs:
       options: "--user 0:0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Configure project-scoped Go paths
+        id: paths
+        run: |
+          TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+          PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "TMPDIR=$TMP_ROOT"
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+          } >> "$FORGEJO_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$FORGEJO_OUTPUT"
       - run: govulncheck ./...
 
   secret-scan:
@@ -98,57 +170,106 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
+      - name: Configure project-scoped Go paths
+        id: paths
+        run: |
+          TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+          PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "TMPDIR=$TMP_ROOT"
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+          } >> "$FORGEJO_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$FORGEJO_OUTPUT"
       - name: Select scan mode
         id: mode
         run: |
           # A full-history scan (scheduled run or new branch) reports unverified findings without failing; a push or PR range scan fails on them
           BEFORE="${{ forgejo.event.before }}"
           if [ "${{ forgejo.event_name }}" = "pull_request" ]; then
-            echo "base=${{ forgejo.event.pull_request.base.sha }}" >> "$FORGEJO_OUTPUT"
-            echo "head=${{ forgejo.event.pull_request.head.sha }}" >> "$FORGEJO_OUTPUT"
-            echo "results=verified,unknown" >> "$FORGEJO_OUTPUT"
+            {
+              echo "base=${{ forgejo.event.pull_request.base.sha }}"
+              echo "head=${{ forgejo.event.pull_request.head.sha }}"
+              echo "results=verified,unknown"
+            } >> "$FORGEJO_OUTPUT"
           elif [ "${{ forgejo.event_name }}" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            echo "base=$BEFORE" >> "$FORGEJO_OUTPUT"
-            echo "head=${{ forgejo.event.after }}" >> "$FORGEJO_OUTPUT"
-            echo "results=verified,unknown" >> "$FORGEJO_OUTPUT"
+            {
+              echo "base=$BEFORE"
+              echo "head=${{ forgejo.event.after }}"
+              echo "results=verified,unknown"
+            } >> "$FORGEJO_OUTPUT"
           else
-            echo "base=" >> "$FORGEJO_OUTPUT"
-            echo "head=" >> "$FORGEJO_OUTPUT"
-            echo "results=verified" >> "$FORGEJO_OUTPUT"
+            {
+              echo "base="
+              echo "head="
+              echo "results=verified"
+            } >> "$FORGEJO_OUTPUT"
           fi
       - name: TruffleHog secret scan
-        uses: trufflesecurity/trufflehog@00155c9dc586f34d189adc83d3ac2698c2ec551f  # v3.95.8
+        uses: trufflesecurity/trufflehog@b2b0a92070f206ab7b5a1105d82a7f2f48d92341  # v3.99.0
         with:
           path: ./
           base: ${{ steps.mode.outputs.base }}
           head: ${{ steps.mode.outputs.head }}
-          extra_args: --results=${{ steps.mode.outputs.results }}
+          extra_args: --results=${{ steps.mode.outputs.results }} --exclude-paths=.github/trufflehog-exclude.txt
 
   image-scan:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standard
+            dockerfile: docker/Dockerfile
+          - variant: devel
+            dockerfile: docker/Dockerfile.dev
+          - variant: aio
+            dockerfile: docker/Dockerfile.aio
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Configure project-scoped Go paths
+        id: paths
+        run: |
+          TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+          PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "TMPDIR=$TMP_ROOT"
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+          } >> "$FORGEJO_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$FORGEJO_OUTPUT"
       - name: Detect Dockerfile
         id: dockerfile
         run: |
-          if [ -f docker/Dockerfile ]; then echo "present=true" >> "$FORGEJO_OUTPUT"; fi
-      - uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5  # v4.1.0
+          if [ -f "${{ matrix.dockerfile }}" ]; then echo "present=true" >> "$FORGEJO_OUTPUT"; fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
         if: steps.dockerfile.outputs.present == 'true'
       - name: Build image for scanning
         if: steps.dockerfile.outputs.present == 'true'
-        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf  # v7.2.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
-          file: docker/Dockerfile
-          tags: wthr:scan
+          file: ${{ matrix.dockerfile }}
+          tags: wthr:scan-${{ matrix.variant }}
           load: true
+          provenance: false
+          build-args: |
+            PROJECT_ORG=${{ env.PROJECT_ORG }}
+            INTERNAL_NAME=${{ env.INTERNAL_NAME }}
+      - name: Verify built image contract
+        if: steps.dockerfile.outputs.present == 'true'
+        run: bash tests/image.sh wthr:scan-${{ matrix.variant }}
       - name: Run Trivy vulnerability scanner
         if: steps.dockerfile.outputs.present == 'true'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
-          image-ref: wthr:scan
+          image-ref: wthr:scan-${{ matrix.variant }}
           format: table
           exit-code: '1'
           severity: CRITICAL,HIGH
@@ -160,12 +281,42 @@ jobs:
       options: "--user 0:0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Check third-party Actions are SHA-pinned
+      - name: Configure project-scoped Go paths
+        id: paths
         run: |
-          BAD=$(grep -rn 'uses:' .github/workflows/ .gitea/workflows/ .forgejo/workflows/ | grep -v '#' | grep -E '@[a-zA-Z0-9._-]+$' | grep -v '@[0-9a-f]{40}' || true)
-          if [ -n "$BAD" ]; then
-            echo "::error::Unpinned Actions found:"
-            echo "$BAD"
+          TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+          PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "TMPDIR=$TMP_ROOT"
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+          } >> "$FORGEJO_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$FORGEJO_OUTPUT"
+      - name: Verify all third-party actions are pinned to a full SHA
+        run: |
+          set -e
+          fail=0
+          while IFS= read -r line; do
+            ref=$(printf '%s' "$line" | sed -E 's/.*uses:[[:space:]]*([^[:space:]#]+).*/\1/')
+            case "$ref" in
+              ./*) continue ;;
+              */*@*)
+                sha=${ref#*@}
+                if ! printf '%s' "$sha" | grep -qE -- '^[0-9a-f]{40}$'; then
+                  echo "::error::UNPINNED: $line"
+                  fail=1
+                fi
+                ;;
+            esac
+          done < <(grep -rhnE -- '^[[:space:]]*-?[[:space:]]*uses:' .github/workflows/ .gitea/workflows/ .forgejo/workflows/ 2>/dev/null)
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::All third-party actions must be pinned to a 40-char commit SHA"
             exit 1
           fi
-          echo "All Actions are SHA-pinned"
+          if grep -Rqn -- 'pull_request_target' .github/workflows/ .gitea/workflows/ .forgejo/workflows/ 2>/dev/null; then
+            echo "::error::pull_request_target is forbidden for untrusted code paths"
+            exit 1
+          fi
+          echo "OK: all third-party actions are SHA-pinned and no pull_request_target trigger exists"

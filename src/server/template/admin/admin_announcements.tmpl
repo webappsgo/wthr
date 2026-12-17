@@ -1,0 +1,42 @@
+{{define "content"}}
+{{$lang := .lang}}
+{{$ap := .admin_path}}
+<div>
+  <header class="page-header">
+    <h1 class="page-title">{{t $lang "admin.announcements.title"}}</h1>
+    <p class="page-lead">{{t $lang "admin.announcements.description"}}</p>
+  </header>
+  {{template "flash" .}}
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+  <form method="post" action="{{path (printf "%s/announcements" $ap)}}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <section class="section-card" aria-labelledby="announcements-settings-heading">
+      <h2 id="announcements-settings-heading">{{t $lang "admin.announcements.settings_heading"}}</h2>
+      <label class="checkbox-label" for="announcements-enabled">
+        <input type="hidden" name="enabled" value="false">
+        <input type="checkbox" id="announcements-enabled" name="enabled" value="true" {{if .Enabled}}checked{{end}}>
+        {{t $lang "admin.announcements.enabled"}}
+      </label>
+    </section>
+    <section class="section-card" aria-labelledby="announcements-list-heading">
+      <h2 id="announcements-list-heading">{{t $lang "admin.announcements.list_heading"}}</h2>
+      {{range $i, $message := .Messages}}
+      <fieldset>
+        <legend>{{if $message.ID}}{{t $lang "admin.announcements.item_heading"}} {{$message.ID}}{{else}}{{t $lang "admin.announcements.new_item"}}{{end}}</legend>
+        <div class="form-grid">
+          <div class="form-group"><label class="form-group-label" for="announcement-id-{{$i}}">{{t $lang "admin.announcements.id"}}</label><input class="input" id="announcement-id-{{$i}}" name="messages[{{$i}}].id" value="{{$message.ID}}" maxlength="80" autocomplete="off"></div>
+          <div class="form-group"><label class="form-group-label" for="announcement-type-{{$i}}">{{t $lang "admin.announcements.type"}}</label><select class="input" id="announcement-type-{{$i}}" name="messages[{{$i}}].type"><option value="info" {{if eq $message.Type "info"}}selected{{end}}>{{t $lang "admin.announcements.type_info"}}</option><option value="success" {{if eq $message.Type "success"}}selected{{end}}>{{t $lang "admin.announcements.type_success"}}</option><option value="warning" {{if eq $message.Type "warning"}}selected{{end}}>{{t $lang "admin.announcements.type_warning"}}</option><option value="error" {{if eq $message.Type "error"}}selected{{end}}>{{t $lang "admin.announcements.type_error"}}</option></select></div>
+          <div class="form-group"><label class="form-group-label" for="announcement-title-{{$i}}">{{t $lang "admin.announcements.title_label"}}</label><input class="input" id="announcement-title-{{$i}}" name="messages[{{$i}}].title" value="{{$message.Title}}" maxlength="140"></div>
+          <div class="form-group"><label class="form-group-label" for="announcement-start-{{$i}}">{{t $lang "admin.announcements.start"}}</label><input class="input" type="datetime-local" id="announcement-start-{{$i}}" name="messages[{{$i}}].start" value="{{$message.Start}}"></div>
+          <div class="form-group"><label class="form-group-label" for="announcement-end-{{$i}}">{{t $lang "admin.announcements.end"}}</label><input class="input" type="datetime-local" id="announcement-end-{{$i}}" name="messages[{{$i}}].end" value="{{$message.End}}"></div>
+          <div class="form-group"><label class="checkbox-label" for="announcement-dismissible-{{$i}}"><input type="hidden" name="messages[{{$i}}].dismissible" value="false"><input type="checkbox" id="announcement-dismissible-{{$i}}" name="messages[{{$i}}].dismissible" value="true" {{if $message.Dismissible}}checked{{end}}>{{t $lang "admin.announcements.dismissible"}}</label></div>
+          <div class="form-group form-group--wide"><label class="form-group-label" for="announcement-message-{{$i}}">{{t $lang "admin.announcements.message"}}</label><textarea class="input" id="announcement-message-{{$i}}" name="messages[{{$i}}].message" rows="4" maxlength="2000">{{$message.Message}}</textarea></div>
+        </div>
+        {{if $message.ID}}<button class="btn btn-danger btn-sm" type="submit" name="remove_index" value="{{$i}}">{{t $lang "admin.announcements.delete"}}</button>{{end}}
+      </fieldset>
+      {{end}}
+      <div class="button-group"><button class="btn btn-primary" type="submit">{{t $lang "admin.announcements.save"}}</button></div>
+    </section>
+  </form>
+</div>
+{{end}}

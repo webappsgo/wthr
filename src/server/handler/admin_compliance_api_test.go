@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
 
 func setupAdminComplianceAPI(t *testing.T) {
@@ -37,13 +40,19 @@ func TestComplianceStandardsAndStatusAPI(t *testing.T) {
 	setupAdminComplianceAPI(t)
 	r, w := adminContentGetRequest(http.MethodGet, "/api/v1/server/administration/compliance/standards")
 	GetComplianceStandards(w, r)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "gdpr") {
+	var standards struct {
+		Data serverroute.ComplianceStandardsResponse `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &standards) != nil || len(standards.Data.Standards) != len(complianceStandardNames) || standards.Data.Standards[0].ID != "gdpr" {
 		t.Fatalf("GetComplianceStandards() = %d %s", w.Code, w.Body.String())
 	}
 
 	r, w = complianceJSONRequest(t, http.MethodPatch, "/api/v1/server/administration/compliance/standards", map[string]any{"standard": "ccpa", "enabled": true})
 	PatchComplianceStandard(w, r)
-	if w.Code != http.StatusOK || !config.GetGlobalConfig().Server.Compliance.CCPA {
+	var updatedStandard struct {
+		Data serverroute.ComplianceStandardResponse `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &updatedStandard) != nil || updatedStandard.Data.Standard != "ccpa" || !updatedStandard.Data.Enabled || !config.GetGlobalConfig().Server.Compliance.CCPA {
 		t.Fatalf("PatchComplianceStandard() = %d %s", w.Code, w.Body.String())
 	}
 
@@ -57,7 +66,10 @@ func TestComplianceStandardsAndStatusAPI(t *testing.T) {
 
 	r, w = adminContentGetRequest(http.MethodGet, "/api/v1/server/administration/compliance/status")
 	GetComplianceStatus(w, r)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "assessment") {
+	var status struct {
+		Data serverroute.ComplianceStatusResponse `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &status) != nil || len(status.Data.Assessment) != len(complianceStandardNames) || status.Data.BreachCount != 0 {
 		t.Fatalf("GetComplianceStatus() = %d %s", w.Code, w.Body.String())
 	}
 }
@@ -78,11 +90,9 @@ func TestComplianceReportRequestAndDownloadStates(t *testing.T) {
 		t.Fatalf("GenerateComplianceReport() = %d %s", w.Code, w.Body.String())
 	}
 	var queued struct {
-		Data struct {
-			ID string `json:"report_id"`
-		} `json:"data"`
+		Data serverroute.ComplianceReportQueuedResponse `json:"data"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &queued); err != nil || queued.Data.ID == "" {
+	if err := json.Unmarshal(w.Body.Bytes(), &queued); err != nil || queued.Data.ReportID == "" || queued.Data.Status != "queued" || queued.Data.StatusURL == "" {
 		t.Fatalf("queued report response = %s, err=%v", w.Body.String(), err)
 	}
 
@@ -91,10 +101,25 @@ func TestComplianceReportRequestAndDownloadStates(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("missing compliance report status = %d, want 404", w.Code)
 	}
-	r, w = adminContentGetRequest(http.MethodGet, "/api/v1/server/administration/compliance/report/"+queued.Data.ID)
-	GetComplianceReport(w, setURLParam(r, "report_id", queued.Data.ID))
-	if w.Code != http.StatusAccepted || w.Header().Get("Retry-After") != "2" {
+	r, w = adminContentGetRequest(http.MethodGet, "/api/v1/server/administration/compliance/report/"+queued.Data.ReportID)
+	GetComplianceReport(w, setURLParam(r, "report_id", queued.Data.ReportID))
+	var reportStatus struct {
+		Data serverroute.ComplianceReportStatusResponse `json:"data"`
+	}
+	if w.Code != http.StatusAccepted || w.Header().Get("Retry-After") != "2" || json.Unmarshal(w.Body.Bytes(), &reportStatus) != nil || reportStatus.Data.ReportID != queued.Data.ReportID || reportStatus.Data.Status != "queued" {
 		t.Fatalf("queued compliance report = %d retry=%q body=%s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
+	}
+	if err := ProcessComplianceReports(context.Background(), database.GetServerStore()); err != nil {
+		t.Fatalf("ProcessComplianceReports() = %v", err)
+	}
+	r, w = adminContentGetRequest(http.MethodGet, "/api/v1/server/administration/compliance/report/"+queued.Data.ReportID)
+	GetComplianceReport(w, setURLParam(r, "report_id", queued.Data.ReportID))
+	if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Disposition"), queued.Data.ReportID) {
+		t.Fatalf("completed compliance report = %d headers=%v body=%s", w.Code, w.Header(), w.Body.String())
+	}
+	var snapshot serverroute.ComplianceReportSnapshot
+	if err := json.Unmarshal(w.Body.Bytes(), &snapshot); err != nil || snapshot.ID != queued.Data.ReportID || len(snapshot.Standards) != 1 || snapshot.Standards[0].Standard != "gdpr" {
+		t.Fatalf("completed compliance report snapshot = %+v, err=%v", snapshot, err)
 	}
 }
 
@@ -138,6 +163,53 @@ func TestComplianceHelpersValidateStandardsAndBreachInput(t *testing.T) {
 	}
 }
 
+func TestEvaluateComplianceAcrossEnabledStandards(t *testing.T) {
+	setupAdminComplianceAPI(t)
+	cfg := config.GetGlobalConfig()
+	cfg.Server.Compliance = config.ComplianceConfig{
+		GDPR: true, CCPA: true, HIPAA: true, SOC2: true, PCIDSS: true,
+		ISO27001: true, FedRAMP: true, LGPD: true, PIPEDA: true, APPI: true, PDPA: true,
+	}
+	cfg.Users.Enabled = true
+	cfg.Server.Privacy.Consent.Message = "Consent is required."
+	cfg.Server.Privacy.Consent.ShowUntilAcknowledged = true
+	cfg.Server.Privacy.Retention.ExportAvailable = true
+	cfg.Server.Privacy.Retention.DeletionAvailable = true
+	cfg.Server.Privacy.Content.DataCollection = "Account and service data."
+	cfg.Server.Privacy.Content.DataSecurity = "Encrypted and access controlled."
+	cfg.Server.Privacy.Content.DataUsage = "Service delivery."
+	cfg.Server.Contact.DPO.Email = "privacy@example.test"
+	cfg.Server.Security.EncryptionKey = strings.Repeat("a", 32)
+	cfg.Server.SSL.Enabled = true
+	cfg.Server.Metrics.Enabled = true
+	cfg.Server.Logs.Audit.Enabled = true
+	cfg.Server.Session.User.IdleTimeout = "10m"
+	cfg.Server.Maintenance.Backup.Encryption.Enabled = true
+
+	statuses := evaluateCompliance(cfg)
+	if len(statuses) != len(complianceStandardNames) {
+		t.Fatalf("evaluateCompliance() returned %d standards, want %d", len(statuses), len(complianceStandardNames))
+	}
+	for _, status := range statuses {
+		if !status.Enabled || len(status.Controls) == 0 {
+			t.Errorf("standard %q lacks enabled controls: %+v", status.Standard, status)
+		}
+		scored := false
+		for _, control := range status.Controls {
+			if control.ID == "" || control.Requirement == "" || control.Status == "" {
+				t.Errorf("standard %q has incomplete control: %+v", status.Standard, control)
+			}
+			scored = scored || control.Status == "pass" || control.Status == "partial" || control.Status == "fail"
+		}
+		if scored != (status.Score != nil) {
+			t.Errorf("standard %q score presence = %t, scored controls = %t", status.Standard, status.Score != nil, scored)
+		}
+	}
+	if got := normalizeControlID("  Data Access & Rights "); got != "data-access-rights" {
+		t.Fatalf("normalizeControlID() = %q", got)
+	}
+}
+
 func TestComplianceBreachAPIWorkflow(t *testing.T) {
 	setupAdminComplianceAPI(t)
 	now := time.Now().UTC().Truncate(time.Second)
@@ -153,23 +225,27 @@ func TestComplianceBreachAPIWorkflow(t *testing.T) {
 		t.Fatalf("CreateComplianceBreach() = %d %s", w.Code, w.Body.String())
 	}
 	var created struct {
-		Data struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Data serverroute.ComplianceBreachCreatedResponse `json:"data"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.Data.ID == "" {
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.Data.ID == "" || created.Data.Status != model.BreachDetected {
 		t.Fatalf("created breach response = %s, err=%v", w.Body.String(), err)
 	}
 	id := created.Data.ID
 
 	r, w = adminContentGetRequest(http.MethodGet, "/api/v1/server/administration/compliance/breaches")
 	ListComplianceBreaches(w, r)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), id) {
+	var listed struct {
+		Data serverroute.ComplianceBreachListResponse `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &listed) != nil || len(listed.Data.Breaches) != 1 || listed.Data.Breaches[0].ID != id {
 		t.Fatalf("ListComplianceBreaches() = %d %s", w.Code, w.Body.String())
 	}
 	r, w = adminContentGetRequest(http.MethodGet, "/api/v1/server/administration/compliance/breaches/"+id)
 	GetComplianceBreach(w, setURLParam(r, "breach_id", id))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "account") {
+	var detail struct {
+		Data serverroute.ComplianceBreachResponse `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &detail) != nil || detail.Data.Breach == nil || len(detail.Data.Breach.AffectedData) != 1 || detail.Data.Breach.AffectedData[0] != "account" {
 		t.Fatalf("GetComplianceBreach() = %d %s", w.Code, w.Body.String())
 	}
 	r, w = adminContentGetRequest(http.MethodGet, "/api/v1/server/administration/compliance/breaches/missing")
@@ -180,24 +256,58 @@ func TestComplianceBreachAPIWorkflow(t *testing.T) {
 
 	r, w = complianceJSONRequest(t, http.MethodPatch, "/api/v1/server/administration/compliance/breaches/"+id, map[string]any{"containment": "Network isolated"})
 	PatchComplianceBreach(w, setURLParam(r, "breach_id", id))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Network isolated") {
+	var update struct {
+		Data serverroute.ComplianceBreachUpdateResponse `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &update) != nil || update.Data.ID != id || update.Data.Status != model.BreachDetected {
 		t.Fatalf("PatchComplianceBreach() = %d %s", w.Code, w.Body.String())
 	}
 	r, w = adminContentGetRequest(http.MethodGet, "/api/v1/server/administration/compliance/breaches/"+id+"/affected")
 	ComplianceBreachAffected(w, setURLParam(r, "breach_id", id))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"affected_count": 3`) {
+	var affected struct {
+		Data serverroute.ComplianceBreachAffectedResponse `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &affected) != nil || affected.Data.AffectedCount != 3 || len(affected.Data.AffectedData) != 1 {
 		t.Fatalf("ComplianceBreachAffected() = %d %s", w.Code, w.Body.String())
 	}
 	r, w = adminContentGetRequest(http.MethodGet, "/api/v1/server/administration/compliance/breaches/"+id+"/timeline")
 	ComplianceBreachTimeline(w, setURLParam(r, "breach_id", id))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "created") {
+	var timeline struct {
+		Data serverroute.ComplianceBreachTimelineResponse `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &timeline) != nil || len(timeline.Data.Timeline) < 2 || timeline.Data.Timeline[0].Action == "" {
 		t.Fatalf("ComplianceBreachTimeline() = %d %s", w.Code, w.Body.String())
 	}
 
 	r, w = complianceJSONRequest(t, http.MethodPost, "/api/v1/server/administration/compliance/breaches/"+id+"/investigate", map[string]any{"notes": "Review started"})
 	ApplyComplianceBreachAction(w, setURLParam(r, "breach_id", id))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "investigating") {
+	var actionResult struct {
+		Data serverroute.ComplianceBreachResponse `json:"data"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &actionResult) != nil || actionResult.Data.Breach == nil || actionResult.Data.Breach.Status != model.BreachInvestigating {
 		t.Fatalf("investigate action = %d %s", w.Code, w.Body.String())
+	}
+	for _, action := range []struct {
+		name string
+		body map[string]string
+		want model.BreachStatus
+	}{
+		{name: "contain", body: map[string]string{"notes": "Storage isolated"}, want: model.BreachContained},
+		{name: "notify", body: map[string]string{"notes": "Affected users queued"}, want: model.BreachNotifying},
+		{name: "resolve", body: map[string]string{"root_cause": "Storage failure", "remediation": "Restored and verified"}, want: model.BreachResolved},
+	} {
+		r, w = complianceJSONRequest(t, http.MethodPost, "/api/v1/server/administration/compliance/breaches/"+id+"/"+action.name, action.body)
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("breach_id", id)
+		rctx.URLParams.Add("action", action.name)
+		ApplyComplianceBreachAction(w, r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx)))
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &actionResult) != nil || actionResult.Data.Breach == nil || actionResult.Data.Breach.Status != action.want {
+			t.Fatalf("%s action = %d %s", action.name, w.Code, w.Body.String())
+		}
+	}
+	var notificationJobs int
+	if err := database.GetServerStore().QueryRowContext(context.Background(), "SELECT COUNT(*) FROM breach_notification_jobs WHERE breach_id=?", id).Scan(&notificationJobs); err != nil || notificationJobs != 1 {
+		t.Fatalf("breach notification jobs = %d, err=%v; want one queued job", notificationJobs, err)
 	}
 	r, w = complianceJSONRequest(t, http.MethodPost, "/api/v1/server/administration/compliance/breaches/"+id+"/unknown", map[string]any{})
 	ApplyComplianceBreachAction(w, setURLParam(r, "breach_id", id))

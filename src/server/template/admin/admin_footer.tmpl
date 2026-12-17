@@ -1,0 +1,28 @@
+{{define "content"}}
+{{$lang := .lang}}
+{{$ap := .admin_path}}
+<div>
+  <header class="page-header">
+    <h1 class="page-title">{{t $lang "admin.footer_editor.title"}}</h1>
+    <p class="page-lead">{{t $lang "admin.footer_editor.description"}}</p>
+  </header>
+  {{template "flash" .}}
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+  <form method="post" action="{{path (printf "%s/footer" $ap)}}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <section class="section-card" aria-labelledby="footer-source-heading">
+      <h2 id="footer-source-heading">{{t $lang "admin.footer_editor.source_heading"}}</h2>
+      <div class="form-group"><label class="form-group-label" for="footer-html">{{t $lang "admin.footer_editor.html_label"}}</label><textarea class="input code-editor" id="footer-html" name="html" rows="12" maxlength="65536" spellcheck="false">{{.FooterSource}}</textarea><small class="form-text form-group-help">{{t $lang "admin.footer_editor.html_help"}}</small></div>
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.footer_editor.save"}}</button>
+    </section>
+    <section class="section-card" aria-labelledby="footer-sanitized-heading">
+      <h2 id="footer-sanitized-heading">{{t $lang "admin.footer_editor.sanitized_heading"}}</h2>
+      <pre class="code-block"><code>{{.SanitizedPreview}}</code></pre>
+    </section>
+    <section class="section-card" aria-labelledby="footer-rendered-heading">
+      <h2 id="footer-rendered-heading">{{t $lang "admin.footer_editor.rendered_heading"}}</h2>
+      <div>{{.RenderedPreview}}</div>
+    </section>
+  </form>
+</div>
+{{end}}

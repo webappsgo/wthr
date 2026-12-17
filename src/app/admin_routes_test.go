@@ -1,42 +1,36 @@
 package app
 
 import (
-	"os"
-	"regexp"
+	"strings"
 	"testing"
 
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
 
-var adminRegistrationPattern = regexp.MustCompile(`(adminRoutes|adminAPI)\.(?:Get|Post|Put|Patch|Delete|Mount|Handle)\("(/[^"]*)"`)
-
-// TestAdminRoutesUseOnlyValidAdminRootPaths scans the admin route registrations
-// in run.go and fails when a first path segment is neither a fixed section
-// from validAdminRootPaths nor the admin's own {admin_username} area (AI.md
-// PART 17, "Route Hierarchy Rules": no config segment, no other direct children).
+// TestAdminRoutesUseOnlyValidAdminRootPaths checks every operator route in the
+// canonical catalog against the closed admin section list from AI.md PART 17.
 func TestAdminRoutesUseOnlyValidAdminRootPaths(t *testing.T) {
-	source, err := os.ReadFile("run.go")
-	if err != nil {
-		t.Fatalf("read run.go: %v", err)
-	}
-
-	matches := adminRegistrationPattern.FindAllStringSubmatch(string(source), -1)
-	if len(matches) < 50 {
-		t.Fatalf("found %d admin route registrations, expected many more; the scan pattern is stale", len(matches))
-	}
-
-	segmentPattern := regexp.MustCompile(`^/([^/]*)`)
-	for _, m := range matches {
-		route := m[2]
-		first := ""
-		if route != "/" {
-			first = segmentPattern.FindStringSubmatch(route)[1]
-		}
-		if first == "{admin_username}" {
+	count := 0
+	for _, definition := range serverroute.Catalog() {
+		route := definition.Route
+		if route.Auth != "operator" || !strings.Contains(route.Path, "{admin_path}") {
 			continue
 		}
-		if !util.IsValidAdminRootPath(first) {
-			t.Errorf("%s route %q starts with %q, which is not in validAdminRootPaths", m[1], route, first)
+		count++
+		_, tail, ok := strings.Cut(route.Path, "{admin_path}/")
+		if !ok || tail == "" {
+			continue
 		}
+		section, _, _ := strings.Cut(tail, "/")
+		if section == "{admin_username}" {
+			continue
+		}
+		if !util.IsValidAdminRootPath(section) {
+			t.Errorf("operator route %q starts with %q, which is not in validAdminRootPaths", route.Path, section)
+		}
+	}
+	if count < 50 {
+		t.Fatalf("catalog contains %d operator routes under {admin_path}, expected at least 50", count)
 	}
 }

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202608131924-git
+##@Version           :  202612131324-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
-# @@License          :  WTFPL
+# @@License          :  MIT
 # @@ReadME           :  {scriptname --help | README.md}
 # @@Copyright        :  Copyright: (c) 2026 Jason Hempstead, Casjays Developments
 # @@Created          :  Thursday, August 13, 2026 19:24 EDT
@@ -22,10 +22,10 @@
 # - - - - - - - - - - - - - - - - - - - - - - - -
 # wthr Weather Service Installer
 # Detects OS and architecture, downloads the appropriate binary
+set -eo pipefail
 
-set -e
-
-VERSION="${VERSION:-latest}"
+RELEASE_VERSION="${VERSION:-latest}"
+VERSION="202612131324-git"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 REPO="webappsgo/wthr"
 BINARY_NAME="wthr"
@@ -43,21 +43,27 @@ echo ""
 # Detect OS
 OS="$(uname -s)"
 case "${OS}" in
-    Linux*)     OS_TYPE=linux;;
-    Darwin*)    OS_TYPE=darwin;;
-    CYGWIN*)    OS_TYPE=windows;;
-    MINGW*)     OS_TYPE=windows;;
-    *)          echo -e "${RED}❌ Unsupported operating system: ${OS}${NC}"; exit 1;;
+  Linux*) OS_TYPE=linux ;;
+  Darwin*) OS_TYPE=darwin ;;
+  CYGWIN*) OS_TYPE=windows ;;
+  MINGW*) OS_TYPE=windows ;;
+  *)
+    echo -e "${RED}❌ Unsupported operating system: ${OS}${NC}"
+    exit 1
+    ;;
 esac
 
 # Detect architecture
 ARCH="$(uname -m)"
 case "${ARCH}" in
-    x86_64)     ARCH_TYPE=amd64;;
-    amd64)      ARCH_TYPE=amd64;;
-    arm64)      ARCH_TYPE=arm64;;
-    aarch64)    ARCH_TYPE=arm64;;
-    *)          echo -e "${RED}❌ Unsupported architecture: ${ARCH}${NC}"; exit 1;;
+  x86_64) ARCH_TYPE=amd64 ;;
+  amd64) ARCH_TYPE=amd64 ;;
+  arm64) ARCH_TYPE=arm64 ;;
+  aarch64) ARCH_TYPE=arm64 ;;
+  *)
+    echo -e "${RED}❌ Unsupported architecture: ${ARCH}${NC}"
+    exit 1
+    ;;
 esac
 
 echo -e "${GREEN}✓${NC} Detected: ${OS_TYPE}/${ARCH_TYPE}"
@@ -65,34 +71,39 @@ echo -e "${GREEN}✓${NC} Detected: ${OS_TYPE}/${ARCH_TYPE}"
 # Construct binary name
 BINARY_FILE="${BINARY_NAME}-${OS_TYPE}-${ARCH_TYPE}"
 if [ "${OS_TYPE}" = "windows" ]; then
-    BINARY_FILE="${BINARY_FILE}.exe"
+  BINARY_FILE="${BINARY_FILE}.exe"
 fi
 
 # Get latest release version if not specified
-if [ "${VERSION}" = "latest" ]; then
-    echo "🔍 Fetching latest version..."
-    VERSION=$(curl -s "https://api.github.com/repos/${REPO}/releases/latest" | grep -- '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-    if [ -z "${VERSION}" ]; then
-        echo -e "${RED}❌ Failed to fetch latest version${NC}"
-        exit 1
-    fi
+if [ "${RELEASE_VERSION}" = "latest" ]; then
+  echo "🔍 Fetching latest version..."
+  RELEASE_VERSION=$(curl -s "https://api.github.com/repos/${REPO}/releases/latest" | grep -- '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+  if [ -z "${RELEASE_VERSION}" ]; then
+    echo -e "${RED}❌ Failed to fetch latest version${NC}"
+    exit 1
+  fi
 fi
 
-echo -e "${GREEN}✓${NC} Version: ${VERSION}"
+echo -e "${GREEN}✓${NC} Version: ${RELEASE_VERSION}"
 
 # Download URL
-DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${VERSION}/${BINARY_FILE}"
+DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${RELEASE_VERSION}/${BINARY_FILE}"
 
 echo "📥 Downloading from: ${DOWNLOAD_URL}"
 
 # Create temp directory
 TMP_DIR=$(mktemp -d)
-trap "rm -rf ${TMP_DIR}" EXIT
+__cleanup() {
+  if [ -d "$TMP_DIR" ]; then
+    rm -r -- "$TMP_DIR"
+  fi
+}
+trap __cleanup EXIT
 
 # Download binary
 if ! curl -L -o "${TMP_DIR}/${BINARY_FILE}" "${DOWNLOAD_URL}"; then
-    echo -e "${RED}❌ Download failed${NC}"
-    exit 1
+  echo -e "${RED}❌ Download failed${NC}"
+  exit 1
 fi
 
 echo -e "${GREEN}✓${NC} Downloaded successfully"
@@ -104,10 +115,10 @@ chmod +x "${TMP_DIR}/${BINARY_FILE}"
 echo "📦 Installing to ${INSTALL_DIR}..."
 
 if [ ! -w "${INSTALL_DIR}" ]; then
-    echo -e "${YELLOW}⚠️  ${INSTALL_DIR} is not writable, using sudo${NC}"
-    sudo mv "${TMP_DIR}/${BINARY_FILE}" "${INSTALL_DIR}/${BINARY_NAME}"
+  echo -e "${YELLOW}⚠️  ${INSTALL_DIR} is not writable, using sudo${NC}"
+  sudo mv "${TMP_DIR}/${BINARY_FILE}" "${INSTALL_DIR}/${BINARY_NAME}"
 else
-    mv "${TMP_DIR}/${BINARY_FILE}" "${INSTALL_DIR}/${BINARY_NAME}"
+  mv "${TMP_DIR}/${BINARY_FILE}" "${INSTALL_DIR}/${BINARY_NAME}"
 fi
 
 echo -e "${GREEN}✅ Installation complete!${NC}"

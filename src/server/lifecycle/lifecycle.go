@@ -1,5 +1,5 @@
 // Package lifecycle carries the process shutdown state that readiness checks
-// and long-lived connections observe (AI.md PART 8 shutdown flow).
+// and long-lived connections observe (AI.md requirements shutdown flow).
 package lifecycle
 
 import "sync"

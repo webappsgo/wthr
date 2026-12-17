@@ -7,6 +7,16 @@ import (
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
+func TestLDAPUsernamePolicyDefaultsAndExplicitRestriction(t *testing.T) {
+	if !oidcAllowsLDAPCustomUsername(service.LDAPConfig{}) {
+		t.Fatal("missing LDAP username policy must default to allowing custom usernames")
+	}
+	allow := false
+	if oidcAllowsLDAPCustomUsername(service.LDAPConfig{UsernameResolution: service.OIDCUsernameResolution{AllowCustomOnFirstLogin: &allow}}) {
+		t.Fatal("explicitly disabled custom usernames must remain disabled")
+	}
+}
+
 // TestLDAPAuthHandlerLogin_MissingCredentials verifies a request missing the
 // required username/password fields is rejected before any LDAP config is
 // consulted.

@@ -31,10 +31,17 @@ type contactWebhookFormTransport struct {
 
 // ShowAdminContactNotifications renders private role-based contact delivery settings.
 func ShowAdminContactNotifications(w http.ResponseWriter, r *http.Request) {
+	renderAdminContactNotifications(w, r, http.StatusOK, "")
+}
+
+func renderAdminContactNotifications(w http.ResponseWriter, r *http.Request, status int, errorKey string) {
 	cfg := config.GetGlobalConfig()
 	if cfg == nil {
-		http.Error(w, Translate(r, "errors.internal"), http.StatusInternalServerError)
-		return
+		if errorKey == "" {
+			InternalError(w, r, Translate(r, "errors.common.internal_error"))
+			return
+		}
+		cfg = config.DefaultAppConfig()
 	}
 	roles := []contactWebhookFormRole{
 		{Key: "admin", TitleKey: "admin.notify.admin_role", Email: cfg.Server.Contact.Admin.Email, Transports: contactWebhookTransportsFor(cfg.Server.Contact.Admin)},
@@ -42,9 +49,13 @@ func ShowAdminContactNotifications(w http.ResponseWriter, r *http.Request) {
 		{Key: "abuse", TitleKey: "admin.notify.abuse_role", Email: cfg.Server.Contact.Abuse.Email, Transports: contactWebhookTransportsFor(cfg.Server.Contact.Abuse)},
 		{Key: "general", TitleKey: "admin.notify.general_role", Email: cfg.Server.Contact.General.Email, Transports: contactWebhookTransportsFor(cfg.Server.Contact.General)},
 	}
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_notify.tmpl", AdminTemplateData(r, map[string]interface{}{
+	data := map[string]interface{}{
 		"title": Translate(r, "admin.notify.title"), "page": "notify", "roles": roles, "flash": TakeFlash(w, r),
-	}))
+	}
+	if errorKey != "" {
+		data["form_error"] = Translate(r, errorKey)
+	}
+	middleware.RenderHTML(w, r, status, "admin/admin_notify.tmpl", AdminTemplateData(r, data))
 }
 
 func contactWebhookTransportsFor(role config.ContactRoleConfig) []contactWebhookFormTransport {
@@ -59,22 +70,30 @@ func contactWebhookTransportsFor(role config.ContactRoleConfig) []contactWebhook
 // SaveAdminContactNotifications updates one role and keeps endpoint URLs in secrets.yml.
 func SaveAdminContactNotifications(w http.ResponseWriter, r *http.Request) {
 	target := adminPagePath(r, "/notify")
+	fail := func(status int, key string) { renderAdminContactNotifications(w, r, status, key) }
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
 	if err := r.ParseForm(); err != nil {
-		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, target, http.StatusSeeOther)
+		fail(http.StatusBadRequest, "errors.invalid_request")
 		return
+	}
+	allowed := map[string]bool{"csrf_token": true, "role": true, "email": true}
+	for _, transport := range contactWebhookTransports {
+		allowed["webhook_"+transport] = true
+	}
+	for name := range r.PostForm {
+		if !allowed[name] {
+			fail(http.StatusBadRequest, "errors.invalid_request")
+			return
+		}
 	}
 	roleName := strings.ToLower(strings.TrimSpace(r.PostFormValue("role")))
 	if !validContactRole(roleName) {
-		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, target, http.StatusSeeOther)
+		fail(http.StatusUnprocessableEntity, "errors.validation_failed")
 		return
 	}
 	current := config.GetGlobalConfig()
 	if current == nil {
-		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, target, http.StatusSeeOther)
+		fail(http.StatusInternalServerError, "errors.common.internal_error")
 		return
 	}
 	encoded, err := yaml.Marshal(current)
@@ -83,22 +102,19 @@ func SaveAdminContactNotifications(w http.ResponseWriter, r *http.Request) {
 		err = yaml.Unmarshal(encoded, &next)
 	}
 	if err != nil {
-		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, target, http.StatusSeeOther)
+		fail(http.StatusInternalServerError, "errors.common.internal_error")
 		return
 	}
 	contactRole := contactRoleConfig(&next.Server.Contact, roleName)
 	if contactRole == nil {
-		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, target, http.StatusSeeOther)
+		fail(http.StatusUnprocessableEntity, "errors.validation_failed")
 		return
 	}
 	email := strings.TrimSpace(r.PostFormValue("email"))
 	if email != "" {
 		parsed, parseErr := mail.ParseAddress(email)
 		if parseErr != nil || parsed.Address != email || strings.ContainsAny(email, "\r\n") {
-			SetFlash(w, r, "error", "flash.settings_save_failed")
-			http.Redirect(w, r, target, http.StatusSeeOther)
+			fail(http.StatusUnprocessableEntity, "errors.validation_failed")
 			return
 		}
 	}
@@ -113,11 +129,10 @@ func SaveAdminContactNotifications(w http.ResponseWriter, r *http.Request) {
 		}
 		endpoint := strings.TrimSpace(r.PostFormValue("webhook_" + transport))
 		if err := service.ValidateContactWebhookURL(endpoint); err != nil {
-			SetFlash(w, r, "error", "flash.settings_save_failed")
-			http.Redirect(w, r, target, http.StatusSeeOther)
+			fail(http.StatusUnprocessableEntity, "errors.validation_failed")
 			return
 		}
-		urlKey := fmt.Sprintf("server.contact.%s.webhooks.%s", roleName, transport)
+		urlKey := fmt.Sprintf("contact.%s.webhooks_%s", roleName, transport)
 		secretKey := urlKey + "_secret"
 		if endpoint == "" {
 			delete(contactRole.Webhooks, transport)
@@ -125,33 +140,28 @@ func SaveAdminContactNotifications(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := config.WriteSecret(urlKey, endpoint); err != nil {
-			SetFlash(w, r, "error", "flash.settings_save_failed")
-			http.Redirect(w, r, target, http.StatusSeeOther)
+			fail(http.StatusInternalServerError, "errors.common.internal_error")
 			return
 		}
 		contactRole.Webhooks[transport] = endpoint
 	}
 	if err := config.SaveConfig(&next); err != nil {
-		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, target, http.StatusSeeOther)
+		fail(http.StatusInternalServerError, "errors.common.internal_error")
 		return
 	}
 	for _, key := range removed {
 		if err := config.DeleteSecret(key); err != nil {
-			SetFlash(w, r, "error", "flash.settings_save_failed")
-			http.Redirect(w, r, target, http.StatusSeeOther)
+			fail(http.StatusInternalServerError, "errors.common.internal_error")
 			return
 		}
 	}
 	if err := config.EnsureContactWebhookSecrets(&next); err != nil {
-		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, target, http.StatusSeeOther)
+		fail(http.StatusInternalServerError, "errors.common.internal_error")
 		return
 	}
 	reloaded, err := config.LoadConfig()
 	if err != nil {
-		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, target, http.StatusSeeOther)
+		fail(http.StatusInternalServerError, "errors.common.internal_error")
 		return
 	}
 	config.SetGlobalConfig(reloaded)
@@ -164,8 +174,7 @@ func TestAdminContactWebhooks(w http.ResponseWriter, r *http.Request) {
 	role := strings.ToLower(strings.TrimSpace(r.FormValue("role")))
 	cfg := config.GetGlobalConfig()
 	if cfg == nil || !validContactRole(role) {
-		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, adminPagePath(r, "/notify"), http.StatusSeeOther)
+		renderAdminContactNotifications(w, r, http.StatusUnprocessableEntity, "errors.validation_failed")
 		return
 	}
 	message := service.ContactWebhookMessage{
@@ -175,7 +184,8 @@ func TestAdminContactWebhooks(w http.ResponseWriter, r *http.Request) {
 	}
 	count, err := service.DispatchContactWebhooks(r.Context(), cfg.Server.Contact, role, message)
 	if err != nil || count == 0 {
-		SetFlash(w, r, "error", "flash.settings_save_failed")
+		renderAdminContactNotifications(w, r, http.StatusBadGateway, "flash.settings_save_failed")
+		return
 	} else {
 		SetFlash(w, r, "success", "flash.settings_saved")
 	}

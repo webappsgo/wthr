@@ -10,7 +10,8 @@
 FROM casjaysdev/go:latest AS builder
 
 WORKDIR /build
-ARG PROJECT_TMP_DIR=/tmp/webappsgo/wthr
+ARG PROJECT_ORG
+ARG INTERNAL_NAME
 
 # Copy go.mod/go.sum first for better layer caching
 COPY go.mod go.sum ./
@@ -20,8 +21,11 @@ RUN go mod download
 COPY AI.md IDEA.md ./
 COPY src/ ./src/
 RUN set -eu; \
+    : "${PROJECT_ORG:?PROJECT_ORG build arg is required}"; \
+    : "${INTERNAL_NAME:?INTERNAL_NAME build arg is required}"; \
+    PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/${PROJECT_ORG}/${INTERNAL_NAME}"; \
     mkdir -p "${PROJECT_TMP_DIR}/runs"; \
-    API_RUN="$(mktemp -d "${PROJECT_TMP_DIR}/runs/wthr-docker-XXXXXX")"; \
+    API_RUN="$(mktemp -d "${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-docker-XXXXXX")"; \
     trap 'rm -r -- "$API_RUN"' EXIT; \
     mkdir -m 0700 "${API_RUN}/generated-api"; \
     go run ./src/swagger/generate --output-dir "${API_RUN}/generated-api"; \
@@ -53,6 +57,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
     ca-certificates \
     curl \
+    openssl \
     postgresql \
     postgresql-contrib \
     valkey \
@@ -63,20 +68,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tzdata \
     && rm -rf /var/lib/apt/lists/*
 
+# Debian keeps PostgreSQL tools under a versioned path that is not on PATH.
+RUN ln -s "$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)" /usr/local/lib/postgresql-bin
+
 # Create directories for EXTERNAL services only (PostgreSQL, Valkey)
 # NOTE: App directories (config, data, sqlite, logs, backups) created by server binary
 # External services need dirs pre-created with special ownership (postgres user)
-RUN mkdir -p /config/postgres /config/valkey \
-             /data/db/postgres /data/db/valkey \
+RUN mkdir -p /data/db/postgres /data/db/valkey \
              /data/log/postgres \
              /run/postgresql /run/valkey \
     && chown -R postgres:postgres /data/db/postgres /data/log/postgres /run/postgresql
 
-# Copy configs and entrypoint (minimal version from rootfs/)
+# Copy the shared and AIO-specific build-time overlays.
 COPY docker/rootfs/ /
-
-# Overwrite with AIO-specific entrypoint (supervisor-based)
-COPY docker/rootfs/usr/local/bin/entrypoint-aio.sh /usr/local/bin/entrypoint.sh
+COPY docker/rootfs-aio/ /
 
 # Copy application binary from builder
 COPY --from=builder /build/wthr /usr/local/bin/
@@ -100,7 +105,7 @@ EXPOSE 80
 # Stop signal for graceful shutdown (systemd-compatible)
 STOPSIGNAL SIGRTMIN+3
 
-HEALTHCHECK --interval=10s --timeout=5s --start-period=90s --retries=3 \
+HEALTHCHECK --start-period=10m --interval=5m --timeout=15s --retries=3 \
     CMD /usr/local/bin/wthr --status || exit 1
 
 ENTRYPOINT ["/usr/bin/tini", "-p", "SIGTERM", "--", "/usr/local/bin/entrypoint.sh"]

@@ -1,4 +1,4 @@
-// Tests for shell.go per AI.md PART 8 (Shell Integration) / PART 29 (Testing).
+// Tests for shell.go per AI.md requirements (Shell Integration) /.
 //
 // handleShellCommand's "--help", "help", "completions", and "init" branches
 // all call os.Exit(0) and are therefore NOT exercised directly (that would

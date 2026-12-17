@@ -1,7 +1,7 @@
 package util
 
 // systemModeAtStart is decided once, at process start and before any privilege drop. System
-// versus user directories follow it for the whole process lifetime (AI.md PART 8 "Directory
+// versus user directories follow it for the whole process lifetime (AI.md requirements "Directory
 // mode is locked at process start").
 var systemModeAtStart = detectSystemMode()
 

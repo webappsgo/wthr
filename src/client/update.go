@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/wthr/src/common/i18n"
+	"github.com/webappsgo/wthr/src/paths"
 	"golang.org/x/mod/semver"
 	"golang.org/x/term"
 )
@@ -33,16 +34,23 @@ type cliUpdateInfo struct {
 }
 
 type autodiscoverResponse struct {
-	OK            bool                        `json:"ok"`
+	OK   bool             `json:"ok"`
+	Data autodiscoverData `json:"data"`
+}
+
+type autodiscoverData struct {
 	Name          string                      `json:"name"`
-	Primary       string                      `json:"primary"`
-	Cluster       []string                    `json:"cluster"`
-	APIVersion    string                      `json:"api_version"`
+	Version       string                      `json:"version"`
+	API           autodiscoverAPI             `json:"api"`
+	URLs          []string                    `json:"urls"`
+	Onion         string                      `json:"onion"`
+	I2P           string                      `json:"i2p"`
 	CLIVersions   map[string]cliBinaryVersion `json:"cli_versions"`
 	CLIMinVersion string                      `json:"cli_min_version"`
-	Timeout       int                         `json:"timeout"`
-	Retry         int                         `json:"retry"`
-	RetryDelay    int                         `json:"retry_delay"`
+}
+
+type autodiscoverAPI struct {
+	CurrentVersion string `json:"current_version"`
 }
 
 var cliUpdateLanguage = "en"
@@ -83,40 +91,24 @@ func discoverCLIUpdate(config *CLIConfig, profile string) (cliUpdateInfo, error)
 	if err := client.GetJSON("/api/autodiscover", &discovered); err != nil {
 		return cliUpdateInfo{}, err
 	}
-	if len(discovered.Cluster) > 0 {
-		config.Server.Cluster = discovered.Cluster
-	}
-	if discovered.APIVersion != "" {
-		config.Server.APIVersion = discovered.APIVersion
-	}
-	if discovered.Timeout > 0 {
-		config.Server.Timeout = fmt.Sprintf("%ds", discovered.Timeout)
-	}
-	if discovered.Retry > 0 {
-		config.Server.Retry = discovered.Retry
-	}
-	if discovered.RetryDelay > 0 {
-		config.Server.RetryDelay = fmt.Sprintf("%ds", discovered.RetryDelay)
+	if discovered.Data.API.CurrentVersion != "" {
+		config.Server.APIVersion = discovered.Data.API.CurrentVersion
 	}
 	persisted, err := LoadConfigFromProfile(profile)
 	if err != nil {
 		return cliUpdateInfo{}, err
 	}
-	persisted.Server.Cluster = config.Server.Cluster
 	persisted.Server.APIVersion = config.Server.APIVersion
-	persisted.Server.Timeout = config.Server.Timeout
-	persisted.Server.Retry = config.Server.Retry
-	persisted.Server.RetryDelay = config.Server.RetryDelay
 	if err := SaveConfigToProfile(persisted, profile); err != nil {
 		return cliUpdateInfo{}, err
 	}
 
-	info := cliUpdateInfo{Minimum: strings.TrimSpace(discovered.CLIMinVersion), ServerURL: client.currentServer}
+	info := cliUpdateInfo{Minimum: strings.TrimSpace(discovered.Data.CLIMinVersion), ServerURL: client.currentServer}
 	if info.Minimum != "" && versionLessThan(Version, info.Minimum) {
 		info.MinimumRequired = true
 	}
 	platform := runtime.GOOS + "-" + runtime.GOARCH
-	binary, ok := discovered.CLIVersions[platform]
+	binary, ok := discovered.Data.CLIVersions[platform]
 	if ok && versionLessThan(Version, binary.Version) {
 		info.Available = binary.Version
 		info.Binary = binary
@@ -206,11 +198,7 @@ func installCLIUpdate(config *CLIConfig, update cliUpdateInfo) error {
 	if response.StatusCode != http.StatusOK {
 		return NewAPIError(fmt.Sprintf("CLI update download returned status %d", response.StatusCode))
 	}
-	base := filepath.Join(os.TempDir(), projectOrg)
-	if err := os.MkdirAll(base, 0755); err != nil {
-		return NewConfigError(fmt.Sprintf("failed to create update temp directory: %v", err))
-	}
-	tempDir, err := os.MkdirTemp(base, projectName+"-")
+	tempDir, err := paths.CreateTempRunDir()
 	if err != nil {
 		return NewConfigError(fmt.Sprintf("failed to create update temp directory: %v", err))
 	}

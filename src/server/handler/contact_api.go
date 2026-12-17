@@ -7,6 +7,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -128,12 +129,12 @@ func GetContactFormAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFu
 		}
 		antispam, err := getContactAntispam(db, cfg)
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "CONTACT_FORM_UNAVAILABLE"})
+			RespondError(w, r, http.StatusServiceUnavailable, "MAINTENANCE", Translate(r, "errors.service_unavailable"))
 			return
 		}
 		formToken, err := antispam.NewContactFormToken(time.Now())
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "INTERNAL_ERROR"})
+			RespondError(w, r, http.StatusInternalServerError, "SERVER_ERROR", Translate(r, "errors.common.internal_error"))
 			return
 		}
 		captcha := contactCaptchaDescriptor(r, cfg)
@@ -144,13 +145,34 @@ func GetContactFormAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFu
 			fields = securityFieldSpecs()
 			types = []string{"security"}
 		}
-		RespondData(w, r, map[string]interface{}{
-			"fields":       fields,
-			"types":        types,
-			"captcha":      captcha,
-			"form_token":   formToken,
-			"security_url": util.BuildURL(r, "/server/security"),
-			"abuse_email":  cfg.Server.Contact.Abuse.Email,
+		RespondData(w, r, route.ContactFormResponse{
+			Fields: contactAPIFields(fields), Types: types,
+			Captcha: *contactCaptchaResponse(captcha), FormToken: formToken,
+			SecurityURL: util.BuildURL(r, "/server/security"),
+			AbuseEmail:  cfg.Server.Contact.Abuse.Email,
 		})
 	}
+}
+
+func contactAPIFields(specs []contactFieldSpec) []route.ContactField {
+	fields := make([]route.ContactField, 0, len(specs))
+	for _, spec := range specs {
+		field := route.ContactField{
+			Name: spec.Name, Type: spec.Type, Required: spec.Required,
+			MaxLength: spec.MaxLength,
+		}
+		if spec.RequiredWhen != nil {
+			field.RequiredWhen = &route.ContactRequiredWhen{
+				Field: spec.RequiredWhen.Field, Equals: spec.RequiredWhen.Equals,
+				In: append([]string(nil), spec.RequiredWhen.In...),
+			}
+		}
+		for _, condition := range spec.MaxLengthWhen {
+			field.MaxLengthWhen = append(field.MaxLengthWhen, route.ContactMaxLengthWhen{
+				Prefix: condition.Prefix, MaxLength: condition.MaxLength,
+			})
+		}
+		fields = append(fields, field)
+	}
+	return fields
 }

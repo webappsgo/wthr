@@ -41,6 +41,23 @@ func TestAdminTemplateDataIncludesDegradedMirrorBanner(t *testing.T) {
 	}
 }
 
+func TestAdminTemplateDataMarksTrustedAdminSession(t *testing.T) {
+	previous := database.GetGlobalDualDB()
+	database.SetGlobalDualDB(nil)
+	t.Cleanup(func() { database.SetGlobalDualDB(previous) })
+
+	request := httptest.NewRequest("GET", "/server/administration", nil)
+	request = request.WithContext(reqctx.SetValue(request.Context(), "admin_id", 12))
+	data := AdminTemplateData(request, map[string]interface{}{"AdminSignedIn": false, "SignedInRegularUser": true})
+	if data["AdminSignedIn"] != true || data["SignedInRegularUser"] != false {
+		t.Fatalf("admin template flags = (%v, %v), want (true, false)", data["AdminSignedIn"], data["SignedInRegularUser"])
+	}
+	publicData := PublicTemplateData(request, map[string]interface{}{})
+	if publicData["AdminSignedIn"] != true || publicData["SignedInRegularUser"] != false {
+		t.Fatalf("public template flags for admin = (%v, %v), want (true, false)", publicData["AdminSignedIn"], publicData["SignedInRegularUser"])
+	}
+}
+
 func TestAdminIdentityContext(t *testing.T) {
 	tests := []struct {
 		name string
@@ -124,5 +141,30 @@ func TestAdminSelfMatches(t *testing.T) {
 				t.Fatalf("adminSelfMatches() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestProjectOnlineAdminUsernamesIncludesOnlyLoggedInAdmins(t *testing.T) {
+	admins := []adminOnlineIdentity{
+		{id: 1, username: "online-z"},
+		{id: 2, username: "offline"},
+		{id: 3, username: "online-a"},
+		{id: 4, username: ""},
+	}
+	activeSessions := map[int64]struct{}{
+		1: {},
+		3: {},
+		4: {},
+	}
+
+	got := projectOnlineAdminUsernames(admins, activeSessions)
+	want := []string{"online-a", "online-z"}
+	if len(got) != len(want) {
+		t.Fatalf("projectOnlineAdminUsernames() = %v, want %v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("projectOnlineAdminUsernames() = %v, want %v", got, want)
+		}
 	}
 }

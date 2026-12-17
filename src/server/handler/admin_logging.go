@@ -2,9 +2,16 @@ package handler
 
 import (
 	"encoding/json"
-	"fmt"
+	"log"
+	"net"
 	"net/http"
-	"time"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/server/route"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 type LoggingHandler struct {
@@ -12,277 +19,270 @@ type LoggingHandler struct {
 }
 
 func NewLoggingHandler(logsDir string) *LoggingHandler {
-	return &LoggingHandler{
-		logsDir: logsDir,
-	}
+	return &LoggingHandler{logsDir: logsDir}
 }
 
-// LogFormats represents available log formats
-type LogFormats struct {
-	Standard bool `json:"standard"`
-	JSON     bool `json:"json"`
-	Fail2ban bool `json:"fail2ban"`
-	Syslog   bool `json:"syslog"`
-	CEF      bool `json:"cef"`
-	Apache   bool `json:"apache"`
-}
-
-// GetFormats returns the current logging format configuration
 func (h *LoggingHandler) GetFormats(w http.ResponseWriter, r *http.Request) {
-	formats := LogFormats{
-		Standard: true,
-		JSON:     false,
-		Fail2ban: false,
-		Syslog:   false,
-		CEF:      false,
-		Apache:   false,
+	current, err := readLogFormats()
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.internal_error"))
+		return
 	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"formats": formats,
-		"active":  []string{"standard"},
+	RespondData(w, r, route.AdminLogFormatsResponse{
+		OK:      true,
+		Current: current,
+		Supported: route.AdminLogFormatOptions{
+			Access: []string{"apache", "nginx", "json", "custom"},
+			Server: []string{"text", "json"}, Error: []string{"text", "json"},
+			Security: []string{"fail2ban", "syslog", "cef", "json", "text"},
+			Debug:    []string{"text", "json"}, Audit: []string{"json"},
+		},
 	})
 }
 
-// UpdateFormats updates the logging format configuration
+func readLogFormats() (route.AdminLogFormatConfiguration, error) {
+	values := []struct {
+		key, fallback string
+		output        *string
+	}{
+		{"log.access.type", "apache", nil},
+		{"log.server.type", "text", nil},
+		{"log.error.type", "text", nil},
+		{"log.security.type", "fail2ban", nil},
+		{"log.debug.type", "text", nil},
+		{"log.audit.type", "json", nil},
+	}
+	result := route.AdminLogFormatConfiguration{}
+	fields := []*string{&result.Access, &result.Server, &result.Error, &result.Security, &result.Debug, &result.Audit}
+	for i := range values {
+		value, exists, err := config.ReadSetting(values[i].key)
+		if err != nil {
+			return result, err
+		}
+		text, ok := value.(string)
+		if exists && ok && text != "" {
+			*fields[i] = text
+		} else {
+			*fields[i] = values[i].fallback
+		}
+	}
+	result.Audit = "json"
+	return result, nil
+}
+
 func (h *LoggingHandler) UpdateFormats(w http.ResponseWriter, r *http.Request) {
-	var formats LogFormats
-
-	if err := json.NewDecoder(r.Body).Decode(&formats); err != nil {
-		BadRequest(w, r, Translate(r, "errors.admin.admins.invalid_request_body"))
+	var request route.AdminLogFormatsUpdateRequest
+	if !DecodeAndValidate(w, r, &request) {
 		return
 	}
-
-	// In a real implementation, this would update the logger configuration
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.admin.logging.logging_formats_updated_successfully"),
-		"formats": formats,
-	})
-}
-
-// GetFail2banConfig generates Fail2ban filter configuration
-func (h *LoggingHandler) GetFail2banConfig(w http.ResponseWriter, r *http.Request) {
-	config := `# Fail2ban filter for Weather Application
-# /etc/fail2ban/filter.d/weather.conf
-
-[Definition]
-
-# Failed login attempts
-failregex = ^.* \[ERROR\] \[auth\] Failed login attempt from <HOST>
-            ^.* \[WARN\] \[security\] Suspicious activity from <HOST>
-            ^.* \[ERROR\] \[api\] Rate limit exceeded for <HOST>
-
-# Ignore successful logins
-ignoreregex = ^.* \[INFO\] \[auth\] Successful login from <HOST>`
-
-	w.Header().Set("Content-Type", "text/plain")
-	w.Header().Set("Content-Disposition", "attachment; filename=weather.conf")
-	w.WriteHeader(http.StatusOK)
-	if _, err := fmt.Fprint(w, config); err != nil {
+	choices := []struct {
+		key, value string
+		allowed    []string
+	}{
+		{"log.access.type", request.Access, []string{"apache", "nginx", "json", "custom"}},
+		{"log.server.type", request.Server, []string{"text", "json"}},
+		{"log.error.type", request.Error, []string{"text", "json"}},
+		{"log.security.type", request.Security, []string{"fail2ban", "syslog", "cef", "json", "text"}},
+		{"log.debug.type", request.Debug, []string{"text", "json"}},
+	}
+	for _, choice := range choices {
+		valid := false
+		for _, allowed := range choice.allowed {
+			valid = valid || choice.value == allowed
+		}
+		if !valid {
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.admin.logging.invalid_format"))
+			return
+		}
+	}
+	old, err := readLogFormats()
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.internal_error"))
 		return
 	}
+	oldValues := []string{old.Access, old.Server, old.Error, old.Security, old.Debug}
+	for i, choice := range choices {
+		if err := config.WriteSetting(choice.key, choice.value); err != nil {
+			for rollback := i - 1; rollback >= 0; rollback-- {
+				if rollbackErr := config.WriteSetting(choices[rollback].key, oldValues[rollback]); rollbackErr != nil {
+					log.Printf("logging configuration rollback failed operation=update_format setting=%s: %v", choices[rollback].key, rollbackErr)
+				}
+			}
+			InternalError(w, r, Translate(r, "errors.internal_error"))
+			return
+		}
+	}
+	current := route.AdminLogFormatConfiguration{Access: request.Access, Server: request.Server, Error: request.Error, Security: request.Security, Debug: request.Debug, Audit: "json"}
+	RespondData(w, r, route.AdminLogFormatsUpdateResponse{OK: true, Message: Translate(r, "success.admin.logging.logging_formats_updated_successfully"), Current: current})
 }
 
-// GetSyslogConfig provides syslog configuration
+func readSyslogConfiguration() (route.AdminSyslogConfiguration, error) {
+	result := route.AdminSyslogConfiguration{Transport: "udp", AppName: util.ProjectName, Facility: "user", TLSVerifyPeer: true}
+	fields := []struct {
+		key string
+		set func(any)
+	}{
+		{"log.syslog.enabled", func(v any) { result.Enabled, _ = v.(bool) }},
+		{"log.syslog.forward_debug", func(v any) { result.ForwardDebug, _ = v.(bool) }},
+		{"log.syslog.address", func(v any) { result.Address, _ = v.(string) }},
+		{"log.syslog.transport", func(v any) { result.Transport, _ = v.(string) }},
+		{"log.syslog.app_name", func(v any) { result.AppName, _ = v.(string) }},
+		{"log.syslog.facility", func(v any) { result.Facility, _ = v.(string) }},
+		{"log.syslog.tls_verify_peer", func(v any) { result.TLSVerifyPeer, _ = v.(bool) }},
+		{"log.syslog.tls_ca_file", func(v any) { result.TLSCAFile, _ = v.(string) }},
+		{"log.syslog.tls_client_cert_file", func(v any) { result.TLSClientCertFile, _ = v.(string) }},
+		{"log.syslog.tls_client_key_file", func(v any) { result.TLSClientKeyFile, _ = v.(string) }},
+	}
+	for _, field := range fields {
+		value, exists, err := config.ReadSetting(field.key)
+		if err != nil {
+			return result, err
+		}
+		if exists {
+			field.set(value)
+		}
+	}
+	return result, nil
+}
+
 func (h *LoggingHandler) GetSyslogConfig(w http.ResponseWriter, r *http.Request) {
-	config := map[string]interface{}{
-		"protocol": "UDP",
-		"port":     514,
-		"facility": "local0",
-		"severity": "info",
-		"format":   "RFC5424",
-		"example": fmt.Sprintf(
-			"<%d>1 %s weather-app - - - - Failed login attempt from 192.168.1.100",
-			// local0.info
-			16*8+6,
-			time.Now().Format(time.RFC3339),
-		),
-	}
-
-	writeJSON(w, http.StatusOK, config)
-}
-
-// GetCEFConfig provides CEF (Common Event Format) configuration
-func (h *LoggingHandler) GetCEFConfig(w http.ResponseWriter, r *http.Request) {
-	config := map[string]interface{}{
-		"version": "0",
-		"vendor":  "Weather",
-		"product": "Weather API Manager",
-		"format":  "CEF:Version|Device Vendor|Device Product|Device Version|Signature ID|Name|Severity|Extension",
-		"example": "CEF:0|Weather|Weather API Manager|2.0|100|Failed Login|5|src=192.168.1.100 suser=admin msg=Invalid password",
-	}
-
-	writeJSON(w, http.StatusOK, config)
-}
-
-// ExportLogs exports logs in specified format
-func (h *LoggingHandler) ExportLogs(w http.ResponseWriter, r *http.Request) {
-	format := r.URL.Query().Get("format")
-
-	switch format {
-	case "fail2ban":
-		h.exportFail2ban(w, r)
-	case "syslog":
-		h.exportSyslog(w, r)
-	case "cef":
-		h.exportCEF(w, r)
-	case "json":
-		h.exportJSON(w, r)
-	default:
-		BadRequest(w, r, Translate(r, "errors.admin.logging.invalid_format"))
-	}
-}
-
-// Helper: Export in Fail2ban format
-func (h *LoggingHandler) exportFail2ban(w http.ResponseWriter, r *http.Request) {
-	// Sample Fail2ban formatted logs
-	logs := []string{
-		"2025-12-14 10:30:45 [ERROR] [auth] Failed login attempt from 192.168.1.100",
-		"2025-12-14 10:31:00 [WARN] [security] Suspicious activity from 10.0.0.50",
-		"2025-12-14 10:31:15 [ERROR] [api] Rate limit exceeded for 172.16.0.25",
-	}
-
-	output := ""
-	for _, log := range logs {
-		output += log + "\n"
-	}
-
-	w.Header().Set("Content-Type", "text/plain")
-	w.Header().Set("Content-Disposition", "attachment; filename=weather_fail2ban.log")
-	writeText(w, http.StatusOK, "%s", output)
-}
-
-// Helper: Export in Syslog format (RFC5424)
-func (h *LoggingHandler) exportSyslog(w http.ResponseWriter, r *http.Request) {
-	logs := []string{
-		fmt.Sprintf("<%d>1 %s weather-app - - - - Failed login from 192.168.1.100",
-			16*8+3, time.Now().Format(time.RFC3339)),
-		fmt.Sprintf("<%d>1 %s weather-app - - - - API request processed successfully",
-			16*8+6, time.Now().Format(time.RFC3339)),
-	}
-
-	output := ""
-	for _, log := range logs {
-		output += log + "\n"
-	}
-
-	w.Header().Set("Content-Type", "text/plain")
-	w.Header().Set("Content-Disposition", "attachment; filename=weather_syslog.log")
-	writeText(w, http.StatusOK, "%s", output)
-}
-
-// Helper: Export in CEF format
-func (h *LoggingHandler) exportCEF(w http.ResponseWriter, r *http.Request) {
-	logs := []string{
-		"CEF:0|Weather|Weather API|2.0|100|Failed Login|8|src=192.168.1.100 suser=admin msg=Invalid password attempt=3",
-		"CEF:0|Weather|Weather API|2.0|200|API Access|2|src=10.0.0.50 request=/api/v1/weather msg=Successful request",
-		"CEF:0|Weather|Weather API|2.0|300|Rate Limit|5|src=172.16.0.25 msg=Rate limit exceeded threshold=100",
-	}
-
-	output := ""
-	for _, log := range logs {
-		output += log + "\n"
-	}
-
-	w.Header().Set("Content-Type", "text/plain")
-	w.Header().Set("Content-Disposition", "attachment; filename=weather_cef.log")
-	writeText(w, http.StatusOK, "%s", output)
-}
-
-// Helper: Export in JSON format
-func (h *LoggingHandler) exportJSON(w http.ResponseWriter, r *http.Request) {
-	logs := []map[string]interface{}{
-		{
-			"timestamp": time.Now().Format(time.RFC3339),
-			"level":     "ERROR",
-			"source":    "auth",
-			"message":   Translate(r, "admin.logging.sample.failed_login_attempt"),
-			"metadata": map[string]string{
-				"ip":       "192.168.1.100",
-				"username": "admin",
-				"attempts": "3",
-			},
-		},
-		{
-			"timestamp": time.Now().Format(time.RFC3339),
-			"level":     "INFO",
-			"source":    "api",
-			"message":   Translate(r, "admin.logging.sample.api_request_processed"),
-			"metadata": map[string]string{
-				"method":   "GET",
-				"path":     "/api/v1/weather",
-				"duration": "45ms",
-			},
-		},
-	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{"logs": logs})
-}
-
-// ConfigureFail2ban configures Fail2ban integration
-func (h *LoggingHandler) ConfigureFail2ban(w http.ResponseWriter, r *http.Request) {
-	var config struct {
-		Enabled    bool   `json:"enabled"`
-		FilterPath string `json:"filterPath"`
-		JailPath   string `json:"jailPath"`
-		BanTime    int    `json:"banTime"`
-		MaxRetry   int    `json:"maxRetry"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
-		BadRequest(w, r, Translate(r, "errors.admin.admins.invalid_request_body"))
+	value, err := readSyslogConfiguration()
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.internal_error"))
 		return
 	}
-
-	// In a real implementation, this would configure Fail2ban
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.admin.logging.fail2ban_configuration_saved"),
-		"config":  config,
-	})
+	RespondData(w, r, value)
 }
 
-// ConfigureSyslog configures Syslog integration
 func (h *LoggingHandler) ConfigureSyslog(w http.ResponseWriter, r *http.Request) {
-	var config struct {
-		Enabled  bool   `json:"enabled"`
-		Protocol string `json:"protocol"`
-		Host     string `json:"host"`
-		Port     int    `json:"port"`
-		Facility string `json:"facility"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
-		BadRequest(w, r, Translate(r, "errors.admin.admins.invalid_request_body"))
+	var request route.AdminSyslogConfigureRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&request); err != nil {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.invalid_request_body"))
 		return
 	}
-
-	// In a real implementation, this would configure Syslog
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.admin.logging.syslog_configuration_saved"),
-		"config":  config,
-	})
+	configuration := route.AdminSyslogConfiguration(request)
+	if err := validateSyslogConfiguration(configuration); err != nil {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
+		return
+	}
+	keys := []struct {
+		key   string
+		value any
+	}{
+		{"log.syslog.enabled", configuration.Enabled}, {"log.syslog.forward_debug", configuration.ForwardDebug},
+		{"log.syslog.address", configuration.Address}, {"log.syslog.transport", configuration.Transport},
+		{"log.syslog.app_name", configuration.AppName}, {"log.syslog.facility", configuration.Facility},
+		{"log.syslog.tls_verify_peer", configuration.TLSVerifyPeer}, {"log.syslog.tls_ca_file", configuration.TLSCAFile},
+		{"log.syslog.tls_client_cert_file", configuration.TLSClientCertFile}, {"log.syslog.tls_client_key_file", configuration.TLSClientKeyFile},
+	}
+	previous := make([]struct {
+		value  any
+		exists bool
+	}, len(keys))
+	for i, key := range keys {
+		value, exists, err := config.ReadSetting(key.key)
+		if err != nil {
+			InternalError(w, r, Translate(r, "errors.internal_error"))
+			return
+		}
+		previous[i] = struct {
+			value  any
+			exists bool
+		}{value: value, exists: exists}
+	}
+	for i, key := range keys {
+		if err := config.WriteSetting(key.key, key.value); err != nil {
+			for rollback := i - 1; rollback >= 0; rollback-- {
+				if previous[rollback].exists {
+					if rollbackErr := config.WriteSetting(keys[rollback].key, previous[rollback].value); rollbackErr != nil {
+						log.Printf("logging configuration rollback failed operation=configure_syslog setting=%s: %v", keys[rollback].key, rollbackErr)
+					}
+				} else {
+					if rollbackErr := config.DeleteSetting(keys[rollback].key); rollbackErr != nil {
+						log.Printf("logging configuration rollback failed operation=configure_syslog setting=%s: %v", keys[rollback].key, rollbackErr)
+					}
+				}
+			}
+			InternalError(w, r, Translate(r, "errors.internal_error"))
+			return
+		}
+	}
+	if err := util.ReconfigureProcessSyslog(); err != nil {
+		for rollback := len(keys) - 1; rollback >= 0; rollback-- {
+			var rollbackErr error
+			if previous[rollback].exists {
+				rollbackErr = config.WriteSetting(keys[rollback].key, previous[rollback].value)
+			} else {
+				rollbackErr = config.DeleteSetting(keys[rollback].key)
+			}
+			if rollbackErr != nil {
+				log.Printf("logging configuration rollback failed operation=configure_syslog setting=%s: %v", keys[rollback].key, rollbackErr)
+			}
+		}
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
+		return
+	}
+	RespondData(w, r, route.AdminSyslogConfigureResponse{Configuration: configuration})
 }
 
-// TestFormat tests a logging format
-func (h *LoggingHandler) TestFormat(w http.ResponseWriter, r *http.Request) {
-	format := r.URL.Query().Get("format")
-
-	samples := map[string]string{
-		"standard": "[2025-12-14 10:30:45] [INFO] [server] Server started on port 3000",
-		"json":     `{"timestamp":"2025-12-14T10:30:45Z","level":"INFO","source":"server","message":"Server started on port 3000"}`,
-		"fail2ban": "2025-12-14 10:30:45 [ERROR] [auth] Failed login attempt from 192.168.1.100",
-		"syslog":   "<134>1 2025-12-14T10:30:45Z weather-app - - - - Server started on port 3000",
-		"cef":      "CEF:0|Weather|Weather API|2.0|001|Server Start|2|msg=Server started on port 3000",
+func validateSyslogConfiguration(value route.AdminSyslogConfiguration) error {
+	if value.Enabled && strings.TrimSpace(value.Address) == "" {
+		return errInvalidSyslogConfiguration("enabled syslog requires an address")
 	}
-
-	sample, ok := samples[format]
-	if !ok {
-		BadRequest(w, r, Translate(r, "errors.admin.logging.invalid_format"))
-		return
+	if value.Address != "" && !validSyslogAddress(strings.TrimSpace(value.Address)) {
+		return errInvalidSyslogConfiguration("address must be a host, host:port, or absolute Unix socket path")
 	}
+	if value.Transport != "udp" && value.Transport != "tcp" && value.Transport != "tls" {
+		return errInvalidSyslogConfiguration("transport must be udp, tcp, or tls")
+	}
+	if strings.TrimSpace(value.AppName) == "" || len(value.AppName) > 48 || strings.ContainsAny(value.AppName, " \t\r\n") {
+		return errInvalidSyslogConfiguration("app_name must be a non-empty RFC 5424 APP-NAME")
+	}
+	if !containsString([]string{"kern", "user", "mail", "daemon", "auth", "syslog", "lpr", "news", "uucp", "cron", "authpriv", "ftp", "ntp", "audit", "alert", "clock", "local0", "local1", "local2", "local3", "local4", "local5", "local6", "local7"}, value.Facility) {
+		return errInvalidSyslogConfiguration("facility is not supported")
+	}
+	if (value.TLSClientCertFile == "") != (value.TLSClientKeyFile == "") {
+		return errInvalidSyslogConfiguration("client certificate and key must be configured together")
+	}
+	for _, name := range []string{value.TLSCAFile, value.TLSClientCertFile, value.TLSClientKeyFile} {
+		if name != "" && !filepath.IsLocal(name) {
+			return errInvalidSyslogConfiguration("TLS file paths must remain inside the config ssl directory")
+		}
+	}
+	return nil
+}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"format": format,
-		"sample": sample,
-	})
+func validSyslogAddress(address string) bool {
+	if filepath.IsAbs(address) && filepath.Clean(address) == address {
+		return true
+	}
+	if strings.ContainsAny(address, " \t\r\n") {
+		return false
+	}
+	if host, port, err := net.SplitHostPort(address); err == nil {
+		if host == "" {
+			return false
+		}
+		parsed, err := strconv.Atoi(port)
+		return err == nil && parsed > 0 && parsed <= 65535
+	}
+	if strings.Count(address, ":") == 0 {
+		return address != ""
+	}
+	return net.ParseIP(strings.Trim(address, "[]")) != nil
+}
+
+type syslogValidationError string
+
+func (e syslogValidationError) Error() string { return string(e) }
+
+func errInvalidSyslogConfiguration(message string) error { return syslogValidationError(message) }
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }

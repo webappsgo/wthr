@@ -1,4 +1,4 @@
-// Package backup - restore functionality per AI.md PART 22 (Restore)
+// Package backup - restore functionality per AI.md requirements (Restore)
 package backup
 
 import (
@@ -20,7 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// RestoreOptions configures backup restoration per AI.md PART 22
+// RestoreOptions configures backup restoration per AI.md requirements
 type RestoreOptions struct {
 	BackupPath string
 	Password   string
@@ -203,7 +203,7 @@ func copyRestoreTree(source, destination string) error {
 	})
 }
 
-// Restore restores from a backup file per AI.md PART 22 (Restore Verification,
+// Restore restores from a backup file per AI.md requirements (Restore Verification,
 // Restore Behavior). Verification runs first and a failure aborts the restore
 // before anything on disk is touched.
 func (s *BackupService) Restore(opts RestoreOptions) error {
@@ -222,14 +222,14 @@ func (s *BackupService) Restore(opts RestoreOptions) error {
 	if err != nil {
 		return fmt.Errorf("failed to read backup: %w", err)
 	}
-	// Per AI.md PART 22 Restore Verification: "Only proceed with restore if ALL
+	// Per AI.md requirements Restore Verification: "Only proceed with restore if ALL
 	// verification checks pass." Verify covers format, decryption, checksum,
 	// manifest parsing, and database integrity before the destination is touched.
 	if err := s.verifyDataWithLimits(opts.BackupPath, opts.Password, data, limits); err != nil {
 		return fmt.Errorf("backup verification failed, restore aborted: %w", err)
 	}
 
-	// Decrypt if encrypted per AI.md PART 22 (Encryption)
+	// Decrypt if encrypted per AI.md requirements (Encryption)
 	if filepath.Ext(opts.BackupPath) == ".enc" {
 		if opts.Password == "" {
 			return fmt.Errorf("backup is encrypted, password required")
@@ -241,7 +241,7 @@ func (s *BackupService) Restore(opts RestoreOptions) error {
 		data = decrypted
 	}
 
-	// Extract manifest per AI.md PART 22 (Verification)
+	// Extract manifest per AI.md requirements (Verification)
 	manifest, err := s.extractManifest(data)
 	if err != nil {
 		return fmt.Errorf("failed to extract manifest: %w", err)
@@ -277,7 +277,7 @@ func (s *BackupService) Restore(opts RestoreOptions) error {
 		return err
 	}
 
-	// Version check per AI.md PART 22 (Restore Behavior)
+	// Version check per AI.md requirements (Restore Behavior)
 	// Warning shown but proceed with schema updates if needed
 	fmt.Printf("Restoring backup created at %s (version %s)\n",
 		manifest.CreatedAt.Format("2006-01-02 15:04:05"),
@@ -402,7 +402,7 @@ func applyDeletedFiles(names []string, configDir, dataDir string) error {
 	}
 	for _, name := range names {
 		base := dataDir
-		if name == "server.yml" || name == "secrets.yml" || strings.HasPrefix(name, "yaml.d/") || strings.HasPrefix(name, "assets/") || strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "theme/") || strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "security/") {
+		if name == "server.yml" || name == "secrets.yml" || strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "yaml.d/") || strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "theme/") || strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "security/") {
 			base = configDir
 		}
 		path, err := safeExtractPath(base, name)
@@ -422,7 +422,7 @@ func validateDeletedFiles(names []string, configDir, dataDir string) error {
 			return fmt.Errorf("incremental contains an invalid deleted path")
 		}
 		base := dataDir
-		if name == "server.yml" || name == "secrets.yml" || strings.HasPrefix(name, "yaml.d/") || strings.HasPrefix(name, "assets/") || strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "theme/") || strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "security/") {
+		if name == "server.yml" || name == "secrets.yml" || strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "yaml.d/") || strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "theme/") || strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "security/") {
 			base = configDir
 		}
 		path, err := safeExtractPath(base, name)
@@ -694,7 +694,7 @@ func (s *BackupService) extractArchiveWithLimits(archiveData []byte, configDir, 
 			continue
 		}
 
-		// Determine destination path per AI.md PART 22 backup contents
+		// Determine destination path per AI.md requirements backup contents
 		var destPath string
 		var baseDir string
 		mode := os.FileMode(0o644)
@@ -707,7 +707,7 @@ func (s *BackupService) extractArchiveWithLimits(archiveData []byte, configDir, 
 			mode = 0o600
 		} else if strings.HasPrefix(header.Name, "ssl-external/") {
 			return fmt.Errorf("unsupported external TLS archive member %q", header.Name)
-		} else if header.Name == "server.yml" || header.Name == "secrets.yml" || strings.HasPrefix(header.Name, "yaml.d/") || strings.HasPrefix(header.Name, "assets/") || strings.HasPrefix(header.Name, "template/") ||
+		} else if header.Name == "server.yml" || header.Name == "secrets.yml" || strings.HasPrefix(header.Name, "server.d/") || strings.HasPrefix(header.Name, "yaml.d/") || strings.HasPrefix(header.Name, "template/") ||
 			strings.HasPrefix(header.Name, "theme/") || strings.HasPrefix(header.Name, "ssl/") || strings.HasPrefix(header.Name, "security/") {
 			baseDir = configDir
 		} else {
@@ -746,7 +746,7 @@ func (s *BackupService) extractArchiveWithLimits(archiveData []byte, configDir, 
 			return err
 		}
 
-		// Extract file per AI.md PART 22 (Restore Behavior)
+		// Extract file per AI.md requirements (Restore Behavior)
 		// "Overwrites current config and database"
 		if header.Name == "secrets.yml" {
 			mode = 0o600

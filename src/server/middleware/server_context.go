@@ -31,26 +31,40 @@ func consentText(lang, configured, key, fallback string) string {
 	return fallback
 }
 
-// ServerContext holds server-wide configuration per AI.md PART 16
+func consentPolicyDestination(r *http.Request, configured string) string {
+	value := strings.TrimSpace(configured)
+	if parsed, err := url.Parse(value); err == nil && parsed.IsAbs() && strings.EqualFold(parsed.Scheme, "https") && parsed.Host != "" {
+		return value
+	}
+	if strings.HasPrefix(value, "/") && !strings.HasPrefix(value, "//") {
+		return util.OriginRelativePathForRequest(r, value)
+	}
+	return util.OriginRelativePathForRequest(r, "/server/privacy")
+}
+
+// ServerContext holds server-wide configuration per AI.md requirements
 type ServerContext struct {
 	Title       string
 	Tagline     string
 	Description string
 	Version     string
+	BuildDate   string
+	Tor         map[string]interface{}
+	I2P         map[string]interface{}
 	GitOrg      string
 	GitRepo     string
-	// Current user language (AI.md PART 31)
+	// Current user language (AI.md requirements)
 	Lang string
-	// Resolved theme class for <html> (AI.md PART 16): theme-dark/theme-light/theme-auto
+	// Resolved theme class for <html> (AI.md requirements): theme-dark/theme-light/theme-auto
 	ThemeClass string
 	// AccentCSS reports whether runtime CSS contains the configured accent.
 	AccentCSS            bool
 	ToastDuration        int
 	ToastWarningDuration int
-	// Raw resolved theme mode (AI.md PART 16): dark/light/auto - the value the
+	// Raw resolved theme mode (AI.md requirements): dark/light/auto - the value the
 	// toggle feeds to nextTheme so its POST target is always server-computed
 	Theme string
-	// SEO fields per AI.md PART 16
+	// SEO fields per AI.md requirements
 	Keywords       string
 	Author         string
 	OGImage        string
@@ -76,7 +90,7 @@ type ServerContext struct {
 	TwitterCard    string
 	TwitterCreator string
 	MetaTags       map[string]string
-	// Site verification per AI.md PART 16
+	// Site verification per AI.md requirements
 	VerifyGoogle    string
 	VerifyBing      string
 	VerifyYandex    string
@@ -97,6 +111,8 @@ type ServerContext struct {
 	ConsentShowPreferences bool
 	ConsentPreferencesText string
 	ConsentDataSold        bool
+	OfflineEligible        bool
+	OfflineVariant         string
 }
 
 // analyticsConsentGiven reports whether the visitor opted in to analytics. Tracking is
@@ -123,7 +139,7 @@ func analyticsConsentGiven(r *http.Request) bool {
 }
 
 // PreferencesConsentGiven reports whether the visitor opted in to preference
-// cookies. GPC overrides stored consent, as required by AI.md PART 31.
+// cookies. GPC overrides stored consent, as required by AI.md requirements.
 func PreferencesConsentGiven(r *http.Request) bool {
 	if GPCOptOut(r) {
 		return false
@@ -143,7 +159,7 @@ func PreferencesConsentGiven(r *http.Request) bool {
 }
 
 // TrackingAllowed reports whether analytics may run for this request: consent is given and the
-// request is not served through an onion or I2P address (AI.md PART 12 "Tracking and CSP").
+// request is not served through an onion or I2P address (AI.md requirements "Tracking and CSP").
 func TrackingAllowed(r *http.Request) bool {
 	return util.OverlayHostFromRequest(r) == "" && analyticsConsentGiven(r)
 }
@@ -186,7 +202,7 @@ func InjectServerContext(store *database.Store, version string, buildDate ...str
 				lang = "en"
 			}
 
-			// Get SEO settings per AI.md PART 16
+			// Get SEO settings per AI.md requirements
 			keywords := strings.Join(seo.Keywords, ", ")
 			author := seo.Author
 			ogImage := brandingImageURL(seo.OGImage)
@@ -215,7 +231,7 @@ func InjectServerContext(store *database.Store, version string, buildDate ...str
 				twitterHandle = "@" + twitterHandle
 			}
 
-			// Get site verification codes per AI.md PART 16
+			// Get site verification codes per AI.md requirements
 			verifyGoogle := seo.Verification.Google
 			verifyBing := seo.Verification.Bing
 			verifyYandex := seo.Verification.Yandex
@@ -223,7 +239,7 @@ func InjectServerContext(store *database.Store, version string, buildDate ...str
 			verifyPinterest := seo.Verification.Pinterest
 			verifyFacebook := seo.Verification.Facebook
 
-			// Resolve theme per AI.md PART 16 Theme Detection Flow
+			// Resolve theme per AI.md requirements Theme Detection Flow
 			themeMode := resolveThemeFromRequest(r)
 			privacy := config.DefaultPrivacyConfig()
 			if cfg != nil {
@@ -260,6 +276,9 @@ func InjectServerContext(store *database.Store, version string, buildDate ...str
 				Tagline:                tagline,
 				Description:            description,
 				Version:                version,
+				BuildDate:              "unknown",
+				Tor:                    util.TorTemplateInfo(cfg),
+				I2P:                    util.I2PTemplateInfo(cfg),
 				GitOrg:                 "webappsgo",
 				GitRepo:                "wthr",
 				Lang:                   lang.(string),
@@ -302,13 +321,18 @@ func InjectServerContext(store *database.Store, version string, buildDate ...str
 				HasConsentCookie:       hasConsentCookie,
 				ConsentRequired:        r.URL.Query().Get("consent_required") == "1",
 				ConsentMessage:         consentMessage,
-				ConsentPolicyURL:       consentPolicyURL,
+				ConsentPolicyURL:       consentPolicyDestination(r, consentPolicyURL),
 				ConsentPolicyText:      consentPolicyText,
 				ConsentDeclineText:     consentDeclineText,
 				ConsentAcceptText:      consentAcceptText,
 				ConsentShowPreferences: privacy.Consent.ShowPreferences,
 				ConsentPreferencesText: consentPreferencesText,
 				ConsentDataSold:        privacy.Data.Sold,
+				OfflineEligible:        OfflinePageEligible(r),
+				OfflineVariant:         offlineVariant(r, themeMode, langCode),
+			}
+			if len(buildDate) > 0 && strings.TrimSpace(buildDate[0]) != "" {
+				serverCtx.BuildDate = buildDate[0]
 			}
 			if cfg != nil {
 				serverCtx.ToastDuration = cfg.Server.Notifications.WebUI.Duration
@@ -337,6 +361,9 @@ func InjectServerContext(store *database.Store, version string, buildDate ...str
 
 func brandingImageURL(value string) string {
 	value = strings.TrimSpace(value)
+	if strings.HasPrefix(strings.ToLower(value), "data:image/svg+xml") {
+		return ""
+	}
 	if value == "" || strings.HasPrefix(value, "data:image/") {
 		return value
 	}
@@ -356,7 +383,7 @@ func brandingImageURL(value string) string {
 		return ""
 	}
 	ext := strings.ToLower(filepath.Ext(value))
-	if ext != ".svg" && ext != ".png" && ext != ".ico" && ext != ".webp" && ext != ".jpg" {
+	if ext != ".png" && ext != ".ico" && ext != ".webp" && ext != ".jpg" {
 		return ""
 	}
 	return "/assets/" + url.PathEscape(value)
@@ -371,6 +398,7 @@ func GetServerContext(ctx context.Context) (ServerContext, bool) {
 			Tagline:              "",
 			Description:          "",
 			Version:              "unknown",
+			BuildDate:            "unknown",
 			GitOrg:               "webappsgo",
 			GitRepo:              "wthr",
 			Lang:                 "en",

@@ -1,9 +1,9 @@
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
-{{template "head" .}}
 
 
-    <main id="main-content" class="site-main">
+
       <div class="container container-sm">
         <header class="page-header"><h1 class="page-title">{{ .branding.Title }}</h1></header>
         <section class="section-card" aria-labelledby="setup-token-heading">
@@ -19,8 +19,7 @@
             <div class="error-message" role="alert">{{ .error }}</div>
             {{ end }}
 
-            <form method="POST" action="{{.admin_path}}/setup/verify" autocomplete="off">
-                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+            <form method="POST" action="{{path (printf "%s/setup" .admin_path)}}" autocomplete="off">
                 <div class="form-group">
                     <label for="setup_token" class="form-label form-group-label">{{t $lang "admin.setup_token.label"}}</label>
                     <input type="text"
@@ -37,7 +36,7 @@
                            title="{{t $lang "admin.setup_token.field_title"}}">
                 </div>
 
-                <button type="submit" class="btn-login">{{t $lang "admin.setup_token.verify_action"}}</button>
+                <button type="submit" class="btn btn-primary">{{t $lang "admin.setup_token.verify_action"}}</button>
             </form>
 
             <div class="login-help">
@@ -53,6 +52,7 @@
         </div>
         {{ end }}
       </div>
-    </main>
-</body>
-</html>
+
+
+
+{{end}}

@@ -1,63 +1,104 @@
-{{define "admin/admin_logs.tmpl"}}
-{{template "head" .}}
-{{template "admin_header" .}}
-{{- $lang := "en" -}}
-{{- if .lang}}{{$lang = .lang}}{{end -}}
-    <div class="content-header">
-        <header class="page-header"><h1 class="page-title">{{t $lang "admin.logs.title"}}</h1></header>
-    </div>
+{{define "content"}}
+{{- $lang := .lang -}}
+{{- $ap := .admin_path -}}
+<header class="page-header">
+  <h1 class="page-title">{{t $lang "admin.logs.title"}}</h1>
+  <p class="page-lead">{{t $lang "admin.logs.viewer_intro"}}</p>
+</header>
+{{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
 
-    <div class="admin-page-container admin-page-container--wide">
-        <form method="get" action="{{.admin_path}}/logs" >
-            <div class="grid">
-                <div >
-                    <label for="logLevel">{{t $lang "admin.logs.level_label"}}</label>
-                    <select id="logLevel" name="level">
-                        <option value="all">{{t $lang "admin.logs.level_all"}}</option>
-                        <option value="DEBUG"{{if eq .level "DEBUG"}} selected{{end}}>DEBUG</option>
-                        <option value="INFO"{{if eq .level "INFO"}} selected{{end}}>INFO</option>
-                        <option value="WARN"{{if eq .level "WARN"}} selected{{end}}>WARN</option>
-                        <option value="ERROR"{{if eq .level "ERROR"}} selected{{end}}>ERROR</option>
-                        <option value="FATAL"{{if eq .level "FATAL"}} selected{{end}}>FATAL</option>
-                    </select>
-                </div>
-                <div >
-                    <label for="logSource">{{t $lang "admin.logs.source_label"}}</label>
-                    <input id="logSource" name="source" value="{{.source}}" placeholder="all">
-                </div>
-                <div >
-                    <label for="searchQuery">{{t $lang "admin.logs.search_label"}}</label>
-                    <input type="search" id="searchQuery" name="q" value="{{.query}}" placeholder="{{t $lang "admin.logs.search_placeholder"}}">
-                </div>
-                <div >
-                    <label for="tailLines">{{t $lang "admin.logs.tail_label"}}</label>
-                    <select id="tailLines" name="tail">
-                        <option value="100"{{if eq .tail "100"}} selected{{end}}>100</option><option value="250"{{if or (eq .tail "" ) (eq .tail "250")}} selected{{end}}>250</option>
-                        <option value="500"{{if eq .tail "500"}} selected{{end}}>500</option><option value="1000"{{if eq .tail "1000"}} selected{{end}}>1000</option><option value="all"{{if eq .tail "all"}} selected{{end}}>{{t $lang "admin.logs.tail_all"}}</option>
-                    </select>
-                </div>
-            </div>
-            <button class="btn btn-primary" type="submit">{{t $lang "action.refresh"}}</button>
-            <a class="btn btn-secondary" href="{{.admin_path}}/logs/download">{{t $lang "admin.logs.download_action"}}</a>
-            <p>{{.filtered}} / {{.total}}</p>
-        </form>
-        {{if .cleared}}<p class="alert alert-success" role="status">{{t $lang "success.admin.logs.logs_cleared_successfully"}}</p>{{end}}
-        {{if .clear_error}}<p class="alert alert-error" role="alert">{{t $lang "errors.admin.logs.failed_to_truncate_log_file"}}</p>{{end}}
-        <form method="post" action="{{.admin_path}}/logs/clear" class="admin-card">
-            <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-            <label><input type="checkbox" name="confirm" value="yes" required> Clear the current application log file.</label>
-            <button class="btn btn-danger" type="submit">{{t $lang "admin.logs.clear_logs_action"}}</button>
-        </form>
-        <section class="section-card" aria-labelledby="logs-static-heading">
-            <h2 id="logs-static-heading">{{t $lang "admin.logs.entries_heading"}}</h2>
-            {{if .logs}}
-            <ol class="stack">
-                {{range .logs}}<li><time>{{.Timestamp}}</time> <strong>{{.Level}}</strong> <span>{{.Source}}</span> {{.Message}}</li>{{end}}
-            </ol>
-            {{else}}
-            <p class="empty-state">No log entries match these filters.</p>
-            {{end}}
-        </section>
+<section class="section-card" aria-labelledby="log-files-heading">
+  <h2 id="log-files-heading" class="section-card-title">{{t $lang "admin.logs.files_heading"}}</h2>
+  {{if .files}}
+  <ul class="result-list">
+    {{range .files}}
+    <li class="result-item">
+      <div>
+        <h3><a href="{{path (printf "%s/logs/%s" $ap (urlquery .Type))}}">{{.Type}}</a></h3>
+        <p class="text-muted">{{t $lang "admin.logs.file_size"}}: {{.Size}} · {{t $lang "admin.logs.file_modified"}}: {{.ModifiedAt}}</p>
+      </div>
+      <a class="btn btn-secondary" href="{{path (printf "%s/logs/%s/download" $ap (urlquery .Type))}}">{{t $lang "admin.logs.download_file"}}</a>
+    </li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p class="empty-state-message">{{t $lang "admin.logs.no_files"}}</p>
+  {{end}}
+</section>
+
+{{if .selected_file}}
+<section class="section-card" aria-labelledby="log-view-heading">
+  <header class="cluster">
+    <div>
+      <h2 id="log-view-heading" class="section-card-title">{{.selected_file}}</h2>
+      <p class="text-muted">{{t $lang "admin.logs.newest_first"}}</p>
     </div>
-{{template "admin_footer" .}}
+    <a class="btn btn-secondary" href="{{path (printf "%s/logs/%s/download" $ap (urlquery .selected_file))}}">{{t $lang "admin.logs.download_file"}}</a>
+    <a class="btn btn-secondary" href="{{path .export_url}}">{{t $lang "admin.logs.export_filtered"}}</a>
+  </header>
+
+  {{if .error_message}}<p class="alert alert-error" role="alert">{{.error_message}}</p>{{end}}
+  {{if not (eq .selected_file "audit")}}
+  <form class="stack" method="post" action="{{path (printf "%s/logs/%s/clear" $ap (urlquery .selected_file))}}">
+    <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+    <label for="clear-log-confirm">{{t $lang "admin.logs.clear_confirmation"}} <code>CLEAR</code></label>
+    <input id="clear-log-confirm" name="confirm" autocomplete="off" required>
+    <button class="btn btn-danger" type="submit">{{t $lang "admin.logs.clear_logs_action"}}</button>
+  </form>
+  {{end}}
+
+  <form class="filter-bar" method="get" action="{{path (printf "%s/logs/%s" $ap (urlquery .selected_file))}}">
+    <div class="form-grid">
+      <div class="form-group filter-bar-field">
+        <label class="form-group-label" for="logs-limit">{{t $lang "admin.logs.limit_label"}}</label>
+        <select class="input" id="logs-limit" name="limit">
+          <option value="50"{{if eq .limit 50}} selected{{end}}>50</option>
+          <option value="100"{{if or (eq .limit 100) (eq .limit 0)}} selected{{end}}>100</option>
+          <option value="250"{{if eq .limit 250}} selected{{end}}>250</option>
+          <option value="500"{{if eq .limit 500}} selected{{end}}>500</option>
+        </select>
+      </div>
+      <div class="form-group filter-bar-field">
+        <label class="form-group-label" for="logs-query">{{t $lang "admin.logs.search_label"}}</label>
+        <input class="input" type="search" id="logs-query" name="q" value="{{.q}}" maxlength="500" autocomplete="off">
+      </div>
+      <div class="form-group filter-bar-field">
+        <label class="form-group-label" for="logs-since">{{t $lang "admin.logs.since_label"}}</label>
+        <input class="input" type="text" id="logs-since" name="since" value="{{.since}}" placeholder="YYYY-MM-DDTHH:MM:SSZ" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="form-group filter-bar-field">
+        <label class="form-group-label" for="logs-until">{{t $lang "admin.logs.until_label"}}</label>
+        <input class="input" type="text" id="logs-until" name="until" value="{{.until}}" placeholder="YYYY-MM-DDTHH:MM:SSZ" autocomplete="off" spellcheck="false">
+      </div>
+    </div>
+    <div class="form-actions">
+      <button class="btn btn-primary" type="submit">{{t $lang "admin.audit.apply_filters"}}</button>
+      <a class="btn btn-secondary" href="{{path (printf "%s/logs/%s" $ap (urlquery .selected_file))}}">{{t $lang "admin.logs.clear_filters_action"}}</a>
+    </div>
+  </form>
+
+  {{if .entries}}
+  <ol class="result-list" aria-label="{{t $lang "admin.logs.entries_heading"}}">
+    {{range .entries}}
+    <li class="result-item">
+      <div class="result-meta">
+        <time datetime="{{.Time}}">{{.Time}}</time>
+        {{if .Level}}<span class="badge">{{.Level}}</span>{{end}}
+        {{if .Source}}<span>{{.Source}}</span>{{end}}
+      </div>
+      <pre class="code-block">{{.Message}}</pre>
+    </li>
+    {{end}}
+  </ol>
+  {{else}}
+  <p class="empty-state-message">{{t $lang "admin.logs.empty_message"}}</p>
+  {{end}}
+
+  {{if .next_cursor}}
+  <nav class="pagination" aria-label="{{t $lang "admin.logs.pagination_label"}}">
+    <a class="btn btn-secondary" href="{{path .next_url}}">{{t $lang "admin.logs.next_page"}}</a>
+  </nav>
+  {{end}}
+</section>
+{{end}}
 {{end}}

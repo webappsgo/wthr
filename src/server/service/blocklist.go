@@ -65,6 +65,17 @@ type BlocklistUpdateResult struct {
 	Message   string `json:"message,omitempty"`
 }
 
+type BlocklistCacheSourceSummary struct {
+	ID        string     `json:"id"`
+	RuleCount int        `json:"rule_count"`
+	UpdatedAt *time.Time `json:"updated_at"`
+}
+
+type BlocklistCacheSummary struct {
+	Sources    []BlocklistCacheSourceSummary `json:"sources"`
+	TotalRules int                           `json:"total_rules"`
+}
+
 type BlocklistManager struct {
 	mu             sync.RWMutex
 	dataDir        string
@@ -78,6 +89,7 @@ type BlocklistManager struct {
 	protected      []netip.Prefix
 	listenAddress  string
 	trustedProxies []string
+	onChange       func()
 }
 
 func NewBlocklistManager(dataDir string, cfg config.BlocklistConfig) *BlocklistManager {
@@ -103,6 +115,7 @@ func (m *BlocklistManager) SetConfig(cfg config.BlocklistConfig) {
 	m.mu.Unlock()
 	_ = m.Load()
 	m.registerHealthChecks()
+	m.notifyChanged()
 }
 
 func (m *BlocklistManager) registerHealthChecks() {
@@ -163,6 +176,44 @@ func (m *BlocklistManager) SetStore(store *database.Store) {
 	m.mu.Lock()
 	m.store = store
 	m.mu.Unlock()
+}
+
+// SetOnChange installs a callback for successful blocklist data changes and
+// invokes it once immediately so consumers can warm their initial summary.
+func (m *BlocklistManager) SetOnChange(callback func()) {
+	m.mu.Lock()
+	m.onChange = callback
+	m.mu.Unlock()
+	if callback != nil {
+		callback()
+	}
+}
+
+func (m *BlocklistManager) notifyChanged() {
+	m.mu.RLock()
+	callback := m.onChange
+	m.mu.RUnlock()
+	if callback != nil {
+		callback()
+	}
+}
+
+// CacheSummary returns only the public-safe blocklist summary for the cache.
+func (m *BlocklistManager) CacheSummary() BlocklistCacheSummary {
+	sources := m.Sources()
+	summary := BlocklistCacheSummary{Sources: make([]BlocklistCacheSourceSummary, 0, len(sources))}
+	for _, source := range sources {
+		updatedAt := source.LastUpdated
+		if updatedAt != nil {
+			value := updatedAt.UTC()
+			updatedAt = &value
+		}
+		summary.Sources = append(summary.Sources, BlocklistCacheSourceSummary{
+			ID: source.ID, RuleCount: source.RuleCount, UpdatedAt: updatedAt,
+		})
+		summary.TotalRules += source.RuleCount
+	}
+	return summary
 }
 
 func (m *BlocklistManager) SetProtectedRanges(listenAddress string, additional []string) {
@@ -542,6 +593,7 @@ func (m *BlocklistManager) Update(ctx context.Context, id string, force bool) Bl
 				m.states[id] = state
 				m.mu.Unlock()
 				health.Refresh()
+				m.notifyChanged()
 				return BlocklistUpdateResult{ID: id, Status: "updated"}
 			}
 		}

@@ -2,28 +2,31 @@ package handler
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/webappsgo/wthr/src/server/middleware"
 )
 
 // TestAdminUsersHandler_ShowUserSettings covers the trivial HTML render
 // path. No auth/data gating exists on this handler.
 func TestAdminUsersHandler_ShowUserSettings(t *testing.T) {
 	h := &AdminUsersHandler{}
+	previousRenderer := middleware.RenderHTML
+	var renderedTemplate string
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, _ map[string]interface{}) {
+		renderedTemplate = name
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
 	c, w := newTestContext(http.MethodGet, "/server/administration/users/settings")
-	// c.HTML needs an HTMLRender configured or gin panics; recover so a
-	// missing-template failure doesn't crash the run, since we only assert
-	// the handler didn't error out before reaching HTML().
-	defer func() {
-		if r := recover(); r != nil {
-			t.Skipf("gin HTMLRender not configured in unit test context: %v", r)
-		}
-	}()
 	h.ShowUserSettings(w, c)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", w.Code)
+	if w.Code != http.StatusOK || renderedTemplate != "admin/admin_users.tmpl" {
+		t.Fatalf("status/template = %d/%q, want 200/admin/admin_users.tmpl", w.Code, renderedTemplate)
 	}
 }
 
@@ -34,7 +37,7 @@ func newAdminUsersTestHandler(t *testing.T) *AdminUsersHandler {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yml")
-	if err := os.WriteFile(path, []byte("users:\n  enabled: false\n"), 0644); err != nil {
+	if err := os.WriteFile(path, []byte("user:\n  enabled: false\n"), 0644); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 	return &AdminUsersHandler{ConfigPath: path}
@@ -90,6 +93,27 @@ func TestAdminUsersHandler_UpdateUserSettings_MalformedJSON(t *testing.T) {
 	}
 }
 
+func TestAdminUsersHandler_UpdateUserSettingsRejectsUnknownFields(t *testing.T) {
+	h := newAdminUsersTestHandler(t)
+	c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/server/administration/users/settings", map[string]interface{}{
+		"registration_mode": "private",
+		"password":          "must-not-be-accepted",
+	})
+	h.UpdateUserSettings(w, c)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminUsersHandler_UpdateUserSettingsRejectsMultipleJSONValues(t *testing.T) {
+	h := newAdminUsersTestHandler(t)
+	c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/server/administration/users/settings", `{"registration_mode":"private"} {}`)
+	h.UpdateUserSettings(w, c)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+	}
+}
+
 // TestAdminUsersHandler_UpdateUserSettings_MissingConfigFile covers the
 // DB/IO-error path: ConfigPath points at a nonexistent file.
 func TestAdminUsersHandler_UpdateUserSettings_MissingConfigFile(t *testing.T) {
@@ -104,7 +128,7 @@ func TestAdminUsersHandler_UpdateUserSettings_MissingConfigFile(t *testing.T) {
 }
 
 // TestAdminUsersHandler_UpdateUserSettings_OpenModeAccepted verifies the
-// AI.md PART 34 default registration mode "open" is accepted and persisted.
+// AI.md requirements default registration mode "open" is accepted and persisted.
 func TestAdminUsersHandler_UpdateUserSettings_OpenModeAccepted(t *testing.T) {
 	h := newAdminUsersTestHandler(t)
 	body := map[string]interface{}{"registration_mode": "open"}
@@ -117,7 +141,7 @@ func TestAdminUsersHandler_UpdateUserSettings_OpenModeAccepted(t *testing.T) {
 }
 
 // TestAdminUsersHandler_UpdateUserSettings_LegacyModesRejected verifies the
-// modes AI.md PART 34 does not define (invite, admin_only, disabled) are
+// modes AI.md requirements does not define (invite, admin_only, disabled) are
 // rejected with 400 rather than silently persisted.
 func TestAdminUsersHandler_UpdateUserSettings_LegacyModesRejected(t *testing.T) {
 	for _, mode := range []string{"invite", "admin_only", "disabled"} {
@@ -131,5 +155,30 @@ func TestAdminUsersHandler_UpdateUserSettings_LegacyModesRejected(t *testing.T) 
 				t.Errorf("status = %d, want 400 for undefined mode %q; body=%s", w.Code, mode, w.Body.String())
 			}
 		})
+	}
+}
+
+func TestAdminUsersHandler_UpdateUserSettingsFormReadsHiddenCheckboxValues(t *testing.T) {
+	h := newAdminUsersTestHandler(t)
+	form := url.Values{
+		"enabled":           {"0", "1"},
+		"registration_mode": {"private"},
+		"registration_require_email_verification": {"0", "1"},
+	}
+	r := httptest.NewRequest(http.MethodPost, "/server/administration/users/settings", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	h.UpdateUserSettingsForm(w, r)
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303; body=%s", w.Code, w.Body.String())
+	}
+	data, err := os.ReadFile(h.ConfigPath)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	for _, expected := range []string{"enabled: true", "require_email_verification: true", "mode: private"} {
+		if !strings.Contains(string(data), expected) {
+			t.Errorf("config does not contain %q: %s", expected, data)
+		}
 	}
 }

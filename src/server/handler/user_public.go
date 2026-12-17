@@ -1,5 +1,5 @@
 // Package handler provides HTTP handlers
-// Public user profile and avatar handler per AI.md PART 34
+// Public user profile and avatar handler per AI.md requirements
 package handler
 
 import (
@@ -28,6 +28,7 @@ import (
 	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 	"golang.org/x/image/bmp"
 	xdraw "golang.org/x/image/draw"
@@ -84,26 +85,13 @@ func NewUserPublicHandler(db *database.Store) *UserPublicHandler {
 }
 
 // PublicUserProfile represents a public user profile response
-// Per AI.md PART 34: Only public fields returned
-type PublicUserProfile struct {
-	Username    string     `json:"username"`
-	Email       string     `json:"email,omitempty"`
-	DisplayName string     `json:"display_name,omitempty"`
-	Avatar      AvatarInfo `json:"avatar"`
-	Bio         string     `json:"bio,omitempty"`
-	Location    string     `json:"location,omitempty"`
-	Website     string     `json:"website,omitempty"`
-	Verified    bool       `json:"verified"`
-	CreatedAt   time.Time  `json:"created_at"`
-}
+// Per AI.md requirements: Only public fields returned
+type PublicUserProfile = serverroute.PublicUserProfile
 
 // AvatarInfo represents avatar URLs in different sizes
-type AvatarInfo struct {
-	Type string            `json:"type"`
-	URLs map[string]string `json:"urls"`
-}
+type AvatarInfo = serverroute.AvatarInfo
 
-// LoadPublicUserProfile returns the same public profile payload used by GET /api/v1/public/users/:username.
+// LoadPublicUserProfile returns the same public profile payload used by GET /api/v1/users/:username.
 func LoadPublicUserProfile(db *database.Store, username string, viewerUserID int64) (*PublicUserProfile, error) {
 	h := NewUserPublicHandler(db)
 	return h.loadPublicProfile(username, viewerUserID)
@@ -179,8 +167,8 @@ func publicProfileEmail(email string, showEmail bool, visibility string) string 
 }
 
 // GetPublicProfile returns a public user profile
-// Route: GET /api/v1/public/users/:username
-// Per AI.md PART 34: Private profiles return 404 (not 403) to prevent existence leakage
+// Route: GET /api/v1/users/:username
+// Per AI.md requirements: Private profiles return 404 (not 403) to prevent existence leakage
 // @Summary Get public profile
 // @Description Get the public profile of a user by username.
 // @Tags User
@@ -188,7 +176,7 @@ func publicProfileEmail(email string, showEmail bool, visibility string) string 
 // @Param username path string true "Username"
 // @Success 200 {object} map[string]interface{} "Public user profile"
 // @Failure 404 {object} map[string]interface{} "User not found or profile is private"
-// @Router /api/v1/public/users/{username} [get]
+// @Router /api/v1/users/{username} [get]
 func (h *UserPublicHandler) GetPublicProfile(w http.ResponseWriter, r *http.Request) {
 	username := strings.ToLower(chi.URLParam(r, "username"))
 	var viewerUserID int64
@@ -206,11 +194,15 @@ func (h *UserPublicHandler) GetPublicProfile(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	writeJSON(w, http.StatusOK, profile)
+	writeJSON(w, http.StatusOK, serverroute.PublicUserAPIProfile{
+		Username: profile.Username, Email: profile.Email, DisplayName: profile.DisplayName,
+		Bio: profile.Bio, AvatarURL: profile.Avatar.URLs["256"], Website: profile.Website,
+		Location: profile.Location, CreatedAt: profile.CreatedAt,
+	})
 }
 
 // GetGravatarURL generates a Gravatar URL for an email address
-// Per AI.md PART 34: Uses MD5 hash of lowercase trimmed email
+// Per AI.md requirements: Uses MD5 hash of lowercase trimmed email
 func GetGravatarURL(email string, size int) string {
 	email = strings.TrimSpace(strings.ToLower(email))
 	hash := md5.Sum([]byte(email))
@@ -254,18 +246,10 @@ func buildAvatarInfo(email string, avatarType sql.NullString, avatarURL sql.Null
 }
 
 // AvatarResponse represents the response for avatar endpoints
-type AvatarResponse struct {
-	Type string            `json:"type"`
-	URLs map[string]string `json:"urls"`
-}
+type AvatarResponse = serverroute.AvatarResponse
 
 // AvatarUploadRequest represents avatar upload metadata shared by REST and GraphQL.
-type AvatarUploadRequest struct {
-	Filename    string
-	Size        int64
-	ContentType string
-	File        io.Reader
-}
+type AvatarUploadRequest = serverroute.AvatarUploadRequest
 
 // LoadCurrentUserAvatar returns the same avatar payload used by GET /api/v1/users/avatar.
 func LoadCurrentUserAvatar(db *database.Store, userID int64) (*AvatarResponse, error) {
@@ -796,9 +780,7 @@ func (h *UserPublicHandler) GetCurrentUserAvatar(w http.ResponseWriter, r *http.
 }
 
 // UpdateAvatarRequest represents a request to update avatar settings
-type UpdateAvatarRequest struct {
-	Type string `json:"type" binding:"required,oneof=gravatar upload"`
-}
+type UpdateAvatarRequest = serverroute.UpdateAvatarRequest
 
 // UpdateAvatarSettings selects Gravatar or an existing uploaded avatar.
 // Route: PATCH /api/v1/users/avatar
@@ -859,14 +841,12 @@ func (h *UserPublicHandler) ResetAvatar(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.user.public.avatar_reset_to_gravatar"),
-	})
+	writeJSON(w, http.StatusOK, serverroute.MessageResponse{Message: Translate(r, "success.user.public.avatar_reset_to_gravatar")})
 }
 
 // UploadAvatar handles avatar file upload
 // Route: POST /api/v1/users/avatar
-// Per AI.md PART 34: Max 2MB, PNG/JPG/GIF/WEBP/etc.
+// Per AI.md requirements: Max 2MB, PNG/JPG/GIF/WEBP/etc.
 // @Summary Upload avatar
 // @Description Upload an avatar image (max 2 MB, PNG/JPG/GIF/WEBP).
 // @Tags User
@@ -1006,10 +986,7 @@ func getExtension(contentType string) string {
 }
 
 // ChangePasswordRequest represents a password change request
-type ChangePasswordRequest struct {
-	CurrentPassword string `json:"current_password" binding:"required"`
-	NewPassword     string `json:"new_password" binding:"required,min=8"`
-}
+type ChangePasswordRequest = serverroute.ChangePasswordRequest
 
 // ChangeCurrentUserPassword applies the same password change used by POST /api/v1/users/security/password.
 func ChangeCurrentUserPassword(db *database.Store, userID int64, req *ChangePasswordRequest) error {
@@ -1036,19 +1013,7 @@ func (h *UserPublicHandler) changeCurrentUserPassword(userID int64, req *ChangeP
 		return fmt.Errorf("current password is incorrect")
 	}
 
-	newHash, err := util.HashPassword(req.NewPassword)
-	if err != nil {
-		return fmt.Errorf("failed to hash new password")
-	}
-
-	// updated_at is bound as canonical UTC text rather than as a raw time.Time,
-	// which the SQLite driver would serialize in the host's LOCAL zone.
-	_, err = database.ExecContext(context.Background(), h.DB, database.TimeoutWrite, `
-		UPDATE users
-		SET password_hash = ?, updated_at = ?
-		WHERE id = ?
-	`, newHash, dbtime.FormatSQLTimestamp(time.Now()), userID)
-	if err != nil {
+	if err := (&models.UserModel{Store: h.DB}).UpdatePassword(userID, req.NewPassword); err != nil {
 		return fmt.Errorf("failed to update password")
 	}
 
@@ -1085,13 +1050,11 @@ func (h *UserPublicHandler) ChangePassword(w http.ResponseWriter, r *http.Reques
 			Unauthorized(w, r, Translate(r, "errors.admin.admins.current_password_is_incorrect"))
 			return
 		}
-		InternalError(w, r, err.Error())
+		InternalErrorCause(w, r, "process public user request", err)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.user.public.password_changed_successfully"),
-	})
+	writeJSON(w, http.StatusOK, serverroute.MessageResponse{Message: Translate(r, "success.user.public.password_changed_successfully")})
 }
 
 // ChangePasswordForm handles the no-JavaScript password form with PRG feedback.
@@ -1103,17 +1066,17 @@ func (h *UserPublicHandler) ChangePasswordForm(w http.ResponseWriter, r *http.Re
 	}
 	if err := r.ParseForm(); err != nil {
 		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, "/users/profile", http.StatusSeeOther)
+		http.Redirect(w, r, "/users", http.StatusSeeOther)
 		return
 	}
 	if r.PostForm.Get("new_password") != r.PostForm.Get("confirm_password") {
 		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, "/users/profile", http.StatusSeeOther)
+		http.Redirect(w, r, "/users", http.StatusSeeOther)
 		return
 	}
 	if len(r.PostForm.Get("new_password")) < 8 {
 		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, "/users/profile", http.StatusSeeOther)
+		http.Redirect(w, r, "/users", http.StatusSeeOther)
 		return
 	}
 	req := &ChangePasswordRequest{
@@ -1125,7 +1088,7 @@ func (h *UserPublicHandler) ChangePasswordForm(w http.ResponseWriter, r *http.Re
 	} else {
 		SetFlash(w, r, "success", "flash.settings_saved")
 	}
-	http.Redirect(w, r, "/users/profile", http.StatusSeeOther)
+	http.Redirect(w, r, "/users", http.StatusSeeOther)
 }
 
 // ChangeEmail allows an authenticated user to change their email address.
@@ -1137,11 +1100,7 @@ func (h *UserPublicHandler) ChangeEmail(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	var req struct {
-		NewEmail        string `json:"new_email" binding:"required,email"`
-		CurrentPassword string `json:"current_password" binding:"required"`
-		TwoFactorCode   string `json:"two_factor_code,omitempty"`
-	}
+	var req serverroute.UserEmailChangeRequest
 	if !DecodeAndValidate(w, r, &req) {
 		return
 	}
@@ -1227,9 +1186,7 @@ func (h *UserPublicHandler) ChangeEmail(w http.ResponseWriter, r *http.Request) 
 			InternalError(w, r, Translate(r, "errors.user.public.failed_to_update_email"))
 			return
 		}
-		writeJSON(w, http.StatusAccepted, map[string]interface{}{
-			"status": "pending_verification",
-		})
+		writeJSON(w, http.StatusAccepted, serverroute.UserEmailChangeResponse{Status: "pending_verification"})
 		return
 	}
 
@@ -1245,57 +1202,5 @@ func (h *UserPublicHandler) ChangeEmail(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.user.public.email_address_updated_please_verify_your_new"),
-	})
-}
-
-// DeleteAccount permanently deletes the authenticated user's account.
-// Requires current password and the literal string "DELETE" as confirmation.
-func (h *UserPublicHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
-	user, ok := middleware.GetCurrentUser(r)
-	if !ok {
-		Unauthorized(w, r, Translate(r, "errors.admin.admins.not_authenticated"))
-		return
-	}
-
-	var req struct {
-		CurrentPassword string `json:"current_password" binding:"required"`
-		Confirm         string `json:"confirm" binding:"required"`
-	}
-	if !DecodeAndValidate(w, r, &req) {
-		return
-	}
-
-	if req.Confirm != "DELETE" {
-		BadRequest(w, r, Translate(r, "errors.user.public.confirmation_must_be_delete"))
-		return
-	}
-	if passwordHasSurroundingWhitespace(req.CurrentPassword) {
-		Unauthorized(w, r, Translate(r, "errors.admin.admins.current_password_is_incorrect"))
-		return
-	}
-
-	// Verify password before allowing deletion
-	var passwordHash string
-	if err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect, `SELECT password_hash FROM users WHERE id = ?`, user.ID).Scan(&passwordHash); err != nil {
-		InternalError(w, r, Translate(r, "errors.user.public.failed_to_verify_credentials"))
-		return
-	}
-	valid, err := util.VerifyPassword(req.CurrentPassword, passwordHash)
-	if err != nil || !valid {
-		Unauthorized(w, r, Translate(r, "errors.admin.admins.current_password_is_incorrect"))
-		return
-	}
-
-	// Delete the account (cascades to sessions, preferences, locations, etc.)
-	userModel := &models.UserModel{Store: h.DB}
-	if err := userModel.DeleteUserAccount(user.ID); err != nil {
-		InternalError(w, r, Translate(r, "errors.user.public.failed_to_delete_account"))
-		return
-	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.user.public.account_deleted_successfully"),
-	})
+	writeJSON(w, http.StatusOK, serverroute.UserEmailChangeResponse{Message: Translate(r, "success.user.public.email_address_updated_please_verify_your_new")})
 }

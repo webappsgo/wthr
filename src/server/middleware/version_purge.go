@@ -5,10 +5,11 @@ import (
 	"strings"
 
 	"github.com/webappsgo/wthr/src/server/buildstamp"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 // buildCookieName is the essential, non-sensitive cookie that carries the build stamp the
-// browser last saw (AI.md PART 9 "Version-Change Purge": {project_name}_build).
+// browser last saw (AI.md requirements "Version-Change Purge": {project_name}_build).
 const buildCookieName = "wthr_build"
 
 // VersionPurge stamps every successful top-level HTML navigation with the running build
@@ -55,12 +56,13 @@ func (p *purgeWriter) apply(status int) {
 		return
 	}
 	stamp := buildstamp.Stamp()
+	p.Header().Set("ETag", buildstamp.ETag())
 	if c, err := p.r.Cookie(buildCookieName); err == nil && c.Value != stamp {
 		p.Header().Set("Clear-Site-Data", `"cache", "storage"`)
 	}
 	http.SetCookie(p.ResponseWriter, &http.Cookie{
 		Name: buildCookieName, Value: stamp, Path: "/", MaxAge: 31536000,
-		Secure:   p.r.TLS != nil || strings.EqualFold(p.r.Header.Get("X-Forwarded-Proto"), "https"),
+		Secure:   util.OverlayHostFromRequest(p.r) == "" && (p.r.TLS != nil || strings.EqualFold(p.r.Header.Get("X-Forwarded-Proto"), "https")),
 		SameSite: http.SameSiteLaxMode,
 	})
 }

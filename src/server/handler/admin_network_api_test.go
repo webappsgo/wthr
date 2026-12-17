@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,6 +28,15 @@ func TestAdminNetworkSettingsAPIReadPatchAndValidation(t *testing.T) {
 	if getResponse.Code != http.StatusOK || !strings.Contains(getResponse.Body.String(), `"protocol": "http"`) || !strings.Contains(getResponse.Body.String(), `"client_ip_header": "auto"`) {
 		t.Fatalf("network settings status=%d body=%s", getResponse.Code, getResponse.Body.String())
 	}
+	var getEnvelope struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(getResponse.Body.Bytes(), &getEnvelope); err != nil {
+		t.Fatalf("decode network response: %v", err)
+	}
+	if len(getEnvelope.Data) != 5 {
+		t.Fatalf("network response data keys = %v, want listeners, tls, trusted_proxies, tor and i2p", getEnvelope.Data)
+	}
 
 	invalid := []string{
 		"{",
@@ -39,6 +49,7 @@ func TestAdminNetworkSettingsAPIReadPatchAndValidation(t *testing.T) {
 		`{"port":"80,443,8080"}`,
 		`{"trusted_proxies":{"additional":["192.0.2.7/24"]}}`,
 		`{"trusted_proxies":{"client_ip_header":"X-Bad\nHeader"}}`,
+		`{} {}`,
 	}
 	for _, body := range invalid {
 		request, response := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/network", body)
@@ -47,6 +58,12 @@ func TestAdminNetworkSettingsAPIReadPatchAndValidation(t *testing.T) {
 		if response.Code < http.StatusBadRequest || response.Code >= http.StatusInternalServerError {
 			t.Errorf("invalid patch %q status=%d body=%s", body, response.Code, response.Body.String())
 		}
+	}
+	largeRequest, largeResponse := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/network", strings.Repeat(" ", (1<<20)+1))
+	largeRequest.Header.Set("Accept", "application/json")
+	h.PatchNetworkSettingsAPI(largeResponse, largeRequest)
+	if largeResponse.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized network patch status=%d body=%s", largeResponse.Code, largeResponse.Body.String())
 	}
 
 	patchRequest, patchResponse := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/network", map[string]interface{}{
@@ -61,6 +78,15 @@ func TestAdminNetworkSettingsAPIReadPatchAndValidation(t *testing.T) {
 	h.PatchNetworkSettingsAPI(patchResponse, patchRequest)
 	if patchResponse.Code != http.StatusOK || !strings.Contains(patchResponse.Body.String(), `"restart_required": true`) {
 		t.Fatalf("network settings patch status=%d body=%s", patchResponse.Code, patchResponse.Body.String())
+	}
+	var patchEnvelope struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(patchResponse.Body.Bytes(), &patchEnvelope); err != nil {
+		t.Fatalf("decode network patch response: %v", err)
+	}
+	if len(patchEnvelope.Data) != 2 || patchEnvelope.Data["saved"] == nil || patchEnvelope.Data["restart_required"] == nil {
+		t.Fatalf("network patch response data = %v, want only saved and restart_required", patchEnvelope.Data)
 	}
 	updated, err := config.CurrentConfig()
 	if err != nil {

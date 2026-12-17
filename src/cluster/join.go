@@ -30,6 +30,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/secret"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -302,18 +303,7 @@ func decryptJoinPayload(encoded, token string) ([]byte, error) {
 	return plain, nil
 }
 
-type JoinBootstrap struct {
-	Cluster struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"cluster"`
-	Database   map[string]any    `json:"database"`
-	Cache      map[string]any    `json:"cache"`
-	Encryption map[string]string `json:"encryption"`
-	Secrets    map[string]string `json:"secrets"`
-	TLSFiles   map[string]string `json:"tls_files"`
-	TokenID    string            `json:"token_id"`
-}
+type JoinBootstrap = serverroute.ClusterJoinBootstrapResponse
 
 type joinSecrets struct {
 	Shared     map[string]any    `json:"shared"`
@@ -608,11 +598,7 @@ func JoinHandler(db *database.Store) http.HandlerFunc {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
-		var request struct {
-			Token    string `json:"token"`
-			Version  string `json:"version"`
-			Hostname string `json:"hostname"`
-		}
+		var request serverroute.ClusterJoinRequest
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&request); err != nil {
@@ -729,14 +715,10 @@ func PrepareClusterDatabase(db *database.Store, nodeID, address string) error {
 	if err := manager.initializeConfigSyncTables(); err != nil {
 		return err
 	}
-	clusterID, err := getOrCreateClusterID(context.Background(), db)
-	if err != nil {
+	if _, err := getOrCreateClusterID(context.Background(), db); err != nil {
 		return err
 	}
-	if err := manager.writeConfigToSharedDatabase(); err != nil {
-		return err
-	}
-	return config.WriteSetting("server.cluster.id", clusterID)
+	return manager.writeConfigToSharedDatabase()
 }
 
 // LeaveCluster removes only the calling node from cluster membership and
@@ -785,7 +767,7 @@ func LeaveCluster(ctx context.Context, db *database.Store, dataDir, configDir, n
 		return fmt.Errorf("record cluster removal: %w", err)
 	}
 	secret.SetDefault(nil)
-	for _, key := range []string{"server.database.url", "server.database.password", "server.database.driver", "server.database.host", "server.database.port", "server.database.name", "server.database.username", "server.database.sslmode", "server.database.ssl_ca", "server.database.ssl_cert", "server.database.ssl_key", "server.cache.url", "server.cache.password", "server.cache.host", "server.cache.port", "server.cache.username", "server.cache.db", "server.cache.tls", "server.cache.tls_skip_verify", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key", "server.cluster.id", "server.cluster.node_id", "server.cluster.display_name"} {
+	for _, key := range []string{"server.database.url", "server.database.password", "server.database.driver", "server.database.host", "server.database.port", "server.database.name", "server.database.username", "server.database.sslmode", "server.database.ssl_ca", "server.database.ssl_cert", "server.database.ssl_key", "server.cache.url", "server.cache.password", "server.cache.host", "server.cache.port", "server.cache.username", "server.cache.db", "server.cache.tls", "server.cache.tls_skip_verify", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
 		if err := config.DeleteSyncedSetting(key); err != nil {
 			return fmt.Errorf("remove cluster setting %s: %w", key, err)
 		}
@@ -799,9 +781,6 @@ func LeaveCluster(ctx context.Context, db *database.Store, dataDir, configDir, n
 		return err
 	}
 	if err := config.WriteSetting("server.cache.type", "memory"); err != nil {
-		return err
-	}
-	if err := config.WriteSetting("server.cluster.enabled", false); err != nil {
 		return err
 	}
 	if strings.TrimSpace(dataDir) != "" {
@@ -877,7 +856,7 @@ func CleanupRemovedNodeLocal(configDir, logDir, nodeID string) error {
 	for _, key := range []string{
 		"server.database.url", "server.database.password", "server.database.driver", "server.database.host", "server.database.port", "server.database.name", "server.database.username", "server.database.sslmode", "server.database.ssl_ca", "server.database.ssl_cert", "server.database.ssl_key",
 		"server.cache.url", "server.cache.password", "server.cache.type", "server.cache.host", "server.cache.port", "server.cache.username", "server.cache.db", "server.cache.tls", "server.cache.tls_skip_verify", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key",
-		"server.cluster.enabled", "server.cluster.id", "server.cluster.node_id", "server.cluster.display_name", "server.security.encryption_key", "server.security.encryption_key_version",
+		"server.security.encryption_key", "server.security.encryption_key_version",
 	} {
 		if err := config.DeleteSyncedSetting(key); err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("remove cluster setting %s: %w", key, err))
@@ -1057,8 +1036,9 @@ func requireSharedCache() error {
 	return nil
 }
 
-// JoinFromEnvironment performs first-start cluster enrollment before server.yml
-// is generated or the application opens its databases.
+// JoinFromEnvironment completes an interrupted enrollment before server.yml is
+// read. Cluster enrollment itself uses the documented CLUSTER_API_* settings
+// or an authenticated setup action, never an undocumented join-token variable.
 func JoinFromEnvironment(configDir, logDir string) error {
 	pendingPath := filepath.Join(configDir, joinPendingName)
 	if pending, err := os.ReadFile(pendingPath); err == nil {
@@ -1072,15 +1052,7 @@ func JoinFromEnvironment(configDir, logDir string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	endpoint := strings.TrimSpace(os.Getenv("CLUSTER_JOIN_URL"))
-	token := strings.TrimSpace(os.Getenv("CLUSTER_JOIN_TOKEN"))
-	if endpoint == "" && token == "" {
-		return nil
-	}
-	if endpoint == "" || !joinTokenPattern.MatchString(token) {
-		return errors.New("cluster join requires CLUSTER_JOIN_URL and a valid CLUSTER_JOIN_TOKEN")
-	}
-	return JoinFromDetails(configDir, logDir, endpoint, token)
+	return nil
 }
 
 // JoinFromDetails enrolls this node using values supplied by an authenticated
@@ -1220,9 +1192,6 @@ func completePendingJoin(configDir, tokenID string) error {
 		if err := updatePendingJoinMessage(pendingPath, tokenID, message); err != nil {
 			return err
 		}
-		if writeErr := config.WriteSetting("server.cluster.enabled", false); writeErr != nil {
-			return fmt.Errorf("disable cluster membership while join is pending: %w", writeErr)
-		}
 		return nil
 	}
 	if err := ValidateNodePublicURLForJoin(context.Background(), identity.PublicURL); err != nil {
@@ -1230,9 +1199,6 @@ func completePendingJoin(configDir, tokenID string) error {
 		log.Printf("cluster join pending: %s", message)
 		if updateErr := updatePendingJoinMessage(pendingPath, tokenID, message); updateErr != nil {
 			return updateErr
-		}
-		if writeErr := config.WriteSetting("server.cluster.enabled", false); writeErr != nil {
-			return fmt.Errorf("disable cluster membership while join is pending: %w", writeErr)
 		}
 		return nil
 	}
@@ -1256,15 +1222,9 @@ func completePendingJoin(configDir, tokenID string) error {
 			if updateErr := updatePendingJoinMessage(pendingPath, tokenID, message); updateErr != nil {
 				return updateErr
 			}
-			if writeErr := config.WriteSetting("server.cluster.enabled", false); writeErr != nil {
-				return fmt.Errorf("disable cluster membership while join is pending: %w", writeErr)
-			}
 			return nil
 		}
 		return fmt.Errorf("register joining node in shared database: %w", err)
-	}
-	if err := config.WriteSetting("server.cluster.enabled", true); err != nil {
-		return fmt.Errorf("enable cluster membership after enrollment: %w", err)
 	}
 	marker := filepath.Join(configDir, joinMarkerName)
 	if err := os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
@@ -1500,12 +1460,6 @@ func installJoinBootstrap(configDir, logDir string, bootstrap JoinBootstrap, tok
 				}
 			}
 		}
-	}
-	if err := config.WriteSetting("server.cluster.enabled", true); err != nil {
-		return err
-	}
-	if err := config.WriteSetting("server.cluster.id", bootstrap.Cluster.ID); err != nil {
-		return err
 	}
 	if err := logSecretReplacementAudit(logDir, replaced); err != nil {
 		return err

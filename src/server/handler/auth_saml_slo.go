@@ -19,6 +19,7 @@ import (
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -44,12 +45,12 @@ func (h *SAMLAuthHandler) StartSAMLLogout(w http.ResponseWriter, r *http.Request
 	}
 	nameID, sessionIndex, deleteSession, err := h.samlSessionForRequest(r, provider)
 	if err != nil || nameID == "" {
-		http.Error(w, "No matching SAML session", http.StatusUnauthorized)
+		http.Error(w, Translate(r, "errors.saml.no_matching_session"), http.StatusUnauthorized)
 		return
 	}
 	sp, err := h.Service.ServiceProvider(r.Context(), cfg, util.BuildURL(r, "/"))
 	if err != nil {
-		http.Error(w, "SAML logout is unavailable", http.StatusServiceUnavailable)
+		http.Error(w, Translate(r, "errors.saml.logout_unavailable"), http.StatusServiceUnavailable)
 		return
 	}
 	sp.SignatureMethod = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
@@ -58,27 +59,27 @@ func (h *SAMLAuthHandler) StartSAMLLogout(w http.ResponseWriter, r *http.Request
 		sloURL = sp.GetSLOBindingLocation(saml.HTTPRedirectBinding)
 	}
 	if sloURL == "" {
-		http.Error(w, "Identity provider has no Redirect logout endpoint", http.StatusServiceUnavailable)
+		http.Error(w, Translate(r, "errors.saml.redirect_logout_unavailable"), http.StatusServiceUnavailable)
 		return
 	}
 	request, err := sp.MakeLogoutRequest(sloURL, nameID, saml.WithSessionIndex(sessionIndex))
 	if err != nil {
-		http.Error(w, "Could not create SAML logout request", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.saml.logout_request_failed"), http.StatusInternalServerError)
 		return
 	}
 	state, err := service.GenerateState()
 	if err != nil {
-		http.Error(w, "Could not create SAML logout state", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.saml.logout_state_create_failed"), http.StatusInternalServerError)
 		return
 	}
 	redirect, err := sp.RedirectLogoutRequestURL(request, state)
 	if err != nil {
-		http.Error(w, "Could not create SAML logout redirect", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.saml.logout_redirect_failed"), http.StatusInternalServerError)
 		return
 	}
 	now := dbtime.FormatSQLTimestamp(time.Now().Add(5 * time.Minute))
 	if _, err := database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `INSERT INTO saml_logout_requests(request_id, provider_name, relay_state, expires_at) VALUES(?,?,?,?)`, request.ID, provider, state, now); err != nil {
-		http.Error(w, "Could not store SAML logout state", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.saml.logout_state_store_failed"), http.StatusInternalServerError)
 		return
 	}
 	deleteSession()
@@ -113,7 +114,7 @@ func (h *SAMLAuthHandler) SAMLLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	sp, err := h.Service.ServiceProvider(r.Context(), cfg, util.BuildURL(r, "/"))
 	if err != nil {
-		http.Error(w, "SAML logout is unavailable", http.StatusServiceUnavailable)
+		http.Error(w, Translate(r, "errors.saml.logout_unavailable"), http.StatusServiceUnavailable)
 		return
 	}
 	sp.SignatureMethod = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
@@ -121,27 +122,27 @@ func (h *SAMLAuthHandler) SAMLLogout(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, "Invalid SAML logout message", http.StatusBadRequest)
+			http.Error(w, Translate(r, "errors.saml.invalid_logout_message"), http.StatusBadRequest)
 			return
 		}
 	case http.MethodGet:
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, "Invalid SAML logout message", http.StatusBadRequest)
+			http.Error(w, Translate(r, "errors.saml.invalid_logout_message"), http.StatusBadRequest)
 			return
 		}
 	default:
-		http.Error(w, "GET or POST required", http.StatusMethodNotAllowed)
+		http.Error(w, Translate(r, "errors.saml.method_get_or_post_required"), http.StatusMethodNotAllowed)
 		return
 	}
 	if r.Form.Get("SAMLRequest") != "" {
 		logout, err := sp.ValidateLogoutRequest(r)
 		identity, identityErr := service.ParseSAMLLogoutRequestIdentity(r)
 		if err != nil || identityErr != nil || logout == nil || identity == nil || logout.NameID == nil || logout.NameID.Value == "" || logout.ID != identity.ID || logout.NameID.Value != identity.NameID {
-			http.Error(w, "Invalid signed SAML LogoutRequest", http.StatusBadRequest)
+			http.Error(w, Translate(r, "errors.saml.invalid_signed_logout_request"), http.StatusBadRequest)
 			return
 		}
 		if err := h.endSAMLNameIDSessions(r, provider, identity.NameID, samlSessionIndexStrings(logout.AllSessionIndexes())); err != nil {
-			http.Error(w, "Could not end SAML sessions", http.StatusInternalServerError)
+			http.Error(w, Translate(r, "errors.saml.end_sessions_failed"), http.StatusInternalServerError)
 			return
 		}
 		http.SetCookie(w, middleware.ClearSessionCookie(r, middleware.SessionAccountUser))
@@ -152,14 +153,14 @@ func (h *SAMLAuthHandler) SAMLLogout(w http.ResponseWriter, r *http.Request) {
 				destination = sp.GetSLOBindingLocation(saml.HTTPPostBinding)
 			}
 			if err := writeSAMLPostLogoutResponse(w, r, sp, destination, logout.ID, r.Form.Get("RelayState")); err != nil {
-				http.Error(w, "Could not create SAML LogoutResponse", http.StatusInternalServerError)
+				http.Error(w, Translate(r, "errors.saml.logout_response_create_failed"), http.StatusInternalServerError)
 				return
 			}
 			return
 		}
 		response, err := sp.MakeRedirectLogoutResponse(logout.ID, r.Form.Get("RelayState"))
 		if err != nil {
-			http.Error(w, "Could not create SAML LogoutResponse", http.StatusInternalServerError)
+			http.Error(w, Translate(r, "errors.saml.logout_response_create_failed"), http.StatusInternalServerError)
 			return
 		}
 		http.Redirect(w, r, response.String(), http.StatusFound)
@@ -170,12 +171,12 @@ func (h *SAMLAuthHandler) SAMLLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `DELETE FROM saml_logout_requests WHERE expires_at <= ?`, dbtime.FormatSQLTimestamp(time.Now())); err != nil {
-		http.Error(w, "SAML logout state is unavailable", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.saml.logout_state_unavailable"), http.StatusInternalServerError)
 		return
 	}
 	rows, err := database.QueryContext(r.Context(), database.GetServerStore(), database.TimeoutSimpleSelect, `SELECT request_id, relay_state FROM saml_logout_requests WHERE provider_name=? AND expires_at>?`, provider, dbtime.FormatSQLTimestamp(time.Now()))
 	if err != nil {
-		http.Error(w, "SAML logout state is unavailable", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.saml.logout_state_unavailable"), http.StatusInternalServerError)
 		return
 	}
 	var ids []string
@@ -185,7 +186,7 @@ func (h *SAMLAuthHandler) SAMLLogout(w http.ResponseWriter, r *http.Request) {
 		var relay string
 		if err := rows.Scan(&id, &relay); err != nil {
 			_ = rows.Close()
-			http.Error(w, "SAML logout state is unavailable", http.StatusInternalServerError)
+			http.Error(w, Translate(r, "errors.saml.logout_state_unavailable"), http.StatusInternalServerError)
 			return
 		}
 		ids = append(ids, id)
@@ -193,25 +194,25 @@ func (h *SAMLAuthHandler) SAMLLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		http.Error(w, "SAML logout state is unavailable", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.saml.logout_state_unavailable"), http.StatusInternalServerError)
 		return
 	}
 	_ = rows.Close()
 	if len(ids) == 0 {
-		http.Error(w, "Unsolicited SAML LogoutResponse", http.StatusBadRequest)
+		http.Error(w, Translate(r, "errors.saml.unsolicited_logout_response"), http.StatusBadRequest)
 		return
 	}
 	if _, ok := validRelayStates[r.Form.Get("RelayState")]; !ok || r.Form.Get("RelayState") == "" {
-		http.Error(w, "Invalid SAML logout state", http.StatusBadRequest)
+		http.Error(w, Translate(r, "errors.saml.invalid_logout_state"), http.StatusBadRequest)
 		return
 	}
 	response, err := sp.ParseLogoutResponse(r, ids)
 	if err != nil {
-		http.Error(w, "Invalid signed SAML LogoutResponse", http.StatusBadRequest)
+		http.Error(w, Translate(r, "errors.saml.invalid_signed_logout_response"), http.StatusBadRequest)
 		return
 	}
 	if _, err := database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `DELETE FROM saml_logout_requests WHERE request_id=? AND provider_name=?`, response.InResponseTo, provider); err != nil {
-		http.Error(w, "Could not consume SAML logout state", http.StatusInternalServerError)
+		http.Error(w, Translate(r, "errors.saml.logout_state_consume_failed"), http.StatusInternalServerError)
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -221,22 +222,22 @@ func (h *SAMLAuthHandler) StartAPISAMLLogout(w http.ResponseWriter, r *http.Requ
 	provider := chi.URLParam(r, "provider")
 	cfg, err := h.Service.Provider(provider)
 	if err != nil {
-		RespondNegotiatedData(w, r, http.StatusNotFound, map[string]interface{}{"ok": false, "error": "NOT_FOUND"})
+		RespondError(w, r, http.StatusNotFound, "NOT_FOUND", Translate(r, "error.not_found"))
 		return
 	}
 	nameID, sessionIndex, deleteSession, err := h.samlSessionForRequest(r, provider)
 	if err != nil {
-		RespondNegotiatedData(w, r, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "UNAUTHORIZED"})
+		RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", Translate(r, "errors.auth.account_unavailable"))
 		return
 	}
 	if !cfg.SLOEnabled {
 		deleteSession()
-		RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]string{"status": "logged_out"}})
+		RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{"ok": true, "data": serverroute.SAMLAPILogoutResponse{Status: "logged_out"}})
 		return
 	}
 	sp, err := h.Service.ServiceProvider(r.Context(), cfg, util.BuildURL(r, "/"))
 	if err != nil {
-		RespondNegotiatedData(w, r, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "SAML_LOGOUT_UNAVAILABLE"})
+		RespondError(w, r, http.StatusServiceUnavailable, "SAML_LOGOUT_UNAVAILABLE", Translate(r, "errors.service_unavailable"))
 		return
 	}
 	sp.SignatureMethod = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
@@ -246,30 +247,30 @@ func (h *SAMLAuthHandler) StartAPISAMLLogout(w http.ResponseWriter, r *http.Requ
 	}
 	if sloURL == "" {
 		deleteSession()
-		RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]string{"status": "logged_out"}})
+		RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{"ok": true, "data": serverroute.SAMLAPILogoutResponse{Status: "logged_out"}})
 		return
 	}
 	request, err := sp.MakeLogoutRequest(sloURL, nameID, saml.WithSessionIndex(sessionIndex))
 	if err != nil {
-		RespondNegotiatedData(w, r, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "SAML_LOGOUT_FAILED"})
+		RespondError(w, r, http.StatusInternalServerError, "SAML_LOGOUT_FAILED", Translate(r, "errors.common.internal_error"))
 		return
 	}
 	state, err := service.GenerateState()
 	if err != nil {
-		RespondNegotiatedData(w, r, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "SAML_LOGOUT_FAILED"})
+		RespondError(w, r, http.StatusInternalServerError, "SAML_LOGOUT_FAILED", Translate(r, "errors.common.internal_error"))
 		return
 	}
 	redirect, err := sp.RedirectLogoutRequestURL(request, state)
 	if err != nil {
-		RespondNegotiatedData(w, r, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "SAML_LOGOUT_FAILED"})
+		RespondError(w, r, http.StatusInternalServerError, "SAML_LOGOUT_FAILED", Translate(r, "errors.common.internal_error"))
 		return
 	}
 	if _, err := database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `INSERT INTO saml_logout_requests(request_id,provider_name,relay_state,expires_at) VALUES(?,?,?,?)`, request.ID, provider, state, dbtime.FormatSQLTimestamp(time.Now().Add(5*time.Minute))); err != nil {
-		RespondNegotiatedData(w, r, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "SAML_LOGOUT_FAILED"})
+		RespondError(w, r, http.StatusInternalServerError, "SAML_LOGOUT_FAILED", Translate(r, "errors.common.internal_error"))
 		return
 	}
 	deleteSession()
-	RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]string{"redirect_url": redirect.String()}})
+	RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{"ok": true, "data": serverroute.SAMLAPILogoutResponse{RedirectURL: redirect.String()}})
 }
 
 func (h *SAMLAuthHandler) samlSessionForRequest(r *http.Request, provider string) (string, string, func(), error) {
@@ -386,6 +387,6 @@ func writeSAMLPostLogoutResponse(w http.ResponseWriter, r *http.Request, sp *sam
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; form-action "+target.Scheme+"://"+target.Host+"; base-uri 'none'; frame-ancestors 'none'")
-	middleware.RenderHTML(w, r, http.StatusOK, "page/saml_post_logout_response.tmpl", util.TemplateData(r, map[string]interface{}{"title": "Complete sign-out", "Destination": view.Destination, "Message": view.Message, "RelayState": view.RelayState}))
+	middleware.RenderHTML(w, r, http.StatusOK, "page/saml_post_logout_response.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "auth.saml.logout_title"), "Destination": view.Destination, "Message": view.Message, "RelayState": view.RelayState}))
 	return nil
 }

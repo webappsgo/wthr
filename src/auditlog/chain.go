@@ -43,6 +43,7 @@ type Logger struct {
 type Options struct {
 	Keep     string
 	Compress bool
+	FileMode os.FileMode
 }
 
 type sharedLog struct {
@@ -53,6 +54,7 @@ type sharedLog struct {
 	initialHash string
 	keep        string
 	compress    bool
+	fileMode    os.FileMode
 	refs        int
 }
 
@@ -70,11 +72,14 @@ func Open(path string, options ...Options) (*Logger, error) {
 	if path == "" {
 		return nil, errors.New("audit log path is empty")
 	}
-	option := Options{Keep: "none"}
+	option := Options{Keep: "none", FileMode: 0o600}
 	if len(options) > 0 {
 		option = options[0]
 		if option.Keep == "" {
 			option.Keep = "none"
+		}
+		if option.FileMode == 0 {
+			option.FileMode = 0o600
 		}
 	}
 	if err := validateKeep(option.Keep); err != nil {
@@ -107,6 +112,7 @@ func Open(path string, options ...Options) (*Logger, error) {
 		state.mu.Lock()
 		state.keep = option.Keep
 		state.compress = option.Compress
+		state.fileMode = option.FileMode
 		state.mu.Unlock()
 		registryMu.Unlock()
 		return &Logger{state: state}, nil
@@ -121,7 +127,7 @@ func Open(path string, options ...Options) (*Logger, error) {
 		}
 		initialHash = genesisHash
 	}
-	state := &sharedLog{path: absPath, refs: 1, initialHash: initialHash, keep: option.Keep, compress: option.Compress}
+	state := &sharedLog{path: absPath, refs: 1, initialHash: initialHash, keep: option.Keep, compress: option.Compress, fileMode: option.FileMode}
 	if state.initialHash == "" {
 		state.initialHash = genesisHash
 	}
@@ -140,12 +146,12 @@ func Open(path string, options ...Options) (*Logger, error) {
 		state.lastHash = state.initialHash
 	}
 
-	file, err := os.OpenFile(absPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0640)
+	file, err := os.OpenFile(absPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, option.FileMode)
 	if err != nil {
 		registryMu.Unlock()
 		return nil, fmt.Errorf("open audit log: %w", err)
 	}
-	if err := file.Chmod(0640); err != nil {
+	if err := file.Chmod(option.FileMode); err != nil {
 		_ = file.Close()
 		registryMu.Unlock()
 		return nil, fmt.Errorf("set audit log permissions: %w", err)
@@ -275,15 +281,15 @@ func (l *Logger) Rotate() error {
 	archive := fmt.Sprintf("%s.%s", state.path, time.Now().UTC().Format("20060102-150405.000000000"))
 	verification, err := verifyFile(state.path, state.initialHash, filepath.Base(archive), filepath.Base(state.path))
 	if err != nil {
-		state.file, _ = openAppend(state.path)
+		state.file, _ = openAppend(state.path, state.fileMode)
 		return fmt.Errorf("verify closed audit log: %w", err)
 	}
 	if err := os.Rename(state.path, archive); err != nil {
-		state.file, _ = openAppend(state.path)
+		state.file, _ = openAppend(state.path, state.fileMode)
 		return fmt.Errorf("archive audit log: %w", err)
 	}
 
-	file, err := openAppend(state.path)
+	file, err := openAppend(state.path, state.fileMode)
 	if err != nil {
 		return fmt.Errorf("open new audit log: %w", err)
 	}
@@ -297,7 +303,7 @@ func (l *Logger) Rotate() error {
 		return fmt.Errorf("write audit chain checkpoint: %w", err)
 	}
 	if state.compress {
-		if err := compressArchive(archive); err != nil {
+		if err := compressArchive(archive, state.fileMode); err != nil {
 			return fmt.Errorf("compress audit archive: %w", err)
 		}
 	}
@@ -343,12 +349,12 @@ func (l *Logger) Close() error {
 	return file.Close()
 }
 
-func openAppend(path string) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0640)
+func openAppend(path string, mode os.FileMode) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, mode)
 	if err != nil {
 		return nil, err
 	}
-	if err := file.Chmod(0640); err != nil {
+	if err := file.Chmod(mode); err != nil {
 		_ = file.Close()
 		return nil, err
 	}
@@ -635,13 +641,13 @@ func applyRetention(path, keep string) error {
 	return nil
 }
 
-func compressArchive(path string) error {
+func compressArchive(path string, mode os.FileMode) error {
 	source, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	target := path + ".gz"
-	destination, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+	destination, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
 		if closeErr := source.Close(); closeErr != nil {
 			return errors.Join(err, fmt.Errorf("close audit log after archive open failure: %w", closeErr))
@@ -702,7 +708,7 @@ func writeCheckpoint(path, hash string) (returnErr error) {
 			returnErr = errors.Join(returnErr, fmt.Errorf("remove temporary audit checkpoint: %w", removeErr))
 		}
 	}()
-	if err := temporary.Chmod(0o640); err != nil {
+	if err := temporary.Chmod(0o600); err != nil {
 		_ = temporary.Close()
 		return err
 	}

@@ -34,6 +34,7 @@ func TestSaveBrandingUploadsRejectsImageAbove256KiB(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CONFIG_DIR", configDir)
+	t.Setenv("DATA_DIR", t.TempDir())
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormFile("logo_file", "logo.png")
@@ -63,6 +64,7 @@ func TestSaveBrandingUploadsStoresPrivateImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CONFIG_DIR", configDir)
+	t.Setenv("DATA_DIR", t.TempDir())
 
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
@@ -162,7 +164,9 @@ func TestServeBrandingAssetRequiresPrivateRegularFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server:\n  port: 8080\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	assetsDir := filepath.Join(configDir, "assets")
+	dataDir := t.TempDir()
+	t.Setenv("DATA_DIR", dataDir)
+	assetsDir := filepath.Join(dataDir, "assets")
 	if err := os.Mkdir(assetsDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +183,15 @@ func TestServeBrandingAssetRequiresPrivateRegularFile(t *testing.T) {
 	ServeBrandingAsset(recorder, httptest.NewRequest("GET", "/assets/logo.png", nil))
 	if recorder.Code != 200 || recorder.Header().Get("Content-Type") != "image/png" || recorder.Header().Get("ETag") == "" {
 		t.Fatalf("asset response = %d, headers %v", recorder.Code, recorder.Header())
+	}
+	svgPath := filepath.Join(assetsDir, "logo.svg")
+	if err := os.WriteFile(svgPath, []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recorder = httptest.NewRecorder()
+	ServeBrandingAsset(recorder, httptest.NewRequest("GET", "/assets/logo.svg", nil))
+	if recorder.Code != http.StatusOK || recorder.Header().Get("Content-Type") != "image/svg+xml" || !strings.HasPrefix(recorder.Header().Get("Content-Disposition"), "attachment;") {
+		t.Fatalf("SVG asset response = %d, headers %v", recorder.Code, recorder.Header())
 	}
 
 	if err := os.Chmod(assetPath, 0o644); err != nil {

@@ -1,4 +1,4 @@
-// Tests for status.go per AI.md PART 6 / PART 29 (Testing).
+// Tests for status.go per AI.md requirements /.
 package cli
 
 import (

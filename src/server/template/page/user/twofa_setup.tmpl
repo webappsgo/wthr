@@ -1,7 +1,5 @@
-{{template "head" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
     <div class="container container-md stack">
         <section class="section-card" aria-labelledby="twofa-setup-title">
             <header class="page-header">
@@ -21,7 +19,7 @@
                 <li><code class="api-token">{{.}}</code></li>
                 {{end}}
             </ul>
-            <form method="post" action="/users/security/recovery-keys/ack" class="stack">
+            <form method="post" action="{{path "/users/security/recovery-keys/ack"}}" class="stack">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <input type="hidden" name="acknowledgement_id" value="{{.acknowledgement_id}}">
                 <label class="form-label"><input type="checkbox" name="acknowledged" value="true" required> {{t .server.Lang "security.saved_my_keys"}}</label>
@@ -37,7 +35,7 @@
                 <p><code class="api-token">{{.setup.Secret}}</code></p>
                 <p class="text-muted">{{t .server.Lang "security.secret_key_hint"}}</p>
             </details>
-            <form method="post" action="/users/security/2fa/verify" class="stack">
+            <form method="post" action="{{path "/users/security/2fa/verify"}}" class="stack">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="form-group">
                     <label class="form-label form-group-label" for="twofa-code">{{t .server.Lang "security.verification_code_label"}}</label>
@@ -47,16 +45,15 @@
             </form>
             {{else}}
             <p>{{t .server.Lang "security.2fa_explanation"}}</p>
-            <form method="post" action="/users/security/2fa/start" class="stack">
+            <form method="post" action="{{path "/users/security/2fa/start"}}" class="stack">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <label class="form-label" for="twofa-current-password">{{t .server.Lang "security.confirm_password_label"}}</label>
                 <input id="twofa-current-password" name="current_password" type="password" class="form-input input" autocomplete="current-password" required>
                 <button type="submit" class="btn btn-primary">{{t .server.Lang "security.enable_2fa"}}</button>
             </form>
             {{end}}
-            <a class="btn btn-secondary" href="/users/security">{{t .server.Lang "security.cancel"}}</a>
+            <a class="btn btn-secondary" href="{{path "/users/security"}}">{{t .server.Lang "security.cancel"}}</a>
         </section>
     </div>
-</main>
-{{template "nav-panel" .}}
-{{template "footer" .}}
+
+{{end}}

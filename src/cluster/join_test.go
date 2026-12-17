@@ -199,13 +199,18 @@ func TestInstallJoinBootstrapWritesProtectedConfigAndTLS(t *testing.T) {
 		"server.database.host":   "db.example.test",
 		"server.database.ssl_ca": "db-ca.pem",
 		"server.cache.type":      "valkey",
-		"server.cluster.enabled": true,
-		"server.cluster.id":      "cluster-test",
 	} {
 		got, _, err := config.ReadSetting(key)
 		if err != nil || got != want {
 			t.Errorf("ReadSetting(%q) = %v, %v; want %v", key, got, err, want)
 		}
+	}
+	serverConfig, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
+	if err != nil {
+		t.Fatalf("read joined server config: %v", err)
+	}
+	if strings.Contains(string(serverConfig), "cluster:") || strings.Contains(string(serverConfig), "cluster.enabled") || strings.Contains(string(serverConfig), "cluster.id") {
+		t.Errorf("joined server config persisted cluster topology metadata:\n%s", serverConfig)
 	}
 	tlsPath := filepath.Join(configDir, "ssl", "db-ca.pem")
 	tlsBytes, err := os.ReadFile(tlsPath)
@@ -239,7 +244,7 @@ func TestInstallJoinBootstrapRejectsUnsafeTLSFilename(t *testing.T) {
 	}
 }
 
-func TestJoinFromEnvironmentValidatesConfiguration(t *testing.T) {
+func TestJoinFromEnvironmentIgnoresUndocumentedVariables(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		endpoint string
@@ -247,17 +252,17 @@ func TestJoinFromEnvironmentValidatesConfiguration(t *testing.T) {
 		wantErr  bool
 	}{
 		{name: "not configured"},
-		{name: "missing token", endpoint: "https://cluster.example.test/join", wantErr: true},
-		{name: "invalid token", endpoint: "https://cluster.example.test/join", token: "invalid", wantErr: true},
-		{name: "remote HTTP rejected", endpoint: "http://cluster.example.test/join", token: "node_0123456789abcdefghijklmnopqrstuv", wantErr: true},
-		{name: "URL credentials rejected", endpoint: "https://user@cluster.example.test/join", token: "node_0123456789abcdefghijklmnopqrstuv", wantErr: true},
+		{name: "missing token", endpoint: "https://cluster.example.test/join"},
+		{name: "invalid token", endpoint: "https://cluster.example.test/join", token: "invalid"},
+		{name: "remote HTTP ignored", endpoint: "http://cluster.example.test/join", token: "node_0123456789abcdefghijklmnopqrstuv"},
+		{name: "URL credentials ignored", endpoint: "https://user@cluster.example.test/join", token: "node_0123456789abcdefghijklmnopqrstuv"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("CLUSTER_JOIN_URL", test.endpoint)
 			t.Setenv("CLUSTER_JOIN_TOKEN", test.token)
 			err := JoinFromEnvironment(t.TempDir(), t.TempDir())
-			if (err != nil) != test.wantErr {
-				t.Fatalf("JoinFromEnvironment() error = %v, wantErr %t", err, test.wantErr)
+			if err != nil {
+				t.Fatalf("JoinFromEnvironment() error = %v, want nil", err)
 			}
 		})
 	}
@@ -287,7 +292,7 @@ func TestJoinFromDetailsValidatesEndpointAndToken(t *testing.T) {
 	}
 }
 
-func TestJoinFromEnvironmentCompletesEnrollmentOnce(t *testing.T) {
+func TestJoinFromEnvironmentDoesNotEnrollFromUndocumentedVariables(t *testing.T) {
 	configDir := t.TempDir()
 	logDir := t.TempDir()
 	t.Setenv("CONFIG_DIR", configDir)
@@ -323,17 +328,17 @@ func TestJoinFromEnvironmentCompletesEnrollmentOnce(t *testing.T) {
 	if err := JoinFromEnvironment(configDir, logDir); err != nil {
 		t.Fatalf("JoinFromEnvironment(): %v", err)
 	}
-	if requests != 1 {
-		t.Fatalf("join requests = %d, want 1", requests)
+	if requests != 0 {
+		t.Fatalf("join requests = %d, want 0", requests)
 	}
-	if _, err := os.Stat(filepath.Join(configDir, joinPendingName)); err != nil {
-		t.Fatalf("pending enrollment marker: %v", err)
+	if _, err := os.Stat(filepath.Join(configDir, joinPendingName)); !os.IsNotExist(err) {
+		t.Fatalf("unexpected pending enrollment marker: %v", err)
 	}
 	if err := JoinFromEnvironment(configDir, logDir); err != nil {
 		t.Fatalf("repeat JoinFromEnvironment(): %v", err)
 	}
-	if requests != 1 {
-		t.Fatalf("repeat enrollment made %d requests, want 1 total", requests)
+	if requests != 0 {
+		t.Fatalf("repeat enrollment made %d requests, want 0", requests)
 	}
 }
 

@@ -3,12 +3,27 @@
 # Catch-all: all changes require review from the maintainer
 * @casjay
 
-# Security-sensitive: auth, crypto, update paths
-src/server/handler/auth.go @casjay
-src/server/service/auth.go @casjay
-src/server/service/user.go @casjay
+# Security-sensitive: authentication, sessions, tokens, cryptography, backups, and updates
+src/server/handler/auth* @casjay
+src/server/handler/*token* @casjay
+src/server/handler/*security* @casjay
+src/server/middleware/*auth* @casjay
+src/server/middleware/*token* @casjay
+src/server/middleware/session* @casjay
+src/server/service/auth* @casjay
+src/server/service/user* @casjay
+src/server/service/*encryption* @casjay
+src/server/service/letsencrypt* @casjay
+src/cryptoutil/ @casjay
+src/secret/ @casjay
+src/backup/ @casjay
+src/updater/ @casjay
+src/cli/update* @casjay
+src/client/update* @casjay
 src/config/ @casjay
 src/util/ @casjay
 docker/ @casjay
 .github/workflows/ @casjay
 scripts/ @casjay
+Makefile @casjay
+release.txt @casjay

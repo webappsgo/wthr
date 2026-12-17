@@ -2,12 +2,15 @@ package model
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/google/uuid"
+	"github.com/webappsgo/wthr/src/database"
 )
 
 // TestPasskeyTransportRoundTrip covers marshal/unmarshal of the transport
@@ -129,7 +132,7 @@ func TestUserPasskeyModel_CreateListCountDelete(t *testing.T) {
 		}
 	})
 
-	created, err := model.CreateUserPasskey(userID, "My Key", testCredential(1))
+	created, err := model.CreateUserPasskeyForRPID(userID, "My Key", "example.com", testCredential(1))
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
@@ -139,7 +142,10 @@ func TestUserPasskeyModel_CreateListCountDelete(t *testing.T) {
 	if created.Name != "My Key" {
 		t.Errorf("Create() name = %q, want %q", created.Name, "My Key")
 	}
-	if _, err := model.CreateUserPasskey(userID, "Second Key", testCredential(2)); err != nil {
+	if created.RPID == "" || created.CredentialJSON == "" {
+		t.Error("Create() did not persist the RP ID and serialized credential")
+	}
+	if _, err := model.CreateUserPasskeyForRPID(userID, "Second Key", "example.com", testCredential(2)); err != nil {
 		t.Fatalf("Create() second key error = %v", err)
 	}
 
@@ -171,7 +177,7 @@ func TestUserPasskeyModel_CreateListCountDelete(t *testing.T) {
 	})
 
 	t.Run("ListCredentialsByUserID reconstructs webauthn.Credential", func(t *testing.T) {
-		creds, err := model.ListCredentialsByUserID(userID)
+		creds, err := model.ListCredentialsByUserIDForRPID(userID, "example.com")
 		if err != nil {
 			t.Fatalf("ListCredentialsByUserID() error = %v", err)
 		}
@@ -189,7 +195,7 @@ func TestUserPasskeyModel_CreateListCountDelete(t *testing.T) {
 	t.Run("UpdateCredential", func(t *testing.T) {
 		cred := testCredential(1)
 		cred.Authenticator.SignCount = 42
-		if err := model.UpdateCredential(userID, cred); err != nil {
+		if err := model.UpdateCredentialForRPID(userID, "example.com", cred); err != nil {
 			t.Fatalf("UpdateCredential() error = %v", err)
 		}
 		list, err := model.ListByUserID(userID)
@@ -212,7 +218,7 @@ func TestUserPasskeyModel_CreateListCountDelete(t *testing.T) {
 
 	t.Run("UpdateCredential unknown credential", func(t *testing.T) {
 		cred := testCredential(200)
-		if err := model.UpdateCredential(userID, cred); err == nil {
+		if err := model.UpdateCredentialForRPID(userID, "example.com", cred); err == nil {
 			t.Error("UpdateCredential() expected error for unknown credential")
 		}
 	})
@@ -238,9 +244,34 @@ func TestUserPasskeyModel_CreateListCountDelete(t *testing.T) {
 }
 
 func TestUserPasskeyModel_LegacyIntegerIDsUseStablePublicUUID(t *testing.T) {
-	db := newModelUsersDB(t)
-	userID := insertTestUser(t, db, "legacy-pk-user", "legacy-pk-user@example.com")
-	if _, err := db.Exec(`DROP TABLE passkeys`); err != nil {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	t.Setenv("DOMAIN", "example.com")
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatalf("write isolated server config: %v", err)
+	}
+	dataDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dataDir, "db"), 0o700); err != nil {
+		t.Fatalf("create isolated database directory: %v", err)
+	}
+	legacyStore, err := database.OpenSQLite(filepath.Join(dataDir, "db", "users.db"), 1)
+	if err != nil {
+		t.Fatalf("open users database: %v", err)
+	}
+	if _, err := legacyStore.DB().Exec(database.UsersSchema); err != nil {
+		_ = legacyStore.Close()
+		t.Fatalf("create users schema: %v", err)
+	}
+	if _, err := legacyStore.DB().Exec(`INSERT INTO server_roles (id, name) VALUES (3, 'user')`); err != nil {
+		_ = legacyStore.Close()
+		t.Fatalf("seed user role: %v", err)
+	}
+	if _, err := legacyStore.DB().Exec(`INSERT INTO users (id, username, email, password_hash) VALUES (7, 'legacy-pk-user', 'legacy-pk-user@example.com', 'hash')`); err != nil {
+		_ = legacyStore.Close()
+		t.Fatalf("seed user: %v", err)
+	}
+	if _, err := legacyStore.DB().Exec(`DROP TABLE passkeys`); err != nil {
+		_ = legacyStore.Close()
 		t.Fatalf("drop canonical passkeys table: %v", err)
 	}
 	legacySchema := `CREATE TABLE passkeys (
@@ -253,11 +284,22 @@ func TestUserPasskeyModel_LegacyIntegerIDsUseStablePublicUUID(t *testing.T) {
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		last_used_at DATETIME
 	)`
-	if _, err := db.Exec(legacySchema); err != nil {
+	if _, err := legacyStore.DB().Exec(legacySchema); err != nil {
+		_ = legacyStore.Close()
 		t.Fatalf("create legacy integer passkeys table: %v", err)
 	}
-	model := &UserPasskeyModel{testDB: db}
-	created, err := model.CreateUserPasskey(userID, "Legacy Key", testCredential(3))
+	if err := legacyStore.Close(); err != nil {
+		t.Fatalf("close legacy users database: %v", err)
+	}
+	dualDB, err := database.InitDualDB(dataDir)
+	if err != nil {
+		t.Fatalf("initialize legacy database migration: %v", err)
+	}
+	t.Cleanup(func() { _ = dualDB.Close() })
+	db := dualDB.Users
+	userID := int64(7)
+	model := &UserPasskeyModel{Store: database.NewStore(db)}
+	created, err := model.CreateUserPasskeyForRPID(userID, "Legacy Key", "example.com", testCredential(3))
 	if err != nil {
 		t.Fatalf("CreateUserPasskey() error = %v", err)
 	}
@@ -288,7 +330,7 @@ func TestUserPasskeyModel_PendingAcknowledgementGatesLoginAndRecoveryKeys(t *tes
 	db := newModelUsersDB(t)
 	userID := insertTestUser(t, db, "pending-pk-user", "pending-pk-user@example.com")
 	model := &UserPasskeyModel{testDB: db}
-	created, keys, acknowledgementID, err := model.CreatePendingUserPasskey(userID, "Pending Key", testCredential(4))
+	created, keys, acknowledgementID, err := model.CreatePendingUserPasskeyForRPID(userID, "Pending Key", "example.com", testCredential(4))
 	if err != nil {
 		t.Fatalf("CreatePendingUserPasskey() error = %v", err)
 	}
@@ -301,7 +343,7 @@ func TestUserPasskeyModel_PendingAcknowledgementGatesLoginAndRecoveryKeys(t *tes
 	if has, err := model.HasPasskeys(userID); err != nil || has {
 		t.Fatalf("HasPasskeys() = %v, %v before acknowledgement; want false", has, err)
 	}
-	if credentials, err := model.ListCredentialsByUserID(userID); err != nil || len(credentials) != 0 {
+	if credentials, err := model.ListCredentialsByUserIDForRPID(userID, "example.com"); err != nil || len(credentials) != 0 {
 		t.Fatalf("ListCredentialsByUserID() returned %d credentials, %v before acknowledgement", len(credentials), err)
 	}
 	if _, err := (&RecoveryKeyModel{testDB: db}).GetUnusedKeysCount(int(userID)); err != nil {
@@ -330,7 +372,7 @@ func TestUserPasskeyModel_ExpiredAcknowledgementDeletesPendingCredential(t *test
 	db := newModelUsersDB(t)
 	userID := insertTestUser(t, db, "expired-pk-user", "expired-pk-user@example.com")
 	model := &UserPasskeyModel{testDB: db}
-	created, _, acknowledgementID, err := model.CreatePendingUserPasskey(userID, "Expired Key", testCredential(5))
+	created, _, acknowledgementID, err := model.CreatePendingUserPasskeyForRPID(userID, "Expired Key", "example.com", testCredential(5))
 	if err != nil {
 		t.Fatalf("CreatePendingUserPasskey() error = %v", err)
 	}

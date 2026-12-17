@@ -44,7 +44,7 @@ func (h *AdminWeatherHandler) UpdateWeatherSettingsForm(w http.ResponseWriter, r
 func (h *AdminWeatherHandler) UpdateWeatherSettings(w http.ResponseWriter, r *http.Request) {
 	var settings admin.WeatherSettings
 	if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
-		BadRequest(w, r, err.Error())
+		BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
 		return
 	}
 	if err := admin.SaveWeatherSettings(h.ConfigPath, settings); err != nil {
@@ -52,7 +52,7 @@ func (h *AdminWeatherHandler) UpdateWeatherSettings(w http.ResponseWriter, r *ht
 			RespondError(w, r, http.StatusUnprocessableEntity, ErrValidationFailed, Translate(r, "errors.invalid_request"))
 			return
 		}
-		InternalError(w, r, err.Error())
+		InternalErrorCause(w, r, "save admin weather settings", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})

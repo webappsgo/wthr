@@ -1,5 +1,5 @@
-// Package email - SMTP email sending per AI.md PART 26
-// AI.md Reference: Lines 22754-24087
+// Package email - SMTP email sending per AI.md requirements
+// AI.md Reference:
 package email
 
 import (
@@ -14,13 +14,13 @@ import (
 	"time"
 )
 
-// Embedded templates per AI.md line 22772
+// Embedded templates per AI.md requirements
 //
 //go:embed template/*.txt
 var embeddedTemplates embed.FS
 
 // Service handles email sending
-// Per AI.md line 22782: "No SMTP = No emails. Don't even try."
+// Per AI.md requirements: "No SMTP = No emails. Don't even try."
 type Service struct {
 	enabled bool
 	config  SMTPConfig
@@ -38,14 +38,14 @@ type SMTPConfig struct {
 }
 
 // New creates a new email service
-// Per AI.md line 22808: "Check SMTP status once at startup and on config change"
+// Per AI.md requirements: "Check SMTP status once at startup and on config change"
 func New(cfg SMTPConfig) *Service {
 	svc := &Service{
 		config:  cfg,
 		enabled: false,
 	}
 
-	// Check if SMTP is configured per AI.md line 22786
+	// Check if SMTP is configured per AI.md requirements
 	if cfg.Host != "" && cfg.Port > 0 {
 		// Validate SMTP connection
 		if err := svc.validateSMTP(); err == nil {
@@ -57,13 +57,13 @@ func New(cfg SMTPConfig) *Service {
 }
 
 // IsEnabled returns whether email functionality is available
-// Per AI.md line 22809: "Completely disable email features if no SMTP"
+// Per AI.md requirements: "Completely disable email features if no SMTP"
 func (s *Service) IsEnabled() bool {
 	return s.enabled
 }
 
 // validateSMTP checks if SMTP server is reachable and working
-// Per AI.md line 22787: "SMTP configured but invalid → Validate on save, reject invalid config"
+// Per AI.md requirements: "SMTP configured but invalid → Validate on save, reject invalid config"
 func (s *Service) validateSMTP() error {
 	// Try to connect to SMTP server
 	addr := net.JoinHostPort(s.config.Host, fmt.Sprintf("%d", s.config.Port))
@@ -88,9 +88,9 @@ func (s *Service) validateSMTP() error {
 }
 
 // Send sends an email
-// Per AI.md lines 22802-22804: Only send if SMTP is enabled
+// Per AI.md requirements: Only send if SMTP is enabled
 func (s *Service) Send(to []string, subject, body string) error {
-	// Per AI.md line 22786: "No SMTP configured → Email functionality completely disabled"
+	// Per AI.md requirements: "No SMTP configured → Email functionality completely disabled"
 	if !s.enabled {
 		return fmt.Errorf("email disabled: SMTP not configured")
 	}
@@ -124,7 +124,7 @@ func (s *Service) Send(to []string, subject, body string) error {
 
 // SendTemplate sends an email using a template
 func (s *Service) SendTemplate(to []string, templateName string, vars map[string]string) error {
-	// Per AI.md line 22786: "No SMTP configured → Email functionality completely disabled"
+	// Per AI.md requirements: "No SMTP configured → Email functionality completely disabled"
 	if !s.enabled {
 		return fmt.Errorf("email disabled: SMTP not configured")
 	}
@@ -135,7 +135,7 @@ func (s *Service) SendTemplate(to []string, templateName string, vars map[string
 		return fmt.Errorf("failed to load template: %w", err)
 	}
 
-	// Add global variables per AI.md lines 22932-22944
+	// Add global variables per AI.md requirements
 	if vars == nil {
 		vars = make(map[string]string)
 	}
@@ -163,7 +163,7 @@ type Template struct {
 }
 
 // LoadTemplate loads an email template
-// Per AI.md lines 22768-22778: Check custom first, fallback to embedded
+// Per AI.md requirements: Check custom first, fallback to embedded
 func LoadTemplate(name string) (*Template, error) {
 	// Try custom template first
 	configDir := os.Getenv("CONFIG_DIR")
@@ -175,7 +175,7 @@ func LoadTemplate(name string) (*Template, error) {
 		return parseTemplate(name, string(content))
 	}
 
-	// Fall back to embedded template per AI.md line 22772
+	// Fall back to embedded template per AI.md requirements
 	embeddedPath := "template/" + name + ".txt"
 	content, err := embeddedTemplates.ReadFile(embeddedPath)
 	if err != nil {
@@ -186,7 +186,7 @@ func LoadTemplate(name string) (*Template, error) {
 }
 
 // parseTemplate parses template content
-// Per AI.md lines 22926-22930: "Subject: ...\n---\n{body}"
+// Per AI.md requirements: "Subject: ...\n---\n{body}"
 func parseTemplate(name, content string) (*Template, error) {
 	lines := strings.Split(content, "\n")
 	if len(lines) < 3 {
@@ -224,7 +224,7 @@ func parseTemplate(name, content string) (*Template, error) {
 }
 
 // Render renders the template with variables
-// Per AI.md line 22908: Variables use {variable} syntax
+// Per AI.md requirements: Variables use {variable} syntax
 func (t *Template) Render(vars map[string]string) (string, string, error) {
 	subject := t.Subject
 	body := t.Body

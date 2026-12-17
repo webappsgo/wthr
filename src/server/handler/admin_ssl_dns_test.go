@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -54,21 +56,36 @@ func TestGetDNSCredentialsReturnsNamesAndSetStateOnly(t *testing.T) {
 		t.Fatalf("credential value appeared in response: %s", rec.Body.String())
 	}
 	var response struct {
-		Provider  string                  `json:"provider"`
-		Variables []dnsCredentialVariable `json:"variables"`
+		Data route.SSLDNSCredentialsResponse `json:"data"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.Provider != "cloudflare" || len(response.Variables) != 3 {
-		t.Fatalf("unexpected response: %+v", response)
+	if response.Data.Provider != "cloudflare" || len(response.Data.Variables) != 3 {
+		t.Fatalf("unexpected response: %+v", response.Data)
 	}
 	states := make(map[string]bool)
-	for _, variable := range response.Variables {
+	for _, variable := range response.Data.Variables {
 		states[variable.Name] = variable.Set
 	}
 	if !states["CF_DNS_API_TOKEN"] || states["CF_API_EMAIL"] || states["CF_API_KEY"] {
 		t.Fatalf("unexpected variable state: %+v", states)
+	}
+}
+
+func TestDecodeDNSCredentialPatchRejectsUnknownFieldsAndPreservesNullRemoval(t *testing.T) {
+	for _, body := range []string{
+		`{"credential_values":{"A":"secret"}}`,
+		`{"credentials":{"A":"secret"},"unexpected":true}`,
+	} {
+		rec := httptest.NewRecorder()
+		if _, ok := decodeDNSCredentialRequest(rec, dnsRequest(http.MethodPatch, "/dns-credentials", body), false); ok || rec.Code != http.StatusBadRequest {
+			t.Errorf("body %s: accepted=%v status=%d", body, ok, rec.Code)
+		}
+	}
+	request, ok := decodeDNSCredentialRequest(httptest.NewRecorder(), dnsRequest(http.MethodPatch, "/dns-credentials", `{"credentials":{"A":null}}`), false)
+	if !ok || request.Credentials["A"] != nil {
+		t.Fatalf("null credential was not represented as a deletion: %+v, accepted=%v", request, ok)
 	}
 }
 
@@ -120,12 +137,57 @@ func TestSSLSettingsPatchPersistsMergedSettingsAndRestartStatus(t *testing.T) {
 	if !cfg.Server.SSL.Enabled || !cfg.Server.SSL.LetsEncrypt.Enabled || cfg.Server.SSL.LetsEncrypt.DNSProvider != "cloudflare" || len(cfg.Server.SSL.LetsEncrypt.Domains) != 1 {
 		t.Fatalf("settings were not persisted: %+v", cfg.Server.SSL)
 	}
-	var response map[string]interface{}
+	var response struct {
+		Data route.SSLSettingsSaveResponse `json:"data"`
+	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response["saved"] != true || response["restart_required"] != true {
-		t.Fatalf("unexpected response: %+v", response)
+	if !response.Data.Saved || !response.Data.RestartRequired {
+		t.Fatalf("unexpected response: %+v", response.Data)
+	}
+}
+
+func TestSSLSettingsUsesAdminContactAsACMEEmailFallback(t *testing.T) {
+	cfg := withDNSConfig(t)
+	cfg.Server.Contact.Admin.Email = "admin@example.com"
+	h := NewSSLHandler(t.TempDir(), storeForDB(newTestServerDB(t)), "")
+	rec := httptest.NewRecorder()
+	h.GetSSLSettings(rec, httptest.NewRequest(http.MethodGet, "/ssl", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var response struct {
+		Data route.SSLSettings `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Data.LetsEncrypt.Email != "admin@example.com" {
+		t.Fatalf("effective ACME email = %q, want contact admin address", response.Data.LetsEncrypt.Email)
+	}
+
+	patch := dnsRequest(http.MethodPatch, "/ssl", `{"letsencrypt":{"enabled":true,"challenge":"http-01"},"domains":["weather.example.com"]}`)
+	patchRecorder := httptest.NewRecorder()
+	h.UpdateSSLSettings(patchRecorder, patch)
+	if patchRecorder.Code != http.StatusOK {
+		t.Fatalf("patch status %d: %s", patchRecorder.Code, patchRecorder.Body.String())
+	}
+	if cfg.Server.SSL.LetsEncrypt.Email != "" {
+		t.Fatalf("fallback unexpectedly persisted as override %q", cfg.Server.SSL.LetsEncrypt.Email)
+	}
+}
+
+func TestRenewCertificateRequiresAppManagedCertificateAndNoRequestFields(t *testing.T) {
+	withDNSConfig(t)
+	h := NewSSLHandler(t.TempDir(), storeForDB(newTestServerDB(t)), "")
+	rec := httptest.NewRecorder()
+	h.RenewCertificate(rec, httptest.NewRequest(http.MethodPost, "/ssl/renew", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status %d, want %d: %s", rec.Code, http.StatusConflict, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"certificate_source": "none"`) {
+		t.Fatalf("response did not identify the current source: %s", rec.Body.String())
 	}
 }
 
@@ -144,5 +206,31 @@ func TestSSLSettingsPatchRejectsReadOnlyAndUnknownFields(t *testing.T) {
 		if strings.Contains(rec.Body.String(), "secret") {
 			t.Errorf("response echoed input: %s", rec.Body.String())
 		}
+	}
+}
+
+func TestSSLSettingsFormRefusalRendersPageWithoutMutation(t *testing.T) {
+	cfg := withDNSConfig(t)
+	h := NewSSLHandler(t.TempDir(), storeForDB(newTestServerDB(t)), "")
+	previousRenderer := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, _ map[string]interface{}) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte("SSL/TLS"))
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+	body := "enabled=true&letsencrypt.enabled=true&letsencrypt.email=invalid&letsencrypt.challenge=bad&domains=weather.example.com"
+	req := httptest.NewRequest(http.MethodPost, "/server/administration/ssl", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.UpdateSSLSettings(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity || rec.Header().Get("Location") != "" {
+		t.Fatalf("form refusal status=%d location=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	if !strings.Contains(rec.Header().Get("Content-Type"), "text/html") || !strings.Contains(rec.Body.String(), "SSL/TLS") {
+		t.Fatalf("form refusal did not render the SSL page: %s", rec.Body.String())
+	}
+	if cfg.Server.SSL.Enabled || cfg.Server.SSL.LetsEncrypt.Enabled {
+		t.Fatalf("rejected form mutated SSL configuration: %+v", cfg.Server.SSL)
 	}
 }

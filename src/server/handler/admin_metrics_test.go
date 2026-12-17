@@ -58,9 +58,7 @@ func TestAdminMetricsHandler_GetMetricsStats(t *testing.T) {
 		Series   int            `json:"series"`
 		ByType   map[string]int `json:"byType"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatalf("decode body: %v", err)
-	}
+	decodeAdminAPIData(t, w.Body.Bytes(), &got)
 
 	if got.Families != 1 || got.Series != 1 {
 		t.Fatalf("families/series = %d/%d, want 1/1", got.Families, got.Series)
@@ -85,9 +83,7 @@ func TestAdminMetricsHandler_ListRegisteredMetrics(t *testing.T) {
 	var got struct {
 		Metrics []AdminMetricFamily `json:"metrics"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatalf("decode body: %v", err)
-	}
+	decodeAdminAPIData(t, w.Body.Bytes(), &got)
 
 	if len(got.Metrics) != 1 || got.Metrics[0].Name != "wthr_test_requests_total" {
 		t.Fatalf("metrics = %+v, want the registered test counter", got.Metrics)
@@ -151,9 +147,7 @@ func TestAdminMetricsHandler_ExportMetrics_JSON(t *testing.T) {
 			Value  float64           `json:"value"`
 		} `json:"values"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatalf("decode body: %v", err)
-	}
+	decodeAdminAPIData(t, w.Body.Bytes(), &got)
 
 	family, ok := got["wthr_test_requests_total"]
 	if !ok {
@@ -199,7 +193,7 @@ func TestAdminMetricsSettingsFrom(t *testing.T) {
 }
 
 // TestMergeMetricsTokens verifies a submitted mask preserves the stored token,
-// a new value replaces it, and an empty value clears it.
+// a new value replaces it, and a blank value keeps it configured.
 func TestMergeMetricsTokens(t *testing.T) {
 	stored := map[string]string{
 		MetricServicePrometheus: "stored-prometheus",
@@ -219,8 +213,8 @@ func TestMergeMetricsTokens(t *testing.T) {
 	if merged[MetricServiceGrafana] != "rotated-grafana" {
 		t.Fatalf("grafana = %q, want the rotated token", merged[MetricServiceGrafana])
 	}
-	if merged[MetricServiceLoki] != "" {
-		t.Fatalf("loki = %q, want cleared", merged[MetricServiceLoki])
+	if merged[MetricServiceLoki] != "stored-loki" {
+		t.Fatalf("loki = %q, want the stored token preserved", merged[MetricServiceLoki])
 	}
 }
 
@@ -241,12 +235,19 @@ func TestAdminMetricsHandler_UpdateMetricsSettings_InvalidJSON(t *testing.T) {
 }
 
 func TestAdminMetricsHandler_GetMetricsSettingsMasksTokens(t *testing.T) {
+	t.Setenv("CONFIG_DIR", t.TempDir())
 	previous := config.GetGlobalConfig()
+	storedPrometheus := "mtr_01234567890123456789012345678901"
 	cfg := &config.AppConfig{}
 	cfg.Server.Metrics = config.DefaultMetricsConfig()
-	cfg.Server.Metrics.Auth.Tokens[MetricServicePrometheus] = "stored-secret"
-	config.SetGlobalConfig(cfg)
+	cfg.Server.Metrics.Auth.Tokens[MetricServicePrometheus] = storedPrometheus
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+	for key, value := range map[string]string{"metrics.loki.token.push": "push-secret", "metrics.loki.username": "collector", "metrics.loki.password": "basic-secret"} {
+		if err := config.WriteSetting(key, value); err != nil {
+			t.Fatalf("write secret %s: %v", key, err)
+		}
+	}
+	config.SetGlobalConfig(cfg)
 
 	w := httptest.NewRecorder()
 	NewAdminMetricsHandler(newTestMetricsRegistry(t)).GetMetricsSettings(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -254,10 +255,8 @@ func TestAdminMetricsHandler_GetMetricsSettingsMasksTokens(t *testing.T) {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 	var got AdminMetricsSettings
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatalf("decode body: %v", err)
-	}
-	if got.Tokens[MetricServicePrometheus] != tokenMask || strings.Contains(w.Body.String(), "stored-secret") {
+	decodeAdminAPIData(t, w.Body.Bytes(), &got)
+	if got.Tokens[MetricServicePrometheus] != tokenMask || got.LokiTokenPush != tokenMask || got.LokiUsername != tokenMask || got.LokiPassword != tokenMask || strings.Contains(w.Body.String(), "stored-secret") || strings.Contains(w.Body.String(), "push-secret") || strings.Contains(w.Body.String(), "basic-secret") || strings.Contains(w.Body.String(), "collector") {
 		t.Fatalf("configured token was not masked: %+v", got.Tokens)
 	}
 	if got.Enabled != cfg.Server.Metrics.Enabled || got.LokiMaxEntries != cfg.Server.Metrics.Loki.MaxEntries {
@@ -266,23 +265,32 @@ func TestAdminMetricsHandler_GetMetricsSettingsMasksTokens(t *testing.T) {
 }
 
 func TestAdminMetricsHandler_UpdateMetricsSettingsPersistsAndRedacts(t *testing.T) {
+	t.Setenv("CONFIG_DIR", t.TempDir())
 	previous := config.GetGlobalConfig()
+	storedPrometheus := "mtr_01234567890123456789012345678901"
+	storedLoki := "mtr_23456789012345678901234567890123"
+	newGrafana := "mtr_12345678901234567890123456789012"
 	cfg := &config.AppConfig{}
 	cfg.Server.Metrics = config.DefaultMetricsConfig()
-	cfg.Server.Metrics.Auth.Tokens[MetricServicePrometheus] = "stored-secret"
+	cfg.Server.Metrics.Auth.Tokens[MetricServicePrometheus] = storedPrometheus
+	cfg.Server.Metrics.Auth.Tokens[MetricServiceLoki] = storedLoki
 	config.SetGlobalConfig(cfg)
-	t.Setenv("CONFIG_DIR", t.TempDir())
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
 
 	submitted := AdminMetricsSettings{
 		Enabled:              false,
 		RootAliasEnabled:     false,
 		AllowUnauthenticated: false,
-		Tokens:               map[string]string{MetricServicePrometheus: tokenMask, MetricServiceGrafana: "new-grafana-token", MetricServiceLoki: ""},
+		Tokens:               map[string]string{MetricServicePrometheus: tokenMask, MetricServiceGrafana: newGrafana, MetricServiceLoki: ""},
 		IncludeSystem:        true,
 		IncludeRuntime:       true,
 		LokiMaxEntries:       321,
 		LokiMaxAge:           " 2h ",
+		LokiPushEnabled:      true,
+		LokiURL:              "https://8.8.8.8/loki/api/v1/push",
+		LokiTenant:           "tenant-a",
+		LokiEnvironment:      "production",
+		LokiTokenPush:        "push-secret",
 		DurationBuckets:      []float64{0.5, 1, 2},
 		SizeBuckets:          []float64{512, 1024},
 	}
@@ -297,11 +305,18 @@ func TestAdminMetricsHandler_UpdateMetricsSettingsPersistsAndRedacts(t *testing.
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
-	if got := cfg.Server.Metrics; got.Enabled || got.Root.Enabled || !got.IncludeSystem || !got.IncludeRuntime || got.Loki.MaxEntries != 321 || got.Loki.MaxAge != "2h" {
+	if got := config.GetGlobalConfig().Server.Metrics; got.Enabled || got.Root.Enabled || !got.IncludeSystem || !got.IncludeRuntime || got.Loki.MaxEntries != 321 || got.Loki.MaxAge != "2h" || !got.Loki.Enabled || got.Loki.URL != "https://8.8.8.8/loki/api/v1/push" || got.Loki.Tenant != "tenant-a" || got.Loki.Environment != "production" {
 		t.Fatalf("saved metrics settings = %+v", got)
 	}
-	if got := cfg.Server.Metrics.Auth.Tokens; got[MetricServicePrometheus] != "stored-secret" || got[MetricServiceGrafana] != "new-grafana-token" || got[MetricServiceLoki] != "" {
-		t.Fatalf("saved metric tokens = %+v", got)
+	for key, want := range map[string]string{
+		"metrics.prometheus.token": storedPrometheus,
+		"metrics.grafana.token":    newGrafana,
+		"metrics.loki.token.pull":  storedLoki,
+	} {
+		got, exists, readErr := config.ReadSetting(key)
+		if readErr != nil || !exists || got != want {
+			t.Fatalf("saved %s = %v, %t, %v; want configured token", key, got, exists, readErr)
+		}
 	}
 	if got := cfg.Server.Metrics.DurationBuckets; len(got) != 3 || got[0] != 0.5 || got[2] != 2 {
 		t.Fatalf("duration buckets = %v", got)
@@ -309,7 +324,7 @@ func TestAdminMetricsHandler_UpdateMetricsSettingsPersistsAndRedacts(t *testing.
 	if got := cfg.Server.Metrics.SizeBuckets; len(got) != 2 || got[0] != 512 || got[1] != 1024 {
 		t.Fatalf("size buckets = %v", got)
 	}
-	if strings.Contains(w.Body.String(), "stored-secret") || strings.Contains(w.Body.String(), "new-grafana-token") {
+	if strings.Contains(w.Body.String(), storedPrometheus) || strings.Contains(w.Body.String(), newGrafana) || strings.Contains(w.Body.String(), "push-secret") {
 		t.Fatalf("response exposed a metrics token: %s", w.Body.String())
 	}
 }

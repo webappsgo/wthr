@@ -1,15 +1,10 @@
-{{template "head" .}}
+{{define "content"}}
 
-
-    {{template "header" .}}
-    {{template "navbar" .}}
-
-    <main id="main-content" class="site-main">
   <div class="container container-md stack">
         <header class="page-header"><h1 class="page-title">{{t .server.Lang "earthquake.title"}}</h1></header>
 
         <!-- Location Search Form -->
-        <form action="/earthquakes" method="get" id="earthquake-form" class="search-form" role="form" aria-label="{{t .server.Lang "earthquake.search_filters_aria"}}">
+        <form action="{{path "/earthquakes"}}" method="get" id="earthquake-form" class="search-form" role="form" aria-label="{{t .server.Lang "earthquake.search_filters_aria"}}">
             <div class="search-row-single">
                 <input
                     type="text"
@@ -86,14 +81,12 @@
                     🌍 {{t .server.Lang "earthquake.search_submit_label"}}
                 </button>
                 {{if .Location}}
-                <button type="button"
-                        class="search-button search-button--secondary"
-                        data-action="navigate"
-                        data-href="/earthquakes?feed={{.FeedType}}"
+                <a class="search-button search-button--secondary"
+                        href="{{path (printf "/earthquakes?feed=%s" (urlquery .FeedType))}}"
                         aria-label="{{t .server.Lang "earthquake.view_all_aria"}}"
                         title="{{t .server.Lang "earthquake.view_all_title"}}">
                     🗺️ {{t .server.Lang "earthquake.view_all_label"}}
-                </button>
+                </a>
                 {{end}}
             </div>
         </form>
@@ -127,7 +120,7 @@
         </div>
 
         <!-- Interactive Map -->
-        <div id="map" class="map-container" data-error-text="{{t .server.Lang "earthquake.map_load_error"}}" data-map-label="{{t .server.Lang "earthquake.map_aria_label"}}" data-zoom-in-label="{{t .server.Lang "earthquake.map_zoom_in"}}" data-zoom-out-label="{{t .server.Lang "earthquake.map_zoom_out"}}" data-depth-label="{{t .server.Lang "earthquake.map_depth_label"}}" data-tsunami-label="{{t .server.Lang "earthquake.map_tsunami_label"}}" data-detail-label="{{t .server.Lang "earthquake.map_detail_action"}}" data-close-label="{{t .server.Lang "earthquake.map_close_action"}}">
+        <div id="map" class="map-container" data-earthquake-map="{{.MapData}}" data-error-text="{{t .server.Lang "earthquake.map_load_error"}}" data-map-label="{{t .server.Lang "earthquake.map_aria_label"}}" data-zoom-in-label="{{t .server.Lang "earthquake.map_zoom_in"}}" data-zoom-out-label="{{t .server.Lang "earthquake.map_zoom_out"}}" data-depth-label="{{t .server.Lang "earthquake.map_depth_label"}}" data-tsunami-label="{{t .server.Lang "earthquake.map_tsunami_label"}}" data-detail-label="{{t .server.Lang "earthquake.map_detail_action"}}" data-close-label="{{t .server.Lang "earthquake.map_close_action"}}">
             <div class="map-fallback">
                 <p>{{t .server.Lang "earthquake.map_fallback"}}</p>
                 <a class="btn btn-secondary" href="https://www.openstreetmap.org/?mlat={{.CenterLat}}&amp;mlon={{.CenterLon}}#map=5/{{.CenterLat}}/{{.CenterLon}}" target="_blank" rel="noopener noreferrer">{{t .server.Lang "earthquake.map_open_action"}}</a>
@@ -172,22 +165,22 @@
                         </span>
                         <div class="stack earthquake-item-content">
                             <strong>{{.Place}}</strong>
-                            <button type="button" class="btn btn-ghost btn-sm" data-action="earthquake-focus-map" data-lat="{{.Latitude}}" data-lng="{{.Longitude}}">{{t $.server.Lang "earthquake.map_focus_action"}}</button>
+                            <button type="button" class="btn btn-ghost btn-sm" data-js-action="earthquake-focus-map" data-lat="{{.Latitude}}" data-lng="{{.Longitude}}">{{t $.server.Lang "earthquake.map_focus_action"}}</button>
                             {{if eq .Tsunami 1}}<strong class="text-muted">🌊 {{t $.server.Lang "earthquake.tsunami_badge"}}</strong>{{end}}
                             <div class="eq-info">
                                 {{call $.formatTimestamp .Time "datetime"}} • {{t $.server.Lang "earthquake.depth_label"}} {{printf "%.1f" .Depth}}km
                                 {{if .DistanceFmt}} • <span class="text-muted">📍 {{.DistanceFmt}} {{t $.server.Lang "earthquake.away_label"}}</span>{{end}}
                                 {{if .Felt}} • {{t $.server.Lang "earthquake.felt_by_label"}} {{.Felt}} {{t $.server.Lang "earthquake.detail_felt_people"}}{{end}}
                             </div>
-                            <button type="button" class="btn btn-ghost btn-sm" data-action="earthquake-toggle-details" aria-expanded="false">{{t $.server.Lang "earthquake.details_link"}}</button>
-                            <div class="eq-details" hidden>
+                            <details class="eq-details">
+                                <summary class="btn btn-ghost btn-sm">{{t $.server.Lang "earthquake.details_link"}}</summary>
                                 <div><strong>{{t $.server.Lang "earthquake.coordinates_label"}}:</strong> {{.Latitude}}, {{.Longitude}}</div>
                                 <div><strong>{{t $.server.Lang "earthquake.detail_type_label"}}:</strong> {{.MagnitudeType}} {{.Type}}</div>
                                 <div><strong>{{t $.server.Lang "earthquake.detail_status_label"}}:</strong> {{.Status}}</div>
                                 {{if .CDI}}<div><strong>CDI:</strong> {{printf "%.1f" .CDI}}</div>{{end}}
                                 {{if .MMI}}<div><strong>MMI:</strong> {{printf "%.1f" .MMI}}</div>{{end}}
-                            </div>
-                            <a href="/earthquakes/detail/{{.ID}}" class="text-muted">{{t $.server.Lang "earthquake.details_link"}} →</a>
+                            </details>
+                            <a href="{{path (printf "/earthquakes/detail/%s" (urlquery .ID))}}" class="text-muted">{{t $.server.Lang "earthquake.details_link"}} →</a>
                         </div>
                     </div>
                 </article>
@@ -229,13 +222,5 @@
             </p>
         </div>
       </div>
-</main>
 
-{{template "nav-panel" .}}
-
-
-    <textarea hidden id="earthquake-page-data">
-    {"centerLat": {{.CenterLat}}, "centerLon": {{.CenterLon}}, "hasLocation": {{if .Location}}true{{else}}false{{end}}, "earthquakes": [{{range $i, $e := .Earthquakes}}{{if $i}},{{end}}{"lat": {{$e.Latitude}}, "lng": {{$e.Longitude}}, "mag": {{$e.Magnitude}}, "place": {{$e.Place | printf "%q"}}, "time": {{call $.timestampRFC3339 $e.Time | printf "%q"}}, "depth": {{$e.Depth}}, "tsunami": {{$e.Tsunami}}, "url": {{$e.URL | printf "%q"}}}{{end}}]}
-    </textarea>
-
-{{template "footer" .}}
+{{end}}

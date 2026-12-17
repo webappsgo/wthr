@@ -1,14 +1,10 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-<div class="admin-header">
-  <header class="page-header"><h1 class="page-title">{{t $lang "admin.cluster_remove.title"}}</h1></header>
-  <p class="admin-page-intro">{{t $lang "admin.cluster_remove.intro"}}</p>
-</div>
-<section class="admin-section" aria-labelledby="cluster-remove-heading">
+<header class="page-header"><h1 class="page-title">{{t $lang "admin.cluster_remove.title"}}</h1><p class="page-lead">{{t $lang "admin.cluster_remove.intro"}}</p></header>
+<section class="section-card" aria-labelledby="cluster-remove-heading">
   {{if .error}}<div class="alert alert-error" role="alert">{{.error}}</div>{{end}}
   {{if .removed}}
   <div class="alert alert-success" role="status">
@@ -23,11 +19,11 @@
     <p>{{t $lang "admin.cluster_remove.stop_service_warning"}}</p>
     <p>{{t $lang "admin.cluster_remove.key_rotation_warning"}}</p>
   </div>
-  <form method="post" action="{{$ap}}/nodes/remove">
+  <form method="post" action="{{path (printf "%s/nodes/remove" $ap)}}">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
     <button class="btn btn-danger" type="submit">{{t $lang "admin.cluster_remove.confirm_button"}}</button>
-    <a class="btn btn-secondary" href="{{$ap}}/nodes">{{t $lang "admin.cluster_remove.cancel"}}</a>
+    <a class="btn btn-secondary" href="{{path (printf "%s/nodes" $ap)}}">{{t $lang "admin.cluster_remove.cancel"}}</a>
   </form>
   {{end}}
 </section>
-{{template "admin_footer" .}}
+{{end}}

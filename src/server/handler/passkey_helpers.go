@@ -2,14 +2,17 @@ package handler
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/util"
 
 	models "github.com/webappsgo/wthr/src/server/model"
 
@@ -17,9 +20,9 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
-// PasskeyEnvelope carries the per-request inputs that the WebAuthn ceremony
-// needs (RPID/origin) without coupling to gin.Context. Cookie-free callers
-// (such as GraphQL resolvers) construct one from the request context.
+// PasskeyEnvelope carries the resolved URL inputs that the WebAuthn ceremony
+// needs without coupling to a router context. Request callers resolve it with
+// passkeyEnvelopeFromRequest so trusted-proxy and configured-host rules apply.
 type PasskeyEnvelope struct {
 	Host  string
 	HTTPS bool
@@ -75,16 +78,10 @@ type PasskeySummary struct {
 }
 
 func buildWebAuthnFromEnvelope(env PasskeyEnvelope) (*webauthn.WebAuthn, error) {
-	host := strings.TrimSpace(env.Host)
-	if host == "" {
-		return nil, ErrPasskeyMissingRequestHost
+	host, rpID, err := passkeyOriginParts(env)
+	if err != nil {
+		return nil, err
 	}
-
-	rpID := host
-	if parsedHost, _, err := net.SplitHostPort(host); err == nil {
-		rpID = parsedHost
-	}
-	rpID = strings.TrimPrefix(strings.TrimSuffix(rpID, "]"), "[")
 
 	scheme := "http"
 	if env.HTTPS {
@@ -103,6 +100,42 @@ func buildWebAuthnFromEnvelope(env PasskeyEnvelope) (*webauthn.WebAuthn, error) 
 			Registration: webauthn.TimeoutConfig{Enforce: true},
 		},
 	})
+}
+
+func passkeyOriginParts(env PasskeyEnvelope) (string, string, error) {
+	host := strings.TrimSpace(env.Host)
+	if host == "" {
+		return "", "", ErrPasskeyMissingRequestHost
+	}
+	rpID := host
+	if parsedHost, _, err := net.SplitHostPort(host); err == nil {
+		rpID = parsedHost
+	}
+	rpID = strings.TrimPrefix(strings.TrimSuffix(rpID, "]"), "[")
+	if net.ParseIP(rpID) != nil {
+		return "", "", ErrPasskeyHostnameRequired
+	}
+	return host, rpID, nil
+}
+
+func passkeyEnvelopeFromRequest(r *http.Request) PasskeyEnvelope {
+	if r == nil {
+		return PasskeyEnvelope{}
+	}
+	resolved, ok := util.BuildAbsoluteURL(r, "")
+	if !ok {
+		return PasskeyEnvelope{}
+	}
+	parsed, err := url.Parse(resolved)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return PasskeyEnvelope{}
+	}
+	return PasskeyEnvelope{Host: parsed.Host, HTTPS: parsed.Scheme == "https"}
+}
+
+func passkeyHostnameRequired(r *http.Request) bool {
+	_, _, err := passkeyOriginParts(passkeyEnvelopeFromRequest(r))
+	return errors.Is(err, ErrPasskeyHostnameRequired) || errors.Is(err, ErrPasskeyMissingRequestHost)
 }
 
 func buildHTTPRequestFromBody(body []byte) *http.Request {
@@ -189,13 +222,17 @@ func DeleteUserPasskey(db *database.Store, userID int64, passkeyID string) error
 	return model.DeleteByID(userID, passkeyID)
 }
 
-func loadWebAuthnUserForPasskey(db *database.Store, user *models.User) (*passkeyUser, error) {
+func loadWebAuthnUserForPasskey(db *database.Store, user *models.User, rpID string) (*passkeyUser, error) {
 	model := &models.UserPasskeyModel{Store: db}
-	credentials, err := model.ListCredentialsByUserID(user.ID)
+	credentials, err := model.ListCredentialsByUserIDForRPID(user.ID, rpID)
 	if err != nil {
 		return nil, err
 	}
-	return &passkeyUser{user: user, credentials: credentials}, nil
+	handle, err := models.EnsureWebAuthnUserHandle(db, models.OwnerTypeUser, user.ID, rpID)
+	if err != nil {
+		return nil, err
+	}
+	return &passkeyUser{user: user, credentials: credentials, userHandle: handle}, nil
 }
 
 // PasskeyRegistrationOptionsResult is the begin-registration response shared
@@ -223,7 +260,11 @@ func BeginPasskeyRegistrationToken(db *database.Store, user *models.User, env Pa
 		return nil, ErrPasskeyInvalidPassword
 	}
 
-	waUser, err := loadWebAuthnUserForPasskey(db, user)
+	_, rpID, err := passkeyOriginParts(env)
+	if err != nil {
+		return nil, err
+	}
+	waUser, err := loadWebAuthnUserForPasskey(db, user, rpID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load passkeys: %w", err)
 	}
@@ -253,7 +294,9 @@ func BeginPasskeyRegistrationToken(db *database.Store, user *models.User, env Pa
 
 	token, err := issuePasskeyCeremonyToken(&passkeyCeremonyState{
 		Kind:        passkeyKindRegistration,
+		OwnerType:   models.OwnerTypeUser,
 		UserID:      user.ID,
+		RPID:        rpID,
 		Name:        name,
 		SessionData: *sessionData,
 	})
@@ -286,11 +329,12 @@ func FinishPasskeyRegistrationToken(db *database.Store, user *models.User, env P
 		return nil, err
 	}
 	consumePasskeyCeremonyToken(ceremonyToken, state)
-	if state.Kind != passkeyKindRegistration || state.UserID != user.ID {
+	_, rpID, rpErr := passkeyOriginParts(env)
+	if rpErr != nil || state.Kind != passkeyKindRegistration || state.OwnerType != models.OwnerTypeUser || state.UserID != user.ID || state.RPID != rpID {
 		return nil, ErrPasskeyInvalidRegistrationSession
 	}
 
-	waUser, err := loadWebAuthnUserForPasskey(db, user)
+	waUser, err := loadWebAuthnUserForPasskey(db, user, rpID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load passkeys: %w", err)
 	}
@@ -306,7 +350,7 @@ func FinishPasskeyRegistrationToken(db *database.Store, user *models.User, env P
 	}
 
 	passkeyModel := &models.UserPasskeyModel{Store: db}
-	passkey, recoveryKeys, acknowledgementID, err := passkeyModel.CreatePendingUserPasskey(user.ID, state.Name, credential)
+	passkey, recoveryKeys, acknowledgementID, err := passkeyModel.CreatePendingUserPasskeyForRPID(user.ID, state.Name, rpID, credential)
 	if err != nil {
 		return nil, err
 	}
@@ -330,6 +374,10 @@ type PasskeyChallengeOptionsResult struct {
 // 2FA session (passkey-as-second-factor). Otherwise it begins a discoverable
 // login (passkey-as-first-factor).
 func BeginPasskeyChallengeToken(db *database.Store, env PasskeyEnvelope, pendingSessionToken string) (*PasskeyChallengeOptionsResult, error) {
+	_, rpID, err := passkeyOriginParts(env)
+	if err != nil {
+		return nil, err
+	}
 	wa, err := buildWebAuthnFromEnvelope(env)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize passkeys: %w", err)
@@ -350,7 +398,7 @@ func BeginPasskeyChallengeToken(db *database.Store, env PasskeyEnvelope, pending
 			return nil, err
 		}
 
-		waUser, err := loadWebAuthnUserForPasskey(db, user)
+		waUser, err := loadWebAuthnUserForPasskey(db, user, rpID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load passkeys: %w", err)
 		}
@@ -365,7 +413,9 @@ func BeginPasskeyChallengeToken(db *database.Store, env PasskeyEnvelope, pending
 
 		token, err := issuePasskeyCeremonyToken(&passkeyCeremonyState{
 			Kind:                passkeyKindTwoFactor,
+			OwnerType:           models.OwnerTypeUser,
 			UserID:              user.ID,
+			RPID:                rpID,
 			PendingSessionToken: pendingSession.ID,
 			SessionData:         *sessionData,
 		})
@@ -383,6 +433,7 @@ func BeginPasskeyChallengeToken(db *database.Store, env PasskeyEnvelope, pending
 
 	token, err := issuePasskeyCeremonyToken(&passkeyCeremonyState{
 		Kind:        passkeyKindLogin,
+		RPID:        rpID,
 		SessionData: *sessionData,
 	})
 	if err != nil {
@@ -404,6 +455,10 @@ func FinishPasskeyChallengeToken(db *database.Store, env PasskeyEnvelope, ceremo
 	state, err := loadPasskeyCeremonyByToken(ceremonyToken)
 	if err != nil {
 		return nil, err
+	}
+	_, rpID, err := passkeyOriginParts(env)
+	if err != nil || state.RPID != rpID {
+		return nil, ErrPasskeyInvalidSession
 	}
 
 	wa, err := buildWebAuthnFromEnvelope(env)
@@ -428,30 +483,26 @@ func FinishPasskeyChallengeToken(db *database.Store, env PasskeyEnvelope, ceremo
 			return nil, parseErr
 		}
 
-		lookup := func(rawID []byte, userHandle []byte) (webauthn.User, error) {
-			userID, err := parsePasskeyUserHandle(userHandle)
+		lookup := func(rawID []byte, _ []byte) (webauthn.User, error) {
+			ownerType, ownerID, err := models.FindPasskeyCredentialOwner(db, rpID, rawID)
 			if err != nil {
 				return nil, err
 			}
-
-			candidate, err := userModel.GetByID(userID)
+			if ownerType == models.OwnerTypeAdmin {
+				admin, err := (&models.AdminModel{Store: db}).GetByID(ownerID)
+				if err != nil || admin == nil || !admin.IsActive {
+					return nil, ErrPasskeyCredentialNotFound
+				}
+				return loadWebAuthnAdminUser(db, admin, rpID)
+			}
+			candidate, err := userModel.GetByID(ownerID)
 			if err != nil {
-				return nil, fmt.Errorf("failed to load user")
+				return nil, ErrPasskeyCredentialNotFound
 			}
 			if err := validateAuthUser(candidate); err != nil {
 				return nil, err
 			}
-
-			waUser, err := loadWebAuthnUserForPasskey(db, candidate)
-			if err != nil {
-				return nil, err
-			}
-			for _, credential := range waUser.credentials {
-				if bytes.Equal(credential.ID, rawID) {
-					return waUser, nil
-				}
-			}
-			return nil, ErrPasskeyCredentialNotFound
+			return loadWebAuthnUserForPasskey(db, candidate, rpID)
 		}
 
 		waResolvedUser, resolvedCredential, validateErr := wa.ValidatePasskeyLogin(lookup, state.SessionData, parsed)
@@ -485,7 +536,7 @@ func FinishPasskeyChallengeToken(db *database.Store, env PasskeyEnvelope, ceremo
 			return nil, err
 		}
 
-		waUser, loadErr := loadWebAuthnUserForPasskey(db, user)
+		waUser, loadErr := loadWebAuthnUserForPasskey(db, user, rpID)
 		if loadErr != nil {
 			return nil, fmt.Errorf("failed to load passkeys: %w", loadErr)
 		}
@@ -500,14 +551,13 @@ func FinishPasskeyChallengeToken(db *database.Store, env PasskeyEnvelope, ceremo
 			return nil, fmt.Errorf("failed to create session")
 		}
 
-		sessionModel := &models.SessionModel{Store: db}
-		_ = sessionModel.DeleteSession(pendingSession.ID)
+		_ = consumePendingTwoFactorSession(db, pendingSession)
 
 	default:
 		return nil, ErrPasskeyInvalidSession
 	}
 
-	if err := passkeyModel.UpdateCredential(user.ID, credential); err != nil {
+	if err := passkeyModel.UpdateCredentialForRPID(user.ID, rpID, credential); err != nil {
 		return nil, fmt.Errorf("failed to update passkey: %w", err)
 	}
 

@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
@@ -19,7 +21,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// DualDB holds connections to both server and users databases per TEMPLATE.md PART 31
+// DualDB holds connections to both server and users databases per AI.md requirements
 type DualDB struct {
 	// Server database (server.db) - admin sessions, config, scheduler, audit log, etc.
 	Server *sql.DB
@@ -30,8 +32,13 @@ type DualDB struct {
 	serverStore  *Store
 	usersStore   *Store
 	Mirror       *LocalSQLiteMirror
-	remoteServer *sql.DB
-	remoteUsers  *sql.DB
+	remoteServer atomic.Pointer[sql.DB]
+	remoteUsers  atomic.Pointer[sql.DB]
+	remoteDriver string
+	remoteURL    string
+	dataDir      string
+	recoveryMu   sync.Mutex
+	recoveryRun  *recoveryRuntime
 }
 
 // InitDualDB initializes both server and users databases
@@ -41,10 +48,10 @@ func InitDualDB(dataDir string) (*DualDB, error) {
 		dataDir = "./data"
 	}
 	if err := seedDatabaseEnvironmentOnFirstRun(dataDir); err != nil {
-		return nil, err
+		return initRemoteDualDB("invalid", "", dataDir)
 	}
 	if err := normalizeLibSQLConnectionSettings(); err != nil {
-		return nil, err
+		return initRemoteDualDB("invalid", "jdbc:invalid", dataDir)
 	}
 	driverValue, _, driverErr := config.ReadSetting("server.database.driver")
 	urlValue, _, urlErr := config.ReadSetting("server.database.url")
@@ -53,14 +60,14 @@ func InitDualDB(dataDir string) (*DualDB, error) {
 	}
 	driver := strings.ToLower(settingText(driverValue))
 	connectionURL := settingText(urlValue)
-	if driver != "" && driver != "file" && driver != "sqlite" || remoteURLScheme(connectionURL) {
+	if driver != "" && driver != "file" && driver != "sqlite" || remoteURLScheme(connectionURL) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(connectionURL)), "jdbc:") {
 		return initRemoteDualDB(driver, connectionURL, dataDir)
 	}
 	if dataDir == "" {
 		dataDir = "./data"
 	}
 
-	// AI.md PART 24: Databases go in {data_dir}/db/ subdirectory
+	// AI.md requirements: Databases go in {data_dir}/db/ subdirectory
 	dbDir := filepath.Join(dataDir, "db")
 	if err := os.MkdirAll(dbDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create database directory: %w", err)
@@ -88,7 +95,7 @@ func InitDualDB(dataDir string) (*DualDB, error) {
 	}
 	usersDB := usersStore.DB()
 
-	// Server Admin data moved from server.db to users.db (AI.md PART 12)
+	// Server Admin data moved from server.db to users.db (AI.md requirements)
 	if err := migrateLegacyAdminTables(serverDB, usersDB); err != nil {
 		_ = serverStore.Close()
 		_ = usersStore.Close()
@@ -104,22 +111,16 @@ func InitDualDB(dataDir string) (*DualDB, error) {
 }
 
 func seedDatabaseEnvironmentOnFirstRun(dataDir string) error {
+	dbVars := []string{"DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"}
+	setDBVars := environmentValues(dbVars)
 	localPath := filepath.Join(dataDir, "db", "server.db")
 	if _, err := os.Stat(localPath); err == nil {
-		if envURL := strings.TrimSpace(os.Getenv("DATABASE_URL")); envURL != "" {
-			storedURL, exists, readErr := config.ReadSetting("server.database.url")
-			if readErr != nil {
-				return readErr
-			}
-			if exists && settingText(storedURL) != envURL {
-				log.Printf("WARNING: DATABASE_URL differs from the saved database connection and is ignored")
-			}
-		}
+		warnIgnoredDatabaseEnvironment(setDBVars)
 		return nil
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	savedURL, savedURLExists, err := config.ReadSetting("server.database.url")
+	_, savedURLExists, err := config.ReadSetting("server.database.url")
 	if err != nil {
 		return err
 	}
@@ -129,14 +130,12 @@ func seedDatabaseEnvironmentOnFirstRun(dataDir string) error {
 	}
 	savedDriver := strings.ToLower(settingText(savedDriverValue))
 	if savedURLExists {
-		if envURL := strings.TrimSpace(os.Getenv("DATABASE_URL")); envURL != "" && settingText(savedURL) != envURL {
-			log.Printf("WARNING: DATABASE_URL differs from the saved database connection and is ignored")
-		}
+		warnIgnoredDatabaseEnvironment(setDBVars)
 		return nil
 	}
 	if savedDriverExists && savedDriver != "" && savedDriver != "file" && savedDriver != "sqlite" {
-		if os.Getenv("DATABASE_URL") != "" || os.Getenv("DATABASE_DRIVER") != "" {
-			log.Printf("WARNING: database connection environment variables are ignored because the connection is already configured")
+		if os.Getenv("DATABASE_URL") != "" || os.Getenv("DATABASE_DRIVER") != "" || len(setDBVars) != 0 {
+			warnIgnoredDatabaseEnvironment(setDBVars)
 		}
 		return nil
 	}
@@ -147,11 +146,31 @@ func seedDatabaseEnvironmentOnFirstRun(dataDir string) error {
 		} else {
 			parsed, err = ParseConnectionString(envURL)
 			if err != nil {
-				return err
+				if saveErr := config.WriteSetting("server.database.url", envURL); saveErr != nil {
+					return saveErr
+				}
+				if saveErr := config.WriteSetting("server.database.driver", "invalid"); saveErr != nil {
+					return saveErr
+				}
+				return nil
 			}
 		}
 		if parsed.Type != "sqlite" && parsed.Type != "postgres" && parsed.Type != "mysql" && parsed.Type != "mssql" && parsed.Type != "libsql" {
 			return fmt.Errorf("DATABASE_URL uses an unsupported database driver")
+		}
+		ignored := environmentNames(setDBVars)
+		for _, name := range []string{"DB_TYPE", "DATABASE_DRIVER"} {
+			value := strings.TrimSpace(os.Getenv(name))
+			if value == "" {
+				continue
+			}
+			hint, hintErr := normalizeEnvironmentDatabaseDriver(value)
+			if hintErr != nil || hint != parsed.Type {
+				ignored = appendUniqueEnvironmentName(ignored, name)
+			}
+		}
+		if len(ignored) != 0 {
+			log.Printf("WARNING: DATABASE_URL takes precedence; ignored variables: %s", strings.Join(ignored, ", "))
 		}
 		if err := config.WriteSetting("server.database.url", envURL); err != nil {
 			return fmt.Errorf("save first-run database URL: %w", err)
@@ -161,19 +180,169 @@ func seedDatabaseEnvironmentOnFirstRun(dataDir string) error {
 		}
 		return nil
 	}
-	if driver := strings.ToLower(strings.TrimSpace(os.Getenv("DATABASE_DRIVER"))); driver != "" {
-		aliases := map[string]string{"sqlite2": "sqlite", "sqlite3": "sqlite", "pgsql": "postgres", "postgresql": "postgres", "mariadb": "mysql"}
-		if canonical, ok := aliases[driver]; ok {
-			driver = canonical
+	if len(setDBVars) == 0 && strings.TrimSpace(os.Getenv("DATABASE_DRIVER")) == "" {
+		return nil
+	}
+	driverText := strings.TrimSpace(os.Getenv("DB_TYPE"))
+	legacyDriver := strings.TrimSpace(os.Getenv("DATABASE_DRIVER"))
+	if driverText != "" && legacyDriver != "" {
+		primary, primaryErr := normalizeEnvironmentDatabaseDriver(driverText)
+		legacy, legacyErr := normalizeEnvironmentDatabaseDriver(legacyDriver)
+		if primaryErr != nil || legacyErr != nil || primary != legacy {
+			log.Printf("WARNING: DB_TYPE takes precedence over DATABASE_DRIVER")
 		}
-		switch driver {
-		case "sqlite", "postgres", "mysql", "mssql":
-			return config.WriteSetting("server.database.driver", driver)
-		default:
-			return fmt.Errorf("DATABASE_DRIVER uses an unsupported database driver")
+	}
+	if driverText == "" {
+		driverText = legacyDriver
+	}
+	driver, err := normalizeEnvironmentDatabaseDriver(driverText)
+	if err != nil {
+		return err
+	}
+	host := strings.TrimSpace(os.Getenv("DB_HOST"))
+	if driver == "" {
+		if strings.HasPrefix(strings.ToLower(host), "file:") || filepath.IsAbs(host) {
+			driver = "sqlite"
+		} else if host != "" {
+			if err := config.WriteSetting("db.host", host); err != nil {
+				return err
+			}
+			if err := config.WriteSetting("db.driver", "invalid"); err != nil {
+				return err
+			}
+			return nil
+		}
+	}
+	if driver == "sqlite" && host != "" {
+		if err := config.WriteSetting("db.url", host); err != nil {
+			return fmt.Errorf("save first-run SQLite path: %w", err)
+		}
+		return config.WriteSetting("db.driver", "sqlite")
+	}
+	if driver == "" {
+		if len(setDBVars) != 0 {
+			if err := config.WriteSetting("db.driver", "invalid"); err != nil {
+				return err
+			}
+			return nil
+		}
+		return nil
+	}
+	if err := config.WriteSetting("db.driver", driver); err != nil {
+		return fmt.Errorf("save first-run database driver: %w", err)
+	}
+	values := []struct {
+		env, key string
+		parseInt bool
+	}{
+		{"DB_HOST", "db.host", false}, {"DB_PORT", "db.port", true}, {"DB_NAME", "db.name", false},
+		{"DB_USER", "db.username", false}, {"DB_PASSWORD", "db.password", false}, {"DB_TOKEN", "db.token", false},
+	}
+	for _, item := range values {
+		value := strings.TrimSpace(os.Getenv(item.env))
+		if value == "" {
+			continue
+		}
+		if item.parseInt {
+			port, parseErr := strconv.Atoi(value)
+			if parseErr != nil || port < 1 || port > 65535 {
+				return fmt.Errorf("invalid %s", item.env)
+			}
+			if err := config.WriteSetting(item.key, port); err != nil {
+				return fmt.Errorf("save first-run %s: %w", item.env, err)
+			}
+			continue
+		}
+		if err := config.WriteSetting(item.key, value); err != nil {
+			return fmt.Errorf("save first-run %s: %w", item.env, err)
 		}
 	}
 	return nil
+}
+
+func appendUniqueEnvironmentName(names []string, value string) []string {
+	for _, name := range names {
+		if name == value {
+			return names
+		}
+	}
+	return append(names, value)
+}
+
+func environmentValues(names []string) map[string]string {
+	values := make(map[string]string)
+	for _, name := range names {
+		if value := os.Getenv(name); strings.TrimSpace(value) != "" {
+			values[name] = value
+		}
+	}
+	return values
+}
+
+func environmentNames(values map[string]string) []string {
+	names := make([]string, 0, len(values))
+	for _, name := range []string{"DB_TYPE", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_TOKEN"} {
+		if _, ok := values[name]; ok {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func warnIgnoredDatabaseEnvironment(values map[string]string) {
+	envURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	var differing []string
+	savedURL, savedURLExists, readErr := config.ReadSetting("db.url")
+	if readErr == nil && savedURLExists {
+		if envURL != "" && settingText(savedURL) != envURL {
+			differing = append(differing, "DATABASE_URL")
+		}
+		if len(values) != 0 {
+			differing = append(differing, environmentNames(values)...)
+		}
+	} else if envURL != "" {
+		differing = append(differing, "DATABASE_URL")
+	}
+	if readErr == nil && !savedURLExists {
+		fieldKeys := map[string]string{"DB_TYPE": "db.driver", "DB_HOST": "db.host", "DB_PORT": "db.port", "DB_NAME": "db.name", "DB_USER": "db.username", "DB_PASSWORD": "db.password", "DB_TOKEN": "db.token"}
+		for _, name := range environmentNames(values) {
+			key := fieldKeys[name]
+			saved, exists, err := config.ReadSetting(key)
+			if err == nil && exists && settingText(saved) != values[name] {
+				if name == "DB_TYPE" {
+					want, wantErr := normalizeEnvironmentDatabaseDriver(values[name])
+					if wantErr == nil && strings.EqualFold(settingText(saved), want) {
+						continue
+					}
+				}
+				differing = append(differing, name)
+			}
+		}
+	}
+	if legacy := strings.TrimSpace(os.Getenv("DATABASE_DRIVER")); legacy != "" {
+		if saved, exists, err := config.ReadSetting("db.driver"); err == nil && exists && !strings.EqualFold(settingText(saved), legacy) {
+			want, wantErr := normalizeEnvironmentDatabaseDriver(legacy)
+			if wantErr != nil || !strings.EqualFold(settingText(saved), want) {
+				differing = append(differing, "DATABASE_DRIVER")
+			}
+		}
+	}
+	if len(differing) != 0 {
+		log.Printf("WARNING: saved database connection takes precedence; ignored variables differ: %s", strings.Join(differing, ", "))
+	}
+}
+
+func normalizeEnvironmentDatabaseDriver(value string) (string, error) {
+	aliases := map[string]string{"sqlite2": "sqlite", "sqlite3": "sqlite", "pgsql": "postgres", "postgresql": "postgres", "mariadb": "mysql", "turso": "libsql"}
+	driver := strings.ToLower(strings.TrimSpace(value))
+	if canonical, ok := aliases[driver]; ok {
+		driver = canonical
+	}
+	switch driver {
+	case "", "sqlite", "postgres", "mysql", "mssql", "libsql":
+		return driver, nil
+	}
+	return "", fmt.Errorf("DB_TYPE uses an unsupported database driver")
 }
 
 func remoteURLScheme(connectionURL string) bool {
@@ -325,24 +494,28 @@ func initRemoteDualDB(driver, connectionURL, dataDir string) (*DualDB, error) {
 	}
 	serverDB, err := openScoped("srv_")
 	if err != nil {
+		logDatabaseConnectionFailure(driver, connectionURL)
 		keepMirror = true
-		return remoteUnavailableDualDB(mirror, err), nil
+		return remoteUnavailableDualDBConfigured(mirror, err, driver, connectionURL, dataDir), nil
 	}
 	usersDB, err := openScoped("usr_")
 	if err != nil {
+		logDatabaseConnectionFailure(driver, connectionURL)
 		_ = serverDB.Close()
 		keepMirror = true
-		return remoteUnavailableDualDB(mirror, err), nil
+		return remoteUnavailableDualDBConfigured(mirror, err, driver, connectionURL, dataDir), nil
 	}
 	configurePool(serverDB)
 	configurePool(usersDB)
 	if err := PingWithTimeout(serverDB); err != nil {
+		logDatabaseConnectionFailure(driver, connectionURL)
 		keepMirror = true
-		return remoteUnavailableDualDBWithHandles(mirror, err, serverDB, usersDB), nil
+		return remoteUnavailableDualDBWithConfig(mirror, err, serverDB, usersDB, driver, connectionURL, dataDir), nil
 	}
 	if err := PingWithTimeout(usersDB); err != nil {
+		logDatabaseConnectionFailure(driver, connectionURL)
 		keepMirror = true
-		return remoteUnavailableDualDBWithHandles(mirror, err, serverDB, usersDB), nil
+		return remoteUnavailableDualDBWithConfig(mirror, err, serverDB, usersDB, driver, connectionURL, dataDir), nil
 	}
 	roleColumnExists, err := remoteColumnExists(usersDB, driver, "usr_users", "role_id")
 	if err != nil {
@@ -412,12 +585,42 @@ func initRemoteDualDB(driver, connectionURL, dataDir string) (*DualDB, error) {
 	}
 	mirror.SetState("connected", nil)
 	maxAge := configuredMirrorMaxAge()
-	routedServer := newMirrorRoutingDB(serverDB, mirror, false, maxAge)
-	routedUsers := newMirrorRoutingDB(usersDB, mirror, true, maxAge)
+	ddb := &DualDB{Mirror: mirror, remoteDriver: driver, remoteURL: connectionURL, dataDir: dataDir}
+	ddb.remoteServer.Store(serverDB)
+	ddb.remoteUsers.Store(usersDB)
+	routedServer := newMirrorRoutingDBRef(&ddb.remoteServer, mirror, false, maxAge)
+	routedUsers := newMirrorRoutingDBRef(&ddb.remoteUsers, mirror, true, maxAge)
 	serverStore := NewStore(routedServer)
 	usersStore := NewStore(routedUsers)
 	keepMirror = true
-	return &DualDB{Server: routedServer, Users: routedUsers, serverStore: serverStore, usersStore: usersStore, Mirror: mirror, remoteServer: serverDB, remoteUsers: usersDB}, nil
+	ddb.Server, ddb.Users, ddb.serverStore, ddb.usersStore = routedServer, routedUsers, serverStore, usersStore
+	return ddb, nil
+}
+
+func logDatabaseConnectionFailure(driver, connectionURL string) {
+	if strings.TrimSpace(connectionURL) != "" && !isLibSQLURLScheme(connectionURL) {
+		if _, err := ParseConnectionString(connectionURL); err != nil {
+			log.Printf("ERROR: db.url is rejected; use the URL form or the driver's native form; starting in maintenance mode")
+			return
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(driver), "invalid") && strings.TrimSpace(connectionURL) == "" {
+		if strings.TrimSpace(os.Getenv("DB_HOST")) != "" && strings.TrimSpace(os.Getenv("DB_TYPE")) == "" {
+			log.Printf("ERROR: DB_HOST requires DB_TYPE; starting in maintenance mode")
+			return
+		}
+		if value := strings.TrimSpace(os.Getenv("DB_TYPE")); value != "" {
+			if _, err := normalizeEnvironmentDatabaseDriver(value); err != nil {
+				log.Printf("ERROR: DB_TYPE is unsupported; starting in maintenance mode")
+				return
+			}
+		}
+		if strings.TrimSpace(os.Getenv("DB_PORT")) != "" {
+			log.Printf("ERROR: DB_PORT is invalid; starting in maintenance mode")
+			return
+		}
+	}
+	log.Printf("ERROR: database connection from db.url or db fields is unavailable; starting in maintenance mode")
 }
 
 func configuredMirrorMaxAge() time.Duration {
@@ -433,9 +636,12 @@ func configuredMirrorMaxAge() time.Duration {
 	return parsed
 }
 
-func newMirrorRoutingDB(remote *sql.DB, mirror *LocalSQLiteMirror, users bool, maxAge time.Duration) *sql.DB {
-	db := sql.OpenDB(mirrorRoutingConnector{remote: remote, mirror: mirror, users: users, maxAge: maxAge})
-	driverName := RemoteDatabaseDialect(remote)
+func newMirrorRoutingDBRef(remote *atomic.Pointer[sql.DB], mirror *LocalSQLiteMirror, users bool, maxAge time.Duration) *sql.DB {
+	db := sql.OpenDB(mirrorRoutingConnector{remoteRef: remote, mirror: mirror, users: users, maxAge: maxAge})
+	driverName := "sqlite"
+	if current := remote.Load(); current != nil {
+		driverName = RemoteDatabaseDialect(current)
+	}
 	remoteDBHandles.Store(db, driverName)
 	prefix := "srv_"
 	if users {
@@ -458,31 +664,50 @@ func remoteUnavailableDualDB(mirror *LocalSQLiteMirror, cause error) *DualDB {
 	return remoteUnavailableDualDBWithHandles(mirror, cause, nil, nil)
 }
 
+func remoteUnavailableDualDBConfigured(mirror *LocalSQLiteMirror, cause error, driver, connectionURL, dataDir string) *DualDB {
+	return remoteUnavailableDualDBWithConfig(mirror, cause, nil, nil, driver, connectionURL, dataDir)
+}
+
+func remoteUnavailableDualDBWithConfig(mirror *LocalSQLiteMirror, cause error, remoteServer, remoteUsers *sql.DB, driver, connectionURL, dataDir string) *DualDB {
+	ddb := remoteUnavailableDualDBWithHandles(mirror, cause, remoteServer, remoteUsers)
+	ddb.remoteDriver = driver
+	ddb.remoteURL = connectionURL
+	ddb.dataDir = dataDir
+	ddb.recoveryRun = &recoveryRuntime{since: time.Now().UTC()}
+	remoteDBHandles.Store(ddb.Server, driver)
+	remoteDBHandles.Store(ddb.Users, driver)
+	return ddb
+}
+
 func remoteUnavailableDualDBWithHandles(mirror *LocalSQLiteMirror, cause error, remoteServer, remoteUsers *sql.DB) *DualDB {
 	state := "maintenance"
 	if mirror.Status(context.Background()).Synced {
 		state = "degraded"
 	}
 	mirror.SetState(state, cause)
-	serverDB, usersDB := mirror.DB(), mirror.UsersDB()
+	ddb := &DualDB{Mirror: mirror}
 	if remoteServer != nil {
-		serverDB = newMirrorRoutingDB(remoteServer, mirror, false, configuredMirrorMaxAge())
+		ddb.remoteServer.Store(remoteServer)
 	}
 	if remoteUsers != nil {
-		usersDB = newMirrorRoutingDB(remoteUsers, mirror, true, configuredMirrorMaxAge())
+		ddb.remoteUsers.Store(remoteUsers)
 	}
+	maxAge := configuredMirrorMaxAge()
+	serverDB := newMirrorRoutingDBRef(&ddb.remoteServer, mirror, false, maxAge)
+	usersDB := newMirrorRoutingDBRef(&ddb.remoteUsers, mirror, true, maxAge)
 	serverStore := NewStore(serverDB)
 	usersStore := NewStore(usersDB)
 	if state == "maintenance" {
 		if remoteServer == nil {
-			serverStore = mirror.store
 			serverStore.EnterMaintenance()
 		}
 		if remoteUsers == nil {
 			usersStore.EnterMaintenance()
 		}
 	}
-	return &DualDB{Server: serverDB, Users: usersDB, serverStore: serverStore, usersStore: usersStore, Mirror: mirror, remoteServer: remoteServer, remoteUsers: remoteUsers}
+	ddb.Server, ddb.Users = serverDB, usersDB
+	ddb.serverStore, ddb.usersStore = serverStore, usersStore
+	return ddb
 }
 
 // InitializeRemoteReplicaSchema installs the standard prefixed server and users
@@ -701,7 +926,7 @@ func initServerDB(path string) (*Store, error) {
 	}
 	db := store.DB()
 
-	// AI.md PART 10: every connection uses the standard pool configuration
+	// AI.md requirements: every connection uses the standard pool configuration
 	configurePool(db)
 
 	// Test connection
@@ -710,7 +935,7 @@ func initServerDB(path string) (*Store, error) {
 		return nil, fmt.Errorf("failed to connect to server database: %w", err)
 	}
 
-	// Databases created before AI.md PART 12 naming keep their data under the
+	// Databases created before AI.md requirements naming keep their data under the
 	// legacy table names; rename them before the base schema runs
 	if err := renameLegacyTables(db, serverLegacyRenames); err != nil {
 		_ = store.Close()
@@ -760,7 +985,7 @@ func initUsersDB(path string) (*Store, error) {
 	}
 	db := store.DB()
 
-	// AI.md PART 10: every connection uses the standard pool configuration
+	// AI.md requirements: every connection uses the standard pool configuration
 	configurePool(db)
 
 	// Test connection
@@ -769,7 +994,7 @@ func initUsersDB(path string) (*Store, error) {
 		return nil, fmt.Errorf("failed to connect to users database: %w", err)
 	}
 
-	// Databases created before AI.md PART 12 naming keep their data under the
+	// Databases created before AI.md requirements naming keep their data under the
 	// legacy table names; rename them before the base schema runs
 	if err := renameLegacyTables(db, usersLegacyRenames); err != nil {
 		_ = store.Close()
@@ -811,6 +1036,10 @@ func initUsersDB(path string) (*Store, error) {
 	if err := applySchemaUpdates(db, usersSchemaUpdates); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to apply users schema updates: %w", err)
+	}
+	if err := migrateLegacyInvites(db); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate legacy invites: %w", err)
 	}
 	if err := migrateLegacyPasskeyState(db, ""); err != nil {
 		_ = store.Close()
@@ -1014,7 +1243,7 @@ func (ddb *DualDB) Close() error {
 		}
 	}
 	closedRemote := make(map[*sql.DB]bool)
-	for _, remoteDB := range []*sql.DB{ddb.remoteServer, ddb.remoteUsers} {
+	for _, remoteDB := range []*sql.DB{ddb.remoteServer.Load(), ddb.remoteUsers.Load()} {
 		if remoteDB == nil || closedRemote[remoteDB] {
 			continue
 		}
@@ -1063,19 +1292,20 @@ func (ddb *DualDB) SyncMirror(ctx context.Context) error {
 	if ddb == nil || ddb.Mirror == nil {
 		return nil
 	}
-	if ddb.remoteServer == nil || ddb.remoteUsers == nil {
+	remoteServer, remoteUsers := ddb.remoteServer.Load(), ddb.remoteUsers.Load()
+	if remoteServer == nil || remoteUsers == nil {
 		return ErrDatabaseMaintenance
 	}
 	if ddb.Mirror.State() == "connected" {
-		if err := PingWithTimeout(ddb.remoteServer); err != nil {
+		if err := PingWithTimeout(remoteServer); err != nil {
 			ddb.Mirror.SetState("degraded", err)
 			return err
 		}
-		if err := PingWithTimeout(ddb.remoteUsers); err != nil {
+		if err := PingWithTimeout(remoteUsers); err != nil {
 			ddb.Mirror.SetState("degraded", err)
 			return err
 		}
-		if err := ddb.Mirror.Reconcile(ctx, ddb.remoteServer, ddb.remoteUsers); err != nil {
+		if err := ddb.Mirror.Reconcile(ctx, remoteServer, remoteUsers); err != nil {
 			if isRemoteConnectionError(err) {
 				ddb.Mirror.SetState("degraded", err)
 			}
@@ -1083,7 +1313,7 @@ func (ddb *DualDB) SyncMirror(ctx context.Context) error {
 		}
 		return nil
 	}
-	return ddb.Mirror.Recover(ctx, ddb.remoteServer, ddb.remoteUsers)
+	return ddb.Mirror.Recover(ctx, remoteServer, remoteUsers)
 }
 
 // GetServerDB returns the server database connection
@@ -1119,38 +1349,38 @@ func (ddb *DualDB) GetUsersStore() *Store {
 }
 
 // QueryServer executes a query on the server database.
-// AI.md PART 10: callers pass arbitrary SELECTs (including JOINs), so the
+// AI.md requirements: callers pass arbitrary SELECTs (including JOINs), so the
 // Complex Select timeout tier (15s) is used here.
 func (ddb *DualDB) QueryServer(query string, args ...interface{}) (*sql.Rows, error) {
 	return QueryContext(context.Background(), ddb.Server, TimeoutComplexSelect, query, args...)
 }
 
 // QueryRowServer executes a query on the server database and returns a single
-// row. AI.md PART 10: Simple Select timeout tier (5s).
+// row. AI.md requirements: Simple Select timeout tier (5s).
 func (ddb *DualDB) QueryRowServer(query string, args ...interface{}) *sql.Row {
 	return QueryRowContext(context.Background(), ddb.Server, TimeoutSimpleSelect, query, args...)
 }
 
 // ExecServer executes a statement on the server database.
-// AI.md PART 10: Write timeout tier (10s).
+// AI.md requirements: Write timeout tier (10s).
 func (ddb *DualDB) ExecServer(query string, args ...interface{}) (sql.Result, error) {
 	return ExecContext(context.Background(), ddb.Server, TimeoutWrite, query, args...)
 }
 
 // QueryUsers executes a query on the users database.
-// AI.md PART 10: Complex Select timeout tier (15s).
+// AI.md requirements: Complex Select timeout tier (15s).
 func (ddb *DualDB) QueryUsers(query string, args ...interface{}) (*sql.Rows, error) {
 	return QueryContext(context.Background(), ddb.Users, TimeoutComplexSelect, query, args...)
 }
 
 // QueryRowUsers executes a query on the users database and returns a single
-// row. AI.md PART 10: Simple Select timeout tier (5s).
+// row. AI.md requirements: Simple Select timeout tier (5s).
 func (ddb *DualDB) QueryRowUsers(query string, args ...interface{}) *sql.Row {
 	return QueryRowContext(context.Background(), ddb.Users, TimeoutSimpleSelect, query, args...)
 }
 
 // ExecUsers executes a statement on the users database.
-// AI.md PART 10: Write timeout tier (10s).
+// AI.md requirements: Write timeout tier (10s).
 func (ddb *DualDB) ExecUsers(query string, args ...interface{}) (sql.Result, error) {
 	return ExecContext(context.Background(), ddb.Users, TimeoutWrite, query, args...)
 }

@@ -24,7 +24,7 @@ func TestServiceTemplatesHaveNoUnresolvedPlaceholders(t *testing.T) {
 	}
 }
 
-// AI.md PART 25: the service starts as root and the binary drops privileges
+// AI.md requirements: the service starts as root and the binary drops privileges
 // itself, so no template may switch user.
 func TestServiceTemplatesDoNotSwitchUser(t *testing.T) {
 	for name, text := range map[string]string{
@@ -58,16 +58,20 @@ func withoutCommentLines(text string) string {
 func TestSystemdUnitHardening(t *testing.T) {
 	out := serviceTemplate(systemdUnitTemplate)
 	for _, want := range []string{
-		"ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes",
+		"ProtectSystem=true", "ProtectHome=yes", "PrivateTmp=yes",
 		"ReadWritePaths=-/etc/webappsgo/wthr", "ReadWritePaths=-/var/lib/webappsgo/wthr",
 		"ReadWritePaths=-/var/cache/webappsgo/wthr", "ReadWritePaths=-/var/log/webappsgo/wthr",
 		"ReadWritePaths=-/var/run/webappsgo/wthr", "ReadWritePaths=-/mnt/Backups/webappsgo/wthr",
+		"ReadWritePaths=-/usr/local/bin",
 		"ExecStartPre=+/usr/bin/install -d -m 0755 /etc/webappsgo/wthr",
 		"WantedBy=multi-user.target",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("systemd unit missing %q", want)
 		}
+	}
+	if strings.Contains(out, "ProtectSystem=strict") || strings.Contains(out, "ProtectSystem=full") {
+		t.Error("systemd unit must keep /etc writable for startup account creation")
 	}
 }
 

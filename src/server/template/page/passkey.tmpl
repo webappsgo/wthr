@@ -1,10 +1,5 @@
-{{define "page/passkey.tmpl"}}
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "header" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-md">
     <div class="auth-container">
         <div class="auth-card">
@@ -19,28 +14,13 @@
                 <p>{{t .server.Lang "passkey.auth_message"}}</p>
             </div>
 
-            <div id="passkeyStatus" class="alert alert-info">{{t .server.Lang "passkey.status_waiting"}}</div>
+            <div id="passkeyStatus" class="alert alert-info" data-passkey-login data-csrf-token="{{.csrf_token}}" data-cancelled-message="{{t .server.Lang "passkey.js_cancelled"}}" data-failed-message="{{t .server.Lang "passkey.js_failed_generic"}}" data-start-failed-message="{{t .server.Lang "passkey.js_failed_start"}}" data-verify-failed-message="{{t .server.Lang "passkey.js_failed_verify"}}" data-success-message="{{t .server.Lang "passkey.js_success_redirecting"}}" data-unsupported-message="{{t .server.Lang "passkey.js_unsupported_browser"}}">{{t .server.Lang "passkey.status_waiting"}}</div>
 
             <div class="auth-links">
-                <a href="/server/auth/login" class="auth-link">{{t .server.Lang "oidc.back_to_login_link"}}</a>
+                <a href="{{path "/server/auth/login"}}" class="auth-link">{{t .server.Lang "oidc.back_to_login_link"}}</a>
             </div>
         </div>
     </div>
-    <textarea hidden id="passkey-login-data">
-        {
- "unsupportedBrowser": "{{t .server.Lang "passkey.js_unsupported_browser"}}",
- "failedStart": "{{t .server.Lang "passkey.js_failed_start"}}",
- "touchPrompt": "{{t .server.Lang "passkey.js_touch_prompt"}}",
- "cancelled": "{{t .server.Lang "passkey.js_cancelled"}}",
- "failedVerify": "{{t .server.Lang "passkey.js_failed_verify"}}",
- "successRedirecting": "{{t .server.Lang "passkey.js_success_redirecting"}}",
- "failedGeneric": "{{t .server.Lang "passkey.js_failed_generic"}}"
-        }
-    </textarea>
   </div>
-</main>
-
-{{template "nav-panel" .}}
-{{template "footer" .}}
 
 {{end}}

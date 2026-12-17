@@ -74,9 +74,17 @@ type GeoIPService struct {
 	countryCache         map[string]string
 	cacheTime            map[string]int64
 	failedDatabaseUpdate map[string]bool
+	onChange             func()
 }
 
-// Database URLs from sapics/ip-location-db (AI.md PART 20)
+type GeoIPCacheDatabaseInfo struct {
+	File         string `json:"file"`
+	DatabaseType string `json:"database_type"`
+	BuildEpoch   uint64 `json:"build_epoch"`
+	Size         int64  `json:"size"`
+}
+
+// Database URLs from sapics/ip-location-db (AI.md requirements)
 const (
 	cityIPv4URL = "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv4.mmdb"
 	cityIPv6URL = "https://github.com/sapics/ip-location-db/releases/download/latest/dbip-city-ipv6.mmdb"
@@ -108,6 +116,59 @@ func NewGeoIPService(dataDir string) *GeoIPService {
 	return gs
 }
 
+// SetOnChange installs a callback for successful GeoIP database updates and
+// invokes it once immediately so consumers can warm their initial metadata.
+func (gs *GeoIPService) SetOnChange(callback func()) {
+	gs.mu.Lock()
+	gs.onChange = callback
+	gs.mu.Unlock()
+	if callback != nil {
+		callback()
+	}
+}
+
+func (gs *GeoIPService) notifyChanged() {
+	gs.mu.RLock()
+	callback := gs.onChange
+	gs.mu.RUnlock()
+	if callback != nil {
+		callback()
+	}
+}
+
+// CacheInfo returns only database metadata required for the warm cache entry.
+func (gs *GeoIPService) CacheInfo() ([]GeoIPCacheDatabaseInfo, error) {
+	paths := []string{gs.cityIPv4Path, gs.cityIPv6Path, gs.countryPath, gs.asnPath}
+	info := make([]GeoIPCacheDatabaseInfo, 0, len(paths))
+	var errs []error
+	for _, path := range paths {
+		fileInfo, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("stat GeoIP database %s: %w", filepath.Base(path), err))
+			continue
+		}
+		reader, err := maxminddb.Open(path)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("read GeoIP metadata %s: %w", filepath.Base(path), err))
+			continue
+		}
+		metadata := reader.Metadata
+		closeErr := reader.Close()
+		if closeErr != nil {
+			errs = append(errs, fmt.Errorf("close GeoIP database %s: %w", filepath.Base(path), closeErr))
+			continue
+		}
+		info = append(info, GeoIPCacheDatabaseInfo{
+			File: filepath.Base(path), DatabaseType: metadata.DatabaseType,
+			BuildEpoch: uint64(metadata.BuildEpoch), Size: fileInfo.Size(),
+		})
+	}
+	return info, errors.Join(errs...)
+}
+
 // geoIPMaxAge is how old a GeoIP file may get before health reports degraded:
 // the weekly update plus a day of slack.
 const geoIPMaxAge = 21 * 24 * time.Hour
@@ -115,7 +176,7 @@ const geoIPMaxAge = 21 * 24 * time.Hour
 const geoIPMaxDatabaseSize = 256 << 20
 
 // registerGeoIPHealthChecks registers one health check per GeoIP database
-// AI.md PART 20 requires independent health checks for each database file.
+// AI.md requirements requires independent health checks for each database file.
 func registerGeoIPHealthChecks(gs *GeoIPService) {
 	country := gs.databaseHealthCheck(gs.countryPath)
 	asn := gs.databaseHealthCheck(gs.asnPath)
@@ -243,6 +304,7 @@ func writeGeoIPUpdateMarker(path string) error {
 // loadDatabases downloads and prepares all 4 GeoIP databases from sapics/ip-location-db
 func (gs *GeoIPService) loadDatabases() {
 	defer health.Refresh()
+	defer gs.notifyChanged()
 	log.Print("Loading GeoIP databases (sapics/ip-location-db)")
 
 	// Create directory if needed
@@ -585,6 +647,9 @@ func (gs *GeoIPService) updateSingleDatabase(url, path, name string) error {
 		gs.setDatabaseUpdateFailed(path, true)
 		return err
 	}
+	// The database file is already live even if its freshness marker cannot be
+	// written, so refresh metadata caches immediately after the replacement.
+	gs.notifyChanged()
 	if err := writeGeoIPUpdateMarker(path); err != nil {
 		gs.setDatabaseUpdateFailed(path, true)
 		return fmt.Errorf("write freshness marker: %w", err)

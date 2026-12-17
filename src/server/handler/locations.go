@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -10,16 +9,26 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
-	"github.com/webappsgo/wthr/src/util"
 )
 
 type LocationHandler struct {
 	DB               *database.Store
 	WeatherService   *service.WeatherService
 	LocationEnhancer *service.LocationEnhancer
+}
+
+func userLocationResponse(location *model.SavedLocation) route.UserLocationResponse {
+	return route.UserLocationResponse{
+		ID: location.ID, Name: location.Name, Latitude: location.Latitude,
+		Longitude: location.Longitude, Timezone: location.Timezone,
+		AlertsEnabled: location.AlertsEnabled, CreatedAt: location.CreatedAt,
+		UpdatedAt: location.UpdatedAt,
+	}
 }
 
 // ListLocations returns all saved locations for the current user
@@ -29,7 +38,7 @@ type LocationHandler struct {
 // @Accept json
 // @Produce json
 // @Security BearerAuth
-// @Success 200 {array} model.SavedLocation "List of saved locations"
+// @Success 200 {array} route.UserLocationResponse "List of saved locations"
 // @Failure 401 {object} map[string]interface{} "Not authenticated"
 // @Failure 500 {object} map[string]interface{} "Internal server error"
 // @Router /api/v1/users/locations [get]
@@ -47,7 +56,11 @@ func (h *LocationHandler) ListLocations(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	writeJSON(w, http.StatusOK, locations)
+	response := make(route.UserLocationListResponse, 0, len(locations))
+	for _, location := range locations {
+		response = append(response, userLocationResponse(location))
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 // GetLocation returns a specific saved location
@@ -58,7 +71,7 @@ func (h *LocationHandler) ListLocations(w http.ResponseWriter, r *http.Request) 
 // @Produce json
 // @Security BearerAuth
 // @Param id path integer true "Location ID"
-// @Success 200 {object} model.SavedLocation "Location details"
+// @Success 200 {object} route.UserLocationResponse "Location details"
 // @Failure 400 {object} map[string]interface{} "Invalid location ID"
 // @Failure 401 {object} map[string]interface{} "Not authenticated"
 // @Failure 403 {object} map[string]interface{} "Access denied"
@@ -90,7 +103,7 @@ func (h *LocationHandler) GetLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, location)
+	writeJSON(w, http.StatusOK, userLocationResponse(location))
 }
 
 // CreateLocation creates a new saved location
@@ -100,8 +113,8 @@ func (h *LocationHandler) GetLocation(w http.ResponseWriter, r *http.Request) {
 // @Accept json
 // @Produce json
 // @Security BearerAuth
-// @Param location body object true "Location data" SchemaExample({"name": "New York", "latitude": 40.7128, "longitude": -74.0060, "timezone": "America/New_York"})
-// @Success 201 {object} model.SavedLocation "Created location"
+// @Param location body route.CreateUserLocationRequest true "Location data"
+// @Success 201 {object} route.UserLocationResponse "Created location"
 // @Failure 400 {object} map[string]interface{} "Invalid request data"
 // @Failure 401 {object} map[string]interface{} "Not authenticated"
 // @Failure 500 {object} map[string]interface{} "Internal server error"
@@ -113,17 +126,7 @@ func (h *LocationHandler) CreateLocation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var req struct {
-		Name string `json:"name" binding:"required"`
-		// Latitude/Longitude intentionally have no "required" binding: 0.0 is
-		// a legitimate coordinate (e.g. Null Island / equator / prime
-		// meridian) and gin's "required" rejects the zero value for
-		// non-pointer numeric fields. Range validation below is the real
-		// correctness check.
-		Latitude  float64 `json:"latitude"`
-		Longitude float64 `json:"longitude"`
-		Timezone  string  `json:"timezone"`
-	}
+	var req route.CreateUserLocationRequest
 
 	if !DecodeAndValidate(w, r, &req) {
 		return
@@ -158,7 +161,7 @@ func (h *LocationHandler) CreateLocation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, location)
+	writeJSON(w, http.StatusCreated, userLocationResponse(location))
 }
 
 // UpdateLocation updates a saved location
@@ -169,8 +172,8 @@ func (h *LocationHandler) CreateLocation(w http.ResponseWriter, r *http.Request)
 // @Produce json
 // @Security BearerAuth
 // @Param id path integer true "Location ID"
-// @Param location body object true "Updated location data" SchemaExample({"name": "Updated Name", "latitude": 40.7128, "longitude": -74.0060})
-// @Success 200 {object} model.SavedLocation "Updated location"
+// @Param location body route.ReplaceUserLocationRequest true "Updated location data"
+// @Success 200 {object} route.UserLocationResponse "Updated location"
 // @Failure 400 {object} map[string]interface{} "Invalid request data"
 // @Failure 401 {object} map[string]interface{} "Not authenticated"
 // @Failure 403 {object} map[string]interface{} "Access denied"
@@ -190,15 +193,7 @@ func (h *LocationHandler) UpdateLocation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var req struct {
-		Name string `json:"name" binding:"required"`
-		// See CreateLocation: 0.0 is a legitimate coordinate, so no
-		// "required" binding on the float fields.
-		Latitude      float64 `json:"latitude"`
-		Longitude     float64 `json:"longitude"`
-		Timezone      string  `json:"timezone"`
-		AlertsEnabled bool    `json:"alerts_enabled"`
-	}
+	var req route.ReplaceUserLocationRequest
 
 	if !DecodeAndValidate(w, r, &req) {
 		return
@@ -232,9 +227,12 @@ func (h *LocationHandler) UpdateLocation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.locations.location_updated_successfully"),
-	})
+	updated, err := locationModel.GetByID(id)
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.locations.failed_to_fetch_locations"))
+		return
+	}
+	writeJSON(w, http.StatusOK, userLocationResponse(updated))
 }
 
 // DeleteLocation deletes a saved location
@@ -245,7 +243,7 @@ func (h *LocationHandler) UpdateLocation(w http.ResponseWriter, r *http.Request)
 // @Produce json
 // @Security BearerAuth
 // @Param id path integer true "Location ID"
-// @Success 204 "Location deleted successfully"
+// @Success 200 {object} route.UserLocationMessageResponse "Location deleted successfully"
 // @Failure 400 {object} map[string]interface{} "Invalid location ID"
 // @Failure 401 {object} map[string]interface{} "Not authenticated"
 // @Failure 403 {object} map[string]interface{} "Access denied"
@@ -284,9 +282,7 @@ func (h *LocationHandler) DeleteLocation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"message": Translate(r, "success.locations.location_deleted_successfully"),
-	})
+	writeJSON(w, http.StatusOK, route.UserLocationMessageResponse{Message: Translate(r, "success.locations.location_deleted_successfully")})
 }
 
 // ToggleAlerts toggles weather alerts for a location
@@ -303,12 +299,8 @@ func (h *LocationHandler) ToggleAlerts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Enabled bool `json:"enabled"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		BadRequest(w, r, err.Error())
+	var req route.UserLocationAlertsRequest
+	if !DecodeAndValidate(w, r, &req) {
 		return
 	}
 
@@ -331,7 +323,7 @@ func (h *LocationHandler) ToggleAlerts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{"message": Translate(r, "success.locations.alerts_updated_successfully"), "enabled": req.Enabled})
+	writeJSON(w, http.StatusOK, route.UserLocationAlertsResponse{Message: Translate(r, "success.locations.alerts_updated_successfully"), Enabled: req.Enabled})
 }
 
 // ShowAddLocationPage renders the add location page
@@ -342,11 +334,155 @@ func (h *LocationHandler) ShowAddLocationPage(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	middleware.RenderHTML(w, r, http.StatusOK, "page/add_location.tmpl", util.TemplateData(r, map[string]interface{}{
-		"title": Translate(r, "locations.add_location_page_title"),
-		"user":  user,
-		"page":  "locations",
+	query := r.URL.Query()
+	searchResults := []map[string]interface{}{}
+	selectedLocation := map[string]interface{}{}
+	lookupError := ""
+	switch query.Get("error") {
+	case "invalid":
+		lookupError = Translate(r, "errors.invalid_request")
+	case "limit":
+		lookupError = Translate(r, "errors.locations.maximum_of_10_saved_locations_allowed_per_user")
+	}
+	search := strings.TrimSpace(query.Get("search"))
+	if len(search) >= 2 {
+		searchResults = h.searchCities(search, 10)
+	}
+	if query.Get("select") == "1" || query.Get("selected_name") != "" {
+		selectedName := strings.TrimSpace(query.Get("selected_name"))
+		if selectedName == "" {
+			selectedName = strings.TrimSpace(query.Get("name"))
+		}
+		selectedLocation = map[string]interface{}{
+			"name": selectedName, "display": selectedName,
+			"latitude": query.Get("latitude"), "longitude": query.Get("longitude"), "timezone": strings.TrimSpace(query.Get("timezone")),
+		}
+	} else if zip := strings.TrimSpace(query.Get("zip")); zip != "" {
+		if h.WeatherService == nil {
+			lookupError = Translate(r, "errors.locations.zip_code_not_found")
+		} else if coords, err := h.WeatherService.ParseAndResolveLocation(zip, "", r.Context()); err != nil {
+			lookupError = Translate(r, "errors.locations.zip_code_not_found")
+		} else if h.LocationEnhancer == nil {
+			lookupError = Translate(r, "errors.locations.location_not_found")
+		} else {
+			enhanced := h.LocationEnhancer.EnhanceLocation(coords)
+			selectedLocation = map[string]interface{}{
+				"name": enhanced.Name, "display": enhanced.Name, "latitude": enhanced.Latitude,
+				"longitude": enhanced.Longitude, "timezone": enhanced.Timezone,
+			}
+		}
+	} else if query.Has("latitude") || query.Has("longitude") {
+		lat, latErr := strconv.ParseFloat(query.Get("latitude"), 64)
+		lon, lonErr := strconv.ParseFloat(query.Get("longitude"), 64)
+		if latErr != nil || lonErr != nil || lat < -90 || lat > 90 || lon < -180 || lon > 180 || h.WeatherService == nil {
+			lookupError = Translate(r, "errors.locations.location_not_found")
+		} else if coords, err := h.WeatherService.ReverseGeocode(lat, lon); err != nil {
+			lookupError = Translate(r, "errors.locations.location_not_found")
+		} else if h.LocationEnhancer == nil {
+			lookupError = Translate(r, "errors.locations.location_not_found")
+		} else {
+			enhanced := h.LocationEnhancer.EnhanceLocation(coords)
+			selectedLocation = map[string]interface{}{
+				"name": enhanced.Name, "display": enhanced.Name, "latitude": enhanced.Latitude,
+				"longitude": enhanced.Longitude, "timezone": enhanced.Timezone,
+			}
+		}
+	}
+	middleware.RenderHTML(w, r, http.StatusOK, "page/add_location.tmpl", PublicTemplateData(r, map[string]interface{}{
+		"title":             Translate(r, "locations.add_location_page_title"),
+		"user":              user,
+		"page":              "locations",
+		"search_query":      search,
+		"search_results":    searchResults,
+		"selected_location": selectedLocation,
+		"lookup_error":      lookupError,
 	}))
+}
+
+// CreateLocationForm saves a location from the no-JavaScript editor and uses
+// post/redirect/get so refreshing the result cannot submit it a second time.
+func (h *LocationHandler) CreateLocationForm(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.GetCurrentUser(r)
+	if !ok {
+		Unauthorized(w, r, Translate(r, "errors.admin.admins.not_authenticated"))
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
+		return
+	}
+	name := strings.TrimSpace(r.PostFormValue("name"))
+	latitude, latErr := strconv.ParseFloat(strings.TrimSpace(r.PostFormValue("latitude")), 64)
+	longitude, lonErr := strconv.ParseFloat(strings.TrimSpace(r.PostFormValue("longitude")), 64)
+	if name == "" || latErr != nil || lonErr != nil || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 {
+		http.Redirect(w, r, "/users/locations/new?error=invalid", http.StatusSeeOther)
+		return
+	}
+	locationModel := &model.LocationModel{Store: h.DB}
+	count, err := locationModel.Count(int(user.ID))
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.locations.failed_to_check_location_count"))
+		return
+	}
+	if count >= 10 {
+		http.Redirect(w, r, "/users/locations/new?error=limit", http.StatusSeeOther)
+		return
+	}
+	if _, err := locationModel.CreateSavedLocation(int(user.ID), name, latitude, longitude, strings.TrimSpace(r.PostFormValue("timezone"))); err != nil {
+		InternalError(w, r, Translate(r, "errors.locations.failed_to_create_location"))
+		return
+	}
+	http.Redirect(w, r, "/users/dashboard", http.StatusSeeOther)
+}
+
+// UpdateLocationForm handles the edit and delete actions from the no-JavaScript
+// saved-location form using post/redirect/get.
+func (h *LocationHandler) UpdateLocationForm(w http.ResponseWriter, r *http.Request) {
+	user, ok := middleware.GetCurrentUser(r)
+	if !ok {
+		Unauthorized(w, r, Translate(r, "errors.admin.admins.not_authenticated"))
+		return
+	}
+	id, err := strconv.Atoi(chi.URLParam(r, "id"))
+	if err != nil || id < 1 {
+		NotFound(w, r, Translate(r, "errors.locations.location_not_found"))
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
+		return
+	}
+	locationModel := &model.LocationModel{Store: h.DB}
+	location, err := locationModel.GetByID(id)
+	if err != nil {
+		NotFound(w, r, Translate(r, "errors.locations.location_not_found"))
+		return
+	}
+	if int64(location.UserID) != user.ID {
+		Forbidden(w, r, Translate(r, "errors.locations.access_denied"))
+		return
+	}
+	if r.PostFormValue("_action") == "delete" {
+		if err := locationModel.DeleteSavedLocation(id); err != nil {
+			InternalError(w, r, Translate(r, "errors.locations.failed_to_delete_location"))
+			return
+		}
+		http.Redirect(w, r, "/users/dashboard", http.StatusSeeOther)
+		return
+	}
+	name := strings.TrimSpace(r.PostFormValue("name"))
+	latitude, latErr := strconv.ParseFloat(strings.TrimSpace(r.PostFormValue("latitude")), 64)
+	longitude, lonErr := strconv.ParseFloat(strings.TrimSpace(r.PostFormValue("longitude")), 64)
+	alertsEnabled, alertsErr := config.ParseBool(r.PostFormValue("alerts_enabled"), false)
+	if name == "" || latErr != nil || lonErr != nil || alertsErr != nil || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 {
+		http.Redirect(w, r, "/users/locations/"+strconv.Itoa(id)+"/edit?error=invalid", http.StatusSeeOther)
+		return
+	}
+	if err := locationModel.UpdateSavedLocation(id, name, latitude, longitude, strings.TrimSpace(r.PostFormValue("timezone")), alertsEnabled); err != nil {
+		InternalError(w, r, Translate(r, "errors.locations.failed_to_update_location"))
+		return
+	}
+	http.Redirect(w, r, "/users/locations/"+strconv.Itoa(id)+"/edit?status=saved", http.StatusSeeOther)
 }
 
 // ShowEditLocationPage renders the edit location page
@@ -359,23 +495,23 @@ func (h *LocationHandler) ShowEditLocationPage(w http.ResponseWriter, r *http.Re
 
 	id, err := strconv.Atoi(chi.URLParam(r, "id"))
 	if err != nil {
-		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{"error": Translate(r, "errors.locations.invalid_location_id")}))
+		middleware.RenderHTML(w, r, http.StatusBadRequest, "page/error.tmpl", PublicTemplateData(r, map[string]interface{}{"error": Translate(r, "errors.locations.invalid_location_id")}))
 		return
 	}
 
 	locationModel := &model.LocationModel{Store: h.DB}
 	location, err := locationModel.GetByID(id)
 	if err != nil {
-		middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{"error": Translate(r, "errors.locations.location_not_found")}))
+		middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", PublicTemplateData(r, map[string]interface{}{"error": Translate(r, "errors.locations.location_not_found")}))
 		return
 	}
 
 	if int64(location.UserID) != user.ID {
-		middleware.RenderHTML(w, r, http.StatusForbidden, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{"error": Translate(r, "errors.locations.access_denied")}))
+		middleware.RenderHTML(w, r, http.StatusForbidden, "page/error.tmpl", PublicTemplateData(r, map[string]interface{}{"error": Translate(r, "errors.locations.access_denied")}))
 		return
 	}
 
-	middleware.RenderHTML(w, r, http.StatusOK, "page/edit_location.tmpl", util.TemplateData(r, map[string]interface{}{
+	middleware.RenderHTML(w, r, http.StatusOK, "page/edit_location.tmpl", PublicTemplateData(r, map[string]interface{}{
 		"title":    Translate(r, "locations.edit_location_page_title"),
 		"user":     user,
 		"location": location,
@@ -393,8 +529,16 @@ func (h *LocationHandler) SearchLocations(w http.ResponseWriter, r *http.Request
 
 	// Search in cities database
 	results := h.searchCities(query, 10)
-
-	RespondNegotiatedData(w, r, http.StatusOK, results)
+	response := make([]route.LocationResult, 0, len(results))
+	for _, result := range results {
+		response = append(response, route.LocationResult{
+			Name: result["name"].(string), Latitude: result["latitude"].(float64),
+			Longitude: result["longitude"].(float64), Country: result["country"].(string),
+			Admin1: result["admin1"].(string), Timezone: result["timezone"].(string),
+			Display: result["display"].(string),
+		})
+	}
+	RespondNegotiatedData(w, r, http.StatusOK, response)
 }
 
 // LookupZipCode looks up a location by ZIP/postal code
@@ -416,13 +560,9 @@ func (h *LocationHandler) LookupZipCode(w http.ResponseWriter, r *http.Request) 
 	enhanced := h.LocationEnhancer.EnhanceLocation(coords)
 
 	// Return location data
-	result := map[string]interface{}{
-		"name":      enhanced.Name,
-		"latitude":  enhanced.Latitude,
-		"longitude": enhanced.Longitude,
-		"timezone":  enhanced.Timezone,
-		"country":   enhanced.Country,
-		"admin1":    enhanced.Admin1,
+	result := route.LocationLookupResponse{
+		Name: enhanced.Name, Latitude: enhanced.Latitude, Longitude: enhanced.Longitude,
+		Timezone: enhanced.Timezone, Country: enhanced.Country, Admin1: enhanced.Admin1,
 	}
 
 	RespondNegotiatedData(w, r, http.StatusOK, result)
@@ -466,13 +606,9 @@ func (h *LocationHandler) LookupCoordinates(w http.ResponseWriter, r *http.Reque
 	enhanced := h.LocationEnhancer.EnhanceLocation(coords)
 
 	// Return location data
-	result := map[string]interface{}{
-		"name":      enhanced.Name,
-		"latitude":  enhanced.Latitude,
-		"longitude": enhanced.Longitude,
-		"timezone":  enhanced.Timezone,
-		"country":   enhanced.Country,
-		"admin1":    enhanced.Admin1,
+	result := route.LocationLookupResponse{
+		Name: enhanced.Name, Latitude: enhanced.Latitude, Longitude: enhanced.Longitude,
+		Timezone: enhanced.Timezone, Country: enhanced.Country, Admin1: enhanced.Admin1,
 	}
 
 	RespondNegotiatedData(w, r, http.StatusOK, result)

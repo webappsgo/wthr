@@ -3,7 +3,14 @@ package config
 import "testing"
 
 func TestValidateTorConfigAcceptsDefaults(t *testing.T) {
-	if errors := ValidateTorConfig(DefaultTorConfig()); len(errors) != 0 {
+	cfg := DefaultTorConfig()
+	if !cfg.Enabled {
+		t.Fatal("DefaultTorConfig().Enabled = false, want true")
+	}
+	if cfg.Expose {
+		t.Fatal("DefaultTorConfig().Expose = true, want false")
+	}
+	if errors := ValidateTorConfig(cfg); len(errors) != 0 {
 		t.Fatalf("default Tor configuration returned validation errors: %+v", errors)
 	}
 }

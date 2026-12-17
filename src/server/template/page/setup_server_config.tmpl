@@ -1,15 +1,13 @@
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
   <div class="container container-sm">
     <div class="login-container">
-        <div class="login-card setup-card">
+        <section class="section-card" aria-labelledby="setup-step-heading">
             <div class="login-header">
                 <header class="page-header"><h1 class="page-title">{{t .server.Lang "setup.server_config_title"}}</h1></header>
-                <p class="login-subtitle login-header-description">{{t .server.Lang "setup.server_config_step_subtitle"}}</p>
+                <p class="login-subtitle">{{t .server.Lang "setup.server_config_step_subtitle"}}</p>
             </div>
+            <h2 id="setup-step-heading">{{t .server.Lang "setup.step_server"}}</h2>
 
             <div class="setup-progress">
                 <div class="progress-bar">
@@ -33,7 +31,7 @@
             <div class="error-message" role="alert">{{ .error }}</div>
             {{ end }}
 
-            <form method="POST" action="{{.admin_path}}/setup/config" id="server-form" autocomplete="off">
+            <form method="POST" action="{{path (printf "%s/setup/config" .admin_path)}}" id="server-form" autocomplete="off">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <input type="hidden" name="setup_token" value="{{.SetupToken}}">
 
@@ -71,29 +69,19 @@
 
                 <div class="form-group">
                     <label class="form-label form-group-label" for="timezone">{{t .server.Lang "setup.server_config_timezone_label"}}</label>
-                    <select id="timezone" name="timezone" class="form-input input">
-                        <option value="UTC" {{ if eq .DefaultTimezone "UTC" }}selected{{ end }}>UTC</option>
-                        <option value="America/New_York" {{ if eq .DefaultTimezone "America/New_York" }}selected{{ end }}>America/New_York ({{t .server.Lang "tz.eastern"}})</option>
-                        <option value="America/Chicago" {{ if eq .DefaultTimezone "America/Chicago" }}selected{{ end }}>America/Chicago ({{t .server.Lang "tz.central"}})</option>
-                        <option value="America/Denver" {{ if eq .DefaultTimezone "America/Denver" }}selected{{ end }}>America/Denver ({{t .server.Lang "tz.mountain"}})</option>
-                        <option value="America/Los_Angeles" {{ if eq .DefaultTimezone "America/Los_Angeles" }}selected{{ end }}>America/Los_Angeles ({{t .server.Lang "tz.pacific"}})</option>
-                        <option value="Europe/London" {{ if eq .DefaultTimezone "Europe/London" }}selected{{ end }}>Europe/London</option>
-                        <option value="Europe/Paris" {{ if eq .DefaultTimezone "Europe/Paris" }}selected{{ end }}>Europe/Paris</option>
-                        <option value="Asia/Tokyo" {{ if eq .DefaultTimezone "Asia/Tokyo" }}selected{{ end }}>Asia/Tokyo</option>
-                        <option value="Australia/Sydney" {{ if eq .DefaultTimezone "Australia/Sydney" }}selected{{ end }}>Australia/Sydney</option>
-                    </select>
+                    <output id="timezone" class="form-input input" aria-describedby="timezone-help">{{.DefaultTimezone}}</output>
+                    <small class="form-hint form-group-help" id="timezone-help">{{t .server.Lang "setup.server_config_timezone_readonly"}}</small>
                 </div>
 
-                <button type="submit" id="submit-btn" class="btn-login" data-loading-text="{{t .server.Lang "setup.security_saving_button"}}">{{t .server.Lang "setup.server_config_continue_button"}}</button>
+                <label class="checkbox-label form-group-label">
+                    <input type="checkbox" name="token_ack" value="1" required class="input">
+                    <span>{{t .server.Lang "setup.api_token_confirm_checkbox"}}</span>
+                </label>
+
+                <button type="submit" id="submit-btn" class="btn btn-primary btn--block" data-loading-text="{{t .server.Lang "setup.security_saving_button"}}">{{t .server.Lang "setup.server_config_continue_button"}}</button>
             </form>
 
-            <form method="POST" action="{{.admin_path}}/setup/config" class="setup-skip">
-                <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
-                <input type="hidden" name="setup_token" value="{{.SetupToken}}">
-                <input type="hidden" name="skip" value="true">
-                <button type="submit" class="btn btn-ghost setup-skip-link">{{t .server.Lang "setup.security_skip_step"}}</button>
-            </form>
-        </div>
+        </section>
 
         {{ if .version }}
         <div class="login-footer">
@@ -103,7 +91,5 @@
     </div>
 
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

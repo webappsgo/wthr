@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// StartupPorts are the listen ports decided before the privilege drop (AI.md PART 8
+// StartupPorts are the listen ports decided before the privilege drop (AI.md requirements
 // step 8e), so privileged ports can be bound while the process is still root.
 type StartupPorts struct {
 	// HTTP is the first (or only) port; it serves plain HTTP unless it is 443
@@ -56,7 +56,7 @@ func parsePortNumber(text string) (int, error) {
 }
 
 // peekConfigPort reads only server.port from {config_dir}/server.yml. Nothing else in
-// the file is read or validated here; the full load happens later (AI.md PART 8 step 8e).
+// the file is read or validated here; the full load happens later (AI.md requirements step 8e).
 // It returns "" when the file or the key is missing, or the file cannot be parsed.
 func peekConfigPort(configDir string) string {
 	data, err := os.ReadFile(filepath.Join(configDir, "server.yml"))
@@ -82,7 +82,7 @@ func peekConfigPort(configDir string) string {
 	return ""
 }
 
-// ResolveStartupPorts decides the listen ports in AI.md PART 8 step 8e order: the PORT
+// ResolveStartupPorts decides the listen ports in AI.md requirements step 8e order: the PORT
 // environment variable (the --port flag sets it), then server.port from server.yml, then
 // a random unused port in 64000-64999 for a first run.
 func ResolveStartupPorts(configDir string) (StartupPorts, error) {

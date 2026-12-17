@@ -25,6 +25,7 @@
 - Test admin routes through setup-token account creation and prove unauthenticated, valid-session, and invalid-credential behavior; debug never bypasses auth.
 - Keep capacity and soak checks explicitly started and separate from routine `make test`; reports are outside the project tree.
 - Test typed API response allow-lists, malformed response handling, log API filters/size limits/audit events, and database credential preserve/clear semantics.
+- Run both required phases for full alignment: the `make test` toolchain gate and the route-complete binary/browser tiers required by the current task; exercise every project endpoint and admin route.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

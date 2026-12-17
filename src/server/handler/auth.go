@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -10,38 +11,33 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
 
 type AuthHandler struct {
-	DB   *database.Store
-	SAML *SAMLAuthHandler
+	DB          *database.Store
+	SAML        *SAMLAuthHandler
+	OIDCService *service.OIDCService
 }
 
-type CurrentUserProfileResponse struct {
-	ID       int64  `json:"id"`
-	Username string `json:"username"`
-	Email    string `json:"email"`
-	Phone    string `json:"phone,omitempty"`
-	Role     string `json:"role"`
-}
-
-type UpdateCurrentUserProfileRequest struct {
-	DisplayName string `json:"display_name"`
-	Phone       string `json:"phone"`
-}
+type CurrentUserProfileResponse = serverroute.CurrentUserProfileResponse
+type UpdateCurrentUserProfileRequest = serverroute.UpdateCurrentUserProfileRequest
 
 // LoginRequest represents login request payload
 type LoginRequest struct {
 	// Can be username, email, or phone
-	Identifier string `json:"identifier" binding:"required"`
-	Password   string `json:"password" binding:"required"`
+	Identifier  string `json:"identifier"`
+	Password    string `json:"password"`
+	ServerToken string `json:"server_token"`
 	// Two-factor authentication code (TOTP or recovery key)
 	TwoFactorCode string `json:"two_factor_code"`
 	// Set to true if using a recovery key instead of TOTP
@@ -54,6 +50,91 @@ type RegisterRequest struct {
 	Email           string `json:"email" binding:"required,email"`
 	Password        string `json:"password" binding:"required,min=8"`
 	ConfirmPassword string `json:"confirm_password" binding:"required"`
+}
+
+// HandlePasswordForgot accepts a reset request and always returns the same
+// response for validly submitted email addresses to prevent account enumeration.
+func (h *AuthHandler) HandlePasswordForgot(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, Translate(r, "errors.invalid_request"), http.StatusBadRequest)
+		return
+	}
+	email := r.PostFormValue("email")
+	username := r.PostFormValue("username")
+	if (strings.TrimSpace(email) == "") != (strings.TrimSpace(username) == "") {
+		_ = RequestAPIUserPasswordReset(h.DB, &APIPasswordForgotRequest{Email: email, Username: username}, &APIPasswordResetContext{
+			ClientIP: util.TrustedGetClientIP(r),
+			FullHost: util.GetHostInfo(r).FullHost,
+			Language: Lang(r),
+		})
+	}
+	http.Redirect(w, r, util.BuildURL(r, "/server/auth/login?password_reset_requested=1"), http.StatusSeeOther)
+}
+
+// ShowPasswordReset validates a one-time reset token without consuming it.
+func (h *AuthHandler) ShowPasswordReset(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
+	token := chi.URLParam(r, "token")
+	reset, err := (&model.UserPasswordResetModel{Store: h.DB}).GetReset(token)
+	if err != nil && !strings.Contains(err.Error(), "reset not found") {
+		http.Error(w, Translate(r, "errors.auth.reset_link_validation_failed"), http.StatusInternalServerError)
+		return
+	}
+	if err != nil || reset == nil || reset.UsedAt != nil || !reset.ExpiresAt.After(time.Now().UTC()) {
+		http.NotFound(w, r)
+		return
+	}
+	middleware.RenderHTML(w, r, http.StatusOK, "page/reset_password.tmpl", PublicTemplateData(r, map[string]interface{}{
+		"title":          Translate(r, "reset.password_title"),
+		"token":          token,
+		"PasswordPolicy": passwordPolicyTemplateValues(),
+	}))
+}
+
+// CompletePasswordReset atomically consumes a reset token and replaces the
+// password after validating both submitted password fields.
+func (h *AuthHandler) CompletePasswordReset(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, Translate(r, "errors.invalid_request"), http.StatusBadRequest)
+		return
+	}
+	token := chi.URLParam(r, "token")
+	password := r.PostFormValue("password")
+	if password != r.PostFormValue("confirm_password") {
+		middleware.RenderHTML(w, r, http.StatusUnprocessableEntity, "page/reset_password.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title": Translate(r, "reset.password_title"), "token": token, "error": Translate(r, "register.js_passwords_no_match"), "PasswordPolicy": passwordPolicyTemplateValues(),
+		}))
+		return
+	}
+	err := ResetAPIUserPassword(h.DB, &APIPasswordResetRequest{Token: token, Password: password})
+	if err != nil {
+		if strings.Contains(err.Error(), "invalid or expired reset token") {
+			http.NotFound(w, r)
+			return
+		}
+		status := http.StatusInternalServerError
+		message := "Unable to reset password"
+		if model.IsPasswordPolicyError(err) {
+			status = http.StatusUnprocessableEntity
+			message = err.Error()
+		}
+		middleware.RenderHTML(w, r, status, "page/reset_password.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title": Translate(r, "reset.password_title"), "token": token, "error": message, "PasswordPolicy": passwordPolicyTemplateValues(),
+		}))
+		return
+	}
+	http.Redirect(w, r, util.BuildURL(r, "/server/auth/login?password_reset=1"), http.StatusSeeOther)
 }
 
 // ShowLoginPage renders the login page
@@ -86,10 +167,12 @@ func (h *AuthHandler) ShowLoginPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	NegotiateResponse(w, r, "page/login.tmpl", map[string]interface{}{
-		"title":               "Login",
-		"verified":            r.URL.Query().Get("verified") == "1",
-		"pendingVerification": r.URL.Query().Get("pending_verification") == "1",
-		"registrationPublic":  isPublicRegistrationEnabled(),
+		"title":                  "Login",
+		"verified":               r.URL.Query().Get("verified") == "1",
+		"pendingVerification":    r.URL.Query().Get("pending_verification") == "1",
+		"passwordResetRequested": r.URL.Query().Get("password_reset_requested") == "1",
+		"passwordReset":          r.URL.Query().Get("password_reset") == "1",
+		"registrationPublic":     isPublicRegistrationEnabled(),
 	})
 }
 
@@ -97,7 +180,7 @@ func (h *AuthHandler) ShowLoginPage(w http.ResponseWriter, r *http.Request) {
 func (h *AuthHandler) ShowRegisterPage(w http.ResponseWriter, r *http.Request) {
 	if !isPublicRegistrationEnabled() {
 		NegotiateErrorResponse(w, r, http.StatusNotFound, "page/error.tmpl", ErrNotFound, "Registration is not available", map[string]interface{}{
-			"title": "Not Found",
+			"title": Translate(r, "admin.pages.not_found"),
 		})
 		return
 	}
@@ -137,6 +220,7 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			req.Identifier = r.PostFormValue("email")
 		}
 		req.Password = r.PostFormValue("password")
+		req.ServerToken = r.PostFormValue("server_token")
 		req.TwoFactorCode = r.PostFormValue("two_factor_code")
 		req.UseRecoveryKey = r.PostFormValue("use_recovery_key") == "true"
 	}
@@ -144,6 +228,107 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	// Trim whitespace from non-password fields
 	req.Identifier = strings.TrimSpace(req.Identifier)
 	req.TwoFactorCode = strings.TrimSpace(req.TwoFactorCode)
+	if req.ServerToken != "" {
+		if req.Identifier != "" || req.Password != "" || req.TwoFactorCode != "" || req.UseRecoveryKey {
+			recordLoginFailure(r, "server_token")
+			respondWithError(w, r, http.StatusUnauthorized, "Invalid credentials")
+			return
+		}
+		if middleware.LoginIdentifierRateLimit(w, r, "server_token") {
+			return
+		}
+		if !middleware.IsOperatorToken(req.ServerToken) {
+			recordLoginFailure(r, "server_token")
+			respondWithError(w, r, http.StatusUnauthorized, "Invalid credentials")
+			return
+		}
+		admins, err := (&model.AdminModel{Store: database.GetUsersStore()}).GetAll()
+		if err != nil {
+			respondWithError(w, r, http.StatusServiceUnavailable, "Invalid credentials")
+			return
+		}
+		var primaryAdmin *model.Admin
+		for i := range admins {
+			if admins[i].IsSuperAdmin && admins[i].IsActive {
+				primaryAdmin = &admins[i]
+				break
+			}
+		}
+		if primaryAdmin == nil {
+			recordLoginFailure(r, "server_token")
+			respondWithError(w, r, http.StatusUnauthorized, "Invalid credentials")
+			return
+		}
+		cfg := config.GetGlobalConfig()
+		if cfg == nil {
+			respondWithError(w, r, http.StatusServiceUnavailable, "Invalid credentials")
+			return
+		}
+		hasPasskeys, passkeyErr := AdminHasPasskeys(database.GetUsersStore(), primaryAdmin.ID)
+		if passkeyErr != nil {
+			respondWithError(w, r, http.StatusServiceUnavailable, "Invalid credentials")
+			return
+		}
+		mfaRequired, allowedMFAMethods := adminMFASettings()
+		if hasPasskeys && allowedMFAMethods["passkeys"] {
+			pendingToken, pendingErr := CreateAdminPendingSession(primaryAdmin.ID, util.TrustedGetClientIP(r), r.UserAgent(), "server_token")
+			if pendingErr != nil {
+				respondWithError(w, r, http.StatusInternalServerError, "Failed to create pending session")
+				return
+			}
+			partial, partialErr := (&model.PartialSessionModel{Store: database.GetUsersStore()}).Get(pendingToken)
+			if partialErr != nil {
+				respondWithError(w, r, http.StatusInternalServerError, Translate(r, "errors.server.authentication_is_unavailable"))
+				return
+			}
+			setAuthPartialSessionCookie(w, r, partial)
+			if strings.Contains(contentType, "application/json") {
+				writeAuthJSON(w, http.StatusOK, map[string]interface{}{"requires_2fa": true, "partial_token": pendingToken, "type": "admin"})
+			} else {
+				http.Redirect(w, r, "/server/auth/passkey", http.StatusFound)
+			}
+			return
+		}
+		mfa, err := model.AdminTOTPStatusFor(database.GetUsersStore(), primaryAdmin.ID)
+		if err != nil {
+			respondWithError(w, r, http.StatusServiceUnavailable, "Invalid credentials")
+			return
+		}
+		if mfa.Enabled && allowedMFAMethods["totp"] {
+			partial, partialErr := createAPIPartialSession(database.GetUsersStore(), model.OwnerTypeAdmin, primaryAdmin.ID, "server_token")
+			if partialErr != nil {
+				respondWithError(w, r, http.StatusInternalServerError, Translate(r, "errors.server.authentication_is_unavailable"))
+				return
+			}
+			setAuthPartialSessionCookie(w, r, partial)
+			if strings.Contains(contentType, "application/json") {
+				writeAuthJSON(w, http.StatusOK, map[string]interface{}{"requires_2fa": true, "partial_token": partial.Token, "type": "admin"})
+			} else {
+				http.Redirect(w, r, "/server/auth/2fa", http.StatusSeeOther)
+			}
+			return
+		}
+		if mfaRequired {
+			recordLoginFailure(r, "server_token")
+			respondWithError(w, r, http.StatusUnauthorized, "Two-factor authentication required")
+			return
+		}
+		duration := middleware.SessionSettingsFor(middleware.SessionAccountAdmin).MaxAge
+		sessions := &model.AdminSessionModel{Store: database.GetServerStore()}
+		session, err := sessions.CreateSessionWithAuthMethod(primaryAdmin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration, "local", "server_token")
+		if err != nil {
+			respondWithError(w, r, http.StatusInternalServerError, "Failed to create session")
+			return
+		}
+		http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountAdmin, session.SessionID, duration))
+		redirect := "/server/" + cfg.GetAdminPath()
+		if strings.Contains(contentType, "application/json") {
+			writeAuthJSON(w, http.StatusOK, map[string]interface{}{"message": Translate(r, "success.auth.login"), "type": "admin", "redirect": redirect, "admin": map[string]interface{}{"id": primaryAdmin.ID, "username": primaryAdmin.Username, "email": primaryAdmin.Email}})
+		} else {
+			http.Redirect(w, r, redirect, http.StatusFound)
+		}
+		return
+	}
 
 	// Passwords cannot start or end with whitespace
 	if req.Password != strings.TrimSpace(req.Password) {
@@ -167,50 +352,33 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	if adminErr == nil && admin != nil {
 		// Admin password verified. If the admin has registered passkeys,
 		// hold them in a pending state and require a passkey challenge
-		// before issuing the admin_session cookie. Per AI.md PART 17 line
+		// before issuing the admin_session cookie. Per AI.md requirements line
 		// 28679 a passkey can be used as a primary login or as 2FA — for
 		// admins we use it strictly as a 2nd factor here.
+		_, allowedMFAMethods := adminMFASettings()
 		hasPasskeys, hpkErr := AdminHasPasskeys(database.GetUsersStore(), admin.ID)
 		if hpkErr != nil {
 			respondWithError(w, r, http.StatusInternalServerError, "Failed to load passkey status")
 			return
 		}
 
-		if hasPasskeys {
+		if hasPasskeys && allowedMFAMethods["passkeys"] {
 			pendingToken, perr := CreateAdminPendingSession(admin.ID, util.TrustedGetClientIP(r), r.UserAgent())
 			if perr != nil {
 				respondWithError(w, r, http.StatusInternalServerError, "Failed to create pending session")
 				return
 			}
-
-			cfg := config.GetGlobalConfig()
-			adminPath := "/server/" + cfg.GetAdminPath()
+			partial, perr := (&model.PartialSessionModel{Store: database.GetUsersStore()}).Get(pendingToken)
+			if perr != nil {
+				respondWithError(w, r, http.StatusInternalServerError, Translate(r, "errors.server.authentication_is_unavailable"))
+				return
+			}
+			setAuthPartialSessionCookie(w, r, partial)
 
 			if strings.Contains(contentType, "application/json") {
-				writeAuthJSON(w, http.StatusOK, map[string]interface{}{
-					"message":            Translate(r, "errors.auth.passkey_verification_required"),
-					"type":               "admin",
-					"requires_passkey":   true,
-					"session_token":      pendingToken,
-					"redirect":           adminPath,
-					"challenge_endpoint": cfg.GetAPIPath() + "/server/auth/admin/passkey/challenge",
-					"verify_endpoint":    cfg.GetAPIPath() + "/server/auth/admin/passkey/verify",
-				})
+				writeAuthJSON(w, http.StatusOK, map[string]interface{}{"requires_2fa": true, "partial_token": pendingToken, "type": "admin"})
 			} else {
-				// Non-JSON callers (HTML form login) get redirected to a
-				// challenge page; the pending token is propagated via a
-				// short-lived cookie so the in-browser JS can reach it.
-				isHTTPS := util.TrustedIsHTTPS(r)
-				http.SetCookie(w, &http.Cookie{
-					Name:     "admin_passkey_pending",
-					Value:    pendingToken,
-					Path:     "/",
-					MaxAge:   int(time.Until(time.Now().Add(15 * time.Minute)).Seconds()),
-					HttpOnly: true,
-					Secure:   isHTTPS,
-					SameSite: http.SameSiteLaxMode,
-				})
-				http.Redirect(w, r, adminPath+"/passkey", http.StatusFound)
+				http.Redirect(w, r, "/server/auth/passkey", http.StatusFound)
 			}
 			return
 		}
@@ -223,27 +391,25 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			respondWithError(w, r, http.StatusInternalServerError, "Failed to load admin MFA status")
 			return
 		}
-		if mfaStatus.Enabled {
-			if req.TwoFactorCode == "" {
-				if strings.Contains(contentType, "application/json") {
-					writeAuthJSON(w, http.StatusUnauthorized, map[string]interface{}{"error": Translate(r, "errors.auth.two_factor_required"), "require_2fa": true, "type": "admin"})
-				} else {
-					middleware.RenderHTML(w, r, http.StatusOK, "page/login.tmpl", util.TemplateData(r, map[string]interface{}{
-						"title": Translate(r, "login.2fa_required_title"), "require_2fa": true, "identifier": req.Identifier,
-						"error": Translate(r, "errors.auth.two_factor_required"),
-					}))
-				}
+		if mfaStatus.Enabled && allowedMFAMethods["totp"] {
+			partial, err := createAPIPartialSession(database.GetUsersStore(), model.OwnerTypeAdmin, admin.ID, "local")
+			if err != nil {
+				respondWithError(w, r, http.StatusInternalServerError, Translate(r, "errors.server.authentication_is_unavailable"))
 				return
 			}
-			valid, verifyErr := VerifyAdminTOTP(database.GetUsersStore(), admin.ID, req.TwoFactorCode, req.UseRecoveryKey)
-			if verifyErr != nil || !valid {
-				recordLoginFailure(r, req.Identifier)
-				respondWithError(w, r, http.StatusUnauthorized, Translate(r, "errors.user.public.invalid_two_factor_code"))
-				return
+			setAuthPartialSessionCookie(w, r, partial)
+			if strings.Contains(contentType, "application/json") {
+				writeAuthJSON(w, http.StatusOK, map[string]interface{}{"requires_2fa": true, "partial_token": partial.Token, "type": "admin"})
+			} else {
+				http.Redirect(w, r, "/server/auth/2fa", http.StatusSeeOther)
 			}
+			return
 		}
-
 		// No passkeys registered — issue a full admin session. 30 days default.
+		if _, err := model.PasswordChangeRequired(database.GetUsersStore(), "admin", admin.ID, time.Now().UTC()); err != nil {
+			respondWithError(w, r, http.StatusInternalServerError, "Failed to create session")
+			return
+		}
 		cfg := config.GetGlobalConfig()
 		adminPath := "/server/" + cfg.GetAdminPath()
 
@@ -298,57 +464,26 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check if 2FA is enabled
-	if user.TwoFactorEnabled {
-		// If 2FA code not provided, return specific response
-		if req.TwoFactorCode == "" {
-			if strings.Contains(contentType, "application/json") {
-				writeAuthJSON(w, http.StatusUnauthorized, map[string]interface{}{
-					"error":       "Two-factor authentication required",
-					"require_2fa": true,
-					"user_id":     user.ID,
-				})
-			} else {
-				// Render login page with 2FA prompt
-				middleware.RenderHTML(w, r, http.StatusOK, "page/login.tmpl", util.TemplateData(r, map[string]interface{}{
-					"title":       "Login - Two-Factor Required",
-					"require_2fa": true,
-					"identifier":  req.Identifier,
-				}))
-			}
+	userPasskeys, passkeyErr := userHasPasskeys(h.DB, user.ID)
+	if passkeyErr != nil {
+		respondWithError(w, r, http.StatusServiceUnavailable, Translate(r, "errors.server.authentication_is_unavailable"))
+		return
+	}
+	if user.TwoFactorEnabled || userPasskeys {
+		partial, partialErr := createAPIPartialSession(h.DB, model.OwnerTypeUser, user.ID, "local")
+		if partialErr != nil {
+			respondWithError(w, r, http.StatusInternalServerError, Translate(r, "errors.server.authentication_is_unavailable"))
 			return
 		}
-
-		// Verify 2FA code (TOTP or recovery key)
-		var verified bool
-		if req.UseRecoveryKey {
-			// Verify recovery key
-			recoveryKeyModel := &model.RecoveryKeyModel{Store: h.DB}
-			verified, err = recoveryKeyModel.VerifyAndUseRecoveryKey(int(user.ID), req.TwoFactorCode)
-			if err != nil {
-				respondWithError(w, r, http.StatusInternalServerError, "Failed to verify recovery key")
-				return
-			}
+		setAuthPartialSessionCookie(w, r, partial)
+		if strings.Contains(contentType, "application/json") {
+			writeAuthJSON(w, http.StatusOK, map[string]interface{}{"requires_2fa": true, "partial_token": partial.Token, "type": "user"})
+		} else if userPasskeys {
+			http.Redirect(w, r, "/server/auth/passkey", http.StatusSeeOther)
 		} else {
-			// Verify TOTP code
-			var secret string
-			secret, err = model.DecryptTwoFactorSecret(user.TwoFactorSecret)
-			if err != nil {
-				respondWithError(w, r, http.StatusInternalServerError, "Failed to verify 2FA code")
-				return
-			}
-			verified, err = util.VerifyTOTP(secret, req.TwoFactorCode)
-			if err != nil {
-				respondWithError(w, r, http.StatusInternalServerError, "Failed to verify 2FA code")
-				return
-			}
+			http.Redirect(w, r, "/server/auth/2fa", http.StatusSeeOther)
 		}
-
-		if !verified {
-			recordLoginFailure(r, req.Identifier)
-			respondWithError(w, r, http.StatusUnauthorized, "Invalid two-factor authentication code")
-			return
-		}
+		return
 	}
 
 	// Get session timeout from settings
@@ -442,7 +577,7 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 
 	userModel := &model.UserModel{Store: h.DB}
 
-	// Normalize username first (per AI.md PART 22: validation accepts lowercase only)
+	// Normalize username first (per AI.md requirements: validation accepts lowercase only)
 	username := util.NormalizeUsername(req.Username)
 
 	// Validate username
@@ -450,19 +585,42 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	verificationRequired := requiresEmailVerification()
+	if verificationRequired {
+		if _, ok := util.BuildAbsoluteURL(r, ""); !ok {
+			log.Printf("WARN: registration unavailable because no absolute origin resolves for email verification")
+			respondWithError(w, r, http.StatusServiceUnavailable, "A public origin is required to send email verification")
+			return
+		}
+	}
 
 	// Create user
 	user, err := userModel.CreateUserAccount(username, req.Email, req.Password)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-			respondWithError(w, r, http.StatusBadRequest, "Unable to complete registration. [Forgot credentials?](/server/auth/password/forgot)")
+		if isDuplicateAccountError(err) {
+			if verificationRequired {
+				if strings.Contains(contentType, "application/json") {
+					writeAuthJSON(w, http.StatusCreated, map[string]interface{}{
+						"message":               Translate(r, "success.auth.registration_verify_email"),
+						"status":                "pending_verification",
+						"verification_required": true,
+					})
+				} else {
+					http.Redirect(w, r, "/server/auth/login?pending_verification=1", http.StatusSeeOther)
+				}
+				return
+			}
+			if strings.Contains(contentType, "application/json") {
+				RespondError(w, r, http.StatusUnprocessableEntity, ErrValidationFailed, Translate(r, "errors.server.unable_to_complete_registration"))
+			} else {
+				respondWithError(w, r, http.StatusOK, "Unable to complete registration.")
+			}
 			return
 		}
 		respondWithError(w, r, http.StatusInternalServerError, "Failed to create account. Please try again later.")
 		return
 	}
 
-	verificationRequired := requiresEmailVerification()
 	if err := setUserRegistrationEmailState(h.DB, user.ID, !verificationRequired); err != nil {
 		respondWithError(w, r, http.StatusInternalServerError, "Failed to complete registration")
 		return
@@ -484,17 +642,11 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 				"message":               Translate(r, "success.auth.registration_verify_email"),
 				"status":                "pending_verification",
 				"verification_required": true,
-				"user": map[string]interface{}{
-					"id":       user.ID,
-					"username": user.Username,
-					"email":    user.Email,
-					"role":     user.Role,
-				},
 			})
 			return
 		}
 
-		http.Redirect(w, r, "/server/auth/login?pending_verification=1", http.StatusFound)
+		http.Redirect(w, r, "/server/auth/login?pending_verification=1", http.StatusSeeOther)
 		return
 	}
 	user.EmailVerified = true
@@ -515,7 +667,7 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Set session cookie with proper security settings per AI.md PART 11
+	// Set session cookie with proper security settings per AI.md requirements
 	// Secure: auto (based on TLS), HttpOnly: true, SameSite: Lax
 	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, session.ID, time.Duration(sessionTimeout)*time.Second))
 
@@ -529,13 +681,13 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 				"email":    user.Email,
 				"role":     user.Role,
 			},
-			"redirect": "/users",
+			"redirect": "/users/dashboard",
 		})
 	} else {
 		// Honor ?redirect= param, but never redirect to admin routes
 		redirect := r.URL.Query().Get("redirect")
 		if redirect == "" || strings.HasPrefix(redirect, "/server/administration") {
-			redirect = "/users"
+			redirect = "/users/dashboard"
 		}
 		http.Redirect(w, r, redirect, http.StatusFound)
 	}
@@ -545,11 +697,17 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		http.Error(w, Translate(r, "errors.common.method_not_allowed"), http.StatusMethodNotAllowed)
 		return
 	}
+	clearSiteDataOnLogout(w)
 	if h.SAML != nil && h.SAML.TryStartSAMLLogout(w, r) {
 		return
+	}
+	var oidcRedirect string
+	oidcLogoutProvider := ""
+	if target, provider, ok := h.oidcRPLogoutTarget(r); ok {
+		oidcRedirect, oidcLogoutProvider = target, provider
 	}
 	// Get session from context
 	session, exists := middleware.GetCurrentSession(r)
@@ -560,7 +718,7 @@ func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// AI.md PART 17: one logout endpoint ends a Server Admin session as well
+	// AI.md requirements: one logout endpoint ends a Server Admin session as well
 	adminSessionEnded := false
 	if cookie, err := r.Cookie(middleware.AdminSessionCookieName()); err == nil && cookie.Value != "" {
 		adminSessionModel := &model.AdminSessionModel{Store: database.GetServerStore()}
@@ -576,28 +734,84 @@ func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 
 	// Respond based on request type
 	acceptHeader := r.Header.Get("Accept")
+	if oidcLogoutProvider != "" {
+		detail := "rp_initiated=false_or_endpoint_unavailable"
+		if oidcRedirect != "" && !strings.Contains(acceptHeader, "application/json") {
+			detail = "rp_initiated=true"
+		} else if oidcRedirect != "" {
+			detail = "rp_initiated_not_redirected_for_json_client"
+		}
+		logSecurityAudit(r, "oidc.logout", oidcLogoutProvider, detail)
+	}
 	if strings.Contains(acceptHeader, "application/json") {
 		writeAuthJSON(w, http.StatusOK, map[string]interface{}{"message": Translate(r, "success.auth.logout")})
 	} else {
-		if adminSessionEnded {
-			http.Redirect(w, r, "/server/auth/login", http.StatusFound)
+		if oidcRedirect != "" {
+			http.Redirect(w, r, oidcRedirect, http.StatusSeeOther)
 			return
 		}
-		http.Redirect(w, r, "/", http.StatusFound)
+		if adminSessionEnded {
+			http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+			return
+		}
+		http.Redirect(w, r, "/", http.StatusSeeOther)
 	}
+}
+
+func (h *AuthHandler) oidcRPLogoutTarget(r *http.Request) (string, string, bool) {
+	var rawToken string
+	var stateValue interface{}
+	var provider string
+	if session, exists := middleware.GetCurrentSession(r); exists && strings.HasPrefix(session.Source, "oidc:") {
+		rawToken, provider = session.ID, strings.TrimPrefix(session.Source, "oidc:")
+		stateValue = session.Data["oidc_session_state"]
+	}
+	if cookie, err := r.Cookie(middleware.AdminSessionCookieName()); err == nil && cookie.Value != "" {
+		adminSession, sessionErr := (&model.AdminSessionModel{Store: database.GetServerStore()}).GetSession(cookie.Value)
+		if sessionErr == nil && strings.HasPrefix(adminSession.Source, "oidc:") {
+			rawToken, provider = cookie.Value, strings.TrimPrefix(adminSession.Source, "oidc:")
+			stateValue = adminSession.Data["oidc_session_state"]
+		}
+	}
+	if rawToken == "" || provider == "" {
+		return "", "", false
+	}
+	sealed, ok := stateValue.(string)
+	if !ok {
+		return "", provider, true
+	}
+	state, err := service.OpenOIDCSessionState(rawToken, sealed)
+	if err != nil || state.Provider != provider || state.IDToken == "" {
+		return "", provider, true
+	}
+	oidcService := h.OIDCService
+	if oidcService == nil {
+		oidcService = service.NewOIDCService()
+	}
+	providerConfig, err := oidcService.GetProviderConfig(provider)
+	if err != nil || !providerConfig.RPInitiatedLogoutEnabled() {
+		return "", provider, true
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	redirectURL, available, err := oidcService.RPLogoutURL(ctx, provider, state.IDToken, util.BuildURL(r, "/"))
+	if err != nil || !available {
+		return "", provider, true
+	}
+	return redirectURL, provider, true
 }
 
 // GetCurrentUser returns current user info
 func (h *AuthHandler) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetCurrentUser(r)
 	if !ok {
-		writeAuthJSON(w, http.StatusUnauthorized, map[string]interface{}{"error": "Not authenticated"})
+		RespondError(w, r, http.StatusUnauthorized, ErrUnauthorized, Translate(r, "errors.twofa.not_authenticated"))
 		return
 	}
 
 	response, err := LoadCurrentUserProfile(h.DB, user.ID)
 	if err != nil {
-		writeAuthJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": "Failed to load current user"})
+		RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.server.failed_to_load_current_user"))
 		return
 	}
 
@@ -608,22 +822,22 @@ func (h *AuthHandler) GetCurrentUser(w http.ResponseWriter, r *http.Request) {
 func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetCurrentUser(r)
 	if !ok {
-		writeAuthJSON(w, http.StatusUnauthorized, map[string]interface{}{"error": "Not authenticated"})
+		RespondError(w, r, http.StatusUnauthorized, ErrUnauthorized, Translate(r, "errors.twofa.not_authenticated"))
 		return
 	}
 
 	var req UpdateCurrentUserProfileRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeAuthJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		RespondError(w, r, http.StatusBadRequest, ErrBadRequest, Translate(r, "errors.invalid_request_body"))
 		return
 	}
 
 	if err := UpdateCurrentUserProfile(h.DB, user.ID, &req); err != nil {
-		writeAuthJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": "Failed to update profile"})
+		RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.admin.admins.failed_to_update_profile"))
 		return
 	}
 
-	writeAuthJSON(w, http.StatusOK, map[string]interface{}{"message": Translate(r, "success.auth.profile_updated")})
+	writeAuthJSON(w, http.StatusOK, serverroute.MessageResponse{Message: Translate(r, "success.auth.profile_updated")})
 }
 
 // UpdateProfileForm saves the profile's server-rendered form and follows PRG.
@@ -635,7 +849,7 @@ func (h *AuthHandler) UpdateProfileForm(w http.ResponseWriter, r *http.Request) 
 	}
 	if err := r.ParseForm(); err != nil {
 		SetFlash(w, r, "error", "flash.settings_save_failed")
-		http.Redirect(w, r, "/users/profile", http.StatusSeeOther)
+		http.Redirect(w, r, "/users", http.StatusSeeOther)
 		return
 	}
 	req := &UpdateCurrentUserProfileRequest{
@@ -647,7 +861,7 @@ func (h *AuthHandler) UpdateProfileForm(w http.ResponseWriter, r *http.Request) 
 	} else {
 		SetFlash(w, r, "success", "flash.settings_saved")
 	}
-	http.Redirect(w, r, "/users/profile", http.StatusSeeOther)
+	http.Redirect(w, r, "/users", http.StatusSeeOther)
 }
 
 // LoadCurrentUserProfile returns the same current-user payload used by GET /api/v1/users.
@@ -697,11 +911,13 @@ func (h *AuthHandler) getSessionTimeout() (int, error) {
 	return timeout, nil
 }
 
-// writeAuthJSON writes the non-canonical ad-hoc {"error": "..."}/{"message": "..."}
-// shapes this handler has always used, preserved verbatim (this predates the
-// canonical {"ok","error":CODE,"message"} response format and is not upgraded
-// here — a mechanical framework conversion must not change response bodies).
+// writeAuthJSON preserves the existing error representation and uses the
+// canonical success envelope for API responses.
 func writeAuthJSON(w http.ResponseWriter, status int, v interface{}) {
+	if status >= http.StatusOK && status < http.StatusMultipleChoices {
+		writeJSON(w, status, v)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
@@ -710,29 +926,46 @@ func writeAuthJSON(w http.ResponseWriter, status int, v interface{}) {
 func respondWithError(w http.ResponseWriter, r *http.Request, statusCode int, message string) {
 	contentType := r.Header.Get("Content-Type")
 	if strings.Contains(contentType, "application/json") {
-		writeAuthJSON(w, statusCode, map[string]interface{}{"error": message})
+		code, messageKey := authAPIError(statusCode)
+		RespondError(w, r, statusCode, code, Translate(r, messageKey))
 	} else {
 		// For form submissions, render inline error on same page
 		// Get the current path to determine which template to render
 		path := r.URL.Path
 
 		if strings.Contains(path, "login") {
-			middleware.RenderHTML(w, r, statusCode, "page/login.tmpl", util.TemplateData(r, map[string]interface{}{
-				"title":              "Login",
-				"error":              message,
-				"registrationPublic": isPublicRegistrationEnabled(),
+			middleware.RenderHTML(w, r, statusCode, "page/login.tmpl", PublicTemplateData(r, map[string]interface{}{
+				"title":                  "Login",
+				"error":                  message,
+				"registrationPublic":     isPublicRegistrationEnabled(),
+				"showForgotPasswordLink": message == "Invalid credentials" && config.IsMultiUserEnabled(),
 			}))
 		} else if strings.Contains(path, "register") {
-			middleware.RenderHTML(w, r, statusCode, "page/register.tmpl", util.TemplateData(r, map[string]interface{}{
+			middleware.RenderHTML(w, r, statusCode, "page/register.tmpl", PublicTemplateData(r, map[string]interface{}{
 				"title": "Register",
 				"error": message,
 			}))
 		} else {
 			// Fallback to error page for other cases
-			middleware.RenderHTML(w, r, statusCode, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
+			middleware.RenderHTML(w, r, statusCode, "page/error.tmpl", PublicTemplateData(r, map[string]interface{}{
 				"error": message,
 			}))
 		}
+	}
+}
+
+func authAPIError(status int) (string, string) {
+	switch status {
+	case http.StatusUnauthorized:
+		return ErrUnauthorized, "errors.auth.account_unavailable"
+	case http.StatusNotFound:
+		return ErrNotFound, "error.not_found"
+	case http.StatusServiceUnavailable:
+		return ErrServiceUnavail, "errors.service_unavailable"
+	case http.StatusInternalServerError:
+		return ErrInternal, "errors.common.internal_error"
+	default:
+		return ErrBadRequest, "errors.invalid_request"
 	}
 }
 
@@ -749,7 +982,7 @@ func requiresEmailVerification() bool {
 		return false
 	}
 
-	// AI.md PART 18 (SMTP Requirement): with no working SMTP server, email
+	// AI.md requirements (SMTP Requirement): with no working SMTP server, email
 	// functionality is completely disabled and email verification is skipped
 	// entirely (addresses are auto-verified), so registration must not strand
 	// a new account on a verification step that can never complete.

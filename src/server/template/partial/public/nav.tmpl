@@ -1,0 +1,16 @@
+{{define "public/nav"}}
+<nav class="nav-links" id="navigation" aria-label="{{t .lang "nav.main_aria"}}">
+  {{template "public/nav_items" .}}
+</nav>
+{{end}}
+{{define "public/nav_items"}}
+<a href="{{path "/"}}" class="nav-link"{{if eq .page "weather"}} aria-current="page"{{end}}>{{t .lang "nav.home"}}</a>
+<a href="{{path "/moon"}}" class="nav-link"{{if eq .page "moon"}} aria-current="page"{{end}}>{{t .lang "nav.moon"}}</a>
+<a href="{{path "/severe-weather"}}" class="nav-link"{{if eq .page "severe-weather"}} aria-current="page"{{end}}>{{t .lang "nav.alerts"}}</a>
+<a href="{{path "/earthquakes"}}" class="nav-link"{{if eq .page "earthquake"}} aria-current="page"{{end}}>{{t .lang "nav.earthquakes"}}</a>
+<a href="{{path "/hurricanes"}}" class="nav-link"{{if eq .page "hurricanes"}} aria-current="page"{{end}}>{{t .lang "nav.hurricanes"}}</a>
+{{if not (or .SignedInRegularUser .AdminSignedIn)}}
+<a href="{{path "/server/auth/login"}}" class="nav-link"{{if eq .page "login"}} aria-current="page"{{end}}>{{t .lang "nav.login"}}</a>
+{{if .registrationPublic}}<a href="{{path "/server/auth/register"}}" class="nav-link"{{if eq .page "register"}} aria-current="page"{{end}}>{{t .lang "nav.register"}}</a>{{end}}
+{{end}}
+{{end}}

@@ -1,5 +1,5 @@
 // Package middleware provides HTTP middleware for security and request processing
-// per AI.md PART 21: METRICS - HTTP Metrics Middleware
+// per AI.md requirements: METRICS - HTTP Metrics Middleware
 package middleware
 
 import (
@@ -20,7 +20,7 @@ var (
 	ulIDRegex      = regexp.MustCompile(`[0-9A-HJKMNP-TV-Z]{26}`)
 )
 
-// MetricsMiddleware records HTTP metrics for all requests per AI.md PART 21
+// MetricsMiddleware records HTTP metrics for all requests per AI.md requirements
 func MetricsMiddleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

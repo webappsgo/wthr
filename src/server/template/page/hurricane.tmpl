@@ -1,8 +1,5 @@
-{{template "head" .}}
+{{define "content"}}
 
-
-{{template "navbar" .}}
-<main id="main-content" class="site-main" data-auto-refresh-seconds="300">
   <div class="container container-md">
     <div>
 
@@ -105,7 +102,5 @@
     </div>
 
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

@@ -21,7 +21,7 @@ import (
 var defaultLocalesFS embed.FS
 
 // init installs a default (English) global i18n instance at package load
-// time, per AI.md PART 31's "Server CLI Output"/"Client CLI Output"
+// time, per AI.md requirements's "Server CLI Output"/"Client CLI Output"
 // requirement that help/version/status output be translatable before full
 // server startup. app.Run replaces this default after loading server.yml.
 func init() {
@@ -37,7 +37,7 @@ func init() {
 }
 
 // I18n provides internationalization support.
-// AI.md PART 31 - NON-NEGOTIABLE
+// AI.md requirements - NON-NEGOTIABLE
 type I18n struct {
 	mu            sync.RWMutex
 	translations  map[string]map[string]string
@@ -187,13 +187,28 @@ func (i *I18n) T(lang, key string) string {
 		}
 	}
 
-	// AI.md PART 31: return the key itself as the last-resort fallback.
+	// AI.md requirements: return the key itself as the last-resort fallback.
 	return key
+}
+
+// IsTranslationValue reports whether value is an exact message in the
+// requested locale or the configured fallback locale.
+func (i *I18n) IsTranslationValue(lang, value string) bool {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	for _, messages := range []map[string]string{i.translations[lang], i.translations[i.defaultLang]} {
+		for _, message := range messages {
+			if message == value {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // TranslateFormat translates a key and substitutes named {token} placeholders
 // with the supplied values.
-// AI.md PART 31: interpolation is LITERAL string replacement — a translation is
+// AI.md requirements: interpolation is LITERAL string replacement — a translation is
 // never used as a fmt format string, so %s/%d verbs and positional {0} tokens
 // are not supported by design.
 func (i *I18n) TranslateFormat(lang, key string, args map[string]string) string {

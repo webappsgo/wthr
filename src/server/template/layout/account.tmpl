@@ -1,0 +1,9 @@
+{{define "body"}}
+  {{template "public/header" .}}
+  <main id="main-content" class="site-main">
+    {{template "account/subnav" .}}
+    {{template "content" .}}
+  </main>
+  {{template "public/footer" .}}
+  {{template "public/nav_drawer" .}}
+{{end}}

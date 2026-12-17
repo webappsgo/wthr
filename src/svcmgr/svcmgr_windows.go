@@ -14,7 +14,7 @@ import (
 )
 
 // windowsAccount is the Virtual Service Account of the service. Windows creates and manages
-// it when the service is installed; it has no password and minimal privileges (AI.md PART 24).
+// it when the service is installed; it has no password and minimal privileges (AI.md requirements).
 var windowsAccount = `NT SERVICE\` + serviceName
 
 // windowsManager manages the service through the Windows Service Control Manager.

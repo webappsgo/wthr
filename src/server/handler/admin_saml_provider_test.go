@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -24,6 +25,33 @@ func adminSAMLProviderRequest(target string, provider string, body []byte) *http
 		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, ctx))
 	}
 	return r
+}
+
+func assertSAMLProviderResponseRedacted(t *testing.T, body []byte) {
+	t.Helper()
+	for _, forbidden := range []string{"sp_cert_path", "sp_key_path", "sp_private_key_pem", "idp_metadata_xml"} {
+		if strings.Contains(string(body), forbidden) {
+			t.Errorf("SAML response contains forbidden field %q: %s", forbidden, body)
+		}
+	}
+}
+
+func TestDeleteSAMLProviderFormRefusalRendersAuthPage(t *testing.T) {
+	h := &AdminAuthSettingsHandler{ConfigPath: newAuthSettingsTestConfigFile(t)}
+	r := httptest.NewRequest(http.MethodPost, "/server/administration/security/auth/saml/example", strings.NewReader("confirm=wrong"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	ctx := chi.NewRouteContext()
+	ctx.URLParams.Add("provider", "example")
+	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, ctx))
+	w := httptest.NewRecorder()
+	defer htmlRenderGuard(t)
+	h.DeleteSAMLProvider(w, r)
+	if w.Code != http.StatusUnprocessableEntity || w.Header().Get("Location") != "" {
+		t.Fatalf("refusal response=%d location=%q", w.Code, w.Header().Get("Location"))
+	}
+	if !strings.Contains(w.Body.String(), "alert-error") {
+		t.Fatalf("refusal did not render inline error: %s", w.Body.String())
+	}
 }
 
 func TestAdminSAMLProviderAPILifecycle(t *testing.T) {
@@ -44,6 +72,7 @@ func TestAdminSAMLProviderAPILifecycle(t *testing.T) {
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, body=%s", w.Code, w.Body.String())
 	}
+	assertSAMLProviderResponseRedacted(t, w.Body.Bytes())
 	var created struct {
 		Data service.SAMLProviderConfig `json:"data"`
 	}
@@ -59,11 +88,13 @@ func TestAdminSAMLProviderAPILifecycle(t *testing.T) {
 	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"name": "example"`)) {
 		t.Fatalf("list response = %d %s", w.Code, w.Body.String())
 	}
+	assertSAMLProviderResponseRedacted(t, w.Body.Bytes())
 	w = httptest.NewRecorder()
 	h.GetSAMLProviderAPI(w, adminSAMLProviderRequest("/api/v1/server/administration/auth/saml/providers/example", "example", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("get status = %d, body=%s", w.Code, w.Body.String())
 	}
+	assertSAMLProviderResponseRedacted(t, w.Body.Bytes())
 	w = httptest.NewRecorder()
 	h.CreateSAMLProviderAPI(w, adminSAMLProviderRequest("/api/v1/server/administration/auth/saml/providers", "", body))
 	if w.Code != http.StatusConflict {
@@ -80,6 +111,7 @@ func TestAdminSAMLProviderAPILifecycle(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("update status = %d, body=%s", w.Code, w.Body.String())
 	}
+	assertSAMLProviderResponseRedacted(t, w.Body.Bytes())
 
 	w = httptest.NewRecorder()
 	h.SAMLProviderMetadataAPI(w, adminSAMLProviderRequest("/api/v1/server/administration/auth/saml/providers/missing/metadata", "missing", nil))

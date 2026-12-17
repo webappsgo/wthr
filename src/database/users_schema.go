@@ -1,6 +1,6 @@
 package database
 
-// UsersSchema contains all user-related tables per TEMPLATE.md PART 31
+// UsersSchema contains all user-related tables per AI.md requirements
 const UsersSchema = `
 -- Regular-user roles are canonical in users.db; role slugs remain a read-only
 -- compatibility column while existing integrations migrate to role_id.
@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS server_roles (
 );
 
 -- User Accounts table (regular users only, NO admins)
--- Per AI.md PART 34: Multi-user support with profile fields
+-- Per AI.md requirements: Multi-user support with profile fields
 CREATE TABLE IF NOT EXISTS users (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	username TEXT UNIQUE NOT NULL,
@@ -27,14 +27,15 @@ CREATE TABLE IF NOT EXISTS users (
 	lockout_until DATETIME,
 	purge_after DATETIME,
 	password_changed_at DATETIME,
+	must_change_password BOOLEAN NOT NULL DEFAULT 0,
 	role TEXT DEFAULT 'user',
 	role_id INTEGER NOT NULL DEFAULT 3 REFERENCES server_roles(id),
-	-- Profile visibility per AI.md PART 34: public or private
+	-- Profile visibility per AI.md requirements: public or private
 	visibility TEXT DEFAULT 'public',
-	-- Avatar settings per AI.md PART 34: gravatar, upload, or url
+	-- Avatar settings per AI.md requirements: gravatar, upload, or url
 	avatar_type TEXT DEFAULT 'gravatar',
 	avatar_url TEXT,
-	-- Profile fields per AI.md PART 34
+	-- Profile fields per AI.md requirements
 	bio TEXT,
 	website TEXT,
 	location TEXT,
@@ -58,7 +59,7 @@ CREATE INDEX IF NOT EXISTS idx_user_phone ON users(phone);
 CREATE INDEX IF NOT EXISTS idx_user_active ON users(is_active);
 CREATE INDEX IF NOT EXISTS idx_user_banned ON users(is_banned);
 
--- Unified API tokens table for every owner type (AI.md PART 11): adm_ tokens belong to
+-- Unified API tokens table for every owner type (AI.md requirements): adm_ tokens belong to
 -- admins, usr_ tokens to users. owner_id is a logical foreign key to admins.id or users.id.
 -- Only the SHA-256 hash and an 8 character display prefix are stored.
 CREATE TABLE IF NOT EXISTS tokens (
@@ -81,6 +82,19 @@ CREATE INDEX IF NOT EXISTS idx_tokens_hash ON tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_tokens_owner ON tokens(owner_type, owner_id);
 CREATE INDEX IF NOT EXISTS idx_tokens_expires ON tokens(expires_at);
 
+CREATE TABLE IF NOT EXISTS partial_sessions (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	token_hash TEXT UNIQUE NOT NULL,
+	owner_type TEXT NOT NULL CHECK(owner_type IN ('admin', 'user')),
+	owner_id INTEGER NOT NULL,
+	source TEXT NOT NULL DEFAULT 'local',
+	created_at DATETIME NOT NULL,
+	expires_at DATETIME NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_partial_sessions_owner ON partial_sessions(owner_type, owner_id);
+CREATE INDEX IF NOT EXISTS idx_partial_sessions_expires ON partial_sessions(expires_at);
+
 -- User Sessions table (web sessions for regular users)
 -- token_hash stores SHA-256(raw_token) per IDEA.md security requirements.
 -- The raw token is set in the HttpOnly cookie; it is never stored plaintext.
@@ -95,12 +109,16 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 	expires_at DATETIME NOT NULL,
 	last_used_at DATETIME,
 	source TEXT NOT NULL DEFAULT 'local',
+	idp_sid TEXT,
+	idp_sub TEXT,
 	FOREIGN KEY (user_id) REFERENCES users(id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON user_sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_hash ON user_sessions(token_hash);
+CREATE INDEX IF NOT EXISTS idx_sessions_oidc_sid ON user_sessions(source, idp_sid);
+CREATE INDEX IF NOT EXISTS idx_sessions_oidc_sub ON user_sessions(source, idp_sub);
 
 CREATE TABLE IF NOT EXISTS user_security_locations (
 	user_id INTEGER PRIMARY KEY,
@@ -122,6 +140,7 @@ CREATE TABLE IF NOT EXISTS user_invites (
 	used_at DATETIME,
 	max_uses INTEGER DEFAULT 1,
 	use_count INTEGER DEFAULT 0,
+	revoked_at DATETIME,
 	FOREIGN KEY (invited_by) REFERENCES users(id),
 	FOREIGN KEY (used_by) REFERENCES users(id)
 );
@@ -178,7 +197,7 @@ CREATE INDEX IF NOT EXISTS idx_alert_hist_user ON user_weather_alert_history(use
 CREATE INDEX IF NOT EXISTS idx_alert_hist_location ON user_weather_alert_history(location_id);
 CREATE INDEX IF NOT EXISTS idx_alert_hist_sent ON user_weather_alert_history(sent_at);
 
--- User Notifications table (TEMPLATE.md Part 25: WebUI notifications)
+-- User Notifications table (AI.md requirements: WebUI notifications)
 CREATE TABLE IF NOT EXISTS user_notifications (
 	id TEXT PRIMARY KEY,
 	user_id INTEGER NOT NULL,
@@ -199,7 +218,7 @@ CREATE INDEX IF NOT EXISTS idx_notif_read ON user_notifications(read);
 CREATE INDEX IF NOT EXISTS idx_notif_created ON user_notifications(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notif_expires ON user_notifications(expires_at);
 
--- User Notification Preferences table (TEMPLATE.md Part 25)
+-- User Notification Preferences table (AI.md requirements)
 CREATE TABLE IF NOT EXISTS user_notification_preferences (
 	user_id INTEGER PRIMARY KEY,
 	enable_toast BOOLEAN DEFAULT 1,
@@ -283,8 +302,8 @@ CREATE TABLE IF NOT EXISTS user_preferences (
 	theme TEXT NOT NULL DEFAULT 'dark',
 	font_size TEXT NOT NULL DEFAULT 'medium',
 	reduce_motion BOOLEAN NOT NULL DEFAULT 0,
-	date_format TEXT NOT NULL DEFAULT 'YYYY-MM-DD',
-	time_format TEXT NOT NULL DEFAULT '24h',
+	date_format TEXT NOT NULL DEFAULT 'auto',
+	time_format TEXT NOT NULL DEFAULT 'auto',
 	temperature_unit TEXT DEFAULT 'celsius',
 	pressure_unit TEXT DEFAULT 'hPa',
 	wind_speed_unit TEXT DEFAULT 'kmh',
@@ -311,8 +330,8 @@ CREATE TABLE IF NOT EXISTS user_consents (
 );
 CREATE INDEX IF NOT EXISTS idx_user_consents_user_time ON user_consents(user_id, occurred_at);
 
--- Admins table (Server Admins live in users.db per AI.md PART 12; regular accounts are in users)
--- AI.md PART 11: API tokens stored as SHA-256 hash, never plaintext
+-- Admins table (Server Admins live in users.db per AI.md requirements; regular accounts are in users)
+-- AI.md requirements: API tokens stored as SHA-256 hash, never plaintext
 CREATE TABLE IF NOT EXISTS admins (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	username TEXT UNIQUE NOT NULL,
@@ -321,6 +340,8 @@ CREATE TABLE IF NOT EXISTS admins (
 	notification_email TEXT,
 	notification_email_verified BOOLEAN NOT NULL DEFAULT 0,
 	password_hash TEXT NOT NULL,
+	password_changed_at DATETIME,
+	must_change_password BOOLEAN NOT NULL DEFAULT 0,
 	is_super_admin BOOLEAN DEFAULT 0,
 	is_active BOOLEAN DEFAULT 1,
 	lockout_until DATETIME,
@@ -333,6 +354,25 @@ CREATE TABLE IF NOT EXISTS admins (
 	last_sync_at DATETIME,
 	personal_pgp_public_key TEXT
 );
+
+-- Setup progress is durable across restarts and is kept with the pending
+-- administrator and API token so final activation can be committed atomically.
+CREATE TABLE IF NOT EXISTS setup_progress (
+	step TEXT PRIMARY KEY,
+	status TEXT NOT NULL CHECK (status IN ('pending', 'done')),
+	value TEXT NOT NULL DEFAULT '{}',
+	updated_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS password_history (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	account_kind TEXT NOT NULL CHECK(account_kind IN ('admin', 'user')),
+	account_id INTEGER NOT NULL,
+	hash TEXT NOT NULL,
+	created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_password_history_owner ON password_history(account_kind, account_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS account_login_attempts (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -393,25 +433,45 @@ CREATE TABLE IF NOT EXISTS totp_secrets (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_totp_user ON totp_secrets(user_type, user_id);
 
--- Admin Invite Tokens table (TEMPLATE.md Part 31: 15-minute expiry)
+-- Anonymous Server Admin invite tokens; only the token hash is stored.
 CREATE TABLE IF NOT EXISTS admin_invites (
 	token TEXT PRIMARY KEY,
-	invited_email TEXT NOT NULL,
 	invited_by INTEGER NOT NULL,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	expires_at DATETIME NOT NULL,
 	used_by INTEGER,
 	used_at DATETIME,
 	revoked_at DATETIME,
+	use_count INTEGER NOT NULL DEFAULT 0,
+	max_uses INTEGER NOT NULL DEFAULT 1,
 	FOREIGN KEY (invited_by) REFERENCES admins(id),
 	FOREIGN KEY (used_by) REFERENCES admins(id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_admin_invites_email ON admin_invites(invited_email);
 CREATE INDEX IF NOT EXISTS idx_admin_invites_expires ON admin_invites(expires_at);
 CREATE INDEX IF NOT EXISTS idx_admin_invites_invited_by ON admin_invites(invited_by);
 
--- Admin Notifications table (TEMPLATE.md Part 25: WebUI notifications for admins)
+-- Canonical shared invite history for regular-user and Server Admin invites.
+CREATE TABLE IF NOT EXISTS invites (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	kind TEXT NOT NULL CHECK (kind IN ('user', 'server_admin')),
+	code_hash TEXT UNIQUE NOT NULL,
+	username TEXT,
+	role TEXT NOT NULL,
+	max_uses INTEGER NOT NULL,
+	use_count INTEGER NOT NULL DEFAULT 0,
+	status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'used', 'revoked', 'expired')),
+	revoked_at DATETIME,
+	expires_at DATETIME,
+	created_by INTEGER,
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	used_by INTEGER,
+	used_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_invites_kind_created ON invites(kind, created_at);
+CREATE INDEX IF NOT EXISTS idx_invites_expiry_status ON invites(expires_at, status);
+
+-- Admin Notifications table (AI.md requirements: WebUI notifications for admins)
 CREATE TABLE IF NOT EXISTS admin_notifications (
 	id TEXT PRIMARY KEY,
 	admin_id INTEGER NOT NULL,
@@ -432,7 +492,7 @@ CREATE INDEX IF NOT EXISTS idx_admin_notif_read ON admin_notifications(read);
 CREATE INDEX IF NOT EXISTS idx_admin_notif_created ON admin_notifications(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_admin_notif_expires ON admin_notifications(expires_at);
 
--- Admin Notification Preferences table (TEMPLATE.md Part 25)
+-- Admin Notification Preferences table (AI.md requirements)
 CREATE TABLE IF NOT EXISTS admin_notification_preferences (
 	admin_id INTEGER PRIMARY KEY,
 	enable_toast BOOLEAN DEFAULT 1,
@@ -453,8 +513,8 @@ CREATE TABLE IF NOT EXISTS admin_preferences (
 	theme TEXT NOT NULL DEFAULT 'dark',
 	font_size TEXT NOT NULL DEFAULT 'medium',
 	reduce_motion BOOLEAN NOT NULL DEFAULT 0,
-	date_format TEXT NOT NULL DEFAULT 'YYYY-MM-DD',
-	time_format TEXT NOT NULL DEFAULT '24h',
+	date_format TEXT NOT NULL DEFAULT 'auto',
+	time_format TEXT NOT NULL DEFAULT 'auto',
 	notifications TEXT NOT NULL DEFAULT '{}',
 	created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
 	updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
@@ -465,29 +525,37 @@ CREATE TABLE IF NOT EXISTS admin_preferences (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_preferences_admin ON admin_preferences(admin_id);
 
--- Passkeys/WebAuthn credentials for both account types (AI.md PART 12 unified table).
+-- Passkeys/WebAuthn credentials for both account types.
 -- user_type is 'admin' (admins.id) or 'user' (users.id); user_id is a logical foreign key.
 CREATE TABLE IF NOT EXISTS passkeys (
-	id TEXT PRIMARY KEY,
-	user_type TEXT NOT NULL DEFAULT 'user' CHECK(user_type IN ('admin', 'user')),
-	user_id INTEGER NOT NULL,
-	credential_id TEXT UNIQUE NOT NULL,
-	public_key TEXT NOT NULL,
-	aaguid TEXT,
-	sign_count INTEGER DEFAULT 0,
-	name TEXT NOT NULL,
-	transport TEXT NOT NULL DEFAULT '[]',
-	attestation_type TEXT NOT NULL DEFAULT '',
-	backup_eligible BOOLEAN NOT NULL DEFAULT 0,
-	backup_state BOOLEAN NOT NULL DEFAULT 0,
-	state TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('pending_ack', 'active')),
-	pending_expires_at INTEGER,
-	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-	last_used_at DATETIME
+    id              TEXT PRIMARY KEY,
+    credential_id   TEXT NOT NULL UNIQUE,
+    user_type       TEXT NOT NULL CHECK (user_type IN ('admin', 'user')),
+    user_id         INTEGER NOT NULL,
+    name            TEXT NOT NULL,
+    public_key      TEXT NOT NULL,
+    sign_count      INTEGER NOT NULL DEFAULT 0,
+    transports      TEXT,
+    aaguid          TEXT,
+    rp_id           TEXT NOT NULL,
+    credential_json TEXT NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('pending_ack', 'active')),
+    pending_expires_at INTEGER,
+    created_at      INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    last_used       INTEGER
 );
 
-CREATE INDEX IF NOT EXISTS idx_passkey_owner ON passkeys(user_type, user_id);
-CREATE INDEX IF NOT EXISTS idx_passkey_cred ON passkeys(credential_id);
+CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_type, user_id);
+
+-- Stable, random WebAuthn user handles are scoped to one account and RP ID.
+CREATE TABLE IF NOT EXISTS webauthn_users (
+    user_type   TEXT NOT NULL CHECK (user_type IN ('admin', 'user')),
+    user_id     INTEGER NOT NULL,
+    rp_id       TEXT NOT NULL,
+    user_handle TEXT NOT NULL UNIQUE,
+    created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    PRIMARY KEY (user_type, user_id, rp_id)
+);
 
 -- Opaque public UUIDs for passkeys created before the canonical TEXT key.
 -- Existing primary-key types remain unchanged by schema upgrades.
@@ -705,6 +773,56 @@ CREATE TABLE IF NOT EXISTS privacy_data_requests (
 CREATE INDEX IF NOT EXISTS idx_privacy_requests_owner ON privacy_data_requests(user_id, queued_at);
 CREATE INDEX IF NOT EXISTS idx_privacy_requests_worker ON privacy_data_requests(status, available_at, claimed_at);
 
+-- Current data-request schema; the legacy table stays available until its rows
+-- have been copied and verified by the startup schema updater.
+CREATE TABLE IF NOT EXISTS privacy_requests (
+	id TEXT PRIMARY KEY,
+	kind TEXT NOT NULL CHECK (kind IN ('export', 'delete')),
+	user_id INTEGER,
+	subject_ref TEXT NOT NULL,
+	status TEXT NOT NULL CHECK (status IN ('queued', 'processing', 'ready', 'completed', 'failed', 'cancelled', 'expired')),
+	active_key TEXT NOT NULL UNIQUE,
+	attempts INTEGER NOT NULL DEFAULT 0,
+	claimed_at INTEGER,
+	claimed_by TEXT,
+	error_code TEXT,
+	file_path TEXT,
+	file_size INTEGER,
+	run_after INTEGER NOT NULL,
+	status_hash TEXT,
+	status_expires_at INTEGER,
+	status_used_at INTEGER,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_privacy_requests_user ON privacy_requests(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_privacy_requests_claim ON privacy_requests(status, run_after);
+
+CREATE TABLE IF NOT EXISTS privacy_subjects (
+	subject_ref TEXT PRIMARY KEY,
+	user_id INTEGER NOT NULL UNIQUE,
+	created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS privacy_request_outbox (
+	id TEXT PRIMARY KEY,
+	request_id TEXT NOT NULL,
+	subject_ref TEXT NOT NULL,
+	action TEXT NOT NULL,
+	payload TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'processing', 'completed', 'failed')),
+	attempts INTEGER NOT NULL DEFAULT 0,
+	run_after INTEGER NOT NULL,
+	claimed_at INTEGER,
+	claimed_by TEXT,
+	error_code TEXT,
+	created_at INTEGER NOT NULL,
+	finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_privacy_outbox_request ON privacy_request_outbox(request_id, status);
+CREATE INDEX IF NOT EXISTS idx_privacy_outbox_claim ON privacy_request_outbox(status, run_after);
+
 CREATE TABLE IF NOT EXISTS privacy_reauth_proofs (
 	id VARCHAR(36) PRIMARY KEY, user_id BIGINT NOT NULL, binding_hash VARCHAR(64) NOT NULL,
 	verified_at DATETIME NOT NULL, expires_at DATETIME NOT NULL, used_at DATETIME NULL
@@ -715,4 +833,11 @@ CREATE TABLE IF NOT EXISTS privacy_reauth_challenges (
 	id VARCHAR(36) PRIMARY KEY, user_id BIGINT NOT NULL, binding_hash VARCHAR(64) NOT NULL,
 	session_data TEXT NOT NULL, expires_at DATETIME NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS webauthn_challenges (
+	id TEXT PRIMARY KEY, purpose TEXT NOT NULL, user_type TEXT, user_id BIGINT, binding TEXT,
+	challenge TEXT NOT NULL, rp_id TEXT NOT NULL, origin TEXT NOT NULL, session_data TEXT NOT NULL,
+	expires_at BIGINT NOT NULL, used_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_webauthn_challenges_expires ON webauthn_challenges(expires_at);
 `

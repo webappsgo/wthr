@@ -22,6 +22,7 @@
 - Load YAML, drop-ins, database settings, and encrypted secrets in their specified precedence; persist only declared persistent settings and retain each setting's owning source.
 - Default global rotated-log compression to `log.compress: false`; per-kind compression overrides it, and the legacy scheduler-wide compression setting maps to the global key unless a canonical key exists.
 - Treat `backup.encryption.enabled` as derived and read-only: it is false until an optional backup password is set.
+- When `security.mfa.enabled` or `user.auth.require_2fa` is true, only a verified TOTP secret or registered passkey satisfies the account policy; enabling the requirement requires the current admin to have a factor first.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

@@ -20,18 +20,33 @@ import (
 )
 
 func TestSecuritySettingsNestedRoundTripAndValidation(t *testing.T) {
-	flat := map[string]interface{}{"rate_limit.read.requests": 42, "hsts.max_age": int64(3600)}
+	flat := map[string]interface{}{"limit.read.requests": 42, "web.hsts.max_age_seconds": int64(3600)}
 	nested := nestSecuritySettings(flat)
 	got := map[string]interface{}{}
 	flattenSecuritySettings(nested, "", got)
-	if got["rate_limit.read.requests"] != 42 || got["hsts.max_age"] != int64(3600) {
+	if got["limit.read.requests"] != 42 || got["web.hsts.max_age_seconds"] != int64(3600) {
 		t.Fatalf("nested round trip = %#v", got)
 	}
-	if _, err := normalizeSecuritySetting("rate_limit.write.window", json.Number("10"), securitySettingDefaults["rate_limit.write.window"]); err != nil {
+	if _, err := normalizeSecuritySetting("limit.write.window", json.Number("10"), securitySettingDefaults["limit.write.window"]); err != nil {
 		t.Fatalf("valid rate limit window rejected: %v", err)
 	}
-	if _, err := normalizeSecuritySetting("rate_limit.write.window", json.Number("0"), securitySettingDefaults["rate_limit.write.window"]); err == nil {
+	if _, err := normalizeSecuritySetting("limit.write.window", json.Number("0"), securitySettingDefaults["limit.write.window"]); err == nil {
 		t.Fatal("zero rate limit window accepted")
+	}
+}
+
+func TestSaveAdminSecuritySettingsFormRefusalRendersPage(t *testing.T) {
+	setupAdminContentConfig(t)
+	r := httptest.NewRequest(http.MethodPost, "/server/administration/security/settings", strings.NewReader("security.ip_block.first_duration=0"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	defer htmlRenderGuard(t)
+	SaveAdminSecuritySettingsForm(w, r)
+	if w.Code != http.StatusUnprocessableEntity || w.Header().Get("Location") != "" {
+		t.Fatalf("refusal response=%d location=%q", w.Code, w.Header().Get("Location"))
+	}
+	if !strings.Contains(w.Body.String(), "alert-error") {
+		t.Fatalf("refusal did not render inline error: %s", w.Body.String())
 	}
 }
 
@@ -47,16 +62,17 @@ func TestSecuritySettingsAPIReadUpdateAndRejectInvalidValues(t *testing.T) {
 	getRequest, getResponse := newTestContext(http.MethodGet, "/api/v1/server/administration/security/settings")
 	getRequest.Header.Set("Accept", "application/json")
 	GetSecuritySettingsAPI(getResponse, getRequest)
-	if getResponse.Code != http.StatusOK || !strings.Contains(getResponse.Body.String(), `"admin_path": "administration"`) {
+	if getResponse.Code != http.StatusOK || !strings.Contains(getResponse.Body.String(), `"server": {`) || !strings.Contains(getResponse.Body.String(), `"admin_path": "administration"`) {
 		t.Fatalf("read settings status=%d body=%s", getResponse.Code, getResponse.Body.String())
 	}
 
 	patchRequest, patchResponse := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/security/settings", map[string]interface{}{
-		"admin_path":         "ops",
-		"web":                map[string]interface{}{"cors": "https://example.com"},
-		"hsts":               map[string]interface{}{"enabled": false, "max_age": 7200},
-		"rate_limit":         map[string]interface{}{"read": map[string]interface{}{"window": 30, "requests": 80}},
-		"hard_lock_duration": 1800,
+		"server": map[string]interface{}{"admin_path": "ops"},
+		"web": map[string]interface{}{
+			"cors": "https://example.com", "hsts": map[string]interface{}{"enabled": false, "max_age_seconds": 7200},
+		},
+		"limit":    map[string]interface{}{"read": map[string]interface{}{"window": 30, "requests": 80}},
+		"security": map[string]interface{}{"account_lockout": map[string]interface{}{"hard_lock_duration": 1800}},
 	})
 	patchRequest.Header.Set("Accept", "application/json")
 	PatchSecuritySettingsAPI(patchResponse, patchRequest)
@@ -64,18 +80,31 @@ func TestSecuritySettingsAPIReadUpdateAndRejectInvalidValues(t *testing.T) {
 		t.Fatalf("patch settings status=%d body=%s", patchResponse.Code, patchResponse.Body.String())
 	}
 	var persisted = map[string]string{}
-	for _, key := range []string{"server.admin_path", "web.cors", "server.hard_lock_duration", "server.rate_limit.read.window", "server.rate_limit.read.requests"} {
+	for _, key := range []string{
+		"server.admin_path", "web.cors", "security.account_lockout.hard_lock_duration", "limit.read.window",
+		"limit.read.requests", "web.hsts.max_age_seconds",
+	} {
 		value, exists, err := config.ReadSetting(key)
 		if err != nil || !exists {
 			t.Fatalf("read persisted setting %q: value=%v exists=%t err=%v", key, value, exists, err)
 		}
 		persisted[key] = fmt.Sprint(value)
 	}
-	if persisted["server.admin_path"] != "ops" || persisted["web.cors"] != "https://example.com" || persisted["server.hard_lock_duration"] != "30m0s" || persisted["server.rate_limit.read.window"] != "30" || persisted["server.rate_limit.read.requests"] != "80" {
+	if persisted["server.admin_path"] != "ops" || persisted["web.cors"] != "https://example.com" || persisted["security.account_lockout.hard_lock_duration"] != "30m0s" || persisted["limit.read.window"] != "30" || persisted["limit.read.requests"] != "80" || persisted["web.hsts.max_age_seconds"] != "7200" {
 		t.Fatalf("persisted settings = %#v", persisted)
 	}
+	for _, key := range []string{"web.headers.clear_site_data_on_logout", "web.headers.clear_site_data_execution_contexts"} {
+		request := httptest.NewRequest(http.MethodPatch, "/api/v1/server/administration/security/settings", strings.NewReader(`{"web":{"headers":{"`+strings.TrimPrefix(key, "web.headers.")+`":false}}}`))
+		request.Header.Set("Accept", "application/json")
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		PatchSecuritySettingsAPI(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("out-of-contract setting %q status=%d body=%s, want 400", key, response.Code, response.Body.String())
+		}
+	}
 
-	for _, body := range []string{"{", `{"unknown":true}`, `{"admin_path":"bad/path"}`, `{"web":{"cors":"https://example.com/path"}}`, `{"hsts":{"max_age":0}}`} {
+	for _, body := range []string{"{", `{"unknown":true}`, `{"server":{"admin_path":"bad/path"}}`, `{"web":{"cors":"https://example.com/path"}}`, `{"web":{"hsts":{"max_age_seconds":-1}}}`} {
 		request := httptest.NewRequest(http.MethodPatch, "/api/v1/server/administration/security/settings", strings.NewReader(body))
 		request.Header.Set("Accept", "application/json")
 		request.Header.Set("Content-Type", "application/json")
@@ -112,6 +141,9 @@ func TestLockedAccountListAndUnlockAPI(t *testing.T) {
 		UnlockAccountAPI(unlockResponse, unlockRequest)
 		if unlockResponse.Code != http.StatusBadRequest {
 			t.Errorf("unlock %v status=%d body=%s", params, unlockResponse.Code, unlockResponse.Body.String())
+		}
+		if !strings.Contains(unlockResponse.Body.String(), `"message": "Validation failed"`) || strings.Contains(unlockResponse.Body.String(), "kind must") || strings.Contains(unlockResponse.Body.String(), "positive integer") {
+			t.Errorf("unlock %v exposed untranslated validation details: %s", params, unlockResponse.Body.String())
 		}
 	}
 

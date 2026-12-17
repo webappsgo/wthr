@@ -104,16 +104,20 @@ func AuditLogger(store *database.Store) func(http.Handler) http.Handler {
 }
 
 // isAdminRoute checks if the path is an admin route, using the configured
-// admin.path (AI.md config-rules.md: admin path is configurable, default
-// "admin") rather than a hardcoded "/server/administration" prefix - matching the
+// server.admin_path (AI.md default "administration") rather than a hardcoded
+// "/server/administration" prefix - matching the
 // resolution pattern already used by auth.go's RestrictAdminToAdminRoutes.
 func isAdminRoute(path string) bool {
 	webPrefix, apiPrefix := adminRoutePrefixes()
-	return strings.HasPrefix(path, webPrefix) || strings.HasPrefix(path, apiPrefix)
+	return hasRoutePrefix(path, webPrefix) || hasRoutePrefix(path, apiPrefix)
+}
+
+func hasRoutePrefix(path, prefix string) bool {
+	return path == prefix || strings.HasPrefix(path, prefix+"/")
 }
 
 // IsAdminFrontendPath reports whether path is a browser admin panel route,
-// /server/{admin_path} or anything beneath it. AI.md PART 14 pins these routes
+// /server/{admin_path} or anything beneath it. AI.md requirements pins these routes
 // to HTML for every client, so they are never converted to formatted text.
 func IsAdminFrontendPath(path string) bool {
 	webPrefix, _ := adminRoutePrefixes()
@@ -128,10 +132,12 @@ func IsAdminFrontendPath(path string) bool {
 // number of characters and report a garbled resource name.
 func adminRoutePrefixes() (webPrefix, apiPrefix string) {
 	webPrefix = "/server/administration"
+	apiVersion := "v1"
 	if cfg, err := config.CurrentConfig(); err == nil && cfg != nil {
 		webPrefix = "/server/" + cfg.GetAdminPath()
+		apiVersion = cfg.GetAPIVersion()
 	}
-	return webPrefix, "/api/v1" + webPrefix
+	return webPrefix, "/api/" + apiVersion + webPrefix
 }
 
 // getActionFromRequest determines the action type from method and path
@@ -162,9 +168,9 @@ func getActionFromRequest(method, path string) string {
 // API prefix is tested first because it contains the web prefix as a suffix.
 func getResourceFromPath(path string) string {
 	webPrefix, apiPrefix := adminRoutePrefixes()
-	if strings.HasPrefix(path, apiPrefix) {
+	if hasRoutePrefix(path, apiPrefix) {
 		path = strings.TrimPrefix(path, apiPrefix)
-	} else if strings.HasPrefix(path, webPrefix) {
+	} else if hasRoutePrefix(path, webPrefix) {
 		path = strings.TrimPrefix(path, webPrefix)
 	}
 

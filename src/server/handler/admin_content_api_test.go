@@ -1,10 +1,12 @@
 package handler
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,10 +15,46 @@ import (
 
 func setupAdminContentConfig(t *testing.T) {
 	t.Helper()
-	t.Setenv("CONFIG_DIR", t.TempDir())
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	previous := config.GetGlobalConfig()
-	config.SetGlobalConfig(config.DefaultAppConfig())
+	loaded, err := config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.SetGlobalConfig(loaded)
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+}
+
+func TestAdminContentFormRefusalsRenderCurrentPage(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		handler http.HandlerFunc
+		target  string
+		form    url.Values
+		want    int
+	}{
+		{"announcements", SaveAnnouncementsForm, "/server/administration/announcements", url.Values{"enabled": {"invalid"}}, http.StatusUnprocessableEntity},
+		{"footer", SaveFooterForm, "/server/administration/footer", url.Values{"html": {strings.Repeat("x", 65537)}}, http.StatusUnprocessableEntity},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setupAdminContentConfig(t)
+			r := httptest.NewRequest(http.MethodPost, test.target, strings.NewReader(test.form.Encode()))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			w := httptest.NewRecorder()
+			defer htmlRenderGuard(t)
+			test.handler(w, r)
+			if w.Code != test.want || w.Header().Get("Location") != "" {
+				t.Fatalf("response=%d location=%q", w.Code, w.Header().Get("Location"))
+			}
+			if !strings.Contains(w.Body.String(), "alert-error") {
+				t.Fatalf("refusal did not render an inline error: %s", w.Body.String())
+			}
+		})
+	}
 }
 
 func adminContentJSONRequest(t *testing.T, method, target string, body any) (*http.Request, *httptest.ResponseRecorder) {
@@ -115,16 +153,18 @@ func TestAdminContentAPIPreviewSanitizesAndValidates(t *testing.T) {
 			}
 			if test.wantText != "" || test.forbidText != "" {
 				var response struct {
-					HTML []byte `json:"html"`
+					Data struct {
+						HTML string `json:"html"`
+					} `json:"data"`
 				}
 				if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 					t.Fatalf("decode preview response: %v", err)
 				}
-				if test.wantText != "" && !bytes.Contains(response.HTML, []byte(test.wantText)) {
-					t.Fatalf("PreviewPage() HTML = %s, want %q", response.HTML, test.wantText)
+				if test.wantText != "" && !strings.Contains(response.Data.HTML, test.wantText) {
+					t.Fatalf("PreviewPage() HTML = %s, want %q", response.Data.HTML, test.wantText)
 				}
-				if test.forbidText != "" && bytes.Contains(response.HTML, []byte(test.forbidText)) {
-					t.Fatalf("PreviewPage() output contains unsafe text %q: %s", test.forbidText, response.HTML)
+				if test.forbidText != "" && strings.Contains(response.Data.HTML, test.forbidText) {
+					t.Fatalf("PreviewPage() output contains unsafe text %q: %s", test.forbidText, response.Data.HTML)
 				}
 			}
 		})
@@ -193,8 +233,11 @@ func TestAdminContentAPIRejectsInvalidContent(t *testing.T) {
 	if err := validatePrivacyPatchKeys(map[string]json.RawMessage{"consent": json.RawMessage(`{"message":"ok"}`)}, ""); err != nil {
 		t.Fatalf("valid privacy patch key rejected: %v", err)
 	}
-	if err := validatePrivacyConfig(config.PrivacyConfig{}); err == nil {
-		t.Fatal("privacy config without essential cookies was accepted")
+	if err := validatePrivacyPatchKeys(map[string]json.RawMessage{"cookies": json.RawMessage(`{"essential":{"enabled":false}}`)}, ""); err == nil {
+		t.Fatal("non-configurable essential cookie category was accepted")
+	}
+	if err := validatePrivacyConfig(config.PrivacyConfig{}); err != nil {
+		t.Fatalf("privacy config with fixed essential category rejected: %v", err)
 	}
 	if !privacyTextTooLong("éé", 1) || privacyTextTooLong("é", 1) {
 		t.Fatal("privacy text length did not count Unicode runes")

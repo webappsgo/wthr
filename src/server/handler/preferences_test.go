@@ -6,11 +6,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/webappsgo/wthr/src/common/i18n"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 // setPreferencesTestRenderer installs a stub RenderHTML so the HTML branch of
@@ -38,6 +42,17 @@ func newPreferencesBrowserRequest(method, target, body string) *http.Request {
 	return req
 }
 
+func setPreferencesTestI18n(t *testing.T) {
+	t.Helper()
+	previous := i18n.GetGlobalI18n()
+	service, err := i18n.NewEmbeddedI18n("en")
+	if err != nil {
+		t.Fatalf("load embedded translations: %v", err)
+	}
+	i18n.SetGlobalI18n(service)
+	t.Cleanup(func() { i18n.SetGlobalI18n(previous) })
+}
+
 func acceptPreferenceCookies(req *http.Request) {
 	req.AddCookie(&http.Cookie{
 		Name:  "cookie_consent",
@@ -59,6 +74,27 @@ func TestShowPreferencesRendersPage(t *testing.T) {
 	}
 	if got := rec.Body.String(); got != "page/preferences.tmpl" {
 		t.Fatalf("ShowPreferences() rendered %q, want %q", got, "page/preferences.tmpl")
+	}
+}
+
+func TestShowPreferencesUsesRegisteredHubPages(t *testing.T) {
+	oldRenderer := middleware.RenderHTML
+	var rendered map[string]interface{}
+	middleware.RenderHTML = func(w http.ResponseWriter, r *http.Request, status int, name string, data map[string]interface{}) {
+		rendered = data
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = oldRenderer })
+	registry := route.NewPageRegistry()
+	if err := registry.Add(route.Route{Method: http.MethodGet, Kind: route.KindPage, Path: "/server/preferences/sync", Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})}, route.PageMetadata{TitleKey: "preferences.sync.title", DescKey: "preferences.sync.description", Order: 10}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewPreferencesHandler(nil)
+	h.SetPageRegistry(registry)
+	h.ShowPreferences(httptest.NewRecorder(), newPreferencesBrowserRequest(http.MethodGet, "/server/preferences", ""))
+	pages, ok := rendered["preferences_pages"].([]map[string]string)
+	if !ok || len(pages) != 1 || pages[0]["Path"] != "/server/preferences/sync" || pages[0]["TitleKey"] != "preferences.sync.title" || pages[0]["DescKey"] != "preferences.sync.description" {
+		t.Fatalf("preferences pages = %#v, want the registered sync page metadata", rendered["preferences_pages"])
 	}
 }
 
@@ -158,6 +194,14 @@ func TestSavePreferencesSetsCookieAndRedirects(t *testing.T) {
 }
 
 func TestSavePreferencesDecliningPreferencesDoesNotWritePreferenceCookies(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(config.DefaultAppConfig())
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	h := NewPreferencesHandler(nil)
 	req := newPreferencesBrowserRequest(http.MethodPost, "/server/preferences", "theme=light&consent_form=1")
 	acceptPreferenceCookies(req)
@@ -169,10 +213,17 @@ func TestSavePreferencesDecliningPreferencesDoesNotWritePreferenceCookies(t *tes
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("SavePreferences() status = %d, want %d", rec.Code, http.StatusSeeOther)
 	}
+	var themeExpired bool
 	for _, cookie := range rec.Result().Cookies() {
-		if cookie.Name == "theme" {
-			t.Fatalf("consent withdrawal changed the existing theme cookie: %#v", cookie)
+		if cookie.Name == "theme" && cookie.MaxAge < 0 {
+			themeExpired = true
 		}
+	}
+	if !themeExpired {
+		t.Fatal("consent withdrawal did not expire the existing preference cookie")
+	}
+	if got := rec.Header().Get("Clear-Site-Data"); got != `"cache", "storage"` {
+		t.Errorf("Clear-Site-Data = %q", got)
 	}
 	consentValue := responseCookieValue(rec, "cookie_consent")
 	consentJSON, err := url.QueryUnescape(consentValue)
@@ -188,6 +239,74 @@ func TestSavePreferencesDecliningPreferencesDoesNotWritePreferenceCookies(t *tes
 	}
 	if got := rec.Header().Get("Location"); !strings.Contains(got, "consent_required=1") {
 		t.Fatalf("Location = %q, want the consent notice query", got)
+	}
+}
+
+func TestSaveConsentDeclineExpiresWithdrawnPreferenceCookies(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(config.DefaultAppConfig())
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	request := newPreferencesBrowserRequest(http.MethodPost, "/server/consent", "choice=decline")
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"essential":true,"preferences":true,"analytics":true}`)})
+	request.AddCookie(&http.Cookie{Name: "theme", Value: "dark"})
+	request.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
+	request.AddCookie(&http.Cookie{Name: "wthr_pref_units", Value: "metric"})
+	response := httptest.NewRecorder()
+	NewPreferencesHandler(nil).SaveConsent(response, request)
+	if got := response.Header().Get("Clear-Site-Data"); got != `"cache", "storage"` {
+		t.Fatalf("Clear-Site-Data = %q", got)
+	}
+	expired := map[string]bool{}
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.MaxAge < 0 {
+			expired[cookie.Name] = true
+		}
+	}
+	for _, name := range []string{"theme", "lang", "wthr_pref_units"} {
+		if !expired[name] {
+			t.Errorf("decline did not expire %s", name)
+		}
+	}
+	if responseCookieValue(response, "cookie_consent") == "" {
+		t.Fatal("decline did not persist the essential consent choice")
+	}
+}
+
+func TestConsentWithdrawalClearsBrowserDataWhenEnabled(t *testing.T) {
+	oldConfig := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(oldConfig) })
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := NewPreferencesHandler(nil)
+	request := newPreferencesBrowserRequest(http.MethodPost, "/server/preferences", "consent_form=1&consent_preferences=on")
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"essential":true,"preferences":true,"analytics":true}`)})
+	response := httptest.NewRecorder()
+	h.SavePreferences(response, request)
+	if got := response.Header().Get("Clear-Site-Data"); got != `"cache", "storage"` {
+		t.Fatalf("Clear-Site-Data = %q, want cache and storage", got)
+	}
+
+	cfg.Web.Headers.ClearSiteDataOnConsentWithdrawal = false
+	config.SetGlobalConfig(cfg)
+	if err := config.WriteSetting("web.headers.clear_site_data_on_consent_withdrawal", false); err != nil {
+		t.Fatal(err)
+	}
+	request = newPreferencesBrowserRequest(http.MethodPost, "/server/preferences", "consent_form=1")
+	request.AddCookie(&http.Cookie{Name: "cookie_consent", Value: url.QueryEscape(`{"essential":true,"preferences":true,"analytics":true}`)})
+	response = httptest.NewRecorder()
+	h.SavePreferences(response, request)
+	if got := response.Header().Get("Clear-Site-Data"); got != "" {
+		t.Fatalf("Clear-Site-Data = %q, want omitted", got)
 	}
 }
 
@@ -213,12 +332,12 @@ func TestSavePreferencesDropsInvalidThemeAndRedirects(t *testing.T) {
 }
 
 func TestPreferenceExportImportRoundTrip(t *testing.T) {
+	setPreferencesTestI18n(t)
 	h := NewPreferencesHandler(nil)
 	exportReq := httptest.NewRequest(http.MethodGet, "/server/preferences/sync", nil)
 	exportReq.Header.Set("Accept", "application/json")
 	exportReq.AddCookie(&http.Cookie{Name: "theme", Value: "light"})
 	exportReq.AddCookie(&http.Cookie{Name: "lang", Value: "fr"})
-	exportReq.AddCookie(&http.Cookie{Name: "wthr_pref_sort", Value: "name"})
 	exportReq.AddCookie(&http.Cookie{Name: "cookie_consent", Value: "accepted"})
 	exportRec := httptest.NewRecorder()
 	h.ExportPreferences(exportRec, exportReq)
@@ -242,7 +361,7 @@ func TestPreferenceExportImportRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(decoded) != "lang=fr&theme=light&wthr_pref_sort=name" {
+	if string(decoded) != "lang=fr&theme=light" {
 		t.Fatalf("canonical code payload = %q", decoded)
 	}
 
@@ -264,12 +383,12 @@ func TestPreferenceExportImportRoundTrip(t *testing.T) {
 	for _, cookie := range importRec.Result().Cookies() {
 		cookies[cookie.Name] = cookie.Value
 	}
-	if cookies["theme"] != "dark" || cookies["lang"] != "fr" || cookies["wthr_pref_sort"] != "name" {
+	if cookies["theme"] != "dark" || cookies["lang"] != "fr" {
 		t.Fatalf("import cookies = %#v", cookies)
 	}
 	for _, cookie := range importRec.Result().Cookies() {
 		if cookie.Name == "theme" {
-			if cookie.Path != "/" || cookie.MaxAge != 31536000 || cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
+			if cookie.Path != "/" || cookie.MaxAge != 31536000 || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
 				t.Fatalf("theme cookie attributes = %#v", cookie)
 			}
 		}
@@ -301,6 +420,7 @@ func TestPreferenceCodeFormsAndWeatherUnits(t *testing.T) {
 }
 
 func TestPreferenceImportAcceptsSupportedCodeForms(t *testing.T) {
+	setPreferencesTestI18n(t)
 	h := NewPreferencesHandler(nil)
 	query := "theme=light&lang=fr"
 	encoded := base64.RawURLEncoding.EncodeToString([]byte(query))
@@ -336,6 +456,7 @@ func TestPreferenceImportAcceptsSupportedCodeForms(t *testing.T) {
 }
 
 func TestPreferenceImportFiltersAndKeepsExistingCookies(t *testing.T) {
+	setPreferencesTestI18n(t)
 	h := NewPreferencesHandler(nil)
 	query := url.Values{
 		"theme": {"light"}, "lang": {"fr"}, "wthr_pref_units": {"imperial"},

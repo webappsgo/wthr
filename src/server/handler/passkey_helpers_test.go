@@ -3,9 +3,11 @@ package handler
 import (
 	"database/sql"
 	"io"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/webappsgo/wthr/src/config"
 	models "github.com/webappsgo/wthr/src/server/model"
 )
 
@@ -36,11 +38,9 @@ func TestBuildWebAuthnFromEnvelope(t *testing.T) {
 		{"whitespace host errors", PasskeyEnvelope{Host: "   "}, true},
 		{"plain host http", PasskeyEnvelope{Host: "example.com"}, false},
 		{"host with port strips port for rpid", PasskeyEnvelope{Host: "example.com:8443", HTTPS: true}, false},
-		// The webauthn library validates RPID as a URI and rejects a bare
-		// IPv6 literal ("::1" after bracket/port stripping) with "not a
-		// valid URI... missing protocol scheme" — a library limitation,
-		// not something buildWebAuthnFromEnvelope itself can fix.
-		{"ipv6 host brackets stripped", PasskeyEnvelope{Host: "[::1]:8080"}, true},
+		// IP literals are invalid relying-party IDs under the current contract.
+		{"ipv4 address is not a relying-party ID", PasskeyEnvelope{Host: "192.0.2.10"}, true},
+		{"ipv6 address is not a relying-party ID", PasskeyEnvelope{Host: "[::1]:8080"}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -58,6 +58,31 @@ func TestBuildWebAuthnFromEnvelope(t *testing.T) {
 				t.Fatalf("expected non-nil webauthn instance")
 			}
 		})
+	}
+}
+
+func TestPasskeyEnvelopeFromRequestUsesResolvedOrigin(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(config.DefaultAppConfig())
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+	t.Setenv("DOMAIN", "example.com")
+
+	r := httptest.NewRequest("GET", "https://example.com:8443/users/security", nil)
+	envelope := passkeyEnvelopeFromRequest(r)
+	if envelope.Host != "example.com:8443" || !envelope.HTTPS {
+		t.Fatalf("resolved passkey envelope = %+v, want HTTPS example.com:8443", envelope)
+	}
+	if passkeyHostnameRequired(r) {
+		t.Fatal("configured hostname incorrectly required TOTP fallback")
+	}
+
+	t.Setenv("DOMAIN", "127.0.0.1")
+	ipRequest := httptest.NewRequest("GET", "http://127.0.0.1:8080/users/security", nil)
+	if !passkeyHostnameRequired(ipRequest) {
+		t.Fatal("IP relying-party URL did not require hostname guidance")
+	}
+	if _, err := buildWebAuthnFromEnvelope(passkeyEnvelopeFromRequest(ipRequest)); err != ErrPasskeyHostnameRequired {
+		t.Fatalf("WebAuthn setup error = %v, want ErrPasskeyHostnameRequired", err)
 	}
 }
 

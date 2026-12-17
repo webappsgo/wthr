@@ -1,4 +1,4 @@
-// Package models provides user models per AI.md PART 10
+// Package models provides user models per AI.md requirements
 package model
 
 import (
@@ -6,8 +6,11 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
@@ -17,17 +20,17 @@ import (
 )
 
 // User represents a user account (stored in users.db)
-// Per AI.md PART 9: Users MUST be in users.db, NOT server.db
-// Per AI.md PART 34: Multi-user support with full profile fields
+// Per AI.md requirements: Users MUST be in users.db, NOT server.db
+// Per AI.md requirements: Multi-user support with full profile fields
 type User struct {
 	ID          int64  `json:"id"`
 	Username    string `json:"username"`
 	DisplayName string `json:"display_name,omitempty"`
 	// Account email - used for security & account recovery
-	// Per AI.md PART 34: Password reset, 2FA recovery, security alerts
+	// Per AI.md requirements: Password reset, 2FA recovery, security alerts
 	Email string `json:"email"`
 	// Notification email - used for non-security communications
-	// Per AI.md PART 34: Newsletters, updates, marketing, general notifications
+	// Per AI.md requirements: Newsletters, updates, marketing, general notifications
 	NotificationEmail string `json:"notification_email,omitempty"`
 	Phone             string `json:"phone,omitempty"`
 	// Never serialize password hash
@@ -41,17 +44,17 @@ type User struct {
 	Role   string `json:"role"`
 	RoleID int64  `json:"-"`
 	// Profile visibility: public or private
-	// Per AI.md PART 34: Private profiles hidden from search/listings/public pages
+	// Per AI.md requirements: Private profiles hidden from search/listings/public pages
 	Visibility       string `json:"visibility"`
 	TwoFactorEnabled bool   `json:"two_factor_enabled"`
 	// Never serialize 2FA secret
 	TwoFactorSecret string `json:"-"`
-	// Avatar settings per AI.md PART 34
+	// Avatar settings per AI.md requirements
 	// AvatarType: gravatar, upload, url
 	AvatarType string `json:"avatar_type,omitempty"`
 	// AvatarURL: URL or path
 	AvatarURL string `json:"avatar_url,omitempty"`
-	// Profile fields per AI.md PART 34
+	// Profile fields per AI.md requirements
 	// Bio: Short biography (max 500 chars)
 	Bio string `json:"bio,omitempty"`
 	// Location: Location (free text)
@@ -71,7 +74,7 @@ type User struct {
 }
 
 // UserSession represents an active user session
-// Per AI.md PART 10: Session-based authentication for users
+// Per AI.md requirements: Session-based authentication for users
 type UserSession struct {
 	ID     int64 `json:"id"`
 	UserID int64 `json:"user_id"`
@@ -173,7 +176,7 @@ func (r *UserPasswordReset) IsUsed() bool {
 }
 
 // UserModel handles user database operations
-// Per AI.md PART 9: All operations MUST use users.db
+// Per AI.md requirements: All operations MUST use users.db
 type UserModel struct {
 	Store  *database.Store
 	testDB *sql.DB
@@ -199,8 +202,11 @@ func (m *UserModel) getDB() *database.Store {
 }
 
 // CreateUserAccount creates a new user account
-// Per AI.md PART 0: Uses Argon2id for password hashing
+// Per AI.md requirements: Uses Argon2id for password hashing
 func (m *UserModel) CreateUserAccount(username, email, password string, role ...string) (*User, error) {
+	if err := ValidatePassword(password); err != nil {
+		return nil, err
+	}
 	// Use the configured default role when no role was supplied.
 	userRole := ""
 	if len(role) > 0 {
@@ -222,7 +228,7 @@ func (m *UserModel) CreateUserAccount(username, email, password string, role ...
 		return nil, fmt.Errorf("resolve user role: %w", err)
 	}
 
-	// Hash password using Argon2id (AI.md PART 0 requirement)
+	// Hash password using Argon2id (AI.md requirements requirement)
 	passwordHash, err := HashPassword(password)
 	if err != nil {
 		return nil, fmt.Errorf("failed to hash password: %w", err)
@@ -232,21 +238,24 @@ func (m *UserModel) CreateUserAccount(username, email, password string, role ...
 	// to CURRENT_TIMESTAMP, which is UTC text on SQLite but a server-zone value on
 	// PostgreSQL/MySQL. Binding the value keeps every writer of these columns in
 	// the one layout parseStoredTimestamp understands.
-	now := time.Now()
+	now := time.Now().UTC()
 
 	var userID int64
 	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
 		// Insert the account and its default preferences as one short transaction.
 		result, err := tx.Exec(`
-			INSERT INTO users (username, email, password_hash, role, role_id, email_verified, is_active, is_banned, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, 0, 1, 0, ?, ?)
-		`, username, email, passwordHash, userRole, roleID, sqlTimestamp(now), sqlTimestamp(now))
+			INSERT INTO users (username, email, password_hash, password_changed_at, role, role_id, email_verified, is_active, is_banned, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, 0, 1, 0, ?, ?)
+		`, username, email, passwordHash, sqlTimestamp(now), userRole, roleID, sqlTimestamp(now), sqlTimestamp(now))
 		if err != nil {
 			return fmt.Errorf("failed to create user: %w", err)
 		}
 		userID, err = result.LastInsertId()
 		if err != nil {
 			return fmt.Errorf("failed to get user ID: %w", err)
+		}
+		if err := RecordPasswordHistory(tx, "user", userID, passwordHash, now); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(`
 			INSERT INTO user_preferences (user_id, theme, temperature_unit, pressure_unit, wind_speed_unit, precipitation_unit, notifications_enabled, email_notifications, created_at, updated_at)
@@ -357,8 +366,8 @@ func (m *UserModel) GetByID(id int64) (*User, error) {
 		       (SELECT secret FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active'), avatar_type, avatar_url, bio,
 		       location, website, timezone, created_at, updated_at,
 		       last_login_at, last_login_ip,
-		       COALESCE((SELECT date_format FROM user_preferences WHERE user_id = users.id), 'YYYY-MM-DD'),
-		       COALESCE((SELECT time_format FROM user_preferences WHERE user_id = users.id), '24h')
+	       COALESCE((SELECT date_format FROM user_preferences WHERE user_id = users.id), 'auto'),
+	       COALESCE((SELECT time_format FROM user_preferences WHERE user_id = users.id), 'auto')
 		FROM users
 		WHERE id = ?
 	`, id).Scan(
@@ -708,25 +717,38 @@ func (m *UserModel) UpdateUserProfile(id int64, username, email string, role ...
 }
 
 // UpdatePassword updates a user's password using Argon2id
-// Per AI.md PART 0: MUST use Argon2id for password hashing
+// Per AI.md requirements: MUST use Argon2id for password hashing
 func (m *UserModel) UpdatePassword(id int64, newPassword string) error {
-	// Hash with Argon2id (AI.md PART 0 requirement)
-	passwordHash, err := HashPassword(newPassword)
-	if err != nil {
-		return fmt.Errorf("failed to hash password: %w", err)
+	if id <= 0 {
+		return errors.New("invalid user ID")
 	}
-
-	_, err = database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		UPDATE users
-		SET password_hash = ?, updated_at = ?
-		WHERE id = ?
-	`, passwordHash, sqlTimestamp(time.Now()), id)
-
-	if err != nil {
-		return fmt.Errorf("failed to update password: %w", err)
-	}
-
-	return nil
+	now := time.Now().UTC()
+	return database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
+		var currentHash sql.NullString
+		if err := tx.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, id).Scan(&currentHash); err != nil {
+			return fmt.Errorf("load user password: %w", err)
+		}
+		oldHash := ""
+		if currentHash.Valid {
+			oldHash = currentHash.String
+		}
+		if err := ValidateNewPasswordTx(tx, "user", id, newPassword, oldHash); err != nil {
+			return err
+		}
+		passwordHash, err := HashPassword(newPassword)
+		if err != nil {
+			return fmt.Errorf("failed to hash password: %w", err)
+		}
+		result, err := tx.Exec(`UPDATE users SET password_hash = ?, password_changed_at = ?, must_change_password = 0, updated_at = ? WHERE id = ?`, passwordHash, sqlTimestamp(now), sqlTimestamp(now), id)
+		if err != nil {
+			return fmt.Errorf("failed to update password: %w", err)
+		}
+		changed, err := result.RowsAffected()
+		if err != nil || changed != 1 {
+			return errors.New("user account not found")
+		}
+		return RecordPasswordHistory(tx, "user", id, passwordHash, now)
+	})
 }
 
 // UpdateLastLogin updates the last login timestamp and IP.
@@ -815,7 +837,7 @@ func (m *UserModel) DeleteUserAccount(id int64) error {
 }
 
 // VerifyCredentials verifies username/password and returns user if valid
-// Per AI.md PART 0: Uses Argon2id for password verification
+// Per AI.md requirements: Uses Argon2id for password verification
 func (m *UserModel) VerifyCredentials(username, password string) (*User, error) {
 	// Get user by username or email
 	user, err := m.GetByUsername(username)
@@ -855,7 +877,7 @@ func (m *UserModel) VerifyCredentials(username, password string) (*User, error) 
 
 // Enable2FA enables two-factor authentication for a user. The TOTP secret is
 // encrypted at rest with AES-256-GCM under server.security.encryption_key
-// per AI.md PART 11 ("Data protection matrix") before it is persisted.
+// per AI.md requirements ("Data protection matrix") before it is persisted.
 func (m *UserModel) Enable2FA(id int64, secret string) error {
 	encryptedSecret, err := encryptTwoFactorSecret(secret)
 	if err != nil {
@@ -971,16 +993,29 @@ func (m *UserModel) CountByRole(role string) (int, error) {
 	return count, err
 }
 
-// GetByIdentifier finds user by username or email
+// GetByIdentifier resolves an all-digit value as a user ID, a value containing
+// @ as an email, and every other value as a username.
 func (m *UserModel) GetByIdentifier(identifier string) (*User, error) {
-	// Try username first
-	user, err := m.GetByUsername(identifier)
-	if err == nil {
-		return user, nil
+	if identifier != "" {
+		isUserID := true
+		for _, char := range identifier {
+			if char < '0' || char > '9' {
+				isUserID = false
+				break
+			}
+		}
+		if isUserID {
+			id, err := strconv.ParseInt(identifier, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("invalid user id: %w", err)
+			}
+			return m.GetByID(id)
+		}
 	}
-
-	// Try email
-	return m.GetByEmail(identifier)
+	if strings.Contains(identifier, "@") {
+		return m.GetByEmail(identifier)
+	}
+	return m.GetByUsername(identifier)
 }
 
 // CheckPassword verifies a user's password
@@ -1023,7 +1058,7 @@ func hashUserToken(rawToken string) string {
 }
 
 // UserSessionModel handles user session operations
-// Per AI.md PART 10: Session-based authentication required
+// Per AI.md requirements: Session-based authentication required
 type UserSessionModel struct {
 	Store  *database.Store
 	testDB *sql.DB
@@ -1737,10 +1772,11 @@ func (m *UserActivityLogModel) DeleteOldActivities(days int) error {
 	return nil
 }
 
-// UserInvite represents a user registration invite per AI.md PART 33
+// UserInvite represents a user registration invite per AI.md requirements
 type UserInvite struct {
 	ID        int64      `json:"id"`
-	Token     string     `json:"token"`
+	Token     string     `json:"-"`
+	Kind      string     `json:"kind"`
 	Username  string     `json:"username"`
 	Email     string     `json:"email"`
 	Role      string     `json:"role"`
@@ -1750,17 +1786,125 @@ type UserInvite struct {
 	MaxUses   int        `json:"max_uses"`
 	UseCount  int        `json:"use_count"`
 	UsedAt    *time.Time `json:"used_at,omitempty"`
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 }
 
-// UserInviteModel handles user invite operations per AI.md PART 33
+// CompleteInvite atomically consumes a one-use invitation and creates its
+// account. The returned verification token is populated only when verification
+// is required; callers deliver it after the transaction commits.
+func (m *UserInviteModel) CompleteInvite(token, email, password string, requireVerification bool) (*User, *UserEmailVerification, error) {
+	token = strings.TrimSpace(token)
+	email = utils.NormalizeEmail(email)
+	if token == "" {
+		return nil, nil, fmt.Errorf("invalid invite")
+	}
+	if err := utils.ValidateEmailWithBlocklist(email); err != nil {
+		return nil, nil, err
+	}
+	if err := ValidatePassword(password); err != nil {
+		return nil, nil, err
+	}
+	if err := m.ensureInviteSchema(); err != nil {
+		return nil, nil, err
+	}
+	invite, err := m.GetByToken(token)
+	if err != nil || invite == nil || invite.Username == "" || invite.ExpiresAt.IsZero() || !time.Now().Before(invite.ExpiresAt) || invite.UsedAt != nil || invite.RevokedAt != nil || invite.UseCount >= invite.MaxUses {
+		return nil, nil, fmt.Errorf("invalid invite")
+	}
+	username := utils.NormalizeUsername(invite.Username)
+	if err := utils.ValidateUsername(username); err != nil {
+		return nil, nil, err
+	}
+	passwordHash, err := HashPassword(password)
+	if err != nil {
+		return nil, nil, fmt.Errorf("hash account password: %w", err)
+	}
+	role, err := NormalizeRoleName(invite.Role)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid invited role: %w", err)
+	}
+	roleID, err := (&RoleModel{Store: m.getDB()}).IDByName(role)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve invited role: %w", err)
+	}
+	var verification *UserEmailVerification
+	if requireVerification {
+		rawToken, tokenErr := GenerateSecureToken(32)
+		if tokenErr != nil {
+			return nil, nil, fmt.Errorf("generate email verification token: %w", tokenErr)
+		}
+		now := time.Now().UTC()
+		verification = &UserEmailVerification{UserType: "user", Token: rawToken, Email: email, Purpose: "account", CreatedAt: now, ExpiresAt: now.Add(config.EmailVerificationTTL())}
+	}
+
+	var userID int64
+	now := time.Now().UTC()
+	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
+		var storedExpiry interface{}
+		var usedAt sql.NullString
+		var revokedAt sql.NullString
+		var uses, maxUses int
+		if err := tx.QueryRow(`SELECT expires_at, used_at, use_count, max_uses, revoked_at FROM invites WHERE kind = 'user' AND code_hash = ?`, HashAPIToken(token)).Scan(&storedExpiry, &usedAt, &uses, &maxUses, &revokedAt); err != nil {
+			if err == sql.ErrNoRows {
+				return fmt.Errorf("invalid invite")
+			}
+			return fmt.Errorf("load invite for completion: %w", err)
+		}
+		expires, ok := parseStoredTimestamp(storedExpiry)
+		if !ok || !now.Before(expires) || usedAt.Valid || revokedAt.Valid || maxUses <= 0 || uses >= maxUses {
+			return fmt.Errorf("invalid invite")
+		}
+		result, err := tx.Exec(`INSERT INTO users (username, email, password_hash, password_changed_at, account_status, role, role_id, email_verified, is_active, is_banned, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
+			username, email, passwordHash, dbtime.FormatSQLTimestamp(now), map[bool]string{true: "pending_verification", false: "active"}[requireVerification], role, roleID, !requireVerification, dbtime.FormatSQLTimestamp(now), dbtime.FormatSQLTimestamp(now))
+		if err != nil {
+			return fmt.Errorf("create invited account: %w", err)
+		}
+		userID, err = result.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("get invited account id: %w", err)
+		}
+		if err := RecordPasswordHistory(tx, "user", userID, passwordHash, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO user_preferences (user_id, theme, temperature_unit, pressure_unit, wind_speed_unit, precipitation_unit, notifications_enabled, email_notifications, created_at, updated_at) VALUES (?, 'auto', 'celsius', 'hPa', 'kmh', 'mm', 1, 1, ?, ?)`, userID, dbtime.FormatSQLTimestamp(now), dbtime.FormatSQLTimestamp(now)); err != nil {
+			return fmt.Errorf("create invited account preferences: %w", err)
+		}
+		updated, err := tx.Exec(`UPDATE invites SET used_by = ?, used_at = ?, use_count = use_count + 1, status = CASE WHEN max_uses > 0 AND use_count + 1 >= max_uses THEN 'used' ELSE status END WHERE kind = 'user' AND code_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND use_count < max_uses`, userID, dbtime.FormatSQLTimestamp(now), HashAPIToken(token))
+		if err != nil {
+			return fmt.Errorf("consume invite: %w", err)
+		}
+		rows, err := updated.RowsAffected()
+		if err != nil || rows != 1 {
+			return fmt.Errorf("invalid invite")
+		}
+		if verification != nil {
+			verification.UserID = userID
+			verification.ID = 0
+			_, err = tx.Exec(`INSERT INTO email_verifications (token_hash, user_type, user_id, email, purpose, created_at, expires_at, token) VALUES (?, 'user', ?, ?, 'account', ?, ?, ?)`, HashAPIToken(verification.Token), userID, email, dbtime.FormatSQLTimestamp(verification.CreatedAt), dbtime.FormatSQLTimestamp(verification.ExpiresAt), HashAPIToken(verification.Token))
+			if err != nil {
+				return fmt.Errorf("create email verification: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	user, err := (&UserModel{Store: m.getDB()}).GetByID(userID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load invited account: %w", err)
+	}
+	return user, verification, nil
+}
+
+// UserInviteModel handles user invite operations per AI.md requirements
 type UserInviteModel struct {
 	Store  *database.Store
 	testDB *sql.DB
 }
 
-// getDB returns the users.db handle this model was constructed with. The only
-// table UserInviteModel touches (user_invites) is declared in
-// database.UsersSchema, so the injected handle is the correct database for
+// getDB returns the users.db handle this model was constructed with. The
+// shared invites table is created by database.UsersSchema, so the injected handle is the correct database for
 // every query below.
 // Fallback: when the injected handle is nil (unit tests, or construction
 // before the global dual DB is wired) the process-global users handle is used
@@ -1798,12 +1942,44 @@ func (m *UserInviteModel) ensureInviteSchema() error {
 				return fmt.Errorf("failed to add user_invites.role: %w", err)
 			}
 		}
+		hasRevokedAt, err := database.ColumnExistsTx(tx, store, "user_invites", "revoked_at")
+		if err != nil {
+			return fmt.Errorf("failed to inspect user_invites.revoked_at schema: %w", err)
+		}
+		if !hasRevokedAt {
+			if _, err := tx.Exec(`ALTER TABLE user_invites ADD COLUMN revoked_at DATETIME`); err != nil {
+				return fmt.Errorf("failed to add user_invites.revoked_at: %w", err)
+			}
+		}
 		return nil
 	})
 }
 
 // CreateInvite creates a new user invite
 func (m *UserInviteModel) CreateInvite(username, email, role string, expiresInDays int) (*UserInvite, error) {
+	if expiresInDays <= 0 {
+		return nil, fmt.Errorf("invite expiration must be greater than zero")
+	}
+	return m.CreateInviteUntil(username, role, time.Now().UTC().Add(time.Duration(expiresInDays)*24*time.Hour))
+}
+
+// CreateInviteUntil creates a username-bound, single-use invite expiring at
+// the supplied absolute time. The legacy email argument is intentionally not
+// stored or used; the invitee supplies their own account email at acceptance.
+func (m *UserInviteModel) CreateInviteUntil(username, role string, expiresAt time.Time) (*UserInvite, error) {
+	return m.createInviteUntil(username, role, expiresAt, 0)
+}
+
+// CreateAdminInviteUntil creates an administrator-owned, username-bound,
+// single-use invite in the shared invite history table.
+func (m *UserInviteModel) CreateAdminInviteUntil(username, role string, expiresAt time.Time, adminID int64) (*UserInvite, error) {
+	if adminID <= 0 {
+		return nil, fmt.Errorf("invalid invite creator")
+	}
+	return m.createInviteUntil(username, role, expiresAt, adminID)
+}
+
+func (m *UserInviteModel) createInviteUntil(username, role string, expiresAt time.Time, adminID int64) (*UserInvite, error) {
 	if err := m.ensureInviteSchema(); err != nil {
 		return nil, err
 	}
@@ -1814,24 +1990,35 @@ func (m *UserInviteModel) CreateInvite(username, email, role string, expiresInDa
 		return nil, fmt.Errorf("failed to generate token: %w", err)
 	}
 
-	if expiresInDays <= 0 {
-		return nil, fmt.Errorf("invite expiration must be greater than zero")
+	username = utils.NormalizeUsername(username)
+	if err := utils.ValidateUsername(username); err != nil {
+		return nil, err
+	}
+	if !expiresAt.After(time.Now()) {
+		return nil, fmt.Errorf("invite expiration must be in the future")
 	}
 
 	if role == "" {
 		role = "user"
 	}
+	role, err = NormalizeRoleName(role)
+	if err != nil {
+		return nil, fmt.Errorf("invalid invite role: %w", err)
+	}
+	if _, err := (&RoleModel{Store: m.getDB()}).IDByName(role); err != nil {
+		return nil, fmt.Errorf("unknown invite role: %w", err)
+	}
 
-	expiresAt := time.Now().Add(time.Duration(expiresInDays) * 24 * time.Hour)
+	expiresAt = expiresAt.UTC()
 
 	tokenHash := HashAPIToken(token)
 
 	// See UserSessionModel.CreateSession for why expires_at must be bound
 	// as SQLite's own canonical text format rather than a raw time.Time.
 	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		INSERT INTO user_invites (code, email, invited_by, created_at, expires_at, used_by, used_at, max_uses, use_count, username, role)
-		VALUES (?, ?, NULL, ?, ?, NULL, NULL, 1, 0, ?, ?)
-	`, tokenHash, email, sqlTimestamp(time.Now()), sqlTimestamp(expiresAt), username, role)
+		INSERT INTO invites (kind, code_hash, username, role, max_uses, use_count, status, expires_at, created_by, created_at)
+		VALUES ('user', ?, ?, ?, 1, 0, 'active', ?, NULLIF(?, 0), ?)
+	`, tokenHash, username, role, sqlTimestamp(expiresAt), adminID, sqlTimestamp(time.Now().UTC()))
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create invite: %w", err)
@@ -1845,10 +2032,11 @@ func (m *UserInviteModel) CreateInvite(username, email, role string, expiresInDa
 	return &UserInvite{
 		ID:        id,
 		Token:     token,
+		Kind:      "user",
 		Username:  username,
-		Email:     email,
+		Email:     "",
 		Role:      role,
-		CreatedBy: 0,
+		CreatedBy: adminID,
 		CreatedAt: time.Now(),
 		ExpiresAt: expiresAt,
 		MaxUses:   1,
@@ -1870,11 +2058,12 @@ func (m *UserInviteModel) GetByToken(token string) (*UserInvite, error) {
 	var storedCreatedAt interface{}
 	var storedExpiresAt interface{}
 	var storedUsedAt interface{}
+	var storedRevokedAt interface{}
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, code, COALESCE(username, ''), COALESCE(email, ''), COALESCE(role, 'user'), invited_by, created_at, expires_at, max_uses, use_count, used_at
-		FROM user_invites
-		WHERE code = ?
+		SELECT id, code_hash, COALESCE(username, ''), '', COALESCE(role, 'user'), COALESCE(created_by, 0), created_at, expires_at, max_uses, use_count, used_at, revoked_at
+		FROM invites
+		WHERE kind = 'user' AND code_hash = ?
 	`, HashAPIToken(token)).Scan(
 		&invite.ID,
 		&invite.Token,
@@ -1887,6 +2076,7 @@ func (m *UserInviteModel) GetByToken(token string) (*UserInvite, error) {
 		&invite.MaxUses,
 		&invite.UseCount,
 		&storedUsedAt,
+		&storedRevokedAt,
 	)
 
 	if err != nil {
@@ -1895,6 +2085,7 @@ func (m *UserInviteModel) GetByToken(token string) (*UserInvite, error) {
 		}
 		return nil, fmt.Errorf("failed to get invite: %w", err)
 	}
+	invite.Kind = "user"
 
 	if parsed, ok := parseStoredTimestamp(storedCreatedAt); ok {
 		invite.CreatedAt = parsed
@@ -1904,6 +2095,9 @@ func (m *UserInviteModel) GetByToken(token string) (*UserInvite, error) {
 	}
 	if parsed, ok := parseStoredTimestamp(storedUsedAt); ok {
 		invite.UsedAt = &parsed
+	}
+	if parsed, ok := parseStoredTimestamp(storedRevokedAt); ok {
+		invite.RevokedAt = &parsed
 	}
 	if createdBy.Valid {
 		invite.CreatedBy = createdBy.Int64
@@ -1926,11 +2120,12 @@ func (m *UserInviteModel) GetByID(id int64) (*UserInvite, error) {
 	var storedCreatedAt interface{}
 	var storedExpiresAt interface{}
 	var storedUsedAt interface{}
+	var storedRevokedAt interface{}
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, code, COALESCE(username, ''), COALESCE(email, ''), COALESCE(role, 'user'), invited_by, created_at, expires_at, max_uses, use_count, used_at
-		FROM user_invites
-		WHERE id = ?
+		SELECT id, code_hash, COALESCE(username, ''), '', COALESCE(role, 'user'), COALESCE(created_by, 0), created_at, expires_at, max_uses, use_count, used_at, revoked_at
+		FROM invites
+		WHERE id = ? AND kind = 'user'
 	`, id).Scan(
 		&invite.ID,
 		&invite.Token,
@@ -1943,6 +2138,7 @@ func (m *UserInviteModel) GetByID(id int64) (*UserInvite, error) {
 		&invite.MaxUses,
 		&invite.UseCount,
 		&storedUsedAt,
+		&storedRevokedAt,
 	)
 
 	if err != nil {
@@ -1951,6 +2147,7 @@ func (m *UserInviteModel) GetByID(id int64) (*UserInvite, error) {
 		}
 		return nil, fmt.Errorf("failed to get invite: %w", err)
 	}
+	invite.Kind = "user"
 
 	if parsed, ok := parseStoredTimestamp(storedCreatedAt); ok {
 		invite.CreatedAt = parsed
@@ -1960,6 +2157,9 @@ func (m *UserInviteModel) GetByID(id int64) (*UserInvite, error) {
 	}
 	if parsed, ok := parseStoredTimestamp(storedUsedAt); ok {
 		invite.UsedAt = &parsed
+	}
+	if parsed, ok := parseStoredTimestamp(storedRevokedAt); ok {
+		invite.RevokedAt = &parsed
 	}
 	if createdBy.Valid {
 		invite.CreatedBy = createdBy.Int64
@@ -1980,10 +2180,13 @@ func (m *UserInviteModel) VerifyInvite(token string) (*UserInvite, error) {
 	if time.Now().After(invite.ExpiresAt) {
 		return nil, fmt.Errorf("invite token has expired")
 	}
+	if invite.RevokedAt != nil {
+		return nil, fmt.Errorf("invalid invite token")
+	}
 	if invite.UsedAt != nil {
 		return nil, fmt.Errorf("invite token has already been used")
 	}
-	if invite.MaxUses > 0 && invite.UseCount >= invite.MaxUses {
+	if invite.MaxUses != 1 || invite.UseCount >= 1 {
 		return nil, fmt.Errorf("invite token has already been used")
 	}
 
@@ -1996,41 +2199,56 @@ func (m *UserInviteModel) MarkUsed(token string, usedBy int64) error {
 		return err
 	}
 
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
-		UPDATE user_invites
-		SET used_by = ?, used_at = ?, use_count = use_count + 1
-		WHERE code = ?
+	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
+		UPDATE invites
+		SET used_by = ?, used_at = ?, use_count = use_count + 1, status = 'used'
+		WHERE kind = 'user' AND code_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND use_count < 1 AND max_uses = 1
 	`, usedBy, sqlTimestamp(time.Now()), HashAPIToken(token))
 
 	if err != nil {
 		return fmt.Errorf("failed to mark invite used: %w", err)
 	}
+	if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+		return fmt.Errorf("invite is no longer available")
+	}
 
 	return nil
 }
 
-// DeleteExpiredInvites removes expired invites
+// DeleteExpiredInvites marks expired rows while retaining invite history.
 func (m *UserInviteModel) DeleteExpiredInvites() error {
 	if err := m.ensureInviteSchema(); err != nil {
 		return err
 	}
-
-	// Used rows are removed by a plain SQL predicate; the expiry test runs in Go
-	// against a UTC cutoff so mixed layouts and SQLite-only datetime() are both
-	// out of the picture.
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutBulk, `
-		DELETE FROM user_invites
-		WHERE used_at IS NOT NULL
-	`)
-
+	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect,
+		`SELECT id, expires_at FROM invites WHERE kind = 'user' AND status = 'active'`)
 	if err != nil {
-		return fmt.Errorf("failed to delete expired invites: %w", err)
+		return fmt.Errorf("failed to query invite expirations: %w", err)
 	}
-
-	if _, err := deleteRowsWithTimestampBefore(m.getDB(), "user_invites", "id", "expires_at", time.Now().UTC(), false); err != nil {
-		return fmt.Errorf("failed to delete expired invites: %w", err)
+	var expiredIDs []int64
+	now := time.Now().UTC()
+	for rows.Next() {
+		var id int64
+		var storedExpiry interface{}
+		if err := rows.Scan(&id, &storedExpiry); err != nil {
+			closeRows(rows)
+			return fmt.Errorf("failed to scan invite expiry: %w", err)
+		}
+		if expiresAt, ok := parseStoredTimestamp(storedExpiry); ok && !expiresAt.After(now) {
+			expiredIDs = append(expiredIDs, id)
+		}
 	}
-
+	if err := rows.Err(); err != nil {
+		closeRows(rows)
+		return fmt.Errorf("failed to read invite expirations: %w", err)
+	}
+	closeRows(rows)
+	for _, id := range expiredIDs {
+		if _, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite,
+			`UPDATE invites SET status = 'expired' WHERE id = ? AND kind = 'user' AND status = 'active'`, id); err != nil {
+			return fmt.Errorf("failed to mark invite expired: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -2039,10 +2257,13 @@ func (m *UserInviteModel) ListInvites() ([]UserInvite, error) {
 	if err := m.ensureInviteSchema(); err != nil {
 		return nil, err
 	}
+	if err := m.DeleteExpiredInvites(); err != nil {
+		return nil, err
+	}
 
 	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutComplexSelect, `
-		SELECT id, code, COALESCE(username, ''), COALESCE(email, ''), COALESCE(role, 'user'), invited_by, created_at, expires_at, max_uses, use_count, used_at
-		FROM user_invites
+		SELECT id, COALESCE(username, ''), '', COALESCE(role, 'user'), COALESCE(created_by, 0), created_at, expires_at, max_uses, use_count, used_at, revoked_at
+		FROM invites WHERE kind = 'user'
 		ORDER BY created_at DESC
 	`)
 
@@ -2063,10 +2284,10 @@ func (m *UserInviteModel) ListInvites() ([]UserInvite, error) {
 		var storedCreatedAt interface{}
 		var storedExpiresAt interface{}
 		var storedUsedAt interface{}
+		var storedRevokedAt interface{}
 
 		err := rows.Scan(
 			&invite.ID,
-			&invite.Token,
 			&invite.Username,
 			&invite.Email,
 			&invite.Role,
@@ -2076,10 +2297,12 @@ func (m *UserInviteModel) ListInvites() ([]UserInvite, error) {
 			&invite.MaxUses,
 			&invite.UseCount,
 			&storedUsedAt,
+			&storedRevokedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan invite: %w", err)
 		}
+		invite.Kind = "user"
 
 		if parsed, ok := parseStoredTimestamp(storedCreatedAt); ok {
 			invite.CreatedAt = parsed
@@ -2089,6 +2312,9 @@ func (m *UserInviteModel) ListInvites() ([]UserInvite, error) {
 		}
 		if parsed, ok := parseStoredTimestamp(storedUsedAt); ok {
 			invite.UsedAt = &parsed
+		}
+		if parsed, ok := parseStoredTimestamp(storedRevokedAt); ok {
+			invite.RevokedAt = &parsed
 		}
 		if createdBy.Valid {
 			invite.CreatedBy = createdBy.Int64
@@ -2110,7 +2336,7 @@ func (m *UserInviteModel) GetPendingInvites() ([]UserInvite, error) {
 	now := time.Now()
 	pending := make([]UserInvite, 0, len(invites))
 	for _, invite := range invites {
-		if invite.UsedAt == nil && invite.ExpiresAt.After(now) && (invite.MaxUses == 0 || invite.UseCount < invite.MaxUses) {
+		if invite.UsedAt == nil && invite.RevokedAt == nil && invite.ExpiresAt.After(now) && (invite.MaxUses == 0 || invite.UseCount < invite.MaxUses) {
 			pending = append(pending, invite)
 		}
 	}
@@ -2118,16 +2344,22 @@ func (m *UserInviteModel) GetPendingInvites() ([]UserInvite, error) {
 	return pending, nil
 }
 
-// DeleteInvite removes an invite by identifier.
-func (m *UserInviteModel) DeleteInvite(id int64) error {
+// RevokeInvite disables an invite while preserving its audit row.
+func (m *UserInviteModel) RevokeInvite(id int64) error {
 	if err := m.ensureInviteSchema(); err != nil {
 		return err
 	}
 
-	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `DELETE FROM user_invites WHERE id = ?`, id)
+	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `UPDATE invites SET revoked_at = ?, status = 'revoked' WHERE id = ? AND kind = 'user' AND revoked_at IS NULL AND used_at IS NULL`, sqlTimestamp(time.Now().UTC()), id)
 	if err != nil {
-		return fmt.Errorf("failed to delete invite: %w", err)
+		return fmt.Errorf("failed to revoke invite: %w", err)
 	}
-
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to count revoked invites: %w", err)
+	}
+	if rows == 0 {
+		return sql.ErrNoRows
+	}
 	return nil
 }

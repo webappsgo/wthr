@@ -1,15 +1,20 @@
 package handler
 
 import (
+	"context"
+	"encoding/csv"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -21,6 +26,12 @@ func newLogsTestRequest(method, target string) (*http.Request, *httptest.Respons
 	return r, w
 }
 
+func chiRouteParam(r *http.Request, key, value string) *http.Request {
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add(key, value)
+	return r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+}
+
 func writeLogFile(t *testing.T, dir, name, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0644); err != nil {
@@ -29,81 +40,110 @@ func writeLogFile(t *testing.T, dir, name, content string) {
 }
 
 func TestLogsHandler_GetLogs(t *testing.T) {
-	tests := []struct {
-		name       string
-		content    string
-		tail       string
-		wantCount  int
-		wantStatus int
-	}{
-		{
-			name:       "no log file returns empty",
-			content:    "",
-			tail:       "",
-			wantCount:  0,
-			wantStatus: 200,
-		},
-		{
-			name:       "default tail returns all short lines",
-			content:    "[2025-12-13 10:30:45] [INFO] [server] started\n[2025-12-13 10:30:46] [ERROR] [db] failed\n",
-			tail:       "",
-			wantCount:  2,
-			wantStatus: 200,
-		},
-		{
-			name:       "tail=all returns everything",
-			content:    "[2025-12-13 10:30:45] [INFO] [server] one\n[2025-12-13 10:30:46] [INFO] [server] two\n",
-			tail:       "all",
-			wantCount:  2,
-			wantStatus: 200,
-		},
-		{
-			name:       "tail=1 limits to last line",
-			content:    "[2025-12-13 10:30:45] [INFO] [server] one\n[2025-12-13 10:30:46] [INFO] [server] two\n",
-			tail:       "1",
-			wantCount:  1,
-			wantStatus: 200,
-		},
-		{
-			name:       "invalid tail falls back to default 250",
-			content:    "[2025-12-13 10:30:45] [INFO] [server] one\n",
-			tail:       "notanumber",
-			wantCount:  1,
-			wantStatus: 200,
-		},
+	dir := t.TempDir()
+	writeLogFile(t, dir, "server.log", "2025-12-13T10:30:45Z [INFO] [server] first\n2025-12-13T10:30:46Z [ERROR] [db] password=hidden\n2025-12-13T10:30:47Z [INFO] [server] newest\n")
+	h := NewLogsHandler(dir)
+	r, w := newLogsTestRequest(http.MethodGet, "/logs/server?limit=2")
+	r = chiRouteParam(r, "type", "server")
+	h.GetLogs(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
 	}
+	var resp struct {
+		Data struct {
+			Entries    []route.AdminLogEntry `json:"entries"`
+			NextCursor *string               `json:"next_cursor"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(resp.Data.Entries) != 2 || resp.Data.Entries[0].Message != "newest" || resp.Data.NextCursor == nil {
+		t.Fatalf("unexpected first page: %+v", resp)
+	}
+	if strings.Contains(resp.Data.Entries[1].Message, "hidden") {
+		t.Fatalf("secret was not redacted: %+v", resp.Data.Entries[1])
+	}
+	r, w = newLogsTestRequest(http.MethodGet, "/logs/server?limit=2&cursor="+*resp.Data.NextCursor)
+	r = chiRouteParam(r, "type", "server")
+	h.GetLogs(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("second page status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal second page: %v", err)
+	}
+	if len(resp.Data.Entries) != 1 || resp.Data.Entries[0].Message != "first" || resp.Data.NextCursor != nil {
+		t.Fatalf("unexpected second page: %+v", resp)
+	}
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if tt.content != "" || tt.name == "default tail returns all short lines" {
-				writeLogFile(t, dir, "wthr.log", tt.content)
-			} else if tt.name != "no log file returns empty" {
-				writeLogFile(t, dir, "wthr.log", tt.content)
-			}
-			h := NewLogsHandler(dir)
+func TestLogsHandler_ListLogFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeLogFile(t, dir, "server.log", "entry\n")
+	writeLogFile(t, dir, "notes.txt", "ignored\n")
+	r, w := newLogsTestRequest(http.MethodGet, "/logs")
+	NewLogsHandler(dir).ListLogFiles(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var response struct {
+		Data route.AdminLogsResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(response.Data.Files) != 1 || response.Data.Files[0].Type != "server" {
+		t.Fatalf("files = %+v", response.Data.Files)
+	}
+}
 
-			target := "/logs"
-			if tt.tail != "" {
-				target += "?tail=" + tt.tail
-			}
-			r, w := newLogsTestRequest("GET", target)
-			h.GetLogs(w, r)
+func TestLogsHandler_GetLogsRejectsInvalidFilters(t *testing.T) {
+	dir := t.TempDir()
+	writeLogFile(t, dir, "server.log", "2025-12-13T10:30:45Z [INFO] [server] ready\n")
+	for _, target := range []string{"/logs/server?limit=501", "/logs/server?since=2025-12-13T10:30:45-05:00", "/logs/server?cursor=%%%"} {
+		r, w := newLogsTestRequest(http.MethodGet, target)
+		r = chiRouteParam(r, "type", "server")
+		NewLogsHandler(dir).GetLogs(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want %d", target, w.Code, http.StatusBadRequest)
+		}
+	}
+}
 
-			if w.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d", w.Code, tt.wantStatus)
+func TestLogViewerRedactsStructuredCredentials(t *testing.T) {
+	for _, input := range []string{
+		`{"password":"json-secret"}`,
+		`Authorization: Bearer bearer-secret`,
+		`token=plain-secret`,
+	} {
+		got := redactLogLine(input)
+		for _, secret := range []string{"json-secret", "bearer-secret", "plain-secret"} {
+			if strings.Contains(got, secret) {
+				t.Errorf("redacted %q still contains %q", got, secret)
 			}
-			var resp struct {
-				Logs  []LogEntry `json:"logs"`
-				Count int        `json:"count"`
-			}
-			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-				t.Fatalf("unmarshal: %v", err)
-			}
-			if resp.Count != tt.wantCount {
-				t.Fatalf("count = %d, want %d", resp.Count, tt.wantCount)
-			}
-		})
+		}
+	}
+}
+
+func TestAuditEventMaskingCoversNestedSecretsEmailsAndTokenIDs(t *testing.T) {
+	event := service.AuditEvent{
+		Actor:   service.Actor{ID: "alice@example.test", UserAgent: "client alice@example.test"},
+		Target:  &service.Target{Type: "token", ID: "token_1234567890"},
+		Details: map[string]interface{}{"items": []interface{}{map[string]interface{}{"password": "secret-value"}}, "token_id": "token_abcdefghijk"},
+	}
+	maskAuditEvent(&event)
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sensitive := range []string{"alice@example.test", "secret-value", "token_1234567890", "token_abcdefghijk"} {
+		if strings.Contains(string(encoded), sensitive) {
+			t.Errorf("masked audit event contains %q: %s", sensitive, encoded)
+		}
+	}
+	if !strings.Contains(string(encoded), "token_ab...") {
+		t.Errorf("token ID was not partially masked: %s", encoded)
 	}
 }
 
@@ -150,7 +190,8 @@ func TestLogsHandler_ParseLine(t *testing.T) {
 func TestLogsHandler_DownloadLogs(t *testing.T) {
 	t.Run("missing file returns 404", func(t *testing.T) {
 		h := NewLogsHandler(t.TempDir())
-		r, w := newLogsTestRequest("GET", "/logs/download")
+		r, w := newLogsTestRequest("GET", "/logs/server/download")
+		r = chiRouteParam(r, "type", "server")
 		h.DownloadLogs(w, r)
 		if w.Code != 404 {
 			t.Fatalf("status = %d, want 404", w.Code)
@@ -159,9 +200,10 @@ func TestLogsHandler_DownloadLogs(t *testing.T) {
 
 	t.Run("existing file downloads", func(t *testing.T) {
 		dir := t.TempDir()
-		writeLogFile(t, dir, "wthr.log", "hello world\n")
+		writeLogFile(t, dir, "server.log", "hello world\n")
 		h := NewLogsHandler(dir)
-		r, w := newLogsTestRequest("GET", "/logs/download")
+		r, w := newLogsTestRequest("GET", "/logs/server/download")
+		r = chiRouteParam(r, "type", "server")
 		h.DownloadLogs(w, r)
 		if w.Code != 200 {
 			t.Fatalf("status = %d, want 200", w.Code)
@@ -178,7 +220,7 @@ func TestLogsHandler_DownloadLogs(t *testing.T) {
 func TestLogsHandler_ClearLogs(t *testing.T) {
 	t.Run("truncates existing file", func(t *testing.T) {
 		dir := t.TempDir()
-		writeLogFile(t, dir, "wthr.log", "some content\n")
+		writeLogFile(t, dir, "server.log", "some content\n")
 		h := NewLogsHandler(dir)
 		r, w := newLogsTestRequest("POST", "/logs/clear")
 		h.ClearLogs(w, r)
@@ -213,7 +255,7 @@ func TestLogsHandler_GetLogStats(t *testing.T) {
 		"[2025-12-13 10:00:03] [ERROR] [db] e\n" +
 		"[2025-12-13 10:00:04] [FATAL] [server] f\n" +
 		"[2025-12-13 10:00:05] [INFO] [server] i2\n"
-	writeLogFile(t, dir, "wthr.log", content)
+	writeLogFile(t, dir, "server.log", content)
 	h := NewLogsHandler(dir)
 
 	r, w := newLogsTestRequest("GET", "/logs/stats")
@@ -222,10 +264,13 @@ func TestLogsHandler_GetLogStats(t *testing.T) {
 		t.Fatalf("status = %d, want 200", w.Code)
 	}
 
-	var stats map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
+	var response struct {
+		Data map[string]interface{} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
+	stats := response.Data
 	if stats["total"].(float64) != 6 {
 		t.Errorf("total = %v, want 6", stats["total"])
 	}
@@ -246,7 +291,7 @@ func TestLogsHandler_GetLogStats(t *testing.T) {
 func TestLogsHandler_RotateLogs(t *testing.T) {
 	t.Run("archives and truncates", func(t *testing.T) {
 		dir := t.TempDir()
-		writeLogFile(t, dir, "wthr.log", "log content\n")
+		writeLogFile(t, dir, "server.log", "log content\n")
 		h := NewLogsHandler(dir)
 
 		r, w := newLogsTestRequest("POST", "/logs/rotate")
@@ -269,7 +314,7 @@ func TestLogsHandler_RotateLogs(t *testing.T) {
 		}
 		found := false
 		for _, e := range entries {
-			if filepath.Ext(e.Name()) == ".log" && e.Name() != "wthr.log" {
+			if filepath.Ext(e.Name()) == ".log" && e.Name() != "server.log" {
 				found = true
 			}
 		}
@@ -290,7 +335,7 @@ func TestLogsHandler_RotateLogs(t *testing.T) {
 
 func TestLogsHandler_ListArchivedLogs(t *testing.T) {
 	dir := t.TempDir()
-	writeLogFile(t, dir, "wthr.log", "current\n")
+	writeLogFile(t, dir, "server.log", "current\n")
 	writeLogFile(t, dir, "weather_2025-01-01_00-00-00.log", "archived\n")
 	writeLogFile(t, dir, "audit.log", "not an archive\n")
 	h := NewLogsHandler(dir)
@@ -302,16 +347,18 @@ func TestLogsHandler_ListArchivedLogs(t *testing.T) {
 	}
 
 	var resp struct {
-		Archives []map[string]interface{} `json:"archives"`
+		Data struct {
+			Archives []map[string]interface{} `json:"archives"`
+		} `json:"data"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if len(resp.Archives) != 1 {
-		t.Fatalf("archives count = %d, want 1", len(resp.Archives))
+	if len(resp.Data.Archives) != 1 {
+		t.Fatalf("archives count = %d, want 1", len(resp.Data.Archives))
 	}
-	if resp.Archives[0]["name"] != "weather_2025-01-01_00-00-00.log" {
-		t.Errorf("archive name = %v", resp.Archives[0]["name"])
+	if resp.Data.Archives[0]["name"] != "weather_2025-01-01_00-00-00.log" {
+		t.Errorf("archive name = %v", resp.Data.Archives[0]["name"])
 	}
 }
 
@@ -358,6 +405,20 @@ func sampleAuditEvents(now time.Time) []service.AuditEvent {
 			Actor:  service.Actor{Type: "admin", ID: "alice", IP: "1.2.3.4"},
 			Result: "success",
 		},
+	}
+}
+
+func TestFilterAuditEventsSearchesTargetForIP(t *testing.T) {
+	now := time.Now().UTC().AddDate(0, 0, -45)
+	events := []service.AuditEvent{{
+		ID: "1", Time: now, Event: "security.ip_blocked", Category: "security",
+		Actor:  service.Actor{Type: "admin", ID: "alice"},
+		Target: &service.Target{Type: "ip", ID: "203.0.113.9"},
+	}}
+	r := httptest.NewRequest(http.MethodGet, "/server/admin/logs/audit?q=203.0.113.9", nil)
+	filtered := filterAuditEvents(events, r)
+	if len(filtered) != 1 || filtered[0].ID != "1" {
+		t.Fatalf("q filter returned %#v, want the matching IP target", filtered)
 	}
 }
 
@@ -615,7 +676,7 @@ func TestLogsHandler_GetAuditStats(t *testing.T) {
 
 func TestLogsPageFilteringAndLogTypeDeletion(t *testing.T) {
 	dir := t.TempDir()
-	writeLogFile(t, dir, "wthr.log", "[2025-12-13 10:30:45] [ERROR] [server] failed request\n[2025-12-13 10:30:46] [WARN] [worker] retrying request\n")
+	writeLogFile(t, dir, "server.log", "2025-12-13T10:30:45Z [ERROR] [server] failed request\n2025-12-13T10:30:46Z [WARN] [worker] retrying request\n")
 	h := NewLogsHandler(dir)
 	previousRenderer := middleware.RenderHTML
 	var rendered map[string]interface{}
@@ -628,10 +689,16 @@ func TestLogsPageFilteringAndLogTypeDeletion(t *testing.T) {
 	}
 	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
 
-	request, response := newLogsTestRequest(http.MethodGet, "/server/administration/logs?level=error&source=server&q=failed")
+	request, response := newLogsTestRequest(http.MethodGet, "/server/administration/logs/server?q=failed")
+	request = setURLParam(request, "type", "server")
 	h.ShowLogsPage(response, request)
-	if response.Code != http.StatusOK || rendered["filtered"] != 1 || rendered["errors"] != 1 || rendered["warnings"] != 0 {
+	entries, ok := rendered["entries"].([]logPageEntry)
+	if response.Code != http.StatusOK || !ok || len(entries) != 1 || entries[0].Message != "failed request" {
 		t.Fatalf("page status=%d data=%#v", response.Code, rendered)
+	}
+	refresh := response.Header().Get("Refresh")
+	if !strings.Contains(refresh, "q=failed") || strings.Contains(refresh, "cursor=") {
+		t.Fatalf("refresh header does not preserve filters on the first page: %q", refresh)
 	}
 
 	writeLogFile(t, dir, "application.log", "preserve this line\n")
@@ -657,6 +724,54 @@ func TestLogsPageFilteringAndLogTypeDeletion(t *testing.T) {
 	}
 }
 
+func TestAuditPageRendersFilteredEventsAndMaskedExports(t *testing.T) {
+	dir := t.TempDir()
+	h := NewLogsHandler(dir)
+	event := service.AuditEvent{
+		ID: "01JHZQ8M3K5N7P9R2T4V6W8X0Y", Time: time.Date(2025, 1, 15, 10, 30, 0, 0, time.UTC),
+		Event: "admin.login", Category: "authentication", Severity: "info", Result: "success",
+		Actor:   service.Actor{Type: "admin", ID: "alice@example.test", IP: "192.0.2.5"},
+		Details: map[string]interface{}{"password": "hidden-secret", "email": "alice@example.test", "safe": "ok"},
+	}
+	line, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLogFile(t, dir, h.auditFile, string(line)+"\n")
+	previousRenderer := middleware.RenderHTML
+	var rendered map[string]interface{}
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, template string, data map[string]interface{}) {
+		if template != "admin/logs.tmpl" {
+			t.Errorf("template = %q", template)
+		}
+		rendered = data
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+	r, w := newLogsTestRequest(http.MethodGet, "/server/administration/logs/audit?date=all")
+	h.ShowAuditPage(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	rows, ok := rendered["entries"].([]service.AuditEvent)
+	if !ok || len(rows) != 1 {
+		t.Fatalf("entries = %#v", rendered["entries"])
+	}
+	if rows[0].Actor.ID == "alice@example.test" || rows[0].Details["password"] != "[redacted]" {
+		t.Fatalf("sensitive fields were not masked: %+v", rows[0])
+	}
+	r, w = newLogsTestRequest(http.MethodGet, "/server/administration/logs/audit?date=all&export=json&range=full")
+	h.ShowAuditPage(w, r)
+	if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Disposition"), "audit-logs.json") {
+		t.Fatalf("export status=%d disposition=%q", w.Code, w.Header().Get("Content-Disposition"))
+	}
+	for _, secret := range []string{"hidden-secret", "alice@example.test"} {
+		if strings.Contains(w.Body.String(), secret) {
+			t.Errorf("export contains unmasked value %q", secret)
+		}
+	}
+}
+
 func TestWriteSSEEvent(t *testing.T) {
 	response := httptest.NewRecorder()
 	if err := writeSSEEvent(response, "update", map[string]string{"status": "ready"}); err != nil {
@@ -667,5 +782,30 @@ func TestWriteSSEEvent(t *testing.T) {
 	}
 	if err := writeSSEEvent(httptest.NewRecorder(), "update", make(chan int)); err == nil {
 		t.Fatal("expected unsupported event data to fail JSON encoding")
+	}
+}
+
+func TestAuditCSVExportNeutralizesSpreadsheetFormulas(t *testing.T) {
+	logs := NewLogsHandler(t.TempDir())
+	event := service.AuditEvent{
+		Time:   time.Date(2025, 1, 15, 10, 30, 0, 0, time.UTC),
+		Event:  "=HYPERLINK(\"https://example.invalid\")",
+		Actor:  service.Actor{Type: "user", ID: "@SUM(1,1)", IP: " +1+1"},
+		Result: "success",
+	}
+	response := httptest.NewRecorder()
+	logs.exportAuditEvents(response, httptest.NewRequest(http.MethodGet, "/?format=csv", nil), []service.AuditEvent{event}, "csv")
+	rows, err := csv.NewReader(strings.NewReader(response.Body.String())).ReadAll()
+	if err != nil {
+		t.Fatalf("parse csv export: %v", err)
+	}
+	if got, want := rows[1][1], "'=HYPERLINK(\"https://example.invalid\")"; got != want {
+		t.Errorf("event cell = %q, want %q", got, want)
+	}
+	if got, want := rows[1][2], "user @********"; got != want {
+		t.Errorf("actor cell = %q, want %q", got, want)
+	}
+	if got, want := rows[1][4], "' +1+1"; got != want {
+		t.Errorf("IP cell = %q, want %q", got, want)
 	}
 }

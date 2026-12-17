@@ -12,7 +12,7 @@ import (
 )
 
 // HTTPClient wraps the HTTP client with config
-// Per AI.md PART 33: Supports cluster failover
+// Per AI.md requirements: Supports cluster failover
 type HTTPClient struct {
 	CLIConfig     *CLIConfig
 	HTTPClient    *http.Client
@@ -42,19 +42,19 @@ func NewHTTPClient(config *CLIConfig) *HTTPClient {
 }
 
 // UserAgent returns the User-Agent string
-// Per AI.md PART 36: User-Agent uses hardcoded project name
+// Per AI.md requirements: User-Agent uses hardcoded project name
 func UserAgent() string {
 	return fmt.Sprintf("%s-cli/%s", projectName, Version)
 }
 
 // GetResource performs a GET request with cluster failover
-// Per AI.md PART 33: Try primary, then cluster nodes on failure
+// Per AI.md requirements: Try primary, then cluster nodes on failure
 func (c *HTTPClient) GetResource(path string) (*http.Response, error) {
 	return c.doWithFailover("GET", path, nil)
 }
 
 // doWithFailover performs a request with automatic cluster failover
-// Per AI.md PART 33: Silent failover to cluster nodes
+// Per AI.md requirements: Silent failover to cluster nodes
 func (c *HTTPClient) doWithFailover(method, path string, body []byte) (*http.Response, error) {
 	servers := c.CLIConfig.GetAllServers()
 	if len(servers) == 0 {
@@ -109,7 +109,7 @@ func (c *HTTPClient) doWithFailover(method, path string, body []byte) (*http.Res
 }
 
 // Post performs a POST request with JSON body and cluster failover
-// Per AI.md PART 33: Try primary, then cluster nodes on failure
+// Per AI.md requirements: Try primary, then cluster nodes on failure
 func (c *HTTPClient) Post(path string, body interface{}) (*http.Response, error) {
 	jsonBody, err := json.Marshal(body)
 	if err != nil {
@@ -176,7 +176,7 @@ func responseOwnerToken(body []byte) string {
 }
 
 // setHeaders sets common headers on requests
-// Per AI.md PART 36: Include User-Agent and auth token
+// Per AI.md requirements: Include User-Agent and auth token
 func (c *HTTPClient) setHeaders(req *http.Request) {
 	req.Header.Set("User-Agent", UserAgent())
 	req.Header.Set("Accept", "application/json")
@@ -186,7 +186,7 @@ func (c *HTTPClient) setHeaders(req *http.Request) {
 	}
 
 	// Add user context header if specified
-	// Per AI.md PART 36: --user flag translates to X-User-Context header
+	// Per AI.md requirements: --user flag translates to X-User-Context header
 	if c.CLIConfig.User != "" {
 		req.Header.Set("X-User-Context", c.CLIConfig.User)
 	}

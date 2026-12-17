@@ -410,7 +410,7 @@ func (s *NotificationService) shouldSendNotification(display model.NotificationD
 }
 
 // ShouldSendEmail determines if an email should be sent based on notification decision logic
-// Per TEMPLATE.md Part 25: Email vs WebUI notification decision logic
+// Per AI.md requirements: Email vs WebUI notification decision logic
 func (s *NotificationService) ShouldSendEmail(userID int, eventType string, severity string, smtpConfigured bool) bool {
 	// SMTP not configured = NO email
 	if !smtpConfigured {

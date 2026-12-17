@@ -1,15 +1,11 @@
-{{template "head" .}}
-{{template "header" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-
-<main id="main-content" class="site-main">
   <div class="container container-md stack">
-    <header class="page-header"><h1 class="page-title">{{t .server.Lang "about.heading"}}</h1></header>
+    <header class="page-header"><h1 class="page-title">{{t .server.Lang "about.heading"}}</h1><p class="page-lead">{{.server.Title}}{{if .server.Tagline}} — {{.server.Tagline}}{{end}}</p></header>
 
     <section class="section-card stack" aria-labelledby="about-card-8">
         <h2 class="text-muted" id="about-card-8">{{t .server.Lang "about.what_is_heading"}}</h2>
-        <p>{{t .server.Lang "about.what_is_description"}}</p>
+        <p>{{.server.Description}}</p>
         <p class="text-muted mt-1">{{t .server.Lang "about.free_apis_note"}}</p>
     </section>
 
@@ -21,7 +17,7 @@
         </div>
         <div class="stat-box">
             <div class="stat-box-label">{{t .server.Lang "admin.system.build_date_label"}}</div>
-            <div class="stat-box-value">{{.server.BuildDate}}</div>
+            <div class="stat-box-value">{{call $.formatBuildDatetime .server.BuildDate}}</div>
         </div>
         <div class="stat-box">
             <div class="stat-box-label">{{t .server.Lang "admin.system.mode_label"}}</div>
@@ -47,6 +43,11 @@
         </ul>
     </section>
 
+    <section class="section-card stack" aria-labelledby="about-attribution-heading">
+        <h2 class="text-muted" id="about-attribution-heading">{{t .server.Lang "about.attribution_heading"}}</h2>
+        <p><a href="https://db-ip.com/">IP Geolocation by DB-IP</a></p>
+    </section>
+
     <section class="section-card stack" aria-labelledby="about-card-5">
         <h2 class="text-muted" id="about-card-5">{{t .server.Lang "about.data_sources_heading"}}</h2>
         <ul class="feature-list">
@@ -57,10 +58,6 @@
             <li>🌙 <strong>{{t .server.Lang "about.datasource_moon_title"}}</strong> {{t .server.Lang "about.datasource_moon_desc"}}</li>
             <li>📍 <strong>{{t .server.Lang "about.datasource_geo_title"}}</strong> {{t .server.Lang "about.datasource_geo_desc"}}</li>
         </ul>
-        <div class="text-muted">
-            <h3>{{t .server.Lang "about.attribution_heading"}}</h3>
-            <p><a href="https://db-ip.com/">IP Geolocation by DB-IP</a></p>
-        </div>
     </section>
 
     <section class="section-card stack" aria-labelledby="about-card-4">
@@ -75,41 +72,16 @@
         </ul>
     </section>
 
-    {{if .server.Tor.Enabled}}
-    <section class="section-card stack" aria-labelledby="about-card-3">
-        <h2 class="text-muted" id="about-card-3">🧅 {{t .server.Lang "about.tor_heading"}}</h2>
-        <p>{{t .server.Lang "about.tor_description"}}</p>
-        <div class="code-wrapper">
-            <code class="mobile-code onion-address">{{.server.Tor.OnionAddress}}</code>
-            <button type="button" class="copy-btn" data-js-copy data-copy="{{.server.Tor.OnionAddress}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "admin.tor.copy_action"}}</button>
-        </div>
-        <p class="text-muted"><small>{{t .server.Lang "about.tor_browser_note"}}</small></p>
-    </section>
-    {{end}}
-
-    {{if and .server.I2P.Enabled .server.I2P.Running .server.I2P.Address}}
-    <section class="section-card stack" aria-labelledby="about-card-2">
-        <h2 class="text-muted" id="about-card-2">🔗 {{t .server.Lang "about.i2p_heading"}}</h2>
-        <p>{{t .server.Lang "about.i2p_description"}}</p>
-        <div class="code-wrapper">
-            <code class="mobile-code i2p-address">{{.server.I2P.Address}}</code>
-            <button class="copy-btn" type="button" data-js-copy data-copy="{{.server.I2P.Address}}" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "admin.tor.copy_action"}}</button>
-        </div>
-        <p class="text-muted"><small>{{t .server.Lang "about.i2p_router_note"}}</small></p>
-        <p class="text-muted"><small>{{t .server.Lang "about.i2p_help_link_text"}} <a href="/server/help#i2p-access" class="text-muted">{{t .server.Lang "about.i2p_help_link_label"}}</a></small></p>
-    </section>
-    {{end}}
-
     <section class="section-card stack" aria-labelledby="about-card-1">
         <h2 class="text-muted" id="about-card-1">{{t .server.Lang "about.links_heading"}}</h2>
         <div class="cluster gap-4">
             <a href="https://github.com/{{.server.GitOrg}}/{{.server.GitRepo}}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">
                 {{t .server.Lang "about.github_repository"}}
             </a>
-            <a href="/docs" class="btn btn-secondary">
+            <a href="{{path "/docs"}}" class="btn btn-secondary">
                 {{t .server.Lang "about.api_documentation"}}
             </a>
-            <a href="/server/help" class="btn btn-secondary">
+            <a href="{{path "/server/help"}}" class="btn btn-secondary">
                 {{t .server.Lang "about.help_support"}}
             </a>
         </div>
@@ -121,8 +93,5 @@
     </section>
     {{end}}
   </div>
-</main>
 
-{{template "nav-panel" .}}
-
-{{template "footer" .}}
+{{end}}

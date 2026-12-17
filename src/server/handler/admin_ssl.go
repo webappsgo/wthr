@@ -1,7 +1,8 @@
 package handler
 
 import (
-	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"log"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/webappsgo/wthr/src/common/i18n"
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 )
 
@@ -22,11 +25,11 @@ func failDNSCheck(w http.ResponseWriter, r *http.Request, _ error) {
 }
 
 type SSLHandler struct {
-	certsDir  string
-	leService *service.LetsEncryptService
-	db        *database.Store
-	// Runtime-detected HTTPS address (e.g., "localhost:443" or "0.0.0.0:443")
-	httpsAddr string
+	certsDir              string
+	leService             *service.LetsEncryptService
+	db                    *database.Store
+	renewalFailedNotifier func(string, string, time.Time, time.Time) error
+	certificateInfoSource func() *x509.Certificate
 	// challengeSink answers TLS-ALPN-01 validation on the running HTTPS listener
 	challengeSink service.ChallengeCertSink
 	// onCertificateChange makes the listener serve a certificate that was just obtained or renewed
@@ -34,17 +37,64 @@ type SSLHandler struct {
 	leMu                sync.Mutex
 }
 
-// NewSSLHandler creates a new SSL handler
-// httpsAddr should be the local HTTPS address to check certificates (e.g., "127.0.0.1:443")
+// ShowAdminPage renders the SSL settings for requests and refused form actions.
+func (h *SSLHandler) ShowAdminPage(w http.ResponseWriter, r *http.Request) {
+	h.renderAdminPage(w, r, http.StatusOK, TakeFlash(w, r))
+}
+
+func (h *SSLHandler) renderAdminPage(w http.ResponseWriter, r *http.Request, status int, flash *Flash) {
+	cfg := config.GetGlobalConfig()
+	if cfg == nil {
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
+		return
+	}
+	sslConfig := cfg.Server.SSL.LetsEncrypt
+	middleware.RenderHTML(w, r, status, "admin/admin_ssl.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"title":                 "SSL/TLS Management - Admin",
+		"page":                  "ssl",
+		"breadcrumb":            "SSL/TLS",
+		"flash":                 flash,
+		"dns_provider":          sslConfig.DNSProvider,
+		"dns_providers":         service.DNSProviderNames(),
+		"dns_credential_names":  DNSCredentialVariableNames(),
+		"ssl_enabled":           cfg.Server.SSL.Enabled,
+		"letsencrypt_enabled":   sslConfig.Enabled,
+		"letsencrypt_email":     sslConfig.Email,
+		"letsencrypt_challenge": sslConfig.Challenge,
+		"ssl_domains":           strings.Join(sslConfig.Domains, "\n"),
+	}))
+}
+
+func (h *SSLHandler) refuseForm(w http.ResponseWriter, r *http.Request, status int, messageKey string) {
+	h.renderAdminPage(w, r, status, &Flash{Kind: "error", Key: messageKey})
+}
+
+// SetRenewalFailedNotifier connects force-renewal failures to the event delivery system.
+func (h *SSLHandler) SetRenewalFailedNotifier(notifier func(string, string, time.Time, time.Time) error) {
+	h.renewalFailedNotifier = notifier
+}
+
+func (h *SSLHandler) notifyRenewalFailed(domain, errorClass string, expiresAt time.Time) {
+	if h.renewalFailedNotifier == nil {
+		return
+	}
+	nextRetry := service.NextRenewalCheck(time.Now())
+	if err := h.renewalFailedNotifier(domain, errorClass, expiresAt.UTC(), nextRetry.UTC()); err != nil {
+		log.Printf("WARNING: ssl_renewal_failed event delivery failed: %s", errorClass)
+	}
+}
+
+// NewSSLHandler creates a new SSL handler.
 func NewSSLHandler(certsDir string, db *database.Store, httpsAddr string) *SSLHandler {
-	if httpsAddr == "" {
-		httpsAddr = "127.0.0.1:443" // Default for local cert checking
-	}
 	return &SSLHandler{
-		certsDir:  certsDir,
-		db:        db,
-		httpsAddr: httpsAddr,
+		certsDir: certsDir,
+		db:       db,
 	}
+}
+
+// SetCertificateInfoSource supplies the certificate already loaded by the HTTPS listener.
+func (h *SSLHandler) SetCertificateInfoSource(source func() *x509.Certificate) {
+	h.certificateInfoSource = source
 }
 
 func saveLetsEncryptSettings(email, challengeType string, staging bool) error {
@@ -106,10 +156,24 @@ func (h *SSLHandler) InitLetsEncrypt(email string, staging bool) error {
 
 func (h *SSLHandler) initConfiguredLetsEncrypt() error {
 	cfg := config.GetGlobalConfig()
-	if cfg == nil || strings.TrimSpace(cfg.Server.SSL.LetsEncrypt.Email) == "" {
+	if cfg == nil {
 		return fmt.Errorf("%s", sslSystemMessage("errors.admin.ssl.contact_email_not_configured"))
 	}
-	return h.InitLetsEncrypt(cfg.Server.SSL.LetsEncrypt.Email, cfg.Server.SSL.LetsEncrypt.Staging)
+	email := configuredLetsEncryptEmail(cfg)
+	if email == "" {
+		return fmt.Errorf("%s", sslSystemMessage("errors.admin.ssl.contact_email_not_configured"))
+	}
+	return h.InitLetsEncrypt(email, cfg.Server.SSL.LetsEncrypt.Staging)
+}
+
+func configuredLetsEncryptEmail(cfg *config.AppConfig) string {
+	if cfg == nil {
+		return ""
+	}
+	if email := strings.TrimSpace(cfg.Server.SSL.LetsEncrypt.Email); email != "" {
+		return email
+	}
+	return strings.TrimSpace(cfg.Server.Contact.Admin.Email)
 }
 
 type CertificateInfo struct {
@@ -158,7 +222,7 @@ func (h *SSLHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // ObtainCertificate obtains a new Let's Encrypt certificate
-// AI.md PART 15: Full Let's Encrypt integration with all 3 challenge types
+// AI.md requirements: Full Let's Encrypt integration with all 3 challenge types
 func (h *SSLHandler) ObtainCertificate(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Domain   string   `json:"domain" binding:"required"`
@@ -172,7 +236,7 @@ func (h *SSLHandler) ObtainCertificate(w http.ResponseWriter, r *http.Request) {
 
 	if wantsFormSubmission(r) {
 		if err := r.ParseForm(); err != nil {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_obtained_successfully", "errors.admin.ssl.failed_to_obtain_certificate", err)
+			h.refuseForm(w, r, http.StatusBadRequest, "errors.admin.ssl.invalid_challenge_type")
 			return
 		}
 		request.Domain = strings.TrimSpace(r.PostForm.Get("domain"))
@@ -181,7 +245,7 @@ func (h *SSLHandler) ObtainCertificate(w http.ResponseWriter, r *http.Request) {
 		request.ChallengeType = strings.TrimSpace(r.PostForm.Get("challengeType"))
 		request.Staging = r.PostForm.Get("staging") == "true"
 		if request.Domain == "" || request.Email == "" || !isSSLChallengeType(request.ChallengeType) {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_obtained_successfully", "errors.admin.ssl.invalid_challenge_type", fmt.Errorf("domain, email and valid challenge type are required"))
+			h.refuseForm(w, r, http.StatusBadRequest, "errors.admin.ssl.invalid_challenge_type")
 			return
 		}
 	} else if !DecodeAndValidate(w, r, &request) {
@@ -196,7 +260,7 @@ func (h *SSLHandler) ObtainCertificate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validChallenges[request.ChallengeType] {
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_obtained_successfully", "errors.admin.ssl.invalid_challenge_type", fmt.Errorf("invalid challenge type"))
+			h.refuseForm(w, r, http.StatusBadRequest, "errors.admin.ssl.invalid_challenge_type")
 			return
 		}
 		BadRequest(w, r, Translate(r, "errors.admin.ssl.invalid_challenge_type"), map[string]interface{}{
@@ -208,7 +272,7 @@ func (h *SSLHandler) ObtainCertificate(w http.ResponseWriter, r *http.Request) {
 	if err := saveLetsEncryptSettings(request.Email, request.ChallengeType, request.Staging); err != nil {
 		log.Printf("ERROR: %s", sslSystemMessage("log.ssl.settings_save_failed"))
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_obtained_successfully", "errors.admin.ssl.failed_to_initialize_lets_encrypt_service", err)
+			h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.failed_to_initialize_lets_encrypt_service")
 			return
 		}
 		InternalError(w, r, Translate(r, "errors.admin.ssl.failed_to_initialize_lets_encrypt_service"))
@@ -220,7 +284,7 @@ func (h *SSLHandler) ObtainCertificate(w http.ResponseWriter, r *http.Request) {
 		if err := h.InitLetsEncrypt(request.Email, request.Staging); err != nil {
 			log.Printf("ssl init error: %v", err)
 			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_obtained_successfully", "errors.admin.ssl.failed_to_initialize_lets_encrypt_service", err)
+				h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.failed_to_initialize_lets_encrypt_service")
 				return
 			}
 			InternalError(w, r, Translate(r, "errors.admin.ssl.failed_to_initialize_lets_encrypt_service"))
@@ -230,7 +294,7 @@ func (h *SSLHandler) ObtainCertificate(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.applyDNSSolver(request.ChallengeType); err != nil {
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_obtained_successfully", "errors.admin.ssl.failed_to_obtain_certificate", err)
+			h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.failed_to_obtain_certificate")
 			return
 		}
 		failDNSCheck(w, r, err)
@@ -243,7 +307,7 @@ func (h *SSLHandler) ObtainCertificate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Printf("ssl obtain cert error: %v", err)
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_obtained_successfully", "errors.admin.ssl.failed_to_obtain_certificate", err)
+			h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.failed_to_obtain_certificate")
 			return
 		}
 		InternalError(w, r, Translate(r, "errors.admin.ssl.failed_to_obtain_certificate"))
@@ -268,104 +332,105 @@ func (h *SSLHandler) ObtainCertificate(w http.ResponseWriter, r *http.Request) {
 }
 
 // RenewCertificate renews an existing certificate
-// AI.md PART 15: Auto-renewal support
+// AI.md requirements: Auto-renewal support
 func (h *SSLHandler) RenewCertificate(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		Domain        string `json:"domain" binding:"required"`
-		ChallengeType string `json:"challengeType" binding:"required"`
-		// Force renewal even if not needed
-		Force bool `json:"force"`
-	}
-
-	if wantsFormSubmission(r) {
+	isForm := wantsFormSubmission(r)
+	if isForm {
 		if err := r.ParseForm(); err != nil {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_renewed_successfully", "errors.admin.ssl.failed_to_renew_certificate", err)
+			h.refuseForm(w, r, http.StatusBadRequest, "errors.admin.ssl.failed_to_renew_certificate")
 			return
 		}
-		request.Domain = strings.TrimSpace(r.PostForm.Get("domain"))
-		request.ChallengeType = strings.TrimSpace(r.PostForm.Get("challengeType"))
-		request.Force = r.PostForm.Get("force") == "true"
-		if request.Domain == "" || !isSSLChallengeType(request.ChallengeType) {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_renewed_successfully", "errors.admin.ssl.invalid_challenge_type", fmt.Errorf("domain and valid challenge type are required"))
+	}
+	cfg := config.GetGlobalConfig()
+	if cfg == nil {
+		if isForm {
+			h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.failed_to_initialize_lets_encrypt_service")
 			return
 		}
-	} else if !DecodeAndValidate(w, r, &request) {
+		RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.admin.ssl.failed_to_initialize_lets_encrypt_service"))
 		return
 	}
-
-	// Check if Let's Encrypt service is initialized
+	certInfo, infoErr := h.getCertificateInfo()
+	source := "none"
+	if infoErr == nil {
+		source = sslCertificateSource(h, cfg, certInfo)
+	}
+	if source != "app" || infoErr != nil || len(certInfo.DNSNames) == 0 {
+		if isForm {
+			h.refuseForm(w, r, http.StatusConflict, "errors.admin.ssl.failed_to_renew_certificate")
+			return
+		}
+		RespondError(w, r, http.StatusConflict, ErrConflict, Translate(r, "errors.admin.ssl.failed_to_renew_certificate"), map[string]interface{}{"certificate_source": source})
+		return
+	}
+	domain := certInfo.DNSNames[0]
+	challenge := cfg.Server.SSL.LetsEncrypt.Challenge
+	if !isSSLChallengeType(challenge) {
+		challenge = "http-01"
+	}
 	if h.leService == nil {
 		if err := h.initConfiguredLetsEncrypt(); err != nil {
-			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_renewed_successfully", "errors.admin.ssl.failed_to_initialize_lets_encrypt_service", err)
+			h.notifyRenewalFailed(domain, "ACME_INITIALIZATION_FAILED", certInfo.NotAfter)
+			if isForm {
+				h.refuseForm(w, r, http.StatusBadGateway, "errors.admin.ssl.failed_to_initialize_lets_encrypt_service")
 				return
 			}
-			InternalError(w, r, Translate(r, "errors.admin.ssl.failed_to_initialize_lets_encrypt_service"))
+			RespondError(w, r, http.StatusBadGateway, "RENEWAL_FAILED", Translate(r, "errors.admin.ssl.failed_to_renew_certificate"), map[string]interface{}{"class": "ACME_INITIALIZATION_FAILED"})
 			return
 		}
 	}
-
-	// Check if renewal is needed
-	if !request.Force {
-		needsRenewal, daysRemaining, err := h.leService.CheckRenewal(request.Domain)
-		if err != nil {
-			log.Printf("ssl check renewal error: %v", err)
-			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_renewed_successfully", "errors.admin.ssl.failed_to_check_renewal_status", err)
-				return
-			}
-			InternalError(w, r, Translate(r, "errors.admin.ssl.failed_to_check_renewal_status"))
+	if err := h.applyDNSSolver(challenge); err != nil {
+		h.recordSSLAttempt(err)
+		h.notifyRenewalFailed(domain, "DNS_PROVIDER_INVALID", certInfo.NotAfter)
+		if isForm {
+			h.refuseForm(w, r, http.StatusBadGateway, "errors.admin.ssl.failed_to_renew_certificate")
 			return
 		}
-
-		if !needsRenewal {
-			if wantsFormSubmission(r) {
-				SetFlash(w, r, "info", "success.admin.ssl.certificate_does_not_need_renewal_yet")
-				http.Redirect(w, r, adminPagePath(r, "/ssl"), http.StatusSeeOther)
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]interface{}{
-				"message":       Translate(r, "success.admin.ssl.certificate_does_not_need_renewal_yet"),
-				"daysRemaining": daysRemaining,
-				"needsRenewal":  false,
-			})
-			return
-		}
-	}
-
-	if err := h.applyDNSSolver(request.ChallengeType); err != nil {
-		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_renewed_successfully", "errors.admin.ssl.failed_to_renew_certificate", err)
-			return
-		}
-		failDNSCheck(w, r, err)
+		RespondError(w, r, http.StatusBadGateway, "RENEWAL_FAILED", Translate(r, "errors.admin.ssl.failed_to_renew_certificate"), map[string]interface{}{"class": "DNS_PROVIDER_INVALID"})
 		return
 	}
-
-	// Renew certificate
-	cert, err := h.leService.RenewCertificate(request.Domain, request.ChallengeType)
+	cert, err := h.leService.RenewCertificate(domain, challenge)
 	h.recordSSLAttempt(err)
 	if err != nil {
-		log.Printf("ssl renew error: %v", err)
-		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_renewed_successfully", "errors.admin.ssl.failed_to_renew_certificate", err)
+		h.notifyRenewalFailed(domain, "ACME_ERROR", certInfo.NotAfter)
+		log.Printf("ssl renew failed: %s", "ACME_ERROR")
+		if isForm {
+			h.refuseForm(w, r, http.StatusBadGateway, "errors.admin.ssl.failed_to_renew_certificate")
 			return
 		}
-		InternalError(w, r, Translate(r, "errors.admin.ssl.failed_to_renew_certificate"))
+		RespondError(w, r, http.StatusBadGateway, "RENEWAL_FAILED", Translate(r, "errors.admin.ssl.failed_to_renew_certificate"), map[string]interface{}{"class": "ACME_ERROR"})
+		return
+	}
+	block, _ := pem.Decode(cert.Certificate)
+	if block == nil {
+		h.recordSSLAttempt(fmt.Errorf("invalid certificate response"))
+		h.notifyRenewalFailed(domain, "INVALID_CERTIFICATE_RESPONSE", certInfo.NotAfter)
+		if isForm {
+			h.refuseForm(w, r, http.StatusBadGateway, "errors.admin.ssl.failed_to_renew_certificate")
+			return
+		}
+		RespondError(w, r, http.StatusBadGateway, "RENEWAL_FAILED", Translate(r, "errors.admin.ssl.failed_to_renew_certificate"), map[string]interface{}{"class": "INVALID_CERTIFICATE_RESPONSE"})
+		return
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		h.recordSSLAttempt(err)
+		h.notifyRenewalFailed(domain, "INVALID_CERTIFICATE_RESPONSE", certInfo.NotAfter)
+		if isForm {
+			h.refuseForm(w, r, http.StatusBadGateway, "errors.admin.ssl.failed_to_renew_certificate")
+			return
+		}
+		RespondError(w, r, http.StatusBadGateway, "RENEWAL_FAILED", Translate(r, "errors.admin.ssl.failed_to_renew_certificate"), map[string]interface{}{"class": "INVALID_CERTIFICATE_RESPONSE"})
 		return
 	}
 	h.certificateChanged()
-	h.recordDNSValidated(request.ChallengeType)
-	if wantsFormSubmission(r) {
+	h.recordDNSValidated(challenge)
+	if isForm {
 		redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_renewed_successfully", "errors.admin.ssl.failed_to_renew_certificate", nil)
 		return
 	}
-
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":          true,
-		"message":     Translate(r, "success.admin.ssl.certificate_renewed_successfully"),
-		"domain":      request.Domain,
-		"certificate": string(cert.Certificate),
+	writeJSON(w, http.StatusOK, route.SSLRenewResponse{
+		Renewed: true, ExpiresAt: leaf.NotAfter.UTC().Format(time.RFC3339),
 	})
 }
 
@@ -417,13 +482,13 @@ func (h *SSLHandler) RevokeCertificate(w http.ResponseWriter, r *http.Request) {
 
 	if wantsFormSubmission(r) {
 		if err := r.ParseForm(); err != nil {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_revoked_successfully", "errors.admin.ssl.failed_to_revoke_certificate", err)
+			h.refuseForm(w, r, http.StatusBadRequest, "errors.admin.ssl.failed_to_revoke_certificate")
 			return
 		}
 		request.Domain = strings.TrimSpace(r.PostForm.Get("domain"))
 		request.Reason = strings.TrimSpace(r.PostForm.Get("reason"))
 		if request.Domain == "" {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_revoked_successfully", "errors.admin.ssl.failed_to_revoke_certificate", fmt.Errorf("domain is required"))
+			h.refuseForm(w, r, http.StatusBadRequest, "errors.admin.ssl.failed_to_revoke_certificate")
 			return
 		}
 	} else if !DecodeAndValidate(w, r, &request) {
@@ -434,7 +499,7 @@ func (h *SSLHandler) RevokeCertificate(w http.ResponseWriter, r *http.Request) {
 	if h.leService == nil {
 		if err := h.initConfiguredLetsEncrypt(); err != nil {
 			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_revoked_successfully", "errors.admin.ssl.failed_to_initialize_lets_encrypt_service", err)
+				h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.failed_to_initialize_lets_encrypt_service")
 				return
 			}
 			InternalError(w, r, Translate(r, "errors.admin.ssl.failed_to_initialize_lets_encrypt_service"))
@@ -446,7 +511,7 @@ func (h *SSLHandler) RevokeCertificate(w http.ResponseWriter, r *http.Request) {
 	if err := h.leService.RevokeCertificate(request.Domain); err != nil {
 		log.Printf("ssl revoke error: %v", err)
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.certificate_revoked_successfully", "errors.admin.ssl.failed_to_revoke_certificate", err)
+			h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.failed_to_revoke_certificate")
 			return
 		}
 		InternalError(w, r, Translate(r, "errors.admin.ssl.failed_to_revoke_certificate"))
@@ -466,7 +531,7 @@ func (h *SSLHandler) RevokeCertificate(w http.ResponseWriter, r *http.Request) {
 }
 
 // StartAutoRenewal starts automatic certificate renewal
-// AI.md PART 15: Auto-renewal must be available
+// AI.md requirements: Auto-renewal must be available
 func (h *SSLHandler) StartAutoRenewal(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Domains       []string `json:"domains" binding:"required"`
@@ -475,13 +540,13 @@ func (h *SSLHandler) StartAutoRenewal(w http.ResponseWriter, r *http.Request) {
 
 	if wantsFormSubmission(r) {
 		if err := r.ParseForm(); err != nil {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.auto_renewal_started", "errors.admin.ssl.failed_to_check_renewal_status", err)
+			h.refuseForm(w, r, http.StatusBadRequest, "errors.admin.ssl.failed_to_check_renewal_status")
 			return
 		}
 		request.Domains = splitSSLFormDomains(r.PostForm.Get("domains"))
 		request.ChallengeType = strings.TrimSpace(r.PostForm.Get("challengeType"))
 		if len(request.Domains) == 0 || !isSSLChallengeType(request.ChallengeType) {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.auto_renewal_started", "errors.admin.ssl.invalid_challenge_type", fmt.Errorf("at least one domain and a valid challenge type are required"))
+			h.refuseForm(w, r, http.StatusBadRequest, "errors.admin.ssl.invalid_challenge_type")
 			return
 		}
 	} else if !DecodeAndValidate(w, r, &request) {
@@ -493,7 +558,7 @@ func (h *SSLHandler) StartAutoRenewal(w http.ResponseWriter, r *http.Request) {
 		cfg := config.GetGlobalConfig()
 		if cfg == nil || strings.TrimSpace(cfg.Server.SSL.LetsEncrypt.Email) == "" {
 			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.auto_renewal_started", "errors.admin.ssl.contact_email_not_configured", fmt.Errorf("let's Encrypt contact email is not configured"))
+				h.refuseForm(w, r, http.StatusBadRequest, "errors.admin.ssl.contact_email_not_configured")
 				return
 			}
 			BadRequest(w, r, Translate(r, "errors.admin.ssl.contact_email_not_configured"))
@@ -501,7 +566,7 @@ func (h *SSLHandler) StartAutoRenewal(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := h.InitLetsEncrypt(cfg.Server.SSL.LetsEncrypt.Email, cfg.Server.SSL.LetsEncrypt.Staging); err != nil {
 			if wantsFormSubmission(r) {
-				redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.auto_renewal_started", "errors.admin.ssl.failed_to_initialize_lets_encrypt_service", err)
+				h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.failed_to_initialize_lets_encrypt_service")
 				return
 			}
 			InternalError(w, r, Translate(r, "errors.admin.ssl.failed_to_initialize_lets_encrypt_service"))
@@ -510,7 +575,7 @@ func (h *SSLHandler) StartAutoRenewal(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.applyDNSSolver(request.ChallengeType); err != nil {
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/ssl"), "success.admin.ssl.auto_renewal_started", "errors.admin.ssl.dns_provider_check_failed", err)
+			h.refuseForm(w, r, http.StatusInternalServerError, "errors.admin.ssl.dns_provider_check_failed")
 			return
 		}
 		failDNSCheck(w, r, err)
@@ -553,7 +618,7 @@ func isSSLChallengeType(challenge string) bool {
 }
 
 // GetDNSRecords returns DNS records needed for DNS-01 challenge
-// AI.md PART 15: DNS-01 challenge support
+// AI.md requirements: DNS-01 challenge support
 func (h *SSLHandler) GetDNSRecords(w http.ResponseWriter, r *http.Request) {
 	// Check if Let's Encrypt service is initialized
 	if h.leService == nil {
@@ -573,21 +638,13 @@ func (h *SSLHandler) GetDNSRecords(w http.ResponseWriter, r *http.Request) {
 
 // Helper: Get certificate information
 func (h *SSLHandler) getCertificateInfo() (*CertificateInfo, error) {
-	// Connect to the local HTTPS server to read the active certificate
-	conn, err := tls.Dial("tcp", h.httpsAddr, &tls.Config{
-		InsecureSkipVerify: true,
-	})
-	if err != nil {
+	if h.certificateInfoSource == nil {
 		return nil, fmt.Errorf("no certificate available")
 	}
-	defer func() { _ = conn.Close() }()
-
-	certs := conn.ConnectionState().PeerCertificates
-	if len(certs) == 0 {
+	cert := h.certificateInfoSource()
+	if cert == nil {
 		return nil, fmt.Errorf("no certificate found")
 	}
-
-	cert := certs[0]
 	daysRemaining := int(time.Until(cert.NotAfter).Hours() / 24)
 
 	return &CertificateInfo{

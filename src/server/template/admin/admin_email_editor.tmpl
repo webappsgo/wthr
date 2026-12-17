@@ -1,17 +1,13 @@
-{{define "admin/admin_email_editor.tmpl"}}
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-    <div class="content-header">
-        <header class="page-header"><h1 class="page-title">{{t $lang "admin.email_editor.title"}}</h1></header>
-    </div>
+<header class="page-header"><h1 class="page-title">{{t $lang "admin.email_editor.title"}}</h1></header>
 
     {{template "flash" .}}
 
-    <div class="admin-page-container admin-page-container--wide">
+    <div class="stack">
         <div class="info-box">
             <h4>{{t $lang "admin.email_editor.info_heading"}}</h4>
             <p>{{t $lang "admin.email_editor.info_body"}}</p>
@@ -24,7 +20,7 @@
                 <p class="empty-state-message">{{t $lang "admin.email_editor.templates_empty"}}</p>
                 {{else}}
                 {{range .templates}}
-                <a class="section-card" data-template="{{.Name}}" href="{{$ap}}/email/templates?template={{.Name}}"{{if eq .Name $.selected}} aria-current="page"{{end}}>
+                <a class="section-card" data-template="{{.Name}}" href="{{path (printf "%s/email/templates?template=%s" $ap (urlquery .Name))}}"{{if eq .Name $.selected}} aria-current="page"{{end}}>
                     <span >{{t $lang (printf "admin.email_editor.tpl_%s_name" .Name)}}</span>
                     <span >{{t $lang (printf "admin.email_editor.tpl_%s_desc" .Name)}}</span>
                 </a>
@@ -36,7 +32,7 @@
             <div class="section-card">
                 <h2><span id="editorTitle">{{t $lang "admin.email_editor.edit_heading"}}</span></h2>
 
-                <form id="templateForm" class="stack" method="post" action="{{$ap}}/email/templates" enctype="application/x-www-form-urlencoded">
+                <form id="templateForm" class="stack" method="post" action="{{path (printf "%s/email/templates" $ap)}}" enctype="application/x-www-form-urlencoded">
                     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                     <input type="hidden" name="template" id="templateName" value="{{.selected}}">
                     <div class="form-group">
@@ -72,10 +68,10 @@
                         <button type="submit" class="btn btn-primary" id="saveBtn" aria-label="{{t $lang "admin.email_editor.save_aria"}}">
                             {{t $lang "admin.email_editor.save_action"}}
                         </button>
-                        <button type="submit" class="btn btn-secondary" formaction="{{$ap}}/email/templates/{{.selected}}/preview" aria-label="{{t $lang "admin.email_editor.preview_aria"}}">
+                        <button type="submit" class="btn btn-secondary" formaction="{{path (printf "%s/email/templates/%s/preview" $ap (urlquery .selected))}}" aria-label="{{t $lang "admin.email_editor.preview_aria"}}">
                             {{t $lang "admin.email_editor.preview_heading"}}
                         </button>
-                        <button type="submit" class="btn btn-secondary" id="testBtn" formaction="{{$ap}}/email/templates/{{.selected}}/test" aria-label="{{t $lang "admin.email_editor.test_aria"}}">
+                        <button type="submit" class="btn btn-secondary" id="testBtn" formaction="{{path (printf "%s/email/templates/%s/test" $ap (urlquery .selected))}}" aria-label="{{t $lang "admin.email_editor.test_aria"}}">
                             {{t $lang "admin.email_editor.test_action"}}
                         </button>
                     </div>
@@ -95,8 +91,4 @@
             {{end}}
         </div>
     </div>
-
-    <textarea hidden id="admin-email-editor-data">{"subjectPlaceholder": {{t $lang "admin.email_editor.preview_subject_placeholder"}}, "bodyPlaceholder": {{t $lang "admin.email_editor.preview_body_placeholder"}}, "reloadConfirm": {{t $lang "admin.email_editor.reload_confirm"}}, "reloadTitle": {{t $lang "admin.email_editor.reload_title"}}}</textarea>
-
-{{template "admin_footer" .}}
 {{end}}

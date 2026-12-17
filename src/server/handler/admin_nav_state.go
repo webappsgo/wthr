@@ -1,5 +1,5 @@
 // Package handler provides HTTP handlers
-// Persistent admin sidebar section state per AI.md PART 17
+// Persistent admin sidebar section state per AI.md requirements
 package handler
 
 import (
@@ -98,7 +98,7 @@ func SetAdminNavCollapsed(w http.ResponseWriter, r *http.Request, collapsed []st
 // UpdateAdminNavState stores the admin sidebar's collapsed-section list. The
 // request body may be JSON ({"collapsed":["users"]}) or form-encoded
 // (collapsed=users&collapsed=help); unknown names are dropped before the
-// cookie is written. This is the AI.md PART 17 "JS may only enhance what
+// cookie is written. This is the AI.md requirements "JS may only enhance what
 // already works" path — the cookie stays HttpOnly and the next server render
 // reads it back through AdminNavOpenSections.
 func UpdateAdminNavState(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +119,7 @@ func UpdateAdminNavState(w http.ResponseWriter, r *http.Request) {
 			RespondError(w, r, http.StatusBadRequest, ErrInvalidInput, Translate(r, "errors.invalid_request_body"))
 			return
 		}
-		// AI.md PART 17: the collapsed list is request state, so it comes from
+		// AI.md requirements: the collapsed list is request state, so it comes from
 		// the POST body only. r.PostForm keeps a crafted query string from
 		// overriding what the form itself submitted.
 		collapsed = r.PostForm["collapsed"]

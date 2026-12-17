@@ -274,12 +274,12 @@ func TestInjectedHandle_UserActivityLogModel(t *testing.T) {
 func TestInjectedHandle_UserInviteModel(t *testing.T) {
 	injected, global := newInjectedAndGlobalUsersDBs(t)
 
-	if _, err := (&UserInviteModel{testDB: global}).CreateInvite("bob", "global@example.com", "user", 7); err != nil {
+	if _, err := (&UserInviteModel{testDB: global}).CreateInvite("global-bob", "global@example.com", "user", 7); err != nil {
 		t.Fatalf("seed global invite: %v", err)
 	}
 
 	model := &UserInviteModel{testDB: injected}
-	created, err := model.CreateInvite("bob", "injected@example.com", "user", 7)
+	created, err := model.CreateInvite("injected-bob", "injected@example.com", "user", 7)
 	if err != nil {
 		t.Fatalf("CreateInvite: %v", err)
 	}
@@ -288,8 +288,13 @@ func TestInjectedHandle_UserInviteModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByToken: %v", err)
 	}
-	if got.Email != "injected@example.com" {
-		t.Errorf("GetByToken read the wrong database: email = %q", got.Email)
+	if got == nil || got.Username != "injected-bob" || got.Role != "user" || got.Email != "" {
+		t.Errorf("GetByToken returned invite %+v, want the injected invite with no stored email", got)
+	}
+	if fromGlobal, err := (&UserInviteModel{testDB: global}).GetByToken(created.Token); err != nil {
+		t.Fatalf("global GetByToken: %v", err)
+	} else if fromGlobal != nil {
+		t.Errorf("injected invite token also exists in the global database: %+v", fromGlobal)
 	}
 }
 
@@ -300,15 +305,15 @@ func TestInjectedHandle_UserPasskeyModel(t *testing.T) {
 	userID := insertTestUser(t, injected, "passkey-user", "passkey-user@example.com")
 
 	globalModel := &UserPasskeyModel{testDB: global}
-	if _, err := globalModel.CreateUserPasskey(userID, "global-1", testCredential(1)); err != nil {
+	if _, err := globalModel.CreateUserPasskeyForRPID(userID, "global-1", "example.com", testCredential(1)); err != nil {
 		t.Fatalf("seed global passkey 1: %v", err)
 	}
-	if _, err := globalModel.CreateUserPasskey(userID, "global-2", testCredential(2)); err != nil {
+	if _, err := globalModel.CreateUserPasskeyForRPID(userID, "global-2", "example.com", testCredential(2)); err != nil {
 		t.Fatalf("seed global passkey 2: %v", err)
 	}
 
 	model := &UserPasskeyModel{testDB: injected}
-	if _, err := model.CreateUserPasskey(userID, "injected-1", testCredential(3)); err != nil {
+	if _, err := model.CreateUserPasskeyForRPID(userID, "injected-1", "example.com", testCredential(3)); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 
@@ -345,28 +350,6 @@ func TestInjectedHandle_AdminModel(t *testing.T) {
 
 // TestInjectedHandle_AdminInviteModel proves admin invite lookups resolve
 // against the injected users handle.
-func TestInjectedHandle_AdminInviteModel(t *testing.T) {
-	injected, global := newInjectedAndGlobalUsersDBs(t)
-
-	if _, err := (&AdminInviteModel{testDB: global}).CreateInvite("global@example.com", 1, time.Hour); err != nil {
-		t.Fatalf("seed global invite: %v", err)
-	}
-
-	model := &AdminInviteModel{testDB: injected}
-	created, err := model.CreateInvite("injected@example.com", 1, time.Hour)
-	if err != nil {
-		t.Fatalf("CreateInvite: %v", err)
-	}
-
-	got, err := model.GetInvite(created.Token)
-	if err != nil {
-		t.Fatalf("GetInvite: %v", err)
-	}
-	if got.InvitedEmail != "injected@example.com" {
-		t.Errorf("GetInvite read the wrong database: invited_email = %q", got.InvitedEmail)
-	}
-}
-
 // TestInjectedHandle_AdminSessionModel proves admin sessions are written to and
 // read from the injected server handle.
 func TestInjectedHandle_AdminSessionModel(t *testing.T) {
@@ -400,15 +383,15 @@ func TestInjectedHandle_AdminPasskeyModel(t *testing.T) {
 	injected, global := newInjectedAndGlobalUsersDBs(t)
 
 	globalModel := &AdminPasskeyModel{testDB: global}
-	if _, err := globalModel.CreateAdminPasskey(1, "global-1", testCredential(1)); err != nil {
+	if _, err := globalModel.CreateAdminPasskeyForRPID(1, "global-1", "example.com", testCredential(1)); err != nil {
 		t.Fatalf("seed global admin passkey 1: %v", err)
 	}
-	if _, err := globalModel.CreateAdminPasskey(1, "global-2", testCredential(2)); err != nil {
+	if _, err := globalModel.CreateAdminPasskeyForRPID(1, "global-2", "example.com", testCredential(2)); err != nil {
 		t.Fatalf("seed global admin passkey 2: %v", err)
 	}
 
 	model := &AdminPasskeyModel{testDB: injected}
-	if _, err := model.CreateAdminPasskey(1, "injected-1", testCredential(3)); err != nil {
+	if _, err := model.CreateAdminPasskeyForRPID(1, "injected-1", "example.com", testCredential(3)); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 

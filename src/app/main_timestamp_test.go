@@ -1,4 +1,4 @@
-// Timestamp regression tests for app startup per AI.md PART 10 (Database) and
+// Timestamp regression tests for app startup per AI.md requirements (Database) and
 // PART 29 (Testing).
 package app
 
@@ -233,8 +233,8 @@ func TestLoadAdminPreferencesRowBindOrder(t *testing.T) {
 	if prefs.AdminID != adminID {
 		t.Errorf("prefs.AdminID = %d, want %d", prefs.AdminID, adminID)
 	}
-	if prefs.Theme != "auto" || prefs.Language != "en" || prefs.Timezone != "UTC" {
-		t.Errorf("prefs = %+v, want the encoded defaults (auto/en/UTC)", prefs)
+	if prefs.Theme != "dark" || prefs.Language != "en" || prefs.Timezone != "UTC" {
+		t.Errorf("prefs = %+v, want the encoded defaults (dark/en/UTC)", prefs)
 	}
 
 	// CAST(... AS TEXT) keeps the driver from re-rendering the column on the way

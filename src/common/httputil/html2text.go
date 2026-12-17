@@ -1,5 +1,5 @@
 // Package httputil provides HTTP-facing helpers shared across the server,
-// including the AI.md PART 14 HTML-to-terminal-text converter.
+// including the AI.md requirements HTML-to-terminal-text converter.
 package httputil
 
 import (
@@ -50,7 +50,7 @@ func sanitizeTerminalText(s string) string {
 }
 
 // HTML2TextConverter converts rendered HTML to terminal-friendly text per
-// AI.md PART 14. Non-interactive HTTP tools (curl, wget, httpie) receive this
+// AI.md requirements. Non-interactive HTTP tools (curl, wget, httpie) receive this
 // output so a terminal dump stays readable. Interactive-only elements
 // (<form>, <input>, <button>) and non-visible elements (<script>, <style>)
 // are skipped because a non-interactive client cannot act on them.
@@ -86,7 +86,7 @@ func convertNode(buf *strings.Builder, n *html.Node, width, indent int) {
 	}
 }
 
-// convertElement dispatches on the element name, applying the AI.md PART 14
+// convertElement dispatches on the element name, applying the AI.md requirements
 // conversion rules. Unknown elements recurse into their children.
 func convertElement(buf *strings.Builder, n *html.Node, width, indent int) {
 	switch n.Data {

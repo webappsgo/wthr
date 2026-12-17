@@ -45,6 +45,7 @@ import (
 type SAMLProviderConfig struct {
 	Name                       string              `json:"name" yaml:"name"`
 	DisplayName                string              `json:"display_name" yaml:"display_name"`
+	Enabled                    bool                `json:"enabled" yaml:"enabled"`
 	IDPMetadataURL             string              `json:"idp_metadata_url" yaml:"idp_metadata_url"`
 	IDPMetadataXML             string              `json:"idp_metadata_xml,omitempty" yaml:"idp_metadata_xml,omitempty"`
 	SPEntityID                 string              `json:"sp_entity_id" yaml:"sp_entity_id"`
@@ -84,7 +85,7 @@ type SAMLAttributeMap struct {
 
 type SAMLUsernameConfig struct {
 	Mode                    string `json:"mode" yaml:"mode"`
-	AllowCustomOnFirstLogin bool   `json:"allow_custom_on_first_login" yaml:"allow_custom_on_first_login"`
+	AllowCustomOnFirstLogin *bool  `json:"allow_custom_on_first_login" yaml:"allow_custom_on_first_login"`
 }
 
 func (p *SAMLProviderConfig) ActivePreviousSPCertificate(now time.Time) string {
@@ -156,8 +157,13 @@ func (s *SAMLService) Providers() []SAMLProviderConfig {
 	if raw == "" || json.Unmarshal([]byte(raw), &providers) != nil {
 		return nil
 	}
+	var stored []map[string]json.RawMessage
+	_ = json.Unmarshal([]byte(raw), &stored)
 	valid := make([]SAMLProviderConfig, 0, len(providers))
-	for _, p := range providers {
+	for i, p := range providers {
+		if i >= len(stored) || stored[i]["enabled"] == nil {
+			p.Enabled = true
+		}
 		if validSAMLProviderName(p.Name) {
 			valid = append(valid, p)
 		}

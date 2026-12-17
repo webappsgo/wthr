@@ -14,12 +14,18 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
 
 var contactRoutes chi.Router
 var contactLocationExists func(string) bool
 var contactEarthquakeExists func(string, string) bool
+
+type contactAPISuccess[T any] struct {
+	OK   bool `json:"ok"`
+	Data T    `json:"data"`
+}
 
 // SetContactRouteMatcher connects abuse reports to the application's registered routes.
 func SetContactRouteMatcher(router chi.Router) { contactRoutes = router }
@@ -535,22 +541,40 @@ func handleSecurityContactFlowAPI(w http.ResponseWriter, r *http.Request, db *da
 		}
 	}
 	if flow.Kind == "review" {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]interface{}{
-			"status": "review", "review_token": flow.ReviewToken, "form_token": flow.FormToken,
-			"confirm_after_seconds": cfg.Server.Pages.Contact.EffectiveAntispam().ReviewMinSeconds,
-			"review":                map[string]string{"type": "security", "email": flow.Values["email"], "subject": flow.Values["summary"]},
+		writeJSON(w, http.StatusOK, contactAPISuccess[route.ContactReviewResponse]{OK: true, Data: route.ContactReviewResponse{
+			Status: "review", ReviewToken: flow.ReviewToken, FormToken: flow.FormToken,
+			ConfirmAfterSeconds: cfg.Server.Pages.Contact.EffectiveAntispam().ReviewMinSeconds,
+			Review:              route.ContactReview{Type: "security", Email: flow.Values["email"], Subject: flow.Values["summary"]},
 		}})
 		return
 	}
 	if flow.Kind == "delivered" {
-		RespondSuccess(w, r, Translate(r, "success.security_report.received"), map[string]interface{}{"tracking_id": flow.TrackingID, "form_token": flow.FormToken})
+		RespondSuccess(w, r, Translate(r, "success.security_report.received"), route.ContactReceivedResponse{TrackingID: flow.TrackingID, FormToken: flow.FormToken})
 		return
 	}
 	if flow.Kind == "dropped" {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]interface{}{"status": "received", "form_token": flow.FormToken}})
+		writeJSON(w, http.StatusOK, contactAPISuccess[route.ContactReceivedResponse]{OK: true, Data: route.ContactReceivedResponse{Status: "received", FormToken: flow.FormToken}})
 		return
 	}
 	writeContactFlowError(w, r, cfg, db, flow)
+}
+
+func contactCaptchaResponse(descriptor map[string]interface{}) *route.ContactCaptcha {
+	if descriptor == nil {
+		return nil
+	}
+	captcha := &route.ContactCaptcha{}
+	captcha.Provider, _ = descriptor["provider"].(string)
+	captcha.CaptchaID, _ = descriptor["captcha_id"].(string)
+	captcha.Question, _ = descriptor["question"].(string)
+	captcha.SiteKey, _ = descriptor["site_key"].(string)
+	if fallback, ok := descriptor["fallback"].(map[string]interface{}); ok {
+		captcha.Fallback = &route.ContactCaptchaFallback{}
+		captcha.Fallback.Provider, _ = fallback["provider"].(string)
+		captcha.Fallback.CaptchaID, _ = fallback["captcha_id"].(string)
+		captcha.Fallback.Question, _ = fallback["question"].(string)
+	}
+	return captcha
 }
 
 func maxDuration(a, b time.Duration) time.Duration {
@@ -595,8 +619,12 @@ func writeContactFlowError(w http.ResponseWriter, r *http.Request, cfg *config.A
 	case "delivery_failed":
 		status, code, message = http.StatusInternalServerError, "INTERNAL_ERROR", Translate(r, "errors.contact.failed_to_send_message")
 	}
-	data := map[string]interface{}{"form_token": formToken, "captcha": contactCaptchaDescriptor(r, cfg)}
-	writeJSON(w, status, map[string]interface{}{"ok": false, "error": code, "message": message, "details": details, "data": data})
+	data := route.ContactFlowData{FormToken: formToken, Captcha: contactCaptchaResponse(contactCaptchaDescriptor(r, cfg))}
+	writeJSON(w, status, route.ContactFlowErrorResponse{
+		OK: false, Error: code, Message: message,
+		Details: route.ContactFlowErrorDetails{Field: details["field"], Rule: details["rule"]},
+		Data:    data,
+	})
 }
 
 func renderContactFlowFailure(w http.ResponseWriter, r *http.Request, cfg *config.AppConfig, db *database.Store, flow contactFlowResult, securityID string) {
@@ -632,11 +660,11 @@ func renderContactFlowFailure(w http.ResponseWriter, r *http.Request, cfg *confi
 	if strings.Contains(accept, "text/html") && !strings.Contains(accept, "application/json") {
 		if securityID != "" {
 			data := securityFlowPageData(w, r, cfg, securityID, "form", flow)
-			middleware.RenderHTML(w, r, status, "page/security_report.tmpl", util.TemplateData(r, data))
+			middleware.RenderHTML(w, r, status, "page/security_report.tmpl", PublicTemplateData(r, data))
 			return
 		}
 		data := contactPageData(w, r, cfg, flow.Form.Type, "form", flow.Values, flow.FormToken, "")
-		middleware.RenderHTML(w, r, status, "page/contact.tmpl", util.TemplateData(r, data))
+		middleware.RenderHTML(w, r, status, "page/contact.tmpl", PublicTemplateData(r, data))
 		return
 	}
 	writeContactFlowError(w, r, cfg, db, flow)

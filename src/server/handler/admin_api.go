@@ -22,58 +22,36 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/paths"
+	"github.com/webappsgo/wthr/src/scheduler"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
 
 // BackupFile represents a backup file information
-type BackupFile struct {
-	Filename string    `json:"filename"`
-	Size     int64     `json:"size"`
-	Created  time.Time `json:"created"`
-}
+type BackupFile = serverroute.BackupFileData
 
 // SaveWebSettings handles saving web configuration settings
 func SaveWebSettings(w http.ResponseWriter, r *http.Request) {
 	var settings map[string]interface{}
 	if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
-		BadRequest(w, r, "Invalid request data")
+		BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
 		return
 	}
 
 	// Get database from context
 	if _, exists := reqctx.GetValue(r.Context(), "db"); !exists {
-		InternalError(w, r, "Database connection not available")
+		InternalError(w, r, Translate(r, "errors.admin.database.connection_unavailable"))
 		return
 	}
 
-	settingsModel := &model.SettingsModel{Store: database.GetServerStore()}
-
-	// Save each setting to database
+	// Persist each value through the canonical configuration writer so it is
+	// written to the file that currently supplies the setting.
 	for key, value := range settings {
 		if err := config.WriteSetting(key, value); err != nil {
-			InternalError(w, r, fmt.Sprintf("Failed to save setting %s: %v", key, err))
-			return
-		}
-		if config.CanonicalConfigOwner(key) == "secrets.yml" {
-			continue
-		}
-		var err error
-		switch v := value.(type) {
-		case string:
-			err = settingsModel.SetString(key, v)
-		case float64:
-			err = settingsModel.SetInt(key, int(v))
-		case bool:
-			err = settingsModel.SetBool(key, v)
-		default:
-			err = settingsModel.SetJSON(key, v)
-		}
-
-		if err != nil {
-			InternalError(w, r, fmt.Sprintf("Failed to save setting %s: %v", key, err))
+			InternalErrorCause(w, r, "save web setting", err)
 			return
 		}
 	}
@@ -85,13 +63,13 @@ func SaveWebSettings(w http.ResponseWriter, r *http.Request) {
 func SaveSecuritySettings(w http.ResponseWriter, r *http.Request) {
 	var settings map[string]interface{}
 	if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
-		BadRequest(w, r, "Invalid request data")
+		BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
 		return
 	}
 
 	// Get database from context
 	if _, exists := reqctx.GetValue(r.Context(), "db"); !exists {
-		InternalError(w, r, "Database connection not available")
+		InternalError(w, r, Translate(r, "errors.admin.database.connection_unavailable"))
 		return
 	}
 
@@ -112,7 +90,7 @@ func SaveSecuritySettings(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if err != nil {
-			InternalError(w, r, fmt.Sprintf("Failed to save setting %s: %v", key, err))
+			InternalErrorCause(w, r, "save security setting", err)
 			return
 		}
 	}
@@ -120,54 +98,28 @@ func SaveSecuritySettings(w http.ResponseWriter, r *http.Request) {
 	RespondSuccess(w, r, "Security settings saved successfully")
 }
 
-// TestDatabaseConnection tests the database connection
-func TestDatabaseConnection(w http.ResponseWriter, r *http.Request) {
-	db, exists := reqctx.GetValue(r.Context(), "db")
-	if !exists {
-		InternalError(w, r, "Database connection not available")
-		return
-	}
-
-	start := time.Now()
-	store, ok := db.(*database.Store)
-	if !ok || store == nil {
-		InternalError(w, r, "Database connection not available")
-		return
-	}
-	if err := store.Probe(r.Context()); err != nil {
-		InternalError(w, r, fmt.Sprintf("Database connection failed: %v", err))
-		return
-	}
-	latency := time.Since(start)
-
-	RespondSuccess(w, r, "Database connection successful", map[string]interface{}{
-		"latency": latency.String(),
-		"status":  "connected",
-	})
-}
-
 // OptimizeDatabase optimizes the database
 func OptimizeDatabase(w http.ResponseWriter, r *http.Request) {
 	db, exists := reqctx.GetValue(r.Context(), "db")
 	if !exists {
-		InternalError(w, r, "Database connection not available")
+		InternalError(w, r, Translate(r, "errors.admin.database.connection_unavailable"))
 		return
 	}
 
 	store, ok := db.(*database.Store)
 	if !ok || store == nil {
-		InternalError(w, r, "Database connection not available")
+		InternalError(w, r, Translate(r, "errors.admin.database.connection_unavailable"))
 		return
 	}
 
 	// Run ANALYZE to update statistics
 	if _, err := database.ExecContext(context.Background(), store, database.TimeoutBulk, "ANALYZE"); err != nil {
-		InternalError(w, r, fmt.Sprintf("Failed to analyze database: %v", err))
+		InternalErrorCause(w, r, "analyze database", err)
 		return
 	}
 
-	RespondSuccess(w, r, "Database optimized successfully", map[string]interface{}{
-		"operation": "ANALYZE completed",
+	RespondSuccessData(w, r, serverroute.AdminDatabaseOptimizeResponse{
+		Message: "Database optimized successfully", Operation: "ANALYZE completed",
 	})
 }
 
@@ -188,7 +140,7 @@ func ClearCache(w http.ResponseWriter, r *http.Request) {
 
 	// Flush all cache entries
 	if err := cache.Flush(); err != nil {
-		InternalError(w, r, fmt.Sprintf("Failed to clear cache: %v", err))
+		InternalErrorCause(w, r, "clear cache", err)
 		return
 	}
 
@@ -199,38 +151,37 @@ func ClearCache(w http.ResponseWriter, r *http.Request) {
 func VacuumDatabase(w http.ResponseWriter, r *http.Request) {
 	db, exists := reqctx.GetValue(r.Context(), "db")
 	if !exists {
-		InternalError(w, r, "Database connection not available")
+		InternalError(w, r, Translate(r, "errors.admin.database.connection_unavailable"))
 		return
 	}
 
 	store, ok := db.(*database.Store)
 	if !ok || store == nil {
-		InternalError(w, r, "Database connection not available")
+		InternalError(w, r, Translate(r, "errors.admin.database.connection_unavailable"))
 		return
 	}
 	if !store.IsSQLite() {
-		RespondError(w, r, http.StatusNotImplemented, ErrNotImplemented, "VACUUM is supported only for local SQLite databases")
+		RespondError(w, r, http.StatusConflict, "UNSUPPORTED_OPERATION", Translate(r, "errors.admin.database_vacuum_sqlite_only"))
 		return
 	}
 	trigger, exists := reqctx.GetValue(r.Context(), "maintenance_scheduler")
 	maintenanceScheduler, ok := trigger.(interface{ TriggerTask(string) error })
 	if !exists || !ok || maintenanceScheduler == nil {
-		RespondError(w, r, http.StatusNotImplemented, ErrNotImplemented, "database maintenance is unavailable")
+		RespondError(w, r, http.StatusServiceUnavailable, ErrServiceUnavail, Translate(r, "errors.admin.database_maintenance_unavailable"))
 		return
 	}
 	if err := maintenanceScheduler.TriggerTask("database_vacuum"); err != nil {
 		log.Printf("WARNING: Could not schedule database vacuum: %v", err)
-		RespondError(w, r, http.StatusServiceUnavailable, ErrServiceUnavail, "database maintenance could not be scheduled")
+		RespondError(w, r, http.StatusServiceUnavailable, ErrServiceUnavail, Translate(r, "errors.admin.database.maintenance_schedule_failed"))
 		return
 	}
-	RespondNegotiatedData(w, r, http.StatusAccepted, map[string]interface{}{
-		"ok":   true,
-		"data": map[string]interface{}{"status": "accepted", "task": "database_vacuum"},
+	RespondNegotiatedData(w, r, http.StatusAccepted, APIResponse{
+		OK: true, Data: serverroute.AdminDatabaseVacuumResponse{Status: "accepted", Task: "database_vacuum"},
 	})
 }
 
 // backupArchiveSuffixes are the only two archive shapes src/backup produces
-// (AI.md PART 22): a gzipped tarball, or that same tarball encrypted with
+// (AI.md requirements): a gzipped tarball, or that same tarball encrypted with
 // AES-256-GCM. Both list and download/delete key off this one predicate so a
 // file that appears in the list is always addressable by the other endpoints.
 var backupArchiveSuffixes = []string{".tar.gz", ".tar.gz.enc"}
@@ -246,7 +197,7 @@ func isBackupArchiveName(name string) bool {
 }
 
 // adminBackupDir resolves the directory backups live in through backup.ResolveDir, the one
-// resolver (AI.md PART 8 GetBackupDir) the CLI, the scheduler retention sweep and the backup
+// resolver (AI.md requirements GetBackupDir) the CLI, the scheduler retention sweep and the backup
 // writer also use, so a backup is visible to all of them. A DATA_DIR override points the
 // handlers at exactly the tree src/backup writes to.
 func adminBackupDir() string {
@@ -273,7 +224,7 @@ func adminBackupRoots() (string, string) {
 // absolute path. Only a bare file name is accepted: a name carrying any
 // directory separator, a "." or ".." segment, or a null byte is rejected
 // before it ever reaches the filesystem, so no request can address a file
-// outside the backup directory (AI.md PART 5 path security).
+// outside the backup directory (AI.md requirements path security).
 func resolveBackupFile(name string) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("backup filename is required")
@@ -291,15 +242,48 @@ func resolveBackupFile(name string) (string, error) {
 func CreateBackup(w http.ResponseWriter, r *http.Request) {
 	configDir, dataDir := adminBackupRoots()
 
-	// The admin panel exposes the same optional contents the CLI does: an
-	// encryption password (PART 22 makes it mandatory only under compliance
-	// mode) and the two optional payloads.
-	password := r.PostFormValue("password")
-	includeSSL := r.PostFormValue("include_ssl") == "true"
-	includeData := r.PostFormValue("include_data") == "true"
+	request := serverroute.BackupCreateRequest{}
+	if wantsFormSubmission(r) {
+		if err := r.ParseForm(); err != nil {
+			renderBackupFormRefusal(w, r, http.StatusBadRequest)
+			return
+		}
+		request.Password = r.PostFormValue("password")
+		request.IncludeSSL = r.PostFormValue("include_ssl") == "true"
+		request.IncludeData = r.PostFormValue("include_data") == "true"
+	} else if r.Body != nil {
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
+			return
+		}
+		var extra interface{}
+		if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+			BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
+			return
+		}
+	}
+	passwordConfigured, err := backupEncryptionPasswordConfigured()
+	if err != nil {
+		if wantsFormSubmission(r) {
+			renderBackupFormRefusal(w, r, http.StatusInternalServerError)
+			return
+		}
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
+		return
+	}
+	if passwordConfigured && strings.TrimSpace(request.Password) == "" {
+		if wantsFormSubmission(r) {
+			renderBackupFormRefusal(w, r, http.StatusUnprocessableEntity)
+			return
+		}
+		RespondError(w, r, http.StatusBadRequest, ErrValidationFailed, Translate(r, "errors.admin.backup.encryption_password_required"), map[string]interface{}{"field": "password"})
+		return
+	}
 
 	// Manual admin-triggered backups honor the same tiered retention policy
-	// (AI.md PART 22) as the scheduled daily backup - falls back to
+	// (AI.md requirements) as the scheduled daily backup - falls back to
 	// backup.DefaultRetention() if the settings model can't be resolved.
 	retention := backup.DefaultRetention()
 	if settings, err := adminSettingsModel(r); err == nil {
@@ -310,9 +294,9 @@ func CreateBackup(w http.ResponseWriter, r *http.Request) {
 	backupPath, deleted, err := svc.CreateBackupArchive(backup.BackupOptions{
 		ConfigDir:   configDir,
 		DataDir:     dataDir,
-		Password:    password,
-		IncludeSSL:  includeSSL,
-		IncludeData: includeData,
+		Password:    request.Password,
+		IncludeSSL:  request.IncludeSSL,
+		IncludeData: request.IncludeData,
 		CreatedBy:   AdminUsername(r),
 		AppVersion:  Version,
 		Retention:   &retention,
@@ -320,18 +304,17 @@ func CreateBackup(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, backup.ErrComplianceEncryptionRequired) {
 			if wantsFormSubmission(r) {
-				SetFlash(w, r, "error", "admin.backup.compliance_required")
-				http.Redirect(w, r, adminPagePath(r, "/backup"), http.StatusSeeOther)
+				renderBackupFormRefusalWithKey(w, r, http.StatusConflict, "admin.backup.compliance_required")
 				return
 			}
 			RespondError(w, r, http.StatusConflict, "COMPLIANCE_ENCRYPTION_REQUIRED", Translate(r, "admin.backup.compliance_required"))
 			return
 		}
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/backup"), "flash.settings_saved", "flash.settings_save_failed", err)
+			renderBackupFormRefusal(w, r, http.StatusInternalServerError)
 			return
 		}
-		InternalError(w, r, "Failed to create backup: "+err.Error())
+		InternalErrorCause(w, r, "create backup archive", err)
 		return
 	}
 
@@ -340,10 +323,10 @@ func CreateBackup(w http.ResponseWriter, r *http.Request) {
 	info, err := os.Stat(backupPath)
 	if err != nil {
 		if wantsFormSubmission(r) {
-			redirectAdminForm(w, r, adminPagePath(r, "/backup"), "flash.settings_saved", "flash.settings_save_failed", err)
+			renderBackupFormRefusal(w, r, http.StatusInternalServerError)
 			return
 		}
-		InternalError(w, r, "Backup created but could not stat file: "+err.Error())
+		InternalErrorCause(w, r, "inspect created backup archive", err)
 		return
 	}
 
@@ -351,11 +334,10 @@ func CreateBackup(w http.ResponseWriter, r *http.Request) {
 		redirectAdminForm(w, r, adminPagePath(r, "/backup"), "flash.settings_saved", "flash.settings_save_failed", nil)
 		return
 	}
-	RespondSuccess(w, r, "Backup created successfully", map[string]interface{}{
-		"filename":  filepath.Base(backupPath),
-		"size":      info.Size(),
-		"created":   info.ModTime(),
-		"encrypted": strings.HasSuffix(backupPath, ".enc"),
+	filename := filepath.Base(backupPath)
+	RespondSuccessData(w, r, serverroute.BackupCreateResponse{
+		Filename: filename, Size: info.Size(), Created: info.ModTime(),
+		Encrypted: strings.HasSuffix(backupPath, ".enc"), Message: "Backup created successfully",
 	})
 }
 
@@ -364,30 +346,62 @@ func CreateBackup(w http.ResponseWriter, r *http.Request) {
 // it is taken from the backup directory.
 func RestoreBackup(w http.ResponseWriter, r *http.Request) {
 	configDir, dataDir := adminBackupRoots()
-	password := r.PostFormValue("password")
+	request := serverroute.BackupRestoreRequest{}
+	apiRequest := !wantsFormSubmission(r)
+	if apiRequest {
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil {
+			BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
+			return
+		}
+		var extra interface{}
+		if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+			BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
+			return
+		}
+	} else {
+		if err := r.ParseMultipartForm(32 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+			BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
+			return
+		}
+		request.BackupFile = r.PostFormValue("backup_file")
+		request.Password = r.PostFormValue("password")
+		request.ScheduledBackupPassword = r.PostFormValue("scheduled_backup_password")
+		request.Confirm = r.PostFormValue("confirm")
+	}
+	if request.Confirm != "RESTORE" {
+		RespondError(w, r, http.StatusBadRequest, ErrValidationFailed, Translate(r, "errors.admin.backup.restore_confirmation_required"), map[string]interface{}{"field": "confirm"})
+		return
+	}
+	password := request.Password
 
 	backupPath := ""
-	if name := r.PostFormValue("filename"); name != "" {
+	var err error
+	if name := request.BackupFile; name != "" {
 		resolved, err := resolveBackupFile(name)
 		if err != nil {
-			BadRequest(w, r, err.Error())
+			BadRequest(w, r, Translate(r, "errors.invalid_request"))
 			return
 		}
 		if _, statErr := os.Stat(resolved); statErr != nil {
-			NotFound(w, r, "Backup file not found")
+			NotFound(w, r, Translate(r, "errors.admin.backup.archive_not_found"))
 			return
 		}
 		backupPath = resolved
 	} else {
-		file, header, err := r.FormFile("backup")
+		file, header, err := r.FormFile("backup_file")
+		if err != nil && !apiRequest {
+			file, header, err = r.FormFile("backup")
+		}
 		if err != nil {
-			BadRequest(w, r, "No backup file provided")
+			BadRequest(w, r, Translate(r, "errors.invalid_request"))
 			return
 		}
 		defer func() { _ = file.Close() }()
 
 		if !isBackupArchiveName(filepath.Base(header.Filename)) {
-			BadRequest(w, r, "Uploaded file is not a backup archive")
+			BadRequest(w, r, Translate(r, "errors.invalid_request"))
 			return
 		}
 
@@ -395,7 +409,7 @@ func RestoreBackup(w http.ResponseWriter, r *http.Request) {
 		// system temp dir so a restore never crosses a filesystem boundary and
 		// never leaves an archive outside the app's own tree.
 		if err := os.MkdirAll(adminBackupDir(), 0o700); err != nil {
-			InternalError(w, r, "Failed to access backups directory")
+			InternalErrorCause(w, r, "access backups directory", err)
 			return
 		}
 		suffix := ".tar.gz"
@@ -404,7 +418,7 @@ func RestoreBackup(w http.ResponseWriter, r *http.Request) {
 		}
 		staged, err := os.CreateTemp(adminBackupDir(), "upload-*"+suffix)
 		if err != nil {
-			InternalError(w, r, "Failed to stage uploaded backup")
+			InternalErrorCause(w, r, "stage uploaded backup", err)
 			return
 		}
 		stagedPath := staged.Name()
@@ -414,32 +428,54 @@ func RestoreBackup(w http.ResponseWriter, r *http.Request) {
 		settings, settingsErr := adminSettingsModel(r)
 		if settingsErr != nil {
 			_ = staged.Close()
-			InternalError(w, r, settingsErr.Error())
+			InternalErrorCause(w, r, "load backup settings", settingsErr)
 			return
 		}
 		limit := backupSizeSetting(settings, "server.restore.max_archive_size", "20G", 20<<30)
 		written, err := io.Copy(staged, io.LimitReader(file, limit+1))
 		if err != nil {
 			_ = staged.Close()
-			InternalError(w, r, "Failed to store uploaded backup")
+			InternalErrorCause(w, r, "store uploaded backup", err)
 			return
 		}
 		if written > limit {
 			_ = staged.Close()
-			BadRequest(w, r, "Uploaded backup exceeds the configured archive size limit")
+			BadRequest(w, r, Translate(r, "errors.validation_failed"), map[string]interface{}{"field": "backup_file"})
 			return
 		}
 		if err := staged.Close(); err != nil {
-			InternalError(w, r, "Failed to store uploaded backup")
+			InternalErrorCause(w, r, "store uploaded backup", err)
 			return
 		}
 		backupPath = stagedPath
+	}
+	encryptedArchive := strings.HasSuffix(backupPath, ".enc")
+	var sealedScheduledPassword string
+	if encryptedArchive {
+		if strings.TrimSpace(password) == "" {
+			RespondError(w, r, http.StatusBadRequest, ErrValidationFailed, Translate(r, "errors.admin.backup.encryption_password_required"), map[string]interface{}{"field": "password"})
+			return
+		}
+		if strings.TrimSpace(request.ScheduledBackupPassword) == "" {
+			RespondError(w, r, http.StatusBadRequest, "SCHEDULED_BACKUP_PASSWORD_REQUIRED", Translate(r, "errors.admin.backup.encryption_password_required"), map[string]interface{}{"field": "scheduled_backup_password"})
+			return
+		}
+		cfg := config.GetGlobalConfig()
+		if cfg == nil || cfg.Server.Security.EncryptionKey == "" {
+			InternalError(w, r, Translate(r, "errors.common.internal_error"))
+			return
+		}
+		sealedScheduledPassword, err = util.EncryptAtRest(cfg.Server.Security.EncryptionKey, request.ScheduledBackupPassword)
+		if err != nil {
+			InternalErrorCause(w, r, "prepare scheduled backup encryption", err)
+			return
+		}
 	}
 
 	svc := backup.New(configDir, dataDir)
 	settings, settingsErr := adminSettingsModel(r)
 	if settingsErr != nil {
-		InternalError(w, r, settingsErr.Error())
+		InternalErrorCause(w, r, "load backup settings", settingsErr)
 		return
 	}
 	archiveLimit := backupSizeSetting(settings, "server.restore.max_archive_size", "20G", 20<<30)
@@ -458,12 +494,28 @@ func RestoreBackup(w http.ResponseWriter, r *http.Request) {
 			MaxFileSize:   expandedLimit,
 		},
 	}); err != nil {
-		InternalError(w, r, "Failed to restore backup: "+err.Error())
+		InternalErrorCause(w, r, "restore backup archive", err)
 		return
 	}
-
-	RespondSuccess(w, r, "Backup restored successfully. Restart the server to load the restored configuration.", map[string]interface{}{
-		"filename": filepath.Base(backupPath),
+	if encryptedArchive {
+		if err := config.WriteBackupEncryptionPassword(sealedScheduledPassword); err != nil {
+			InternalErrorCause(w, r, "save scheduled backup encryption password", err)
+			return
+		}
+		cfg := config.GetGlobalConfig()
+		if cfg == nil {
+			InternalError(w, r, Translate(r, "errors.common.internal_error"))
+			return
+		}
+		cfg.Server.Maintenance.Backup.Encryption.Enabled = true
+		if err := config.SaveConfig(cfg); err != nil {
+			InternalError(w, r, Translate(r, "errors.common.internal_error"))
+			return
+		}
+	}
+	RespondSuccessData(w, r, serverroute.BackupRestoreResponse{
+		Filename: filepath.Base(backupPath),
+		Message:  "Backup restored successfully. Restart the server to load the restored configuration.",
 	})
 }
 
@@ -471,7 +523,7 @@ func RestoreBackup(w http.ResponseWriter, r *http.Request) {
 func ListBackups(w http.ResponseWriter, r *http.Request) {
 	backups, err := readBackupFiles()
 	if err != nil {
-		InternalError(w, r, "Failed to read backups directory")
+		InternalErrorCause(w, r, "read backups directory", err)
 		return
 	}
 
@@ -527,7 +579,7 @@ func BackupFilesForPage() []BackupFile {
 func BackupStats(w http.ResponseWriter, r *http.Request) {
 	backups, err := readBackupFiles()
 	if err != nil {
-		InternalError(w, r, "Failed to read backups directory")
+		InternalErrorCause(w, r, "read backups directory", err)
 		return
 	}
 
@@ -536,17 +588,16 @@ func BackupStats(w http.ResponseWriter, r *http.Request) {
 		totalSize += item.Size
 	}
 
-	stats := map[string]interface{}{
-		"count":      len(backups),
-		"total_size": totalSize,
-		"directory":  adminBackupDir(),
+	stats := serverroute.BackupStatsResponse{
+		Count: len(backups), TotalSize: totalSize, Directory: adminBackupDir(),
 	}
 	if len(backups) > 0 {
-		stats["last_backup"] = backups[0].Created
-		stats["last_filename"] = backups[0].Filename
+		created := backups[0].Created
+		stats.LastBackup = &created
+		stats.LastFilename = backups[0].Filename
 	}
 	if nextRun := nextScheduledBackup(); nextRun != "" {
-		stats["next_backup"] = nextRun
+		stats.NextBackup = nextRun
 	}
 
 	RespondData(w, r, stats)
@@ -583,12 +634,12 @@ func DownloadBackup(w http.ResponseWriter, r *http.Request) {
 				log.Printf("WARNING: backup file access detection failed")
 			}
 		}
-		BadRequest(w, r, err.Error())
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
 		return
 	}
 
 	if _, err := os.Stat(backupPath); err != nil {
-		NotFound(w, r, "Backup file not found")
+		NotFound(w, r, Translate(r, "errors.admin.backup.archive_not_found"))
 		return
 	}
 
@@ -602,25 +653,25 @@ func DownloadBackup(w http.ResponseWriter, r *http.Request) {
 func DeleteBackup(w http.ResponseWriter, r *http.Request) {
 	backupPath, err := resolveBackupFile(chi.URLParam(r, "filename"))
 	if err != nil {
-		BadRequest(w, r, err.Error())
+		BadRequest(w, r, Translate(r, "errors.invalid_request"))
 		return
 	}
 
 	if _, err := os.Stat(backupPath); err != nil {
-		NotFound(w, r, "Backup file not found")
+		NotFound(w, r, Translate(r, "errors.admin.backup.archive_not_found"))
 		return
 	}
 
 	if err := os.Remove(backupPath); err != nil {
-		InternalError(w, r, "Failed to delete backup: "+err.Error())
+		InternalErrorCause(w, r, "delete backup archive", err)
 		return
 	}
 
-	RespondSuccess(w, r, "Backup deleted successfully")
+	RespondSuccessData(w, r, serverroute.BackupDeleteResponse{Message: "Backup deleted successfully"})
 }
 
 // backupRetentionFromSettings resolves the tiered retention config from the
-// DB-backed settings keys per AI.md PART 22. If the tiered
+// DB-backed settings keys per AI.md requirements. If the tiered
 // `backup.retention.max_backups` key was never saved, it migrates the legacy
 // day-count `backup.retention` key (its closest analogue, since the
 // scheduler only ever creates one full backup per day) into max_backups
@@ -644,190 +695,114 @@ func backupRetentionFromSettings(settings *model.SettingsModel) backup.Retention
 	}
 }
 
-// backupLegacyRetentionDefault is AI.md PART 22's max_backups default (1),
+// backupLegacyRetentionDefault is AI.md requirements's max_backups default (1),
 // used both as the tiered-key default and as the fallback default for the
 // legacy day-count key when neither has ever been saved.
 const backupLegacyRetentionDefault = 1
 
 // GetBackupSchedule returns the stored automated-backup settings.
 func GetBackupSchedule(w http.ResponseWriter, r *http.Request) {
-	settings, err := adminSettingsModel(r)
-	if err != nil {
-		InternalError(w, r, err.Error())
-		return
+	var values serverroute.BackupScheduleValues
+	for _, item := range []struct {
+		key          string
+		target       interface{}
+		defaultValue interface{}
+	}{
+		{"scheduler.backup_daily.enabled", &values.Enabled, true},
+		{"scheduler.backup_hourly.enabled", &values.HourlyEnabled, false},
+		{"scheduler.backup_daily.schedule", &values.Schedule, "0 2 * * *"},
+	} {
+		value, found, err := config.ReadSetting(item.key)
+		if err != nil {
+			InternalErrorCause(w, r, "load backup schedule settings", err)
+			return
+		}
+		if !found {
+			value = item.defaultValue
+		}
+		switch target := item.target.(type) {
+		case *bool:
+			if typed, ok := value.(bool); ok {
+				*target = typed
+			}
+		case *string:
+			if typed, ok := value.(string); ok {
+				*target = typed
+			}
+		}
 	}
-
-	retention := backupRetentionFromSettings(settings)
-	RespondData(w, r, map[string]interface{}{
-		"enabled":  settings.GetBool("backup.enabled", true),
-		"interval": settings.GetInt("backup.interval", 6),
-		"retention": map[string]interface{}{
-			"max_backups":    retention.MaxBackups,
-			"keep_weekly":    retention.KeepWeekly,
-			"keep_monthly":   retention.KeepMonthly,
-			"keep_yearly":    retention.KeepYearly,
-			"max_total_size": retention.MaxTotalSize,
-		},
-		"restore": map[string]interface{}{
-			"max_archive_size":  settings.GetString("restore.max_archive_size", "1G"),
-			"max_expanded_size": settings.GetString("restore.max_expanded_size", "4G"),
-			"max_files":         settings.GetInt("restore.max_files", 10000),
-			"max_file_size":     settings.GetString("restore.max_file_size", "512M"),
-			"max_ratio":         settings.GetInt("restore.max_ratio", 100),
-		},
-	})
+	RespondData(w, r, serverroute.BackupScheduleResponse{Backup: values})
 }
 
 // SaveBackupSchedule persists the automated-backup settings the scheduler reads
 // on its next run.
 func SaveBackupSchedule(w http.ResponseWriter, r *http.Request) {
-	var payload struct {
-		Enabled                *bool   `json:"enabled" form:"enabled"`
-		Interval               *int    `json:"interval" form:"interval"`
-		MaxBackups             *int    `json:"max_backups" form:"max_backups"`
-		KeepWeekly             *int    `json:"keep_weekly" form:"keep_weekly"`
-		KeepMonthly            *int    `json:"keep_monthly" form:"keep_monthly"`
-		KeepYearly             *int    `json:"keep_yearly" form:"keep_yearly"`
-		MaxTotalSize           *string `json:"max_total_size" form:"max_total_size"`
-		RestoreMaxArchiveSize  *string `json:"restore_max_archive_size"`
-		RestoreMaxExpandedSize *string `json:"restore_max_expanded_size"`
-		RestoreMaxFiles        *int    `json:"restore_max_files"`
-		RestoreMaxFileSize     *string `json:"restore_max_file_size"`
-		RestoreMaxRatio        *int    `json:"restore_max_ratio"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		BadRequest(w, r, "Invalid request data")
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var payload serverroute.BackupScheduleRequest
+	if err := decoder.Decode(&payload); err != nil || payload.Backup == nil {
+		BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
 		return
 	}
-
-	settings, err := adminSettingsModel(r)
-	if err != nil {
-		InternalError(w, r, err.Error())
+	var extra interface{}
+	if err := decoder.Decode(&extra); err != io.EOF {
+		BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
 		return
 	}
-
-	if payload.Enabled != nil {
-		if err := settings.SetBool("backup.enabled", *payload.Enabled); err != nil {
-			InternalError(w, r, "Failed to save backup settings: "+err.Error())
-			return
-		}
-	}
-	// An interval of zero hours would make the scheduler run continuously, so
-	// it is rejected rather than stored.
-	if payload.Interval != nil {
-		if *payload.Interval < 1 || *payload.Interval > 168 {
-			BadRequest(w, r, "Backup interval must be between 1 and 168 hours")
-			return
-		}
-		if err := settings.SetInt("backup.interval", *payload.Interval); err != nil {
-			InternalError(w, r, "Failed to save backup settings: "+err.Error())
-			return
-		}
-	}
-
-	// Tiered retention per AI.md PART 22: invalid values are rejected at the
-	// API boundary (fail the save with a clear message) rather than silently
-	// substituted - substitution-on-invalid is reserved for values loaded
-	// from a config file at startup, where refusing to start is worse than a
-	// corrected default.
-	if payload.MaxBackups != nil {
-		if *payload.MaxBackups < 1 {
-			BadRequest(w, r, "max_backups must be at least 1")
-			return
-		}
-		if err := settings.SetInt("backup.retention.max_backups", *payload.MaxBackups); err != nil {
-			InternalError(w, r, "Failed to save backup settings: "+err.Error())
-			return
-		}
-	}
-	if payload.KeepWeekly != nil {
-		if *payload.KeepWeekly < 0 {
-			BadRequest(w, r, "keep_weekly must be 0 or greater")
-			return
-		}
-		if err := settings.SetInt("backup.retention.keep_weekly", *payload.KeepWeekly); err != nil {
-			InternalError(w, r, "Failed to save backup settings: "+err.Error())
-			return
-		}
-	}
-	if payload.KeepMonthly != nil {
-		if *payload.KeepMonthly < 0 {
-			BadRequest(w, r, "keep_monthly must be 0 or greater")
-			return
-		}
-		if err := settings.SetInt("backup.retention.keep_monthly", *payload.KeepMonthly); err != nil {
-			InternalError(w, r, "Failed to save backup settings: "+err.Error())
-			return
-		}
-	}
-	if payload.KeepYearly != nil {
-		if *payload.KeepYearly < 0 {
-			BadRequest(w, r, "keep_yearly must be 0 or greater")
-			return
-		}
-		if err := settings.SetInt("backup.retention.keep_yearly", *payload.KeepYearly); err != nil {
-			InternalError(w, r, "Failed to save backup settings: "+err.Error())
-			return
-		}
-	}
-	if payload.MaxTotalSize != nil {
-		if _, err := backup.ParseMaxTotalSizeBytes(*payload.MaxTotalSize, 0); err != nil && strings.TrimSpace(*payload.MaxTotalSize) != "" {
-			BadRequest(w, r, "max_total_size must be a percent (\"10%\") or an absolute size (\"50G\")")
-			return
-		}
-		if err := settings.SetString("backup.retention.max_total_size", *payload.MaxTotalSize); err != nil {
-			InternalError(w, r, "Failed to save backup settings: "+err.Error())
-			return
-		}
-	}
-	for _, size := range []struct {
-		key, name string
-		value     *string
+	values := payload.Backup
+	updates := []struct {
+		key     string
+		value   interface{}
+		present bool
 	}{
-		{"restore.max_archive_size", "restore_max_archive_size", payload.RestoreMaxArchiveSize},
-		{"restore.max_expanded_size", "restore_max_expanded_size", payload.RestoreMaxExpandedSize},
-		{"restore.max_file_size", "restore_max_file_size", payload.RestoreMaxFileSize},
-	} {
-		if size.value == nil {
+		{"scheduler.backup_daily.enabled", values.Enabled, values.Enabled != nil},
+		{"scheduler.backup_hourly.enabled", values.HourlyEnabled, values.HourlyEnabled != nil},
+		{"scheduler.backup_daily.schedule", values.Schedule, values.Schedule != nil},
+	}
+	changed := false
+	for _, update := range updates {
+		if !update.present {
 			continue
 		}
-		bytes, parseErr := backup.ParseMaxTotalSizeBytes(*size.value, 0)
-		if parseErr != nil || bytes <= 0 {
-			BadRequest(w, r, size.name+" must be a positive size such as 1G or 512M")
-			return
+		changed = true
+		if update.key == "scheduler.backup_daily.schedule" {
+			schedule, ok := update.value.(*string)
+			if !ok || !scheduler.ValidSchedule(*schedule) || strings.HasPrefix(strings.TrimSpace(*schedule), "@") {
+				RespondError(w, r, http.StatusUnprocessableEntity, ErrValidationFailed, Translate(r, "errors.validation_failed"), map[string]interface{}{"field": "schedule"})
+				return
+			}
+			update.value = *schedule
+		} else {
+			value, ok := update.value.(*bool)
+			if !ok {
+				BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
+				return
+			}
+			update.value = *value
 		}
-		if err := settings.SetString(size.key, *size.value); err != nil {
-			InternalError(w, r, "Failed to save restore settings: "+err.Error())
-			return
-		}
-	}
-	if payload.RestoreMaxFiles != nil {
-		if *payload.RestoreMaxFiles < 1 || *payload.RestoreMaxFiles > 1000000 {
-			BadRequest(w, r, "restore_max_files must be between 1 and 1000000")
-			return
-		}
-		if err := settings.SetInt("restore.max_files", *payload.RestoreMaxFiles); err != nil {
-			InternalError(w, r, "Failed to save restore settings: "+err.Error())
-			return
-		}
-	}
-	if payload.RestoreMaxRatio != nil {
-		if *payload.RestoreMaxRatio < 1 || *payload.RestoreMaxRatio > 10000 {
-			BadRequest(w, r, "restore_max_ratio must be between 1 and 10000")
-			return
-		}
-		if err := settings.SetInt("restore.max_ratio", *payload.RestoreMaxRatio); err != nil {
-			InternalError(w, r, "Failed to save restore settings: "+err.Error())
+		if err := config.WriteSetting(update.key, update.value); err != nil {
+			InternalErrorCause(w, r, "save backup schedule settings", err)
 			return
 		}
 	}
-
-	RespondSuccess(w, r, "Backup settings saved successfully")
+	if !changed {
+		BadRequest(w, r, Translate(r, "errors.common.no_settings_to_update"))
+		return
+	}
+	if value, ok := reqctx.GetValue(r.Context(), "scheduler"); ok {
+		if taskScheduler, ok := value.(*scheduler.Scheduler); ok && taskScheduler != nil {
+			if cfg := config.GetGlobalConfig(); cfg != nil {
+				taskScheduler.Configure(cfg.Server.Scheduler)
+			}
+		}
+	}
+	GetBackupSchedule(w, r)
 }
 
 // adminSettingsModel resolves the settings model from the request-scoped
 // database handle the admin API middleware installs.
-// logBackupRetentionAudit records AI.md PART 22's "backup.retention_cleanup"
+// logBackupRetentionAudit records AI.md requirements's "backup.retention_cleanup"
 // audit event (lines 17009, 36318: "Old backups deleted" / "Deleted files,
 // reason, remaining count") after an admin-triggered backup's tiered
 // retention sweep removes at least one file. A no-op sweep writes nothing.
@@ -892,141 +867,240 @@ func adminSettingsModel(r *http.Request) (*model.SettingsModel, error) {
 	return &model.SettingsModel{Store: handle}, nil
 }
 
-// SaveDatabaseSettings handles saving database configuration
+// SaveDatabaseSettings saves a replacement database configuration for the next start.
 func SaveDatabaseSettings(w http.ResponseWriter, r *http.Request) {
-	var settings map[string]interface{}
-	if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
-		BadRequest(w, r, "Invalid request data")
+	var request serverroute.AdminDatabaseSettingsRequest
+	if err := decodeDatabaseSettingsRequest(w, r, &request); err != nil {
 		return
 	}
-
-	// Get database from context
-	if _, exists := reqctx.GetValue(r.Context(), "db"); !exists {
-		InternalError(w, r, "Database connection not available")
+	normalizedURL, normalizedToken, err := normalizeLibSQLDatabaseURL(request.Driver, request.URL, request.Token)
+	if err != nil {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), map[string]interface{}{"field": "url"})
 		return
 	}
-
-	db, exists := reqctx.GetValue(r.Context(), "db")
-	if !exists {
-		InternalError(w, r, "Database connection not available")
+	request.URL, request.Token = normalizedURL, normalizedToken
+	if field := validateDatabaseSettings(request); field != "" {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), map[string]interface{}{"field": field})
 		return
 	}
-	store, ok := db.(*database.Store)
-	if !ok || store == nil {
-		InternalError(w, r, "Database connection not available")
+	if _, ok := reqctx.GetValue(r.Context(), "db"); !ok {
+		InternalError(w, r, Translate(r, "errors.admin.database.connection_unavailable"))
 		return
 	}
-	settingsModel := &model.SettingsModel{Store: store}
-
-	// Validate driver value
-	if driver, ok := settings["database.driver"].(string); ok {
-		validDrivers := []string{"file", "sqlite", "postgres", "mysql", "mariadb", "mssql", "mongodb"}
-		isValid := false
-		for _, valid := range validDrivers {
-			if driver == valid {
-				isValid = true
-				break
-			}
-		}
-		if !isValid {
-			BadRequest(w, r, "Invalid database driver")
-			return
-		}
-
-		// Validate port if provided
-		if port, ok := settings["database.port"]; ok {
-			var portNum int
-			switch v := port.(type) {
-			case float64:
-				portNum = int(v)
-			case string:
-				if _, err := fmt.Sscanf(v, "%d", &portNum); err != nil {
-					BadRequest(w, r, "Port must be a number")
-					return
-				}
-			}
-			if portNum < 1 || portNum > 65535 {
-				BadRequest(w, r, "Port must be between 1 and 65535")
-				return
-			}
-		}
-
-		// For remote databases, validate required fields
-		if driver != "file" && driver != "sqlite" {
-			requiredFields := []string{"database.host", "database.port", "database.name"}
-			for _, field := range requiredFields {
-				if val, ok := settings[field]; !ok || val == "" {
-					BadRequest(w, r, fmt.Sprintf("Field %s is required for remote databases", field))
-					return
-				}
-			}
-		}
+	values := map[string]interface{}{
+		"db.driver": request.Driver,
+		"db.host":   strings.TrimSpace(request.Host), "db.port": request.Port,
+		"db.name": strings.TrimSpace(request.Name), "db.username": strings.TrimSpace(request.Username),
+		"db.sslmode": request.SSLMode,
 	}
-
-	// Save each setting to database
-	for key, value := range settings {
-		var err error
-		switch v := value.(type) {
-		case string:
-			err = settingsModel.SetString(key, v)
-		case float64:
-			err = settingsModel.SetInt(key, int(v))
-		case bool:
-			err = settingsModel.SetBool(key, v)
-		default:
-			err = settingsModel.SetJSON(key, v)
-		}
-
-		if err != nil {
-			InternalError(w, r, fmt.Sprintf("Failed to save setting %s: %v", key, err))
+	if err := writeDatabaseURLSetting(request.URL); err != nil {
+		InternalErrorCause(w, r, "save database URL", err)
+		return
+	}
+	for key, value := range values {
+		if err := config.WriteSetting(key, value); err != nil {
+			InternalErrorCause(w, r, "save database setting", err)
 			return
 		}
 	}
-
-	RespondSuccess(w, r, "Database settings saved successfully. Restart the server for changes to take effect.")
+	if err := writeDatabaseSecret("db.password", request.Password); err != nil {
+		InternalErrorCause(w, r, "save database password", err)
+		return
+	}
+	if err := writeDatabaseSecret("db.token", request.Token); err != nil {
+		InternalErrorCause(w, r, "save database token", err)
+		return
+	}
+	if audit, exists := reqctx.GetValue(r.Context(), "auditLogger"); exists {
+		if logger, ok := audit.(*service.AuditLogger); ok && logger != nil {
+			keys := []string{"db.driver", "db.url", "db.host", "db.port", "db.name", "db.username", "db.sslmode"}
+			if secretNeedsWrite(request.Password) {
+				keys = append(keys, "db.password")
+			}
+			if secretNeedsWrite(request.Token) {
+				keys = append(keys, "db.token")
+			}
+			_ = logger.LogSuccess("config.updated", "configuration", "admin", fmt.Sprint(AdminID(r)), util.TrustedGetClientIP(r), map[string]interface{}{"keys": keys})
+		}
+	}
+	RespondSuccessData(w, r, serverroute.AdminDatabaseSettingsResponse{Saved: true, RestartRequired: true, Driver: request.Driver})
 }
 
-// TestDatabaseConfigConnection tests a database configuration without saving it
-func TestDatabaseConfigConnection(w http.ResponseWriter, r *http.Request) {
-	var config struct {
-		Driver   string `json:"driver"`
-		Host     string `json:"host"`
-		Port     int    `json:"port"`
-		Name     string `json:"name"`
-		Username string `json:"username"`
-		Password string `json:"password"`
-		SSLMode  string `json:"sslmode"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
-		BadRequest(w, r, "Invalid request data")
+// TestDatabaseSettings tests a submitted database connection without saving it.
+func TestDatabaseSettings(w http.ResponseWriter, r *http.Request) {
+	var request serverroute.AdminDatabaseConnectionTestRequest
+	if err := decodeDatabaseSettingsRequest(w, r, &request); err != nil {
 		return
 	}
-
-	// For file and sqlite, just return success
-	if config.Driver == "file" || config.Driver == "sqlite" {
-		RespondSuccess(w, r, "Local database configuration is valid", map[string]interface{}{
-			"status": "valid",
-		})
+	normalizedURL, normalizedToken, err := normalizeLibSQLDatabaseURL(request.Driver, request.URL, request.Token)
+	if err != nil {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), map[string]interface{}{"field": "url"})
 		return
 	}
-
-	if config.Host == "" {
-		BadRequest(w, r, "Host is required for remote databases")
+	request.URL, request.Token = normalizedURL, normalizedToken
+	settings := serverroute.AdminDatabaseSettingsRequest(request)
+	if field := validateDatabaseSettings(settings); field != "" {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), map[string]interface{}{"field": field})
 		return
 	}
-
-	if config.Port < 1 || config.Port > 65535 {
-		BadRequest(w, r, "Port must be between 1 and 65535")
+	password, _, err := resolveDatabaseSecret("db.password", request.Password)
+	if err != nil {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), map[string]interface{}{"field": "password"})
 		return
 	}
-
-	if config.Name == "" {
-		BadRequest(w, r, "Database name is required")
+	token, _, err := resolveDatabaseSecret("db.token", request.Token)
+	if err != nil {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), map[string]interface{}{"field": "token"})
 		return
 	}
+	if request.Driver == "sqlite" && strings.TrimSpace(request.URL) == "" {
+		store := database.GetServerStore()
+		if store == nil {
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), nil)
+			return
+		}
+		if err := store.Probe(r.Context()); err != nil {
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), nil)
+			return
+		}
+		RespondSuccessData(w, r, serverroute.AdminDatabaseConnectionTestResponse{OK: true})
+		return
+	}
+	port := request.Port
+	remote, err := database.OpenConfiguredServerWithToken(request.Driver, strings.TrimSpace(request.URL), strings.TrimSpace(request.Host), port, strings.TrimSpace(request.Name), strings.TrimSpace(request.Username), password, token, request.SSLMode)
+	if err != nil {
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	if err := remote.PingContext(ctx); err != nil {
+		_ = remote.Close()
+		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), nil)
+		return
+	}
+	if err := remote.Close(); err != nil {
+		InternalError(w, r, Translate(r, "errors.common.internal_error"))
+		return
+	}
+	RespondSuccessData(w, r, serverroute.AdminDatabaseConnectionTestResponse{OK: true})
+}
 
-	RespondSuccess(w, r, "Database configuration validated successfully", map[string]interface{}{
-		"status": "validated",
-	})
+func decodeDatabaseSettingsRequest(w http.ResponseWriter, r *http.Request, target interface{}) error {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		var typeError *json.UnmarshalTypeError
+		var syntaxError *json.SyntaxError
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			RespondError(w, r, http.StatusRequestEntityTooLarge, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), nil)
+			return err
+		}
+		if errors.As(err, &typeError) {
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), map[string]interface{}{"field": typeError.Field})
+			return err
+		}
+		if strings.Contains(err.Error(), "json: unknown field ") {
+			field := strings.Trim(strings.TrimPrefix(err.Error(), "json: unknown field "), "\"")
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), map[string]interface{}{"field": field})
+			return err
+		}
+		if !errors.As(err, &syntaxError) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), nil)
+			return err
+		}
+		BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
+		return err
+	}
+	var trailing interface{}
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		BadRequest(w, r, Translate(r, "errors.invalid_request_body"))
+		return fmt.Errorf("trailing JSON")
+	}
+	return nil
+}
+
+func validateDatabaseSettings(request serverroute.AdminDatabaseSettingsRequest) string {
+	switch request.Driver {
+	case "sqlite", "libsql", "postgres", "mysql", "mssql":
+	default:
+		return "driver"
+	}
+	if request.Port < 0 || request.Port > 65535 {
+		return "port"
+	}
+	if request.SSLMode != "" && request.SSLMode != "disable" && request.SSLMode != "prefer" && request.SSLMode != "require" && request.SSLMode != "verify-ca" && request.SSLMode != "verify-full" {
+		return "ssl_mode"
+	}
+	if strings.TrimSpace(request.URL) != "" {
+		if request.Driver == "sqlite" {
+			if _, err := database.ResolveSQLiteDatabaseURL(request.URL); err != nil {
+				return "url"
+			}
+		} else {
+			parsed, err := database.ParseConnectionString(request.URL)
+			if err != nil || parsed.Type != request.Driver {
+				return "url"
+			}
+		}
+	}
+	if request.Driver == "libsql" {
+		if strings.TrimSpace(request.URL) == "" {
+			return "url"
+		}
+	} else if request.Driver != "sqlite" && strings.TrimSpace(request.URL) == "" && (strings.TrimSpace(request.Host) == "" || strings.TrimSpace(request.Name) == "") {
+		return "host"
+	}
+	return ""
+}
+
+func writeDatabaseSecret(key string, raw json.RawMessage) error {
+	value, present, err := parseDatabaseSecret(raw)
+	if err != nil || !present {
+		return err
+	}
+	if value == nil {
+		return config.DeleteSecret(key)
+	}
+	if *value == "" {
+		return nil
+	}
+	return config.WriteSecret(key, *value)
+}
+
+func secretNeedsWrite(raw json.RawMessage) bool {
+	value, present, err := parseDatabaseSecret(raw)
+	return err == nil && present && (value == nil || *value != "")
+}
+
+func resolveDatabaseSecret(key string, raw json.RawMessage) (string, bool, error) {
+	value, present, err := parseDatabaseSecret(raw)
+	if err != nil {
+		return "", false, err
+	}
+	if present {
+		if value == nil {
+			return "", true, nil
+		}
+		if *value != "" {
+			return *value, true, nil
+		}
+	}
+	stored, err := config.ReadSecret(key)
+	return stored, false, err
+}
+
+func parseDatabaseSecret(raw json.RawMessage) (*string, bool, error) {
+	if len(raw) == 0 {
+		return nil, false, nil
+	}
+	if string(raw) == "null" {
+		return nil, true, nil
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, false, err
+	}
+	return &value, true, nil
 }

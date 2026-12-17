@@ -10,6 +10,7 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
 
 // authCheckUnauthorized answers 401 with the RFC 6750 challenge; invalid_token is
@@ -19,7 +20,7 @@ func authCheckUnauthorized(w http.ResponseWriter, r *http.Request, code string) 
 	RespondError(w, r, http.StatusUnauthorized, code, Translate(r, "errors.auth.invalid_token"))
 }
 
-// HandleAuthCheck is the machine-only token check (AI.md PART 16 "/server/"
+// HandleAuthCheck is the machine-only token check (AI.md requirements "/server/"
 // API endpoints): 200 with {"kind"} when the Bearer token is valid, 401
 // otherwise. The kind is `operator` for server.token, `owner` for a Server
 // Admin token and `user` for a regular user token. It has no side effects and
@@ -42,7 +43,7 @@ func HandleAuthCheck(serverDB, usersDB *database.Store, cfg *config.AppConfig) h
 			want := sha256.Sum256([]byte(cfg.Server.Token))
 			got := sha256.Sum256([]byte(token))
 			if subtle.ConstantTimeCompare(got[:], want[:]) == 1 {
-				RespondData(w, r, map[string]string{"kind": "operator"})
+				RespondData(w, r, serverroute.AuthCheckResponse{Kind: "operator"})
 				return
 			}
 		}
@@ -55,14 +56,14 @@ func HandleAuthCheck(serverDB, usersDB *database.Store, cfg *config.AppConfig) h
 					adminStore = serverDB
 				}
 				if admin, err := (&model.AdminModel{Store: adminStore}).GetByAPIToken(token); err == nil && admin != nil {
-					RespondData(w, r, map[string]string{"kind": "owner"})
+					RespondData(w, r, serverroute.AuthCheckResponse{Kind: "owner"})
 					return
 				}
 			}
 		case middleware.TokenTypeUser:
 			if usersDB != nil {
 				if valid, err := (&model.TokenModelV2{Store: usersDB}).ValidateToken(token); err == nil && valid != nil {
-					RespondData(w, r, map[string]string{"kind": "user"})
+					RespondData(w, r, serverroute.AuthCheckResponse{Kind: "user"})
 					return
 				}
 			}

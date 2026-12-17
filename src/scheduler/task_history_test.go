@@ -284,15 +284,13 @@ func TestGetTaskStats(t *testing.T) {
 		t.Fatalf("InitTaskHistoryTable() error: %v", err)
 	}
 
-	// BUG (not fixed, per task constraints): GetTaskStats (task_history.go) scans
-	// SQL SUM(CASE ...) directly into plain int success/errors return values.
-	// SUM() over zero matching rows evaluates to SQL NULL, and *int cannot
-	// receive NULL, so this call fails with a Scan error instead of returning
-	// zeroed stats. This test documents the actual (buggy) behavior.
-	t.Run("no history yields a NULL-scan error instead of zeroed stats", func(t *testing.T) {
-		_, _, _, err := s.GetTaskStats("no-history")
-		if err == nil {
-			t.Fatal("GetTaskStats() error = nil, want a NULL-scan error given the current SUM()-over-zero-rows bug - if this now succeeds, the bug has been fixed upstream and this test should be reverted to asserting zeroed stats with no error")
+	t.Run("no history returns zeroed stats", func(t *testing.T) {
+		total, success, errors, err := s.GetTaskStats("no-history")
+		if err != nil {
+			t.Fatalf("GetTaskStats() error: %v", err)
+		}
+		if total != 0 || success != 0 || errors != 0 {
+			t.Fatalf("GetTaskStats() = (%d, %d, %d), want (0, 0, 0)", total, success, errors)
 		}
 	})
 

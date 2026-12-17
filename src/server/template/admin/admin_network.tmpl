@@ -1,0 +1,74 @@
+{{define "content"}}
+{{$lang := "en"}}{{if .lang}}{{$lang = .lang}}{{end}}
+<div>
+  <header class="page-header">
+    <h1 class="page-title">{{t $lang "admin.nav.network"}}</h1>
+    <p class="page-lead">{{t $lang "admin.network.intro"}}</p>
+  </header>
+  {{template "flash" .}}
+  {{if .form_error}}<p class="alert alert-error" role="alert">{{.form_error}}</p>{{end}}
+
+  <section class="section-card" aria-labelledby="network-listeners-heading">
+    <h2 id="network-listeners-heading">{{t $lang "admin.network.listeners_heading"}}</h2>
+    {{if .Network.Listeners}}
+    <div class="table-wrapper">
+      <table class="data-table">
+        <thead><tr><th scope="col">{{t $lang "admin.network.protocol"}}</th><th scope="col">{{t $lang "admin.network.listener_address"}}</th><th scope="col">{{t $lang "admin.network.listener_port"}}</th></tr></thead>
+        <tbody>{{range .Network.Listeners}}<tr><th scope="row">{{.Protocol}}</th><td><code class="break-anywhere">{{.Address}}</code></td><td>{{.Port}}</td></tr>{{end}}</tbody>
+      </table>
+    </div>
+    {{else}}
+    <p class="empty-state-message" role="status">{{t $lang "admin.network.listener_empty"}}</p>
+    {{end}}
+    <div class="table-wrapper">
+      <table class="data-table">
+        <thead><tr><th scope="col">{{t $lang "admin.network.service"}}</th><th scope="col">{{t $lang "admin.network.status"}}</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">{{t $lang "admin.network.tls_status"}}</th><td>{{if .Network.TLS.Enabled}}{{t $lang "admin.network.state_enabled"}}{{else}}{{t $lang "admin.network.state_disabled"}}{{end}}</td></tr>
+          <tr><th scope="row">{{t $lang "admin.nav.tor"}}</th><td>{{t $lang (printf "admin.network.state_%s" (or .Network.Tor.State "unknown"))}}</td></tr>
+          <tr><th scope="row">{{t $lang "admin.nav.i2p"}}</th><td>{{t $lang (printf "admin.network.state_%s" (or .Network.I2P.State "unknown"))}}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section-card" aria-labelledby="network-features-heading">
+    <h2 id="network-features-heading">{{t $lang "admin.network.features_heading"}}</h2>
+    <nav class="admin-link-grid" aria-label="{{t $lang "admin.network.features_heading"}}">
+      <a class="admin-link-card" href="{{path (printf "%s/network/tor" .admin_path)}}">{{t $lang "admin.nav.tor"}}</a>
+      <a class="admin-link-card" href="{{path (printf "%s/network/i2p" .admin_path)}}">{{t $lang "admin.nav.i2p"}}</a>
+      <a class="admin-link-card" href="{{path (printf "%s/network/geoip" .admin_path)}}">{{t $lang "admin.nav.geoip"}}</a>
+      <a class="admin-link-card" href="{{path (printf "%s/network/blocklists" .admin_path)}}">{{t $lang "admin.nav.blocklists"}}</a>
+    </nav>
+  </section>
+
+  <section class="section-card" aria-labelledby="network-settings-heading">
+    <h2 id="network-settings-heading">{{t $lang "admin.network.settings_heading"}}</h2>
+    <form method="post" action="{{path (printf "%s/network" .admin_path)}}" class="stack">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <div class="form-group">
+        <label class="form-group-label" for="network-address">{{t $lang "admin.settings.server_address_label"}}</label>
+        <input class="input" id="network-address" name="address" value="{{.Address}}" required autocomplete="off" aria-describedby="network-address-help">
+        <small class="form-text form-group-help" id="network-address-help">{{t $lang "admin.settings.server_address_help"}}</small>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="network-port">{{t $lang "admin.settings.server_port_label"}}</label>
+        <input class="input" id="network-port" name="port" type="number" min="1" max="65535" step="1" value="{{.Port}}" required inputmode="numeric" aria-describedby="network-port-help">
+        <small class="form-text form-group-help" id="network-port-help">{{t $lang "admin.settings.server_port_help"}}</small>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="trusted-proxies">{{t $lang "admin.network.proxy_additional_label"}}</label>
+        <textarea class="input" id="trusted-proxies" name="proxy.trusted" rows="5" spellcheck="false" aria-describedby="trusted-proxies-help">{{range .Network.TrustedProxies.Additional}}{{.}}
+{{end}}</textarea>
+        <small class="form-text form-group-help" id="trusted-proxies-help">{{t $lang "admin.network.proxy_additional_help"}}</small>
+      </div>
+      <div class="form-group">
+        <label class="form-group-label" for="proxy-ip-header">{{t $lang "admin.network.proxy_header_label"}}</label>
+        <input class="input" id="proxy-ip-header" name="proxy.ip_header" value="{{.Network.TrustedProxies.ClientIPHeader}}" required autocomplete="off" aria-describedby="proxy-ip-header-help">
+        <small class="form-text form-group-help" id="proxy-ip-header-help">{{t $lang "admin.network.proxy_header_help"}}</small>
+      </div>
+      <div class="button-group"><button class="btn btn-primary" type="submit">{{t $lang "admin.common.save_settings"}}</button></div>
+    </form>
+  </section>
+</div>
+{{end}}

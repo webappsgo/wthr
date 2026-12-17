@@ -2,19 +2,26 @@ name: Docker AIO Build
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.claude/**'
     tags:
-      - 'v*'
-      - '*.*.*'
+      - '[vV][0-9]*'
+      - '[0-9]*'
+      - '!*-beta'
       - '*-beta'
   workflow_dispatch:
 
 concurrency:
   group: docker-aio-${{ gitea.ref }}
-  cancel-in-progress: ${{ gitea.ref == 'refs/heads/main' || gitea.ref == 'refs/heads/master' }}
+  cancel-in-progress: ${{ gitea.ref == 'refs/heads/main' }}
 
 env:
   PROJECT_NAME: wthr
+  PROJECT_ORG: webappsgo
+  INTERNAL_NAME: wthr
 
 jobs:
   build-aio:
@@ -26,6 +33,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      - name: Configure project-scoped Go paths
+        id: paths
+        run: |
+          TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
+          PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          {
+            echo "TMPDIR=$TMP_ROOT"
+            echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"
+            echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod"
+            echo "GOCACHE=$PROJECT_TMP_DIR/go/build"
+          } >> "$GITEA_ENV"
+          echo "project_tmp_dir=$PROJECT_TMP_DIR" >> "$GITEA_OUTPUT"
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
 
@@ -37,9 +57,9 @@ jobs:
           SERVER_URL="${{ gitea.server_url }}"
           REGISTRY="${SERVER_URL#https://}"
           REGISTRY="${REGISTRY#http://}"
-          echo "REGISTRY=${REGISTRY}" >> $GITEA_ENV
+          echo "REGISTRY=${REGISTRY}" >> "$GITEA_ENV"
           # Container registries require a lowercase image path
-          echo "IMAGE_NAME=$(echo "${{ gitea.repository }}" | tr '[:upper:]' '[:lower:]')" >> $GITEA_ENV
+          echo "IMAGE_NAME=$(echo "${{ gitea.repository }}" | tr '[:upper:]' '[:lower:]')" >> "$GITEA_ENV"
 
       - name: Log in to Container Registry
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
@@ -50,19 +70,29 @@ jobs:
 
       - name: Set build info
         run: |
-          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> $GITEA_ENV
-          echo "YYMM=$(date +"%y%m")" >> $GITEA_ENV
-          if [[ "${{ gitea.ref }}" == refs/tags/* && "${{ gitea.ref }}" != refs/tags/*-beta ]]; then
+          echo "COMMIT_ID=$(git rev-parse --short=7 HEAD)" >> "$GITEA_ENV"
+          echo "YYMM=$(date +"%y%m")" >> "$GITEA_ENV"
+          if [[ "$GITEA_REF_TYPE" == "tag" ]]; then
+            TAG="$GITEA_REF_NAME"
+            if [[ ! "$TAG" =~ ^([0-9]{14}|[vV]?[0-9]+\.[0-9]+\.[0-9]+)-beta$ && ! "$TAG" =~ ^[vV]?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Unsupported release tag '$TAG'; expected YYYYMMDDHHMMSS-beta or MAJOR.MINOR.PATCH with optional v/V and optional -beta." >&2
+              exit 1
+            fi
+          fi
+          if [[ "$GITEA_REF_TYPE" == "tag" && "$GITEA_REF_NAME" != *-beta ]]; then
             VERSION="${GITEA_REF_NAME}"
-            echo "VERSION=${VERSION#v}" >> $GITEA_ENV
-            echo "IS_TAG=true" >> $GITEA_ENV
+            echo "VERSION=${VERSION#[vV]}" >> "$GITEA_ENV"
+            echo "IS_TAG=true" >> "$GITEA_ENV"
+          elif [[ "$GITEA_REF_TYPE" == "tag" ]]; then
+            echo "VERSION=${TAG#[vV]}" >> "$GITEA_ENV"
+            echo "IS_TAG=false" >> "$GITEA_ENV"
           else
-            echo "VERSION=$(git rev-parse --short=7 HEAD)" >> $GITEA_ENV
-            echo "IS_TAG=false" >> $GITEA_ENV
+            echo "VERSION=$(git rev-parse --short=7 HEAD)" >> "$GITEA_ENV"
+            echo "IS_TAG=false" >> "$GITEA_ENV"
           fi
           BUILD_EPOCH=$(date -u +%s)
-          echo "BUILD_EPOCH=$BUILD_EPOCH" >> $GITEA_ENV
-          echo "BUILD_DATE=$(date -u -d @$BUILD_EPOCH +"%Y-%m-%dT%H:%M:%SZ")" >> $GITEA_ENV
+          echo "BUILD_EPOCH=$BUILD_EPOCH" >> "$GITEA_ENV"
+          echo "BUILD_DATE=$(date -u -d "@$BUILD_EPOCH" +"%Y-%m-%dT%H:%M:%SZ")" >> "$GITEA_ENV"
 
       - name: Determine tags (all-in-one)
         id: tags
@@ -71,17 +101,17 @@ jobs:
           IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
           TAGS="${IMAGE}:${{ env.COMMIT_ID }}-aio"
 
-          if [[ "${{ env.IS_TAG }}" == "true" ]]; then
-            TAGS="$TAGS,${IMAGE}:${{ env.VERSION }}-aio"
+          if [[ "$IS_TAG" == "true" ]]; then
+            TAGS="$TAGS,${IMAGE}:$VERSION-aio"
             TAGS="$TAGS,${IMAGE}:latest-aio"
             TAGS="$TAGS,${IMAGE}:${{ env.YYMM }}-aio"
           else
-            if [[ "${{ gitea.ref }}" == refs/tags/*-beta ]]; then
+            if [[ "$GITEA_REF_TYPE" == "tag" && "$GITEA_REF_NAME" == *-beta ]]; then
               TAGS="$TAGS,${IMAGE}:beta-aio"
             fi
           fi
 
-          echo "tags=$TAGS" >> $GITEA_OUTPUT
+          echo "tags=$TAGS" >> "$GITEA_OUTPUT"
 
       - name: Build and push (all-in-one)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -93,16 +123,18 @@ jobs:
           provenance: false
           tags: ${{ steps.tags.outputs.tags }}
           build-args: |
-            VERSION=${{ env.VERSION }}
+            VERSION=$VERSION
             BUILD_DATE=${{ env.BUILD_DATE }}
             BUILD_EPOCH=${{ env.BUILD_EPOCH }}
             COMMIT_ID=${{ env.COMMIT_ID }}
+            PROJECT_ORG=${{ env.PROJECT_ORG }}
+            INTERNAL_NAME=${{ env.INTERNAL_NAME }}
           labels: |
             org.opencontainers.image.vendor=webappsgo
             org.opencontainers.image.authors=webappsgo
             org.opencontainers.image.title=${{ env.PROJECT_NAME }}-aio
             org.opencontainers.image.description=${{ env.PROJECT_NAME }} - all-in-one (debian + postgresql + valkey + tor)
-            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.version=$VERSION
             org.opencontainers.image.created=${{ env.BUILD_DATE }}
             org.opencontainers.image.revision=${{ env.COMMIT_ID }}
             org.opencontainers.image.url=${{ gitea.server_url }}/${{ gitea.repository }}
@@ -114,7 +146,7 @@ jobs:
             manifest:org.opencontainers.image.authors=webappsgo
             manifest:org.opencontainers.image.title=${{ env.PROJECT_NAME }}-aio
             manifest:org.opencontainers.image.description=${{ env.PROJECT_NAME }} - all-in-one (debian + postgresql + valkey + tor)
-            manifest:org.opencontainers.image.version=${{ env.VERSION }}
+            manifest:org.opencontainers.image.version=$VERSION
             manifest:org.opencontainers.image.created=${{ env.BUILD_DATE }}
             manifest:org.opencontainers.image.revision=${{ env.COMMIT_ID }}
             manifest:org.opencontainers.image.url=${{ gitea.server_url }}/${{ gitea.repository }}

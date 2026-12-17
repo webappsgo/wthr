@@ -10,7 +10,7 @@ import (
 )
 
 // TestNormalizeMetricPath covers cardinality-control path normalization -
-// AI.md PART 21 requires dynamic segments collapsed so metric label sets
+// AI.md requirements requires dynamic segments collapsed so metric label sets
 // stay bounded regardless of how many distinct IDs/UUIDs are requested.
 func TestNormalizeMetricPath(t *testing.T) {
 	tests := []struct {

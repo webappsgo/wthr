@@ -26,6 +26,7 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/secret"
 	"github.com/webappsgo/wthr/src/util"
@@ -1446,20 +1447,22 @@ func retryableKeyserverError(err error) bool {
 }
 
 func publishKey(ctx context.Context, keyserver, armoredPub string) error {
-	u, err := url.Parse(keyserver)
-	if err != nil || u.Scheme != "https" {
-		return errors.New("keyserver must be https")
+	hosts, valid := config.NormalizeKeyserverHosts([]string{keyserver})
+	if !valid || len(hosts) != 1 {
+		return errors.New("keyserver must be a valid bare host name")
 	}
+	keyserverURL := "https://" + hosts[0]
+	var err error
 	var req *http.Request
-	if strings.Contains(u.Host, "keys.openpgp.org") {
+	if hosts[0] == "keys.openpgp.org" {
 		body, _ := json.Marshal(map[string]string{"keytext": armoredPub})
-		req, err = http.NewRequestWithContext(ctx, http.MethodPost, keyserver+"/vks/v1/upload", bytes.NewReader(body))
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, keyserverURL+"/vks/v1/upload", bytes.NewReader(body))
 		if err == nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
 	} else {
 		form := url.Values{"keytext": {armoredPub}}
-		req, err = http.NewRequestWithContext(ctx, http.MethodPost, keyserver+"/pks/add", strings.NewReader(form.Encode()))
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, keyserverURL+"/pks/add", strings.NewReader(form.Encode()))
 		if err == nil {
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		}

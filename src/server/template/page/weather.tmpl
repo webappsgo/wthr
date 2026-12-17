@@ -1,12 +1,9 @@
-{{template "head" .}}
-{{template "header" .}}
-{{template "navbar" .}}
+{{define "content"}}
 
-<main id="main-content" class="site-main">
   <div class="container container-lg stack">
     <header class="page-header page-header--hero stack">
       <h1 class="page-title">{{if .WeatherData}}{{.WeatherData.Location.ShortName}}{{else}}{{.Title}}{{end}}</h1>
-      <form id="weather-form" class="search-form weather-form" action="/" method="get" role="search" aria-label="{{t .server.Lang "aria.search_form"}}">
+      <form id="weather-form" class="search-form weather-form" action="{{path "/"}}" method="get" role="search" aria-label="{{t .server.Lang "aria.search_form"}}" data-api-path="{{.api_path}}" data-no-results="{{t .server.Lang "add.location_search_no_results"}}">
         <div class="search-form-row weather-form-row">
           <div class="weather-form-input-wrapper">
             <label for="location-input" class="visually-hidden">{{t .server.Lang "label.location"}}</label>
@@ -19,7 +16,7 @@
             <option value="metric"{{if eq .Units "metric"}} selected{{end}}>°C</option>
           </select>
           <button type="submit" class="btn btn-primary btn-lg">{{t .server.Lang "index.get_weather_button"}}</button>
-          <button type="button" id="location-btn" class="btn btn-secondary btn-lg">{{t .server.Lang "index.my_location_button"}}</button>
+          <button type="button" id="location-btn" class="btn btn-secondary btn-lg" data-loading-label="{{t .server.Lang "index.js_getting"}}" data-success-label="{{t .server.Lang "index.js_found"}}" data-error-message="{{t .server.Lang "index.js_location_unavailable"}}" data-unavailable-message="{{t .server.Lang "index.js_location_services_unavailable"}}">{{t .server.Lang "index.my_location_button"}}</button>
         </div>
       </form>
     </header>
@@ -119,37 +116,13 @@
       <p class="empty-state-title">{{t .server.Lang "weather.forecasts_title"}}</p>
       <p class="empty-state-message">{{t .server.Lang "weather.forecasts_intro"}}</p>
       <div class="city-grid">
-        <a class="city-link" href="/London">London</a>
-        <a class="city-link" href="/Tokyo">Tokyo</a>
-        <a class="city-link" href="/Paris">Paris</a>
-        <a class="city-link" href="/Sydney">Sydney</a>
+        <a class="city-link" href="{{path "/London"}}">London</a>
+        <a class="city-link" href="{{path "/Tokyo"}}">Tokyo</a>
+        <a class="city-link" href="{{path "/Paris"}}">Paris</a>
+        <a class="city-link" href="{{path "/Sydney"}}">Sydney</a>
       </div>
     </div>
     {{end}}
   </div>
-</main>
 
-{{template "nav-panel" .}}
-
-<textarea hidden id="index-data">
-{
-  "getting": "{{t .server.Lang "index.js_getting"}}",
-  "gps": "{{t .server.Lang "index.js_gps"}}",
-  "lowAccuracy": "{{t .server.Lang "index.js_low_accuracy"}}",
-  "myLocation": "{{t .server.Lang "index.my_location_button"}}",
-  "locating": "{{t .server.Lang "index.js_locating"}}",
-  "found": "{{t .server.Lang "index.js_found"}}",
-  "forceRefresh": "{{t .server.Lang "index.js_force_refresh"}}",
-  "ipLocation": "{{t .server.Lang "index.js_ip_location"}}",
-  "locationUnavailable": "{{t .server.Lang "index.js_location_unavailable"}}",
-  "locationDenied": "{{t .server.Lang "index.js_location_denied"}}",
-  "locationServicesUnavailable": "{{t .server.Lang "index.js_location_services_unavailable"}}",
-  "enterManually": "{{t .server.Lang "index.js_enter_manually"}}",
-  "locationBtnTooltip": "{{t .server.Lang "index.js_location_btn_tooltip"}}",
-  "locationNotAvailable": "{{t .server.Lang "index.js_location_not_available"}}",
-  "locationPrefilled": "{{t .server.Lang "index.js_location_prefilled"}}",
-  "approximateLocation": "{{t .server.Lang "index.js_approximate_location"}}"
-}
-</textarea>
-
-{{template "footer" .}}
+{{end}}

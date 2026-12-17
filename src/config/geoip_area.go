@@ -1,19 +1,21 @@
 package config
 
-import "gopkg.in/yaml.v3"
+import "fmt"
 
-// SaveGeoIPArea writes GeoIP controls to their owning security.yml area file.
+// SaveGeoIPArea persists GeoIP controls at their documented geoip.* keys.
 func SaveGeoIPArea(geoip GeoIPConfig) error {
-	return updateSecurityArea(func(server map[string]interface{}) error {
-		data, err := yaml.Marshal(geoip)
-		if err != nil {
-			return err
+	values := map[string]any{
+		"geoip.deny_countries":       geoip.DenyCountries,
+		"geoip.allow_countries":      geoip.AllowCountries,
+		"geoip.unknown_behavior":     geoip.UnknownBehavior,
+		"geoip.tor_behavior":         geoip.TorBehavior,
+		"geoip.content_restrictions": geoip.ContentRestrictions,
+		"geoip.presets":              geoip.Presets,
+	}
+	for key, value := range values {
+		if err := WriteSetting(key, value); err != nil {
+			return fmt.Errorf("save %s: %w", key, err)
 		}
-		var values map[string]interface{}
-		if err := yaml.Unmarshal(data, &values); err != nil {
-			return err
-		}
-		server["geoip"] = values
-		return nil
-	})
+	}
+	return nil
 }

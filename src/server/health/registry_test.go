@@ -32,6 +32,10 @@ func TestRegistryOrderOmitAndAggregation(t *testing.T) {
 	if u, d := Worst(); u || !d {
 		t.Fatalf("non-critical degraded must degrade only: unhealthy=%v degraded=%v", u, d)
 	}
+	Register("data_critical_stale", true, func() Status { return StatusDegraded })
+	if u, d := Worst(); u || !d {
+		t.Fatalf("critical degraded must still degrade only: unhealthy=%v degraded=%v", u, d)
+	}
 
 	Register("data_cities", true, func() Status { return StatusError })
 	if u, _ := Worst(); !u {

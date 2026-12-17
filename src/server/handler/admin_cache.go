@@ -3,7 +3,6 @@ package handler
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
+	"github.com/webappsgo/wthr/src/database"
 )
 
 type cacheConfigRequest struct {
@@ -84,21 +84,17 @@ func UpdateCacheConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	cache, err := applyCacheConfigRequest(cfg.Server.Cache, req)
 	if err != nil {
-		BadRequest(w, r, err.Error())
+		RespondValidationError(w, r, http.StatusBadRequest, ErrValidationFailed, err)
 		return
 	}
-	clusterValue, _, clusterErr := config.ReadSetting("server.cluster.enabled")
-	if clusterErr != nil {
-		InternalError(w, r, "Cannot verify cluster cache requirements")
-		return
-	}
-	clusterEnabled := config.IsTruthy(fmt.Sprint(clusterValue))
+	serverStore := database.GetServerStore()
+	clusterEnabled := serverStore.IsClusterPrimary()
 	if strings.TrimSpace(cfg.Server.Database.Driver) != "" && !strings.EqualFold(cfg.Server.Database.Driver, "file") && !strings.EqualFold(cfg.Server.Database.Driver, "sqlite") {
 		InternalError(w, r, "Cannot verify remote database cache requirements")
 		return
 	}
 	if err := validateCacheBackendForMode(cfg, clusterEnabled, cache.Type); err != nil {
-		BadRequest(w, r, err.Error())
+		RespondValidationError(w, r, http.StatusBadRequest, ErrValidationFailed, err)
 		return
 	}
 	updatedConfig := *cfg
@@ -109,7 +105,7 @@ func UpdateCacheConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	config.SetGlobalConfig(&updatedConfig)
 	if r.Method == http.MethodPost {
-		settingsPath := adminPagePath(r, "/settings")
+		settingsPath := adminPagePath(r, "/settings") + "?section=cache"
 		http.Redirect(w, r, settingsPath, http.StatusSeeOther)
 		return
 	}

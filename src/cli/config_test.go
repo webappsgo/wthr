@@ -1,4 +1,4 @@
-// Tests for config.go per AI.md PART 5 (Config) / PART 29 (Testing).
+// Tests for config.go per AI.md requirements (Config) /.
 package cli
 
 import (
@@ -25,9 +25,9 @@ func TestGenerateServerYML(t *testing.T) {
 		content := string(data)
 
 		for _, want := range []string{
-			"server:", "database:", "cache:", "ssl:",
+			"# Base configuration.", "server:", "db:", "cache:", "ssl:",
 			"port: 64123", "mode: production", "address: \"[::]\"",
-			"# This node only", "credentials are in secrets.yml.",
+			"credentials are in secrets.yml;",
 		} {
 			if !strings.Contains(content, want) {
 				t.Errorf("server.yml missing %q", want)

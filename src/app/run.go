@@ -13,10 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"html/template"
 	"io"
-	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -26,6 +24,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -64,6 +63,7 @@ import (
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/pwa"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
 	appsignal "github.com/webappsgo/wthr/src/signal"
 	"github.com/webappsgo/wthr/src/ssl"
@@ -74,6 +74,12 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 )
+
+func buildUserInviteURL(req *http.Request, token string) string {
+	return util.BuildURL(req, "/server/auth/invite/user/"+token)
+}
+
+const adminUserInviteViewCookie = "admin_user_invite_view"
 
 // getDefaultListenAddress auto-detects IPv6 support and returns dual-stack (::) or IPv4-only (0.0.0.0)
 func getDefaultListenAddress() string {
@@ -161,6 +167,78 @@ func sendInfrastructureAlert(smtp infrastructureAlertMailer, usersStore *databas
 		}
 		if err := smtp.SendEmail(admin.Email, subject, body); err != nil {
 			return fmt.Errorf("send %s alert to Server Admin: %w", templateName, err)
+		}
+	}
+	return nil
+}
+
+func sendMaintenanceContactEmail(smtp infrastructureAlertMailer, recipient, templateName string, values map[string]any) error {
+	if smtp == nil || !smtp.IsEnabled() || strings.TrimSpace(recipient) == "" {
+		return nil
+	}
+	subject, body, err := service.RenderEmailTemplate(templateName, "en", values)
+	if err != nil {
+		return err
+	}
+	return smtp.SendEmail(strings.TrimSpace(recipient), subject, body)
+}
+
+func publishSSLRenewalFailed(smtp infrastructureAlertMailer, usersStore *database.Store, notifications *service.NotificationService, fqdn, errorClass string, expiresAt, nextRetry time.Time) error {
+	admins, err := (&model.AdminModel{Store: usersStore}).GetAll()
+	if err != nil {
+		return fmt.Errorf("load Server Admins for SSL renewal event: %w", err)
+	}
+	cfg := config.GetGlobalConfig()
+	appName := "Weather"
+	if cfg != nil && strings.TrimSpace(cfg.Server.Branding.Title) != "" {
+		appName = strings.TrimSpace(cfg.Server.Branding.Title)
+	}
+	appURL, _ := util.BuildStartupURL("")
+	expiresIn := int(time.Until(expiresAt).Hours() / 24)
+	for _, admin := range admins {
+		if !admin.IsActive {
+			continue
+		}
+		languagePrefs := getAdminEmailPreferences(usersStore, admin.ID)
+		lang := languagePrefs.Language
+		if strings.TrimSpace(lang) == "" {
+			lang = "en"
+		}
+		eventPrefs := model.DefaultNotificationEventPreferences(true)
+		if notifications != nil {
+			if saved, prefsErr := notifications.GetAdminEventPreferences(int(admin.ID)); prefsErr == nil && saved != nil {
+				eventPrefs = saved
+			} else if prefsErr != nil {
+				log.Printf("WARNING: could not read admin event preferences for SSL renewal event")
+			}
+		}
+		message := fmt.Sprintf("%s renewal failed for %s; current certificate expires in %d days (%s)", errorClass, fqdn, expiresIn, expiresAt.UTC().Format(time.RFC3339))
+		if notifications != nil && eventPrefs.WebUI["ssl_renewal_failed"] {
+			title := "SSL renewal failed"
+			if translations := i18n.GetGlobalI18n(); translations != nil {
+				if translated := translations.T(lang, "admin.notifications.event_cert_renewal"); translated != "admin.notifications.event_cert_renewal" {
+					title = translated
+				}
+			}
+			if _, notifyErr := notifications.SendAdminNotification(int(admin.ID), model.NotificationTypeError, model.NotificationDisplayCenter, title, message, nil); notifyErr != nil {
+				log.Printf("WARNING: could not deliver SSL renewal event to an admin")
+			}
+		}
+		if smtp == nil || !smtp.IsEnabled() || cfg == nil || !cfg.Server.Notifications.SSLRenewalFailed || !eventPrefs.Email["ssl_renewal_failed"] || !languagePrefs.EmailNotifications || strings.TrimSpace(admin.Email) == "" {
+			continue
+		}
+		values := map[string]any{
+			"app_name": appName, "app_url": appURL, "fqdn": fqdn, "error": errorClass,
+			"expires_in": expiresIn, "expiry_date": expiresAt.UTC().Format(time.RFC1123),
+			"next_retry": nextRetry.UTC().Format(time.RFC1123),
+		}
+		subject, body, renderErr := service.RenderEmailTemplate("ssl_renewal_failed", lang, values)
+		if renderErr != nil {
+			log.Printf("WARNING: could not render SSL renewal failure email")
+			continue
+		}
+		if sendErr := smtp.SendEmail(admin.Email, subject, body); sendErr != nil {
+			log.Printf("WARNING: could not send SSL renewal failure email")
 		}
 	}
 	return nil
@@ -422,6 +500,34 @@ func cacheContextMiddleware(cacheManager *service.CacheManager) func(http.Handle
 	}
 }
 
+func warmSecurityDatasetCache(cacheManager *service.CacheManager, blocklists *service.BlocklistManager, geoip *service.GeoIPService) {
+	if cacheManager == nil || !cacheManager.IsEnabled() {
+		return
+	}
+	if blocklists != nil {
+		value, err := json.Marshal(blocklists.CacheSummary())
+		if err != nil {
+			log.Printf("WARN: could not encode blocklist cache summary")
+		} else if err := cacheManager.SetCachedValue("security:blocklist", string(value), time.Hour); err != nil {
+			log.Printf("WARN: could not warm blocklist cache summary")
+		}
+	}
+	if geoip != nil {
+		databases, err := geoip.CacheInfo()
+		if err != nil {
+			log.Printf("WARN: could not read complete GeoIP cache metadata")
+		}
+		value, marshalErr := json.Marshal(struct {
+			Databases []service.GeoIPCacheDatabaseInfo `json:"databases"`
+		}{Databases: databases})
+		if marshalErr != nil {
+			log.Printf("WARN: could not encode GeoIP cache metadata")
+		} else if err := cacheManager.SetCachedValue("geoip:info", string(value), 7*24*time.Hour); err != nil {
+			log.Printf("WARN: could not warm GeoIP cache metadata")
+		}
+	}
+}
+
 func runtimeCacheConfigForMode(cfg *config.AppConfig, clusterEnabled bool) (config.CacheConfig, bool) {
 	if cfg == nil {
 		return config.DefaultCacheConfig(), false
@@ -438,7 +544,7 @@ func runtimeCacheConfigForMode(cfg *config.AppConfig, clusterEnabled bool) (conf
 // startupTranslate resolves a translation key for startup banner output.
 // i18n is initialized partway through main, so early first-run lines can reach
 // this helper before the global instance exists; it then returns fallback.
-// AI.md PART 31 requires every human-readable server output string to be
+// AI.md requirements requires every human-readable server output string to be
 // translatable, with a silent English fallback.
 func startupTranslate(key, fallback string) string {
 	inst := i18n.GetGlobalI18n()
@@ -452,21 +558,50 @@ func startupTranslate(key, fallback string) string {
 	return text
 }
 
-// registerHealthRoutes mounts the canonical health routes per AI.md PART 13
+// registerHealthRoutes mounts the canonical health routes per AI.md requirements
 // /server/healthz is the canonical content-negotiated route; its API counterpart
 // includes the explicit .txt form and /api/healthz unversioned alias.
 // The root /healthz alias is mounted only when server.healthz.root.enabled is true.
 // Aliases are always direct handler mappings, never redirects
-func registerHealthRoutes(r chi.Router, apiPath string, rootAliasEnabled bool, frontend, api http.HandlerFunc) {
-	// AI.md PART 12: health traffic has its own budget, separate from the
+func sharedPasskeyPageHandler(cfg *config.AppConfig) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handler.NegotiateResponse(w, r, "page/passkey.tmpl", map[string]interface{}{
+			"title":      "Passkey Authentication",
+			"csrf_token": reqctx.GetString(r.Context(), "csrf_token"),
+		})
+	}
+}
+
+func registerHealthRoutes(registry *serverroute.Registry, pages *serverroute.PageRegistry, frontend, api http.HandlerFunc) {
+	// AI.md requirements: health traffic has its own budget, separate from the
 	// read bucket, so health checks never consume the API read allowance.
 	withHealthLimit := middleware.HealthRateLimitMiddleware()
-	r.With(withHealthLimit).Get("/server/healthz", frontend)
-	r.With(withHealthLimit).Get(apiPath+"/server/healthz", api)
-	r.With(withHealthLimit).Get(apiPath+"/server/healthz.txt", api)
-	r.With(withHealthLimit).Get("/api/healthz", api)
-	if rootAliasEnabled {
-		r.With(withHealthLimit).Get("/healthz", frontend)
+	limited := func(handler http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) { withHealthLimit(handler).ServeHTTP(w, r) }
+	}
+	frontend = limited(frontend)
+	api = limited(api)
+	pageRoutes := []serverroute.Route{
+		serverroute.MustBind("health.page", frontend),
+		serverroute.MustBind("health.page.root-alias", frontend),
+	}
+	for _, route := range pageRoutes {
+		if err := registry.Add(route); err != nil {
+			panic(err)
+		}
+		if err := pages.Add(route, serverroute.PageMetadata{}); err != nil {
+			panic(err)
+		}
+	}
+	apiRoutes := []serverroute.Route{
+		serverroute.MustBind("health.api", api),
+		serverroute.MustBind("health.api.text", api),
+		serverroute.MustBind("health.api.alias", api),
+	}
+	for _, route := range apiRoutes {
+		if err := registry.Add(route); err != nil {
+			panic(err)
+		}
 	}
 }
 
@@ -500,101 +635,202 @@ func verifyAdminProfileTokenProof(store *database.Store, adminID int64, currentP
 	return nil
 }
 
-// registerMetricsRoutes mounts the canonical metrics routes per AI.md PART 21
+// registerMetricsRoutes mounts the canonical metrics routes per AI.md requirements
 // /server/metrics is the canonical route and defaults to the prometheus service,
 // /server/metrics/{service} selects prometheus, grafana, or loki, the API paths
 // mount the SAME handler, and the root /metrics alias is mounted only when
 // server.metrics.root.enabled is true
 // Aliases are always direct handler mappings, never redirects
-func registerMetricsRoutes(r chi.Router, apiPath string, rootAliasEnabled bool, serve http.HandlerFunc) {
-	r.Get("/server/metrics", serve)
-	r.Get("/server/metrics/{service}", serve)
-	r.Get(apiPath+"/server/metrics", serve)
-	r.Get(apiPath+"/server/metrics/{service}", serve)
-	r.Get("/api/metrics", serve)
-	r.Get("/api/metrics/{service}", serve)
-	if rootAliasEnabled {
-		r.Get("/metrics", serve)
-		r.Get("/metrics/{service}", serve)
+func registerMetricsRoutes(registry *serverroute.Registry, serve http.HandlerFunc, serviceHandlers ...http.HandlerFunc) {
+	routes := []serverroute.Route{
+		serverroute.MustBind("metrics.server", serve),
+		serverroute.MustBind("metrics.server.prometheus", serve),
+		serverroute.MustBind("metrics.server.service", serve),
+		serverroute.MustBind("metrics.api", serve),
+		serverroute.MustBind("metrics.api.service", serve),
+		serverroute.MustBind("metrics.api.alias", serve),
+		serverroute.MustBind("metrics.api.alias.service", serve),
+		serverroute.MustBind("metrics.root.alias", serve),
+		serverroute.MustBind("metrics.root.alias.service", serve),
+	}
+	for _, route := range routes {
+		if err := registry.Add(route); err != nil {
+			panic(err)
+		}
+	}
+	if len(serviceHandlers) >= 2 {
+		for _, route := range []serverroute.Route{
+			serverroute.MustBind("metrics.server.grafana", serviceHandlers[0]),
+			serverroute.MustBind("metrics.server.loki", serviceHandlers[1]),
+		} {
+			if err := registry.Add(route); err != nil {
+				panic(err)
+			}
+		}
 	}
 }
 
-// registerAdminMetricsAPIRoutes mounts the metrics settings contract and its
-// inspection endpoints under the authenticated admin API prefix.
-func registerAdminMetricsAPIRoutes(adminAPI chi.Router, metrics *handler.AdminMetricsHandler) {
-	adminAPI.Get("/metrics", metrics.GetMetricsSettings)
-	adminAPI.Patch("/metrics", metrics.UpdateMetricsSettings)
-	adminAPI.Get("/metrics/stats", metrics.GetMetricsStats)
-	adminAPI.Get("/metrics/list", metrics.ListRegisteredMetrics)
-	adminAPI.Get("/metrics/export", metrics.ExportMetrics)
+// registerAdminMetricsAPIRoutes mounts the metrics settings contract.
+func registerAdminMetricsAPIRoutes(registry *serverroute.Registry, metrics *handler.AdminMetricsHandler) {
+	for _, route := range []serverroute.Route{
+		serverroute.MustBind("metrics.admin.settings", metrics.GetMetricsSettings),
+		serverroute.MustBind("metrics.admin.update", metrics.UpdateMetricsSettings),
+		serverroute.MustBind("metrics.admin.stats", metrics.GetMetricsStats),
+		serverroute.MustBind("metrics.admin.list", metrics.ListRegisteredMetrics),
+		serverroute.MustBind("metrics.admin.export", metrics.ExportMetrics),
+	} {
+		mustAddRoute(registry, route)
+	}
 }
 
-// registerGraphQLRoutes mounts the GraphQL surfaces of AI.md PART 14: the GraphiQL UI at
+func registerAdminNotificationMetricsAPIRoutes(registry *serverroute.Registry, metrics *handler.NotificationMetricsHandler) {
+	for _, route := range []serverroute.Route{
+		serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.metrics.notifications.channels.type", metrics.GetChannelMetrics),
+		serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.metrics.notifications.errors", metrics.GetRecentErrors),
+		serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.metrics.notifications.health", metrics.GetHealthStatus),
+		serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.metrics.notifications.summary", metrics.GetSummary),
+	} {
+		mustAddRoute(registry, route)
+	}
+}
+
+func adminWebSettingsAPIHandler(cfg *config.AppConfig, webHandler *handler.AdminWebHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		settingsModel := &model.SettingsModel{Store: database.GetServerStore()}
+		handler.RespondData(w, r, serverroute.AdminWebSettingsResponse{
+			RobotsTxt:        settingsModel.GetBool("web.robots_enabled", true),
+			SecurityTxt:      settingsModel.GetBool("web.security_enabled", true),
+			Healthz:          serverroute.AdminWebHealthzSettings{Root: serverroute.AdminWebHealthzRootSettings{Enabled: cfg.IsHealthzRootAliasEnabled()}},
+			WellKnownEntries: webHandler.WellKnownEntries(),
+		})
+	}
+}
+
+// registerGraphQLRoutes mounts the GraphQL surfaces of AI.md requirements: the GraphiQL UI at
 // /server/docs/graphql, and the query endpoint at /api/{api_version}/server/graphql with its
 // /api/graphql alias. The alias mounts the SAME handler - an alias is never a redirect.
-func registerGraphQLRoutes(r chi.Router, apiPath string, query, playground, assets http.HandlerFunc) {
-	r.Get("/server/docs/graphql", interactiveDocsPage("page/docs_graphql.tmpl", "api.docs_graphql_title", "api.docs_graphql_desc", "/server/docs/graphql/ui", apiPath+"/server/graphql"))
-	r.Get("/server/docs/graphql/ui", playground)
+func registerGraphQLRoutes(registry *serverroute.Registry, pages *serverroute.PageRegistry, apiPath string, query, playground, assets http.HandlerFunc) {
+	graphqlPage := interactiveDocsPage("page/docs_graphql.tmpl", "api.docs_graphql_title", "api.docs_graphql_desc", "/server/docs/graphql/ui", apiPath+"/server/graphql")
+	registerRenderedPage(registry, pages, serverroute.MustBind("graphql.page", graphqlPage))
+	registerRenderedPage(registry, pages, serverroute.MustBind("graphql.page.ui", playground))
 	// Locally embedded playground assets (React/GraphiQL/theme/init script) -
 	// never loaded from a CDN, see src/graphql/playground.go.
-	r.Get("/server/docs/graphql/assets/*", assets)
-	r.Post(apiPath+"/server/graphql", query)
-	r.Get(apiPath+"/server/graphql", query)
-	r.Post("/api/graphql", query)
-	r.Get("/api/graphql", query)
+	mustAddRoute(registry, serverroute.MustBind("graphql.page.assets", assets))
+	for _, route := range []serverroute.Route{
+		serverroute.MustBind("graphql.api.post", query),
+		serverroute.MustBind("graphql.api.get", query),
+		serverroute.MustBind("graphql.api.alias.post", query),
+		serverroute.MustBind("graphql.api.alias.get", query),
+	} {
+		mustAddRoute(registry, route)
+	}
 }
 
-// registerSwaggerRoutes mounts the OpenAPI surfaces of AI.md PART 14: the Swagger UI at
+// registerSwaggerRoutes mounts the OpenAPI surfaces of AI.md requirements: the Swagger UI at
 // /server/docs/swagger, and the JSON spec at /api/{api_version}/server/swagger with its
 // /api/swagger alias served by the same handler.
-func registerSwaggerRoutes(r chi.Router, apiPath string, spec, ui http.HandlerFunc) {
-	r.Get("/server/docs/swagger", interactiveDocsPage("page/docs_swagger.tmpl", "api.docs_swagger_title", "api.docs_swagger_desc", "/server/docs/swagger/index.html", apiPath+"/server/swagger"))
-	r.Get("/server/docs/swagger/*", ui)
-	r.Get(apiPath+"/server/swagger", spec)
-	r.Get("/api/swagger", spec)
+func registerSwaggerRoutes(registry *serverroute.Registry, pages *serverroute.PageRegistry, apiPath string, spec, ui http.HandlerFunc) {
+	swaggerPage := interactiveDocsPage("page/docs_swagger.tmpl", "api.docs_swagger_title", "api.docs_swagger_desc", "/server/docs/swagger/index.html", apiPath+"/server/swagger")
+	registerRenderedPage(registry, pages, serverroute.MustBind("swagger.page", swaggerPage))
+	mustAddRoute(registry, serverroute.MustBind("swagger.page.assets", ui))
+	for _, route := range []serverroute.Route{
+		serverroute.MustBind("swagger.api", spec),
+		serverroute.MustBind("swagger.api.alias", spec),
+	} {
+		mustAddRoute(registry, route)
+	}
+}
+
+func wrapRouteHandler(handler http.HandlerFunc, middlewares ...func(http.Handler) http.Handler) http.HandlerFunc {
+	var wrapped http.Handler = handler
+	for index := len(middlewares) - 1; index >= 0; index-- {
+		wrapped = middlewares[index](wrapped)
+	}
+	return func(w http.ResponseWriter, request *http.Request) { wrapped.ServeHTTP(w, request) }
+}
+
+func mustAddRoute(registry *serverroute.Registry, route serverroute.Route) {
+	if err := registry.Add(route); err != nil {
+		panic(err)
+	}
+}
+
+func registerRenderedPage(registry *serverroute.Registry, pages *serverroute.PageRegistry, route serverroute.Route) {
+	canonicalMetadata, ok := serverroute.PageMetadataFor(route.Method, route.Path)
+	if !ok {
+		panic("rendered page is absent from the canonical page catalog: " + route.Method + " " + route.Path)
+	}
+	mustAddRoute(registry, route)
+	if err := pages.Add(route, canonicalMetadata); err != nil {
+		panic(err)
+	}
 }
 
 // registerAPIRoot exposes the endpoint catalog at the versioned API root.
-func registerAPIRoot(api chi.Router, apiVersion, apiPath, adminAPIPath string) {
-	api.Get("/", func(w http.ResponseWriter, r *http.Request) {
-		hostInfo := util.GetHostInfo(r)
-		apiBase := hostInfo.FullHost + apiPath
-		adminBase := hostInfo.FullHost + adminAPIPath
-		handler.RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{
-			"version": apiVersion,
-			"endpoints": []string{
-				apiBase + "/users",
-				apiBase + "/locations",
-				apiBase + "/users/notifications",
-				adminBase,
-				apiBase + "/weather",
-				apiBase + "/weather/{location}",
-				apiBase + "/forecasts",
-				apiBase + "/forecasts/{location}",
-				apiBase + "/ip",
-				apiBase + "/locations",
-				apiBase + "/docs",
-				apiBase + "/blocklist",
-				apiBase + "/earthquakes",
-				apiBase + "/severe-weather",
-				apiBase + "/moon",
-			},
-			"documentation": hostInfo.FullHost + "/docs",
-		})
-	})
+func registerAPIRoot(registry *serverroute.Registry, cfg *config.AppConfig, version, binaryDir string) {
+	handler := autodiscoverHandler(cfg, version, binaryDir)
+	mustAddRoute(registry, serverroute.MustBind("api.root", handler))
+	mustAddRoute(registry, serverroute.MustBind("api.autodiscover", handler))
 }
 
 // interactiveDocsPage renders the project's shared page shell around a local API tool.
 func interactiveDocsPage(templateName, titleKey, descriptionKey, toolPath, plainPath string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		data := util.TemplateData(r, map[string]interface{}{
-			"title":       handler.Translate(r, titleKey),
-			"description": handler.Translate(r, descriptionKey),
-			"tool_path":   toolPath,
-			"plain_path":  plainPath,
-		})
+		pageData := map[string]interface{}{
+			"title":        handler.Translate(r, titleKey),
+			"description":  handler.Translate(r, descriptionKey),
+			"tool_path":    toolPath,
+			"plain_path":   plainPath,
+			"text_browser": httputil.IsTextBrowser(r),
+		}
+		if httputil.IsTextBrowser(r) && templateName == "page/docs_swagger.tmpl" {
+			operations, err := textBrowserOpenAPIOperations(r)
+			if err != nil {
+				handler.RespondError(w, r, http.StatusInternalServerError, handler.ErrInternal, "Unable to load API documentation")
+				return
+			}
+			pageData["operations"] = operations
+		}
+		data := handler.PublicTemplateData(r, pageData)
 		middleware.RenderHTML(w, r, http.StatusOK, templateName, data)
 	}
+}
+
+type textBrowserOperation struct {
+	Method  string
+	Path    string
+	Summary string
+}
+
+func textBrowserOpenAPIOperations(r *http.Request) ([]textBrowserOperation, error) {
+	response := httptest.NewRecorder()
+	handler.GetOpenAPIJSON()(response, r)
+	if response.Code != http.StatusOK {
+		return nil, fmt.Errorf("OpenAPI handler returned status %d", response.Code)
+	}
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Summary string `json:"summary"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &spec); err != nil {
+		return nil, err
+	}
+	operations := make([]textBrowserOperation, 0)
+	for path, methods := range spec.Paths {
+		for method, operation := range methods {
+			operations = append(operations, textBrowserOperation{
+				Method: strings.ToUpper(method), Path: path, Summary: operation.Summary,
+			})
+		}
+	}
+	sort.Slice(operations, func(i, j int) bool {
+		if operations[i].Path != operations[j].Path {
+			return operations[i].Path < operations[j].Path
+		}
+		return operations[i].Method < operations[j].Method
+	})
+	return operations, nil
 }
 
 // restartRequested is signalled by the admin restart endpoint; the signal loop then runs
@@ -779,7 +1015,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 			hooks.exitProcess(64)
 		}
 	} else if err := cliInstance.ExecuteOptions(hooks.cfg.Runtime.CLI); err != nil {
-		// Bad CLI usage (AI.md PART 8: exit code 64 = usage error).
+		// Bad CLI usage (AI.md requirements: exit code 64 = usage error).
 		log.Printf("Failed to parse CLI: %v", err)
 		hooks.exitProcess(64)
 	}
@@ -796,7 +1032,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		if port == "" {
 			port = "80"
 		}
-		// AI.md PART 13: /server/healthz is the canonical route (root /healthz is optional);
+		// AI.md requirements: /server/healthz is the canonical route (root /healthz is optional);
 		// the check tries HTTP and HTTPS on every configured port
 		if !runHealthCheck(port) {
 			hooks.exitProcess(1)
@@ -804,11 +1040,11 @@ func runServerWithHooks(hooks serverRunHooks) {
 		hooks.exitProcess(0)
 	}
 
-	// Initialize mode from environment variables (AI.md PART 6)
+	// Initialize mode from environment variables (AI.md requirements)
 	// Handles MODE and DEBUG environment variables (set by CLI or directly)
 	mode.FromEnv()
 
-	// Initialize Prometheus metrics (AI.md PART 21 - NON-NEGOTIABLE)
+	// Initialize Prometheus metrics (AI.md requirements - NON-NEGOTIABLE)
 	metric.InitMetricsAppInfo(Version, CommitID, BuildDate)
 
 	// Get OS-appropriate directory paths
@@ -817,13 +1053,13 @@ func runServerWithHooks(hooks serverRunHooks) {
 		dirPaths, err = paths.GetAppDirectories()
 	}
 	if err != nil {
-		// Config/path resolution failure (AI.md PART 8: exit code 2).
+		// Config/path resolution failure (AI.md requirements: exit code 2).
 		log.Printf("Failed to determine directory paths: %v", err)
 		hooks.exitProcess(2)
 	}
 
 	// Apply environment variable overrides (set by CLI or directly)
-	// AI.md PART 7: Permissions - root: 0755, user: 0700
+	// AI.md requirements: Permissions - root: 0755, user: 0700
 	dirPerm := os.FileMode(0700)
 	if os.Geteuid() == 0 {
 		dirPerm = 0755
@@ -835,14 +1071,14 @@ func runServerWithHooks(hooks serverRunHooks) {
 		if info, err := os.Stat(envDataDir); err == nil {
 			if !info.IsDir() {
 				if err := os.Remove(envDataDir); err != nil {
-					// Config-directed path (DATA_DIR) unusable (AI.md PART 8: exit code 2).
+					// Config-directed path (DATA_DIR) unusable (AI.md requirements: exit code 2).
 					log.Printf("Failed to remove file at %s: %v", envDataDir, err)
 					hooks.exitProcess(2)
 				}
 			}
 		}
 		if err := os.MkdirAll(envDataDir, dirPerm); err != nil {
-			// Config-directed path (DATA_DIR) unusable (AI.md PART 8: exit code 2).
+			// Config-directed path (DATA_DIR) unusable (AI.md requirements: exit code 2).
 			log.Printf("Failed to create data directory %s: %v", envDataDir, err)
 			hooks.exitProcess(2)
 		}
@@ -855,14 +1091,14 @@ func runServerWithHooks(hooks serverRunHooks) {
 		if info, err := os.Stat(envConfigDir); err == nil {
 			if !info.IsDir() {
 				if err := os.Remove(envConfigDir); err != nil {
-					// Config-directed path (CONFIG_DIR) unusable (AI.md PART 8: exit code 2).
+					// Config-directed path (CONFIG_DIR) unusable (AI.md requirements: exit code 2).
 					log.Printf("Failed to remove file at %s: %v", envConfigDir, err)
 					hooks.exitProcess(2)
 				}
 			}
 		}
 		if err := os.MkdirAll(envConfigDir, dirPerm); err != nil {
-			// Config-directed path (CONFIG_DIR) unusable (AI.md PART 8: exit code 2).
+			// Config-directed path (CONFIG_DIR) unusable (AI.md requirements: exit code 2).
 			log.Printf("Failed to create config directory %s: %v", envConfigDir, err)
 			hooks.exitProcess(2)
 		}
@@ -876,37 +1112,37 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 	// Create all required directories
 	if err := paths.CreateDirectories(dirPaths); err != nil {
-		// Config-directed paths unusable (AI.md PART 8: exit code 2).
+		// Config-directed paths unusable (AI.md requirements: exit code 2).
 		log.Printf("Failed to create directories: %v", err)
 		hooks.exitProcess(2)
 	}
 
-	// AI.md PART 8 step 8d: every private path is owner-only before server.yml is read
+	// AI.md requirements step 8d: every private path is owner-only before server.yml is read
 	// and before any child process is spawned; a wrong mode is fixed, not reported
 	if err := util.EnforcePrivatePaths(dirPaths.Config, dirPaths.Data); err != nil {
-		// Config-directed path unusable (AI.md PART 8: exit code 2).
+		// A private path that cannot be repaired is a configuration failure (AI.md: exit 78).
 		log.Printf("Failed to make the private paths private: %v", err)
 		fmt.Fprintf(os.Stderr, "%v\n", err)
-		hooks.exitProcess(2)
+		hooks.exitProcess(78)
+	}
+	if err := config.MigrateBrandingAssets(dirPaths.Config, dirPaths.Data); err != nil {
+		log.Printf("Failed to migrate branding assets to the data directory: %v", err)
+		hooks.exitProcess(78)
 	}
 	cluster.SetJoinClientVersion(Version)
-	if err := cluster.JoinFromEnvironment(dirPaths.Config, dirPaths.Log); err != nil {
-		log.Printf("Cluster enrollment failed: %v", err)
-		hooks.exitProcess(3)
-	}
 
-	// AI.md PART 8 step 8e reads only listener and daemon settings from the
+	// AI.md requirements step 8e reads only listener and daemon settings from the
 	// merged server.yml and yaml.d view, before secrets or other config values.
 	startupSettings := config.LoadStartupSettings(dirPaths.Config)
 	startupPorts, err := util.ResolveStartupPortsWithValue(startupSettings.Port)
 	if err != nil {
-		// Config error: invalid port configuration (AI.md PART 8: exit code 2).
+		// Config error: invalid port configuration (AI.md requirements: exit code 2).
 		log.Printf("Failed to determine the server ports: %v", err)
 		fmt.Fprintf(os.Stderr, "Failed to determine the server ports: %v\n", err)
 		hooks.exitProcess(2)
 	}
 
-	// Generate server.yml if it doesn't exist, saving the determined port in it (AI.md PART 8 step 13)
+	// Generate server.yml if it doesn't exist, saving the determined port in it (AI.md requirements step 13)
 	if err := cli.GenerateServerYML(dirPaths.Config, startupPorts.Spec); err != nil {
 		log.Printf("Warning: Failed to generate server.yml: %v", err)
 	}
@@ -937,7 +1173,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		fmt.Println("Running as daemon (detached from terminal)")
 	}
 
-	// AI.md PART 8 steps 8a-8i: service account, ownership, privileged ports, privilege drop
+	// AI.md requirements steps 8a-8i: service account, ownership, privileged ports, privilege drop
 	hooks.runRootPhase(dirPaths, startupPorts, startupSettings.Address)
 	if err := updater.Startup(dirPaths.Data, Version, BuildEpoch, false); err != nil {
 		log.Printf("Update startup check failed: %v", err)
@@ -950,17 +1186,26 @@ func runServerWithHooks(hooks serverRunHooks) {
 	// loaded only after the PID file has prevented a duplicate server process.
 	appLogger, err := util.NewLogger(dirPaths.Log)
 	if err != nil {
-		// General startup failure (AI.md PART 8: exit code 1).
+		// General startup failure (AI.md requirements: exit code 1).
 		log.Printf("Failed to initialize logger: %v", err)
 		hooks.exitProcess(1)
 	}
 	util.SetProcessLogger(appLogger)
+	defer appLogger.Close()
+	service.SetRemoteAuditForwarder(func(event service.AuditEvent) {
+		data, err := json.Marshal(event)
+		if err != nil {
+			return
+		}
+		appLogger.ForwardRemoteLogs("audit", event.Severity, string(data))
+	})
+	defer service.SetRemoteAuditForwarder(nil)
 	log.SetFlags(0)
 	log.SetPrefix("")
 	log.SetOutput(appLogger.StandardLogWriter())
 	handler.SetSecurityLogger(appLogger)
 	middleware.SetGeoIPSecurityLogger(appLogger)
-	// AI.md PART 8 steps 11-12: PID configuration comes from the early merged
+	// AI.md requirements steps 11-12: PID configuration comes from the early merged
 	// view; the CLI/environment path still takes precedence in StartPIDFile.
 	if runtime.GOOS != "windows" && !util.IsContainer() && pidFileEnabled(startupSettings.PIDFile) {
 		pidFile, pidErr := util.StartPIDFile(dirPaths.Data)
@@ -993,6 +1238,12 @@ func runServerWithHooks(hooks serverRunHooks) {
 			appLogger.Error("Invalid audit log configuration: %v", err)
 		}
 	}
+	if err := appLogger.ConfigureSyslog(); err != nil {
+		appLogger.Warn("Remote syslog is unavailable: %v", err)
+	}
+	if err := appLogger.ConfigureLoki(); err != nil {
+		appLogger.Warn("Remote Loki is unavailable: %v", err)
+	}
 	blocklistConfig := config.DefaultBlocklistConfig()
 	if cfg != nil {
 		blocklistConfig = cfg.Server.Security.Blocklists
@@ -1019,7 +1270,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		}
 	}
 
-	// TEMPLATE.md PART 1: First Run Detection and Auto-Configuration
+	// AI.md requirements: First Run Detection and Auto-Configuration
 	isFirstRun := util.DetectFirstRun(dirPaths.Data)
 	if database.RemoteDatabaseConfigured() {
 		isFirstRun = false
@@ -1031,7 +1282,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		appLogger.Printf("First run detected - initializing server...")
 
 		// Auto-detect SMTP
-		// AI.md PART 18: no working server means email features stay disabled,
+		// AI.md requirements: no working server means email features stay disabled,
 		// so an empty host must never be written into the generated server.yml.
 		smtpHost, smtpPort := util.AutoDetectSMTP()
 		if smtpHost != "" {
@@ -1049,25 +1300,22 @@ func runServerWithHooks(hooks serverRunHooks) {
 			appLogger.Printf("server.yml created: %s", configPath)
 		}
 		if seeded, err := config.SeedInitOnlyEnvironment(cfg, true); err != nil {
-			appLogger.Warn("Invalid I2P_ENABLED value; using the configured default")
+			appLogger.Warn("Invalid init-only environment setting; using configured defaults: %v", err)
 		} else if seeded {
 			config.SetGlobalConfig(cfg)
+			if smtpPassword := os.Getenv("SMTP_PASSWORD"); smtpPassword != "" {
+				if err := config.WriteSecret("notify.email.smtp_password", smtpPassword); err != nil {
+					appLogger.Warn("Could not save first-run SMTP credentials")
+				}
+			}
 			if err := config.SaveConfig(cfg); err != nil {
-				appLogger.Warn("Could not save first-run I2P_ENABLED setting: %v", err)
+				appLogger.Warn("Could not save first-run environment settings: %v", err)
 			}
 		}
 
-		// Generate one-time setup token
-		token, err := util.GenerateSetupToken()
-		if err != nil {
-			appLogger.Error("Failed to generate setup token: %v", err)
-			hooks.exitProcess(1)
-		}
-		setupToken = token
-		appLogger.Printf("Setup token generated")
 	}
 
-	// Initialize database - TEMPLATE.md PART 31: Dual database architecture
+	// Initialize database - AI.md requirements: Dual database architecture
 	// SQLite dual database: server.db + users.db
 	// server.db = admin sessions, config, scheduler, audit log
 	// users.db = Server Admins, user accounts, tokens, sessions, passkeys, locations
@@ -1102,6 +1350,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 	// Set global instance for handler access
 	database.SetGlobalDualDB(dualDB)
+	handler.SetMaintenanceRecoveryProvider(dualDB.RecoveryStatus)
 	if err := backup.ApplyPendingAppSecrets(dirPaths.Config, dualDB.GetServerStore()); err != nil {
 		appLogger.Error("Failed to restore shared application secrets: %v", err)
 		hooks.exitProcess(3)
@@ -1115,7 +1364,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		hooks.exitProcess(3)
 	}
 
-	// AI.md PART 11 "Cryptographic Keys": installation_secret, cookie_signing_key and csrf_token_secret
+	// AI.md requirements "Cryptographic Keys": installation_secret, cookie_signing_key and csrf_token_secret
 	// are generated on first start, before the setup token is shown
 	secretStore := secret.NewStore(dualDB.GetServerStore())
 	if err := secretStore.EnsureAll(); err != nil {
@@ -1123,6 +1372,18 @@ func runServerWithHooks(hooks serverRunHooks) {
 		hooks.exitProcess(3)
 	}
 	secret.SetDefault(secretStore)
+	secret.SetRotationAuditHook(func(intent secret.RotationIntent, recovered bool) error {
+		event := intent.Event
+		if event == "" {
+			event = "security." + intent.Name + "_rotated"
+		}
+		detail := "reason=" + intent.Reason + "; source=" + intent.Source + "; started_at=" + intent.StartedAt
+		if recovered {
+			detail += "; recovered=true"
+		}
+		appLogger.Audit(intent.Actor, event, intent.Name, "", detail, intent.Source, "", true, "")
+		return nil
+	})
 	pgpManager := service.NewPGPKeyManager(dualDB.GetServerStore(), filepath.Join(dirPaths.Config, "security"))
 	if err := pgpManager.RecoverRotation(); err != nil {
 		appLogger.Error("Failed to recover or synchronize PGP key state: %v", err)
@@ -1134,36 +1395,31 @@ func runServerWithHooks(hooks serverRunHooks) {
 	// Uses Users database for user-related operations
 	db := dualDB.GetUsersStore()
 
-	// Check if setup is complete
-	setupValue, setupExists, setupConfigErr := config.ReadSetting("setup.completed")
-	setupComplete := setupConfigErr == nil && setupExists && config.ParseBoolOrDefault("setup_complete", fmt.Sprint(setupValue), false)
-
-	// If first run, store setup token hash in file
-	// AI.md: Setup token stored as SHA-256 hash in {config_dir}/setup_token.txt
-	if isFirstRun && setupToken != "" {
-		if err := util.SaveSetupToken(dirPaths.Config, setupToken); err != nil {
-			appLogger.Error("Failed to store setup token: %v", err)
-		} else {
-			appLogger.Printf("Setup token hash saved to %s/setup_token.txt", dirPaths.Config)
-		}
+	var activePrimaryAdmin int
+	if err := database.QueryRowContext(context.Background(), dualDB.GetUsersStore(), database.TimeoutSimpleSelect,
+		`SELECT COUNT(*) FROM admins WHERE is_super_admin = 1 AND is_active = 1`).Scan(&activePrimaryAdmin); err != nil {
+		appLogger.Error("Failed to determine primary admin setup state: %v", err)
+		hooks.exitProcess(3)
+	}
+	setupToken, err = util.InitializeSetupToken(dirPaths.Config, activePrimaryAdmin > 0)
+	if err != nil {
+		appLogger.Error("Failed to initialize setup token state: %v", err)
+		hooks.exitProcess(3)
 	}
 
-	if setupComplete {
+	setupPending, setupStateErr := middleware.SetupPending()
+	if setupStateErr != nil {
+		appLogger.Error("Failed to determine setup lifecycle state: %v", setupStateErr)
+		hooks.exitProcess(3)
+	}
+	if !setupPending {
 		appLogger.Printf("Database initialized: %s", dbPath)
 	} else {
 		appLogger.Printf("Database initialized: %s (setup mode)", dbPath)
 	}
 
-	clusterEnabledSetting, _, clusterConfigErr := config.ReadSetting("server.cluster.enabled")
-	if clusterConfigErr != nil {
-		appLogger.Printf("WARNING: Could not read cluster mode setting: %v", clusterConfigErr)
-	}
 	serverStore := database.GetServerStore()
-	remoteClusterMode := serverStore != nil && !serverStore.IsSQLite() && serverStore.Dialect() != "libsql"
-	if config.ParseBoolOrDefault("server.cluster.enabled", fmt.Sprint(clusterEnabledSetting), false) && !remoteClusterMode {
-		appLogger.Error("Cluster mode requires a configured PostgreSQL or MySQL database")
-		hooks.exitProcess(3)
-	}
+	remoteClusterMode := serverStore.IsClusterPrimary()
 	if remoteClusterMode {
 		hostname, err := os.Hostname()
 		if err != nil || strings.TrimSpace(hostname) == "" {
@@ -1214,26 +1470,32 @@ func runServerWithHooks(hooks serverRunHooks) {
 		}
 	}
 
-	// AI.md PART 11 "Rotation contract": during the 30 day grace period at-rest reads fall back to the
+	// AI.md requirements "Rotation contract": during the 30 day grace period at-rest reads fall back to the
 	// previous encryption key, and a re-encryption that a crash interrupted is finished at start
 	encryptionRotator := &service.EncryptionKeyRotator{ServerDB: dualDB.GetServerStore(), UsersDB: dualDB.GetUsersStore()}
 	encryptionRotator.InstallGraceReads()
 	if err := encryptionRotator.FinishUnfinishedRebase(); err != nil {
 		appLogger.Error("Failed to finish the encryption key re-encryption: %v", err)
+		hooks.exitProcess(3)
+	}
+	if err := secretStore.RecoverRotationAudits(); err != nil {
+		appLogger.Error("Failed to recover project-secret rotation audit intents: %v", err)
+		hooks.exitProcess(3)
 	}
 
-	// AI.md PART 15: plaintext dns-01 credentials are sealed in server.yml, then the provider is
+	// AI.md requirements: plaintext dns-01 credentials are sealed in server.yml, then the provider is
 	// built once so a missing or invalid variable is reported at start
 	if err := util.SealConfigDNSCredentials(cfg); err != nil {
 		appLogger.Error("Failed to encrypt the dns-01 credentials: %v", err)
+		hooks.exitProcess(2)
 	}
-	if cfg.Server.SSL.LetsEncrypt.Enabled && cfg.Server.SSL.LetsEncrypt.Challenge == "dns-01" {
+	if strings.TrimSpace(cfg.Server.SSL.LetsEncrypt.DNSProvider) != "" {
 		if _, err := service.ConfiguredDNSSolver(cfg.Server.SSL.LetsEncrypt, cfg.Server.Security.EncryptionKey); err != nil {
-			appLogger.Error("dns-01 provider check failed: %v", err)
+			appLogger.Error("DNS provider check failed: %v", err)
 		}
 	}
 
-	// AI.md PART 6: --mode flag > MODE env > server.mode in server.yml > production
+	// AI.md requirements: --mode flag > MODE env > server.mode in server.yml > production
 	mode.FromConfig(cfg.Server.Mode)
 	resolvedFQDN := util.GetFQDN()
 	if resolvedFQDN == "" {
@@ -1244,26 +1506,23 @@ func runServerWithHooks(hooks serverRunHooks) {
 		appLogger.Warn("Debug logging is unavailable: %v", err)
 	}
 
-	// AI.md PART 5: list the loaded yaml.d drop-ins and, in debug, the overridden keys
+	// AI.md requirements: list the loaded yaml.d drop-ins and, in debug, the overridden keys
 	service.LogConfigLayers()
 
 	if mode.IsDebugEnabled() {
 		appLogger.Warn("DEBUG MODE ENABLED; this mode should never be used in production")
 	}
 
-	// AI.md PART 12: all rate limits are configurable under server.rate_limit.*;
+	// AI.md requirements: configurable rate limits live under limit.*;
 	// log the effective values so an admin can confirm the loaded config is the
 	// one in force rather than guessing from observed 429s.
 	if cfg != nil {
 		rl := cfg.Server.RateLimit
-		appLogger.Printf("Effective rate limits: global_burst=%d read=%d/%ds write=%d/%ds health=%d/%ds login=%d/%ds reset=%d/%ds register=%d/%ds",
+		appLogger.Printf("Effective rate limits: global_burst=%d read=%d/%ds write=%d/%ds health=%d/%ds",
 			rl.GlobalBurst,
 			rl.Read.Requests, rl.Read.Window,
 			rl.Write.Requests, rl.Write.Window,
-			rl.Health.Requests, rl.Health.Window,
-			rl.Auth.Login.Requests, rl.Auth.Login.Window,
-			rl.Auth.PasswordReset.Requests, rl.Auth.PasswordReset.Window,
-			rl.Auth.Registration.Requests, rl.Auth.Registration.Window)
+			rl.Health.Requests, rl.Health.Window)
 	}
 
 	// Note: Version and BuildDate are embedded in binary via LDFLAGS, not in config file
@@ -1272,11 +1531,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 	// Cluster and remote-database deployments require a shared Valkey/Redis
 	// backend. Do not report a local memory cache as healthy in those modes.
-	clusterEnabledValue, _, clusterStateErr := config.ReadSetting("server.cluster.enabled")
-	if clusterStateErr != nil {
-		appLogger.Printf("WARNING: Could not determine cluster mode for cache validation: %v", clusterStateErr)
-	}
-	runtimeCacheConfig, sharedCacheMisconfigured := runtimeCacheConfigForMode(cfg, config.ParseBoolOrDefault("server.cluster.enabled", fmt.Sprint(clusterEnabledValue), false))
+	runtimeCacheConfig, sharedCacheMisconfigured := runtimeCacheConfigForMode(cfg, remoteClusterMode)
 	if sharedCacheMisconfigured {
 		appLogger.Printf("WARNING: Cluster or database replica mode requires Redis/Valkey; the configured cache backend will be reported unavailable")
 	}
@@ -1284,6 +1539,9 @@ func runServerWithHooks(hooks serverRunHooks) {
 	// Initialize cache manager from the validated runtime backend.
 	cacheManager := service.NewCacheManager(runtimeCacheConfig)
 	handler.SetCacheStatusProvider(cacheManager)
+	blocklistManager.SetOnChange(func() {
+		warmSecurityDatasetCache(cacheManager, blocklistManager, nil)
+	})
 	if cacheManager.IsEnabled() {
 		appLogger.Printf("Cache enabled (%s)", cacheManager.BackendType())
 	}
@@ -1303,73 +1561,28 @@ func runServerWithHooks(hooks serverRunHooks) {
 		}
 	}
 
-	// LDAP authentication service per AI.md PART 11
+	// LDAP authentication service per AI.md requirements
 	ldapService := service.NewLDAPService()
 	ldapAuthHandler := &handler.LDAPAuthHandler{DB: db, LDAPService: ldapService}
 
 	oidcService := service.NewOIDCService()
-	oidcAuthHandler := &handler.OIDCAuthHandler{DB: db, OIDCService: oidcService}
+	oidcAuthHandler := &handler.OIDCAuthHandler{DB: db, OIDCService: oidcService, Cache: cacheManager}
 	ldapAuthHandler.OIDC = oidcAuthHandler
 	samlService := service.NewSAMLService()
 	samlAuthHandler := &handler.SAMLAuthHandler{DB: db, Service: samlService, OIDC: oidcAuthHandler}
 	oidcAuthHandler.SAML = samlAuthHandler
 
-	// Auto-detect SMTP server (localhost, Docker gateway, etc.) and configure defaults
-	// SMTP settings are loaded from canonical YAML config and secrets files.
+	// Load SMTP settings, derive sender defaults in memory, then verify the
+	// configured endpoint or discover a process-local relay.
 	smtpService := service.SharedSMTPService(dualDB.GetServerStore())
 	if err := smtpService.LoadConfig(); err == nil {
-		// Check if SMTP is not already configured
-		smtpHost := settingsModel.GetString("smtp.host", "")
-		if smtpHost == "" {
-			// Try auto-detect
-			detected, detectErr := smtpService.AutoDetect()
-			if detectErr != nil {
-				appLogger.Printf("WARNING: SMTP auto-detection failed: %v", detectErr)
-			}
-			if detected {
-				// SMTP detected, enable it
-				if err := settingsModel.SetBool("smtp.enabled", true); err != nil {
-					appLogger.Error("Failed to persist SMTP enabled setting: %v", err)
-				}
-				detectedMsg := startupTranslate("startup.smtp.detected", "SMTP server auto-detected and enabled")
-				appLogger.Printf("%s", detectedMsg)
-			}
-		}
-
-		// Set default from_address if not set
-		fromAddr := settingsModel.GetString("smtp.from_address", "")
-		if fromAddr == "" && resolvedFQDN != "" {
-			defaultFromAddr := fmt.Sprintf("no-reply@%s", resolvedFQDN)
-			if err := settingsModel.SetString("smtp.from_address", defaultFromAddr); err != nil {
-				appLogger.Error("Failed to persist SMTP from address: %v", err)
-			}
-		}
-
-		// Set default from_name to server.title if not set
-		fromName := settingsModel.GetString("smtp.from_name", "")
-		if fromName == "" {
-			serverTitle := settingsModel.GetString("server.title", "Weather")
-			if err := settingsModel.SetString("smtp.from_name", serverTitle); err != nil {
-				appLogger.Error("Failed to persist SMTP from name: %v", err)
-			}
-		}
-
-		// Reload so the defaults just persisted are part of the tested config
-		if err := smtpService.LoadConfig(); err != nil {
-			appLogger.Error("Warning: Could not reload SMTP configuration: %v", err)
-		} else if smtpService.GetConfig() != nil && smtpService.GetConfig().Host != "" {
-			// AI.md PART 18 Connection Test (when host is set): on every startup
-			// attempt the SMTP handshake. Success enables email; failure disables
-			// it, logs a warning, keeps the server running, and retries next startup.
-			if err := smtpService.VerifyConfiguredConnection(); err != nil {
-				if err := settingsModel.SetBool("smtp.enabled", false); err != nil {
-					appLogger.Error("Failed to disable SMTP after connection check failed: %v", err)
-				}
-				unreachableMsg := startupTranslate("startup.smtp.unreachable", "SMTP server unreachable - email features disabled")
-				appLogger.Printf("Warning: %s: %v", unreachableMsg, err)
-			} else {
-				verifiedMsg := startupTranslate("startup.smtp.verified", "SMTP connection verified - email features enabled")
-				appLogger.Printf("%s", verifiedMsg)
+		if err := smtpService.VerifyConfiguredConnection(); err != nil {
+			unreachableMsg := startupTranslate("startup.smtp.unreachable", "SMTP server unavailable - email features disabled")
+			appLogger.Printf("Warning: %s: %v", unreachableMsg, err)
+		} else if smtpConfig := smtpService.GetConfig(); smtpConfig != nil && smtpService.IsEnabled() {
+			if smtpConfig.Host != "" {
+				detectedMsg := startupTranslate("startup.smtp.detected", "SMTP server detected and verified")
+				appLogger.Printf("%s: %s:%s", detectedMsg, smtpConfig.Host, smtpConfig.Port)
 			}
 		}
 	}
@@ -1385,7 +1598,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 	}
 
 	// Handle status flag
-	// AI.md PART 8: --status exits with 0=healthy, 1=unhealthy
+	// AI.md requirements: --status exits with 0=healthy, 1=unhealthy
 	if os.Getenv("CLI_STATUS_FLAG") == "1" {
 		isHealthy := showServerStatus(db, dbPath, hasNoUsers)
 		if isHealthy {
@@ -1396,15 +1609,35 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 	// Create chi router
 	r := chi.NewRouter()
+	pageRegistry := serverroute.NewPageRegistry()
+	helpPages := serverroute.NewPageRegistry()
+	preferencesPages := serverroute.NewPageRegistry()
+	if err := pageRegistry.Compose(helpPages); err != nil {
+		panic(err)
+	}
+	if err := pageRegistry.Compose(preferencesPages); err != nil {
+		panic(err)
+	}
+	routeRegistry := serverroute.NewRegistry(r, serverroute.Conditions{
+		"healthz.root.enabled":     cfg.IsHealthzRootAliasEnabled(),
+		"users.enabled":            config.IsMultiUserEnabled(),
+		"oidc.backchannel.enabled": true,
+		"debug.enabled":            mode.IsDebugEnabled(),
+		"metrics.enabled":          cfg.Server.Metrics.Enabled,
+		"metrics.root.enabled":     cfg.Server.Metrics.Enabled && cfg.Server.Metrics.Root.Enabled,
+	}, serverroute.WithPrefix("/", "/", map[string]string{
+		"api_version": cfg.GetAPIVersion(),
+		"admin_path":  cfg.GetAdminPath(),
+	}))
 	r.Use(middleware.BaseURLPrefix)
 	r.Use(cluster.RemovedNodeMiddleware(dirPaths.Config))
 
-	// The AI.md PART 5/12 trusted-proxies gate is implemented as
+	// The AI.md requirements/12 trusted-proxies gate is implemented as
 	// server.trusted_proxies (src/config) plus util.TrustedGetClientIP
 	// (src/util/trusted_proxies.go), which every call site uses instead of
 	// the unguarded util.GetClientIP.
 
-	// AI.md PART 5: Middleware order - security first!
+	// AI.md requirements: Middleware order - security first!
 	// 1. URL normalization (FIRST - normalize before anything else)
 	r.Use(middleware.URLNormalizeMiddleware())
 
@@ -1419,35 +1652,39 @@ func runServerWithHooks(hooks serverRunHooks) {
 	r.Use(middleware.GlobalPrivacyControl(db))
 
 	// Access logging middleware (writes to log files)
-	r.Use(middleware.AccessLogger(appLogger))
+	r.Use(middleware.ConfiguredAccessLogger(appLogger))
 
 	// Recovery middleware
 	r.Use(middleware.Recovery(appLogger))
 
-	// Response compression per AI.md PART 18 lines 15704-15719
-	// Compresses text/html, text/css, application/json, etc.
-	r.Use(chimiddleware.Compress(5, "text/html", "text/css", "text/plain", "application/json", "application/javascript", "application/xml", "image/svg+xml"))
+	// Response compression uses the validated project configuration.
+	if cfg.Server.Compression.Enabled {
+		r.Use(chimiddleware.Compress(cfg.Server.Compression.Level, cfg.Server.Compression.Types...))
+	}
+	// Sanitize JSON after handlers serialize and before compression transmits it.
+	r.Use(middleware.PublicOutputSanitizer())
 
-	// Prometheus metrics middleware (AI.md PART 21 - NON-NEGOTIABLE)
+	// Prometheus metrics middleware (AI.md requirements - NON-NEGOTIABLE)
 	r.Use(middleware.MetricsMiddleware())
 
 	// Security headers middleware
 	r.Use(middleware.SecurityHeaders())
 
-	// Body size limit middleware per AI.md PART 18 line 15691 (10MB)
-	r.Use(middleware.BodySizeLimitMiddleware(middleware.DefaultMaxBodySize))
+	// Body size limit middleware per AI.md requirements (10MB)
+	r.Use(middleware.ConfiguredBodySizeLimitMiddleware())
+	r.Use(middleware.ActiveRequestLimitMiddleware())
 
-	// CSRF protection middleware (AI.md PART 0 line 994, PART 22)
-	// Version-change purge for stale browser caches (AI.md PART 9), HTML navigations only
+	// CSRF protection middleware (AI.md requirements)
+	// Version-change purge for stale browser caches (AI.md requirements), HTML navigations only
 	r.Use(middleware.VersionPurge())
-	// AI.md PART 11: session cookies are signed with cookie_signing_key; a forged or tampered one is dropped
+	// AI.md requirements: session cookies are signed with cookie_signing_key; a forged or tampered one is dropped
 	r.Use(middleware.SessionCookieSigning())
 	r.Use(middleware.InFlightSubmissionGuard())
 	r.Use(middleware.CSRFProtectionLive())
 
-	// CORS middleware per AI.md PART 16 "CORS": one policy for every route, resolved from
+	// CORS middleware per AI.md requirements "CORS": one policy for every route, resolved from
 	// web.cors, DOMAIN and trusted-proxy hosts on each request so admin changes apply live
-	r.Use(middleware.CORS())
+	r.Use(middleware.CORSWithRouteRegistry(routeRegistry))
 	if dualDB.Mirror != nil {
 		r.Use(middleware.DatabaseSyncMaintenance(dualDB.Mirror.IsSyncing))
 	}
@@ -1457,19 +1694,19 @@ func runServerWithHooks(hooks serverRunHooks) {
 	// mux" constraint) can close over them by reference; all are assigned
 	// further down, before any request can actually reach the closures.
 	var i18nService *i18n.I18n
-	var tmpl *template.Template
 	var templateFuncs template.FuncMap
+	debugTemplateReloadEnabled := false
 
-	// Initialize i18n service (TEMPLATE.md PART 29 - NON-NEGOTIABLE)
-	// AI.md PART 31 server chain: --lang > server.yml lang > LC_ALL/LANG > en
+	// Initialize i18n service (AI.md requirements - NON-NEGOTIABLE)
+	// AI.md requirements server chain: --lang > server.yml lang > LC_ALL/LANG > en
 	serverLang := config.ResolveLanguage(cfg)
 	i18nService, err = i18n.NewEmbeddedI18n(serverLang)
 	if err != nil {
-		// General startup failure — embedded locale corruption (AI.md PART 8: exit code 1).
+		// General startup failure — embedded locale corruption (AI.md requirements: exit code 1).
 		log.Printf("Failed to initialize i18n: %v", err)
 		hooks.exitProcess(1)
 	}
-	// AI.md PART 31: an unsupported language silently falls back to English
+	// AI.md requirements: an unsupported language silently falls back to English
 	if !i18nService.IsSupported(serverLang) {
 		i18nService, err = i18n.NewEmbeddedI18n("en")
 		if err != nil {
@@ -1482,12 +1719,12 @@ func runServerWithHooks(hooks serverRunHooks) {
 	i18n.SetGlobalI18n(i18nService)
 	fmt.Printf("%s I18n initialized with languages: %v\n", display.Emoji("🌐", "*"), i18nService.GetSupportedLanguages())
 
-	// I18n middleware - per AI.md PART 31 fallback chain:
+	// I18n middleware - per AI.md requirements fallback chain:
 	// ?lang= query param (sets 1yr cookie) → lang cookie → Accept-Language → en
 	//
 	// Registered ahead of the rate limiters below (but still ahead of session,
 	// auth and CSRF) so a throttled request's 429 body is translated into the
-	// language that request asked for, per AI.md PART 31's "every human-readable
+	// language that request asked for, per AI.md requirements's "every human-readable
 	// string" rule. It reads only the request's own headers/cookie, so hoisting
 	// it above the limiters weakens no check.
 	r.Use(func(next http.Handler) http.Handler {
@@ -1533,9 +1770,9 @@ func runServerWithHooks(hooks serverRunHooks) {
 		})
 	})
 
-	// AI.md PART 12: valid Bearer tokens are limited per token, not per IP
+	// AI.md requirements: valid Bearer tokens are limited per token, not per IP
 	middleware.SetRateLimitTokenDBs(database.GetServerStore(), database.GetUsersStore())
-	// AI.md PART 12: allowlisted IPs bypass network blocklists and rate limits,
+	// AI.md requirements: allowlisted IPs bypass network blocklists and rate limits,
 	// but continue through GeoIP's deny-only layer and every authentication check.
 	r.Use(middleware.AllowlistMiddleware())
 	r.Use(middleware.BlocklistMiddleware(database.GetServerStore()))
@@ -1544,11 +1781,11 @@ func runServerWithHooks(hooks serverRunHooks) {
 	// Global rate limiting middleware (100 req/s)
 	r.Use(middleware.GlobalRateLimitMiddleware())
 
-	// AI.md PART 12: mutating requests (POST/PUT/PATCH/DELETE) draw from the
+	// AI.md requirements: mutating requests (POST/PUT/PATCH/DELETE) draw from the
 	// separate write bucket; safe methods pass through untouched.
 	r.Use(middleware.WriteRateLimitMiddleware())
 
-	// AI.md PART 12 Read endpoint class (120 req/min per IP) for safe
+	// AI.md requirements Read endpoint class (120 req/min per IP) for safe
 	// requests on routes that are not otherwise covered by a narrower bucket.
 	r.Use(middleware.ReadRateLimitMiddleware())
 
@@ -1560,11 +1797,13 @@ func runServerWithHooks(hooks serverRunHooks) {
 		return geoipService.LookupCountryCode(ip)
 	}))
 
-	// AI.md PART 14: /api/** honors Accept: text/plain and .txt by re-serializing JSON
+	// AI.md requirements: /api/** honors Accept: text/plain and .txt by re-serializing JSON
 	r.Use(middleware.ContentNegotiation)
 
 	// Server context middleware - injects server title/tagline/description
 	r.Use(middleware.InjectServerContext(db, Version, BuildDate))
+	r.Use(middleware.OfflineCacheHeaders())
+	r.Use(middleware.BuildStampHeader())
 
 	// AI.md: Server is FULLY FUNCTIONAL without setup - only admin panel requires setup
 	// AdminSetupRequired middleware applied to admin routes only (see admin route group below)
@@ -1597,85 +1836,27 @@ func runServerWithHooks(hooks serverRunHooks) {
 		})
 	})
 
-	// Debug-mode live template reload — registered here (before any route) for
-	// the same chi mux-ordering reason as the middlewares above. templateFuncs
-	// is defined further below (needs i18nService, already assigned above);
-	// this closure only reads templateFuncs/tmpl when a request comes in, long
-	// after both are set, so the forward reference is safe.
-	debugTemplateReloadEnabled := false
-	if mode.IsDebugEnabled() {
-		if _, statErr := os.Stat("src/server/template"); statErr == nil {
-			debugTemplateReloadEnabled = true
-			r.Use(func(next http.Handler) http.Handler {
-				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					t := template.New("").Funcs(templateFuncs)
-					patterns := []string{"src/server/template/*.tmpl", "src/server/template/*/*.tmpl", "src/server/template/*/*/*.tmpl"}
-					for _, pattern := range patterns {
-						t, _ = t.ParseGlob(pattern)
-					}
-					tmpl = t
-					middleware.SetHTMLTemplates(tmpl)
-					next.ServeHTTP(w, r)
-				})
-			})
-		}
-	}
-
 	// Serve embedded static files from server package
 	staticSubFS, err := server.GetStaticSubFS()
 	if err != nil {
-		// General startup failure — embedded asset corruption (AI.md PART 8: exit code 1).
+		// General startup failure — embedded asset corruption (AI.md requirements: exit code 1).
 		log.Printf("Failed to get static subdirectory: %v", err)
 		hooks.exitProcess(1)
 	}
 	staticFileServer := pwa.StaticCache(http.StripPrefix("/static", http.FileServer(http.FS(staticSubFS))))
-	r.Get("/static/css/runtime.css", handler.ServeRuntimeCSS)
-	r.Get("/assets/{name}", handler.ServeBrandingAsset)
-	r.Handle("/static/*", staticFileServer)
-	r.Get("/sw.js", pwa.ServiceWorker)
-	r.Get("/manifest.json", pwa.Manifest)
-	r.Get("/locales/{lang}.json", serveLocale)
-
-	// Load embedded templates with custom functions from server package
-	// Get embedded templates filesystem
-	templatesFS := server.GetTemplatesFS()
-	// Create sub-filesystem starting at "template/" so template names don't include "template/" prefix
-	templatesSubFS, err := fs.Sub(templatesFS, "template")
-	if err != nil {
-		// General startup failure — embedded asset corruption (AI.md PART 8: exit code 1).
-		log.Printf("Failed to get template subdirectory: %v", err)
-		hooks.exitProcess(1)
-	}
-
-	// Walk the filesystem and collect all .tmpl files
-	var templatePaths []string
-	if err := fs.WalkDir(templatesSubFS, ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() && strings.HasSuffix(path, ".tmpl") {
-			templatePaths = append(templatePaths, path)
-		}
-		return nil
-	}); err != nil {
-		log.Printf("Failed to enumerate embedded templates: %v", err)
-		hooks.exitProcess(1)
-	}
-
-	// Debug: Print loaded templates
-	if mode.IsDebugEnabled() {
-		fmt.Printf("%s Loading %d templates:\n", display.Emoji("📝", "*"), len(templatePaths))
-		for _, path := range templatePaths {
-			fmt.Printf("   - %s\n", path)
-		}
-	}
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.static.css.runtime.css", handler.ServeRuntimeCSS))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.assets.name", handler.ServeBrandingAsset))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.static", func(w http.ResponseWriter, r *http.Request) { staticFileServer.ServeHTTP(w, r) }))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.sw.js", pwa.ServiceWorker))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.manifest.json", pwa.Manifest))
 
 	// Create template function map with i18n support
 	templateFuncs = template.FuncMap{
 		"upper": strings.ToUpper,
 		// path builds an origin-relative same-origin URL: the configured {baseurl} prefix plus the
-		// given path (AI.md PART 1 "Auto-config for clients")
+		// given path (AI.md requirements "Auto-config for clients")
 		"path":                  func(p string) string { return util.OriginRelativePath(config.GetGlobalConfig(), p) },
+		"destination":           func(value string) string { return util.OriginOrExternalURLForRequest(nil, value) },
 		"asset":                 buildstamp.Asset,
 		"runtimeCSSAsset":       server.RuntimeCSSAsset,
 		"weatherAQICategoryKey": server.WeatherAQICategoryKey,
@@ -1709,46 +1890,50 @@ func runServerWithHooks(hooks serverRunHooks) {
 		},
 	}
 
-	// Parse all templates - wrap those without {{define}} in a define block to preserve full path names
-	tmpl = template.New("").Funcs(templateFuncs)
-	for _, path := range templatePaths {
-		content, err := fs.ReadFile(templatesSubFS, path)
-		if err != nil {
-			// General startup failure — embedded asset corruption (AI.md PART 8: exit code 1).
-			log.Printf("Failed to read template %s: %v", path, err)
-			hooks.exitProcess(1)
-		}
-		contentStr := string(content)
-		// If template doesn't have {{define}}, wrap it to give it a name matching the path
-		if !strings.Contains(contentStr, "{{define ") {
-			contentStr = fmt.Sprintf("{{define %q}}%s{{end}}", path, contentStr)
-		}
-		_, err = tmpl.Parse(contentStr)
-		if err != nil {
-			// General startup failure — embedded asset corruption (AI.md PART 8: exit code 1).
-			log.Printf("Failed to parse template %s: %v", path, err)
-			hooks.exitProcess(1)
-		}
-	}
-
-	// Debug: Print registered template names
 	if mode.IsDebugEnabled() {
-		fmt.Printf("%s Registered template names:\n", display.Emoji("📋", "*"))
-		for _, t := range tmpl.Templates() {
-			fmt.Printf("   - %s\n", t.Name())
+		if _, statErr := os.Stat("src/server/template"); statErr == nil {
+			debugTemplateReloadEnabled = true
 		}
 	}
-
-	middleware.SetHTMLTemplates(tmpl)
+	templatePages, err := server.TemplatePageNames()
+	if err != nil {
+		log.Printf("Failed to enumerate embedded page templates: %v", err)
+		hooks.exitProcess(1)
+	}
+	for _, pageName := range templatePages {
+		var parsed *template.Template
+		if debugTemplateReloadEnabled {
+			parsed, err = server.LoadTemplateSetFromFS(os.DirFS("src/server/template"), "", pageName, templateFuncs)
+		} else {
+			parsed, err = server.LoadTemplateSetWithFuncs(pageName, templateFuncs)
+		}
+		if err != nil {
+			log.Printf("Failed to parse page template %s: %v", pageName, err)
+			hooks.exitProcess(1)
+		}
+		if mode.IsDebugEnabled() {
+			fmt.Printf("%s Validated page template %s (%d templates)\n", display.Emoji("📋", "*"), pageName, len(parsed.Templates()))
+		}
+	}
+	middleware.SetHTMLTemplateRenderer(func(w http.ResponseWriter, r *http.Request, status int, name string, data map[string]interface{}) {
+		middleware.RenderHTML(w, r, status, name, data)
+	})
 	middleware.RenderHTML = func(w http.ResponseWriter, r *http.Request, status int, name string, data map[string]interface{}) {
-		requestTemplates, cloneErr := tmpl.Clone()
-		if cloneErr != nil {
-			log.Printf("ERROR: failed to prepare templates for request: %v", cloneErr)
-			http.Error(w, handler.Translate(r, "errors.internal_error"), http.StatusInternalServerError)
+		var requestTemplates *template.Template
+		var loadErr error
+		if debugTemplateReloadEnabled {
+			requestTemplates, loadErr = server.LoadTemplateSetFromFS(os.DirFS("src/server/template"), "", name, templateFuncs)
+		} else {
+			requestTemplates, loadErr = server.LoadTemplateSetWithFuncs(name, templateFuncs)
+		}
+		if loadErr != nil {
+			log.Printf("ERROR: failed to load page template %s: %v", name, loadErr)
+			writeMinimalTemplateError(w, r)
 			return
 		}
 		requestTemplates.Funcs(template.FuncMap{
-			"path": func(path string) string { return util.OriginRelativePathForRequest(r, path) },
+			"path":        func(path string) string { return util.OriginRelativePathForRequest(r, path) },
+			"destination": func(value string) string { return util.OriginOrExternalURLForRequest(r, value) },
 			"asset": func(path string) string {
 				return util.OriginRelativePathForRequest(r, buildstamp.Asset(path))
 			},
@@ -1760,28 +1945,57 @@ func runServerWithHooks(hooks serverRunHooks) {
 		for key, value := range data {
 			pageData[key] = value
 		}
-		if strings.HasPrefix(name, "admin/") && pageData["admin_nav_open"] == nil {
+		if name == "page/error.tmpl" {
+			pageData = errorPageTemplateData(status, pageData)
+		}
+		if server.IsAdminPageTemplate(name) && pageData["admin_nav_open"] == nil && pageData["maintenance_shell"] != true {
 			pageData = handler.AdminTemplateData(r, pageData)
 		}
-		pageData["admin_page_css"] = strings.HasPrefix(name, "admin/") || name == "template_editor.tmpl" || name == "admin_channels.tmpl"
+		pageData["SignedIn"] = middleware.IsAuthenticated(r)
+		pageData["build_stamp"] = buildstamp.Stamp()
+		pageData["page_template"] = name
+		pageData["registrationPublic"] = config.IsMultiUserEnabled() && config.IsRegistrationOpen()
+		if token, exists := pageData["csrf_token"]; exists {
+			pageData["csrfToken"] = token
+		}
+		pageData["admin_page_css"] = server.IsAdminPageTemplate(name)
 		var page bytes.Buffer
-		if err := requestTemplates.ExecuteTemplate(&page, name, pageData); err != nil {
+		if err := requestTemplates.ExecuteTemplate(&page, "base", pageData); err != nil {
 			// A template that fails part-way would otherwise reach the browser as a truncated
 			// page; the full error goes to the log, the visitor gets the styled error page
-			// (AI.md PART 9: no internals in responses, full detail in the log).
+			// (AI.md requirements: no internals in responses, full detail in the log).
 			log.Printf("ERROR: template %s failed: %v (request_id=%s)", name, err, w.Header().Get("X-Request-ID"))
 			page.Reset()
 			status = http.StatusInternalServerError
-			errorData := util.TemplateData(r, map[string]interface{}{
+			errorData := handler.PublicTemplateData(r, map[string]interface{}{
 				"title": handler.Translate(r, "error.title"),
 				"error": handler.Translate(r, "errors.internal_error"),
 			})
-			if errPage := requestTemplates.ExecuteTemplate(&page, "page/error.tmpl", errorData); errPage != nil {
-				page.Reset()
-				page.WriteString("<!DOCTYPE html><title>" + html.EscapeString(handler.Translate(r, "error.title")) + "</title><p>" + html.EscapeString(handler.Translate(r, "errors.internal_error")) + "</p>")
+			errorData["registrationPublic"] = config.IsMultiUserEnabled() && config.IsRegistrationOpen()
+			var errorTemplates *template.Template
+			if debugTemplateReloadEnabled {
+				errorTemplates, _ = server.LoadTemplateSetFromFS(os.DirFS("src/server/template"), "", "page/error.tmpl", templateFuncs)
+			} else {
+				errorTemplates, _ = server.LoadTemplateSetWithFuncs("page/error.tmpl", templateFuncs)
+			}
+			if errorTemplates != nil {
+				errorTemplates.Funcs(template.FuncMap{
+					"path": func(path string) string { return util.OriginRelativePathForRequest(r, path) },
+					"asset": func(path string) string {
+						return util.OriginRelativePathForRequest(r, buildstamp.Asset(path))
+					},
+					"runtimeCSSAsset": func() string {
+						return util.OriginRelativePathForRequest(r, server.RuntimeCSSAsset())
+					},
+				})
+			}
+			errorData = errorPageTemplateData(status, errorData)
+			if errorTemplates == nil || errorTemplates.ExecuteTemplate(&page, "base", errorData) != nil {
+				writeMinimalTemplateError(w, r)
+				return
 			}
 		}
-		// AI.md PART 14: curl/wget/httpie and Accept: text/plain get the page as
+		// AI.md requirements: curl/wget/httpie and Accept: text/plain get the page as
 		// formatted terminal text, everyone else gets the HTML as rendered; the
 		// admin panel is HTML for every client
 		if httputil.FrontendWantsText(r) && !middleware.IsAdminFrontendPath(r.URL.Path) {
@@ -1801,7 +2015,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 			http.NotFound(w, r)
 			return
 		}
-		middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
+		middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", handler.PublicTemplateData(r, map[string]interface{}{
 			"title": handler.Translate(r, "error.title"),
 			"error": handler.Translate(r, "error.not_found"),
 			"page":  "error",
@@ -1834,8 +2048,11 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 	// Initialize GeoIP service (downloads database on first run, updates weekly)
 	geoipService = service.NewGeoIPService(dirPaths.Data)
+	geoipService.SetOnChange(func() {
+		warmSecurityDatasetCache(cacheManager, nil, geoipService)
+	})
 
-	// AI.md PART 13: dataset checks are re-run at most every 60 seconds; requests read cached results
+	// AI.md requirements: dataset checks are re-run at most every 60 seconds; requests read cached results
 	healthCtx, stopHealth := context.WithCancel(context.Background())
 	defer stopHealth()
 	go health.Run(healthCtx)
@@ -1896,17 +2113,14 @@ func runServerWithHooks(hooks serverRunHooks) {
 	// user_notification_channel_preferences, user_saved_locations, users and
 	// user_weather_alert_history, all declared in database.UsersSchema
 	weatherNotifications := service.NewWeatherNotificationService(dualDB.GetUsersStore(), weatherService, deliverySystem, templateEngine)
-
-	// Initialize notification metrics service - notification_metrics and notification_queue
-	// are declared in database.ServerSchema
 	notificationMetrics := service.NewNotificationMetrics(dualDB.GetServerStore())
 
-	// Initialize Tor hidden service (TEMPLATE.md PART 32 - NON-NEGOTIABLE)
+	// Initialize Tor hidden service (AI.md requirements - NON-NEGOTIABLE)
 	torService := service.NewTorService(dualDB.GetServerStore(), dirPaths.Data, cfg.Server.Tor)
 	torService.SetBackendHandler(r)
 	service.ConfigureOutboundTorService(torService)
 
-	// Set Tor status provider for health checks (AI.md PART 32)
+	// Set Tor status provider for health checks (AI.md requirements)
 	handler.SetTorStatusProvider(torService)
 	util.SetTorAddressProvider(func() (string, bool) {
 		if torService == nil || !torService.IsRunning() {
@@ -1916,14 +2130,14 @@ func runServerWithHooks(hooks serverRunHooks) {
 		return address, address != ""
 	})
 
-	// Initialize the I2P eepsite manager (AI.md PART 32.2 - OPTIONAL, opt-in).
+	// Initialize the I2P eepsite manager (AI.md requirements - OPTIONAL, opt-in).
 	// Construction is always safe; the manager is inert while the feature is off.
 	i2pManager := service.NewI2PManager(context.Background(), &cfg.Server.I2P)
 
-	// Set I2P status provider for health checks (AI.md PART 32.2)
+	// Set I2P status provider for health checks (AI.md requirements)
 	handler.SetI2PStatusProvider(i2pManager)
 
-	// AI.md PART 32.2: shared footer/help I2P links resolve through this provider
+	// AI.md requirements: shared footer/help I2P links resolve through this provider
 	// so they appear only once the eepsite is running with a published address
 	util.SetI2PLinkProvider(func() (string, bool) {
 		if i2pManager == nil || !i2pManager.IsRunning() {
@@ -1935,10 +2149,28 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 	// Declared before the watcher so its reload callback can reach the scheduler created below
 	var taskScheduler *scheduler.Scheduler
+	httpServers := newReloadableHTTPServerSet(cfg.Server.Limits)
 
-	// Initialize config file watcher for live reload (TEMPLATE.md PART 1)
+	// Initialize config file watcher for live reload (AI.md requirements)
 	configPath := filepath.Join(dirPaths.Config, "server.yml")
+	service.SetConfigReloadRejectedAuditHook(func(event service.AuditEvent) error {
+		logger, err := service.NewAuditLogger(dirPaths.Log)
+		if err != nil {
+			return err
+		}
+		logErr := logger.Log(event)
+		closeErr := logger.Close()
+		if logErr != nil {
+			return logErr
+		}
+		return closeErr
+	})
+	defer service.SetConfigReloadRejectedAuditHook(nil)
 	configWatcher, err := service.NewConfigWatcher(configPath, func(newCfg *config.AppConfig) error {
+		// Seal replacement credentials before changing runtime state or publishing the snapshot.
+		if err := util.SealConfigDNSCredentials(newCfg); err != nil {
+			return fmt.Errorf("encrypt dns-01 credentials: %w", err)
+		}
 		// Reload configuration callback - applies changes live without restart
 		appLogger.Printf("Configuration reloaded from %s", configPath)
 
@@ -1961,14 +2193,14 @@ func runServerWithHooks(hooks serverRunHooks) {
 		// Cache backend changes are persisted and exposed as pending restart;
 		// the shared manager captured by middleware is intentionally unchanged.
 
-		// AI.md PART 32.2: apply I2P changes live through the manager
+		// AI.md requirements: apply I2P changes live through the manager
 		if i2pManager != nil {
 			if err := i2pManager.UpdateConfig(&newCfg.Server.I2P); err != nil {
 				log.Printf("Failed to apply I2P configuration: %v", err)
 			}
 		}
 
-		// AI.md PART 11: a server.token changed in secrets.yml or synced in a cluster takes effect at once.
+		// AI.md requirements: a server.token changed in secrets.yml or synced in a cluster takes effect at once.
 		if currentCfg := config.GetGlobalConfig(); currentCfg == nil || newCfg.Server.Token != currentCfg.Server.Token {
 			middleware.SetOperatorToken(newCfg.Server.Token)
 			if newCfg.Server.Token != "" && !middleware.IsOperatorTokenFormat(newCfg.Server.Token) {
@@ -1976,14 +2208,14 @@ func runServerWithHooks(hooks serverRunHooks) {
 			}
 		}
 
-		// AI.md PART 19: apply scheduler timezone, catch-up window and per-task schedules live
+		// AI.md requirements: apply scheduler timezone, catch-up window and per-task schedules live
 		if taskScheduler != nil {
 			taskScheduler.Configure(newCfg.Server.Scheduler)
 		}
 
-		// AI.md PART 15: apply the Let's Encrypt settings live and seal any plaintext dns-01 credential
-		if err := util.SealConfigDNSCredentials(newCfg); err != nil {
-			log.Printf("ERROR: could not encrypt the dns-01 credentials: %v", err)
+		// AI.md requirements: apply the Let's Encrypt settings live after credential sealing.
+		if err := httpServers.ReloadTimeouts(newCfg.Server.Limits); err != nil {
+			return fmt.Errorf("reload HTTP server timeouts: %w", err)
 		}
 
 		// Atomic publication ensures each request observes either the old
@@ -1991,6 +2223,12 @@ func runServerWithHooks(hooks serverRunHooks) {
 		config.SetGlobalConfig(newCfg)
 		if err := appLogger.ConfigureAudit(newCfg.Server.Logs.Audit); err != nil {
 			appLogger.Error("Invalid audit log configuration after reload: %v", err)
+		}
+		if err := appLogger.ConfigureSyslog(); err != nil {
+			appLogger.Warn("Remote syslog configuration reload failed: %v", err)
+		}
+		if err := appLogger.ConfigureLoki(); err != nil {
+			appLogger.Warn("Remote Loki configuration reload failed: %v", err)
 		}
 
 		// Port changes require a manual restart to take effect.
@@ -2006,7 +2244,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 	}
 
 	// Initialize scheduler for periodic tasks
-	// AI.md PART 19: task state persists in server.db, so the scheduler must hold
+	// AI.md requirements: task state persists in server.db, so the scheduler must hold
 	// the server handle - the users handle created above has no server_* tables.
 	taskScheduler = scheduler.NewScheduler(dualDB.GetServerStore())
 	scheduler.SetAppVersion(Version)
@@ -2023,7 +2261,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		task.Schedule = "@every " + cfg.Server.Notifications.DiskLow.CheckInterval
 		cfg.Server.Scheduler.Tasks["disk_check"] = task
 	}
-	// AI.md PART 19: timezone, catch-up window and every task's schedule and enabled state come from server.scheduler
+	// AI.md requirements: timezone, catch-up window and every task's schedule and enabled state come from server.scheduler
 	taskScheduler.Configure(cfg.Server.Scheduler)
 	if err := scheduler.RegisterContactWebhookRetryTask(taskScheduler); err != nil {
 		log.Printf("WARNING: Failed to schedule contact webhook retries: %v", err)
@@ -2032,6 +2270,11 @@ func runServerWithHooks(hooks serverRunHooks) {
 	var databaseAlert infrastructureAlertState
 	var lastMirrorDegradedLog atomic.Int64
 	var mirrorAlertActive atomic.Bool
+	var selfHealingExhaustionReported atomic.Bool
+	var maintenanceAlertActive atomic.Bool
+	var maintenanceStartedAt atomic.Int64
+	var localMaintenanceAlertActive atomic.Bool
+	var localMaintenanceStartedAt atomic.Int64
 	diskAlerts := map[string]time.Time{}
 	logMirrorDegraded := func(err error) {
 		safeError := redactDatabaseError(err, cfg.Server.Database)
@@ -2041,8 +2284,8 @@ func runServerWithHooks(hooks serverRunHooks) {
 		lastMirrorDegradedLog.Store(time.Now().Unix())
 	}
 
-	// addScheduledTask registers a built-in task under its AI.md PART 19 id; the schedule
-	// and enabled state come from server.scheduler.tasks, falling back to the built-in default
+	// addScheduledTask registers a built-in task under its AI.md requirements id; the schedule
+	// and enabled state come from server.scheduler, falling back to the built-in default
 	addScheduledTask := func(name string, fn func() error) {
 		schedule := cfg.Server.Scheduler.SchedulerTaskSettings(name).Schedule
 		if err := taskScheduler.AddTask(name, schedule, fn); err != nil {
@@ -2092,7 +2335,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 			log.Printf("WARNING: Failed to schedule task '%s': %v", name, err)
 		}
 	}
-	if dualDB.Mirror != nil && database.RemoteDatabaseConfigured() {
+	if dualDB.Mirror != nil {
 		mirrorSyncInterval := strings.TrimSpace(cfg.Server.Database.Cache.SyncInterval)
 		if mirrorSyncInterval == "" {
 			mirrorSyncInterval = config.DefaultDatabaseMirrorConfig().SyncInterval
@@ -2113,6 +2356,37 @@ func runServerWithHooks(hooks serverRunHooks) {
 			}
 			if wasDegraded {
 				log.Printf("INFO: remote database mirror replay and full sync completed")
+			}
+			return nil
+		})
+		recoverySchedule := strings.TrimSpace(cfg.Server.Maintenance.SelfHealing.RetryInterval)
+		recoveryDelay, err := config.ParseDuration(recoverySchedule)
+		if err != nil || recoveryDelay <= 0 {
+			recoverySchedule = "30s"
+			recoveryDelay = 30 * time.Second
+		}
+		addScheduledTaskWithSchedule("database_self_healing", recoverySchedule, func() error {
+			if dualDB.Mirror.State() != "maintenance" {
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			_, err := dualDB.TryRemoteRecovery(ctx, recoveryDelay, cfg.Server.Maintenance.SelfHealing.MaxAttempts)
+			if err != nil {
+				log.Printf("WARN: remote database self-healing attempt failed")
+			}
+			status := dualDB.RecoveryStatus()
+			if status.Exhausted && selfHealingExhaustionReported.CompareAndSwap(false, true) {
+				appLogger.Audit("system", "server.self_healing_exhausted", "database", "reason=database_connection", fmt.Sprintf("attempts=%d", status.Attempts), "", "", false, "")
+				recipient := strings.TrimSpace(cfg.Server.Contact.Admin.Email)
+				if recipient == "" {
+					appLogger.Error("Self-healing exhausted; no operator contact is configured")
+				} else if err := sendMaintenanceContactEmail(smtpService, recipient, "self_healing_exhausted", map[string]any{
+					"reason": "database_connection", "attempts": status.Attempts,
+					"since": status.Since.Format(time.RFC3339),
+				}); err != nil {
+					appLogger.Error("Failed to send self-healing exhaustion notification")
+				}
 			}
 			return nil
 		})
@@ -2222,28 +2496,22 @@ func runServerWithHooks(hooks serverRunHooks) {
 		return nil
 	})
 
-	// Register log rotation task - AI.md PART 19: daily at midnight
+	// Register log rotation task - AI.md requirements: daily at midnight
 	addScheduledTask("log_rotation", func() error {
 		return appLogger.RotateLogs()
 	})
 
-	// Register cleanup tasks - AI.md PART 19: session cleanup every 15 minutes
+	// Register cleanup tasks - AI.md requirements: session cleanup every 15 minutes
 	addScheduledTask("session_cleanup", func() error {
 		return scheduler.CleanupOldSessions()
 	})
 
-	// AI.md PART 19: token cleanup every 15 minutes
+	// AI.md requirements: token cleanup every 15 minutes
 	addScheduledTask("token_cleanup", func() error {
 		if err := scheduler.CleanupExpiredTokens(); err != nil {
 			return err
 		}
-		// AI.md PART 11 "Retirement": expired previous secrets are deleted, and the keys that reached
-		// their automatic rotation interval are rotated
-		rotated, err := secretStore.Maintain()
-		for _, name := range rotated {
-			log.Printf("INFO: rotated %s after reaching its rotation interval", name)
-		}
-		if err != nil {
+		if _, err := secretStore.Maintain(); err != nil {
 			return err
 		}
 		retired, retireErr := encryptionRotator.RetireExpired()
@@ -2251,6 +2519,25 @@ func runServerWithHooks(hooks serverRunHooks) {
 			log.Printf("INFO: retired the previous encryption key after its grace period")
 		}
 		return retireErr
+	})
+	addScheduledTask("cookie_key_rotation", func() error {
+		rotated, err := secretStore.RotateCookieIfDue()
+		if err != nil {
+			log.Printf("WARN: cookie signing key rotation failed: %v", err)
+			return err
+		}
+		if rotated {
+			log.Printf("INFO: rotated cookie signing key after reaching its 90-day interval")
+		}
+		return nil
+	})
+
+	addScheduledTask("ip_block_cleanup", func() error {
+		addresses, err := service.ArchiveExpiredIPBlocks(context.Background(), database.GetServerStore(), time.Now().UTC())
+		for _, address := range addresses {
+			appLogger.Audit("system", "security.ip_unblocked", address, "", "unblocked_by=system", "", "", true, "")
+		}
+		return err
 	})
 
 	addScheduledTask("rate_limit_cleanup", func() error {
@@ -2296,14 +2583,20 @@ func runServerWithHooks(hooks serverRunHooks) {
 		return middleware.LoadLearnedCORSHosts(context.Background(), store)
 	})
 
-	// Closed security reports are deleted server.security.reports.retention_days after closing (PART 11)
-	addScheduledTask("security_report_cleanup", func() error {
+	// Closed reports, released IP-block history, and the retired PGP key follow PART 11 retention.
+	addScheduledTask("security_cleanup", func() error {
 		serverDB := database.GetServerStore()
 		if serverDB == nil {
 			return nil
 		}
 		days := (&model.SettingsModel{Store: serverDB}).GetInt("server.security.reports.retention_days", 365)
 		if _, err := handler.PurgeSecurityReports(serverDB, days); err != nil {
+			return err
+		}
+		if _, err := service.PruneIPBlockHistory(context.Background(), serverDB, cfg.Server.Security.IPBlock.HistoryRetentionDays, time.Now().UTC()); err != nil {
+			return err
+		}
+		if err := database.PrunePreMigrationSnapshots(paths.GetBackupDir(), time.Now().UTC()); err != nil {
 			return err
 		}
 		manager := service.NewPGPKeyManager(serverDB, filepath.Join(paths.GetConfigDir(), "security"))
@@ -2336,7 +2629,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		return err
 	})
 
-	// Register daily forecast - AI.md PART 19: run once per day at 7 AM
+	// Register daily forecast - AI.md requirements: run once per day at 7 AM
 	addScheduledTask("weather_daily_forecast", func() error {
 		return weatherNotifications.SendDailyForecast()
 	})
@@ -2352,25 +2645,45 @@ func runServerWithHooks(hooks serverRunHooks) {
 		return deliverySystem.CleanupOld(30)
 	})
 
-	// AI.md PART 19: backup daily at 02:00
+	// AI.md requirements: backup daily at 02:00
 	addScheduledTask("backup_daily", func() error {
 		return scheduler.CreateSystemBackup()
 	})
 
-	// AI.md PART 19: backup_hourly is an hourly incremental, disabled by default through server.scheduler.tasks.backup_hourly.enabled
+	// AI.md requirements: backup_hourly is an hourly incremental, disabled by default through scheduler.backup_hourly.enabled
 	addScheduledTask("backup_hourly", func() error {
 		return scheduler.BackupHourlyTask(dirPaths.Config, dirPaths.Data)()
 	})
 
-	// AI.md PART 19: SSL renewal check daily at 03:00
+	// AI.md requirements: SSL renewal check daily at 03:00
 	addScheduledTask("ssl_renewal", func() error {
 		if runtimeTLS := activeTLSRuntime.Load(); runtimeTLS != nil {
-			return runtimeTLS.Renew()
+			renewalDue := runtimeTLS.manager.CheckRenewal()
+			cert := runtimeTLS.manager.ActiveCertificate()
+			err := runtimeTLS.Renew()
+			if err == nil {
+				return nil
+			}
+			if renewalDue && cert != nil {
+				errorClass := "ACME_ERROR"
+				if strings.Contains(err.Error(), "acme client setup failed") {
+					errorClass = "ACME_INITIALIZATION_FAILED"
+				} else if strings.Contains(err.Error(), "could not be loaded") {
+					errorClass = "INVALID_CERTIFICATE_RESPONSE"
+				}
+				nextRetry := service.NextRenewalCheck(time.Now())
+				if eventErr := publishSSLRenewalFailed(smtpService, dualDB.GetUsersStore(), notificationService, runtimeTLS.fqdn, errorClass, cert.NotAfter, nextRetry); eventErr != nil {
+					log.Printf("WARNING: SSL renewal failure event could not be delivered: %s", errorClass)
+					return err
+				}
+				return nil
+			}
+			return err
 		}
 		return nil
 	})
 
-	// AI.md PART 19: self health check every 5 minutes
+	// AI.md requirements: self health check every 5 minutes
 	addScheduledTask("healthcheck_self", func() error {
 		return scheduler.SelfHealthCheck()
 	})
@@ -2389,12 +2702,12 @@ func runServerWithHooks(hooks serverRunHooks) {
 		return nil
 	})
 
-	// AI.md PART 19: Tor health check every 10 minutes (when Tor installed)
+	// AI.md requirements: Tor health check every 10 minutes (when Tor installed)
 	addScheduledTask("tor_health", func() error {
 		return scheduler.CheckOverlayHealth("tor", torService, true)
 	})
 
-	// AI.md PART 19: I2P provider health check every 10 minutes (only registered when the I2P eepsite is opted in)
+	// AI.md requirements: I2P provider health check every 10 minutes (only registered when the I2P eepsite is opted in)
 	if cfg.Server.I2P.Enabled {
 		addScheduledTask("i2p_health", func() error {
 			return scheduler.CheckOverlayHealth("i2p", i2pManager, true)
@@ -2430,7 +2743,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		return nil
 	})
 
-	// AI.md PART 19: GeoIP database update weekly on Sunday at 03:00. Task activity goes to the log only, never the console.
+	// AI.md requirements: GeoIP database update weekly on Sunday at 03:00. Task activity goes to the log only, never the console.
 	addScheduledTask("geoip_update", func() error {
 		log.Printf("INFO: GeoIP database update starting")
 		if err := geoipService.UpdateDatabase(); err != nil {
@@ -2440,7 +2753,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		return nil
 	})
 
-	// AI.md PART 19: blocklist update daily at 04:00
+	// AI.md requirements: blocklist update daily at 04:00
 	addScheduledTask("blocklist_update", func() error {
 		if !blocklistManager.Config().AutoUpdate {
 			return nil
@@ -2454,12 +2767,12 @@ func runServerWithHooks(hooks serverRunHooks) {
 		return nil
 	})
 
-	// AI.md PART 19: CVE database update daily at 05:00
+	// AI.md requirements: CVE database update daily at 05:00
 	addScheduledTask("cve_update", func() error {
 		return scheduler.UpdateCVEDatabase()
 	})
 
-	// AI.md PART 19: check for eligible updates daily at 06:00. Notifications
+	// AI.md requirements: check for eligible updates daily at 06:00. Notifications
 	// are keyed by release version so retries and later checks do not duplicate them.
 	addScheduledTask("update_check", func() error {
 		current := config.GetGlobalConfig()
@@ -2529,25 +2842,30 @@ func runServerWithHooks(hooks serverRunHooks) {
 		return nil
 	})
 
-	// AI.md PART 19 line 24792: cluster.heartbeat every 30 seconds (cluster mode only)
+	// AI.md requirements: cluster.heartbeat every 30 seconds (cluster mode only)
 	// This is a LOCAL task - runs on every node (not a global task)
 	nodeIDForHeartbeat, _ := os.Hostname()
 	if nodeIDForHeartbeat == "" {
 		nodeIDForHeartbeat = "default"
 	}
-	addScheduledTask("cluster_heartbeat", func() error {
-		return scheduler.ClusterHeartbeat(nodeIDForHeartbeat)
-	})
+	if remoteClusterMode {
+		addScheduledTask("cluster_heartbeat", func() error {
+			return scheduler.ClusterHeartbeat(nodeIDForHeartbeat)
+		})
+		addScheduledTask("cluster_prune", func() error {
+			return cluster.PruneStaleNodes(context.Background(), cfg.Server.Cluster.NodeID)
+		})
+	}
 
 	// Initialize task history table for scheduler tracking
 	if err := taskScheduler.InitTaskHistoryTable(); err != nil {
 		fmt.Printf("%s Failed to initialize task history table: %v\n", display.Emoji("❌", "[FAIL]"), err)
-		// DB connection failure (AI.md PART 8: exit code 3).
+		// DB connection failure (AI.md requirements: exit code 3).
 		log.Printf("Failed to initialize task history table: %v", err)
 		hooks.exitProcess(3)
 	}
 
-	// Schedule WebUI notification cleanup tasks (TEMPLATE.md Part 25)
+	// Schedule WebUI notification cleanup tasks (AI.md requirements)
 	// Note: NotificationCleaner will be initialized after NotificationService is created
 	// Cleanup scheduled for 02:00 UTC, Limit enforcement at 03:00 UTC
 
@@ -2591,25 +2909,26 @@ func runServerWithHooks(hooks serverRunHooks) {
 	setupHandler := &handler.SetupHandler{DB: db}
 	dashboardHandler := &handler.DashboardHandler{DB: db}
 	adminHandler := &handler.AdminHandler{DB: db}
-	// Server Admin accounts, preferences, invites and passkeys live in users.db (AI.md PART 12)
+	// Server Admin accounts, preferences, invites and passkeys live in users.db (AI.md requirements)
 	adminAccountsDB := database.GetUsersStore()
 	adminPasskeyHandler := handler.NewAdminPasskeyHandler(adminAccountsDB)
 	adminTOTPHandler := handler.NewAdminTOTPHandler(adminAccountsDB)
 	adminEmailProfileHandler := &handler.AdminEmailProfileHandler{DB: adminAccountsDB}
 	adminInviteService := service.NewAdminInviteService(adminAccountsDB, "", smtpService)
 	userInviteModel := &model.UserInviteModel{Store: database.GetUsersStore()}
+	adminUserInvitesAPI := handler.NewAdminUserInvitesAPIHandler()
 	locationHandler := &handler.LocationHandler{
 		DB:               db,
 		WeatherService:   weatherService,
 		LocationEnhancer: locationEnhancer,
 	}
 
-	// Initialize WebSocket Hub for real-time notifications (TEMPLATE.md Part 25)
+	// Initialize WebSocket Hub for real-time notifications (AI.md requirements)
 	wsHub := service.NewWebSocketHub()
 	// Start hub in goroutine
 	go wsHub.RunWebSocketHub()
 
-	// Initialize Notification Service (TEMPLATE.md Part 25 - WebUI Notifications)
+	// Initialize Notification Service (AI.md requirements - WebUI Notifications)
 	notificationService = &service.NotificationService{
 		UserDB:     dualDB.GetUsersStore(),
 		ServerDB:   dualDB.GetServerStore(),
@@ -2620,6 +2939,39 @@ func runServerWithHooks(hooks serverRunHooks) {
 	}
 	if dualDB.Mirror != nil {
 		reportMirrorTransition := func(previous, next string, cause error) {
+			if next == "maintenance" && maintenanceAlertActive.CompareAndSwap(false, true) {
+				since := time.Now().UTC()
+				maintenanceStartedAt.Store(since.Unix())
+				dualDB.BeginRecovery(since)
+				appLogger.Audit("system", "server.maintenance_entered", "server", "reason=database_connection", since.Format(time.RFC3339), "", "", true, "")
+				if cfg.Server.Maintenance.Notify.OnEnter {
+					recipient := strings.TrimSpace(cfg.Server.Contact.Admin.Email)
+					if recipient == "" {
+						appLogger.Error("Maintenance started; no operator contact is configured")
+					} else if err := sendMaintenanceContactEmail(smtpService, recipient, "maintenance_entered", map[string]any{
+						"reason": "database_connection", "since": since.Format(time.RFC3339),
+					}); err != nil {
+						appLogger.Error("Failed to send maintenance entry notification")
+					}
+				}
+				return
+			}
+			if next == "connected" && maintenanceAlertActive.CompareAndSwap(true, false) {
+				since := time.Unix(maintenanceStartedAt.Swap(0), 0).UTC()
+				duration := time.Since(since).Round(time.Second).String()
+				appLogger.Audit("system", "server.maintenance_exited", "server", "duration="+duration, "recovery=self_healing", "", "", true, "")
+				if cfg.Server.Maintenance.Notify.OnExit {
+					recipient := strings.TrimSpace(cfg.Server.Contact.Admin.Email)
+					if recipient == "" {
+						appLogger.Error("Maintenance ended; no operator contact is configured")
+					} else if err := sendMaintenanceContactEmail(smtpService, recipient, "maintenance_recovered", map[string]any{
+						"reason": "database_connection", "recovery_cause": "self_healing",
+						"recovered_at": time.Now().UTC().Format(time.RFC3339), "status": "recovered",
+					}); err != nil {
+						appLogger.Error("Failed to send maintenance recovery notification")
+					}
+				}
+			}
 			if next == "degraded" {
 				if !mirrorAlertActive.CompareAndSwap(false, true) {
 					return
@@ -2688,18 +3040,107 @@ func runServerWithHooks(hooks serverRunHooks) {
 				}
 			}()
 		}
-		if dualDB.Mirror.SetTransitionHandler(reportMirrorTransition) == "degraded" {
+		mirrorState := dualDB.Mirror.SetTransitionHandler(reportMirrorTransition)
+		switch mirrorState {
+		case "degraded":
 			reportMirrorTransition("connected", "degraded", errors.New("remote database unavailable"))
+		case "maintenance":
+			reportMirrorTransition("connected", "maintenance", errors.New("remote database unavailable"))
 		}
 		dualDB.Mirror.SetConflictHandler(func(table, key, localUpdatedAt, remoteUpdatedAt string) {
 			appLogger.Audit("system", "database.sync_conflict", table, "row_key="+key+"; local_updated_at="+localUpdatedAt, "remote_updated_at="+remoteUpdatedAt, "", "", false, "remote row changed")
+		})
+	}
+	if dualDB.Mirror == nil {
+		recoverySchedule := strings.TrimSpace(cfg.Server.Maintenance.SelfHealing.RetryInterval)
+		recoveryDelay, err := config.ParseDuration(recoverySchedule)
+		if err != nil || recoveryDelay <= 0 {
+			recoverySchedule = "30s"
+			recoveryDelay = 30 * time.Second
+		}
+		addScheduledTaskWithSchedule("database_self_healing", recoverySchedule, func() error {
+			stores := []*database.Store{dualDB.GetServerStore(), dualDB.GetUsersStore()}
+			var maintenanceSince time.Time
+			inMaintenance := false
+			for _, store := range stores {
+				if store == nil || !store.InMaintenance() {
+					continue
+				}
+				inMaintenance = true
+				started := store.MaintenanceSince()
+				if !started.IsZero() && (maintenanceSince.IsZero() || started.Before(maintenanceSince)) {
+					maintenanceSince = started
+				}
+			}
+			if !inMaintenance {
+				return nil
+			}
+			if localMaintenanceAlertActive.CompareAndSwap(false, true) {
+				if maintenanceSince.IsZero() {
+					maintenanceSince = time.Now().UTC()
+				}
+				dualDB.BeginRecovery(maintenanceSince)
+				localMaintenanceStartedAt.Store(maintenanceSince.Unix())
+				appLogger.Audit("system", "server.maintenance_entered", "server", "reason=database_connection", maintenanceSince.Format(time.RFC3339), "", "", true, "")
+				if cfg.Server.Maintenance.Notify.OnEnter {
+					recipient := strings.TrimSpace(cfg.Server.Contact.Admin.Email)
+					if recipient == "" {
+						appLogger.Error("Maintenance started; no operator contact is configured")
+					} else if err := sendMaintenanceContactEmail(smtpService, recipient, "maintenance_entered", map[string]any{
+						"reason": "database_connection", "since": maintenanceSince.Format(time.RFC3339),
+					}); err != nil {
+						appLogger.Error("Failed to send maintenance entry notification")
+					}
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			_, err := dualDB.TryLocalRecovery(ctx, recoveryDelay, cfg.Server.Maintenance.SelfHealing.MaxAttempts)
+			if err != nil {
+				log.Printf("WARN: local database self-healing attempt failed")
+			}
+			status := dualDB.RecoveryStatus()
+			if status.Exhausted && selfHealingExhaustionReported.CompareAndSwap(false, true) {
+				appLogger.Audit("system", "server.self_healing_exhausted", "database", "reason=database_connection", fmt.Sprintf("attempts=%d", status.Attempts), "", "", false, "")
+				recipient := strings.TrimSpace(cfg.Server.Contact.Admin.Email)
+				if recipient == "" {
+					appLogger.Error("Self-healing exhausted; no operator contact is configured")
+				} else if err := sendMaintenanceContactEmail(smtpService, recipient, "self_healing_exhausted", map[string]any{
+					"reason": "database_connection", "attempts": status.Attempts,
+					"since": status.Since.Format(time.RFC3339),
+				}); err != nil {
+					appLogger.Error("Failed to send self-healing exhaustion notification")
+				}
+			}
+			stillInMaintenance := false
+			for _, store := range stores {
+				stillInMaintenance = stillInMaintenance || store != nil && store.InMaintenance()
+			}
+			if !stillInMaintenance && localMaintenanceAlertActive.CompareAndSwap(true, false) {
+				since := time.Unix(localMaintenanceStartedAt.Swap(0), 0).UTC()
+				duration := time.Since(since).Round(time.Second).String()
+				appLogger.Audit("system", "server.maintenance_exited", "server", "duration="+duration, "recovery=self_healing", "", "", true, "")
+				selfHealingExhaustionReported.Store(false)
+				if cfg.Server.Maintenance.Notify.OnExit {
+					recipient := strings.TrimSpace(cfg.Server.Contact.Admin.Email)
+					if recipient == "" {
+						appLogger.Error("Maintenance ended; no operator contact is configured")
+					} else if err := sendMaintenanceContactEmail(smtpService, recipient, "maintenance_recovered", map[string]any{
+						"reason": "database_connection", "recovery_cause": "self_healing",
+						"recovered_at": time.Now().UTC().Format(time.RFC3339), "status": "recovered",
+					}); err != nil {
+						appLogger.Error("Failed to send maintenance recovery notification")
+					}
+				}
+			}
+			return nil
 		})
 	}
 	if err := relayUpdateEvents(dirPaths.Data, appLogger, smtpService, dualDB.GetUsersStore(), notificationService); err != nil {
 		appLogger.Error("Failed to deliver update transaction events: %v", err)
 	}
 
-	// Create WebUI notification API handlers (TEMPLATE.md Part 25)
+	// Create WebUI notification API handlers (AI.md requirements)
 	notificationAPIHandler := &handler.NotificationAPIHandlers{
 		NotificationService: notificationService,
 		WSHub:               wsHub,
@@ -2718,11 +3159,10 @@ func runServerWithHooks(hooks serverRunHooks) {
 	// in database.ServerSchema, while the per-user channel preferences and subscriptions the
 	// preferences handler edits are declared in database.UsersSchema
 	channelHandler := handler.NewNotificationChannelHandler(dualDB.GetServerStore())
-	preferencesHandler := handler.NewNotificationPreferencesHandler(dualDB.GetUsersStore())
 	templateHandler := handler.NewNotificationTemplateHandler(dualDB.GetServerStore())
 	metricsHandler := handler.NewNotificationMetricsHandler(notificationMetrics)
 
-	// Initialize WebUI Notification Cleanup Scheduler (TEMPLATE.md Part 25)
+	// Initialize WebUI Notification Cleanup Scheduler (AI.md requirements)
 	notificationCleaner := scheduler.NewNotificationCleaner(notificationService)
 	// Daily at 2 AM UTC
 	taskScheduler.ScheduleNotificationCleanup(notificationCleaner, "02:00")
@@ -2734,16 +3174,18 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 	// Create Tor admin handler
 	torAdminHandler := handler.NewTorAdminHandler(torService, dirPaths.Data)
+	torAdminHandler.SetNotificationService(notificationService)
 
-	// Create I2P admin handler (AI.md PART 32.2)
+	// Create I2P admin handler (AI.md requirements)
 	i2pAdminHandler := handler.NewI2PAdminHandler(i2pManager, settingsModel, dirPaths.Data)
 	adminNetworkHandler := &handler.AdminNetworkHandler{Tor: torAdminHandler, I2P: i2pAdminHandler, Blocklists: blocklistManager}
 
 	// Create email template handler
-	emailTemplateHandler := handler.NewEmailTemplateHandler(filepath.Join("src", "server", "template"))
+	emailTemplateHandler := handler.NewEmailTemplateHandler(filepath.Join(paths.GetConfigDir(), "template"))
 
 	// Create logs handler
 	logsHandler := handler.NewLogsHandler(dirPaths.Log)
+	loggingHandler := handler.NewLoggingHandler(dirPaths.Log)
 
 	// Create admin settings handlers
 	adminUsersHandler := &handler.AdminUsersHandler{ConfigPath: configPath}
@@ -2753,7 +3195,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 	adminGeoIPHandler := &handler.AdminGeoIPHandler{DataDir: dirPaths.Data, Scheduler: taskScheduler}
 	adminBlocklistHandler := &handler.AdminBlocklistHandler{Manager: blocklistManager}
 
-	// Create user settings handler (AI.md PART 34: Multi-user support)
+	// Create user settings handler (AI.md requirements: Multi-user support)
 	userSettingsHandler := handler.NewUserSettingsHandler(db)
 	userConsentHandler := handler.NewUserConsentHandler(database.GetUsersStore())
 	privacyRequestHandler := handler.NewPrivacyRequestHandler(database.GetUsersStore())
@@ -2780,13 +3222,13 @@ func runServerWithHooks(hooks serverRunHooks) {
 		return scheduler.CleanupPurgedModerationUsers()
 	})
 
-	// Create user public handler (AI.md PART 34: Public profiles, avatars)
+	// Create user public handler (AI.md requirements: Public profiles, avatars)
 	userPublicHandler := handler.NewUserPublicHandler(db)
 
-	// AI.md PART 8 step 8e: the ports were decided before the privilege drop
+	// AI.md requirements step 8e: the ports were decided before the privilege drop
 	httpPortInt, httpsPortInt := startupPorts.HTTP, startupPorts.HTTPS
 
-	// AI.md PART 8 step 13: a server.yml that has no server.port gets the determined port saved in it
+	// AI.md requirements step 13: a server.yml that has no server.port gets the determined port saved in it
 	if cfg != nil && cfg.Server.Port == nil {
 		if httpsPortInt == 0 {
 			cfg.Server.Port = httpPortInt
@@ -2801,7 +3243,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 	port := fmt.Sprintf("%d", httpPortInt)
 
 	// Get listen address - auto-detect reverse proxy and IPv6 support
-	// AI.md PART 5: LISTEN env var
+	// AI.md requirements: LISTEN env var
 	listenAddress := os.Getenv("LISTEN")
 	if listenAddress == "" && startupSettings.Address != "" && cfg != nil {
 		listenAddress = strings.TrimSpace(cfg.Server.Address)
@@ -2821,7 +3263,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		}
 	}
 
-	// AI.md PART 5 port rules: which listen ports serve plain HTTP and which serve HTTPS
+	// AI.md requirements port rules: which listen ports serve plain HTTP and which serve HTTPS
 	sslSettings := config.SSLConfig{}
 	if cfg != nil {
 		sslSettings = cfg.Server.SSL
@@ -2857,20 +3299,22 @@ func runServerWithHooks(hooks serverRunHooks) {
 	// Create SSL handler with runtime-detected HTTPS address
 	httpsAddr := fmt.Sprintf("127.0.0.1:%d", securePort)
 	sslHandler := handler.NewSSLHandler(sslCertsDir, db, httpsAddr)
+	sslHandler.SetCertificateInfoSource(sslManager.ActiveCertificate)
+	sslHandler.SetRenewalFailedNotifier(func(fqdn, errorClass string, expiresAt, nextRetry time.Time) error {
+		return publishSSLRenewalFailed(smtpService, dualDB.GetUsersStore(), notificationService, fqdn, errorClass, expiresAt, nextRetry)
+	})
 
 	// Create the admin metrics handler over the process registry
 	metricsConfigHandler := handler.NewAdminMetricsHandler(prometheus.DefaultGatherer)
 
-	// Create logging handler
-	loggingHandler := handler.NewLoggingHandler(dirPaths.Log)
-
 	// Create admin web handler (robots.txt, security.txt)
 	adminWebHandler := handler.NewAdminWebHandler(db)
+	adminWebHandler.SetPageRegistry(pageRegistry)
 	adminBrandingHandler := handler.NewAdminBrandingHandler()
 	operatorTokenHandler := handler.NewAdminOperatorTokenHandler()
 	encryptionKeyHandler := handler.NewAdminEncryptionKeyHandler()
 
-	// AI.md PART 15: find a certificate in the lookup order; with none anywhere the server
+	// AI.md requirements: find a certificate in the lookup order; with none anywhere the server
 	// starts on a self-signed one so first run works with zero config, and Let's Encrypt
 	// (when enabled) replaces it once the listeners are up
 	var tlsConfig *tls.Config
@@ -2879,7 +3323,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		var tlsErr error
 		tlsConfig, tlsErr = prepareTLS(sslManager, sslSettings, tlsFQDN)
 		if tlsErr != nil {
-			// Certificate failure at startup (AI.md PART 8: exit code 2 = config-directed path unusable).
+			// Certificate failure at startup (AI.md requirements: exit code 2 = config-directed path unusable).
 			log.Printf("Failed to prepare TLS: %v", tlsErr)
 			fmt.Fprintf(os.Stderr, "Failed to prepare TLS: %v\n", tlsErr)
 			hooks.exitProcess(2)
@@ -2900,16 +3344,18 @@ func runServerWithHooks(hooks serverRunHooks) {
 	// Set build info for handler package
 	handler.SetBuildInfo(Version, BuildDate, CommitID)
 
-	// Health check endpoints (AI.md PART 13)
+	// Health check endpoints (AI.md requirements)
 	// The health route table also includes the explicit API .txt response.
 	// registerHealthRoutes mounts those routes and the optional root alias.
-	registerHealthRoutes(r, cfg.GetAPIPath(), cfg.IsHealthzRootAliasEnabled(),
+	registerHealthRoutes(routeRegistry, pageRegistry,
 		handler.HealthCheck(db, startTime), handler.APIHealthCheck(db, startTime))
 
-	// Metrics endpoints (AI.md PART 21) - internal only, per-service bearer tokens
+	// Metrics endpoints (AI.md requirements) - internal only, per-service bearer tokens
 	prometheusMetricsHandler := handler.NewMetricsHandler(cfg.Server.Metrics, dirPaths.Log)
-	registerMetricsRoutes(r, cfg.GetAPIPath(), prometheusMetricsHandler.RootAliasEnabled(),
-		prometheusMetricsHandler.ServeMetricsService)
+	registerMetricsRoutes(routeRegistry,
+		prometheusMetricsHandler.ServeMetricsService,
+		prometheusMetricsHandler.ServeGrafanaDashboard,
+		prometheusMetricsHandler.ServeLokiStreams)
 
 	// A service with no configured token is disabled; record why once, in the log
 	// file only, and never record the token values themselves
@@ -2921,7 +3367,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		}
 	}
 
-	// System and Go runtime metric collection (AI.md PART 21)
+	// System and Go runtime metric collection (AI.md requirements)
 	var systemCollector *metric.SystemCollector
 	if cfg.Server.Metrics.Enabled && (cfg.Server.Metrics.IncludeSystem || cfg.Server.Metrics.IncludeRuntime) {
 		systemCollector = metric.NewSystemCollector(dirPaths.Data, metric.DefaultCollectInterval,
@@ -2929,14 +3375,14 @@ func runServerWithHooks(hooks serverRunHooks) {
 		systemCollector.StartSystemCollector()
 	}
 
-	// security.txt endpoint (RFC 9116 - TEMPLATE.md PART 25)
-	r.Get("/.well-known/security.txt", adminWebHandler.ServeSecurityTxt)
+	// security.txt endpoint (RFC 9116 - AI.md requirements)
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.well.known.security.txt", adminWebHandler.ServeSecurityTxt))
 	// Project PGP public key (PART 11); 404 until a keypair exists
-	r.Get("/.well-known/pgp-key.asc", handler.ServePGPKey())
-	// AI.md PART 16: /.well-known/security.txt is canonical; /security.txt is not served (404)
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.well.known.pgp.key.asc", handler.ServePGPKey()))
+	// AI.md requirements: /.well-known/security.txt is canonical; /security.txt is not served (404)
 
-	// /.well-known/change-password redirect (TEMPLATE.md PART 25)
-	// AI.md PART 16: signed-in users go to their password settings, everyone else to the reset flow
+	// /.well-known/change-password redirect (AI.md requirements)
+	// AI.md requirements: signed-in users go to their password settings, everyone else to the reset flow
 	changePasswordHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		target := "/server/auth/password/forgot"
@@ -2945,11 +3391,11 @@ func runServerWithHooks(hooks serverRunHooks) {
 		}
 		http.Redirect(w, r, target, http.StatusFound)
 	})
-	r.Get("/.well-known/change-password", changePasswordHandler)
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.well.known.change.password", changePasswordHandler))
 	adminWebHandler.SetChangePasswordHandler(changePasswordHandler)
 
-	// /.well-known/acme-challenge/:token - Let's Encrypt HTTP-01 challenge (TEMPLATE.md Part 8)
-	r.Get("/.well-known/acme-challenge/{token}", func(w http.ResponseWriter, r *http.Request) {
+	// /.well-known/acme-challenge/:token - Let's Encrypt HTTP-01 challenge (AI.md requirements)
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.well.known.acme.challenge.token", func(w http.ResponseWriter, r *http.Request) {
 		token := chi.URLParam(r, "token")
 		keyAuth, ok := service.GetGlobalHTTP01Provider().GetKeyAuth(token)
 		if !ok {
@@ -2957,32 +3403,28 @@ func runServerWithHooks(hooks serverRunHooks) {
 			return
 		}
 		writeText(w, http.StatusOK, "%s", keyAuth)
-	})
+	}))
 
 	// robots.txt endpoint
-	r.Get("/robots.txt", adminWebHandler.ServeRobotsTxt)
-	r.Head("/robots.txt", adminWebHandler.ServeRobotsTxt)
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.robots.txt", adminWebHandler.ServeRobotsTxt))
 
-	// sitemap.xml endpoint (AI.md PART 16: always served, public pages robots.txt allows)
-	r.Get("/sitemap.xml", adminWebHandler.ServeSitemap)
-	r.Head("/sitemap.xml", adminWebHandler.ServeSitemap)
+	// sitemap.xml endpoint (AI.md requirements: always served, public pages robots.txt allows)
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.sitemap.xml", adminWebHandler.ServeSitemap))
 
-	// feed.xml (Atom 1.0) and rss.xml (RSS 2.0): always served, GET and HEAD only
+	// feed.xml (Atom 1.0) and rss.xml (RSS 2.0) are always served.
 	feedHandler := handler.NewFeedHandler(earthquakeService)
-	r.Get("/feed.xml", feedHandler.ServeAtom)
-	r.Head("/feed.xml", feedHandler.ServeAtom)
-	r.Get("/rss.xml", feedHandler.ServeRSS)
-	r.Head("/rss.xml", feedHandler.ServeRSS)
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.feed.xml", feedHandler.ServeAtom))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.rss.xml", feedHandler.ServeRSS))
 
-	// favicon.ico endpoint (AI.md PART 16: embedded default, customizable)
-	r.Get("/favicon.ico", adminWebHandler.ServeFavicon)
+	// favicon.ico endpoint (AI.md requirements: embedded default, customizable)
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.favicon.ico", adminWebHandler.ServeFavicon))
 
-	// AI.md PART 11 "Operator Token": generated once when server.token is absent or empty,
+	// AI.md requirements "Operator Token": generated once when server.token is absent or empty,
 	// persisted through the secret-aware config writer and shown only in this start's banner.
 	if cfg.Server.Token == "" && !config.SecretsFileUnreadable() {
 		generated, tokenErr := middleware.NewOperatorToken()
 		if tokenErr != nil {
-			// General startup failure (AI.md PART 8: exit code 1).
+			// General startup failure (AI.md requirements: exit code 1).
 			log.Printf("ERROR: cannot generate the operator token: %v", tokenErr)
 			hooks.exitProcess(1)
 		}
@@ -2997,44 +3439,46 @@ func runServerWithHooks(hooks serverRunHooks) {
 		log.Printf("ERROR: configuration key server.token is invalid; operator authentication is disabled")
 	}
 
-	// Debug endpoints (only enabled when --debug flag or DEBUG=true)
-	// Per AI.md PART 6: Debug endpoints only available when debug mode enabled
+	// Debug routes are declared in the registry even when the runtime debug flag is off.
+	var debugRouter chi.Router
 	if mode.IsDebugEnabled() {
-		// AI.md PART 6: every /debug endpoint requires the operator token as a Bearer credential
-		requireOperator := middleware.RequireOperatorToken()
-
-		r.With(requireOperator).Route("/debug", func(debug chi.Router) {
-			debugHandlers := handler.NewDebugHandlers(db, r)
-			debugHandlers.RegisterDebugRoutes(debug)
-		})
-
-		// pprof + expvar endpoints per AI.md PART 6's canonical chi debug pattern
-		r.With(requireOperator).Route("/debug/pprof", func(r chi.Router) {
-			r.HandleFunc("/", pprof.Index)
-			r.HandleFunc("/cmdline", redactedPPROFCmdline)
-			r.HandleFunc("/profile", pprof.Profile)
-			r.HandleFunc("/symbol", pprof.Symbol)
-			r.Handle("/trace", http.HandlerFunc(pprof.Trace))
-			r.Handle("/allocs", pprof.Handler("allocs"))
-			r.Handle("/block", pprof.Handler("block"))
-			r.Handle("/goroutine", pprof.Handler("goroutine"))
-			r.Handle("/heap", pprof.Handler("heap"))
-			r.Handle("/mutex", pprof.Handler("mutex"))
-			r.Handle("/threadcreate", pprof.Handler("threadcreate"))
-		})
-
-		// expvar endpoint per AI.md PART 6
-		r.With(requireOperator).Handle("/debug/vars", redactedExpvarHandler())
-
+		debugRouter = chi.NewRouter()
+		debugRouter.Use(middleware.RequireOperatorToken())
+		r.Mount("/debug", debugRouter)
+	}
+	debugRegistry := routeRegistry.Subrouter(debugRouter, "/debug", "/debug")
+	debugHandlers := handler.NewDebugHandlers(db, r)
+	debugHandlers.SetRouteRegistry(routeRegistry)
+	debugHandlers.SetCacheManager(cacheManager)
+	debugHandlers.SetScheduler(taskScheduler)
+	debugHandlers.RegisterDebugRoutes(debugRegistry)
+	for _, route := range []serverroute.Route{
+		serverroute.MustBind("debug.pprof.index", pprof.Index),
+		serverroute.MustBind("debug.pprof.cmdline", redactedPPROFCmdline),
+		serverroute.MustBind("debug.pprof.profile", pprof.Profile),
+		serverroute.MustBind("debug.pprof.symbol.get", pprof.Symbol),
+		serverroute.MustBind("debug.pprof.symbol.post", pprof.Symbol),
+		serverroute.MustBind("debug.pprof.trace", pprof.Trace),
+		serverroute.MustBind("debug.pprof.allocs", func(w http.ResponseWriter, request *http.Request) { pprof.Handler("allocs").ServeHTTP(w, request) }),
+		serverroute.MustBind("debug.pprof.block", func(w http.ResponseWriter, request *http.Request) { pprof.Handler("block").ServeHTTP(w, request) }),
+		serverroute.MustBind("debug.pprof.goroutine", func(w http.ResponseWriter, request *http.Request) { pprof.Handler("goroutine").ServeHTTP(w, request) }),
+		serverroute.MustBind("debug.pprof.heap", func(w http.ResponseWriter, request *http.Request) { pprof.Handler("heap").ServeHTTP(w, request) }),
+		serverroute.MustBind("debug.pprof.mutex", func(w http.ResponseWriter, request *http.Request) { pprof.Handler("mutex").ServeHTTP(w, request) }),
+		serverroute.MustBind("debug.pprof.threadcreate", func(w http.ResponseWriter, request *http.Request) {
+			pprof.Handler("threadcreate").ServeHTTP(w, request)
+		}),
+		serverroute.MustBind("debug.vars", func(w http.ResponseWriter, request *http.Request) { redactedExpvarHandler().ServeHTTP(w, request) }),
+	} {
+		mustAddRoute(debugRegistry, route)
+	}
+	if mode.IsDebugEnabled() {
 		log.Println("INFO: Debug endpoints enabled:")
 		log.Println("   GET  /debug/routes  - List all routes")
 		log.Println("   GET  /debug/components - Component gallery")
 		log.Println("   GET  /debug/config  - Show configuration")
 		log.Println("   GET  /debug/memory  - Memory statistics")
 		log.Println("   GET  /debug/db      - Database statistics")
-		log.Println("   POST /debug/reload  - Reload configuration")
-		log.Println("   POST /debug/gc      - Trigger garbage collection")
-		log.Println("   GET  /debug/pprof/  - pprof index")
+		log.Println("   GET  /debug/pprof  - pprof index")
 		log.Println("   GET  /debug/pprof/heap - Heap profile")
 		log.Println("   GET  /debug/pprof/goroutine - Goroutine dump")
 		log.Println("   GET  /debug/vars    - expvar metrics")
@@ -3066,58 +3510,57 @@ func runServerWithHooks(hooks serverRunHooks) {
 		})
 	})
 	r.Mount("/server/"+cfg.GetAdminPath()+"/setup", adminSetupRoutes)
+	adminSetupRegistry := routeRegistry.Subrouter(adminSetupRoutes, "/server/{admin_path}/setup", "/setup")
 	{
 		// Every setup step uses a direct POST response so the hidden setup token
 		// can be carried forward without a cookie, session, or URL parameter.
 		// AI.md: 6 steps: Admin Account → API Token → Server Config → Security → Services → Complete
-		adminSetupRoutes.Get("/", setupHandler.ShowAdminSetup)
-		adminSetupRoutes.Post("/", setupHandler.VerifySetupTokenAtAdmin)
-		adminSetupRoutes.Get("/token", setupHandler.ShowAPIToken)
-		adminSetupRoutes.Post("/token", setupHandler.ProcessAPIToken)
-		adminSetupRoutes.Get("/config", setupHandler.ShowServerConfig)
-		adminSetupRoutes.Post("/config", setupHandler.ProcessServerConfig)
-		adminSetupRoutes.Get("/security", setupHandler.ShowSecurity)
-		adminSetupRoutes.Post("/security", setupHandler.ProcessSecurity)
-		adminSetupRoutes.Post("/totp/setup", setupHandler.SetupTOTP)
-		adminSetupRoutes.Post("/totp/verify", setupHandler.VerifyTOTP)
-		adminSetupRoutes.Post("/totp/recovery-keys/ack", setupHandler.AcknowledgeTOTPRecoveryKeys)
-		adminSetupRoutes.Get("/services", setupHandler.ShowServices)
-		adminSetupRoutes.Post("/services", setupHandler.ProcessServices)
-		adminSetupRoutes.Post("/complete", setupHandler.CompleteSetup)
+		registerRenderedPage(adminSetupRegistry, pageRegistry, serverroute.MustBind("setup.page", setupHandler.ShowAdminSetup))
+		mustAddRoute(adminSetupRegistry, serverroute.MustBind("setup.account.action", setupHandler.CreateAdmin))
+		mustAddRoute(adminSetupRegistry, serverroute.MustBind("setup.token.verify", setupHandler.VerifySetupTokenAtAdmin))
+		mustAddRoute(adminSetupRegistry, serverroute.MustBind("setup.token.action", setupHandler.ProcessAPIToken))
+		registerRenderedPage(adminSetupRegistry, pageRegistry, serverroute.MustBind("setup.config.page", setupHandler.ShowServerConfig))
+		mustAddRoute(adminSetupRegistry, serverroute.MustBind("setup.config.action", setupHandler.ProcessServerConfig))
+		registerRenderedPage(adminSetupRegistry, pageRegistry, serverroute.MustBind("setup.security.page", setupHandler.ShowSecurity))
+		mustAddRoute(adminSetupRegistry, serverroute.MustBind("setup.security.action", setupHandler.ProcessSecurity))
+		mustAddRoute(adminSetupRegistry, serverroute.MustBind("setup.totp.setup", setupHandler.SetupTOTP))
+		mustAddRoute(adminSetupRegistry, serverroute.MustBind("setup.totp.verify", setupHandler.VerifyTOTP))
+		mustAddRoute(adminSetupRegistry, serverroute.MustBind("setup.totp.recovery.ack", setupHandler.AcknowledgeTOTPRecoveryKeys))
+		registerRenderedPage(adminSetupRegistry, pageRegistry, serverroute.MustBind("setup.services.page", setupHandler.ShowServices))
+		mustAddRoute(adminSetupRegistry, serverroute.MustBind("setup.services.action", setupHandler.ProcessServices))
+		mustAddRoute(adminSetupRegistry, serverroute.MustBind("setup.complete", setupHandler.CompleteSetup))
 	}
 
-	// Authentication routes (public) - TEMPLATE.md lines 4441-4534
-	r.Get("/server/auth/login", authHandler.ShowLoginPage)
-	r.With(middleware.LoginRateLimitMiddleware()).Post("/server/auth/login", authHandler.HandleLogin)
-	r.Get("/server/auth/register", authHandler.ShowRegisterPage)
-	r.Post("/server/auth/register", authHandler.HandleRegister)
-	r.Get("/server/auth/activate/{token}", authHandler.ShowUserActivation)
-	r.Post("/server/auth/activate/{token}", authHandler.CompleteUserActivation)
-	r.Post("/server/auth/logout", authHandler.HandleLogout)
-	r.Post("/server/auth/impersonation/stop", handler.StopUserImpersonation)
+	// Authentication routes (public) - AI.md requirements
+	// This middleware reads live config so enabling user accounts takes effect after reload.
+	multiUserOnly := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !config.IsMultiUserEnabled() {
+				http.NotFound(w, r)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.login", authHandler.ShowLoginPage))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.login", wrapRouteHandler(authHandler.HandleLogin, middleware.LoginRateLimitMiddleware())))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.password.change.required", authHandler.ShowPasswordChangeRequired))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.password.change.required", wrapRouteHandler(authHandler.ChangeRequiredPassword, middleware.PasswordResetRateLimitMiddleware())))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.register", wrapRouteHandler(authHandler.ShowRegisterPage, multiUserOnly)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.register", wrapRouteHandler(authHandler.HandleRegister, multiUserOnly)))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.activate.token", wrapRouteHandler(authHandler.ShowUserActivation, multiUserOnly)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.activate.token", wrapRouteHandler(authHandler.CompleteUserActivation, multiUserOnly)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.logout", authHandler.HandleLogout))
 
 	// Password reset routes (public)
-	r.Get("/server/auth/password/forgot", func(w http.ResponseWriter, r *http.Request) {
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.password.forgot", func(w http.ResponseWriter, r *http.Request) {
 		handler.NegotiateResponse(w, r, "page/forgot_password.tmpl", map[string]interface{}{
 			"title": "Forgot Password",
 		})
-	})
-	r.With(middleware.PasswordResetRateLimitMiddleware()).Post("/server/auth/password/forgot", func(w http.ResponseWriter, r *http.Request) {
-		w, finish := handler.NewAuthResponseFloor(w)
-		defer finish()
-		writeJSON(w, http.StatusOK, map[string]interface{}{"message": handler.Translate(r, "success.auth.password_reset_link_sent")})
-	})
-	r.Get("/server/auth/password/reset", func(w http.ResponseWriter, r *http.Request) {
-		handler.NegotiateResponse(w, r, "page/reset_password.tmpl", map[string]interface{}{
-			"title": "Reset Password",
-			"token": r.URL.Query().Get("token"),
-		})
-	})
-	r.Post("/server/auth/password/reset", func(w http.ResponseWriter, r *http.Request) {
-		w, finish := handler.NewAuthResponseFloor(w)
-		defer finish()
-		writeJSON(w, http.StatusOK, map[string]interface{}{"message": handler.Translate(r, "success.auth.password_reset_complete")})
-	})
+	}))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.password.forgot", wrapRouteHandler(authHandler.HandlePasswordForgot, middleware.PasswordResetRateLimitMiddleware())))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.password.reset", authHandler.ShowPasswordReset))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.password.reset", wrapRouteHandler(authHandler.CompletePasswordReset, middleware.PasswordResetRateLimitMiddleware())))
 
 	// Email verification links are validated on GET but consumed only by the
 	// CSRF-protected confirmation form so link scanners cannot verify them.
@@ -3132,7 +3575,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 			http.NotFound(w, r)
 			return
 		}
-		middleware.RenderHTML(w, r, http.StatusOK, "page/verify_email.tmpl", util.TemplateData(r, map[string]interface{}{
+		middleware.RenderHTML(w, r, http.StatusOK, "page/verify_email.tmpl", handler.PublicTemplateData(r, map[string]interface{}{
 			"title":              handler.Translate(r, "verify.email_heading"),
 			"verification_token": token,
 		}))
@@ -3163,126 +3606,126 @@ func runServerWithHooks(hooks serverRunHooks) {
 		}
 		http.Redirect(w, r, "/server/auth/login?verified=1", http.StatusSeeOther)
 	}
-	r.Get("/server/auth/verify/{token}", verifyEmailLink)
-	r.Post("/server/auth/verify/{token}", consumeEmailVerification)
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.verify.token", wrapRouteHandler(verifyEmailLink, multiUserOnly)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.verify.token", wrapRouteHandler(consumeEmailVerification, multiUserOnly)))
 
 	// Two-factor authentication routes (public)
-	r.Get("/server/auth/2fa", func(w http.ResponseWriter, r *http.Request) {
-		handler.NegotiateResponse(w, r, "page/two_factor.tmpl", map[string]interface{}{
-			"title": "Two-Factor Authentication",
-		})
-	})
-	r.Post("/server/auth/2fa", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"message": handler.Translate(r, "success.auth.twofa_verified")})
-	})
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.2fa", authHandler.ShowWebTwoFactor))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.2fa", wrapRouteHandler(authHandler.HandleWebTwoFactor, middleware.LoginRateLimitMiddleware())))
 
 	// Passkey authentication routes (public)
-	r.Get("/server/auth/passkey", func(w http.ResponseWriter, r *http.Request) {
-		handler.NegotiateResponse(w, r, "page/passkey.tmpl", map[string]interface{}{
-			"title": "Passkey Authentication",
-		})
-	})
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.passkey", sharedPasskeyPageHandler(cfg)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.passkey.verify", wrapRouteHandler(passkeyHandler.VerifyPasskeyWeb, middleware.LoginRateLimitMiddleware())))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.passkey.challenge", wrapRouteHandler(passkeyHandler.BeginPasskeyChallenge, middleware.LoginRateLimitMiddleware())))
 
 	// Username recovery routes (public)
-	r.Get("/server/auth/username/forgot", func(w http.ResponseWriter, r *http.Request) {
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.username.forgot", func(w http.ResponseWriter, r *http.Request) {
 		handler.NegotiateResponse(w, r, "page/forgot_username.tmpl", map[string]interface{}{
 			"title": "Forgot Username",
 		})
-	})
-	r.Post("/server/auth/username/forgot", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.username.forgot", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"message": handler.Translate(r, "success.auth.username_recovery_sent")})
-	})
+	}))
 
 	// Recovery key usage route (public)
-	r.Get("/server/auth/recovery/use", func(w http.ResponseWriter, r *http.Request) {
-		handler.NegotiateResponse(w, r, "page/recovery_key.tmpl", map[string]interface{}{
-			"title": "Use Recovery Key",
-		})
-	})
-	r.Post("/server/auth/recovery/use", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"message": handler.Translate(r, "success.auth.recovery_key_accepted")})
-	})
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.recovery.use", wrapRouteHandler(authHandler.HandleWebRecoveryUse, middleware.LoginRateLimitMiddleware())))
 
 	renderServerInvitePage := func(w http.ResponseWriter, r *http.Request, status int, data map[string]interface{}) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		payload := map[string]interface{}{
 			"title": "Server Admin Invite",
 		}
 		for key, value := range data {
 			payload[key] = value
 		}
-		middleware.RenderHTML(w, r, status, "page/server_invite.tmpl", util.TemplateData(r, payload))
+		middleware.RenderHTML(w, r, status, "page/server_invite.tmpl", handler.PublicTemplateData(r, payload))
 	}
 
 	renderUserInvitePage := func(w http.ResponseWriter, r *http.Request, status int, data map[string]interface{}) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		payload := map[string]interface{}{
 			"title": "User Invite",
 		}
 		for key, value := range data {
 			payload[key] = value
 		}
-		middleware.RenderHTML(w, r, status, "page/user_invite.tmpl", util.TemplateData(r, payload))
+		middleware.RenderHTML(w, r, status, "page/user_invite.tmpl", handler.PublicTemplateData(r, payload))
 	}
 
 	// Invite routes (public - token validates)
-	r.Get("/server/auth/invite/server/{code}", func(w http.ResponseWriter, r *http.Request) {
-		invite, err := adminInviteService.VerifyInvite(chi.URLParam(r, "code"))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.invite.server.code", func(w http.ResponseWriter, r *http.Request) {
+		w, finish := handler.NewAuthResponseFloor(w)
+		defer finish()
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		invite, err := adminInviteService.VerifyInvite(chi.URLParam(r, "token"))
 		if err != nil {
-			renderServerInvitePage(w, r, http.StatusGone, map[string]interface{}{
-				"error": err.Error(),
-				"code":  chi.URLParam(r, "code"),
-			})
+			middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", handler.PublicTemplateData(r, map[string]interface{}{
+				"title": handler.Translate(r, "error.title"),
+				"error": handler.Translate(r, "error.not_found"),
+				"page":  "error",
+			}))
 			return
 		}
 
 		renderServerInvitePage(w, r, http.StatusOK, map[string]interface{}{
 			"code":       invite.Token,
-			"email":      invite.InvitedEmail,
+			"email":      "",
 			"expires_at": invite.ExpiresAt,
 		})
-	})
-	r.Post("/server/auth/invite/server/{code}", func(w http.ResponseWriter, r *http.Request) {
-		token := chi.URLParam(r, "code")
+	}))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.invite.server.code", func(w http.ResponseWriter, r *http.Request) {
+		w, finish := handler.NewAuthResponseFloor(w)
+		defer finish()
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		token := chi.URLParam(r, "token")
 		invite, err := adminInviteService.VerifyInvite(token)
 		if err != nil {
-			renderServerInvitePage(w, r, http.StatusGone, map[string]interface{}{
-				"error": err.Error(),
-				"code":  token,
-			})
+			middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", handler.PublicTemplateData(r, map[string]interface{}{
+				"title": handler.Translate(r, "error.title"),
+				"error": handler.Translate(r, "error.not_found"),
+				"page":  "error",
+			}))
 			return
 		}
 
 		var req struct {
 			Username        string
+			Email           string
 			Password        string
 			ConfirmPassword string
 		}
 		if parseErr := r.ParseForm(); parseErr != nil {
 			renderServerInvitePage(w, r, http.StatusBadRequest, map[string]interface{}{
 				"code":       token,
-				"email":      invite.InvitedEmail,
+				"email":      "",
 				"expires_at": invite.ExpiresAt,
 				"error":      "Invalid form submission",
 			})
 			return
 		}
 		req.Username = strings.TrimSpace(r.FormValue("username"))
+		req.Email = util.NormalizeEmail(r.FormValue("email"))
 		req.Password = r.FormValue("password")
 		req.ConfirmPassword = r.FormValue("confirm_password")
-		if len(req.Username) < 3 || len(req.Password) < 8 || req.ConfirmPassword == "" {
+		if len(req.Username) < 3 || util.ValidateEmail(req.Email) != nil || len(req.Password) < 8 || req.ConfirmPassword == "" {
 			renderServerInvitePage(w, r, http.StatusBadRequest, map[string]interface{}{
 				"code":       token,
-				"email":      invite.InvitedEmail,
+				"email":      req.Email,
 				"expires_at": invite.ExpiresAt,
 				"username":   req.Username,
 				"error":      "Invalid form submission",
 			})
 			return
 		}
-
 		if req.Password != req.ConfirmPassword {
 			renderServerInvitePage(w, r, http.StatusBadRequest, map[string]interface{}{
 				"code":       token,
-				"email":      invite.InvitedEmail,
+				"email":      req.Email,
 				"expires_at": invite.ExpiresAt,
 				"username":   req.Username,
 				"error":      "Passwords do not match",
@@ -3290,26 +3733,39 @@ func runServerWithHooks(hooks serverRunHooks) {
 			return
 		}
 
-		if _, err := adminInviteService.AcceptInvite(token, req.Username, req.Password); err != nil {
+		if _, err := adminInviteService.AcceptAnonymousInvite(token, req.Username, req.Email, req.Password); err != nil {
+			if _, verifyErr := adminInviteService.VerifyInvite(token); verifyErr != nil {
+				middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", handler.PublicTemplateData(r, map[string]interface{}{
+					"title": handler.Translate(r, "error.title"),
+					"error": handler.Translate(r, "error.not_found"),
+					"page":  "error",
+				}))
+				return
+			}
 			renderServerInvitePage(w, r, http.StatusBadRequest, map[string]interface{}{
 				"code":       token,
-				"email":      invite.InvitedEmail,
+				"email":      req.Email,
 				"expires_at": invite.ExpiresAt,
 				"username":   req.Username,
-				"error":      err.Error(),
+				"error":      handler.Translate(r, "errors.invalid_request"),
 			})
 			return
 		}
 
 		http.Redirect(w, r, "/server/auth/login?invite=accepted", http.StatusSeeOther)
-	})
-	r.Get("/server/auth/invite/user/{code}", func(w http.ResponseWriter, r *http.Request) {
-		invite, err := userInviteModel.VerifyInvite(chi.URLParam(r, "code"))
+	}))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.invite.user.token", wrapRouteHandler(func(w http.ResponseWriter, r *http.Request) {
+		w, finish := handler.NewAuthResponseFloor(w)
+		defer finish()
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		invite, err := userInviteModel.VerifyInvite(chi.URLParam(r, "token"))
 		if err != nil {
-			renderUserInvitePage(w, r, http.StatusGone, map[string]interface{}{
-				"error": err.Error(),
-				"code":  chi.URLParam(r, "code"),
-			})
+			middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", handler.PublicTemplateData(r, map[string]interface{}{
+				"title": handler.Translate(r, "error.title"),
+				"error": handler.Translate(r, "error.not_found"),
+				"page":  "error",
+			}))
 			return
 		}
 
@@ -3320,20 +3776,25 @@ func runServerWithHooks(hooks serverRunHooks) {
 			"role":       invite.Role,
 			"expires_at": invite.ExpiresAt,
 		})
-	})
-	r.Post("/server/auth/invite/user/{code}", func(w http.ResponseWriter, r *http.Request) {
-		token := chi.URLParam(r, "code")
+	}, multiUserOnly)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.invite.user.token", wrapRouteHandler(func(w http.ResponseWriter, r *http.Request) {
+		w, finish := handler.NewAuthResponseFloor(w)
+		defer finish()
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		token := chi.URLParam(r, "token")
 		invite, err := userInviteModel.VerifyInvite(token)
 		if err != nil {
-			renderUserInvitePage(w, r, http.StatusGone, map[string]interface{}{
-				"error": err.Error(),
-				"code":  token,
-			})
+			middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", handler.PublicTemplateData(r, map[string]interface{}{
+				"title": handler.Translate(r, "error.title"),
+				"error": handler.Translate(r, "error.not_found"),
+				"page":  "error",
+			}))
 			return
 		}
 
 		var req struct {
-			Username        string
+			Email           string
 			Password        string
 			ConfirmPassword string
 		}
@@ -3347,14 +3808,14 @@ func runServerWithHooks(hooks serverRunHooks) {
 			})
 			return
 		}
-		req.Username = strings.TrimSpace(r.FormValue("username"))
+		req.Email = util.NormalizeEmail(r.FormValue("email"))
 		req.Password = r.FormValue("password")
 		req.ConfirmPassword = r.FormValue("confirm_password")
-		if len(req.Username) < 3 || len(req.Password) < 8 || req.ConfirmPassword == "" {
+		if util.ValidateEmail(req.Email) != nil || len(req.Password) < 8 || req.ConfirmPassword == "" {
 			renderUserInvitePage(w, r, http.StatusBadRequest, map[string]interface{}{
 				"code":       token,
-				"username":   req.Username,
-				"email":      invite.Email,
+				"username":   invite.Username,
+				"email":      req.Email,
 				"role":       invite.Role,
 				"expires_at": invite.ExpiresAt,
 				"error":      "Invalid form submission",
@@ -3365,8 +3826,8 @@ func runServerWithHooks(hooks serverRunHooks) {
 		if req.Password != req.ConfirmPassword {
 			renderUserInvitePage(w, r, http.StatusBadRequest, map[string]interface{}{
 				"code":       token,
-				"username":   req.Username,
-				"email":      invite.Email,
+				"username":   invite.Username,
+				"email":      req.Email,
 				"role":       invite.Role,
 				"expires_at": invite.ExpiresAt,
 				"error":      "Passwords do not match",
@@ -3374,69 +3835,39 @@ func runServerWithHooks(hooks serverRunHooks) {
 			return
 		}
 
-		username := util.NormalizeUsername(req.Username)
-		if err := util.ValidateUsername(username); err != nil {
-			renderUserInvitePage(w, r, http.StatusBadRequest, map[string]interface{}{
-				"code":       token,
-				"username":   req.Username,
-				"email":      invite.Email,
-				"role":       invite.Role,
-				"expires_at": invite.ExpiresAt,
-				"error":      err.Error(),
-			})
-			return
-		}
-
-		if invite.Username != "" && username != util.NormalizeUsername(invite.Username) {
-			renderUserInvitePage(w, r, http.StatusBadRequest, map[string]interface{}{
-				"code":       token,
-				"username":   invite.Username,
-				"email":      invite.Email,
-				"role":       invite.Role,
-				"expires_at": invite.ExpiresAt,
-				"error":      "Invite username does not match",
-			})
-			return
-		}
-
-		userModel := &model.UserModel{Store: db}
-		user, err := userModel.CreateUserAccount(username, invite.Email, req.Password, invite.Role)
+		verificationRequired := handler.EmailVerificationRequired()
+		user, verification, err := userInviteModel.CompleteInvite(token, req.Email, req.Password, verificationRequired)
 		if err != nil {
 			renderUserInvitePage(w, r, http.StatusBadRequest, map[string]interface{}{
 				"code":       token,
-				"username":   req.Username,
-				"email":      invite.Email,
+				"username":   invite.Username,
+				"email":      req.Email,
 				"role":       invite.Role,
 				"expires_at": invite.ExpiresAt,
-				"error":      "Failed to create account",
+				"error":      "Unable to accept invite",
 			})
 			return
 		}
-
-		// updated_at is bound as canonical UTC text so every driver stores the same
-		// layout the rest of the project reads back.
-		if _, err := database.ExecContext(context.Background(), database.GetUsersStore(), database.TimeoutWrite, `UPDATE users SET email_verified = 1, updated_at = ? WHERE id = ?`, dbtime.FormatSQLTimestamp(time.Now()), user.ID); err != nil {
-			renderUserInvitePage(w, r, http.StatusInternalServerError, map[string]interface{}{
-				"code":       token,
-				"username":   req.Username,
-				"email":      invite.Email,
-				"role":       invite.Role,
-				"expires_at": invite.ExpiresAt,
-				"error":      "Failed to finalize account",
-			})
-			return
-		}
-
-		if err := userInviteModel.MarkUsed(token, user.ID); err != nil {
-			renderUserInvitePage(w, r, http.StatusInternalServerError, map[string]interface{}{
-				"code":       token,
-				"username":   req.Username,
-				"email":      invite.Email,
-				"role":       invite.Role,
-				"expires_at": invite.ExpiresAt,
-				"error":      "Failed to finalize invite",
-			})
-			return
+		if verification != nil {
+			delivered, deliveryErr := handler.DeliverUserInviteVerification(db, r, req.Email, verification)
+			if deliveryErr != nil {
+				log.Printf("user invite verification delivery fallback failed")
+				renderUserInvitePage(w, r, http.StatusInternalServerError, map[string]interface{}{
+					"code":       token,
+					"username":   invite.Username,
+					"email":      req.Email,
+					"role":       invite.Role,
+					"expires_at": invite.ExpiresAt,
+					"error":      "Unable to accept invite",
+				})
+				return
+			}
+			if delivered {
+				http.Redirect(w, r, "/server/auth/login?verification=pending", http.StatusSeeOther)
+				return
+			}
+			user.EmailVerified = true
+			user.AccountStatus = "active"
 		}
 
 		sessionModel := &model.SessionModel{Store: db}
@@ -3444,8 +3875,8 @@ func runServerWithHooks(hooks serverRunHooks) {
 		if err != nil {
 			renderUserInvitePage(w, r, http.StatusInternalServerError, map[string]interface{}{
 				"code":       token,
-				"username":   req.Username,
-				"email":      invite.Email,
+				"username":   invite.Username,
+				"email":      req.Email,
 				"role":       invite.Role,
 				"expires_at": invite.ExpiresAt,
 				"error":      "Account created but failed to log in",
@@ -3456,116 +3887,141 @@ func runServerWithHooks(hooks serverRunHooks) {
 		http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, session.ID, time.Duration(2592000)*time.Second))
 
 		http.Redirect(w, r, "/users/dashboard", http.StatusSeeOther)
-	})
+	}, multiUserOnly)))
 
-	// OIDC authentication routes (public) — per AI.md PART 34
-	r.Get("/server/auth/oidc/{provider}", oidcAuthHandler.StartLogin)
-	r.Get("/server/auth/oidc/{provider}/callback", oidcAuthHandler.Callback)
-	r.Get("/api/{api_version}/server/auth/oidc/{provider}", oidcAuthHandler.StartAPILogin)
-	r.Post("/api/{api_version}/server/auth/oidc/{provider}/callback", oidcAuthHandler.ExchangeAPILogin)
-	r.Get("/server/auth/saml/{provider}", samlAuthHandler.StartLogin)
-	r.Get("/server/auth/saml/{provider}/metadata", samlAuthHandler.Metadata)
-	r.Post("/server/auth/saml/{provider}/acs", samlAuthHandler.ACS)
-	r.Get("/server/auth/saml/{provider}/slo", samlAuthHandler.SAMLLogout)
-	r.Post("/server/auth/saml/{provider}/slo", samlAuthHandler.SAMLLogout)
-	r.Get("/server/auth/saml/{provider}/slo/callback", samlAuthHandler.SAMLLogout)
-	r.Post("/server/auth/saml/{provider}/slo/callback", samlAuthHandler.SAMLLogout)
-	r.Get("/server/auth/external/username", samlAuthHandler.ShowExternalUsername)
-	r.Post("/server/auth/external/username", samlAuthHandler.CompleteExternalUsername)
+	// OIDC authentication routes (public) — per AI.md requirements
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.get.server.auth.oidc.provider", oidcAuthHandler.StartLogin))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.get.server.auth.oidc.provider.callback", oidcAuthHandler.Callback))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auth.oidc.backchannel.logout", oidcAuthHandler.BackchannelLogout))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auth.oidc.start.api", oidcAuthHandler.StartAPILogin))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auth.oidc.exchange.api", oidcAuthHandler.ExchangeAPILogin))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.get.server.auth.saml.provider", samlAuthHandler.StartLogin))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.get.server.auth.saml.provider.metadata", samlAuthHandler.Metadata))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.saml.provider.acs", samlAuthHandler.ACS))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.get.server.auth.saml.provider.slo", samlAuthHandler.SAMLLogout))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.saml.provider.slo", samlAuthHandler.SAMLLogout))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.get.server.auth.saml.provider.slo.callback", samlAuthHandler.SAMLLogout))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.saml.provider.slo.callback", samlAuthHandler.SAMLLogout))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.external.username", samlAuthHandler.ShowExternalUsername))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.external.username", samlAuthHandler.CompleteExternalUsername))
 
 	// LDAP authentication route (public)
-	r.Get("/server/auth/ldap", ldapAuthHandler.ShowProviders)
-	r.Get("/server/auth/ldap/{provider}", ldapAuthHandler.ShowProviderLogin)
-	r.Post("/server/auth/ldap/{provider}", ldapAuthHandler.Login)
-	r.Post("/server/auth/ldap", ldapAuthHandler.Login)
-	r.Get("/api/{api_version}/server/auth/ldap", ldapAuthHandler.ListProvidersAPI)
-	r.Post("/api/{api_version}/server/auth/ldap/{provider}", ldapAuthHandler.Login)
-	r.Post("/api/{api_version}/server/auth/ldap/{provider}/exchange", ldapAuthHandler.ExchangeAPILogin)
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.ldap", ldapAuthHandler.ShowProviders))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.ldap.provider", ldapAuthHandler.ShowProviderLogin))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.ldap.provider", ldapAuthHandler.Login))
+	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.ldap", ldapAuthHandler.Login))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auth.ldap.list.api", ldapAuthHandler.ListProvidersAPI))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auth.ldap.login.api", ldapAuthHandler.Login))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auth.ldap.exchange.api", ldapAuthHandler.ExchangeAPILogin))
 
-	// User routes (require authentication) - per AI.md PART 14: /users/ is plural
+	// User routes (require authentication) - per AI.md requirements: /users/ is plural
 	usersRoutes := chi.NewRouter()
 	usersRoutes.Use(middleware.RequireAuth(db))
 	usersRoutes.Use(middleware.BlockAdminFromUserRoutes())
-	r.Get("/users/data/requests/{request_id}/status", privacyRequestHandler.ShowStatusCapabilityPage)
-	r.Post("/users/data/requests/{request_id}/status", privacyRequestHandler.ConsumeStatusCapability)
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("user.page.data.request.status", privacyRequestHandler.ShowStatusCapabilityPage))
+	mustAddRoute(routeRegistry, serverroute.MustBind("user.action.data.request.status", privacyRequestHandler.ConsumeStatusCapability))
 	r.Mount("/users", usersRoutes)
+	usersRouteRegistry := routeRegistry.Subrouter(usersRoutes, "/users", "/users")
 	{
-		// /users -> user dashboard (current user)
-		usersRoutes.Get("/", dashboardHandler.ShowDashboard)
-		usersRoutes.Post("/profile", authHandler.UpdateProfileForm)
-		usersRoutes.Post("/profile/password", userPublicHandler.ChangePasswordForm)
-		usersRoutes.Post("/profile/notifications", notificationAPIHandler.UpdateUserNotificationPreferencesForm)
+		// /users is the current user's profile; the dashboard has its own route.
+		profilePage := func(w http.ResponseWriter, r *http.Request) {
+			prefs := &model.NotificationPreferences{
+				EnableToast: true, EnableBanner: true, EnableCenter: true,
+				ToastDurationSuccess: 5, ToastDurationInfo: 5, ToastDurationWarning: 10,
+			}
+			if user, ok := middleware.GetCurrentUser(r); ok {
+				if stored, prefsErr := notificationService.GetUserPreferences(int(user.ID)); prefsErr == nil && stored != nil {
+					prefs = stored
+				}
+			}
+			handler.NegotiateResponse(w, r, "page/user/profile.tmpl", map[string]interface{}{
+				"title":              "Profile",
+				"page":               "profile",
+				"flash":              handler.TakeFlash(w, r),
+				"notification_prefs": prefs,
+			})
+		}
+		registerRenderedPage(usersRouteRegistry, pageRegistry, serverroute.MustBind("auto.page.get.users", profilePage))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("auto.page.get.users.profile", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/users", http.StatusMovedPermanently)
+		}))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("auto.page.post.users.profile", authHandler.UpdateProfileForm))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("auto.page.post.users.profile.password", userPublicHandler.ChangePasswordForm))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("auto.page.post.users.profile.notifications", notificationAPIHandler.UpdateUserNotificationPreferencesForm))
 		// /users/dashboard -> user dashboard
-		usersRoutes.Get("/dashboard", dashboardHandler.ShowDashboard)
+		registerRenderedPage(usersRouteRegistry, pageRegistry, serverroute.MustBind("auto.page.get.users.dashboard", dashboardHandler.ShowDashboard))
 
-		// User settings pages per AI.md PART 34
-		usersRoutes.Get("/settings", userSettingsHandler.ShowAccountSettings)
-		usersRoutes.Post("/settings", userSettingsHandler.PostAccountSettings)
-		usersRoutes.Get("/settings/privacy", userSettingsHandler.ShowPrivacySettings)
-		usersRoutes.Post("/settings/privacy", userSettingsHandler.PostPrivacySettings)
-		usersRoutes.Get("/settings/notifications", userSettingsHandler.ShowNotificationSettings)
-		usersRoutes.Post("/settings/notifications", userSettingsHandler.PostNotificationSettings)
-		usersRoutes.Get("/settings/appearance", userSettingsHandler.ShowAppearanceSettings)
-		usersRoutes.Post("/settings/appearance", userSettingsHandler.PostAppearanceSettings)
-		usersRoutes.Get("/settings/email", userSettingsHandler.ShowEmailSettings)
-		usersRoutes.Post("/settings/email/account", userPublicHandler.ChangeAccountEmailForm)
-		usersRoutes.Post("/settings/email/notification", userPublicHandler.ChangeNotificationEmail)
-		usersRoutes.Post("/settings/email/notification/remove", userPublicHandler.RemoveNotificationEmail)
-		usersRoutes.Post("/settings/email/use-account", userPublicHandler.UseAccountEmailForNotifications)
-		usersRoutes.Get("/consents", userConsentHandler.ShowConsentPage)
-		usersRoutes.Post("/consents", userConsentHandler.UpdateConsentForm)
-		usersRoutes.Get("/data/export", privacyRequestHandler.ShowExportPage)
-		usersRoutes.Get("/data/export/{id}", privacyRequestHandler.DownloadExport)
-		usersRoutes.Get("/data/requests/{request_id}", privacyRequestHandler.ShowRequestStatusPage)
-		usersRoutes.Post("/data/export", privacyRequestHandler.RequestExportForm)
-		usersRoutes.Post("/data/delete", privacyRequestHandler.RequestDeletionForm)
-		usersRoutes.Post("/data/delete/{request_id}/cancel", privacyRequestHandler.CancelDeletionForm)
-		// /users/tokens per AI.md PART 34 spec (separate from settings)
-		usersRoutes.Get("/tokens", userSettingsHandler.ShowTokensSettings)
-		usersRoutes.Post("/tokens", userSettingsHandler.CreateToken)
-		usersRoutes.Post("/tokens/{token_id}/delete", userSettingsHandler.RevokeToken)
-		usersRoutes.Post("/tokens/{token_id}/rotate", userSettingsHandler.RotateToken)
+		// User settings pages per AI.md requirements
+		registerRenderedPage(usersRouteRegistry, pageRegistry, serverroute.MustBind("user.page.settings", userSettingsHandler.ShowAccountSettings))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.action.settings", userSettingsHandler.PostAccountSettings))
+		registerRenderedPage(usersRouteRegistry, pageRegistry, serverroute.MustBind("auto.page.get.users.settings.privacy", userSettingsHandler.ShowPrivacySettings))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("auto.page.post.users.settings.privacy", userSettingsHandler.PostPrivacySettings))
+		registerRenderedPage(usersRouteRegistry, pageRegistry, serverroute.MustBind("user.page.settings.notifications", userSettingsHandler.ShowNotificationSettings))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.action.settings.notifications", userSettingsHandler.PostNotificationSettings))
+		registerRenderedPage(usersRouteRegistry, pageRegistry, serverroute.MustBind("auto.page.get.users.settings.appearance", userSettingsHandler.ShowAppearanceSettings))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("auto.page.post.users.settings.appearance", userSettingsHandler.PostAppearanceSettings))
+		registerRenderedPage(usersRouteRegistry, pageRegistry, serverroute.MustBind("user.page.settings.email", userSettingsHandler.ShowEmailSettings))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.action.settings.email.account", userPublicHandler.ChangeAccountEmailForm))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.action.settings.email.notification", userPublicHandler.ChangeNotificationEmail))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.action.settings.email.notification.remove", userPublicHandler.RemoveNotificationEmail))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.action.settings.email.use-account", userPublicHandler.UseAccountEmailForNotifications))
+		registerRenderedPage(usersRouteRegistry, pageRegistry, serverroute.MustBind("user.page.consents", userConsentHandler.ShowConsentPage))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.action.consents", userConsentHandler.UpdateConsentForm))
+		registerRenderedPage(usersRouteRegistry, pageRegistry, serverroute.MustBind("user.page.data.export", privacyRequestHandler.ShowExportPage))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.download.data.export", privacyRequestHandler.DownloadExport))
+		registerRenderedPage(usersRouteRegistry, pageRegistry, serverroute.MustBind("user.page.data.request", privacyRequestHandler.ShowRequestStatusPage))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.action.data.export", privacyRequestHandler.RequestExportForm))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.action.data.delete", privacyRequestHandler.RequestDeletionForm))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.action.data.delete.cancel", privacyRequestHandler.CancelDeletionForm))
+		// /users/tokens per AI.md requirements spec (separate from settings)
+		registerRenderedPage(usersRouteRegistry, pageRegistry, serverroute.MustBind("auto.page.get.users.tokens", userSettingsHandler.ShowTokensSettings))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("auto.page.post.users.tokens", userSettingsHandler.CreateToken))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("auto.page.post.users.tokens.token.id.delete", userSettingsHandler.RevokeToken))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("auto.page.post.users.tokens.token.id.rotate", userSettingsHandler.RotateToken))
 
-		// /users/notifications - per AI.md PART 25: notifications page
-		usersRoutes.Get("/notifications", notificationHandler.ShowNotificationsPage)
-		usersRoutes.Post("/notifications/{notification_id}/read", notificationHandler.MarkAsReadForm)
-		usersRoutes.Post("/notifications/read-all", notificationHandler.MarkAllAsReadForm)
-		usersRoutes.Post("/notifications/clear", notificationHandler.ClearAllForm)
-		usersRoutes.Get("/notifications/ws", notificationAPIHandler.HandleSameOriginWebSocketConnection)
+		// /users/notifications - per AI.md requirements: notifications page
+		registerRenderedPage(usersRouteRegistry, pageRegistry, serverroute.MustBind("user.page.notifications", notificationHandler.ShowNotificationsPage))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.action.notifications.read", notificationHandler.MarkAsReadForm))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.action.notifications.read-all", notificationHandler.MarkAllAsReadForm))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.action.notifications.clear", notificationHandler.ClearAllForm))
+		mustAddRoute(usersRouteRegistry, serverroute.MustBind("user.notification.websocket", notificationAPIHandler.HandleSameOriginWebSocketConnection))
 	}
 
 	// Admin setup token verification route (public - before auth check)
 	// AI.md: Step 2: User navigates to /server/administration → Step 3: User enters setup token
 
-	// Admin passkey login page (public — shown during the post-password / pre-passkey
-	// window; admin session is not yet established so this MUST be outside adminRoutes).
-	// auth.go sets the admin_passkey_pending cookie and redirects here when the admin
-	// has registered passkeys.  The page reads the cookie server-side (HttpOnly) and
-	// embeds the pending-session token so the in-page JS can call the challenge/verify
-	// API endpoints without ever exposing the raw cookie value to JS directly.
-	r.Get("/server/"+cfg.GetAdminPath()+"/passkey", func(w http.ResponseWriter, r *http.Request) {
-		pendingToken := ""
-		if cookie, cookieErr := r.Cookie("admin_passkey_pending"); cookieErr == nil {
-			pendingToken = cookie.Value
-		}
-		if strings.TrimSpace(pendingToken) == "" {
-			// Cookie missing or expired — bail back to login with a clear message.
-			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_passkey_login.tmpl", util.TemplateData(r, map[string]interface{}{
-				"title":      "Admin Passkey Verification",
-				"admin_path": cfg.GetAdminPath(),
-				"error":      "Session expired or invalid. Please log in again.",
-			}))
-			return
-		}
-		middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_passkey_login.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":                 "Admin Passkey Verification",
-			"admin_path":            cfg.GetAdminPath(),
-			"pending_session_token": pendingToken,
-		}))
-	})
-
 	// Admin routes (require admin role + stricter rate limiting)
 	// AI.md: Admin panel at /server/{admin_path} (configurable, default: "admin")
+	logAdminInviteAudit := func(r *http.Request, event string, details map[string]interface{}) {
+		logger, err := service.NewAuditLogger(dirPaths.Log)
+		if err != nil {
+			appLogger.Error("Failed to open audit log for admin invite action")
+			return
+		}
+		if err := logger.LogSuccess(event, "admin", "admin", strconv.FormatInt(handler.AdminID(r), 10), util.TrustedGetClientIP(r), details); err != nil {
+			appLogger.Error("Failed to write admin invite audit event")
+		}
+		if err := logger.Close(); err != nil {
+			appLogger.Error("Failed to close audit log after admin invite action")
+		}
+	}
+	adminManagementService := service.NewAdminManagementService(adminAccountsDB, database.GetServerStore(), func(event service.AuditEvent) error {
+		logger, err := service.NewAuditLogger(dirPaths.Log)
+		if err != nil {
+			return fmt.Errorf("open admin audit log: %w", err)
+		}
+		logErr := logger.Log(event)
+		closeErr := logger.Close()
+		if logErr != nil {
+			return fmt.Errorf("write admin audit event: %w", logErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close admin audit log: %w", closeErr)
+		}
+		return nil
+	})
+	adminManagementHandler := handler.NewAdminsHandler()
+	adminManagementHandler.SetManagementService(adminManagementService)
 	adminRoutes := chi.NewRouter()
 	adminRoutes.Use(middleware.StrictRateLimitMiddleware())
 	// AI.md: Show setup token entry at /admin when no admin exists
@@ -3574,131 +4030,141 @@ func runServerWithHooks(hooks serverRunHooks) {
 	// Log all admin actions
 	adminRoutes.Use(middleware.AuditLogger(db))
 	r.Mount("/server/"+cfg.GetAdminPath(), adminRoutes)
+	adminWebRegistry := routeRegistry.Subrouter(adminRoutes, "/server/{admin_path}", "/server/"+cfg.GetAdminPath())
 	{
 		// /{admin_path} -> admin dashboard (root level)
-		adminRoutes.Get("/", dashboardHandler.ShowAdminPanel)
-		// AI.md PART 17: every server-management page lives under /{admin_path}/
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.dashboard", dashboardHandler.ShowAdminPanel))
+		// AI.md requirements: every server-management page lives under /{admin_path}/
 		// and the admin's own account lives under /{admin_path}/{admin_username}/
 		adminSelfRoutes := chi.NewRouter()
 		adminSelfRoutes.Use(handler.RequireAdminSelf())
 		adminRoutes.Mount("/{admin_username}", adminSelfRoutes)
+		adminSelfRegistry := routeRegistry.Subrouter(adminSelfRoutes, "/server/{admin_path}/{admin_username}", "/server/"+cfg.GetAdminPath()+"/{admin_username}")
 
-		// AI.md PART 17 header spec: global search over settings, logs and the
+		// AI.md requirements header spec: global search over settings, logs and the
 		// other data the admin panel manages
-		adminRoutes.Get("/settings/search", handler.AdminSearchPage)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.search", handler.AdminSearchPage))
 
-		adminRoutes.Get("/settings", adminHandler.ShowSettingsForm)
-		adminRoutes.Post("/settings", adminHandler.SaveSettingsForm)
-		adminRoutes.Post("/settings/cache", handler.UpdateCacheConfig)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.settings", adminHandler.ShowSettingsForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.settings", adminHandler.SaveSettingsForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.settings.cache", handler.UpdateCacheConfig))
 
-		adminRoutes.Get("/web", adminWebHandler.ShowWebSettings)
-		adminRoutes.Get("/url", adminWebHandler.ShowURLDetection)
-		adminRoutes.Post("/url", adminWebHandler.SaveURLDetectionForm)
-		adminRoutes.Post("/web/robots", adminWebHandler.UpdateRobotsTxt)
-		adminRoutes.Post("/web/feeds", adminWebHandler.UpdateFeedSettings)
-		adminRoutes.Post("/web/cors", adminWebHandler.UpdateCORSSettings)
-		adminRoutes.Post("/web/security", adminWebHandler.UpdateSecurityTxt)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.web", adminWebHandler.ShowWebSettings))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.web.robots", adminWebHandler.ShowRobotsSettings))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.web.security", adminWebHandler.ShowSecuritySettings))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.web.well-known", adminWebHandler.ShowWellKnownSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.web", adminWebHandler.UpdateWebSettingsForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.url", adminWebHandler.ShowURLDetection))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.url", adminWebHandler.SaveURLDetectionForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.web.robots", adminWebHandler.UpdateRobotsTxt))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.web.feeds", adminWebHandler.UpdateFeedSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.web.cors", adminWebHandler.UpdateCORSSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.web.security", adminWebHandler.UpdateSecurityTxt))
 
-		adminRoutes.Get("/users", func(w http.ResponseWriter, r *http.Request) {
-			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_users.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
-				"title":      "User Management - Admin",
-				"page":       "users",
-				"breadcrumb": "Users",
-			}))
-		})
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.users", adminHandler.ShowUsersPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.users", adminHandler.CreateUserForm))
 
-		adminRoutes.Get("/email", func(w http.ResponseWriter, r *http.Request) {
-			settingsModel := &model.SettingsModel{Store: database.GetServerStore()}
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.email", func(w http.ResponseWriter, r *http.Request) {
+			readSetting := func(key, fallback string) string {
+				if value, exists, err := config.ReadSetting(key); err == nil && exists {
+					return fmt.Sprint(value)
+				}
+				return fallback
+			}
 			adminEmail := ""
 			if adminValue, ok := reqctx.GetValue(r.Context(), "admin"); ok {
 				if admin, ok := adminValue.(*model.Admin); ok {
 					adminEmail = admin.Email
 				}
 			}
-			fromEmail := settingsModel.GetString("from.email", settingsModel.GetString("smtp.from_address", ""))
-			fromName := settingsModel.GetString("from.name", settingsModel.GetString("smtp.from_name", ""))
-			smtpTLS := settingsModel.GetString("smtp.tls", "")
-			if smtpTLS == "" {
-				smtpTLS = settingsModel.GetString("smtp.encryption", "")
-			}
-			if smtpTLS == "" {
-				if settingsModel.GetBool("smtp.use_tls", true) {
-					smtpTLS = "starttls"
-				} else {
-					smtpTLS = "none"
-				}
-			}
+			fromEmail := readSetting("notify.email.from_email", "")
+			fromName := readSetting("notify.email.from_name", "")
+			smtpTLS := readSetting("notify.email.smtp_tls", "auto")
 			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_email.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
 				"title":             "Email Settings - Admin",
 				"page":              "email",
 				"breadcrumb":        "Email",
 				"flash":             handler.TakeFlash(w, r),
-				"smtp_enabled":      settingsModel.GetString("smtp.host", "") != "",
-				"smtp_host":         settingsModel.GetString("smtp.host", ""),
-				"smtp_port":         settingsModel.GetInt("smtp.port", 587),
-				"smtp_username":     settingsModel.GetString("smtp.username", ""),
+				"smtp_enabled":      smtpService.IsEnabled(),
+				"smtp_host":         readSetting("notify.email.smtp_host", ""),
+				"smtp_port":         readSetting("notify.email.smtp_port", "587"),
+				"smtp_username":     readSetting("notify.email.smtp_username", ""),
 				"smtp_from_address": fromEmail,
 				"smtp_from_name":    fromName,
 				"smtp_tls":          smtpTLS,
 				"admin_email":       adminEmail,
 			}))
-		})
-		adminRoutes.Post("/email", handler.SaveEmailForm)
-		adminRoutes.Post("/email/test", handler.TestSMTPEmailForm)
-		adminRoutes.Post("/email/autodetect", handler.AutoDetectSMTPForm)
+		}))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.email", handler.SaveEmailForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.email.test", handler.TestSMTPEmailForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.email.autodetect", handler.AutoDetectSMTPForm))
 
-		adminRoutes.Get("/database", func(w http.ResponseWriter, r *http.Request) {
-			settingsModel := &model.SettingsModel{Store: database.GetServerStore()}
-			databaseStatus := "Unavailable"
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.database", func(w http.ResponseWriter, r *http.Request) {
+			readSetting := func(key, fallback string) string {
+				if value, exists, err := config.ReadSetting(key); err == nil && exists {
+					return fmt.Sprint(value)
+				}
+				return fallback
+			}
+			databaseDriver := readSetting("db.driver", "sqlite")
+			currentDatabaseDriver := databaseDriver
+			databaseURL := readSetting("db.url", "")
+			if secretURL, err := config.ReadSecret("db.url"); err == nil && secretURL != "" {
+				databaseURL = secretURL
+			}
+			databaseStatus := "admin.database.status.unavailable"
 			if db := database.GetServerStore(); db != nil {
+				if activeDriver := db.Dialect(); activeDriver != "" {
+					currentDatabaseDriver = activeDriver
+				}
 				if err := db.Probe(context.Background()); err == nil {
-					databaseStatus = "Connected"
+					databaseStatus = "admin.database.status.connected"
 				} else {
-					databaseStatus = "Connection failed"
+					databaseStatus = "admin.database.status.failed"
 				}
 			}
-			cacheStatus := "Disabled"
+			cacheStatus := "admin.database.status.disabled"
 			cacheType := "none"
 			if cacheManager != nil {
 				cacheType = cacheManager.BackendType()
 				if cacheManager.IsEnabled() {
-					cacheStatus = "Connected"
+					cacheStatus = "admin.database.status.connected"
 					if err := cacheManager.Ping(); err != nil {
-						cacheStatus = "Connection failed"
+						cacheStatus = "admin.database.status.failed"
 					}
 				}
 			}
 			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_database.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
-				"title":                  "Database & Cache - Admin",
-				"page":                   "database",
-				"breadcrumb":             "Database",
-				"flash":                  handler.TakeFlash(w, r),
-				"database_driver":        settingsModel.GetString("database.driver", "file"),
-				"database_host":          settingsModel.GetString("database.host", ""),
-				"database_port":          settingsModel.GetString("database.port", ""),
-				"database_name":          settingsModel.GetString("database.name", ""),
-				"database_username":      settingsModel.GetString("database.username", ""),
-				"database_sslmode":       settingsModel.GetString("database.sslmode", "disable"),
-				"database_pool_size":     settingsModel.GetString("database.pool_size", "25"),
-				"database_timeout":       settingsModel.GetString("database.timeout", "30"),
-				"database_auto_optimize": settingsModel.GetBool("database.auto_optimize", false),
-				"database_status":        databaseStatus,
-				"cache_status":           cacheStatus,
-				"cache_type":             cacheType,
+				"title":                   "Database & Cache - Admin",
+				"page":                    "database",
+				"breadcrumb":              "Database",
+				"flash":                   handler.TakeFlash(w, r),
+				"database_driver":         databaseDriver,
+				"database_current_driver": currentDatabaseDriver,
+				"database_url":            handler.SafeDatabaseURL(databaseURL),
+				"database_host":           readSetting("db.host", ""),
+				"database_port":           readSetting("db.port", ""),
+				"database_name":           readSetting("db.name", ""),
+				"database_username":       readSetting("db.username", ""),
+				"database_sslmode":        readSetting("db.sslmode", ""),
+				"database_pool_size":      readSetting("db.pool.max_open", "25"),
+				"database_status":         databaseStatus,
+				"cache_status":            cacheStatus,
+				"cache_type":              cacheType,
 			}))
-		})
-		adminRoutes.Post("/database", handler.SaveDatabaseForm)
-		adminRoutes.Post("/database/action", func(w http.ResponseWriter, r *http.Request) {
+		}))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.database", handler.SaveDatabaseForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.database.action", func(w http.ResponseWriter, r *http.Request) {
 			ctx := reqctx.SetValue(r.Context(), "maintenance_scheduler", taskScheduler)
 			handler.DatabaseActionForm(w, r.WithContext(ctx))
-		})
-		adminRoutes.Post("/database/test-config", handler.TestDatabaseConfigForm)
+		}))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.database.test", handler.TestDatabaseConfigForm))
 
-		adminRoutes.Get("/info", handler.ShowAdminSystemInfo)
-		adminRoutes.Post("/info/gc", handler.RunAdminGarbageCollection)
-		adminRoutes.Post("/info/reload", handler.ReloadAdminConfigurationForm)
-		adminRoutes.Get("/info/export", handler.ExportAdminSystemInfo)
-		adminRoutes.Get("/info/routes", func(w http.ResponseWriter, r *http.Request) {
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.info", handler.ShowAdminSystemInfo))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.info.gc", handler.RunAdminGarbageCollection))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.info.reload", handler.ReloadAdminConfigurationForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.download.info", handler.ExportAdminSystemInfo))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.page.info.routes", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			for _, route := range adminRoutes.Routes() {
 				if route.Pattern == "" || strings.HasPrefix(route.Pattern, "/info/routes") {
@@ -3710,158 +4176,134 @@ func runServerWithHooks(hooks serverRunHooks) {
 					}
 				}
 			}
-		})
+		}))
 
-		adminRoutes.Get("/security", operatorTokenHandler.ShowSecurityPage)
-		adminRoutes.Post("/security/settings", handler.SaveSecuritySettingsForm)
-		adminRoutes.Post("/security/operator-token", operatorTokenHandler.RegenerateOperatorToken)
-		adminRoutes.Get("/security/encryption", encryptionKeyHandler.ShowEncryptionPage)
-		adminRoutes.Post("/security/encryption", encryptionKeyHandler.RotateEncryptionKey)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security", operatorTokenHandler.ShowSecurityPage))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.settings", handler.ShowAdminSecuritySettingsPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.settings", handler.SaveAdminSecuritySettingsForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.operator-token.regenerate", operatorTokenHandler.RegenerateOperatorToken))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.encryption", encryptionKeyHandler.ShowEncryptionPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.secrets.rotate", encryptionKeyHandler.RotateSecret))
 
-		// Coordinated-disclosure pipeline (AI.md PART 11): reports, policy, hall of fame, PGP keypair
-		adminRoutes.Get("/security/reports", handler.ShowSecurityReports)
-		adminRoutes.Get("/security/reports/{tracking_id}", handler.ShowSecurityReport)
-		adminRoutes.Post("/security/reports/{tracking_id}", handler.UpdateSecurityReport)
-		adminRoutes.Get("/security/policy", handler.ShowSecurityPolicyEditor)
-		adminRoutes.Post("/security/policy", handler.UpdateSecurityPolicy)
-		adminRoutes.Get("/security/thanks", handler.ShowSecurityThanksEditor)
-		adminRoutes.Post("/security/thanks", handler.UpdateSecurityThanks)
-		adminRoutes.Get("/security/keypair", handler.ShowSecurityKeypair)
-		adminRoutes.Get("/security/keypair/public", handler.DownloadSecurityPublicKey)
-		adminRoutes.Post("/security/keypair", handler.SecurityKeypairAction)
+		// Coordinated-disclosure pipeline (AI.md requirements): reports, policy, hall of fame, PGP keypair
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.reports", handler.ShowSecurityReports))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.reports.tracking", handler.ShowSecurityReport))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.reports.tracking", handler.UpdateSecurityReport))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.policy", handler.ShowSecurityPolicyEditor))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.policy", handler.UpdateSecurityPolicy))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.policy.reset", handler.ResetSecurityPolicyForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.thanks", handler.ShowSecurityThanksEditor))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.thanks", handler.UpdateSecurityThanks))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.keypair", handler.ShowSecurityKeypair))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.download.security.keypair.public", handler.DownloadSecurityPublicKey))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.keypair.generate", handler.SecurityKeypairAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.keypair.publish", handler.SecurityKeypairAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.keypair.rotate", handler.SecurityKeypairAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.keypair.export", handler.SecurityKeypairAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.keypair.import", handler.SecurityKeypairAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.keypair.delete", handler.SecurityKeypairAction))
 
-		adminRoutes.Get("/security/tokens", handler.ShowAdminTokensPage)
-		adminRoutes.Post("/security/tokens", handler.GenerateAdminTokenForm)
-		adminRoutes.Post("/security/tokens/{id}/revoke", handler.RevokeAdminTokenForm)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.tokens", handler.ShowAdminTokensPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.tokens.revoke", handler.RevokeOwnAdminTokenForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.tokens.rotate", adminHandler.RotateOwnAdminTokenForm))
 
-		adminRoutes.Get("/logs", logsHandler.ShowLogsPage)
-		adminRoutes.Get("/logs/{type}", logsHandler.ShowLogsPage)
-		adminRoutes.Get("/logs/{type}/download", logsHandler.DownloadLogs)
-		adminRoutes.Get("/logs/download", logsHandler.DownloadLogs)
-		adminRoutes.Post("/logs/clear", logsHandler.ClearLogsForm)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.logs", logsHandler.ShowLogsPage))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.logs.type", logsHandler.ShowLogsPage))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.logs.settings", loggingHandler.ShowSettingsPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.logs.settings", loggingHandler.SaveSettingsForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.logs.test-format", loggingHandler.TestFormatForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.logs.security.fail2ban", loggingHandler.ShowFail2banPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.download.logs.security.fail2ban", loggingHandler.GenerateFail2ban))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.download.logs.type.export", loggingHandler.ExportLog))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.download.logs.type", logsHandler.DownloadLogs))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.download.logs", logsHandler.DownloadLogs))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.logs.clear", logsHandler.ClearLogsForm))
 
-		adminRoutes.Get("/logs/audit", func(w http.ResponseWriter, r *http.Request) {
-			middleware.RenderHTML(w, r, http.StatusOK, "admin/logs.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
-				"title":      "Audit Logs - Admin",
-				"page":       "audit",
-				"breadcrumb": "Audit Logs",
-			}))
-		})
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.logs.audit", logsHandler.ShowAuditPage))
 
-		adminRoutes.Get("/compliance", handler.ShowAdminCompliance)
-		adminRoutes.Post("/compliance/standards", handler.SaveComplianceStandardForm)
-		adminRoutes.Post("/compliance/report", handler.GenerateComplianceReportForm)
-		adminRoutes.Get("/compliance/report/{report_id}", handler.GetComplianceReport)
-		adminRoutes.Get("/compliance/breaches", handler.ShowAdminComplianceBreaches)
-		adminRoutes.Post("/compliance/breaches", handler.CreateComplianceBreach)
-		adminRoutes.Get("/compliance/breaches/{breach_id}/investigate", handler.ShowAdminComplianceInvestigate)
-		adminRoutes.Get("/compliance/breaches/{breach_id}/report", handler.ReportAdminBreach)
-		adminRoutes.Get("/compliance/breaches/{breach_id}", handler.ShowAdminComplianceBreach)
-		adminRoutes.Post("/compliance/breaches/{breach_id}", handler.PatchComplianceBreach)
-		adminRoutes.Post("/compliance/breaches/{breach_id}/investigate", handler.ApplyComplianceBreachAction)
-		adminRoutes.Post("/compliance/breaches/{breach_id}/contain", handler.ApplyComplianceBreachAction)
-		adminRoutes.Post("/compliance/breaches/{breach_id}/notify", handler.ApplyComplianceBreachAction)
-		adminRoutes.Post("/compliance/breaches/{breach_id}/resolve", handler.ApplyComplianceBreachAction)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("auto.page.get.server.admin.path.compliance", handler.ShowAdminCompliance))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.compliance.standards", handler.SaveComplianceStandardForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.compliance.report", handler.GenerateComplianceReportForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.get.server.admin.path.compliance.report.report.id", handler.GetComplianceReport))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("auto.page.get.server.admin.path.compliance.breaches", handler.ShowAdminComplianceBreaches))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.compliance.breaches", handler.CreateComplianceBreach))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("auto.page.get.server.admin.path.compliance.breaches.breach.id.investigate", handler.ShowAdminComplianceInvestigate))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.get.server.admin.path.compliance.breaches.breach.id.report", handler.ReportAdminBreach))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("auto.page.get.server.admin.path.compliance.breaches.breach.id", handler.ShowAdminComplianceBreach))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.compliance.breaches.breach.id", handler.PatchComplianceBreach))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.compliance.breaches.breach.id.investigate", handler.ApplyComplianceBreachAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.compliance.breaches.breach.id.contain", handler.ApplyComplianceBreachAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.compliance.breaches.breach.id.notify", handler.ApplyComplianceBreachAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.compliance.breaches.breach.id.resolve", handler.ApplyComplianceBreachAction))
 
-		adminRoutes.Get("/scheduler", schedulerHandler.ShowPage)
-		adminRoutes.Post("/scheduler", schedulerHandler.SubmitPage)
-		adminRoutes.Get("/scheduler/{id}", schedulerHandler.ShowTaskPage)
-		adminRoutes.Post("/scheduler/{id}", schedulerHandler.SubmitPage)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.scheduler", schedulerHandler.ShowPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.scheduler", schedulerHandler.SubmitPage))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.scheduler.task", schedulerHandler.ShowTaskPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.scheduler.task", schedulerHandler.SubmitTaskForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.scheduler.task.run", schedulerHandler.SubmitTaskAction("run")))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.scheduler.task.enable", schedulerHandler.SubmitTaskAction("enable")))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.scheduler.task.disable", schedulerHandler.SubmitTaskAction("disable")))
 
-		adminRoutes.Get("/ssl", func(w http.ResponseWriter, r *http.Request) {
-			sslConfig := config.GetGlobalConfig().Server.SSL.LetsEncrypt
-			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_ssl.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
-				"title":                 "SSL/TLS Management - Admin",
-				"page":                  "ssl",
-				"breadcrumb":            "SSL/TLS",
-				"flash":                 handler.TakeFlash(w, r),
-				"dns_provider":          sslConfig.DNSProvider,
-				"dns_providers":         service.DNSProviderNames(),
-				"dns_credential_names":  handler.DNSCredentialVariableNames(),
-				"ssl_enabled":           config.GetGlobalConfig().Server.SSL.Enabled,
-				"letsencrypt_enabled":   sslConfig.Enabled,
-				"letsencrypt_email":     sslConfig.Email,
-				"letsencrypt_challenge": sslConfig.Challenge,
-				"ssl_domains":           strings.Join(sslConfig.Domains, "\n"),
-			}))
-		})
-		adminRoutes.Post("/ssl", sslHandler.UpdateSSLSettings)
-		adminRoutes.Post("/ssl/revoke", sslHandler.RevokeCertificate)
-		adminRoutes.Post("/ssl/renew", sslHandler.RenewCertificate)
-		adminRoutes.Post("/ssl/auto-renew", sslHandler.StartAutoRenewal)
-		adminRoutes.Post("/ssl/obtain", sslHandler.ObtainCertificate)
-		adminRoutes.Post("/ssl/dns-credentials", sslHandler.SaveDNSCredentials)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.ssl", sslHandler.ShowAdminPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.ssl", sslHandler.UpdateSSLSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.ssl.revoke", sslHandler.RevokeCertificate))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.ssl.renew", sslHandler.RenewCertificate))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.ssl.auto-renew", sslHandler.StartAutoRenewal))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.ssl.obtain", sslHandler.ObtainCertificate))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.ssl.dns-credentials", sslHandler.SaveDNSCredentials))
 
-		adminRoutes.Get("/backup", func(w http.ResponseWriter, r *http.Request) {
-			backupPassword, _ := config.ReadSecret("server.backup.encryption_password")
-			cfg := config.GetGlobalConfig()
-			complianceMode := cfg != nil && cfg.Server.Compliance.Enabled()
-			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_backup_enhanced.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
-				"title":                        "Backup Management - Admin",
-				"page":                         "backup",
-				"breadcrumb":                   "Backup",
-				"flash":                        handler.TakeFlash(w, r),
-				"backup_encryption_configured": backupPassword != "",
-				"backup_encryption_required":   complianceMode && backupPassword == "",
-				"backup_files":                 handler.BackupFilesForPage(),
-			}))
-		})
-		adminRoutes.Post("/backup/encryption", handler.SaveBackupEncryptionPassword)
-		adminRoutes.Post("/backup/create", handler.CreateBackup)
-		adminRoutes.Post("/backup/schedule", handler.SaveBackupScheduleForm)
-		adminRoutes.Post("/backup/restore", handler.RestoreBackupForm)
-		adminRoutes.Get("/backup/{filename}/download", handler.DownloadBackup)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.backup", handler.ShowBackupAdminPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.backup.encryption", handler.SaveBackupEncryptionPassword))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.backup.settings", handler.SaveBackupSettingsForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.backup.password.remove", handler.RemoveBackupEncryptionPassword))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.backup.create", handler.CreateBackup))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.backup.test", handler.TestBackupForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.backup.restore", handler.RestoreBackupForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.backup.delete", handler.DeleteBackupForm))
 
-		adminRoutes.Get("/metrics", func(w http.ResponseWriter, r *http.Request) {
-			metrics := config.DefaultMetricsConfig()
-			if cfg := config.GetGlobalConfig(); cfg != nil {
-				metrics = cfg.Server.Metrics
-			}
-			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_metrics.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
-				"title":                         "Metrics Configuration - Admin",
-				"page":                          "metrics",
-				"breadcrumb":                    "Metrics",
-				"flash":                         handler.TakeFlash(w, r),
-				"metrics_enabled":               metrics.Enabled,
-				"metrics_root_alias_enabled":    metrics.Root.Enabled,
-				"metrics_allow_unauthenticated": metrics.Auth.AllowUnauthenticated,
-				"metrics_include_system":        metrics.IncludeSystem,
-				"metrics_include_runtime":       metrics.IncludeRuntime,
-				"metrics_loki_max_entries":      metrics.Loki.MaxEntries,
-				"metrics_loki_max_age":          metrics.Loki.MaxAge,
-			}))
-		})
-		adminRoutes.Get("/metrics/list", metricsConfigHandler.ListRegisteredMetrics)
-		adminRoutes.Get("/metrics/export", metricsConfigHandler.ExportMetrics)
-		adminRoutes.Post("/metrics", handler.SaveMetricsForm)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.metrics", handler.ShowAdminMetricsPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.metrics", handler.SaveMetricsForm))
 
-		adminRoutes.Get("/network/tor", func(w http.ResponseWriter, r *http.Request) {
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.network", adminNetworkHandler.ShowAdminNetworkPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network", adminNetworkHandler.SaveAdminNetworkForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.privacy", handler.ShowAdminPrivacyPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.privacy", handler.SaveAdminPrivacyForm))
+
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.network.tor", func(w http.ResponseWriter, r *http.Request) {
+			vanityStatus := torAdminHandler.GetVanityGenerationStatus()
+			vanityCandidates := torAdminHandler.GetVanityCandidates()
 			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_tor.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
-				"title":      "Tor Hidden Service - Admin",
-				"page":       "tor",
-				"breadcrumb": "Tor Hidden Service",
-				"TorStatus":  torAdminHandler.GetServiceStatus(),
-				"flash":      handler.TakeFlash(w, r),
+				"title":            "Tor Hidden Service - Admin",
+				"page":             "tor",
+				"breadcrumb":       "Tor Hidden Service",
+				"TorStatus":        torAdminHandler.GetServiceStatus(),
+				"TorConfig":        cfg.Server.Tor,
+				"VanityStatus":     vanityStatus,
+				"VanityCandidates": vanityCandidates,
+				"flash":            handler.TakeFlash(w, r),
 			}))
-		})
-		adminRoutes.Post("/network/tor/regenerate", torAdminHandler.Regenerate)
-		adminRoutes.Post("/network/tor/vanity/generate", torAdminHandler.GenerateVanity)
-		adminRoutes.Post("/network/tor/vanity/cancel", torAdminHandler.CancelVanity)
-		adminRoutes.Post("/network/tor/vanity/apply", torAdminHandler.ApplyVanity)
-		adminRoutes.Post("/network/tor/import", torAdminHandler.ImportKeys)
-		adminRoutes.Get("/network/tor/export", torAdminHandler.ExportKeys)
+		}))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.tor.regenerate", torAdminHandler.Regenerate))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.tor", torAdminHandler.UpdateSettingsForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.tor.validate", torAdminHandler.ValidateConfig))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.tor.restart", torAdminHandler.RestartForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.tor.vanity.generate", torAdminHandler.GenerateVanity))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.tor.vanity.cancel", torAdminHandler.CancelVanity))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.tor.vanity.apply", torAdminHandler.ApplyVanity))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.tor.import", torAdminHandler.ImportKeys))
 
-		// AI.md PART 32.2: I2P eepsite settings, opt-in and disabled by default
-		adminRoutes.Get("/network/i2p", i2pAdminHandler.ShowI2PSettings)
-		adminRoutes.Post("/network/i2p", i2pAdminHandler.UpdateSettings)
-		adminRoutes.Post("/network/i2p/regenerate", i2pAdminHandler.Regenerate)
-		adminRoutes.Post("/network/i2p/restart", i2pAdminHandler.Restart)
+		// AI.md requirements: I2P eepsite settings, opt-in and disabled by default
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.network.i2p", i2pAdminHandler.ShowI2PSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.i2p", i2pAdminHandler.UpdateSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.i2p.validate", i2pAdminHandler.ValidateI2PConfig))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.i2p.regenerate", i2pAdminHandler.Regenerate))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.i2p.restart", i2pAdminHandler.Restart))
 
-		// AI.md PART 17: the sidebar's open/closed sections persist server-side
+		// AI.md requirements: the sidebar's open/closed sections persist server-side
 		// in an allow-listed HttpOnly cookie; this is the JS enhancement only.
-		adminRoutes.Post("/settings/nav-state", handler.UpdateAdminNavState)
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.settings.nav-state", handler.UpdateAdminNavState))
 
-		adminRoutes.Get("/notifications/channels", func(w http.ResponseWriter, r *http.Request) {
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.notifications.channels", func(w http.ResponseWriter, r *http.Request) {
 			// A read failure must not blank the page: the template renders its
 			// empty state for a nil list, which is the safe thing to show.
 			channels, _ := channelHandler.ListChannelRows()
@@ -3873,26 +4315,26 @@ func runServerWithHooks(hooks serverRunHooks) {
 				"channels":   channels,
 				"flash":      handler.TakeFlash(w, r),
 			}))
-		})
+		}))
 
-		// AI.md PART 16: the same mutations the token-auth API exposes are
+		// AI.md requirements: the same mutations the token-auth API exposes are
 		// reachable as form posts so the panel works with JavaScript disabled.
-		adminRoutes.Post("/notifications/channels/{type}", channelHandler.UpdateChannel)
-		adminRoutes.Post("/notifications/channels/{type}/enable", channelHandler.EnableChannel)
-		adminRoutes.Post("/notifications/channels/{type}/disable", channelHandler.DisableChannel)
-		adminRoutes.Post("/notifications/channels/{type}/test", channelHandler.TestChannel)
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.notifications.channels", channelHandler.UpdateChannel))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.notifications.channels.enable", channelHandler.EnableChannel))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.notifications.channels.disable", channelHandler.DisableChannel))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.notifications.channels.test", channelHandler.TestChannel))
 
-		adminRoutes.Get("/notifications/templates", func(w http.ResponseWriter, r *http.Request) {
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.notifications.templates", func(w http.ResponseWriter, r *http.Request) {
 			middleware.RenderHTML(w, r, http.StatusOK, "template_editor.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
 				"title":      handler.Translate(r, "admin.templates.title"),
 				"page":       "templates",
 				"breadcrumb": handler.Translate(r, "admin.templates.breadcrumb"),
 				"flash":      handler.TakeFlash(w, r),
 			}))
-		})
+		}))
 
 		renderEmailTemplateEditor := func(w http.ResponseWriter, r *http.Request) {
-			// AI.md PART 16: the editor renders every template server-side and
+			// AI.md requirements: the editor renders every template server-side and
 			// picks the requested one, so saving works with JavaScript disabled.
 			editable := emailTemplateHandler.EditorTemplates()
 			requested := chi.URLParam(r, "name")
@@ -3936,85 +4378,36 @@ func runServerWithHooks(hooks serverRunHooks) {
 				"admin_email": adminEmail,
 			}))
 		}
-		adminRoutes.Get("/email/templates", renderEmailTemplateEditor)
-		adminRoutes.Get("/email/templates/{name}", renderEmailTemplateEditor)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.email.templates", renderEmailTemplateEditor))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.email.templates.name", renderEmailTemplateEditor))
 
 		// Email template actions use the same named resource paths as their API
 		// mirrors; each form submits its current unsaved editor content.
-		adminRoutes.Post("/email/templates", emailTemplateHandler.UpdateTemplate)
-		adminRoutes.Post("/email/templates/{name}/preview", emailTemplateHandler.PreviewTemplate)
-		adminRoutes.Post("/email/templates/{name}/test", emailTemplateHandler.TestTemplate)
-		adminRoutes.Post("/email/templates/reset", emailTemplateHandler.ImportTemplate)
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.email.templates.name", emailTemplateHandler.UpdateTemplate))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.email.templates.name.preview", emailTemplateHandler.PreviewTemplate))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.email.templates.name.test", emailTemplateHandler.TestTemplate))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.email.templates.name.reset", emailTemplateHandler.ResetTemplate))
 
 		// Admin settings sub-panels (already under /server/)
-		adminRoutes.Get("/users/settings", adminUsersHandler.ShowUserSettings)
-		adminRoutes.Post("/users/settings", adminUsersHandler.UpdateUserSettingsForm)
-		adminRoutes.Get("/settings/weather", adminWeatherHandler.ShowWeatherSettings)
-		adminRoutes.Post("/settings/weather", adminWeatherHandler.UpdateWeatherSettingsForm)
-		adminRoutes.Get("/notifications", adminNotificationsHandler.ShowNotificationSettings)
-		adminRoutes.Post("/notifications", adminNotificationsHandler.UpdateNotificationSettingsForm)
-		adminRoutes.Get("/notify", handler.ShowAdminContactNotifications)
-		adminRoutes.Post("/notify", handler.SaveAdminContactNotifications)
-		adminRoutes.Post("/notify/test", handler.TestAdminContactWebhooks)
-		adminRoutes.Get("/network/geoip", adminGeoIPHandler.ShowGeoIPSettings)
-		adminRoutes.Post("/network/geoip", adminGeoIPHandler.UpdateGeoIPSettings)
-		adminRoutes.Post("/network/geoip/update", adminGeoIPHandler.TriggerGeoIPUpdateForm)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.users.settings", adminUsersHandler.ShowUserSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.users.settings", adminUsersHandler.UpdateUserSettingsForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.settings.weather", adminWeatherHandler.ShowWeatherSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.settings.weather", adminWeatherHandler.UpdateWeatherSettingsForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.notifications", adminNotificationsHandler.ShowNotificationSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.notifications", adminNotificationsHandler.UpdateNotificationSettingsForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.notify", handler.ShowAdminContactNotifications))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.notify", handler.SaveAdminContactNotifications))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.notify.test", handler.TestAdminContactWebhooks))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.network.geoip", adminGeoIPHandler.ShowGeoIPSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.geoip", adminGeoIPHandler.UpdateGeoIPSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.geoip.update", adminGeoIPHandler.TriggerGeoIPUpdateForm))
 
-		// AI.md PART 17: the admin's own account pages
+		// AI.md requirements: the admin's own account pages
 		// /{admin_path}/{admin_username}/profile - Admin's own profile
-		adminSelfRoutes.Get("/profile", func(w http.ResponseWriter, r *http.Request) {
-			admin, adminErr := (&model.AdminModel{Store: adminAccountsDB}).GetByID(handler.AdminID(r))
-			if adminErr != nil {
-				http.Error(w, handler.Translate(r, "errors.admin.admins.failed_to_load_profile"), http.StatusInternalServerError)
-				return
-			}
-			var pendingAccount, pendingNotification string
-			pendingRows, pendingErr := database.QueryContext(r.Context(), adminAccountsDB, database.TimeoutSimpleSelect,
-				`SELECT email, purpose FROM email_verifications WHERE user_type = 'admin' AND user_id = ? AND verified_at IS NULL AND used_at IS NULL AND expires_at > ? ORDER BY created_at DESC`,
-				admin.ID, dbtime.FormatSQLTimestamp(time.Now().UTC()))
-			if pendingErr == nil {
-				for pendingRows.Next() {
-					var email, purpose string
-					if pendingRows.Scan(&email, &purpose) == nil {
-						if purpose == "account" && pendingAccount == "" {
-							pendingAccount = email
-						}
-						if purpose == "notification" && pendingNotification == "" {
-							pendingNotification = email
-						}
-					}
-				}
-				_ = pendingRows.Close()
-			}
-			var registered bool
-			var publicKey sql.NullString
-			if err := database.QueryRowContext(r.Context(), database.GetUsersStore(), database.TimeoutSimpleSelect,
-				"SELECT personal_pgp_public_key FROM admins WHERE id = ?", handler.AdminID(r)).Scan(&publicKey); err == nil {
-				registered = publicKey.Valid && strings.TrimSpace(publicKey.String) != ""
-			}
-			var tokenPrefix, tokenScope sql.NullString
-			if err := database.QueryRowContext(r.Context(), adminAccountsDB, database.TimeoutSimpleSelect,
-				"SELECT token_prefix, scope FROM tokens WHERE owner_type = 'admin' AND owner_id = ? AND name = 'profile'", handler.AdminID(r)).Scan(&tokenPrefix, &tokenScope); err != nil {
-				tokenPrefix = sql.NullString{}
-				tokenScope = sql.NullString{}
-			}
-			var tokenMetadata map[string]interface{}
-			if tokenPrefix.Valid {
-				tokenMetadata = map[string]interface{}{"prefix": tokenPrefix.String, "scope": tokenScope.String}
-			}
-			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_profile.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
-				"title":                      "Admin Profile",
-				"page":                       "profile",
-				"admin":                      admin,
-				"pending_account_email":      pendingAccount,
-				"pending_notification_email": pendingNotification,
-				"pgp_registered":             registered,
-				"profile_token_metadata":     tokenMetadata,
-				"flash":                      handler.TakeFlash(w, r),
-			}))
-		})
-		adminSelfRoutes.Post("/profile", adminEmailProfileHandler.UpdateForm)
-		adminSelfRoutes.Post("/profile/token", func(w http.ResponseWriter, r *http.Request) {
+		registerRenderedPage(adminSelfRegistry, pageRegistry, serverroute.MustBind("admin.self.profile", adminEmailProfileHandler.ShowPage))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.profile.update", adminEmailProfileHandler.UpdateForm))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.profile.password", handler.ChangeAdminProfilePasswordForm))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.profile.token", func(w http.ResponseWriter, r *http.Request) {
 			if err := r.ParseForm(); err != nil {
 				handler.SetFlash(w, r, "error", "errors.admin.admins.invalid_request_body")
 				http.Redirect(w, r, "/server/"+cfg.GetAdminPath()+"/"+chi.URLParam(r, "admin_username")+"/profile", http.StatusSeeOther)
@@ -4028,25 +4421,11 @@ func runServerWithHooks(hooks serverRunHooks) {
 				return
 			}
 			password := r.PostForm.Get("current_password")
-			validPassword, _ := model.VerifyPassword(password, currentAdmin.PasswordHash)
-			if password == "" || !validPassword {
-				handler.SetFlash(w, r, "error", "errors.admin.admins.current_password_is_incorrect")
+			credential := []byte(r.PostForm.Get("credential"))
+			if proofErr := handler.VerifyAdminCredentialProof(r, adminAccountsDB, currentAdmin, password, r.PostForm.Get("totp_code"), r.PostForm.Get("challenge_id"), credential); proofErr != nil {
+				handler.SetFlash(w, r, "error", "errors.admin.admins.failed_to_verify_password")
 				http.Redirect(w, r, "/server/"+cfg.GetAdminPath()+"/"+chi.URLParam(r, "admin_username")+"/profile", http.StatusSeeOther)
 				return
-			}
-			totpStatus, err := model.AdminTOTPStatusFor(adminAccountsDB, adminID)
-			if err != nil {
-				handler.SetFlash(w, r, "error", "errors.admin.totp.status_failed")
-				http.Redirect(w, r, "/server/"+cfg.GetAdminPath()+"/"+chi.URLParam(r, "admin_username")+"/profile", http.StatusSeeOther)
-				return
-			}
-			if totpStatus.Enabled {
-				valid, verifyErr := model.VerifyAdminTOTP(adminAccountsDB, adminID, r.PostForm.Get("totp_code"), false)
-				if verifyErr != nil || !valid {
-					handler.SetFlash(w, r, "error", "errors.admin.totp.code_invalid")
-					http.Redirect(w, r, "/server/"+cfg.GetAdminPath()+"/"+chi.URLParam(r, "admin_username")+"/profile", http.StatusSeeOther)
-					return
-				}
 			}
 			token, _, _, err := (&model.AdminModel{Store: adminAccountsDB}).CreateOrRotateProfileAPIToken(adminID)
 			if err != nil {
@@ -4065,132 +4444,225 @@ func runServerWithHooks(hooks serverRunHooks) {
 			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_profile.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
 				"title": "Admin Profile", "page": "profile", "profile_token": token, "pgp_registered": registered,
 			}))
-		})
+		}))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.profile.token.existing", handler.AdoptAdminProfileTokenForm))
 		adminPGPFormHandler := handler.AdminPGPKeyHandler{DB: database.GetUsersStore()}
-		adminSelfRoutes.Post("/profile/security/pgp", adminPGPFormHandler.SaveForm)
-		adminSelfRoutes.Post("/profile/security/pgp/remove", adminPGPFormHandler.RemoveForm)
-		adminSelfRoutes.Get("/profile/security", adminTOTPHandler.ShowSecurityPage)
-		adminSelfRoutes.Get("/profile/security/sessions", adminTOTPHandler.ShowSecurityPage)
-		adminSelfRoutes.Post("/profile/security/sessions/{id}/revoke", handler.RevokeAdminSecuritySessionForm)
-		adminSelfRoutes.Get("/profile/security/totp/setup", adminTOTPHandler.ShowSecurityPage)
-		adminSelfRoutes.Get("/profile/security/passkey/setup", adminPasskeyHandler.ShowSetupPage)
-		adminSelfRoutes.Post("/profile/security/passkey/setup", adminPasskeyHandler.SetupPasskey)
-		adminSelfRoutes.Post("/profile/security/passkey/register", adminPasskeyHandler.RegisterPasskeyWeb)
-		adminSelfRoutes.Post("/profile/security/passkey/{id}/rename", adminPasskeyHandler.RenamePasskeyWeb)
-		adminSelfRoutes.Post("/profile/security/passkey/{id}/delete", adminPasskeyHandler.DeletePasskeyWeb)
-		adminSelfRoutes.Post("/profile/security/totp/setup", adminTOTPHandler.SetupTOTP)
-		adminSelfRoutes.Post("/profile/security/totp/verify", adminTOTPHandler.VerifyTOTP)
-		adminSelfRoutes.Post("/profile/security/recovery-keys/ack", adminPasskeyHandler.AcknowledgeRecoveryKeys)
-		adminSelfRoutes.Post("/profile/security/totp/recovery-keys", adminTOTPHandler.RegenerateRecoveryKeys)
-		adminSelfRoutes.Post("/profile/security/totp/disable", adminTOTPHandler.DisableTOTP)
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.profile.pgp", adminPGPFormHandler.SaveForm))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.profile.pgp.remove", adminPGPFormHandler.RemoveForm))
+		registerRenderedPage(adminSelfRegistry, pageRegistry, serverroute.MustBind("admin.self.security", adminTOTPHandler.ShowSecurityPage))
+		registerRenderedPage(adminSelfRegistry, pageRegistry, serverroute.MustBind("admin.self.security.sessions", adminTOTPHandler.ShowSecurityPage))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.security.session.revoke", handler.RevokeAdminSecuritySessionForm))
+		registerRenderedPage(adminSelfRegistry, pageRegistry, serverroute.MustBind("auto.page.get.server.admin.path.admin.username.profile.security.totp.setup", adminTOTPHandler.ShowSecurityPage))
+		registerRenderedPage(adminSelfRegistry, pageRegistry, serverroute.MustBind("admin.self.security.passkey.setup", adminPasskeyHandler.ShowSetupPage))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.security.passkey.setup.action", adminPasskeyHandler.SetupPasskey))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.security.passkey.register", adminPasskeyHandler.RegisterPasskeyWeb))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.security.passkey.rename", adminPasskeyHandler.RenamePasskeyWeb))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.security.passkey.delete", adminPasskeyHandler.DeletePasskeyWeb))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.security.totp.setup.action", adminTOTPHandler.SetupTOTP))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.security.totp.verify", adminTOTPHandler.VerifyTOTP))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.security.recovery.ack", adminPasskeyHandler.AcknowledgeRecoveryKeys))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("auto.page.post.server.admin.path.admin.username.profile.security.reauthenticate.passkey.challenge", adminPasskeyHandler.BeginReauthenticationChallenge))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.security.totp.recovery", adminTOTPHandler.RegenerateRecoveryKeys))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.security.totp.disable", adminTOTPHandler.DisableTOTP))
 
 		// /{admin_path}/{admin_username}/preferences - Admin preferences
-		adminSelfRoutes.Get("/preferences", func(w http.ResponseWriter, r *http.Request) {
+		registerRenderedPage(adminSelfRegistry, pageRegistry, serverroute.MustBind("admin.self.preferences", func(w http.ResponseWriter, r *http.Request) {
+			preferences, err := loadAdminAppearancePreferences(adminAccountsDB, handler.AdminID(r))
+			if err != nil {
+				handler.InternalErrorCause(w, r, "load admin appearance preferences", err)
+				return
+			}
 			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_preferences.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
 				"title": "Admin Preferences",
-				"page":  "preferences",
+				"page":  "preferences", "Preferences": preferences, "flash": handler.TakeFlash(w, r),
 			}))
-		})
+		}))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.preferences.update", func(w http.ResponseWriter, r *http.Request) {
+			saveAdminAppearancePreferencesForm(w, r, adminAccountsDB)
+		}))
 
 		// /{admin_path}/{admin_username}/notifications - Admin notifications page
-		adminSelfRoutes.Get("/notifications", adminNotificationsHandler.ShowNotificationSettings)
-		adminSelfRoutes.Get("/notifications/preferences", adminNotificationsHandler.ShowNotificationSettings)
-		adminSelfRoutes.Get("/notifications/ws", notificationAPIHandler.HandleSameOriginWebSocketConnection)
-		adminSelfRoutes.Post("/notifications/preferences", adminNotificationsHandler.SaveAdminPreferencesForm)
-		adminSelfRoutes.Post("/notifications/clear", notificationAPIHandler.ClearAdminNotificationsForm)
-		adminSelfRoutes.Post("/notifications/read-all", notificationAPIHandler.MarkAllAdminNotificationsRead)
-		adminSelfRoutes.Post("/notifications/{notification_id}/read", notificationAPIHandler.MarkAdminNotificationRead)
+		registerRenderedPage(adminSelfRegistry, pageRegistry, serverroute.MustBind("admin.self.notifications", adminNotificationsHandler.ShowNotificationSettings))
+		registerRenderedPage(adminSelfRegistry, pageRegistry, serverroute.MustBind("admin.self.notifications.preferences", adminNotificationsHandler.ShowNotificationSettings))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.notifications.ws", notificationAPIHandler.HandleSameOriginWebSocketConnection))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.notifications.preferences.update", adminNotificationsHandler.SaveAdminPreferencesForm))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.notifications.clear", notificationAPIHandler.ClearAdminNotificationsForm))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.notifications.read-all", notificationAPIHandler.MarkAllAdminNotificationsReadForm))
+		mustAddRoute(adminSelfRegistry, serverroute.MustBind("admin.self.notifications.read", notificationAPIHandler.MarkAdminNotificationReadForm))
 
 		// Additional management pages per spec
 		// /{admin_path}/branding - Branding & SEO
-		adminRoutes.Get("/branding", adminBrandingHandler.Show)
-		adminRoutes.Post("/branding", adminBrandingHandler.Update)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.branding", adminBrandingHandler.Show))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.branding", adminBrandingHandler.Update))
 
 		// /{admin_path}/pages - Standard pages (about, privacy, contact)
-		adminRoutes.Get("/pages", func(w http.ResponseWriter, r *http.Request) {
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.pages", func(w http.ResponseWriter, r *http.Request) {
 			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_pages.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
 				"title": "Standard Pages - Admin",
 				"page":  "server-pages",
 			}))
-		})
+		}))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.pages.page", handler.ShowContentPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.pages.page", handler.SaveContentPageForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.pages.page.delete", handler.ResetContentPageForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.pages.page.preview", handler.PreviewContentPageForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.announcements", handler.ShowAnnouncementsPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.announcements", handler.SaveAnnouncementsForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.footer", handler.ShowFooterPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.footer", handler.SaveFooterForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.tracking", handler.ShowAdminTrackingPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.tracking", handler.SaveAdminTrackingForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.tracking.test", handler.TestAdminTrackingForm))
 
 		// /{admin_path}/users/roles - Regular-user role definitions
-		adminRoutes.Get("/users/roles", handler.ShowAdminRolesPage)
-		adminRoutes.Get("/users/roles/{id}", handler.ShowAdminRoleDetailPage)
-		adminRoutes.Post("/users/roles", handler.CreateAdminRoleForm)
-		adminRoutes.Post("/users/roles/{id}", handler.UpdateAdminRoleForm)
-		adminRoutes.Post("/users/roles/{id}/delete", handler.DeleteAdminRoleForm)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.users.roles", handler.ShowAdminRolesPage))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.users.roles.id", handler.ShowAdminRoleDetailPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.users.roles", handler.CreateAdminRoleForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.users.roles.id", handler.UpdateAdminRoleForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.users.roles.id.delete", handler.DeleteAdminRoleForm))
 
 		// /{admin_path}/security/auth - Authentication config
-		adminRoutes.Get("/security/auth", adminAuthHandler.ShowAuthSettings)
-		adminRoutes.Get("/security/auth/oidc", adminAuthHandler.ShowIdentityProviderList)
-		adminRoutes.Get("/security/auth/ldap", adminAuthHandler.ShowIdentityProviderList)
-		adminRoutes.Get("/security/auth/oidc/new", adminAuthHandler.ShowIdentityProviderForm)
-		adminRoutes.Get("/security/auth/ldap/new", adminAuthHandler.ShowIdentityProviderForm)
-		adminRoutes.Get("/security/auth/oidc/{provider}", adminAuthHandler.ShowIdentityProviderForm)
-		adminRoutes.Get("/security/auth/ldap/{provider}", adminAuthHandler.ShowIdentityProviderForm)
-		adminRoutes.Get("/security/auth/saml", adminAuthHandler.ShowAuthSettings)
-		adminRoutes.Get("/security/auth/saml/new", adminAuthHandler.ShowAuthSettings)
-		adminRoutes.Get("/security/auth/saml/{provider}", adminAuthHandler.ShowAuthSettings)
-		adminRoutes.Get("/security/auth/{kind}/new", adminAuthHandler.ShowAuthSettings)
-		adminRoutes.Get("/security/auth/{kind}/{provider}", adminAuthHandler.ShowAuthSettings)
-		adminRoutes.Post("/security/auth", adminAuthHandler.UpdateAuthSettings)
-		adminRoutes.Post("/security/auth/oidc/new", adminAuthHandler.SaveIdentityProviderForm)
-		adminRoutes.Post("/security/auth/ldap/new", adminAuthHandler.SaveIdentityProviderForm)
-		adminRoutes.Post("/security/auth/oidc/{provider}", adminAuthHandler.SaveIdentityProviderForm)
-		adminRoutes.Post("/security/auth/ldap/{provider}", adminAuthHandler.SaveIdentityProviderForm)
-		adminRoutes.Post("/security/auth/oidc/{provider}/enabled", adminAuthHandler.IdentityProviderActionForm)
-		adminRoutes.Post("/security/auth/ldap/{provider}/enabled", adminAuthHandler.IdentityProviderActionForm)
-		adminRoutes.Post("/security/auth/oidc/{provider}/test", adminAuthHandler.IdentityProviderActionForm)
-		adminRoutes.Post("/security/auth/ldap/{provider}/test", adminAuthHandler.IdentityProviderActionForm)
-		adminRoutes.Post("/security/auth/oidc/{provider}/remove", adminAuthHandler.IdentityProviderActionForm)
-		adminRoutes.Post("/security/auth/ldap/{provider}/remove", adminAuthHandler.IdentityProviderActionForm)
-		adminRoutes.Post("/security/auth/saml/{provider}/delete", adminAuthHandler.DeleteSAMLProvider)
-		adminRoutes.Post("/security/auth/saml/{provider}/test", adminAuthHandler.TestSAMLProvider)
-		adminRoutes.Post("/security/auth/saml/{provider}/certificate/regenerate", adminAuthHandler.RegenerateSAMLSPCertificate)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.auth", adminAuthHandler.ShowAuthSettings))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("auto.page.get.server.admin.path.security.auth.oidc", adminAuthHandler.ShowIdentityProviderList))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("auto.page.get.server.admin.path.security.auth.ldap", adminAuthHandler.ShowIdentityProviderList))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("auto.page.get.server.admin.path.security.auth.oidc.new", adminAuthHandler.ShowIdentityProviderForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("auto.page.get.server.admin.path.security.auth.ldap.new", adminAuthHandler.ShowIdentityProviderForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("auto.page.get.server.admin.path.security.auth.oidc.provider", adminAuthHandler.ShowIdentityProviderForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("auto.page.get.server.admin.path.security.auth.ldap.provider", adminAuthHandler.ShowIdentityProviderForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.auth.saml", adminAuthHandler.ShowIdentityProviderList))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.auth.saml.new", adminAuthHandler.ShowIdentityProviderForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.auth.saml.provider", adminAuthHandler.ShowIdentityProviderForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.auth", adminAuthHandler.UpdateAuthSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.security.auth.oidc.new", adminAuthHandler.SaveIdentityProviderForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.security.auth.ldap.new", adminAuthHandler.SaveIdentityProviderForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.security.auth.saml.new", adminAuthHandler.SaveIdentityProviderForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.security.auth.oidc.provider", adminAuthHandler.SaveIdentityProviderForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.security.auth.ldap.provider", adminAuthHandler.SaveIdentityProviderForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.security.auth.saml.provider", adminAuthHandler.SaveIdentityProviderForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.security.auth.oidc.provider.enabled", adminAuthHandler.IdentityProviderActionForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.security.auth.ldap.provider.enabled", adminAuthHandler.IdentityProviderActionForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.security.auth.saml.provider.enabled", adminAuthHandler.IdentityProviderActionForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.security.auth.oidc.provider.test", adminAuthHandler.IdentityProviderActionForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.security.auth.ldap.provider.test", adminAuthHandler.IdentityProviderActionForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.security.auth.oidc.provider.remove", adminAuthHandler.IdentityProviderActionForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("auto.page.post.server.admin.path.security.auth.ldap.provider.remove", adminAuthHandler.IdentityProviderActionForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.auth.saml.delete", adminAuthHandler.DeleteSAMLProvider))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.auth.saml.test", adminAuthHandler.TestSAMLProvider))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.auth.saml.certificate.regenerate", adminAuthHandler.RegenerateSAMLSPCertificate))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.download.security.auth.saml.metadata", adminAuthHandler.SAMLProviderMetadataAPI))
 
-		// /{admin_path}/admins - Only the current admin's account and aggregate count.
-		adminRoutes.Get("/admins", handler.ShowServerAdminsPage)
+		// /{admin_path}/admins - Current admin, aggregate count, and own invites.
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.admins", handler.ShowServerAdminsPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.admins.manage", adminManagementHandler.ManageAdminForm))
 
-		// /{admin_path}/admins/invite - Invite new admin
-		adminRoutes.Get("/admins/invite", func(w http.ResponseWriter, r *http.Request) {
-			pendingInvites, err := adminInviteService.GetPendingInvites()
-			if err != nil {
-				pendingInvites = nil
-				appLogger.Error("Failed to load pending admin invites: %v", err)
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.admins.invite", func(w http.ResponseWriter, r *http.Request) {
+			failInvite := func(status int) {
+				handler.RenderServerAdminsFormError(w, r, status, "flash.admin_invite_create_failed")
 			}
-			items := make([]map[string]interface{}, 0, len(pendingInvites))
-			for _, invite := range pendingInvites {
-				items = append(items, map[string]interface{}{
-					"email":      invite.InvitedEmail,
-					"expires_at": invite.ExpiresAt,
-					"url":        util.BuildURL(r, "/server/auth/invite/server/"+invite.Token),
-				})
-			}
-			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_invite.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
-				"title":           "Invite Admin - Admin",
-				"page":            "server-admins-invite",
-				"pending_invites": items,
-				"flash":           handler.TakeFlash(w, r),
-			}))
-		})
-		adminRoutes.Post("/admins/invite", func(w http.ResponseWriter, r *http.Request) {
-			if err := r.ParseForm(); err != nil {
-				handler.SetFlash(w, r, "error", "flash.admin_invite_create_failed")
-				http.Redirect(w, r, r.URL.Path, http.StatusSeeOther)
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			if mediaType := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0])); mediaType != "application/x-www-form-urlencoded" {
+				failInvite(http.StatusBadRequest)
 				return
 			}
-			_, _, err := adminInviteService.CreateInviteWithBaseURL(r.PostFormValue("email"), int(handler.AdminID(r)), r.PostFormValue("expires_in"), util.BuildURL(r, ""))
-			if err != nil {
-				handler.SetFlash(w, r, "error", "flash.admin_invite_create_failed")
-			} else {
-				handler.SetFlash(w, r, "success", "flash.admin_invite_created")
+			if err := r.ParseForm(); err != nil {
+				failInvite(http.StatusBadRequest)
+				return
 			}
-			http.Redirect(w, r, r.URL.Path, http.StatusSeeOther)
-		})
-
-		// Numeric admin IDs never expose other administrators' details.
-		adminRoutes.Get("/admins/{id}", handler.ShowAdminDetailPage)
+			if !middleware.ValidateCSRFRequest(r) {
+				failInvite(http.StatusForbidden)
+				return
+			}
+			for name := range r.PostForm {
+				if name != "csrf_token" && name != "expires_at" && name != "max_uses" {
+					failInvite(http.StatusBadRequest)
+					return
+				}
+			}
+			expiresAt := time.Now().UTC().Add(7 * 24 * time.Hour)
+			if rawExpiry := strings.TrimSpace(r.PostFormValue("expires_at")); rawExpiry != "" {
+				parsed, err := time.Parse(time.RFC3339, rawExpiry)
+				if err != nil {
+					failInvite(http.StatusBadRequest)
+					return
+				}
+				_, offset := parsed.Zone()
+				if offset != 0 || !parsed.After(time.Now()) {
+					failInvite(http.StatusBadRequest)
+					return
+				}
+				expiresAt = parsed.UTC()
+			}
+			maxUses := 1
+			if rawMaxUses := strings.TrimSpace(r.PostFormValue("max_uses")); rawMaxUses != "" {
+				parsed, err := strconv.Atoi(rawMaxUses)
+				if err != nil || parsed < 0 || parsed > 100 {
+					failInvite(http.StatusBadRequest)
+					return
+				}
+				maxUses = parsed
+			}
+			invite, err := adminInviteService.CreateAnonymousInvite(handler.AdminID(r), expiresAt, maxUses)
+			if err != nil {
+				failInvite(http.StatusInternalServerError)
+				return
+			}
+			viewID, err := handler.NewAdminSecretViewID()
+			if err != nil {
+				failInvite(http.StatusInternalServerError)
+				return
+			}
+			adminPage := "/server/" + cfg.GetAdminPath() + "/admins"
+			cookiePath := util.OriginRelativePathForRequest(r, adminPage)
+			if !handler.StoreAdminSecretViewAtPath(w, r, handler.AdminID(r), "admin_invite_view", viewID, util.BuildURL(r, "/server/auth/invite/server/"+invite.Token), cookiePath) {
+				if _, revokeErr := (&model.AdminInviteModel{Store: database.GetUsersStore()}).RevokeOwnedInvite(handler.AdminID(r), invite.ID); revokeErr != nil {
+					log.Printf("WARNING: could not revoke administrator invite after its one-time secret could not be stored")
+				}
+				failInvite(http.StatusInternalServerError)
+				return
+			}
+			logAdminInviteAudit(r, "admin.invite.created", map[string]interface{}{"invite_id": invite.ID, "max_uses": invite.MaxUses, "expires_at": invite.ExpiresAt})
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			handler.SetFlash(w, r, "success", "flash.admin_invite_created")
+			http.Redirect(w, r, cookiePath, http.StatusSeeOther)
+		}))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.admins.invite.revoke", func(w http.ResponseWriter, r *http.Request) {
+			revokeFailed := func(status int) {
+				handler.RenderServerAdminsFormError(w, r, status, "flash.admin_invite_revoke_failed")
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			if mediaType := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0])); mediaType != "application/x-www-form-urlencoded" {
+				revokeFailed(http.StatusBadRequest)
+				return
+			}
+			if err := r.ParseForm(); err != nil {
+				revokeFailed(http.StatusBadRequest)
+				return
+			}
+			if !middleware.ValidateCSRFRequest(r) {
+				revokeFailed(http.StatusForbidden)
+				return
+			}
+			for name := range r.PostForm {
+				if name != "csrf_token" {
+					revokeFailed(http.StatusBadRequest)
+					return
+				}
+			}
+			id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+			if err != nil {
+				revokeFailed(http.StatusNotFound)
+				return
+			}
+			revoked, err := (&model.AdminInviteModel{Store: database.GetUsersStore()}).RevokeOwnedInvite(handler.AdminID(r), id)
+			if err != nil || !revoked {
+				revokeFailed(http.StatusInternalServerError)
+				return
+			}
+			logAdminInviteAudit(r, "admin.invite.revoked", map[string]interface{}{"invite_id": id})
+			handler.SetFlash(w, r, "success", "success.admin.invites.revoked")
+			http.Redirect(w, r, util.OriginRelativePathForRequest(r, "/server/"+cfg.GetAdminPath()+"/admins"), http.StatusSeeOther)
+		}))
 
 		renderAdminUserInvitesPage := func(w http.ResponseWriter, r *http.Request, status int, data map[string]interface{}) {
 			invites, err := userInviteModel.ListInvites()
@@ -4201,8 +4673,14 @@ func runServerWithHooks(hooks serverRunHooks) {
 				}))
 				return
 			}
-
-			inviteBaseURL := util.BuildURL(r, "")
+			roles, err := (&model.RoleModel{Store: db}).List()
+			if err != nil {
+				middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/error.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
+					"title":   "User Invites",
+					"message": handler.Translate(r, "errors.admin.roles.failed_to_fetch"),
+				}))
+				return
+			}
 
 			inviteRows := make([]map[string]interface{}, 0, len(invites))
 			for _, invite := range invites {
@@ -4215,95 +4693,91 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 				inviteRows = append(inviteRows, map[string]interface{}{
 					"id":         invite.ID,
-					"token":      invite.Token,
 					"username":   invite.Username,
-					"email":      invite.Email,
 					"role":       invite.Role,
 					"expires_at": invite.ExpiresAt,
 					"used_at":    invite.UsedAt,
 					"status":     statusLabel,
-					"invite_url": inviteBaseURL + "/server/auth/invite/user/" + invite.Token,
 				})
 			}
 
 			payload := map[string]interface{}{
-				"title":                  "User Invites - Admin",
-				"page":                   "users-invites",
-				"invites":                inviteRows,
-				"invite_expiration_days": config.GetUserInviteExpirationDays(),
+				"title":             "User Invites - Admin",
+				"page":              "users-invites",
+				"invites":           inviteRows,
+				"roles":             roles,
+				"invite_expiration": config.GetUserInviteExpiration().String(),
+				"form":              map[string]string{"Username": "", "Role": "user", "ExpiresAt": ""},
 			}
 			for key, value := range data {
 				payload[key] = value
+			}
+			if status < http.StatusBadRequest {
+				if inviteURL := handler.TakeAdminSecretView(w, r, handler.AdminID(r), adminUserInviteViewCookie); inviteURL != "" {
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Set("Referrer-Policy", "no-referrer")
+					payload["invite_url"] = inviteURL
+				}
 			}
 
 			middleware.RenderHTML(w, r, status, "admin/admin_user_invites.tmpl", handler.AdminTemplateData(r, payload))
 		}
 
 		// /{admin_path}/users/invites - User invites
-		adminRoutes.Get("/users/invites", func(w http.ResponseWriter, r *http.Request) {
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.users.invites", func(w http.ResponseWriter, r *http.Request) {
 			renderAdminUserInvitesPage(w, r, http.StatusOK, map[string]interface{}{})
-		})
-		adminRoutes.Post("/users/invites", func(w http.ResponseWriter, r *http.Request) {
-			var req struct {
-				Username      string
-				Email         string
-				Role          string
-				ExpiresInDays int
+		}))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.users.invites", func(w http.ResponseWriter, r *http.Request) {
+			failInvite := func(status int, form map[string]string) {
+				renderAdminUserInvitesPage(w, r, status, map[string]interface{}{"form": form, "form_error": "flash.user_invite_create_failed"})
 			}
-			if parseErr := r.ParseForm(); parseErr != nil {
-				renderAdminUserInvitesPage(w, r, http.StatusBadRequest, map[string]interface{}{
-					"error": "Invalid form submission",
-					"form":  req,
-				})
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			var req struct {
+				Username  string
+				Role      string
+				ExpiresAt string
+			}
+			if mediaType := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0])); mediaType != "application/x-www-form-urlencoded" {
+				failInvite(http.StatusBadRequest, map[string]string{"Username": "", "Role": "user", "ExpiresAt": ""})
 				return
 			}
-			req.Username = strings.TrimSpace(r.FormValue("username"))
-			req.Email = strings.TrimSpace(r.FormValue("email"))
-			req.Role = r.FormValue("role")
-			if expiresStr := r.FormValue("expires_in_days"); expiresStr != "" {
-				if parsed, parseErr := strconv.Atoi(expiresStr); parseErr == nil {
-					req.ExpiresInDays = parsed
+			if parseErr := r.ParseForm(); parseErr != nil {
+				failInvite(http.StatusBadRequest, map[string]string{"Username": "", "Role": "user", "ExpiresAt": ""})
+				return
+			}
+			if !middleware.ValidateCSRFRequest(r) {
+				failInvite(http.StatusForbidden, map[string]string{"Username": "", "Role": "user", "ExpiresAt": ""})
+				return
+			}
+			req.Username = strings.TrimSpace(r.PostForm.Get("username"))
+			req.Role = strings.TrimSpace(r.PostForm.Get("role"))
+			req.ExpiresAt = strings.TrimSpace(r.PostForm.Get("expires_at"))
+			for name := range r.PostForm {
+				if name != "csrf_token" && name != "username" && name != "role" && name != "expires_at" {
+					failInvite(http.StatusBadRequest, map[string]string{"Username": req.Username, "Role": req.Role, "ExpiresAt": req.ExpiresAt})
+					return
 				}
 			}
-			if req.Username == "" || len(req.Username) < 3 || req.Email == "" || !strings.Contains(req.Email, "@") {
-				renderAdminUserInvitesPage(w, r, http.StatusBadRequest, map[string]interface{}{
-					"error": "Invalid form submission",
-					"form":  req,
-				})
+			if req.Username == "" || len(req.Username) < 3 {
+				failInvite(http.StatusUnprocessableEntity, map[string]string{"Username": req.Username, "Role": req.Role, "ExpiresAt": req.ExpiresAt})
 				return
 			}
 
 			username := util.NormalizeUsername(req.Username)
 			if err := util.ValidateUsername(username); err != nil {
-				renderAdminUserInvitesPage(w, r, http.StatusBadRequest, map[string]interface{}{
-					"error": err.Error(),
-					"form":  req,
-				})
+				failInvite(http.StatusUnprocessableEntity, map[string]string{"Username": req.Username, "Role": req.Role, "ExpiresAt": req.ExpiresAt})
 				return
 			}
 
-			email := util.NormalizeEmail(req.Email)
-			if err := util.ValidateEmail(email); err != nil {
-				renderAdminUserInvitesPage(w, r, http.StatusBadRequest, map[string]interface{}{
-					"error": err.Error(),
-					"form":  req,
-				})
+			var existingUserID int64
+			lookupErr := database.QueryRowContext(r.Context(), db, database.TimeoutSimpleSelect,
+				"SELECT id FROM users WHERE username = ?", username).Scan(&existingUserID)
+			if lookupErr == nil {
+				failInvite(http.StatusConflict, map[string]string{"Username": req.Username, "Role": req.Role, "ExpiresAt": req.ExpiresAt})
 				return
 			}
-
-			userModel := &model.UserModel{Store: db}
-			if _, err := userModel.GetByUsername(username); err == nil {
-				renderAdminUserInvitesPage(w, r, http.StatusBadRequest, map[string]interface{}{
-					"error": "Username is already in use",
-					"form":  req,
-				})
-				return
-			}
-			if _, err := userModel.GetByEmail(email); err == nil {
-				renderAdminUserInvitesPage(w, r, http.StatusBadRequest, map[string]interface{}{
-					"error": "Email is already in use",
-					"form":  req,
-				})
+			if lookupErr != sql.ErrNoRows {
+				failInvite(http.StatusInternalServerError, map[string]string{"Username": req.Username, "Role": req.Role, "ExpiresAt": req.ExpiresAt})
 				return
 			}
 
@@ -4312,163 +4786,229 @@ func runServerWithHooks(hooks serverRunHooks) {
 				role = "user"
 			}
 
-			expiresInDays := req.ExpiresInDays
-			if expiresInDays <= 0 {
-				expiresInDays = config.GetUserInviteExpirationDays()
+			expiresAt := time.Now().UTC().Add(config.GetUserInviteExpiration())
+			if req.ExpiresAt != "" {
+				parsed, parseErr := time.Parse(time.RFC3339, req.ExpiresAt)
+				if parseErr != nil || !parsed.After(time.Now()) {
+					failInvite(http.StatusUnprocessableEntity, map[string]string{"Username": req.Username, "Role": role, "ExpiresAt": req.ExpiresAt})
+					return
+				}
+				expiresAt = parsed.UTC()
 			}
-
-			invite, err := userInviteModel.CreateInvite(username, email, role, expiresInDays)
-			if err != nil {
-				renderAdminUserInvitesPage(w, r, http.StatusBadRequest, map[string]interface{}{
-					"error": err.Error(),
-					"form":  req,
-				})
+			viewID, viewErr := handler.NewAdminSecretViewID()
+			if viewErr != nil {
+				failInvite(http.StatusInternalServerError, map[string]string{"Username": req.Username, "Role": role, "ExpiresAt": req.ExpiresAt})
 				return
 			}
 
-			inviteBaseURL := util.BuildURL(r, "")
+			invite, err := userInviteModel.CreateAdminInviteUntil(username, role, expiresAt, handler.AdminID(r))
+			if err != nil {
+				failInvite(http.StatusUnprocessableEntity, map[string]string{"Username": req.Username, "Role": role, "ExpiresAt": req.ExpiresAt})
+				return
+			}
 
-			renderAdminUserInvitesPage(w, r, http.StatusOK, map[string]interface{}{
-				"message":    handler.Translate(r, "success.admin.invites.created"),
-				"invite_url": inviteBaseURL + "/server/auth/invite/user/" + invite.Token,
-			})
-		})
+			handler.StoreAdminSecretView(w, r, handler.AdminID(r), adminUserInviteViewCookie, viewID, buildUserInviteURL(r, invite.Token))
+			handler.SetFlash(w, r, "success", "success.admin.invites.created")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			http.Redirect(w, r, r.URL.Path, http.StatusSeeOther)
+		}))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.users.invites.revoke", func(w http.ResponseWriter, r *http.Request) {
+			pageURL := util.OriginRelativePathForRequest(r, "/server/"+cfg.GetAdminPath()+"/users/invites")
+			revokeFailed := func(status int) {
+				renderAdminUserInvitesPage(w, r, status, map[string]interface{}{"form_error": "flash.settings_save_failed"})
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			if mediaType := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0])); mediaType != "application/x-www-form-urlencoded" {
+				revokeFailed(http.StatusBadRequest)
+				return
+			}
+			if err := r.ParseForm(); err != nil {
+				revokeFailed(http.StatusBadRequest)
+				return
+			}
+			if !middleware.ValidateCSRFRequest(r) {
+				revokeFailed(http.StatusForbidden)
+				return
+			}
+			for name := range r.PostForm {
+				if name != "csrf_token" {
+					revokeFailed(http.StatusBadRequest)
+					return
+				}
+			}
+			id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+			if err != nil || id <= 0 {
+				revokeFailed(http.StatusNotFound)
+				return
+			}
+			if err := userInviteModel.RevokeInvite(id); err != nil {
+				revokeFailed(http.StatusInternalServerError)
+				return
+			}
+			handler.SetFlash(w, r, "success", "flash.settings_saved")
+			http.Redirect(w, r, pageURL, http.StatusSeeOther)
+		}))
 
-		// /{admin_path}/moderation/users - User moderation, including audited impersonation.
-		adminRoutes.Get("/moderation/users", handler.ShowAdminModerationPage)
-		adminRoutes.Get("/moderation/users/{id}", handler.ShowAdminModerationUserPage)
-		adminRoutes.Post("/moderation/users/{id}", handler.AdminModerationUserAction)
-		adminRoutes.Post("/moderation/users/{id}/delete", handler.AdminModerationUserAction)
-		adminRoutes.Post("/moderation/users/{id}/impersonate", handler.AdminModerationImpersonateUser)
+		// /{admin_path}/moderation/users - User moderation.
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.moderation.users", handler.ShowAdminModerationPage))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.moderation.users.id", handler.ShowAdminModerationUserPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.moderation.users.id.delete", handler.AdminModerationUserAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.moderation.users.id.disable", handler.AdminModerationUserAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.moderation.users.id.enable", handler.AdminModerationUserAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.moderation.users.id.sessions.revoke", handler.AdminModerationUserAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.moderation.users.id.role", handler.AdminModerationUserAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.moderation.users.id.password.reset", handler.AdminModerationUserAction))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.moderation.users.id.2fa.disable", handler.AdminModerationUserAction))
 
 		// /{admin_path}/security/ratelimit - Rate limiting config
-		adminRoutes.Get("/security/ratelimit", handler.ShowAdminRateLimitPage)
-		adminRoutes.Post("/security/ratelimit", handler.UpdateRateLimitConfig)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.ratelimit", handler.ShowAdminRateLimitPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.ratelimit", handler.UpdateRateLimitConfig))
 
 		// /{admin_path}/security/firewall - IP allow/block lists
-		adminRoutes.Get("/security/firewall", handler.ShowFirewall)
-		adminRoutes.Get("/security/blocked-ips", handler.ShowFirewall)
-		adminRoutes.Get("/security/blocked-ips/export", handler.ShowFirewall)
-		adminRoutes.Get("/security/blocked-ips/{ip}", handler.ShowFirewall)
-		adminRoutes.Post("/security/firewall/blocks", handler.CreateIPBlock)
-		adminRoutes.Post("/security/firewall/blocks/{id}/delete", handler.DeleteIPBlock)
-		adminRoutes.Post("/security/firewall/allowlist", handler.AddAllowlist)
-		adminRoutes.Post("/security/firewall/allowlist/{id}/delete", handler.RemoveAllowlist)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.firewall", handler.ShowFirewall))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.blocked-ips", handler.ShowAdminBlockedIPsPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.download.security.blocked-ips.export", handler.ExportIPBlocks))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.blocked-ips.ip", handler.ShowAdminBlockedIPsPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.blocked-ips", handler.CreateIPBlock))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.blocked-ips.ip.delete", handler.DeleteIPBlock))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.blocked-ips.ip.extend", handler.UpdateIPBlock))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.blocked-ips.ip.permanent", handler.UpdateIPBlock))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.blocked-ips.bulk", handler.BulkUnblockIPBlocks))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.blocked-ips.expired.delete", handler.PurgeExpiredIPBlocks))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.allowlist", handler.AddAllowlist))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.allowlist.check", handler.CheckAllowlistForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.allowlist.id.delete", handler.RemoveAllowlist))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.allowlist", handler.ShowAdminAllowlistPage))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.security.locked-accounts", handler.ShowLockedAccountsPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.security.locked-accounts.unlock", handler.UnlockAccountForm))
 
 		// /{admin_path}/network/blocklists - IP/domain blocklists
-		adminRoutes.Get("/network/blocklists", handler.ShowFirewall)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.network.blocklists", adminBlocklistHandler.ShowBlocklists))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.blocklists", adminBlocklistHandler.SaveSettingsForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.blocklists.update", adminBlocklistHandler.UpdateAllForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.blocklists.update.id", adminBlocklistHandler.UpdateSourceForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.blocklists.source.create", adminBlocklistHandler.CreateSourceForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.blocklists.source.update", adminBlocklistHandler.PatchSourceForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.blocklists.source.delete", adminBlocklistHandler.DeleteSourceForm))
 
 		// /{admin_path}/maintenance - Maintenance mode
-		adminRoutes.Get("/maintenance", func(w http.ResponseWriter, r *http.Request) {
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.maintenance", func(w http.ResponseWriter, r *http.Request) {
+			if middleware.IsMaintenanceDashboardRequest(r) {
+				data := handler.MaintenanceDashboardData(r)
+				data["lang"] = config.ResolveLanguage(cfg)
+				data["maintenance_shell"] = true
+				data["server"] = map[string]string{"Title": cfg.Server.Branding.Title}
+				middleware.RenderHTML(w, r, http.StatusServiceUnavailable, "admin/maintenance_shell.tmpl", data)
+				return
+			}
 			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_maintenance.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
 				"title": "Maintenance Mode - Admin",
 				"page":  "server-maintenance",
 			}))
-		})
+		}))
 
 		// /{admin_path}/updates - Software updates
-		adminRoutes.Get("/updates", handler.ShowUpdateSettings)
-		adminRoutes.Post("/updates", handler.UpdateSettings)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.updates", handler.ShowUpdateSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.updates", handler.UpdateSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.updates.dismiss", handler.DismissUpdateForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.updates.apply", handler.ApplyUpdateForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.updates.check", handler.CheckUpdateForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.restart", handler.RestartServerForm))
 
 		// /{admin_path}/nodes - cluster node management and node-local settings.
-		adminRoutes.Get("/nodes", handler.ShowClusterNodesPage)
-		adminRoutes.Get("/nodes/settings", handler.ShowClusterNodeSettingsPage)
-		adminRoutes.Post("/nodes/settings", handler.UpdateClusterNodeSettings)
-		adminRoutes.Post("/nodes/settings/api-key", handler.UpdateClusterAPIKeyForm)
-		adminRoutes.Post("/nodes/settings/api-key/remove", handler.RemoveClusterAPIKeyForm)
-		adminRoutes.Get("/nodes/{node}", handler.ShowClusterNodeDetailPage)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.nodes", handler.ShowClusterNodesPage))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.nodes.settings", handler.ShowClusterNodeSettingsPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.nodes.settings", handler.UpdateClusterNodeSettings))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.nodes.settings.api-key", handler.UpdateClusterAPIKeyForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.nodes.settings.api-key.remove", handler.RemoveClusterAPIKeyForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.nodes.node", handler.ShowClusterNodeDetailPage))
 
-		// Keep the old cluster page paths as redirects for existing bookmarks.
-		adminRoutes.Get("/cluster/nodes", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "../nodes", http.StatusSeeOther) })
-		adminRoutes.Get("/cluster/add", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "../nodes/add", http.StatusSeeOther) })
-		adminRoutes.Get("/nodes/add", handler.ShowClusterAddPage)
-		adminRoutes.Post("/nodes/add/enable", handler.EnableClusterMode)
-		adminRoutes.Post("/nodes/add/join", handler.JoinExistingClusterForm)
-		adminRoutes.Post("/nodes/add", handler.GenerateClusterJoinTokenForm)
-		adminRoutes.Post("/cluster/add/enable", handler.EnableClusterMode)
-		adminRoutes.Post("/cluster/add", handler.GenerateClusterJoinTokenForm)
-		adminRoutes.Get("/cluster/remove", handler.ShowClusterRemovePage)
-		adminRoutes.Post("/cluster/remove", handler.LeaveClusterForm)
-		adminRoutes.Get("/nodes/remove", handler.ShowClusterRemovePage)
-		adminRoutes.Post("/nodes/remove", handler.LeaveClusterForm)
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.nodes.add", handler.ShowClusterAddPage))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.nodes.add.join", handler.ShowClusterAddPage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.nodes.add.enable", handler.EnableClusterMode))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.nodes.add.join", handler.JoinExistingClusterForm))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.nodes.add", handler.GenerateClusterJoinTokenForm))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.nodes.remove", handler.ShowClusterRemovePage))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.nodes.remove", handler.LeaveClusterForm))
 
 		// /{admin_path}/pages/help - Admin help & documentation.
-		// AI.md PART 17: everything except the admin's own account lives under
+		// AI.md requirements: everything except the admin's own account lives under
 		// /server/{admin_path}/*, so help sits with the other pages.
-		adminRoutes.Get("/pages/help", func(w http.ResponseWriter, r *http.Request) {
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.help", func(w http.ResponseWriter, r *http.Request) {
 			middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_help.tmpl", handler.AdminTemplateData(r, map[string]interface{}{
 				"title": "Help - Admin",
 				"page":  "help",
 			}))
-		})
+		}))
 	}
-	r.With(middleware.RequireAuth(db)).Get("/notifications", notificationHandler.ShowNotificationsPage)
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.notifications", wrapRouteHandler(notificationHandler.ShowNotificationsPage, middleware.RequireAuth(db))))
 
-	// User profile page (per AI.md PART 14: /users/ is plural)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Get("/users/profile", func(w http.ResponseWriter, r *http.Request) {
-		prefs := &model.NotificationPreferences{
-			EnableToast: true, EnableBanner: true, EnableCenter: true,
-			ToastDurationSuccess: 5, ToastDurationInfo: 5, ToastDurationWarning: 10,
-		}
-		if user, ok := middleware.GetCurrentUser(r); ok {
-			if stored, prefsErr := notificationService.GetUserPreferences(int(user.ID)); prefsErr == nil && stored != nil {
-				prefs = stored
-			}
-		}
-		handler.NegotiateResponse(w, r, "page/user/profile.tmpl", map[string]interface{}{
-			"title":              "Profile",
-			"page":               "profile",
-			"flash":              handler.TakeFlash(w, r),
-			"notification_prefs": prefs,
-		})
-	})
-
-	// User security settings page (per AI.md PART 14: /users/ is plural)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Get("/users/security", twoFAHandler.ShowSecurityPage)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Get("/users/security/recovery", twoFAHandler.ShowSecurityPage)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Get("/users/security/passkeys", twoFAHandler.ShowSecurityPage)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Post("/users/security/passkeys/{passkey_id}/revoke", twoFAHandler.RevokeUserPasskey)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Post("/users/security/passkeys/registration/start", passkeyHandler.StartPasskeyRegistration)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Post("/users/security/passkeys/registration/complete", passkeyHandler.CompletePasskeyRegistration)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Post("/users/security/recovery-keys/ack", passkeyHandler.AcknowledgeRecoveryKeys)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Get("/users/security/password", twoFAHandler.ShowSecurityPage)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Get("/users/security/2fa", twoFAHandler.ShowTwoFactorSetupForm)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Post("/users/security/2fa/start", twoFAHandler.StartTwoFactorSetupForm)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Post("/users/security/2fa/verify", twoFAHandler.EnableTwoFactorForm)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Post("/users/security/2fa/disable", twoFAHandler.DisableTwoFactorForm)
-	r.With(middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()).Post("/users/security/recovery/regenerate", twoFAHandler.RegenerateRecoveryKeysForm)
+	// User security settings page (per AI.md requirements: /users/ is plural)
+	userSecurityMiddleware := []func(http.Handler) http.Handler{middleware.RequireAuth(db), middleware.BlockAdminFromUserRoutes()}
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.users.security", wrapRouteHandler(twoFAHandler.ShowSecurityPage, userSecurityMiddleware...)))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.users.security.sessions", wrapRouteHandler(userSettingsHandler.ShowSessionsPage, userSecurityMiddleware...)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.users.security.sessions.session.id.revoke", wrapRouteHandler(userSettingsHandler.RevokeSessionForm, userSecurityMiddleware...)))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.users.security.recovery", wrapRouteHandler(twoFAHandler.ShowSecurityPage, userSecurityMiddleware...)))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.users.security.passkeys", wrapRouteHandler(twoFAHandler.ShowSecurityPage, userSecurityMiddleware...)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.users.security.passkeys.passkey.id.revoke", wrapRouteHandler(twoFAHandler.RevokeUserPasskey, userSecurityMiddleware...)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.users.security.passkeys.registration.start", wrapRouteHandler(passkeyHandler.StartPasskeyRegistration, userSecurityMiddleware...)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.users.security.passkeys.registration.complete", wrapRouteHandler(passkeyHandler.CompletePasskeyRegistration, userSecurityMiddleware...)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.users.security.recovery.keys.ack", wrapRouteHandler(passkeyHandler.AcknowledgeRecoveryKeys, userSecurityMiddleware...)))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.users.security.password", wrapRouteHandler(twoFAHandler.ShowSecurityPage, userSecurityMiddleware...)))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.users.security.2fa", wrapRouteHandler(twoFAHandler.ShowTwoFactorSetupForm, userSecurityMiddleware...)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.users.security.2fa.start", wrapRouteHandler(twoFAHandler.StartTwoFactorSetupForm, userSecurityMiddleware...)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.users.security.2fa.verify", wrapRouteHandler(twoFAHandler.EnableTwoFactorForm, userSecurityMiddleware...)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.users.security.2fa.disable", wrapRouteHandler(twoFAHandler.DisableTwoFactorForm, userSecurityMiddleware...)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.users.security.recovery.regenerate", wrapRouteHandler(twoFAHandler.RegenerateRecoveryKeysForm, userSecurityMiddleware...)))
 
 	// Removed - moved to adminRoutes group above
 
 	// Location management pages
-	r.With(middleware.RequireAuth(db)).Get("/users/locations/new", locationHandler.ShowAddLocationPage)
-	r.With(middleware.RequireAuth(db)).Get("/users/locations/{id}/edit", locationHandler.ShowEditLocationPage)
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.users.locations.new", wrapRouteHandler(locationHandler.ShowAddLocationPage, middleware.RequireAuth(db))))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.users.locations.new", wrapRouteHandler(locationHandler.CreateLocationForm, middleware.RequireAuth(db))))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.users.locations.id.edit", wrapRouteHandler(locationHandler.ShowEditLocationPage, middleware.RequireAuth(db))))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.users.locations.id.edit", wrapRouteHandler(locationHandler.UpdateLocationForm, middleware.RequireAuth(db))))
 
 	// API routes - all API endpoints under /api/{api_version}
 	// AI.md: API version prefix is configurable (default: "v1")
 	apiV1 := chi.NewRouter()
 	r.Mount(cfg.GetAPIPath(), apiV1)
+	apiRegistry := routeRegistry.Subrouter(apiV1, "/api/{api_version}", cfg.GetAPIPath())
 	mcpServer := mcp.NewServer(r, cfg, database.GetServerStore(), Version)
+	mcpServer.SetRouteRegistry(routeRegistry)
+	mcpServer.SetAuthMiddleware(middleware.TokenAuthMiddleware(database.GetServerStore(), database.GetUsersStore()))
 	adminWebHandler.SetLLMSHandler(mcpServer)
-	mcpAccess := middleware.OptionalAuth(db)(mcpServer)
 	mcpEndpoint := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		request = request.Clone(request.Context())
 		request.Header = request.Header.Clone()
 		request.Header.Del("Cookie")
-		mcpAccess.ServeHTTP(w, request)
+		mcpServer.ServeHTTP(w, request)
 	})
-	apiV1.Handle("/server/mcp", mcpEndpoint)
-	apiV1.Post("/server/reports/{name}", handler.ReceivePublicReport)
+	mustAddRoute(apiRegistry, serverroute.MustBind("mcp.api", mcpEndpoint))
+	mustAddRoute(apiRegistry, serverroute.MustBind("report.public", handler.ReceivePublicReport))
+	mustAddRoute(apiRegistry, serverroute.MustBind("report.public.default", handler.ReceivePublicReportType("default")))
+	mustAddRoute(apiRegistry, serverroute.MustBind("report.public.nel", handler.ReceivePublicReportType("nel")))
+	mustAddRoute(apiRegistry, serverroute.MustBind("report.public.csp", handler.ReceivePublicReportType("csp")))
+	mustAddRoute(apiRegistry, serverroute.MustBind("report.public.deprecation", handler.ReceivePublicReportType("deprecation")))
+	mustAddRoute(apiRegistry, serverroute.MustBind("report.public.intervention", handler.ReceivePublicReportType("intervention")))
+	mustAddRoute(apiRegistry, serverroute.MustBind("report.public.crash", handler.ReceivePublicReportType("crash")))
+	mustAddRoute(apiRegistry, serverroute.MustBind("report.public.error", handler.ReceivePublicReportType("error")))
 	mcpHelp := mcpHelpSource{server: mcpServer}
-	apiV1.Get("/server/help/mcp", handler.GetMCPHelpAPI(cfg, mcpHelp))
-	r.Get("/server/help/mcp", handler.ShowMCPHelpPage(cfg, mcpHelp))
-	r.Handle("/api/mcp", mcpEndpoint)
-	r.Handle("/mcp", mcpEndpoint)
+	mustAddRoute(apiRegistry, serverroute.MustBind("help.mcp.api", handler.GetMCPHelpAPI(cfg, mcpHelp)))
+	registerRenderedPage(routeRegistry, helpPages, serverroute.MustBind("help.mcp.page", handler.ShowMCPHelpPage(cfg, mcpHelp)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("mcp.api.alias", mcpEndpoint))
+	mustAddRoute(routeRegistry, serverroute.MustBind("mcp.root.alias", mcpEndpoint))
 	themePrefsHandler := handler.NewPreferencesHandler(db)
-	apiV1.Get("/server/preferences", themePrefsHandler.ExportCurrentPreferences)
-	apiV1.Post("/server/preferences", themePrefsHandler.SavePreferences)
-	apiV1.Get("/server/preferences/sync", themePrefsHandler.ExportPreferences)
-	apiV1.Get("/server/preferences/sync/import", themePrefsHandler.ImportPreferences)
+	themePrefsHandler.SetPageRegistry(pageRegistry)
+	for _, route := range []serverroute.Route{
+		serverroute.MustBind("preferences.api.get", themePrefsHandler.ExportCurrentPreferences),
+		serverroute.MustBind("preferences.api.update", themePrefsHandler.SavePreferences),
+		serverroute.MustBind("preferences.api.sync", themePrefsHandler.ExportPreferences),
+		serverroute.MustBind("preferences.api.import", themePrefsHandler.ImportPreferences),
+	} {
+		mustAddRoute(apiRegistry, route)
+	}
 
 	// Weather API routes (optional auth + API rate limiting)
 	weatherAPI := chi.NewRouter()
@@ -4476,186 +5016,180 @@ func runServerWithHooks(hooks serverRunHooks) {
 	weatherAPI.Use(middleware.UserAPIActivity(db))
 	weatherAPI.Use(middleware.APIRateLimitMiddleware())
 	apiV1.Mount("/", weatherAPI)
-	registerAPIRoot(weatherAPI, cfg.GetAPIVersion(), cfg.GetAPIPath(), cfg.GetAdminAPIPath())
+	weatherRegistry := routeRegistry.Subrouter(weatherAPI, "/api/{api_version}", cfg.GetAPIPath())
+	registerAPIRoot(routeRegistry, cfg, Version, cliBinaryDirectory(cfg.Server.CLI.BinaryDownload.Dir, dirPaths.Data))
 	{
-		// Weather endpoints per AI.md PART 36
-		weatherAPI.Get("/weather", apiHandler.GetWeather)
-		weatherAPI.Get("/weather/{location}", apiHandler.GetWeatherByLocation)
-		weatherAPI.Get("/weather/forecast", apiHandler.GetForecast)
-		weatherAPI.Get("/weather/locations", apiHandler.GetLocation)
+		// Weather endpoints per AI.md requirements
+		mustAddRoute(weatherRegistry, serverroute.MustBind("weather.current", apiHandler.GetWeather))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("weather.location", apiHandler.GetWeatherByLocation))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("weather.forecast", apiHandler.GetForecast))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("weather.locations", apiHandler.GetLocation))
 
 		// Backwards compatibility - old paths (deprecated)
-		weatherAPI.Get("/forecasts", apiHandler.GetForecast)
-		weatherAPI.Get("/forecasts/{location}", apiHandler.GetForecastByLocation)
+		mustAddRoute(weatherRegistry, serverroute.MustBind("forecast.list", apiHandler.GetForecast))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("forecast.location", apiHandler.GetForecastByLocation))
 
 		// Additional endpoints
-		weatherAPI.Get("/ip", apiHandler.GetIP)
-		weatherAPI.Get("/docs", apiHandler.GetDocsJSON)
-		weatherAPI.Get("/earthquakes", earthquakeHandler.HandleEarthquakeAPI)
-		weatherAPI.Get("/earthquakes/{id}", earthquakeHandler.HandleEarthquakeByIDAPI)
-		weatherAPI.Get("/severe-weather", severeWeatherHandler.HandleSevereWeatherAPI)
-		weatherAPI.Get("/severe-weather/{id}", severeWeatherHandler.HandleAlertByIDAPI)
-		weatherAPI.Get("/moon", moonHandler.HandleMoonAPI)
-		weatherAPI.Get("/moon/calendar", moonHandler.HandleMoonCalendarAPI)
-		weatherAPI.Get("/sun", moonHandler.HandleSunAPI)
-		weatherAPI.Get("/history", apiHandler.GetHistoricalWeather)
+		mustAddRoute(weatherRegistry, serverroute.MustBind("weather.ip", apiHandler.GetIP))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("weather.docs", apiHandler.GetDocsJSON))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("earthquake.list", earthquakeHandler.HandleEarthquakeAPI))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("earthquake.by-id", earthquakeHandler.HandleEarthquakeByIDAPI))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("alerts.severe", severeWeatherHandler.HandleSevereWeatherAPI))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("alerts.by-id", severeWeatherHandler.HandleAlertByIDAPI))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("moon.data", moonHandler.HandleMoonAPI))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("moon.calendar", moonHandler.HandleMoonCalendarAPI))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("moon.sun", moonHandler.HandleSunAPI))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("weather.history", apiHandler.GetHistoricalWeather))
 
 		// CLI client compatibility aliases (IDEA.md endpoints)
-		weatherAPI.Get("/weather/alerts", severeWeatherHandler.HandleSevereWeatherAPI)
-		weatherAPI.Get("/weather/moon", moonHandler.HandleMoonAPI)
-		weatherAPI.Get("/weather/history", apiHandler.GetHistoricalWeather)
+		mustAddRoute(weatherRegistry, serverroute.MustBind("weather.alerts.alias", severeWeatherHandler.HandleSevereWeatherAPI))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("weather.moon.alias", moonHandler.HandleMoonAPI))
+		mustAddRoute(weatherRegistry, serverroute.MustBind("weather.history.alias", apiHandler.GetHistoricalWeather))
 
 	}
 
 	// Public blocklist endpoint (no auth required)
-	apiV1.Get("/blocklist", func(w http.ResponseWriter, r *http.Request) {
-		handler.RespondNegotiatedData(w, r, http.StatusOK, map[string]interface{}{
-			"blocklist": util.UsernameBlocklist,
-			"count":     util.GetBlocklistSize(),
-			"public":    util.IsBlocklistPublic(),
-			"note":      "These usernames are reserved and cannot be used for registration. The blocklist does not apply to the first user (admin setup).",
+	mustAddRoute(apiRegistry, serverroute.MustBind("blocklist.api", func(w http.ResponseWriter, r *http.Request) {
+		handler.RespondNegotiatedData(w, r, http.StatusOK, serverroute.PublicBlocklistResponse{
+			Blocklist: util.UsernameBlocklist,
+			Count:     util.GetBlocklistSize(),
+			Public:    util.IsBlocklistPublic(),
+			Note:      "These usernames are reserved and cannot be used for registration. The blocklist does not apply to the first user (admin setup).",
 		})
-	})
+	}))
 
-	// Public server API endpoints (AI.md PART 14: every web page has corresponding API)
-	apiV1.Get("/server/about", handler.GetAboutAPI(db, cfg))
-	apiV1.Get("/server/privacy", handler.GetPrivacyAPI(db, cfg))
-	apiV1.Get("/server/help", handler.GetHelpAPI(db, cfg))
-	apiV1.Get("/server/terms", handler.GetTermsAPI(db, cfg))
-	apiV1.Get("/server/contact", handler.GetContactFormAPI(db, cfg))
-	apiV1.Post("/server/contact", handler.HandleContactFormSubmission(db, cfg))
-	apiV1.Get("/server/dpo", handler.GetDPOAPI(cfg))
-	apiV1.Get("/server/security", handler.GetSecurityAPI(cfg))
-	apiV1.Get("/server/security/policy", handler.GetSecurityPolicyAPI())
-	apiV1.Get("/server/security/thanks", handler.GetSecurityThanksAPI())
-
-	// Auth API routes per AI.md PART 33
-	authAPI := chi.NewRouter()
-	apiV1.Mount("/server/auth", authAPI)
-	{
-		// Public auth endpoints (no auth required)
-		authAPI.Get("/saml", samlAuthHandler.ListAPIProviders)
-		authAPI.Get("/saml/{provider}", samlAuthHandler.StartAPILogin)
-		authAPI.Post("/saml/{provider}/exchange", samlAuthHandler.ExchangeAPILogin)
-		authAPI.With(samlAuthHandler.APIAuthMiddleware).Post("/saml/{provider}/slo", samlAuthHandler.StartAPISAMLLogout)
-		authAPI.Get("/check", handler.HandleAuthCheck(database.GetServerStore(), database.GetUsersStore(), cfg))
-		authAPI.Post("/register", authAPIHandler.HandleAPIRegister)
-		authAPI.Post("/login", authAPIHandler.HandleAPILogin)
-		authAPI.Post("/2fa", authAPIHandler.HandleAPI2FA)
-		authAPI.Post("/passkey/challenge", passkeyHandler.BeginPasskeyChallenge)
-		authAPI.Post("/passkey/verify", passkeyHandler.VerifyPasskey)
-		// Admin passkey login challenge/verify per AI.md PART 17 line
-		// 28679 ("passkey can be used as primary login or as 2FA"). The
-		// pending session token is issued by HandleLogin (`/server/auth/login`)
-		// after admin password verify when the admin has at least one
-		// passkey registered.
-		authAPI.Post("/admin/passkey/challenge", adminPasskeyHandler.BeginPasskeyChallenge)
-		authAPI.Post("/admin/passkey/verify", adminPasskeyHandler.VerifyPasskey)
-		authAPI.Post("/recovery/use", authAPIHandler.HandleAPIRecoveryUse)
-		authAPI.Post("/password/forgot", authAPIHandler.HandleAPIPasswordForgot)
-		authAPI.Post("/password/reset", authAPIHandler.HandleAPIPasswordReset)
-		authAPI.Post("/verify", authAPIHandler.HandleAPIVerifyEmail)
-		authAPI.Get("/activate/{token}", authAPIHandler.ValidateUserActivation)
-		authAPI.Post("/activate/{token}", authAPIHandler.CompleteUserActivation)
-
-		// User invite endpoints (no auth required - token validates)
-		authAPI.Get("/invite/user/{token}", authAPIHandler.HandleAPIUserInviteValidate)
-		authAPI.Post("/invite/user/{token}", authAPIHandler.HandleAPIUserInviteComplete)
-		authAPI.Get("/invite/server/{token}", authAPIHandler.HandleAPIServerInviteValidate)
-		authAPI.Post("/invite/server/{token}", authAPIHandler.HandleAPIServerInviteComplete)
-
-		// Protected auth endpoints (require auth)
-		authAPI.With(middleware.RequireAuth(db), middleware.UserAPIActivity(db)).Post("/logout", authAPIHandler.HandleAPILogout)
-		authAPI.With(middleware.RequireAuth(db), middleware.UserAPIActivity(db)).Post("/refresh", authAPIHandler.HandleAPIRefresh)
+	// Public server API endpoints (AI.md requirements: every web page has corresponding API)
+	for _, route := range []serverroute.Route{
+		serverroute.MustBind("server.about.api", handler.GetAboutAPI(db, cfg)),
+		serverroute.MustBind("server.privacy.api", handler.GetPrivacyAPI(db, cfg)),
+		serverroute.MustBind("help.api", handler.GetHelpAPI(db, cfg, pageRegistry)),
+		serverroute.MustBind("server.terms.api", handler.GetTermsAPI(db, cfg)),
+		serverroute.MustBind("server.contact.api", handler.GetContactFormAPI(db, cfg)),
+		serverroute.MustBind("server.contact.submit.api", handler.HandleContactFormSubmission(db, cfg)),
+		serverroute.MustBind("server.dpo.api", handler.GetDPOAPI(cfg)),
+		serverroute.MustBind("server.security.api", handler.GetSecurityAPI(cfg)),
+		serverroute.MustBind("server.security.policy.api", handler.GetSecurityPolicyAPI()),
+		serverroute.MustBind("server.security.thanks.api", handler.GetSecurityThanksAPI()),
+	} {
+		mustAddRoute(apiRegistry, route)
 	}
 
-	// Users API routes per AI.md PART 33 (spec uses /api/v1/users not /api/v1/user)
+	// Auth API routes per AI.md requirements
+	authAPI := chi.NewRouter()
+	apiV1.Mount("/server/auth", authAPI)
+	authAPIRegistry := routeRegistry.Subrouter(authAPI, "/api/{api_version}/server/auth", "/server/auth")
+	{
+		// Public auth endpoints (no auth required)
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.get.api.api.version.server.auth.saml", samlAuthHandler.ListAPIProviders))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.get.api.api.version.server.auth.saml.provider", samlAuthHandler.StartAPILogin))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.get.api.api.version.server.auth.saml.provider.metadata", samlAuthHandler.Metadata))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.saml.provider.exchange", samlAuthHandler.ExchangeAPILogin))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.saml.provider.slo", wrapRouteHandler(samlAuthHandler.StartAPISAMLLogout, samlAuthHandler.APIAuthMiddleware)))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.get.api.api.version.server.auth.check", handler.HandleAuthCheck(database.GetServerStore(), database.GetUsersStore(), cfg)))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.register", wrapRouteHandler(authAPIHandler.HandleAPIRegister, multiUserOnly)))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.login", authAPIHandler.HandleAPILogin))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.password.change.required", wrapRouteHandler(authAPIHandler.ChangeRequiredPasswordAPI, middleware.TokenAuthMiddleware(database.GetServerStore(), database.GetUsersStore()))))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.2fa", authAPIHandler.HandleAPI2FA))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.passkey.challenge", wrapRouteHandler(passkeyHandler.BeginPasskeyChallenge, middleware.LoginRateLimitMiddleware())))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.passkey.verify", wrapRouteHandler(passkeyHandler.VerifyPasskey, middleware.LoginRateLimitMiddleware())))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.recovery.use", authAPIHandler.HandleAPIRecoveryUse))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.password.forgot", authAPIHandler.HandleAPIPasswordForgot))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.username.forgot", wrapRouteHandler(authAPIHandler.HandleAPIUsernameForgot, middleware.PasswordResetRateLimitMiddleware())))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.password.reset", authAPIHandler.HandleAPIPasswordReset))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.verify", wrapRouteHandler(authAPIHandler.HandleAPIVerifyEmail, multiUserOnly)))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.get.api.api.version.server.auth.activate.token", wrapRouteHandler(authAPIHandler.ValidateUserActivation, multiUserOnly)))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.activate.token", wrapRouteHandler(authAPIHandler.CompleteUserActivation, multiUserOnly)))
+
+		// User invite endpoints (no auth required - token validates)
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.get.api.api.version.server.auth.invite.user.token", wrapRouteHandler(authAPIHandler.HandleAPIUserInviteValidate, multiUserOnly)))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.invite.user.token", wrapRouteHandler(authAPIHandler.HandleAPIUserInviteComplete, multiUserOnly)))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.get.api.api.version.server.auth.invite.server.token", authAPIHandler.HandleAPIServerInviteValidate))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.invite.server.token", authAPIHandler.HandleAPIServerInviteComplete))
+
+		// Protected auth endpoints (require auth)
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.logout", wrapRouteHandler(authAPIHandler.HandleAPILogout, middleware.RequireAuth(db), middleware.UserAPIActivity(db))))
+		mustAddRoute(authAPIRegistry, serverroute.MustBind("auto.auth.post.api.api.version.server.auth.refresh", authAPIHandler.HandleAPIRefresh))
+	}
+
+	// Users API routes per AI.md requirements (spec uses /api/v1/users not /api/v1/user)
 	usersAPI := chi.NewRouter()
-	usersAPI.Use(middleware.RequireAuth(db))
+	usersAPI.Use(middleware.UserAPIAuthMiddleware(db, cfg.GetAPIPath()))
 	usersAPI.Use(middleware.BlockAdminFromUserRoutes())
 	usersAPI.Use(middleware.UserAPIActivity(db))
 	apiV1.Mount("/users", usersAPI)
+	usersAPIRegistry := routeRegistry.Subrouter(usersAPI, "/api/{api_version}/users", "/users")
 	{
-		usersAPI.Get("/", authHandler.GetCurrentUser)
-		usersAPI.Patch("/", authHandler.UpdateProfile)
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users", authHandler.GetCurrentUser))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.patch.api.api.version.users", authHandler.UpdateProfile))
 
-		// User settings API per AI.md PART 34
-		usersAPI.Get("/settings", userSettingsHandler.GetSettings)
-		usersAPI.Patch("/settings", userSettingsHandler.UpdateSettings)
-		usersAPI.Get("/settings/privacy", userSettingsHandler.GetPrivacySettingsAPI)
-		usersAPI.Patch("/settings/privacy", userSettingsHandler.PatchPrivacySettingsAPI)
-		usersAPI.Get("/settings/appearance", userSettingsHandler.GetAppearanceSettingsAPI)
-		usersAPI.Patch("/settings/appearance", userSettingsHandler.PatchAppearanceSettingsAPI)
-		usersAPI.Get("/consents", userConsentHandler.GetConsentHistory)
-		usersAPI.Patch("/consents", userConsentHandler.UpdateConsentHistory)
-		usersAPI.Post("/consents/import", userConsentHandler.ImportCookieConsent)
-		usersAPI.Post("/reauthenticate", privacyRequestHandler.Reauthenticate)
-		usersAPI.Post("/reauthenticate/passkey/challenge", privacyRequestHandler.ReauthenticatePasskeyChallenge)
-		usersAPI.Post("/data/export", privacyRequestHandler.RequestExportAPI)
-		usersAPI.Get("/data/export/{export_id}", privacyRequestHandler.DownloadExport)
-		usersAPI.Get("/data/requests/{request_id}", privacyRequestHandler.RequestStatusAPI)
-		usersAPI.Post("/data/delete", privacyRequestHandler.RequestDeletionAPI)
-		usersAPI.Post("/data/delete/{request_id}/cancel", privacyRequestHandler.CancelDeletionAPI)
+		// User settings API per AI.md requirements
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.settings", userSettingsHandler.GetSettings))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.patch.api.api.version.users.settings", userSettingsHandler.UpdateSettings))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.settings.privacy", userSettingsHandler.GetPrivacySettingsAPI))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.patch.api.api.version.users.settings.privacy", userSettingsHandler.PatchPrivacySettingsAPI))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.settings.appearance", userSettingsHandler.GetAppearanceSettingsAPI))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.patch.api.api.version.users.settings.appearance", userSettingsHandler.PatchAppearanceSettingsAPI))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.consents", userConsentHandler.GetConsentHistory))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.patch.api.api.version.users.consents", userConsentHandler.UpdateConsentHistory))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.consents.import", userConsentHandler.ImportCookieConsent))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.reauthenticate", privacyRequestHandler.Reauthenticate))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.reauthenticate.passkey.challenge", privacyRequestHandler.ReauthenticatePasskeyChallenge))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.data.export", privacyRequestHandler.RequestExportAPI))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.data.export.export.id", privacyRequestHandler.DownloadExport))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.data.requests.request.id", privacyRequestHandler.RequestStatusAPI))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.data.delete", privacyRequestHandler.RequestDeletionAPI))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.data.delete.request.id.cancel", privacyRequestHandler.CancelDeletionAPI))
 
-		// User tokens API per AI.md PART 34
-		usersAPI.Get("/tokens", userSettingsHandler.ListTokens)
-		usersAPI.Post("/tokens", userSettingsHandler.CreateToken)
-		usersAPI.Get("/tokens/{token_id}", userSettingsHandler.GetTokenDetails)
-		usersAPI.Delete("/tokens/{token_id}", userSettingsHandler.RevokeToken)
-		usersAPI.Post("/tokens/{token_id}/rotate", userSettingsHandler.RotateToken)
+		// User tokens API per AI.md requirements
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.tokens", userSettingsHandler.ListTokens))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.tokens", userSettingsHandler.CreateToken))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.tokens.token.id", userSettingsHandler.GetTokenDetails))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.delete.api.api.version.users.tokens.token.id", userSettingsHandler.RevokeToken))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.tokens.token.id.rotate", userSettingsHandler.RotateToken))
 
-		// Avatar API per AI.md PART 34
-		usersAPI.Get("/avatar", userPublicHandler.GetCurrentUserAvatar)
-		usersAPI.Post("/avatar", userPublicHandler.UploadAvatar)
-		usersAPI.Patch("/avatar", userPublicHandler.UpdateAvatarSettings)
-		usersAPI.Delete("/avatar", userPublicHandler.ResetAvatar)
+		// Avatar API per AI.md requirements
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.avatar", userPublicHandler.GetCurrentUserAvatar))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.avatar", userPublicHandler.UploadAvatar))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.patch.api.api.version.users.avatar", userPublicHandler.UpdateAvatarSettings))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.delete.api.api.version.users.avatar", userPublicHandler.ResetAvatar))
 
 		// Security endpoints
-		usersAPI.Get("/security", twoFAHandler.GetTwoFactorStatus)
-		usersAPI.Get("/security/2fa", twoFAHandler.GetTwoFactorStatus)
-		usersAPI.Post("/security/2fa/start", twoFAHandler.StartTwoFactorSetup)
-		usersAPI.Post("/security/2fa/verify", twoFAHandler.EnableTwoFactor)
-		usersAPI.Post("/security/2fa/disable", twoFAHandler.DisableTwoFactor)
-		usersAPI.Post("/security/recovery/regenerate", twoFAHandler.RegenerateRecoveryKeys)
-		usersAPI.Get("/security/passkeys", passkeyHandler.ListPasskeys)
-		usersAPI.Post("/security/passkeys/registration/start", passkeyHandler.StartPasskeyRegistration)
-		usersAPI.Post("/security/passkeys/registration/complete", passkeyHandler.CompletePasskeyRegistration)
-		usersAPI.Post("/security/recovery-keys/ack", passkeyHandler.AcknowledgeRecoveryKeys)
-		usersAPI.Delete("/security/passkeys/{passkey_id}", passkeyHandler.DeletePasskey)
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.security", twoFAHandler.GetTwoFactorStatus))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.security.2fa", twoFAHandler.GetTwoFactorStatus))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.security.recovery", twoFAHandler.GetTwoFactorStatus))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.security.2fa.start", twoFAHandler.StartTwoFactorSetup))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.security.2fa.verify", twoFAHandler.EnableTwoFactor))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.security.2fa.disable", twoFAHandler.DisableTwoFactor))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.security.recovery.regenerate", twoFAHandler.RegenerateRecoveryKeys))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.security.passkeys", passkeyHandler.ListPasskeys))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.security.passkeys.registration.start", passkeyHandler.StartPasskeyRegistration))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.security.passkeys.registration.complete", passkeyHandler.CompletePasskeyRegistration))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.security.recovery.keys.ack", passkeyHandler.AcknowledgeRecoveryKeys))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.delete.api.api.version.users.security.passkeys.passkey.id", passkeyHandler.DeletePasskey))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.get.api.api.version.users.security.sessions", userSettingsHandler.ListSessions))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.delete.api.api.version.users.security.sessions.session.id", userSettingsHandler.RevokeSession))
 
-		// Password change per AI.md PART 34
-		usersAPI.Post("/security/password", userPublicHandler.ChangePassword)
-		usersAPI.Post("/security/email", userPublicHandler.ChangeEmail)
-		usersAPI.Delete("/account", userPublicHandler.DeleteAccount)
+		// Password change per AI.md requirements
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.security.password", userPublicHandler.ChangePassword))
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("auto.post.api.api.version.users.security.email", userPublicHandler.ChangeEmail))
 
-		usersAPI.Get("/sessions", userSettingsHandler.ListSessions)
-		usersAPI.Delete("/sessions", userSettingsHandler.RevokeAllSessions)
-		usersAPI.Delete("/sessions/{id}", userSettingsHandler.RevokeSession)
+		// Keep the optional-auth public profile route beside the static user
+		// resources so exact settings, token, and avatar paths win routing.
+		mustAddRoute(usersAPIRegistry, serverroute.MustBind("users.public.profile", userPublicHandler.GetPublicProfile))
 
-		// Channel preferences
-		usersAPI.Get("/preferences", preferencesHandler.GetUserPreferences)
-		usersAPI.Put("/preferences/{id}", preferencesHandler.UpdatePreference)
-		usersAPI.Post("/preferences", preferencesHandler.CreatePreference)
-		usersAPI.Delete("/preferences/{id}", preferencesHandler.DeletePreference)
-
-		// Subscriptions
-		usersAPI.Get("/subscriptions", preferencesHandler.GetSubscriptions)
-		usersAPI.Put("/subscriptions/{id}", preferencesHandler.UpdateSubscription)
-		usersAPI.Post("/subscriptions", preferencesHandler.CreateSubscription)
 	}
 
 	// Note: 2FA routes already registered under usersAPI (/users/security/2fa/*)
 
-	// Public user profile endpoint per AI.md PART 34
-	// Uses OptionalAuth to support both authenticated and anonymous requests
-	// Private profiles return 404 to prevent existence leakage
-	apiV1.With(middleware.OptionalAuth(db)).Get("/public/users/{username}", userPublicHandler.GetPublicProfile)
-
 	// Location API routes (require auth)
 	// Public location endpoints (no auth required)
-	apiV1.Get("/locations/search", locationHandler.SearchLocations)
-	apiV1.Get("/locations/lookup/zip/{code}", locationHandler.LookupZipCode)
-	apiV1.Get("/locations/lookup/coords", locationHandler.LookupCoordinates)
+	for _, route := range []serverroute.Route{
+		serverroute.MustBind("locations.search", locationHandler.SearchLocations),
+		serverroute.MustBind("locations.zip", locationHandler.LookupZipCode),
+		serverroute.MustBind("locations.coords", locationHandler.LookupCoordinates),
+	} {
+		mustAddRoute(apiRegistry, route)
+	}
 
 	// Protected location endpoints (require auth)
 	locationAPI := chi.NewRouter()
@@ -4663,42 +5197,48 @@ func runServerWithHooks(hooks serverRunHooks) {
 	locationAPI.Use(middleware.UserAPIActivity(db))
 	locationAPI.Use(middleware.BlockAdminFromUserRoutes())
 	apiV1.Mount("/users/locations", locationAPI)
-	{
-		locationAPI.Get("/", locationHandler.ListLocations)
-		locationAPI.Get("/{id}", locationHandler.GetLocation)
-		locationAPI.Post("/", locationHandler.CreateLocation)
-		locationAPI.Put("/{id}", locationHandler.UpdateLocation)
-		locationAPI.Delete("/{id}", locationHandler.DeleteLocation)
-		locationAPI.Put("/{id}/alerts", locationHandler.ToggleAlerts)
+	locationRegistry := routeRegistry.Subrouter(locationAPI, "/api/{api_version}/users/locations", "/users/locations")
+	for _, route := range []serverroute.Route{
+		serverroute.MustBind("users.locations.list", locationHandler.ListLocations),
+		serverroute.MustBind("users.locations.get", locationHandler.GetLocation),
+		serverroute.MustBind("users.locations.create", locationHandler.CreateLocation),
+		serverroute.MustBind("users.locations.update", locationHandler.UpdateLocation),
+		serverroute.MustBind("users.locations.delete", locationHandler.DeleteLocation),
+		serverroute.MustBind("users.locations.alerts", locationHandler.ToggleAlerts),
+	} {
+		mustAddRoute(locationRegistry, route)
 	}
 
-	// WebUI Notification API routes - User (per AI.md PART 14: /users/ is plural)
+	// WebUI Notification API routes - User (per AI.md requirements: /users/ is plural)
 	usersNotificationAPI := chi.NewRouter()
 	usersNotificationAPI.Use(middleware.RequireAuth(db))
 	usersNotificationAPI.Use(middleware.UserAPIActivity(db))
 	usersNotificationAPI.Use(middleware.BlockAdminFromUserRoutes())
 	apiV1.Mount("/users/notifications", usersNotificationAPI)
-	{
-		usersNotificationAPI.Get("/", notificationAPIHandler.GetUserNotifications)
-		usersNotificationAPI.Get("/unread", notificationAPIHandler.GetUserUnreadNotifications)
-		usersNotificationAPI.Get("/count", notificationAPIHandler.GetUserUnreadCount)
-		usersNotificationAPI.Get("/stats", notificationAPIHandler.GetUserStats)
-		usersNotificationAPI.Patch("/{id}/read", notificationAPIHandler.MarkUserNotificationRead)
-		usersNotificationAPI.Patch("/read", notificationAPIHandler.MarkAllUserNotificationsRead)
-		usersNotificationAPI.Patch("/{id}/dismiss", notificationAPIHandler.DismissUserNotification)
-		usersNotificationAPI.Delete("/{id}", notificationAPIHandler.DeleteUserNotification)
-		usersNotificationAPI.Post("/{notification_id}/read", notificationAPIHandler.MarkUserNotificationRead)
-		usersNotificationAPI.Post("/read-all", notificationAPIHandler.MarkAllUserNotificationsRead)
-		usersNotificationAPI.Delete("/", notificationAPIHandler.ClearUserNotifications)
-		usersNotificationAPI.Get("/ws", notificationAPIHandler.HandleWebSocketConnection)
-		usersNotificationAPI.Get("/preferences", notificationAPIHandler.GetUserPreferences)
-		usersNotificationAPI.Patch("/preferences", notificationAPIHandler.UpdateUserPreferences)
+	usersNotificationRegistry := routeRegistry.Subrouter(usersNotificationAPI, "/api/{api_version}/users/notifications", "/users/notifications")
+	for _, route := range []serverroute.Route{
+		serverroute.MustBind("users.notifications.list", notificationAPIHandler.GetUserNotifications),
+		serverroute.MustBind("users.notifications.unread", notificationAPIHandler.GetUserUnreadNotifications),
+		serverroute.MustBind("users.notifications.count", notificationAPIHandler.GetUserUnreadCount),
+		serverroute.MustBind("users.notifications.stats", notificationAPIHandler.GetUserStats),
+		serverroute.MustBind("users.notifications.read_one", notificationAPIHandler.MarkUserNotificationRead),
+		serverroute.MustBind("users.notifications.patch_one", notificationAPIHandler.MarkUserNotificationRead),
+		serverroute.MustBind("users.notifications.read", notificationAPIHandler.MarkAllUserNotificationsRead),
+		serverroute.MustBind("users.notifications.read_all", notificationAPIHandler.MarkAllUserNotificationsRead),
+		serverroute.MustBind("users.notifications.dismiss", notificationAPIHandler.DismissUserNotification),
+		serverroute.MustBind("users.notifications.delete", notificationAPIHandler.DeleteUserNotification),
+		serverroute.MustBind("users.notifications.clear", notificationAPIHandler.ClearUserNotifications),
+		serverroute.MustBind("users.notifications.ws", notificationAPIHandler.HandleWebSocketConnection),
+		serverroute.MustBind("users.notifications.preferences.get", notificationAPIHandler.GetUserPreferences),
+		serverroute.MustBind("users.notifications.preferences.update", notificationAPIHandler.UpdateUserPreferences),
+	} {
+		mustAddRoute(usersNotificationRegistry, route)
 	}
 
 	// Admin API routes (require admin role + stricter rate limiting)
 	// AI.md: Admin API at /api/{api_version}/server/{admin_path}/
-	apiV1.Post("/server/"+cfg.GetAdminPath()+"/nodes/join", cluster.JoinHandler(database.GetServerStore()))
-	apiV1.Get("/server/cluster/identity", handler.ClusterIdentity)
+	mustAddRoute(apiRegistry, serverroute.MustBind("cluster.join", cluster.JoinHandler(database.GetServerStore())))
+	mustAddRoute(apiRegistry, serverroute.MustBind("cluster.identity", handler.ClusterIdentity))
 	setupTokenAuth := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authorization := strings.TrimSpace(r.Header.Get("Authorization"))
@@ -4716,18 +5256,18 @@ func runServerWithHooks(hooks serverRunHooks) {
 		})
 	}
 	setupAPIPrefix := "/server/" + cfg.GetAdminPath() + "/setup"
-	apiV1.With(middleware.StrictRateLimitMiddleware(), setupTokenAuth).Get(setupAPIPrefix, setupHandler.GetSetupStatus)
-	apiV1.With(middleware.StrictRateLimitMiddleware(), setupTokenAuth).Get(setupAPIPrefix+"/", setupHandler.GetSetupStatus)
-	apiV1.With(middleware.StrictRateLimitMiddleware(), setupTokenAuth).Post(setupAPIPrefix+"/verify", setupHandler.VerifySetupToken)
-	apiV1.With(middleware.StrictRateLimitMiddleware(), setupTokenAuth).Post(setupAPIPrefix+"/account", handler.SetupAPIAccount(setupHandler.CreateAdmin, setupAPIPrefix+"/token"))
-	apiV1.With(middleware.StrictRateLimitMiddleware(), setupTokenAuth).Post(setupAPIPrefix+"/token", handler.SetupAPIToken(setupHandler.ProcessAPIToken, setupAPIPrefix+"/config"))
-	apiV1.With(middleware.StrictRateLimitMiddleware(), setupTokenAuth).Post(setupAPIPrefix+"/config", handler.SetupAPIFormStep(setupHandler.ProcessServerConfig, setupAPIPrefix+"/config", setupAPIPrefix+"/security", "app_name", "domain", "mode", "timezone", "skip"))
-	apiV1.With(middleware.StrictRateLimitMiddleware(), setupTokenAuth).Post(setupAPIPrefix+"/security", handler.SetupAPIFormStep(setupHandler.ProcessSecurity, setupAPIPrefix+"/security", setupAPIPrefix+"/services", "backup_password", "backup_password_confirm", "enable_2fa", "skip"))
-	apiV1.With(middleware.StrictRateLimitMiddleware(), setupTokenAuth).Post(setupAPIPrefix+"/totp/setup", handler.SetupAPIFormStep(setupHandler.SetupTOTP, setupAPIPrefix+"/totp/setup", setupAPIPrefix+"/totp/verify"))
-	apiV1.With(middleware.StrictRateLimitMiddleware(), setupTokenAuth).Post(setupAPIPrefix+"/totp/verify", handler.SetupAPIFormStep(setupHandler.VerifyTOTP, setupAPIPrefix+"/totp/verify", setupAPIPrefix+"/totp/recovery-keys/ack", "code", "totp_code"))
-	apiV1.With(middleware.StrictRateLimitMiddleware(), setupTokenAuth).Post(setupAPIPrefix+"/totp/recovery-keys/ack", handler.SetupAPIFormStep(setupHandler.AcknowledgeTOTPRecoveryKeys, setupAPIPrefix+"/totp/recovery-keys/ack", setupAPIPrefix+"/services", "acknowledgement_id", "acknowledged"))
-	apiV1.With(middleware.StrictRateLimitMiddleware(), setupTokenAuth).Post(setupAPIPrefix+"/services", handler.SetupAPIFormStep(setupHandler.ProcessServices, setupAPIPrefix+"/services", setupAPIPrefix+"/complete", "enable_ssl", "ssl_domain", "ssl_email", "registration_mode", "skip"))
-	apiV1.With(middleware.StrictRateLimitMiddleware(), setupTokenAuth).Post(setupAPIPrefix+"/complete", handler.SetupAPIComplete(setupHandler.CompleteSetup, "/server/"+cfg.GetAdminPath()))
+	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.setup", wrapRouteHandler(setupHandler.GetSetupStatus, middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
+
+	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.verify", wrapRouteHandler(setupHandler.VerifySetupToken, middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
+	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.account", wrapRouteHandler(handler.SetupAPIAccount(setupHandler.CreateAdmin, setupAPIPrefix+"/token"), middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
+	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.token", wrapRouteHandler(handler.SetupAPIToken(setupHandler.ProcessAPIToken, setupAPIPrefix+"/config"), middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
+	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.config", wrapRouteHandler(handler.SetupAPIFormStep(setupHandler.ProcessServerConfig, setupAPIPrefix+"/config", setupAPIPrefix+"/security", "app_name", "domain", "mode"), middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
+	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.security", wrapRouteHandler(handler.SetupAPIFormStep(setupHandler.ProcessSecurity, setupAPIPrefix+"/security", setupAPIPrefix+"/services", "backup_password", "confirm_password", "two_factor"), middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
+	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.totp.setup", wrapRouteHandler(handler.SetupAPIFormStep(setupHandler.SetupTOTP, setupAPIPrefix+"/totp/setup", setupAPIPrefix+"/totp/verify"), middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
+	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.totp.verify", wrapRouteHandler(handler.SetupAPIFormStep(setupHandler.VerifyTOTP, setupAPIPrefix+"/totp/verify", setupAPIPrefix+"/totp/recovery-keys/ack", "code", "totp_code"), middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
+	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.totp.recovery.keys.ack", wrapRouteHandler(handler.SetupAPIFormStep(setupHandler.AcknowledgeTOTPRecoveryKeys, setupAPIPrefix+"/totp/recovery-keys/ack", setupAPIPrefix+"/services", "acknowledgement_id", "acknowledged"), middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
+	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.services", wrapRouteHandler(handler.SetupAPIFormStep(setupHandler.ProcessServices, setupAPIPrefix+"/services", setupAPIPrefix+"/complete", "enable_ssl", "enable_letsencrypt", "ssl_domain", "ssl_email"), middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
+	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.complete", wrapRouteHandler(handler.SetupAPIComplete(setupHandler.CompleteSetup, "/server/"+cfg.GetAdminPath()), middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
 	adminAPI := chi.NewRouter()
 	adminAPI.Use(middleware.StrictRateLimitMiddleware())
 	adminAPI.Use(middleware.TokenAuthMiddleware(database.GetServerStore(), db))
@@ -4738,43 +5278,45 @@ func runServerWithHooks(hooks serverRunHooks) {
 	// Log all admin API actions
 	adminAPI.Use(middleware.AuditLogger(db))
 	apiV1.Mount("/server/"+cfg.GetAdminPath(), adminAPI)
+	adminAPIRegistry := routeRegistry.Subrouter(adminAPI, "/api/{api_version}/server/{admin_path}", cfg.GetAdminAPIPath())
 	{
-		adminAPI.Get("/network", adminNetworkHandler.GetNetworkSettingsAPI)
-		adminAPI.Patch("/network", adminNetworkHandler.PatchNetworkSettingsAPI)
-		adminAPI.Get("/url/settings", handler.GetURLDetectionSettingsAPI)
-		adminAPI.Patch("/url/settings", handler.PatchURLDetectionSettingsAPI)
-		adminAPI.Get("/compliance", handler.GetComplianceStatus)
-		adminAPI.Get("/compliance/standards", handler.GetComplianceStandards)
-		adminAPI.Patch("/compliance/standards", handler.PatchComplianceStandard)
-		adminAPI.Post("/compliance/report", handler.GenerateComplianceReport)
-		adminAPI.Get("/compliance/report/{report_id}", handler.GetComplianceReport)
-		adminAPI.Get("/compliance/audit", handler.ListComplianceAudit)
-		adminAPI.Get("/compliance/breaches", handler.ListComplianceBreaches)
-		adminAPI.Post("/compliance/breaches", handler.CreateComplianceBreach)
-		adminAPI.Get("/compliance/breaches/{breach_id}/affected", handler.ComplianceBreachAffected)
-		adminAPI.Get("/compliance/breaches/{breach_id}/timeline", handler.ComplianceBreachTimeline)
-		adminAPI.Get("/compliance/breaches/{breach_id}/report", handler.ReportAdminBreach)
-		adminAPI.Get("/compliance/breaches/{breach_id}", handler.GetComplianceBreach)
-		adminAPI.Patch("/compliance/breaches/{breach_id}", handler.PatchComplianceBreach)
-		adminAPI.Post("/compliance/breaches/{breach_id}/investigate", handler.ApplyComplianceBreachAction)
-		adminAPI.Post("/compliance/breaches/{breach_id}/contain", handler.ApplyComplianceBreachAction)
-		adminAPI.Post("/compliance/breaches/{breach_id}/notify", handler.ApplyComplianceBreachAction)
-		adminAPI.Post("/compliance/breaches/{breach_id}/resolve", handler.ApplyComplianceBreachAction)
-		adminAPI.Get("/nodes", handler.ListClusterNodesAPI)
-		adminAPI.Get("/nodes/settings", handler.GetClusterNodeSettingsAPI)
-		adminAPI.Patch("/nodes/settings", handler.UpdateClusterNodeSettingsAPI)
-		adminAPI.Get("/nodes/{node}", handler.GetClusterNodeAPI)
-		adminAPI.Post("/nodes/tokens", handler.GenerateClusterJoinTokenAPI)
-		adminAPI.Put("/nodes/api-key", handler.SetClusterAPIKeyAPI)
-		adminAPI.Delete("/nodes/api-key", handler.RemoveClusterAPIKeyAPI)
-		adminAPI.Post("/nodes/leave", handler.LeaveClusterAPI)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.network", adminNetworkHandler.GetNetworkSettingsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.network", adminNetworkHandler.PatchNetworkSettingsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.url.settings", handler.GetURLDetectionSettingsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.url.settings", handler.PatchURLDetectionSettingsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.compliance", handler.GetComplianceStatus))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.compliance.standards", handler.GetComplianceStandards))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.compliance.standards", handler.PatchComplianceStandard))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.compliance.report", handler.GenerateComplianceReport))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.compliance.report.report.id", handler.GetComplianceReport))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.compliance.audit", handler.ListComplianceAudit))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.compliance.breaches", handler.ListComplianceBreaches))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.compliance.breaches", handler.CreateComplianceBreach))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.compliance.breaches.breach.id.affected", handler.ComplianceBreachAffected))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.compliance.breaches.breach.id.timeline", handler.ComplianceBreachTimeline))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.compliance.breaches.breach.id.report", handler.ReportAdminBreach))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.compliance.breaches.breach.id", handler.GetComplianceBreach))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.compliance.breaches.breach.id", handler.PatchComplianceBreach))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.compliance.breaches.breach.id.investigate", handler.ApplyComplianceBreachAction))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.compliance.breaches.breach.id.contain", handler.ApplyComplianceBreachAction))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.compliance.breaches.breach.id.notify", handler.ApplyComplianceBreachAction))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.compliance.breaches.breach.id.resolve", handler.ApplyComplianceBreachAction))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.nodes", handler.ListClusterNodesAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.nodes.settings", handler.GetClusterNodeSettingsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.nodes.settings", handler.UpdateClusterNodeSettingsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.nodes.node", handler.GetClusterNodeAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.nodes.tokens", handler.GenerateClusterJoinTokenAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.put.api.api.version.server.admin.path.nodes.api.key", handler.SetClusterAPIKeyAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.nodes.api.key", handler.RemoveClusterAPIKeyAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.nodes.leave", handler.LeaveClusterAPI))
 		adminModel := &model.AdminModel{Store: adminAccountsDB}
 
-		// AI.md PART 17: the admin's own account API lives under
+		// AI.md requirements: the admin's own account API lives under
 		// /api/{api_version}/server/{admin_path}/{admin_username}/
 		adminSelfAPI := chi.NewRouter()
 		adminSelfAPI.Use(handler.RequireAdminSelfAPI())
 		adminAPI.Mount("/{admin_username}", adminSelfAPI)
+		adminSelfAPIRegistry := routeRegistry.Subrouter(adminSelfAPI, "/api/{api_version}/server/{admin_path}/{admin_username}", "/{admin_username}")
 		getCurrentAdmin := func(w http.ResponseWriter, req *http.Request) (*model.Admin, bool) {
 			adminValue, exists := reqctx.GetValue(req.Context(), "admin")
 			if !exists {
@@ -4794,282 +5336,121 @@ func runServerWithHooks(hooks serverRunHooks) {
 		// admin_preferences (src/database/server_schema.go) stores
 		// preferences as a single JSON blob column (admin_id, preferences,
 		// updated_at) — not individual theme/language/... columns.
-		loadAdminPreferences := func(adminID int64) (*model.AdminPreferences, error) {
-			return loadAdminPreferencesRow(adminAccountsDB, adminID)
-		}
-
-		countOtherActiveSuperAdmins := func(excludeID int64) (int, error) {
-			var count int
-			err := database.QueryRowContext(context.Background(), adminAccountsDB, database.TimeoutSimpleSelect, `
-				SELECT COUNT(*)
-				FROM admins
-				WHERE is_super_admin = 1 AND is_active = 1 AND id != ?
-			`, excludeID).Scan(&count)
-			if err != nil {
-				return 0, fmt.Errorf("failed to count active super admins: %w", err)
-			}
-
-			return count, nil
-		}
-
-		buildInviteURL := func(req *http.Request, token string) string {
-			return util.BuildURL(req, "/server/auth/invite/server/"+token)
-		}
-
-		buildUserInviteURL := func(req *http.Request, token string) string {
-			return util.BuildURL(req, "/server/auth/invite/user/"+token)
-		}
-
-		userInviteStatus := func(invite model.UserInvite) string {
-			if invite.UsedAt != nil || (invite.MaxUses > 0 && invite.UseCount >= invite.MaxUses) {
-				return "used"
-			}
-			if time.Now().After(invite.ExpiresAt) {
-				return "expired"
-			}
-			return "pending"
-		}
-
 		// Server management API - all under /server/ per spec
 		// User management
-		adminAPI.Post("/users", adminHandler.CreateUser)
-		adminAPI.Get("/users", adminHandler.ListUsers)
-		adminAPI.Put("/users/{id}", adminHandler.UpdateUser)
-		adminAPI.Delete("/users/{id}", adminHandler.DeleteUser)
-		adminAPI.Get("/roles", handler.AdminListRolesAPI)
-		adminAPI.Post("/roles", handler.AdminCreateRoleAPI)
-		adminAPI.Get("/roles/{id}", handler.AdminGetRoleAPI)
-		adminAPI.Patch("/roles/{id}", handler.AdminUpdateRoleAPI)
-		adminAPI.Delete("/roles/{id}", handler.AdminDeleteRoleAPI)
-		adminAPI.Get("/users/invites", func(w http.ResponseWriter, r *http.Request) {
-			invites, err := userInviteModel.ListInvites()
-			if err != nil {
-				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_fetch_invites"))
-				return
-			}
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.users", wrapRouteHandler(adminHandler.CreateUser, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.users", wrapRouteHandler(adminHandler.ListUsers, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.roles", wrapRouteHandler(handler.AdminListRolesAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.roles", wrapRouteHandler(handler.AdminCreateRoleAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.roles.id", wrapRouteHandler(handler.AdminGetRoleAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.roles.id", wrapRouteHandler(handler.AdminUpdateRoleAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.roles.id", wrapRouteHandler(handler.AdminDeleteRoleAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.users.invites", wrapRouteHandler(adminUserInvitesAPI.List, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.users.invites", wrapRouteHandler(adminUserInvitesAPI.Create, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.users.invites.id", wrapRouteHandler(adminUserInvitesAPI.Get, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.users.invites.id", wrapRouteHandler(adminUserInvitesAPI.Revoke, multiUserOnly)))
 
-			responseInvites := make([]map[string]interface{}, 0, len(invites))
-			for _, invite := range invites {
-				responseInvites = append(responseInvites, map[string]interface{}{
-					"id":         invite.ID,
-					"token":      invite.Token,
-					"username":   invite.Username,
-					"email":      invite.Email,
-					"role":       invite.Role,
-					"expires_at": invite.ExpiresAt,
-					"used_at":    invite.UsedAt,
-					"status":     userInviteStatus(invite),
-				})
-			}
-
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "invites": responseInvites})
-		})
-		adminAPI.Post("/users/invites", func(w http.ResponseWriter, r *http.Request) {
-			if _, ok := getCurrentAdmin(w, r); !ok {
-				return
-			}
-
-			var req struct {
-				Username      string `json:"username"`
-				Email         string `json:"email"`
-				Role          string `json:"role"`
-				ExpiresInDays int    `json:"expires_in_days"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				handler.RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", handler.Translate(r, "errors.admin.admins.invalid_request_body"))
-				return
-			}
-
-			username := util.NormalizeUsername(req.Username)
-			if err := util.ValidateAdminUsername(username); err != nil {
-				handler.RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", handler.Translate(r, "errors.admin.admins.invalid_username"))
-				return
-			}
-
-			email := util.NormalizeEmail(req.Email)
-			if err := util.ValidateEmail(email); err != nil {
-				handler.RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", handler.Translate(r, "errors.admin.admins.invalid_email"))
-				return
-			}
-
-			if _, err := (&model.UserModel{Store: db}).GetByUsername(username); err == nil {
-				handler.RespondError(w, r, http.StatusBadRequest, "CONFLICT", handler.Translate(r, "errors.admin.admins.username_in_use"))
-				return
-			}
-
-			if _, err := (&model.UserModel{Store: db}).GetByEmail(email); err == nil {
-				handler.RespondError(w, r, http.StatusBadRequest, "CONFLICT", handler.Translate(r, "errors.admin.admins.email_in_use"))
-				return
-			}
-
-			expiresInDays := req.ExpiresInDays
-			if expiresInDays <= 0 {
-				expiresInDays = config.GetUserInviteExpirationDays()
-			}
-
-			role := strings.TrimSpace(req.Role)
-			if role == "" {
-				role = "user"
-			}
-
-			invite, err := userInviteModel.CreateInvite(username, email, role, expiresInDays)
-			if err != nil {
-				handler.RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", handler.Translate(r, "errors.admin.admins.failed_to_create_invite"))
-				return
-			}
-
-			writeJSON(w, http.StatusOK, map[string]interface{}{
-				"ok":              true,
-				"message":         handler.Translate(r, "success.admin.invites.created"),
-				"invite":          invite,
-				"invite_url":      buildUserInviteURL(r, invite.Token),
-				"expires_in_days": expiresInDays,
-			})
-		})
-		adminAPI.Get("/users/invites/{id}", func(w http.ResponseWriter, r *http.Request) {
-			if _, ok := getCurrentAdmin(w, r); !ok {
-				return
-			}
-
-			id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-			if err != nil {
-				handler.RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", handler.Translate(r, "errors.admin.admins.invalid_invite"))
-				return
-			}
-
-			invite, err := userInviteModel.GetByID(id)
-			if err != nil {
-				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_fetch_invites"))
-				return
-			}
-			if invite == nil {
-				handler.RespondError(w, r, http.StatusNotFound, "NOT_FOUND", handler.Translate(r, "errors.admin.admins.invite_not_found"))
-				return
-			}
-
-			writeJSON(w, http.StatusOK, map[string]interface{}{
-				"ok":     true,
-				"invite": invite,
-				"status": userInviteStatus(*invite),
-			})
-		})
-		adminAPI.Delete("/users/invites/{id}", func(w http.ResponseWriter, r *http.Request) {
-			if _, ok := getCurrentAdmin(w, r); !ok {
-				return
-			}
-
-			id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-			if err != nil {
-				handler.RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", handler.Translate(r, "errors.admin.admins.invalid_invite"))
-				return
-			}
-
-			if err := userInviteModel.DeleteInvite(id); err != nil {
-				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_revoke_invite"))
-				return
-			}
-
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": handler.Translate(r, "success.admin.invites.revoked")})
-		})
-
-		// AI.md PART 17 header spec: JSON counterpart of the admin global search
-		adminAPI.Get("/settings/search", handler.AdminSearchAPI)
+		// AI.md requirements header spec: JSON counterpart of the admin global search
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.settings.search", handler.AdminSearchAPI))
 
 		// Settings management
-		adminAPI.Get("/settings", adminHandler.ListSettings)
-		adminAPI.Patch("/settings", adminSettingsHandler.UpdateSettings)
-		adminAPI.Get("/settings/{key}", adminHandler.GetSetting)
-		adminAPI.Put("/settings/{key}", adminHandler.UpdateSetting)
-		adminAPI.Get("/settings/all", adminSettingsHandler.GetAllSettings)
-		adminAPI.Put("/settings/bulk", adminSettingsHandler.UpdateSettings)
-		adminAPI.Post("/settings/reset", adminSettingsHandler.ResetSettings)
-		adminAPI.Get("/settings/export", adminSettingsHandler.ExportSettings)
-		adminAPI.Post("/settings/import", adminSettingsHandler.ImportSettings)
-		adminAPI.Post("/settings/reload", adminSettingsHandler.ReloadConfig)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.settings", adminHandler.ListSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.settings", adminSettingsHandler.UpdateSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.settings.key", adminHandler.GetSetting))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.put.api.api.version.server.admin.path.settings.key", adminHandler.UpdateSetting))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.settings.all", adminSettingsHandler.GetAllSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.put.api.api.version.server.admin.path.settings.bulk", adminSettingsHandler.UpdateSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.settings.reset", adminSettingsHandler.ResetSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.settings.export", adminSettingsHandler.ExportSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.settings.import", adminSettingsHandler.ImportSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.settings.reload", adminSettingsHandler.ReloadConfig))
 
 		// Admin settings sub-endpoints
-		adminAPI.Post("/users/settings", adminUsersHandler.UpdateUserSettings)
-		adminAPI.Put("/settings/cache", handler.UpdateCacheConfig)
-		adminAPI.Get("/security/ratelimit", handler.GetRateLimitConfig)
-		adminAPI.Patch("/security/ratelimit", handler.UpdateRateLimitConfig)
-		adminAPI.Get("/security/settings", handler.GetSecuritySettingsAPI)
-		adminAPI.Patch("/security/settings", handler.PatchSecuritySettingsAPI)
-		adminAPI.Get("/security/locked-accounts", handler.ListLockedAccountsAPI)
-		adminAPI.Delete("/security/locked-accounts/{kind}/{id}", handler.UnlockAccountAPI)
-		adminAPI.Get("/security/reports", handler.ListSecurityReportsAPI)
-		adminAPI.Get("/security/reports/{tracking_id}", handler.GetSecurityReportAPI)
-		adminAPI.Patch("/security/reports/{tracking_id}", handler.UpdateSecurityReportAPI)
-		adminAPI.Get("/security/policy", handler.GetAdminSecurityPolicyAPI)
-		adminAPI.Put("/security/policy", handler.PutAdminSecurityPolicyAPI)
-		adminAPI.Delete("/security/policy", handler.DeleteAdminSecurityPolicyAPI)
-		adminAPI.Get("/security/auth", adminAuthHandler.GetAuthSettingsAPI)
-		adminAPI.Patch("/security/auth", adminAuthHandler.PatchAuthSettingsAPI)
-		adminAPI.Post("/security/auth", adminAuthHandler.UpdateAuthSettings)
-		adminAPI.Get("/security/auth/oidc/providers", adminAuthHandler.ListOIDCProvidersAPI)
-		adminAPI.Post("/security/auth/oidc/providers", adminAuthHandler.CreateOIDCProviderAPI)
-		adminAPI.Get("/security/auth/oidc/providers/{provider}", adminAuthHandler.GetOIDCProviderAPI)
-		adminAPI.Patch("/security/auth/oidc/providers/{provider}", adminAuthHandler.UpdateOIDCProviderAPI)
-		adminAPI.Delete("/security/auth/oidc/providers/{provider}", adminAuthHandler.DeleteOIDCProviderAPI)
-		adminAPI.Post("/security/auth/oidc/providers/{provider}/test", adminAuthHandler.TestOIDCProviderAPI)
-		adminAPI.Get("/security/auth/ldap/providers", adminAuthHandler.ListLDAPProvidersAPI)
-		adminAPI.Post("/security/auth/ldap/providers", adminAuthHandler.CreateLDAPProviderAPI)
-		adminAPI.Get("/security/auth/ldap/providers/{provider}", adminAuthHandler.GetLDAPProviderAPI)
-		adminAPI.Patch("/security/auth/ldap/providers/{provider}", adminAuthHandler.UpdateLDAPProviderAPI)
-		adminAPI.Delete("/security/auth/ldap/providers/{provider}", adminAuthHandler.DeleteLDAPProviderAPI)
-		adminAPI.Post("/security/auth/ldap/providers/{provider}/test", adminAuthHandler.TestLDAPProviderAPI)
-		adminAPI.Get("/moderation/users/{id}", handler.GetModerationUserAPI)
-		adminAPI.Delete("/moderation/users/{id}", handler.DeleteModerationUserAPI)
-		adminAPI.Get("/security/auth/saml/providers", adminAuthHandler.ListSAMLProvidersAPI)
-		adminAPI.Post("/security/auth/saml/providers", adminAuthHandler.CreateSAMLProviderAPI)
-		adminAPI.Get("/security/auth/saml/providers/{provider}", adminAuthHandler.GetSAMLProviderAPI)
-		adminAPI.Patch("/security/auth/saml/providers/{provider}", adminAuthHandler.UpdateSAMLProviderAPI)
-		adminAPI.Delete("/security/auth/saml/providers/{provider}", adminAuthHandler.DeleteSAMLProvider)
-		adminAPI.Post("/security/auth/saml/providers/{provider}/test", adminAuthHandler.TestSAMLProvider)
-		adminAPI.Get("/security/auth/saml/providers/{provider}/metadata", adminAuthHandler.SAMLProviderMetadataAPI)
-		adminAPI.Post("/security/auth/saml/providers/{provider}/certificate", adminAuthHandler.RegenerateSAMLSPCertificate)
-		adminAPI.Post("/settings/weather", adminWeatherHandler.UpdateWeatherSettings)
-		adminAPI.Post("/notifications", adminNotificationsHandler.UpdateNotificationSettings)
-		adminAPI.Get("/network/geoip", adminGeoIPHandler.GetGeoIPSettingsAPI)
-		adminAPI.Patch("/network/geoip", adminGeoIPHandler.PatchGeoIPSettingsAPI)
-		adminAPI.Post("/network/geoip/update", adminGeoIPHandler.TriggerGeoIPUpdateAPI)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.users.settings", adminUsersHandler.UpdateUserSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.put.api.api.version.server.admin.path.settings.cache", handler.UpdateCacheConfig))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.ratelimit", handler.GetRateLimitConfig))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.security.ratelimit", handler.UpdateRateLimitConfig))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.settings", handler.GetSecuritySettingsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.security.settings", handler.PatchSecuritySettingsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.locked.accounts", handler.ListLockedAccountsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.security.locked.accounts.kind.id", handler.UnlockAccountAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.reports", handler.ListSecurityReportsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.reports.tracking.id", handler.GetSecurityReportAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.security.reports.tracking.id", handler.UpdateSecurityReportAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.policy", handler.GetAdminSecurityPolicyAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.put.api.api.version.server.admin.path.security.policy", handler.PutAdminSecurityPolicyAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.security.policy", handler.DeleteAdminSecurityPolicyAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.auth", adminAuthHandler.GetAuthSettingsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.security.auth", adminAuthHandler.PatchAuthSettingsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.security.auth", adminAuthHandler.UpdateAuthSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.auth.oidc.providers", adminAuthHandler.ListOIDCProvidersAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.security.auth.oidc.providers", adminAuthHandler.CreateOIDCProviderAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.auth.oidc.providers.provider", adminAuthHandler.GetOIDCProviderAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.security.auth.oidc.providers.provider", adminAuthHandler.UpdateOIDCProviderAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.security.auth.oidc.providers.provider", adminAuthHandler.DeleteOIDCProviderAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.security.auth.oidc.providers.provider.test", adminAuthHandler.TestOIDCProviderAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.auth.ldap.providers", adminAuthHandler.ListLDAPProvidersAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.security.auth.ldap.providers", adminAuthHandler.CreateLDAPProviderAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.auth.ldap.providers.provider", adminAuthHandler.GetLDAPProviderAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.security.auth.ldap.providers.provider", adminAuthHandler.UpdateLDAPProviderAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.security.auth.ldap.providers.provider", adminAuthHandler.DeleteLDAPProviderAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.security.auth.ldap.providers.provider.test", adminAuthHandler.TestLDAPProviderAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.moderation.users", wrapRouteHandler(handler.ListModerationUsersAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.moderation.users.id", wrapRouteHandler(handler.GetModerationUserAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.moderation.users.id", wrapRouteHandler(handler.DeleteModerationUserAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.moderation.users.id.disable", wrapRouteHandler(handler.DisableModerationUserAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.moderation.users.id.enable", wrapRouteHandler(handler.EnableModerationUserAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.moderation.users.id.sessions.revoke", wrapRouteHandler(handler.RevokeModerationUserSessionsAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.put.api.api.version.server.admin.path.moderation.users.id.role", wrapRouteHandler(handler.SetModerationUserRoleAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.moderation.users.id.password.reset", wrapRouteHandler(handler.SendModerationUserPasswordResetAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.moderation.users.id.2fa.disable", wrapRouteHandler(handler.DisableModerationUserTOTPAPI, multiUserOnly)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.auth.saml.providers", adminAuthHandler.ListSAMLProvidersAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.security.auth.saml.providers", adminAuthHandler.CreateSAMLProviderAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.auth.saml.providers.provider", adminAuthHandler.GetSAMLProviderAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.security.auth.saml.providers.provider", adminAuthHandler.UpdateSAMLProviderAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.security.auth.saml.providers.provider", adminAuthHandler.DeleteSAMLProvider))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.security.auth.saml.providers.provider.test", adminAuthHandler.TestSAMLProvider))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.auth.saml.providers.provider.metadata", adminAuthHandler.SAMLProviderMetadataAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.security.auth.saml.providers.provider.certificate", adminAuthHandler.RegenerateSAMLSPCertificate))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.settings.weather", adminWeatherHandler.UpdateWeatherSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.network.geoip", adminGeoIPHandler.GetGeoIPSettingsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.network.geoip", adminGeoIPHandler.PatchGeoIPSettingsAPI))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.network.geoip.update", adminGeoIPHandler.TriggerGeoIPUpdateAPI))
 		blocklistsAPI := chi.NewRouter()
 		adminAPI.Mount("/network/blocklists", blocklistsAPI)
-		blocklistsAPI.Get("/", adminBlocklistHandler.Get)
-		blocklistsAPI.Patch("/", adminBlocklistHandler.PatchSettings)
-		blocklistsAPI.Post("/sources", adminBlocklistHandler.CreateSource)
-		blocklistsAPI.Patch("/sources/{id}", adminBlocklistHandler.PatchSource)
-		blocklistsAPI.Delete("/sources/{id}", adminBlocklistHandler.DeleteSource)
-		blocklistsAPI.Post("/update", adminBlocklistHandler.UpdateAll)
-		blocklistsAPI.Post("/update/{id}", adminBlocklistHandler.UpdateSource)
-		blocklistsAPI.Get("/stats", adminBlocklistHandler.Stats)
-		blocklistsAPI.Get("/check/{ip}", adminBlocklistHandler.CheckIP)
-		adminAPI.Get("/security/allowlist", handler.ListAllowlist)
-		adminAPI.Get("/security/blocked-ips", handler.ListIPBlocks)
-		adminAPI.Post("/security/blocked-ips", handler.CreateIPBlock)
-		adminAPI.Post("/security/blocked-ips/bulk", handler.BulkUnblockIPBlocks)
-		adminAPI.Get("/security/blocked-ips/export", handler.ExportIPBlocks)
-		adminAPI.Delete("/security/blocked-ips/expired", handler.PurgeExpiredIPBlocks)
-		adminAPI.Patch("/security/blocked-ips/{ip}", handler.UpdateIPBlock)
-		adminAPI.Get("/security/blocked-ips/{ip}", handler.GetIPBlock)
-		adminAPI.Delete("/security/blocked-ips/{ip}", handler.DeleteIPBlock)
-		adminAPI.Post("/security/allowlist", handler.AddAllowlist)
-		adminAPI.Delete("/security/allowlist/{id}", handler.RemoveAllowlist)
-		adminAPI.Get("/security/allowlist/check/{ip}", handler.CheckAllowlist)
+		blocklistsAPIRegistry := routeRegistry.Subrouter(blocklistsAPI, "/api/{api_version}/server/{admin_path}/network/blocklists", "/network/blocklists")
+		mustAddRoute(blocklistsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.network.blocklists", adminBlocklistHandler.Get))
+		mustAddRoute(blocklistsAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.network.blocklists", adminBlocklistHandler.PatchSettings))
+		mustAddRoute(blocklistsAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.network.blocklists.sources", adminBlocklistHandler.CreateSource))
+		mustAddRoute(blocklistsAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.network.blocklists.sources.id", adminBlocklistHandler.PatchSource))
+		mustAddRoute(blocklistsAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.network.blocklists.sources.id", adminBlocklistHandler.DeleteSource))
+		mustAddRoute(blocklistsAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.network.blocklists.update", adminBlocklistHandler.UpdateAll))
+		mustAddRoute(blocklistsAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.network.blocklists.update.id", adminBlocklistHandler.UpdateSource))
+		mustAddRoute(blocklistsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.network.blocklists.stats", adminBlocklistHandler.Stats))
+		mustAddRoute(blocklistsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.network.blocklists.check.ip", adminBlocklistHandler.CheckIP))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.allowlist", handler.ListAllowlist))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.blocked.ips", handler.ListIPBlocks))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.security.blocked.ips", handler.CreateIPBlock))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.security.blocked.ips.bulk", handler.BulkUnblockIPBlocks))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.blocked.ips.export", handler.ExportIPBlocks))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.security.blocked.ips.expired", handler.PurgeExpiredIPBlocks))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.security.blocked.ips.ip", handler.UpdateIPBlock))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.blocked.ips.ip", handler.GetIPBlock))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.security.blocked.ips.ip", handler.DeleteIPBlock))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.security.allowlist", handler.AddAllowlist))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.security.allowlist.id", handler.RemoveAllowlist))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.allowlist.check.ip", handler.CheckAllowlist))
 
 		// API token management under /server/security/
-		adminAPI.Get("/security/tokens", adminHandler.ListOwnAdminTokens)
-		adminAPI.Delete("/security/tokens/{id}", adminHandler.RevokeOwnAdminToken)
-		adminAPI.Post("/security/tokens/{id}/rotate", adminHandler.RotateOwnAdminToken)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.tokens", adminHandler.ListOwnAdminTokens))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.security.tokens.id", adminHandler.RevokeOwnAdminToken))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.security.tokens.id.rotate", adminHandler.RotateOwnAdminToken))
 
 		// Audit logs under /server/logs/
-		adminAPI.Get("/logs/audit-logs", adminHandler.ListAuditLogs)
-		adminAPI.Delete("/logs/audit-logs", adminHandler.ClearAuditLogs)
-
-		// System stats
-		adminAPI.Get("/stats", adminHandler.GetSystemStats)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.logs.audit.logs", adminHandler.ListAuditLogs))
 
 		// Email settings per spec: /api/{api_version}/{admin_path}/email/
-		adminAPI.Get("/email", func(w http.ResponseWriter, r *http.Request) {
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.email", func(w http.ResponseWriter, r *http.Request) {
 			settingsModel := &model.SettingsModel{Store: database.GetServerStore()}
 			writeJSON(w, http.StatusOK, map[string]interface{}{
 				"enabled":  settingsModel.GetBool("email.enabled", false),
@@ -5078,8 +5459,8 @@ func runServerWithHooks(hooks serverRunHooks) {
 				"port":     settingsModel.GetInt("email.port", 587),
 				"from":     settingsModel.GetString("email.from", ""),
 			})
-		})
-		adminAPI.Patch("/email", func(w http.ResponseWriter, r *http.Request) {
+		}))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.email", func(w http.ResponseWriter, r *http.Request) {
 			var settings map[string]interface{}
 			if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
 				handler.RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", handler.Translate(r, "errors.admin.admins.invalid_request_body"))
@@ -5093,119 +5474,114 @@ func runServerWithHooks(hooks serverRunHooks) {
 				}
 			}
 			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": handler.Translate(r, "success.admin.setup.email_settings_updated")})
-		})
-		adminAPI.Post("/email/test", func(w http.ResponseWriter, r *http.Request) {
+		}))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.email.test", func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]interface{}{
 				"ok":      true,
 				"message": handler.Translate(r, "success.admin.setup.test_email_unavailable"),
 			})
-		})
+		}))
 
 		// Branding per spec: /api/{api_version}/{admin_path}/branding/
-		adminAPI.Get("/branding", adminBrandingHandler.Get)
-		adminAPI.Patch("/branding", adminBrandingHandler.Update)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.branding", adminBrandingHandler.Get))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.branding", adminBrandingHandler.Update))
 
 		// Canonical operator content APIs; the config files are authoritative.
 		contentAPI := handler.AdminContentAPI{}
-		adminAPI.Get("/pages", contentAPI.ListPages)
-		adminAPI.Get("/pages/about", handler.NamedPageHandler("about", "name", contentAPI.GetPage))
-		adminAPI.Patch("/pages/about", handler.NamedPageHandler("about", "name", contentAPI.PatchPage))
-		adminAPI.Get("/pages/contact", handler.NamedPageHandler("contact", "name", contentAPI.GetPage))
-		adminAPI.Patch("/pages/contact", handler.NamedPageHandler("contact", "name", contentAPI.PatchPage))
-		adminAPI.Get("/pages/help", handler.NamedPageHandler("help", "name", contentAPI.GetPage))
-		adminAPI.Patch("/pages/help", handler.NamedPageHandler("help", "name", contentAPI.PatchPage))
-		adminAPI.Get("/pages/privacy", handler.NamedPageHandler("privacy", "name", contentAPI.GetPage))
-		adminAPI.Patch("/pages/privacy", handler.NamedPageHandler("privacy", "name", contentAPI.PatchPage))
-		adminAPI.Get("/pages/terms", handler.NamedPageHandler("terms", "name", contentAPI.GetPage))
-		adminAPI.Patch("/pages/terms", handler.NamedPageHandler("terms", "name", contentAPI.PatchPage))
-		adminAPI.Delete("/pages/{page}", contentAPI.DeletePage)
-		adminAPI.Post("/pages/{page}/preview", contentAPI.PreviewPage)
-		adminAPI.Get("/announcements", contentAPI.GetAnnouncements)
-		adminAPI.Patch("/announcements", contentAPI.PatchAnnouncements)
-		adminAPI.Get("/footer", contentAPI.GetFooter)
-		adminAPI.Patch("/footer", contentAPI.PatchFooter)
-		adminAPI.Get("/privacy", contentAPI.GetPrivacy)
-		adminAPI.Patch("/privacy", contentAPI.PatchPrivacy)
-		adminAPI.Get("/notifications", adminNotificationsHandler.GetNotificationSettings)
-		adminAPI.Patch("/notifications", adminNotificationsHandler.UpdateNotificationSettings)
-		adminAPI.Get("/updates", handler.GetUpdateSettings)
-		adminAPI.Patch("/updates", handler.PatchUpdateSettings)
-		adminAPI.Post("/updates/check", handler.CheckUpdateSettings)
-		adminAPI.Post("/updates/apply", handler.ApplyUpdateSettings)
-		adminAPI.Post("/updates/dismiss", handler.DismissUpdateSettings)
-		adminAPI.Get("/web/well-known", adminWebHandler.GetWellKnown)
-		adminAPI.Patch("/web/well-known", adminWebHandler.PatchWellKnown)
-		adminAPI.Get("/web/well-known/preview/{name}", adminWebHandler.PreviewWellKnown)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.pages", contentAPI.ListPages))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.pages.about", handler.NamedPageHandler("about", "name", contentAPI.GetPage)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.pages.about", handler.NamedPageHandler("about", "name", contentAPI.PatchPage)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.pages.contact", handler.NamedPageHandler("contact", "name", contentAPI.GetPage)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.pages.contact", handler.NamedPageHandler("contact", "name", contentAPI.PatchPage)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.pages.help", handler.NamedPageHandler("help", "name", contentAPI.GetPage)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.pages.help", handler.NamedPageHandler("help", "name", contentAPI.PatchPage)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.pages.privacy", handler.NamedPageHandler("privacy", "name", contentAPI.GetPage)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.pages.privacy", handler.NamedPageHandler("privacy", "name", contentAPI.PatchPage)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.pages.terms", handler.NamedPageHandler("terms", "name", contentAPI.GetPage)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.pages.terms", handler.NamedPageHandler("terms", "name", contentAPI.PatchPage)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.pages.page", contentAPI.DeletePage))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.pages.page.preview", contentAPI.PreviewPage))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.announcements", contentAPI.GetAnnouncements))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.announcements", contentAPI.PatchAnnouncements))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.footer", contentAPI.GetFooter))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.footer", contentAPI.PatchFooter))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.privacy", contentAPI.GetPrivacy))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.privacy", contentAPI.PatchPrivacy))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.notifications", adminNotificationsHandler.GetNotificationSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.notifications", adminNotificationsHandler.UpdateNotificationSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.updates", handler.GetUpdateSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.updates", handler.PatchUpdateSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.updates.check", handler.CheckUpdateSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.updates.apply", handler.ApplyUpdateSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.updates.dismiss", handler.DismissUpdateSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.web.well.known", adminWebHandler.GetWellKnown))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.web.well.known.preview.name", adminWebHandler.PreviewWellKnown))
 
 		// Web settings per spec: /api/{api_version}/{admin_path}/web/
-		adminAPI.Get("/web", func(w http.ResponseWriter, r *http.Request) {
-			settingsModel := &model.SettingsModel{Store: database.GetServerStore()}
-			writeJSON(w, http.StatusOK, map[string]interface{}{
-				"robots_txt":   settingsModel.GetBool("web.robots_enabled", true),
-				"security_txt": settingsModel.GetBool("web.security_enabled", true),
-			})
-		})
-		adminAPI.Patch("/web", func(w http.ResponseWriter, r *http.Request) {
-			var settings map[string]interface{}
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.web", adminWebSettingsAPIHandler(cfg, adminWebHandler)))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.web", func(w http.ResponseWriter, r *http.Request) {
+			var settings serverroute.AdminWebSettingsPatchRequest
 			if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
 				handler.RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", handler.Translate(r, "errors.admin.admins.invalid_request_body"))
 				return
 			}
 			settingsModel := &model.SettingsModel{Store: database.GetServerStore()}
-			for key, value := range settings {
-				if err := settingsModel.SetSetting("web."+key, fmt.Sprintf("%v", value), "string"); err != nil {
-					handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.core.failed_to_update_setting"), map[string]interface{}{"setting": key})
+			updates := []struct {
+				key   string
+				value *bool
+			}{
+				{key: "robots_enabled", value: settings.RobotsTxt},
+				{key: "security_enabled", value: settings.SecurityTxt},
+			}
+			for _, update := range updates {
+				if update.value == nil {
+					continue
+				}
+				if err := settingsModel.SetSetting("web."+update.key, fmt.Sprintf("%t", *update.value), "bool"); err != nil {
+					handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.core.failed_to_update_setting"), map[string]interface{}{"setting": update.key})
 					return
 				}
 			}
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": handler.Translate(r, "success.admin.setup.web_settings_updated")})
-		})
+			handler.RespondSuccessData(w, r, serverroute.MessageResponse{Message: handler.Translate(r, "success.admin.setup.web_settings_updated")})
+		}))
 
 		// Admin status and health endpoints
 		adminServerStatusHandler := handler.AdminServerStatus(db, port, httpsPort, sslManager)
-		adminAPI.Get("/status", adminServerStatusHandler)
-		adminAPI.Get("/status/health", adminServerStatusHandler)
+		adminServerStatsHandler := handler.AdminServerStats(db)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.status", adminServerStatusHandler))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.status.health", adminServerStatusHandler))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.stats", adminServerStatsHandler))
 
-		// Server restart per spec: POST /server/restart
-		adminAPI.Post("/restart", func(w http.ResponseWriter, r *http.Request) {
-			handler.RespondSuccess(w, r, handler.Translate(r, "success.admin.setup.restart_initiated"))
-			// Signal after the response is written; the signal loop runs the graceful shutdown
-			select {
-			case restartRequested <- struct{}{}:
-			default:
-			}
-		})
+		// Restart confirmation is validated before the graceful shutdown is signalled.
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.restart", handler.RestartServerAPI))
 
 		// Scheduler per spec: /api/{api_version}/{admin_path}/scheduler/
-		// AI.md PART 11 "Operator Token": masked view and regenerate (password re-prompt, audit event)
-		adminAPI.Get("/security/operator-token", operatorTokenHandler.GetOperatorToken)
-		adminAPI.Post("/security/operator-token", operatorTokenHandler.RegenerateOperatorToken)
-		adminAPI.Get("/security/encryption", encryptionKeyHandler.GetEncryptionKey)
-		adminAPI.Post("/security/encryption", encryptionKeyHandler.RotateEncryptionKey)
+		// Operator-token rotation is an admin-panel-only action and never returns through an API.
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.security.encryption", encryptionKeyHandler.GetEncryptionKey))
 
-		adminAPI.Get("/scheduler", schedulerHandler.GetAllTasks)
-		adminAPI.Get("/scheduler/{id}", schedulerHandler.GetTask)
-		adminAPI.Get("/scheduler/{id}/history", schedulerHandler.GetTaskHistory)
-		adminAPI.Patch("/scheduler/{id}", schedulerHandler.UpdateTask)
-		adminAPI.Post("/scheduler/{id}/run", schedulerHandler.TriggerTask)
-		adminAPI.Post("/scheduler/{id}/enable", schedulerHandler.EnableTask)
-		adminAPI.Post("/scheduler/{id}/disable", schedulerHandler.DisableTask)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.scheduler", schedulerHandler.GetAllTasks))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.scheduler.id", schedulerHandler.GetTask))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.scheduler.id.history", schedulerHandler.GetTaskHistory))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.scheduler.id", schedulerHandler.UpdateTask))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.scheduler.id.run", schedulerHandler.TriggerTask))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.scheduler.id.enable", schedulerHandler.EnableTask))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.scheduler.id.disable", schedulerHandler.DisableTask))
 
 		// Notification channel management under /server/{admin_path}/notifications/channels/
-		adminAPI.Get("/notifications/channels", channelHandler.ListChannels)
-		adminAPI.Get("/notifications/channels/definitions", channelHandler.GetChannelDefinitions)
-		adminAPI.Get("/notifications/channels/queue/stats", channelHandler.GetQueueStats)
-		adminAPI.Get("/notifications/channels/history", channelHandler.GetNotificationHistory)
-		adminAPI.Post("/notifications/channels/initialize", channelHandler.InitializeChannels)
-		adminAPI.Get("/notifications/channels/{type}", channelHandler.GetChannel)
-		adminAPI.Put("/notifications/channels/{type}", channelHandler.UpdateChannel)
-		adminAPI.Post("/notifications/channels/{type}/enable", channelHandler.EnableChannel)
-		adminAPI.Post("/notifications/channels/{type}/disable", channelHandler.DisableChannel)
-		adminAPI.Post("/notifications/channels/{type}/test", channelHandler.TestChannel)
-		adminAPI.Get("/notifications/channels/{type}/stats", channelHandler.GetChannelStats)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.notifications.channels", channelHandler.ListChannels))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.notifications.channels.definitions", channelHandler.GetChannelDefinitions))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.notifications.channels.queue.stats", channelHandler.GetQueueStats))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.notifications.channels.history", channelHandler.GetNotificationHistory))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.notifications.channels.initialize", channelHandler.InitializeChannels))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.notifications.channels.type", channelHandler.GetChannel))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.put.api.api.version.server.admin.path.notifications.channels.type", channelHandler.UpdateChannel))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.notifications.channels.type.enable", channelHandler.EnableChannel))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.notifications.channels.type.disable", channelHandler.DisableChannel))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.notifications.channels.type.test", channelHandler.TestChannel))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.notifications.channels.type.stats", channelHandler.GetChannelStats))
 
 		// Admin profile per spec: /api/{api_version}/{admin_path}/profile/
-		adminSelfAPI.Get("/profile", func(w http.ResponseWriter, r *http.Request) {
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admin.username.profile", func(w http.ResponseWriter, r *http.Request) {
 			admin, ok := getCurrentAdmin(w, r)
 			if !ok {
 				return
@@ -5215,20 +5591,26 @@ func runServerWithHooks(hooks serverRunHooks) {
 			profile.PasswordHash = ""
 			profile.APITokenPrefix = ""
 
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "profile": profile})
-		})
-		adminSelfAPI.Patch("/profile", adminEmailProfileHandler.UpdateAPI)
-		adminSelfAPI.Post("/profile/password", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, serverroute.AdminProfileResponse{
+				OK: true,
+				Profile: serverroute.AdminProfileData{
+					ID: profile.ID, Username: profile.Username, Email: profile.Email,
+					EmailVerified: profile.EmailVerified, NotificationEmail: profile.NotificationEmail,
+					NotificationEmailVerified: profile.NotificationEmailVerified,
+					IsSuperAdmin:              profile.IsSuperAdmin, IsActive: profile.IsActive,
+					CreatedAt: profile.CreatedAt, UpdatedAt: profile.UpdatedAt,
+					LastLoginAt: profile.LastLoginAt, PersonalPGPPublicKey: profile.PersonalPGPPublicKey,
+				},
+			})
+		}))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.admin.username.profile", adminEmailProfileHandler.UpdateAPI))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.profile.password", func(w http.ResponseWriter, r *http.Request) {
 			admin, ok := getCurrentAdmin(w, r)
 			if !ok {
 				return
 			}
 
-			var req struct {
-				CurrentPassword string `json:"current_password"`
-				NewPassword     string `json:"new_password"`
-				ConfirmPassword string `json:"confirm_password"`
-			}
+			var req serverroute.AdminProfilePasswordRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				handler.RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", handler.Translate(r, "errors.admin.admins.invalid_request_body"))
 				return
@@ -5236,11 +5618,6 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 			if req.CurrentPassword == "" {
 				handler.RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", handler.Translate(r, "errors.admin.core.value_is_required"))
-				return
-			}
-
-			if req.NewPassword != req.ConfirmPassword {
-				handler.RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", handler.Translate(r, "errors.admin.admins.passwords_do_not_match"))
 				return
 			}
 
@@ -5265,17 +5642,26 @@ func runServerWithHooks(hooks serverRunHooks) {
 				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_update_password"))
 				return
 			}
+			if err := handler.RevokeOtherAdminSessions(r, admin.ID); err != nil {
+				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_update_password"))
+				return
+			}
+			if err := handler.RecordAdminPasswordChange(r, admin.ID); err != nil {
+				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_update_password"))
+				return
+			}
 
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": handler.Translate(r, "success.auth.password_changed")})
-		})
-		adminSelfAPI.Get("/profile/token", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admin.username.profile.token", func(w http.ResponseWriter, r *http.Request) {
 			admin, ok := getCurrentAdmin(w, r)
 			if !ok {
 				return
 			}
 			var id int64
 			var prefix, scope string
-			var createdAt, expiresAt interface{}
+			var createdAt string
+			var expiresAt sql.NullString
 			err := database.QueryRowContext(r.Context(), adminAccountsDB, database.TimeoutSimpleSelect, `
 				SELECT id, token_prefix, scope, created_at, expires_at
 				FROM tokens WHERE owner_type = 'admin' AND owner_id = ? AND name = 'profile'
@@ -5284,17 +5670,21 @@ func runServerWithHooks(hooks serverRunHooks) {
 				handler.RespondError(w, r, http.StatusNotFound, "NOT_FOUND", handler.Translate(r, "errors.admin.admins.token_not_found"))
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "data": map[string]interface{}{"id": id, "name": "profile", "token_prefix": prefix, "scope": scope, "created_at": createdAt, "expires_at": expiresAt}})
-		})
-		adminSelfAPI.Post("/profile/token", func(w http.ResponseWriter, r *http.Request) {
+			var expiry *string
+			if expiresAt.Valid {
+				expiry = &expiresAt.String
+			}
+			writeJSON(w, http.StatusOK, serverroute.AdminProfileTokenResponse{
+				OK:   true,
+				Data: serverroute.AdminProfileTokenMetadata{ID: id, Name: "profile", TokenPrefix: prefix, Scope: scope, CreatedAt: createdAt, ExpiresAt: expiry},
+			})
+		}))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.profile.token", func(w http.ResponseWriter, r *http.Request) {
 			admin, ok := getCurrentAdmin(w, r)
 			if !ok {
 				return
 			}
-			var req struct {
-				CurrentPassword string `json:"current_password"`
-				TOTPCode        string `json:"totp_code"`
-			}
+			var req serverroute.AdminProfileTokenCreateRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				handler.RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", handler.Translate(r, "errors.admin.admins.invalid_request_body"))
 				return
@@ -5303,15 +5693,8 @@ func runServerWithHooks(hooks serverRunHooks) {
 				handler.RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", handler.Translate(r, "errors.admin.core.value_is_required"))
 				return
 			}
-			if err := verifyAdminProfileTokenProof(adminAccountsDB, admin.ID, req.CurrentPassword, req.TOTPCode); err != nil {
-				switch {
-				case errors.Is(err, errAdminProfileTokenPassword):
-					handler.RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", handler.Translate(r, "errors.admin.admins.current_password_is_incorrect"))
-				case errors.Is(err, errAdminProfileTokenTOTP):
-					handler.RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", handler.Translate(r, "errors.admin.totp.code_invalid"))
-				default:
-					handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_verify_password"))
-				}
+			if err := handler.VerifyAdminCredentialProof(r, adminAccountsDB, admin, req.CurrentPassword, req.TOTPCode, req.ChallengeID, req.Credential); err != nil {
+				handler.RespondError(w, r, http.StatusUnauthorized, "REAUTHENTICATION_REQUIRED", handler.Translate(r, "errors.admin.admins.failed_to_verify_password"))
 				return
 			}
 			newToken, tokenID, created, err := adminModel.CreateOrRotateProfileAPIToken(admin.ID)
@@ -5325,9 +5708,12 @@ func runServerWithHooks(hooks serverRunHooks) {
 			}
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Referrer-Policy", "no-referrer")
-			writeJSON(w, status, map[string]interface{}{"ok": true, "data": map[string]interface{}{"id": tokenID, "token": newToken}})
-		})
-		adminSelfAPI.Get("/profile/sessions", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, status, serverroute.AdminProfileTokenCreateResponse{
+				OK:   true,
+				Data: serverroute.AdminProfileTokenCreateData{ID: tokenID, Token: newToken},
+			})
+		}))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admin.username.profile.sessions", func(w http.ResponseWriter, r *http.Request) {
 			admin, ok := getCurrentAdmin(w, r)
 			if !ok {
 				return
@@ -5340,9 +5726,17 @@ func runServerWithHooks(hooks serverRunHooks) {
 				return
 			}
 
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "sessions": sessions})
-		})
-		adminSelfAPI.Post("/profile/sessions/logout-all", func(w http.ResponseWriter, r *http.Request) {
+			responseSessions := make([]serverroute.AdminProfileSession, 0, len(sessions))
+			for _, session := range sessions {
+				responseSessions = append(responseSessions, serverroute.AdminProfileSession{
+					ID: session.ID, AdminID: session.AdminID, IPAddress: session.IPAddress,
+					UserAgent: session.UserAgent, CreatedAt: session.CreatedAt,
+					ExpiresAt: session.ExpiresAt, LastUsedAt: session.LastUsedAt, Source: session.Source,
+				})
+			}
+			writeJSON(w, http.StatusOK, serverroute.AdminProfileSessionsResponse{OK: true, Sessions: responseSessions})
+		}))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.profile.sessions.logout.all", func(w http.ResponseWriter, r *http.Request) {
 			admin, ok := getCurrentAdmin(w, r)
 			if !ok {
 				return
@@ -5356,508 +5750,260 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 			http.SetCookie(w, middleware.ClearSessionCookie(r, middleware.SessionAccountAdmin))
 
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": handler.Translate(r, "success.auth.logout_all_sessions")})
-		})
-		adminSelfAPI.Get("/preferences", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, serverroute.AdminProfileMessageResponse{OK: true, Message: handler.Translate(r, "success.auth.logout_all_sessions")})
+		}))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admin.username.preferences", func(w http.ResponseWriter, r *http.Request) {
 			admin, ok := getCurrentAdmin(w, r)
 			if !ok {
 				return
 			}
 
-			prefs, err := loadAdminPreferences(admin.ID)
+			prefs, err := loadAdminAppearancePreferences(adminAccountsDB, admin.ID)
 			if err != nil {
 				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_fetch_preferences"))
 				return
 			}
 
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "preferences": prefs})
-		})
-		adminSelfAPI.Patch("/preferences", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, serverroute.AdminAppearancePreferencesResponse{OK: true, Preferences: prefs})
+		}))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.admin.username.preferences", func(w http.ResponseWriter, r *http.Request) {
 			admin, ok := getCurrentAdmin(w, r)
 			if !ok {
 				return
 			}
 
-			currentPrefs, err := loadAdminPreferences(admin.ID)
-			if err != nil {
-				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_fetch_preferences"))
-				return
-			}
-
-			var req struct {
-				Theme                *string `json:"theme"`
-				Language             *string `json:"language"`
-				Timezone             *string `json:"timezone"`
-				NotificationsEnabled *bool   `json:"notifications_enabled"`
-				EmailNotifications   *bool   `json:"email_notifications"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			var req serverroute.AdminAppearancePreferencesPatch
+			decoder := json.NewDecoder(r.Body)
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&req); err != nil {
 				handler.RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", handler.Translate(r, "errors.admin.admins.invalid_request_body"))
 				return
 			}
-
-			theme := currentPrefs.Theme
-			language := currentPrefs.Language
-			timezone := currentPrefs.Timezone
-			notificationsEnabled := currentPrefs.NotificationsEnabled
-			emailNotifications := currentPrefs.EmailNotifications
-
-			if req.Theme != nil {
-				switch *req.Theme {
-				case "auto", "light", "dark":
-					theme = *req.Theme
-				default:
-					handler.RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", handler.Translate(r, "errors.admin.admins.invalid_theme"))
-					return
-				}
-			}
-
-			if req.Language != nil {
-				language = strings.TrimSpace(*req.Language)
-				if language == "" {
-					handler.RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", handler.Translate(r, "errors.admin.admins.language_required"))
-					return
-				}
-			}
-
-			if req.Timezone != nil {
-				timezone = strings.TrimSpace(*req.Timezone)
-				if timezone == "" {
-					handler.RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", handler.Translate(r, "errors.admin.admins.timezone_required"))
-					return
-				}
-			}
-
-			if req.NotificationsEnabled != nil {
-				notificationsEnabled = *req.NotificationsEnabled
-			}
-
-			if req.EmailNotifications != nil {
-				emailNotifications = *req.EmailNotifications
-			}
-
-			updatedJSON, err := json.Marshal(model.AdminPreferences{
-				AdminID:              admin.ID,
-				Theme:                theme,
-				Language:             language,
-				Timezone:             timezone,
-				NotificationsEnabled: notificationsEnabled,
-				EmailNotifications:   emailNotifications,
-			})
+			updatedPrefs, err := updateAdminAppearancePreferences(adminAccountsDB, admin.ID, req)
 			if err != nil {
+				if errors.Is(err, errInvalidAdminAppearancePreferences) {
+					handler.RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", handler.Translate(r, "errors.admin.admins.invalid_request_body"))
+					return
+				}
 				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_update_preferences"))
 				return
 			}
-
-			// updated_at is bound as canonical UTC text so this writer agrees with the
-			// INSERT above and with every reader of the column.
-			if _, err := database.ExecContext(context.Background(), adminAccountsDB, database.TimeoutWrite, `
-				UPDATE admin_preferences
-				SET preferences = ?, updated_at = ?
-				WHERE admin_id = ?
-			`, string(updatedJSON), dbtime.FormatSQLTimestamp(time.Now()), admin.ID); err != nil {
-				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_update_preferences"))
-				return
-			}
-
-			updatedPrefs, err := loadAdminPreferences(admin.ID)
-			if err != nil {
-				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_fetch_preferences"))
-				return
-			}
-
-			writeJSON(w, http.StatusOK, map[string]interface{}{
-				"ok":          true,
-				"message":     handler.Translate(r, "success.auth.preferences_updated"),
-				"preferences": updatedPrefs,
+			writeJSON(w, http.StatusOK, serverroute.AdminAppearancePreferencesUpdateResponse{
+				OK: true, Message: handler.Translate(r, "success.auth.preferences_updated"), Preferences: updatedPrefs,
 			})
-		})
+		}))
 
-		// Admin passkeys per AI.md PART 17 line 28674-28683
+		// Admin passkeys per AI.md requirements
 		// /api/{api_version}/{admin_path}/profile/security/passkeys
-		adminSelfAPI.Get("/profile/security", adminPasskeyHandler.SecurityStatus)
-		adminSelfAPI.Get("/profile/security/sessions", handler.ListAdminSecuritySessions)
-		adminSelfAPI.Delete("/profile/security/sessions/{id}", handler.RevokeAdminSecuritySession)
-		adminSelfAPI.Post("/profile/security/passkey/setup", adminPasskeyHandler.SetupPasskey)
-		adminSelfAPI.Post("/profile/security/passkey/register", adminPasskeyHandler.RegisterPasskey)
-		adminSelfAPI.Patch("/profile/security/passkey/{id}", adminPasskeyHandler.RenamePasskey)
-		adminSelfAPI.Delete("/profile/security/passkey/{id}", adminPasskeyHandler.DeletePasskey)
-		adminSelfAPI.Post("/profile/security/recovery-keys/ack", adminPasskeyHandler.AcknowledgeRecoveryKeys)
-		adminSelfAPI.Get("/profile/security/totp", adminTOTPHandler.Status)
-		adminSelfAPI.Post("/profile/security/totp/setup", adminTOTPHandler.SetupTOTP)
-		adminSelfAPI.Post("/profile/security/totp/verify", adminTOTPHandler.VerifyTOTP)
-		adminSelfAPI.Post("/profile/security/totp/recovery-keys", adminTOTPHandler.RegenerateRecoveryKeys)
-		adminSelfAPI.Post("/profile/security/totp/disable", adminTOTPHandler.DisableTOTP)
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admin.username.profile.security", adminPasskeyHandler.SecurityStatus))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admin.username.profile.security.sessions", handler.ListAdminSecuritySessions))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.admin.username.profile.security.sessions.id", handler.RevokeAdminSecuritySession))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.profile.security.passkey.setup", adminPasskeyHandler.SetupPasskey))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.profile.security.passkey.register", adminPasskeyHandler.RegisterPasskey))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.admin.username.profile.security.passkey.id", adminPasskeyHandler.RenamePasskey))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.admin.username.profile.security.passkey.id", adminPasskeyHandler.DeletePasskey))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.profile.security.recovery.keys.ack", adminPasskeyHandler.AcknowledgeRecoveryKeys))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.profile.security.reauthenticate.passkey.challenge", adminPasskeyHandler.BeginReauthenticationChallenge))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admin.username.profile.security.totp", adminTOTPHandler.Status))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.profile.security.totp.setup", adminTOTPHandler.SetupTOTP))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.profile.security.totp.verify", adminTOTPHandler.VerifyTOTP))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.profile.security.totp.recovery.keys", adminTOTPHandler.RegenerateRecoveryKeys))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.profile.security.totp.disable", adminTOTPHandler.DisableTOTP))
 
 		// Server Admin Privacy permits only an aggregate count and actions that
 		// target a username the caller already knows.
-		adminAPI.Get("/admins/count", func(w http.ResponseWriter, r *http.Request) {
-			count, err := adminModel.GetCount()
-			if err != nil {
-				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_count_admins"))
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "count": count})
-		})
-		adminIDForUsername := func(w http.ResponseWriter, r *http.Request) (int64, bool) {
-			username := strings.TrimSpace(chi.URLParam(r, "username"))
-			if err := util.ValidateAdminUsername(username); err != nil {
-				handler.RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", handler.Translate(r, "errors.admin.admins.invalid_username"))
-				return 0, false
-			}
-			var id int64
-			err := database.QueryRowContext(r.Context(), adminAccountsDB, database.TimeoutSimpleSelect,
-				`SELECT id FROM admins WHERE username = ?`, username).Scan(&id)
-			if err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					handler.RespondError(w, r, http.StatusNotFound, "NOT_FOUND", handler.Translate(r, "errors.admin.admins.invalid_admin_id"))
-				} else {
-					handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_fetch_admins"))
-				}
-				return 0, false
-			}
-			return id, true
-		}
-		adminAPI.Delete("/admins/{username}", func(w http.ResponseWriter, r *http.Request) {
-			admin, ok := getCurrentAdmin(w, r)
-			if !ok {
-				return
-			}
-
-			if !admin.IsSuperAdmin {
-				handler.RespondError(w, r, http.StatusForbidden, "FORBIDDEN", handler.Translate(r, "errors.admin.admins.cannot_delete_your_own_account"))
-				return
-			}
-
-			id, ok := adminIDForUsername(w, r)
-			if !ok {
-				return
-			}
-
-			if id == admin.ID {
-				handler.RespondError(w, r, http.StatusBadRequest, "FORBIDDEN", handler.Translate(r, "errors.admin.admins.cannot_delete_your_own_account"))
-				return
-			}
-
-			if id == 1 {
-				handler.RespondError(w, r, http.StatusBadRequest, "FORBIDDEN", handler.Translate(r, "errors.admin.admins.cannot_delete_your_own_account"))
-				return
-			}
-
-			if err := adminModel.DeleteAdminAccount(id); err != nil {
-				handler.RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", handler.Translate(r, "errors.admin.admins.failed_to_delete_admin"))
-				return
-			}
-
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": handler.Translate(r, "success.admin.core.admin_deleted")})
-		})
-		adminAPI.Post("/admins/{username}/disable", func(w http.ResponseWriter, r *http.Request) {
-			admin, ok := getCurrentAdmin(w, r)
-			if !ok {
-				return
-			}
-
-			if !admin.IsSuperAdmin {
-				handler.RespondError(w, r, http.StatusForbidden, "FORBIDDEN", handler.Translate(r, "errors.admin.admins.cannot_delete_your_own_account"))
-				return
-			}
-
-			id, ok := adminIDForUsername(w, r)
-			if !ok {
-				return
-			}
-
-			if id == admin.ID {
-				handler.RespondError(w, r, http.StatusBadRequest, "FORBIDDEN", handler.Translate(r, "errors.admin.admins.cannot_delete_your_own_account"))
-				return
-			}
-
-			if id == 1 {
-				handler.RespondError(w, r, http.StatusBadRequest, "FORBIDDEN", handler.Translate(r, "errors.admin.admins.cannot_delete_your_own_account"))
-				return
-			}
-
-			targetAdmin, err := adminModel.GetByID(id)
-			if err != nil {
-				handler.RespondError(w, r, http.StatusNotFound, "NOT_FOUND", handler.Translate(r, "errors.admin.admins.invalid_admin_id"))
-				return
-			}
-
-			if targetAdmin.IsSuperAdmin {
-				otherSuperAdmins, err := countOtherActiveSuperAdmins(id)
-				if err != nil {
-					handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_count_admins"))
-					return
-				}
-				if otherSuperAdmins == 0 {
-					handler.RespondError(w, r, http.StatusBadRequest, "FORBIDDEN", handler.Translate(r, "errors.admin.admins.cannot_delete_your_own_account"))
-					return
-				}
-			}
-
-			if err := adminModel.UpdateAdminAccount(id, targetAdmin.Username, targetAdmin.Email, targetAdmin.IsSuperAdmin, false); err != nil {
-				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_update_admin"))
-				return
-			}
-
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": handler.Translate(r, "success.admin.core.admin_disabled")})
-		})
-		adminAPI.Post("/admins/{username}/enable", func(w http.ResponseWriter, r *http.Request) {
-			admin, ok := getCurrentAdmin(w, r)
-			if !ok {
-				return
-			}
-
-			if !admin.IsSuperAdmin {
-				handler.RespondError(w, r, http.StatusForbidden, "FORBIDDEN", handler.Translate(r, "errors.admin.admins.cannot_delete_your_own_account"))
-				return
-			}
-
-			id, ok := adminIDForUsername(w, r)
-			if !ok {
-				return
-			}
-
-			targetAdmin, err := adminModel.GetByID(id)
-			if err != nil {
-				handler.RespondError(w, r, http.StatusNotFound, "NOT_FOUND", handler.Translate(r, "errors.admin.admins.invalid_admin_id"))
-				return
-			}
-
-			if err := adminModel.UpdateAdminAccount(id, targetAdmin.Username, targetAdmin.Email, targetAdmin.IsSuperAdmin, true); err != nil {
-				handler.RespondError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", handler.Translate(r, "errors.admin.admins.failed_to_update_admin"))
-				return
-			}
-
-			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": handler.Translate(r, "success.admin.core.admin_enabled")})
-		})
-		adminAPI.Post("/admins/invite", func(w http.ResponseWriter, r *http.Request) {
-			admin, ok := getCurrentAdmin(w, r)
-			if !ok {
-				return
-			}
-
-			var req struct {
-				Email     string `json:"email"`
-				ExpiresIn string `json:"expires_in"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				handler.RespondError(w, r, http.StatusBadRequest, "BAD_REQUEST", handler.Translate(r, "errors.admin.admins.invalid_request_body"))
-				return
-			}
-
-			invite, expiresIn, err := adminInviteService.CreateInviteWithBaseURL(req.Email, int(admin.ID), req.ExpiresIn, util.BuildURL(r, ""))
-			if err != nil {
-				handler.RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", handler.Translate(r, "errors.admin.admins.failed_to_create_invite"))
-				return
-			}
-
-			writeJSON(w, http.StatusOK, map[string]interface{}{
-				"ok":         true,
-				"message":    handler.Translate(r, "success.admin.core.admin_invite_created"),
-				"token":      invite.Token,
-				"email":      invite.InvitedEmail,
-				"expires_at": invite.ExpiresAt,
-				"expires_in": expiresIn,
-				"invite_url": buildInviteURL(r, invite.Token),
-			})
-		})
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admins.count", adminManagementHandler.GetAdminCount))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.admins.username", adminManagementHandler.DeleteAdminByUsername))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admins.username.disable", adminManagementHandler.DisableAdminByUsername))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admins.username.enable", adminManagementHandler.EnableAdminByUsername))
 		adminInvitesAPI := handler.NewAdminInvitesAPIHandler()
-		adminAPI.Get("/admins/invites", adminInvitesAPI.List)
-		adminAPI.Delete("/admins/invites/{id}", adminInvitesAPI.Revoke)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admins.invites", adminInvitesAPI.List))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admins.invite", adminInvitesAPI.Create))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.admins.invites.id", adminInvitesAPI.Revoke))
 
 		// WebUI Notification API routes - Admin (root-level since notifications is a root admin path)
-		adminSelfAPI.Get("/notifications", notificationAPIHandler.GetAdminNotifications)
-		adminSelfAPI.Get("/notifications/ws", notificationAPIHandler.HandleWebSocketConnection)
-		adminSelfAPI.Get("/notifications/unread", notificationAPIHandler.GetAdminUnreadNotifications)
-		adminSelfAPI.Get("/notifications/count", notificationAPIHandler.GetAdminUnreadCount)
-		adminSelfAPI.Get("/notifications/stats", notificationAPIHandler.GetAdminStats)
-		adminSelfAPI.Patch("/notifications/{id}/read", notificationAPIHandler.MarkAdminNotificationRead)
-		adminSelfAPI.Patch("/notifications/read", notificationAPIHandler.MarkAllAdminNotificationsRead)
-		adminSelfAPI.Patch("/notifications/{id}/dismiss", notificationAPIHandler.DismissAdminNotification)
-		adminSelfAPI.Delete("/notifications/{id}", notificationAPIHandler.DeleteAdminNotification)
-		adminSelfAPI.Delete("/notifications", notificationAPIHandler.ClearAdminNotificationsAPI)
-		adminSelfAPI.Post("/notifications/read-all", notificationAPIHandler.MarkAllAdminNotificationsRead)
-		adminSelfAPI.Post("/notifications/{notification_id}/read", notificationAPIHandler.MarkAdminNotificationRead)
-		adminSelfAPI.Get("/notifications/preferences", notificationAPIHandler.GetAdminPreferences)
-		adminSelfAPI.Patch("/notifications/preferences", notificationAPIHandler.UpdateAdminPreferences)
-		adminSelfAPI.Post("/notifications/send", notificationAPIHandler.SendTestNotification)
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admin.username.notifications", notificationAPIHandler.GetAdminNotifications))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admin.username.notifications.ws", notificationAPIHandler.HandleWebSocketConnection))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admin.username.notifications.unread", notificationAPIHandler.GetAdminUnreadNotifications))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admin.username.notifications.count", notificationAPIHandler.GetAdminUnreadCount))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admin.username.notifications.stats", notificationAPIHandler.GetAdminStats))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.admin.username.notifications.id.read", notificationAPIHandler.MarkAdminNotificationRead))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.admin.username.notifications.read", notificationAPIHandler.MarkAllAdminNotificationsRead))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.admin.username.notifications.id.dismiss", notificationAPIHandler.DismissAdminNotification))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.admin.username.notifications.id", notificationAPIHandler.DeleteAdminNotification))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.admin.username.notifications", notificationAPIHandler.ClearAdminNotificationsAPI))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.notifications.read.all", notificationAPIHandler.MarkAllAdminNotificationsRead))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.notifications.notification.id.read", notificationAPIHandler.MarkAdminNotificationRead))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.admin.username.notifications.preferences", notificationAPIHandler.GetAdminPreferences))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.admin.username.notifications.preferences", notificationAPIHandler.UpdateAdminPreferences))
+		mustAddRoute(adminSelfAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.admin.username.notifications.send", notificationAPIHandler.SendTestNotification))
 
 		// SMTP provider management under /server/
-		adminAPI.Get("/email/smtp/providers", channelHandler.ListSMTPProviders)
-		adminAPI.Post("/email/smtp/autodetect", channelHandler.AutoDetectSMTP)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.email.smtp.providers", channelHandler.ListSMTPProviders))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.email.smtp.autodetect", channelHandler.AutoDetectSMTP))
 
 		// Admin panel settings endpoints under /server/
-		adminAPI.Put("/settings/web", handler.SaveWebSettings)
-		adminAPI.Put("/settings/security", handler.SaveSecuritySettings)
-		adminAPI.Put("/settings/database", handler.SaveDatabaseSettings)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.put.api.api.version.server.admin.path.settings.web", handler.SaveWebSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.put.api.api.version.server.admin.path.settings.security", handler.SaveSecuritySettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.put.api.api.version.server.admin.path.settings.database", handler.SaveDatabaseSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.settings.database.test", handler.TestDatabaseSettings))
 
 		// Database management endpoints under /server/
-		adminAPI.Post("/database/test", handler.TestDatabaseConnection)
-		adminAPI.Post("/database/test-config", handler.TestDatabaseConfigConnection)
-		adminAPI.Post("/database/optimize", handler.OptimizeDatabase)
-		adminAPI.Post("/database/vacuum", func(w http.ResponseWriter, r *http.Request) {
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.database.optimize", handler.OptimizeDatabase))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.database.vacuum", func(w http.ResponseWriter, r *http.Request) {
 			ctx := reqctx.SetValue(r.Context(), "maintenance_scheduler", taskScheduler)
 			handler.VacuumDatabase(w, r.WithContext(ctx))
-		})
-		adminAPI.Post("/settings/cache/clear", handler.ClearCache)
+		}))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.settings.cache.clear", handler.ClearCache))
 
 		// Backup management per spec: /api/{api_version}/{admin_path}/backup/
-		adminAPI.Get("/backup", handler.ListBackups)
-		adminAPI.Post("/backup", handler.CreateBackup)
-		adminAPI.Get("/backup/stats", handler.BackupStats)
-		adminAPI.Get("/backup/settings", handler.GetBackupSettings)
-		adminAPI.Patch("/backup/settings", func(w http.ResponseWriter, r *http.Request) {
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.backup", handler.ListBackups))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.backup", handler.CreateBackup))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.backup.settings", handler.GetBackupSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.backup.schedule", handler.GetBackupSchedule))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.backup.schedule", handler.SaveBackupSchedule))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.backup.stats", handler.BackupStats))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.backup.settings", func(w http.ResponseWriter, r *http.Request) {
 			ctx := reqctx.SetValue(r.Context(), "scheduler", taskScheduler)
 			handler.PatchBackupSettings(w, r.WithContext(ctx))
-		})
-		adminAPI.Post("/backup/test", handler.TestBackup)
-		adminAPI.Get("/backup/schedule", handler.GetBackupSchedule)
-		adminAPI.Post("/backup/schedule", handler.SaveBackupSchedule)
-		adminAPI.Post("/backup/restore", handler.RestoreBackup)
+		}))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.backup.test", handler.TestBackup))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.backup.restore", handler.RestoreBackup))
 		// The param is named :filename because that is the value the handlers
 		// validate and resolve against the backup directory - a backup has no
 		// identifier other than its file name.
-		adminAPI.Get("/backup/{id}/download", handler.DownloadBackup)
-		adminAPI.Get("/backup/{id}", handler.GetBackupDetails)
-		adminAPI.Delete("/backup/{id}", handler.DeleteBackupByID)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.backup.id.download", handler.DownloadBackup))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.backup.id", handler.GetBackupDetails))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.backup.id", handler.DeleteBackupByID))
 
 		// Template management under /server/
-		adminAPI.Get("/notifications/templates", templateHandler.ListTemplates)
-		adminAPI.Get("/notifications/templates/variables", templateHandler.GetTemplateVariables)
-		adminAPI.Post("/notifications/templates/preview", templateHandler.PreviewTemplate)
-		adminAPI.Post("/notifications/templates/initialize", templateHandler.InitializeDefaults)
-		adminAPI.Get("/notifications/templates/{id}", templateHandler.GetTemplate)
-		adminAPI.Post("/notifications/templates", templateHandler.CreateTemplate)
-		adminAPI.Put("/notifications/templates/{id}", templateHandler.UpdateTemplate)
-		adminAPI.Delete("/notifications/templates/{id}", templateHandler.DeleteTemplate)
-		adminAPI.Post("/notifications/templates/{id}/clone", templateHandler.CloneTemplate)
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.notifications.templates", templateHandler.ListTemplates))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.notifications.templates.variables", templateHandler.GetTemplateVariables))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.notifications.templates.preview", templateHandler.PreviewTemplate))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.notifications.templates.initialize", templateHandler.InitializeDefaults))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.notifications.templates.id", templateHandler.GetTemplate))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.notifications.templates", templateHandler.CreateTemplate))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.put.api.api.version.server.admin.path.notifications.templates.id", templateHandler.UpdateTemplate))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.notifications.templates.id", templateHandler.DeleteTemplate))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.notifications.templates.id.clone", templateHandler.CloneTemplate))
 
 		// Notification metrics management under /server/
-		adminAPI.Get("/metrics/notifications/summary", metricsHandler.GetSummary)
-		adminAPI.Get("/metrics/notifications/channels/{type}", metricsHandler.GetChannelMetrics)
-		adminAPI.Get("/metrics/notifications/errors", metricsHandler.GetRecentErrors)
-		adminAPI.Get("/metrics/notifications/health", metricsHandler.GetHealthStatus)
 
-		// Tor hidden service management (AI.md PART 32)
+		// Tor hidden service management (AI.md requirements)
 		// API per spec: /api/{api_version}/{admin_path}/network/tor/
 		torAPI := chi.NewRouter()
 		adminAPI.Mount("/network/tor", torAPI)
+		torAPIRegistry := routeRegistry.Subrouter(torAPI, "/api/{api_version}/server/{admin_path}/network/tor", "/network/tor")
 		{
-			torAPI.Get("/", torAdminHandler.GetStatus)
-			torAPI.Patch("/", torAdminHandler.UpdateSettings)
-			torAPI.Post("/validate", torAdminHandler.ValidateConfig)
-			torAPI.Post("/restart", torAdminHandler.RestartAPI)
-			torAPI.Post("/regenerate", torAdminHandler.Regenerate)
-			torAPI.Get("/vanity", torAdminHandler.GetVanityStatus)
-			torAPI.Post("/vanity", torAdminHandler.GenerateVanity)
-			torAPI.Delete("/vanity", torAdminHandler.CancelVanity)
-			torAPI.Post("/vanity/apply", torAdminHandler.ApplyVanity)
-			torAPI.Post("/import", torAdminHandler.ImportKeys)
+			mustAddRoute(torAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.network.tor", torAdminHandler.GetStatus))
+			mustAddRoute(torAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.network.tor", torAdminHandler.UpdateSettings))
+			mustAddRoute(torAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.network.tor.validate", torAdminHandler.ValidateConfig))
+			mustAddRoute(torAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.network.tor.restart", torAdminHandler.RestartAPI))
+			mustAddRoute(torAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.network.tor.regenerate", torAdminHandler.Regenerate))
+			mustAddRoute(torAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.network.tor.vanity", torAdminHandler.GetVanityStatus))
+			mustAddRoute(torAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.network.tor.vanity", torAdminHandler.GenerateVanity))
+			mustAddRoute(torAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.network.tor.vanity", torAdminHandler.CancelVanity))
+			mustAddRoute(torAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.network.tor.vanity.apply", torAdminHandler.ApplyVanity))
+			mustAddRoute(torAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.network.tor.import", torAdminHandler.ImportKeys))
 		}
 
-		// I2P eepsite management (AI.md PART 32.2)
+		// I2P eepsite management (AI.md requirements)
 		// API per spec: /api/{api_version}/{admin_path}/network/i2p/
 		i2pAPI := chi.NewRouter()
 		adminAPI.Mount("/network/i2p", i2pAPI)
+		i2pAPIRegistry := routeRegistry.Subrouter(i2pAPI, "/api/{api_version}/server/{admin_path}/network/i2p", "/network/i2p")
 		{
-			i2pAPI.Get("/", i2pAdminHandler.GetStatus)
-			i2pAPI.Patch("/", i2pAdminHandler.UpdateSettings)
-			i2pAPI.Post("/validate", i2pAdminHandler.ValidateI2PConfig)
-			i2pAPI.Post("/regenerate", i2pAdminHandler.Regenerate)
-			i2pAPI.Post("/restart", i2pAdminHandler.Restart)
+			mustAddRoute(i2pAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.network.i2p", i2pAdminHandler.GetStatus))
+			mustAddRoute(i2pAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.network.i2p", i2pAdminHandler.UpdateSettings))
+			mustAddRoute(i2pAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.network.i2p.validate", i2pAdminHandler.ValidateI2PConfig))
+			mustAddRoute(i2pAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.network.i2p.regenerate", i2pAdminHandler.Regenerate))
+			mustAddRoute(i2pAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.network.i2p.restart", i2pAdminHandler.Restart))
 		}
 
 		// Web settings per spec: /api/{api_version}/{admin_path}/web/
 		webAPI := chi.NewRouter()
 		adminAPI.Mount("/web", webAPI)
+		webAPIRegistry := routeRegistry.Subrouter(webAPI, "/api/{api_version}/server/{admin_path}/web", "/web")
 		{
-			webAPI.Get("/robots", adminWebHandler.GetRobotsTxt)
-			webAPI.Patch("/robots", adminWebHandler.UpdateRobotsTxt)
-			webAPI.Patch("/feeds", adminWebHandler.UpdateFeedSettings)
-			webAPI.Get("/cors", adminWebHandler.GetCORSSettings)
-			webAPI.Patch("/cors", adminWebHandler.UpdateCORSSettings)
-			webAPI.Get("/robots/preview", adminWebHandler.GetRobotsTxt)
-			webAPI.Get("/security", adminWebHandler.GetSecurityTxt)
-			webAPI.Patch("/security", adminWebHandler.UpdateSecurityTxt)
-			webAPI.Get("/security/preview", adminWebHandler.GetSecurityTxt)
+			mustAddRoute(webAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.web.robots", adminWebHandler.GetRobotsTxt))
+			mustAddRoute(webAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.web.robots", adminWebHandler.UpdateRobotsTxt))
+			mustAddRoute(webAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.web.feeds", adminWebHandler.UpdateFeedSettings))
+			mustAddRoute(webAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.web.cors", adminWebHandler.GetCORSSettings))
+			mustAddRoute(webAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.web.cors", adminWebHandler.UpdateCORSSettings))
+			mustAddRoute(webAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.web.robots.preview", adminWebHandler.PreviewRobotsTxt))
+			mustAddRoute(webAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.web.security", adminWebHandler.GetSecurityTxt))
+			mustAddRoute(webAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.web.security", adminWebHandler.UpdateSecurityTxt))
+			mustAddRoute(webAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.web.security.preview", adminWebHandler.PreviewSecurityTxt))
 		}
 
 		// Email templates per spec: /api/{api_version}/{admin_path}/email/templates/
 		emailTemplateAPI := chi.NewRouter()
 		adminAPI.Mount("/email/templates", emailTemplateAPI)
+		emailTemplateAPIRegistry := routeRegistry.Subrouter(emailTemplateAPI, "/api/{api_version}/server/{admin_path}/email/templates", "/email/templates")
 		{
-			emailTemplateAPI.Get("/", emailTemplateHandler.ListTemplates)
-			emailTemplateAPI.Get("/{name}", emailTemplateHandler.GetTemplate)
-			emailTemplateAPI.Put("/{name}", emailTemplateHandler.UpdateTemplate)
-			emailTemplateAPI.Post("/{name}/reset", emailTemplateHandler.ImportTemplate)
-			emailTemplateAPI.Post("/{name}/preview", emailTemplateHandler.PreviewTemplate)
-			emailTemplateAPI.Post("/{name}/test", emailTemplateHandler.TestTemplate)
+			mustAddRoute(emailTemplateAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.email.templates", emailTemplateHandler.ListTemplates))
+			mustAddRoute(emailTemplateAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.email.templates.name", emailTemplateHandler.GetTemplate))
+			mustAddRoute(emailTemplateAPIRegistry, serverroute.MustBind("auto.admin.put.api.api.version.server.admin.path.email.templates.name", emailTemplateHandler.UpdateTemplate))
+			mustAddRoute(emailTemplateAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.email.templates.name.reset", emailTemplateHandler.ResetTemplate))
+			mustAddRoute(emailTemplateAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.email.templates.name.preview", emailTemplateHandler.PreviewTemplate))
+			mustAddRoute(emailTemplateAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.email.templates.name.test", emailTemplateHandler.TestTemplate))
 		}
 
 		// System logs management (already under /server/logs)
 		logsAPI := chi.NewRouter()
 		adminAPI.Mount("/logs", logsAPI)
+		logsAPIRegistry := routeRegistry.Subrouter(logsAPI, "/api/{api_version}/server/{admin_path}/logs", "/logs")
 		{
-			logsAPI.Get("/", logsHandler.GetLogs)
-			logsAPI.Get("/{type}", logsHandler.GetLogs)
-			logsAPI.Delete("/{type}", logsHandler.DeleteLogType)
-			logsAPI.Get("/{type}/download", logsHandler.DownloadLogs)
-			logsAPI.Get("/audit", logsHandler.GetAuditLogs)
-			logsAPI.Get("/audit/download", logsHandler.DownloadAuditLogs)
-			logsAPI.Post("/audit/search", logsHandler.SearchAuditLogs)
-			logsAPI.Get("/audit/stats", logsHandler.GetAuditStats)
-			logsAPI.Get("/stats", logsHandler.GetLogStats)
-			logsAPI.Get("/archives", logsHandler.ListArchivedLogs)
-			logsAPI.Get("/stream", logsHandler.StreamLogs)
-			logsAPI.Post("/rotate", logsHandler.RotateLogs)
-			logsAPI.Delete("/", logsHandler.ClearLogs)
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.logs", logsHandler.ListLogFiles))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.logs.settings", loggingHandler.GetSettings))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.logs.settings", loggingHandler.UpdateSettings))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.logs.security.fail2ban", loggingHandler.GenerateFail2ban))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.logs.test.format", loggingHandler.TestFormat))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.logs.type", logsHandler.GetLogs))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.logs.type.export", loggingHandler.ExportLog))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.logs.type", logsHandler.DeleteLogType))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.logs.type.download", logsHandler.DownloadLogs))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.logs.audit", logsHandler.GetAuditLogs))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.logs.audit.download", logsHandler.DownloadAuditLogs))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.logs.audit.search", logsHandler.SearchAuditLogs))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.logs.audit.stats", logsHandler.GetAuditStats))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.logs.stats", logsHandler.GetLogStats))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.logs.archives", logsHandler.ListArchivedLogs))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.logs.stream", logsHandler.StreamLogs))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.logs.rotate", logsHandler.RotateLogs))
+			mustAddRoute(logsAPIRegistry, serverroute.MustBind("auto.admin.delete.api.api.version.server.admin.path.logs", logsHandler.ClearLogs))
 		}
 
 		// SSL/TLS per spec: /api/{api_version}/{admin_path}/ssl/
-		adminAPI.Get("/ssl", sslHandler.GetSSLSettings)
-		adminAPI.Patch("/ssl", sslHandler.UpdateSSLSettings)
 		sslAPI := chi.NewRouter()
 		adminAPI.Mount("/ssl", sslAPI)
+		sslAPIRegistry := routeRegistry.Subrouter(sslAPI, "/api/{api_version}/server/{admin_path}/ssl", "/ssl")
 		{
-			sslAPI.Get("/", sslHandler.GetSSLSettings)
-			sslAPI.Patch("/", sslHandler.UpdateSSLSettings)
-			sslAPI.Get("/status", sslHandler.GetStatus)
-			sslAPI.Post("/renew", sslHandler.RenewCertificate)
-			sslAPI.Post("/obtain", sslHandler.ObtainCertificate)
-			sslAPI.Post("/auto-renew", sslHandler.StartAutoRenewal)
-			sslAPI.Get("/dns-records", sslHandler.GetDNSRecords)
-			sslAPI.Get("/dns-credentials", sslHandler.GetDNSCredentials)
-			sslAPI.Patch("/dns-credentials", sslHandler.SaveDNSCredentials)
-			sslAPI.Post("/verify", sslHandler.VerifyCertificate)
-			sslAPI.Post("/revoke", sslHandler.RevokeCertificate)
+			mustAddRoute(sslAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.ssl", sslHandler.GetSSLSettings))
+			mustAddRoute(sslAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.ssl", sslHandler.UpdateSSLSettings))
+			mustAddRoute(sslAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.ssl.status", sslHandler.GetStatus))
+			mustAddRoute(sslAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.ssl.renew", sslHandler.RenewCertificate))
+			mustAddRoute(sslAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.ssl.obtain", sslHandler.ObtainCertificate))
+			mustAddRoute(sslAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.ssl.auto.renew", sslHandler.StartAutoRenewal))
+			mustAddRoute(sslAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.ssl.dns.records", sslHandler.GetDNSRecords))
+			mustAddRoute(sslAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.ssl.dns.credentials", sslHandler.GetDNSCredentials))
+			mustAddRoute(sslAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.ssl.dns.credentials", sslHandler.SaveDNSCredentials))
+			mustAddRoute(sslAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.ssl.verify", sslHandler.VerifyCertificate))
+			mustAddRoute(sslAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.ssl.revoke", sslHandler.RevokeCertificate))
 		}
 
-		registerAdminMetricsAPIRoutes(adminAPI, metricsConfigHandler)
+		registerAdminMetricsAPIRoutes(adminAPIRegistry, metricsConfigHandler)
+		registerAdminNotificationMetricsAPIRoutes(adminAPIRegistry, metricsHandler)
 
-		// Advanced logging formats under /server/
-		loggingAPI := chi.NewRouter()
-		adminAPI.Mount("/logs/logging", loggingAPI)
-		{
-			loggingAPI.Get("/formats", loggingHandler.GetFormats)
-			loggingAPI.Put("/formats", loggingHandler.UpdateFormats)
-			loggingAPI.Get("/fail2ban/config", loggingHandler.GetFail2banConfig)
-			loggingAPI.Get("/syslog/config", loggingHandler.GetSyslogConfig)
-			loggingAPI.Get("/cef/config", loggingHandler.GetCEFConfig)
-			loggingAPI.Get("/export", loggingHandler.ExportLogs)
-			loggingAPI.Post("/fail2ban/configure", loggingHandler.ConfigureFail2ban)
-			loggingAPI.Post("/syslog/configure", loggingHandler.ConfigureSyslog)
-			loggingAPI.Get("/test", loggingHandler.TestFormat)
-		}
 	}
 
 	// User notification preferences and subscriptions are registered on the
-	// /api/v1/users router above (AI.md PART 14: one route tree per behavior).
+	// /api/v1/users router above (AI.md requirements: one route tree per behavior).
 
 	// API routes are now consolidated under /api/v1 above
 
 	// /api/autodiscover - Client/Agent auto-configuration endpoint
-	// AI.md PART 33/34: Non-versioned endpoint for CLI/agent self-configuration
+	// AI.md requirements/34: Non-versioned endpoint for CLI/agent self-configuration
 	// SECURITY: NEVER include admin_path, secrets, or internal IPs
 	serveCLIBinary := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -5887,82 +6033,15 @@ func runServerWithHooks(hooks serverRunHooks) {
 		}
 		serve.ServeHTTP(w, r)
 	})
-	apiV1.Get("/cli/binaries/{filename}", serveCLIBinary)
-	r.Get("/cli/binaries/{filename}", serveCLIBinary)
+	mustAddRoute(apiRegistry, serverroute.MustBind("cli.binary", serveCLIBinary))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.cli.binaries.filename", serveCLIBinary))
 
-	r.Get("/api/autodiscover", func(w http.ResponseWriter, r *http.Request) {
-		// Build public URL from the proto/host this request actually used, so
-		// the advertised cluster node is one the caller can reach (AI.md
-		// PART 12). X-Forwarded-Proto is only honored from a trusted proxy.
-		publicURL := util.BuildURL(r, "")
+	// OpenAPI/Swagger documentation (AI.md requirements)
+	registerSwaggerRoutes(routeRegistry, pageRegistry, cfg.GetAPIPath(), handler.GetOpenAPIJSON(), handler.GetSwaggerUIAuto(cfg.GetAPIPath()))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.well.known.llms.txt", mcpServer.LLMS))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.llms.txt", mcpServer.LLMS))
 
-		// Get cluster nodes (empty array if single-node)
-		clusterNodes := []string{publicURL}
-
-		// Cache for 1 hour per AI.md
-		w.Header().Set("Cache-Control", "public, max-age=3600")
-
-		cliVersions := discoverCLIVersions(cliBinaryDirectory(cfg.Server.CLI.BinaryDownload.Dir, dirPaths.Data), util.ProjectName)
-		agentVersions := cfg.Server.Update.AgentVersions
-		if agentVersions == nil {
-			agentVersions = map[string]config.UpdateVersion{}
-		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"ok":                true,
-			"name":              util.ProjectName,
-			"primary":           publicURL,
-			"cluster":           clusterNodes,
-			"api_version":       cfg.GetAPIVersion(),
-			"cli_versions":      cliVersions,
-			"agent_versions":    agentVersions,
-			"cli_min_version":   cfg.Server.Update.CLIMinVersion,
-			"agent_min_version": cfg.Server.Update.AgentMinVersion,
-			"timeout":           30,
-			"retry":             3,
-			"retry_delay":       1,
-			"config": map[string]interface{}{
-				"database": map[string]interface{}{
-					"drivers": []string{"file", "sqlite", "libsql", "postgres", "mysql", "mssql", "mongodb"},
-					"aliases": map[string]interface{}{
-						"sqlite2":    "sqlite",
-						"sqlite3":    "sqlite",
-						"turso":      "libsql",
-						"pgsql":      "postgres",
-						"postgresql": "postgres",
-						"mariadb":    "mysql",
-						"mongo":      "mongodb",
-					},
-					"ssl_modes": []string{"disable", "require", "verify-full"},
-				},
-				"cache": map[string]interface{}{
-					"types": []string{"none", "memory", "valkey", "redis"},
-				},
-				"formats": map[string]interface{}{
-					"duration": []string{"s", "m", "h", "d"},
-					"size":     []string{"KB", "MB", "GB"},
-				},
-				"logging": map[string]interface{}{
-					"levels": []string{"debug", "info", "warn", "error"},
-				},
-				"smtp": map[string]interface{}{
-					"tls_modes": []string{"auto", "starttls", "tls", "none"},
-				},
-				"features": map[string]interface{}{
-					"clustering": false,
-					"tor":        torService.Enabled(),
-					"webauthn":   true,
-					"oauth":      []string{},
-				},
-			},
-		})
-	})
-
-	// OpenAPI/Swagger documentation (AI.md PART 14)
-	registerSwaggerRoutes(r, cfg.GetAPIPath(), handler.GetOpenAPIJSON(), handler.GetSwaggerUIAuto(cfg.GetAPIPath()))
-	r.Get("/.well-known/llms.txt", mcpServer.LLMS)
-	r.Get("/llms.txt", mcpServer.LLMS)
-
-	// GraphQL API (AI.md PART 14)
+	// GraphQL API (AI.md requirements)
 	graphqlResolver := appgraphql.NewResolver(
 		dualDB.GetServerStore(),
 		dualDB.GetUsersStore(),
@@ -5981,111 +6060,111 @@ func runServerWithHooks(hooks serverRunHooks) {
 		moonHandler,
 		r,
 	)
-	graphqlServer := appgraphql.NewServer(graphqlResolver)
 
-	// Root-level endpoint required by AI.md PART 14, plus the API-path alias
+	// Root-level endpoint required by AI.md requirements, plus the API-path alias
 	// mounting the same handlers (never a redirect).
-	registerGraphQLRoutes(r, cfg.GetAPIPath(),
-		appgraphql.GraphQLHandler(graphqlServer),
+	registerGraphQLRoutes(routeRegistry, pageRegistry, cfg.GetAPIPath(),
+		appgraphql.GraphQLHandlerForResolver(graphqlResolver),
 		appgraphql.PlaygroundHandler(cfg.GetAPIPath()+"/server/graphql"),
 		appgraphql.PlaygroundAssetHandler())
 
 	appLogger.Printf("GraphQL API enabled at %s/server/graphql", cfg.GetAPIPath())
 
 	// HTML documentation page at /docs
-	r.Get("/docs", apiHandler.GetDocsHTML)
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.docs", apiHandler.GetDocsHTML))
 
-	// WebSocket endpoint for real-time notifications (TEMPLATE.md Part 25)
+	// WebSocket endpoint for real-time notifications (AI.md requirements)
 	// Requires authentication for both users and admins
-	r.With(middleware.OptionalAuth(db)).Get("/ws/notifications", notificationAPIHandler.HandleWebSocketConnection)
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.ws.notifications", func(w http.ResponseWriter, r *http.Request) {
+		middleware.OptionalAuth(db)(http.HandlerFunc(notificationAPIHandler.HandleWebSocketConnection)).ServeHTTP(w, r)
+	}))
 
-	// Public /server/ pages (AI.md PART 14: /server/* are public, no auth required)
-	r.Get("/uploads/avatars/{filename}", userPublicHandler.ServeUserAvatar)
-	r.Get("/server", func(w http.ResponseWriter, r *http.Request) {
+	// Public /server/ pages (AI.md requirements: /server/* are public, no auth required)
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.uploads.avatars.filename", userPublicHandler.ServeUserAvatar))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.server", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/server/about", http.StatusMovedPermanently)
-	})
-	r.Get("/server/about", handler.ShowAboutPage(db, cfg))
-	r.Get("/server/privacy", handler.ShowPrivacyPage(db, cfg))
-	r.Get("/server/contact", handler.ShowContactPage(db, cfg))
-	r.Get("/server/help", handler.ShowHelpPage(db, cfg))
-	r.Get("/server/terms", handler.ShowTermsPage(db, cfg))
-	r.Post("/server/contact", handler.HandleContactFormWeb(db, cfg))
-	r.Get("/server/dpo", handler.ShowDPOPage(cfg))
-	r.Get("/server/security", handler.ShowSecurityPage(cfg))
-	r.Get("/server/security/policy", handler.ShowSecurityPolicyPage(cfg))
-	r.Get("/server/security/thanks", handler.ShowSecurityThanksPage(cfg))
+	}))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("server.about.page", handler.ShowAboutPage(db, cfg)))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("server.privacy.page", handler.ShowPrivacyPage(db, cfg)))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("server.contact.page", handler.ShowContactPage(db, cfg)))
+	registerRenderedPage(routeRegistry, helpPages, serverroute.MustBind("help.page", handler.ShowHelpPage(db, cfg, pageRegistry)))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("server.terms.page", handler.ShowTermsPage(db, cfg)))
+	mustAddRoute(routeRegistry, serverroute.MustBind("server.contact.submit", handler.HandleContactFormWeb(db, cfg)))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("server.dpo.page", handler.ShowDPOPage(cfg)))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("server.security.page", handler.ShowSecurityPage(cfg)))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("server.security.policy.page", handler.ShowSecurityPolicyPage(cfg)))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("server.security.thanks.page", handler.ShowSecurityThanksPage(cfg)))
 	// Researcher status page behind the emailed one-shot token (no API mirror, PART 11)
-	r.Get("/server/security/report/{tracking_id}", handler.ShowSecurityReportStatus(cfg))
-	r.Get("/server/tracking.js", handler.ServeTrackingScript)
-
-	// Preferences (AI.md PART 16): theme + language, works with JS disabled
-	r.With(middleware.OptionalAuth(db)).Get("/server/preferences", themePrefsHandler.ShowPreferences)
-	r.With(middleware.OptionalAuth(db)).Post("/server/preferences", themePrefsHandler.SavePreferences)
-	r.Get("/server/preferences/sync", themePrefsHandler.ExportPreferences)
-	r.Get("/server/preferences/sync/import", themePrefsHandler.ImportPreferences)
-	r.Post("/server/preferences/sync", themePrefsHandler.ImportPreferences)
-	r.Post("/server/consent", themePrefsHandler.SaveConsent)
-	r.Post("/server/ccpa", themePrefsHandler.SaveCCPA)
-	r.Post("/server/announcements/dismiss", themePrefsHandler.DismissAnnouncement)
-
-	// Examples endpoint
-	// AI.md PART 14: content negotiation, never hardcode v1 - use cfg.GetAPIPath()
-	r.Get("/examples", handler.ShowExamplesPage(cfg))
-
-	// Web interface routes
-	r.Get("/web", webHandler.ServeWebInterface)
-	r.Get("/web/{location}", webHandler.ServeWebInterface)
-
-	// Moon interface routes
-	r.Get("/moon", webHandler.ServeMoonInterface)
-	r.Get("/moon/{location}", webHandler.ServeMoonInterface)
-
-	// Historical weather page
-	r.Get("/history", historyHandler.ShowHistory)
-
-	// Earthquake routes (plural per AI.md PART 14)
-	r.Get("/earthquakes", earthquakeHandler.HandleEarthquakeRequest)
-	r.Get("/earthquakes/detail/{id}", earthquakeHandler.HandleEarthquakeDetail)
-	r.Get("/earthquakes/{location}", earthquakeHandler.HandleEarthquakeRequest)
-
-	// Hurricane tracking page - AI.md PART 14 frontend content negotiation
-	r.Get("/hurricanes", hurricaneHandler.HandleHurricaneRequest)
-
-	// Severe Weather routes (new comprehensive severe weather page)
-	r.Get("/severe-weather", severeWeatherHandler.HandleSevereWeatherRequest)
-	r.Get("/severe-weather/{location}", severeWeatherHandler.HandleSevereWeatherRequest)
-
-	// Type-filtered severe weather routes
-	r.Get("/severe/{type}", severeWeatherHandler.HandleSevereWeatherByType)
-	r.Get("/severe/{type}/{location}", severeWeatherHandler.HandleSevereWeatherByType)
-
-	// AI.md PART 14: Legacy endpoints are technical debt and are deleted.
-	// Hurricane data is available through the severe-weather API.
-
-	// Theme toggle (AI.md PART 16 Theme Switching) - POST form, works without JS
-	r.Post("/theme", func(w http.ResponseWriter, r *http.Request) {
-		if !middleware.PreferencesConsentGiven(r) {
-			target := util.SafeRedirectPath(r.FormValue("redirect"))
-			if target == "" {
-				target = "/"
-			}
-			separator := "?"
-			if strings.Contains(target, "?") {
-				separator = "&"
-			}
-			http.Redirect(w, r, target+separator+"consent_required=1", http.StatusSeeOther)
+	securityReportStatus := handler.ShowSecurityReportStatus(cfg)
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.server.security.report.tracking.id", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusOK)
 			return
 		}
-		server.SetThemeHandler(w, r)
+		securityReportStatus(w, r)
+	}))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.server.tracking.js", handler.ServeTrackingScript))
+
+	// Preferences (AI.md requirements): theme + language, works with JS disabled
+	optionalAuth := middleware.OptionalAuth(db)
+	preferencesPage := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { themePrefsHandler.ShowPreferences(w, r) })
+	preferencesPageHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { optionalAuth(preferencesPage).ServeHTTP(w, r) })
+	registerRenderedPage(routeRegistry, preferencesPages, serverroute.MustBind("preferences.page", preferencesPageHandler))
+	preferencesSaveHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		optionalAuth(http.HandlerFunc(themePrefsHandler.SavePreferences)).ServeHTTP(w, r)
 	})
+	mustAddRoute(routeRegistry, serverroute.MustBind("preferences.save", preferencesSaveHandler))
+	syncExport := http.HandlerFunc(themePrefsHandler.ExportPreferences)
+	registerRenderedPage(routeRegistry, preferencesPages, serverroute.MustBind("preferences.sync.page", syncExport))
+	mustAddRoute(routeRegistry, serverroute.MustBind("preferences.sync.submit", themePrefsHandler.ImportPreferences))
+	mustAddRoute(routeRegistry, serverroute.MustBind("preferences.sync.import", themePrefsHandler.ImportPreferences))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.server.consent", themePrefsHandler.SaveConsent))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.server.ccpa", themePrefsHandler.SaveCCPA))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.post.server.announcements.dismiss", themePrefsHandler.DismissAnnouncement))
+
+	// Examples endpoint
+	// AI.md requirements: content negotiation, never hardcode v1 - use cfg.GetAPIPath()
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.examples", handler.ShowExamplesPage(cfg)))
+
+	// Web interface routes
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.web", webHandler.ServeWebInterface))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.web.location", webHandler.ServeWebInterface))
+
+	// Moon interface routes
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.moon", webHandler.ServeMoonInterface))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.moon.location", webHandler.ServeMoonInterface))
+
+	// Historical weather page
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.history", historyHandler.ShowHistory))
+
+	// Earthquake routes (plural per AI.md requirements)
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.earthquakes", earthquakeHandler.HandleEarthquakeRequest))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.earthquakes.detail.id", earthquakeHandler.HandleEarthquakeDetail))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.earthquakes.location", earthquakeHandler.HandleEarthquakeRequest))
+
+	// Hurricane tracking page - AI.md requirements frontend content negotiation
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.hurricanes", hurricaneHandler.HandleHurricaneRequest))
+
+	// Severe Weather routes (new comprehensive severe weather page)
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.severe.weather", severeWeatherHandler.HandleSevereWeatherRequest))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.severe.weather.location", severeWeatherHandler.HandleSevereWeatherRequest))
+
+	// Type-filtered severe weather routes
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.severe.type", severeWeatherHandler.HandleSevereWeatherByType))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.severe.type.location", severeWeatherHandler.HandleSevereWeatherByType))
+
+	// AI.md requirements: Legacy endpoints are technical debt and are deleted.
+	// Hurricane data is available through the severe-weather API.
 
 	// Main weather routes
 	// Uses IP/cookie lookup
-	r.Get("/", weatherHandler.HandleRoot)
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.root", weatherHandler.HandleRoot))
 	// Explicit location
-	r.Get("/weather/{location}", weatherHandler.HandleLocation)
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.weather.location", weatherHandler.HandleLocation))
 	// Backwards compatibility catch-all
-	r.Get("/{location}", weatherHandler.HandleLocation)
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("auto.page.get.location", weatherHandler.HandleLocation))
 	handler.SetContactRouteMatcher(r)
 	handler.SetContactLocationValidator(weatherService.HasKnownLocation)
 	handler.SetContactEarthquakeValidator(earthquakeService.HasCachedEarthquake)
@@ -6105,23 +6184,25 @@ func runServerWithHooks(hooks serverRunHooks) {
 		return listenAddress + ":" + portText
 	}
 
-	// Server configuration per AI.md PART 18 lines 15697-15702
-	newServer := func(portText string, handler http.Handler) *http.Server {
+	// Server configuration per AI.md requirements
+	newServer := func(portText string, handler http.Handler, limits config.LimitsConfig) *http.Server {
+		readTimeout, _ := time.ParseDuration(limits.ReadTimeout)
+		writeTimeout, _ := time.ParseDuration(limits.WriteTimeout)
+		idleTimeout, _ := time.ParseDuration(limits.IdleTimeout)
 		return &http.Server{
-			Addr:    addrFor(portText),
-			Handler: handler,
-			// Per AI.md PART 18: read_timeout: 30s
-			ReadTimeout: 30 * time.Second,
-			// Per AI.md PART 18: write_timeout: 30s
-			WriteTimeout: 30 * time.Second,
-			// Per AI.md PART 18: idle_timeout: 120s
-			IdleTimeout: 120 * time.Second,
+			Addr:         addrFor(portText),
+			Handler:      handler,
+			ReadTimeout:  readTimeout,
+			WriteTimeout: writeTimeout,
+			IdleTimeout:  idleTimeout,
 			// Max header size (1MB is reasonable default)
 			MaxHeaderBytes: 1 << 20,
 		}
 	}
-
-	var servers []*http.Server
+	serverError := func(err error) {
+		log.Printf("Failed to start server: %v", err)
+		hooks.exitProcess(3)
+	}
 	// Dual-port mode: the plain port sends clearnet visitors to HTTPS
 	var plainHandler http.Handler = r
 	if securePort > 0 {
@@ -6132,25 +6213,15 @@ func runServerWithHooks(hooks serverRunHooks) {
 		}
 		plainHandler = redirectToHTTPS(r, securePort, redirectFQDN, redirectDomains)
 	}
-	if plainPort > 0 {
-		servers = append(servers, newServer(strconv.Itoa(plainPort), plainHandler))
-	}
-	var secureServer *http.Server
-	if securePort > 0 {
-		secureServer = newServer(strconv.Itoa(securePort), r)
-		secureServer.TLSConfig = tlsConfig
-		servers = append(servers, secureServer)
-	}
-
 	// bindListener returns the socket for a port: a port below 1024 was bound while the
-	// process was still root (AI.md PART 8 step 18), any other is bound now
+	// process was still root (AI.md requirements step 18), any other is bound now
 	bindListener := func(listenPort int) net.Listener {
 		listener := privilege.TakeListener(listenPort)
 		if listener == nil {
 			var listenErr error
 			listener, listenErr = net.Listen("tcp", addrFor(strconv.Itoa(listenPort)))
 			if listenErr != nil {
-				// Listener bind/network failure (AI.md PART 8: exit code 3).
+				// Listener bind/network failure (AI.md requirements: exit code 3).
 				log.Printf("Failed to start server: %v", listenErr)
 				hooks.exitProcess(3)
 			}
@@ -6171,23 +6242,28 @@ func runServerWithHooks(hooks serverRunHooks) {
 	if securePort > 0 {
 		secureListener = bindListener(securePort)
 	}
+	if plainListener != nil {
+		if err := httpServers.Add(plainListener, func(limits config.LimitsConfig) *http.Server {
+			return newServer(strconv.Itoa(plainPort), plainHandler, limits)
+		}, false, serverError); err != nil {
+			log.Printf("Failed to start HTTP server: %v", err)
+			hooks.exitProcess(3)
+		}
+	}
+	if secureListener != nil {
+		if err := httpServers.Add(secureListener, func(limits config.LimitsConfig) *http.Server {
+			server := newServer(strconv.Itoa(securePort), r, limits)
+			server.TLSConfig = tlsConfig
+			return server
+		}, true, serverError); err != nil {
+			log.Printf("Failed to start HTTPS server: %v", err)
+			hooks.exitProcess(3)
+		}
+	}
 	if (plainListener != nil || secureListener != nil) && database.GetServerStore().Dialect() != "libsql" {
 		cluster.StartAutomatedJoin(dirPaths.Config, dirPaths.Log, clusterInstanceID)
 	}
 
-	serveAndExit := func(serve func() error) {
-		if err := serve(); err != nil && err != http.ErrServerClosed {
-			// Listener bind/network failure (AI.md PART 8: exit code 3).
-			log.Printf("Failed to start server: %v", err)
-			hooks.exitProcess(3)
-		}
-	}
-	if plainListener != nil {
-		go serveAndExit(func() error { return servers[0].Serve(plainListener) })
-	}
-	if secureListener != nil {
-		go serveAndExit(func() error { return secureServer.ServeTLS(secureListener, "", "") })
-	}
 	if hooks.ready != nil {
 		close(hooks.ready)
 	}
@@ -6219,7 +6295,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 	// Tor and I2P forward to a plain-HTTP backend. With HTTPS-only clearnet there is no
 	// plain port, and an overlay address never gets HTTPS, so a loopback-only plain
-	// listener on a free port serves the overlays (AI.md PART 12 and PART 32).
+	// listener on a free port serves the overlays (AI.md requirements and).
 	overlayPort := plainPort
 	if overlayPort == 0 {
 		overlayListener, overlayErr := net.Listen("tcp", "127.0.0.1:0")
@@ -6228,12 +6304,15 @@ func runServerWithHooks(hooks serverRunHooks) {
 			hooks.exitProcess(3)
 		}
 		overlayPort = overlayListener.Addr().(*net.TCPAddr).Port
-		overlayServer := newServer(strconv.Itoa(overlayPort), r)
-		servers = append(servers, overlayServer)
-		go serveAndExit(func() error { return overlayServer.Serve(overlayListener) })
+		if err := httpServers.Add(overlayListener, func(limits config.LimitsConfig) *http.Server {
+			return newServer(strconv.Itoa(overlayPort), r, limits)
+		}, false, serverError); err != nil {
+			log.Printf("Failed to start overlay HTTP server: %v", err)
+			hooks.exitProcess(3)
+		}
 	}
 
-	// AI.md PART 15: with no certificate from certbot or the app, ask Let's Encrypt for one
+	// AI.md requirements: with no certificate from certbot or the app, ask Let's Encrypt for one
 	// now that the listeners can answer the challenge
 	if runtimeTLS := activeTLSRuntime.Load(); runtimeTLS != nil {
 		go func() {
@@ -6245,7 +6324,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 	// Start the Tor hidden service after the HTTP server starts. Bootstrap takes minutes, so it
 	// runs in the background: the overlay networks are best-effort and never hold up startup,
-	// signal handling or the health endpoint (AI.md PART 32).
+	// signal handling or the health endpoint (AI.md requirements).
 	go func() {
 		if err := torService.StartTorService(overlayPort); errors.Is(err, service.ErrTorBinaryMissing) {
 			log.Printf("INFO: tor binary not found, hidden service skipped")
@@ -6254,7 +6333,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		}
 	}()
 
-	// AI.md PART 32.2 startup step 17b: start the opt-in I2P eepsite after the HTTP listener is
+	// AI.md requirements startup step 17b: start the opt-in I2P eepsite after the HTTP listener is
 	// up so the tunnel forwards to the real backend port. A missing provider is a warning, never
 	// fatal, and the bootstrap runs in the background like Tor's.
 	if i2pManager != nil {
@@ -6273,13 +6352,13 @@ func runServerWithHooks(hooks serverRunHooks) {
 		}
 	}
 
-	// AI.md PART 11: build the server-specific lines and pass them through the shared banner renderer.
+	// AI.md requirements: build the server-specific lines and pass them through the shared banner renderer.
 	torOnionAddr := ""
 	if torService != nil && torService.IsRunning() {
 		torOnionAddr = torService.GetOnionAddress()
 	}
 
-	// AI.md PART 32.2: the banner shows the eepsite only when I2P is enabled,
+	// AI.md requirements: the banner shows the eepsite only when I2P is enabled,
 	// running, and an address has actually been published
 	i2pEepsiteAddr := ""
 	if i2pManager != nil && i2pManager.IsRunning() {
@@ -6311,19 +6390,45 @@ func runServerWithHooks(hooks serverRunHooks) {
 		appName = strings.TrimSpace(cfg.Server.Branding.Title)
 	}
 	setupURL := ""
-	if isFirstRun && len(serverURLs) > 0 {
+	if setupPending && len(serverURLs) > 0 {
 		setupURL = strings.TrimSuffix(serverURLs[0], "/") + adminBasePath + "/setup"
+	}
+	runUser, runGroup := serverbanner.EffectiveIdentity()
+	globalIP := ""
+	if snapshot, ok := service.GetPublicIPSnapshot(); ok {
+		globalIP = snapshot.IPv6
+		if globalIP == "" {
+			globalIP = snapshot.IPv4
+		}
+	}
+	listeners := make([]string, 0, 2)
+	if plainPort > 0 {
+		listeners = append(listeners, strconv.Itoa(plainPort))
+	}
+	if securePort > 0 {
+		listeners = append(listeners, strconv.Itoa(securePort))
+	}
+	smtpAddress := ""
+	if smtpService.IsEnabled() {
+		if smtpConfig := smtpService.GetConfig(); smtpConfig != nil {
+			smtpAddress = net.JoinHostPort(smtpConfig.Host, smtpConfig.Port)
+		}
 	}
 	serverbanner.PrintServerStartupBanner(serverbanner.ServerBannerInfo{
 		AppName:         appName,
 		Version:         Version,
 		AppMode:         mode.GetAppModeString(),
-		StartupDatetime: time.Now().Format("January 02, 2006 at 15:04:05 MST"),
+		StartupDatetime: util.FormatTimeInZone(time.Now(), cfg.Server.Lang, time.Local, "datetime", "", "", i18n.GetGlobalI18n()),
 		URLs:            serverURLs,
+		Listeners:       listeners,
 		OnionURL:        overlayURL("http", torOnionAddr),
 		I2PURL:          overlayURL("http", i2pEepsiteAddr),
 		AdminToken:      generatedOperatorToken,
 		SetupURL:        setupURL,
+		RunUser:         runUser,
+		RunGroup:        runGroup,
+		GlobalIP:        globalIP,
+		SMTPAddress:     smtpAddress,
 		Lang:            cfg.Server.Lang,
 	})
 	appLogger.Printf("Listening on %s:%s%s", displayAddr, port, networkMode)
@@ -6334,7 +6439,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 	if i2pEepsiteAddr != "" {
 		appLogger.Printf("I2P: %s", i2pEepsiteAddr)
 	}
-	if isFirstRun && setupToken != "" && term.IsTerminal(int(os.Stdout.Fd())) {
+	if setupToken != "" && term.IsTerminal(int(os.Stdout.Fd())) {
 		util.WriteConsole([]byte(fmt.Sprintf("Setup token (shown once): %s\n", setupToken)))
 	}
 
@@ -6345,7 +6450,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		defer appsignal.Stop(sigChan)
 	}
 
-	// AI.md PART 8 shutdown flow: (a) stop accepting and report not-ready,
+	// AI.md requirements shutdown flow: (a) stop accepting and report not-ready,
 	// (b) close long-lived connections cleanly, (c) drain in-flight requests,
 	// (d) stop background services and let the deferred database close and
 	// PID file removal run.
@@ -6355,10 +6460,8 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		for _, server := range servers {
-			if err := server.Shutdown(ctx); err != nil {
-				log.Printf("Server forced to shutdown: %v", err)
-			}
+		if err := httpServers.Shutdown(ctx); err != nil {
+			log.Printf("Server forced to shutdown: %v", err)
 		}
 
 		taskScheduler.StopScheduler()
@@ -6433,8 +6536,50 @@ func runServerWithHooks(hooks serverRunHooks) {
 	}
 }
 
+func errorPageTemplateData(status int, data map[string]interface{}) map[string]interface{} {
+	pageData := make(map[string]interface{}, len(data)+3)
+	for key, value := range data {
+		pageData[key] = value
+	}
+	message := ""
+	for _, key := range []string{"Message", "Error", "error", "message"} {
+		if value, ok := pageData[key].(string); ok && strings.TrimSpace(value) != "" {
+			message = value
+			break
+		}
+	}
+	statusText := http.StatusText(status)
+	if message == "" {
+		message = statusText
+	}
+	pageData["StatusCode"] = status
+	pageData["StatusText"] = statusText
+	pageData["Message"] = message
+	return pageData
+}
+
+func writeMinimalTemplateError(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Vary", "Accept, User-Agent")
+	cfg := config.GetGlobalConfig()
+	if (cfg != nil && strings.HasPrefix(r.URL.Path, cfg.GetAPIPath())) || strings.Contains(r.Header.Get("Accept"), "application/json") {
+		w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("{\"type\":\"about:blank\",\"title\":\"Internal Server Error\",\"status\":500}\n"))
+		return
+	}
+	if httputil.FrontendWantsText(r) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("Internal Server Error\n"))
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusInternalServerError)
+	_, _ = w.Write([]byte("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Internal Server Error</title></head><body><main id=\"main-content\"><h1>Internal Server Error</h1><p>The page could not be rendered.</p><a href=\"/\">Home</a></main></body></html>\n"))
+}
+
 // showServerStatus displays comprehensive server status information
-// Per AI.md PART 8: Returns true if healthy, false if unhealthy
+// Per AI.md requirements: Returns true if healthy, false if unhealthy
 func showServerStatus(db *database.Store, dbPath string, isFirstRun bool) bool {
 	currentConfig := config.GetGlobalConfig()
 	if currentConfig == nil {
@@ -6472,7 +6617,7 @@ func showServerStatus(db *database.Store, dbPath string, isFirstRun bool) bool {
 		addressMode = " (all interfaces)"
 	}
 
-	// Perform health checks (AI.md PART 8: --status must check health)
+	// Perform health checks (AI.md requirements: --status must check health)
 	isHealthy := true
 	healthStatus := "OK: Healthy"
 
@@ -6548,7 +6693,7 @@ func showServerStatus(db *database.Store, dbPath string, isFirstRun bool) bool {
 	fmt.Printf("   Health Check:   http://%s:%s/server/healthz\n", address, port)
 	fmt.Printf("   Admin Panel:    http://%s:%s/admin\n", address, port)
 
-	// AI.md PART 32.2: the eepsite line sits beside the Tor line in --status
+	// AI.md requirements: the eepsite line sits beside the Tor line in --status
 	i2pStatusCfg := config.DefaultI2PConfig()
 	if statusCfg, statusErr := config.CurrentConfig(); statusErr == nil && statusCfg != nil {
 		i2pStatusCfg = statusCfg.Server.I2P
@@ -6587,7 +6732,7 @@ func showServerStatus(db *database.Store, dbPath string, isFirstRun bool) bool {
 	fmt.Println("\n" + strings.Repeat("─", 56))
 	fmt.Println()
 
-	// Return health status per AI.md PART 8
+	// Return health status per AI.md requirements
 	return isHealthy
 }
 
@@ -6604,7 +6749,7 @@ func verifyAndConsumeEmailVerification(db *database.Store, token string, now tim
 func defaultAdminPreferencesJSON(adminID int64) (string, error) {
 	b, err := json.Marshal(model.AdminPreferences{
 		AdminID:              adminID,
-		Theme:                "auto",
+		Theme:                "dark",
 		Language:             "en",
 		Timezone:             "UTC",
 		NotificationsEnabled: true,
@@ -6662,13 +6807,121 @@ func loadAdminPreferencesRow(db *database.Store, adminID int64) (*model.AdminPre
 	return prefs, nil
 }
 
+var errInvalidAdminAppearancePreferences = errors.New("invalid admin appearance preferences")
+
+func saveAdminAppearancePreferencesForm(w http.ResponseWriter, r *http.Request, db *database.Store) {
+	page := r.URL.Path
+	if err := r.ParseForm(); err != nil {
+		handler.SetFlash(w, r, "error", "flash.settings_save_failed")
+		http.Redirect(w, r, page, http.StatusSeeOther)
+		return
+	}
+	adminID := handler.AdminID(r)
+	if adminID <= 0 {
+		handler.SetFlash(w, r, "error", "flash.settings_save_failed")
+		http.Redirect(w, r, page, http.StatusSeeOther)
+		return
+	}
+	theme := strings.TrimSpace(r.PostForm.Get("theme"))
+	fontSize := strings.TrimSpace(r.PostForm.Get("font_size"))
+	reduceMotion := false
+	for _, value := range r.PostForm["reduce_motion"] {
+		if value == "1" || value == "true" || value == "on" {
+			reduceMotion = true
+		}
+	}
+	dateFormat := strings.TrimSpace(r.PostForm.Get("date_format"))
+	timeFormat := strings.TrimSpace(r.PostForm.Get("time_format"))
+	_, err := updateAdminAppearancePreferences(db, adminID, serverroute.AdminAppearancePreferencesPatch{
+		Theme: &theme, FontSize: &fontSize, ReduceMotion: &reduceMotion,
+		DateFormat: &dateFormat, TimeFormat: &timeFormat,
+	})
+	if err != nil {
+		if !errors.Is(err, errInvalidAdminAppearancePreferences) {
+			log.Printf("ERROR: Could not save admin appearance preferences for admin id %d", adminID)
+		}
+		handler.SetFlash(w, r, "error", "flash.settings_save_failed")
+	} else {
+		handler.SetFlash(w, r, "success", "flash.settings_saved")
+	}
+	http.Redirect(w, r, page, http.StatusSeeOther)
+}
+
+func loadAdminAppearancePreferences(db *database.Store, adminID int64) (serverroute.AdminAppearancePreferences, error) {
+	if _, err := loadAdminPreferencesRow(db, adminID); err != nil {
+		return serverroute.AdminAppearancePreferences{}, err
+	}
+	var preferences serverroute.AdminAppearancePreferences
+	err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect, `
+		SELECT theme, font_size, reduce_motion, date_format, time_format
+		FROM admin_preferences WHERE admin_id = ?
+	`, adminID).Scan(
+		&preferences.Theme, &preferences.FontSize, &preferences.ReduceMotion,
+		&preferences.DateFormat, &preferences.TimeFormat,
+	)
+	return preferences, err
+}
+
+func updateAdminAppearancePreferences(db *database.Store, adminID int64, patch serverroute.AdminAppearancePreferencesPatch) (serverroute.AdminAppearancePreferences, error) {
+	preferences, err := loadAdminAppearancePreferences(db, adminID)
+	if err != nil {
+		return serverroute.AdminAppearancePreferences{}, err
+	}
+	if patch.Theme == nil && patch.FontSize == nil && patch.ReduceMotion == nil && patch.DateFormat == nil && patch.TimeFormat == nil {
+		return serverroute.AdminAppearancePreferences{}, errInvalidAdminAppearancePreferences
+	}
+	if patch.Theme != nil {
+		switch *patch.Theme {
+		case "auto", "light", "dark":
+			preferences.Theme = *patch.Theme
+		default:
+			return serverroute.AdminAppearancePreferences{}, errInvalidAdminAppearancePreferences
+		}
+	}
+	if patch.FontSize != nil {
+		switch *patch.FontSize {
+		case "small", "medium", "large":
+			preferences.FontSize = *patch.FontSize
+		default:
+			return serverroute.AdminAppearancePreferences{}, errInvalidAdminAppearancePreferences
+		}
+	}
+	if patch.ReduceMotion != nil {
+		preferences.ReduceMotion = *patch.ReduceMotion
+	}
+	if patch.DateFormat != nil {
+		switch *patch.DateFormat {
+		case "auto", "YYYY-MM-DD", "MM/DD/YYYY", "DD/MM/YYYY":
+			preferences.DateFormat = *patch.DateFormat
+		default:
+			return serverroute.AdminAppearancePreferences{}, errInvalidAdminAppearancePreferences
+		}
+	}
+	if patch.TimeFormat != nil {
+		switch *patch.TimeFormat {
+		case "auto", "12h", "24h":
+			preferences.TimeFormat = *patch.TimeFormat
+		default:
+			return serverroute.AdminAppearancePreferences{}, errInvalidAdminAppearancePreferences
+		}
+	}
+	if _, err := database.ExecContext(context.Background(), db, database.TimeoutWrite, `
+		UPDATE admin_preferences
+		SET theme = ?, font_size = ?, reduce_motion = ?, date_format = ?, time_format = ?, updated_at = ?
+		WHERE admin_id = ?
+	`, preferences.Theme, preferences.FontSize, preferences.ReduceMotion, preferences.DateFormat, preferences.TimeFormat, dbtime.FormatSQLTimestamp(time.Now()), adminID); err != nil {
+		return serverroute.AdminAppearancePreferences{}, err
+	}
+	return preferences, nil
+}
+
 // mcpHelpSource adapts the MCP server to the help page handler.
 type mcpHelpSource struct{ server *mcp.Server }
 
 // Enabled reports whether MCP is switched on.
 func (m mcpHelpSource) Enabled() bool { return m.server != nil && m.server.Enabled() }
 
-// PublicToolList lists the tools an anonymous caller may use.
+// PublicToolList lists the tools a standard authenticated account token may use.
 func (m mcpHelpSource) PublicToolList() []handler.MCPToolInfo {
 	tools := m.server.PublicTools()
 	out := make([]handler.MCPToolInfo, 0, len(tools))
@@ -6691,27 +6944,4 @@ func pidFileEnabled(value interface{}) bool {
 		return enabled
 	}
 	return config.ParseBoolOrDefault("server.pidfile", fmt.Sprint(value), true)
-}
-
-// serveLocale serves /locales/{lang}.json from the embedded locale files so the
-// WebUI fetches the same translations the server uses (AI.md PART 31).
-func serveLocale(w http.ResponseWriter, r *http.Request) {
-	lang := chi.URLParam(r, "lang")
-	if lang == "" || strings.ContainsAny(lang, "/\\.") || !i18n.IsRegisteredCode(lang) {
-		http.NotFound(w, r)
-		return
-	}
-	data, err := i18n.EmbeddedLocaleJSON(lang)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("ETag", buildstamp.ETag())
-	if r.Header.Get("If-None-Match") == buildstamp.ETag() {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	_, _ = w.Write(data)
 }

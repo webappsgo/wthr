@@ -5,14 +5,17 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/webappsgo/wthr/src/common/dbtime"
+	appconfig "github.com/webappsgo/wthr/src/config"
 )
 
-// AI.md PART 10 Connection Pooling: small-deployment defaults.
+// AI.md requirements Connection Pooling: small-deployment defaults.
 const (
 	poolMaxOpen     = 25
 	poolMaxIdle     = 5
@@ -20,7 +23,7 @@ const (
 	poolMaxIdleTime = time.Minute
 )
 
-// configurePool applies the AI.md PART 10 pool settings to db. Every database
+// configurePool applies the AI.md requirements pool settings to db. Every database
 // connection must be pooled, including the idle-time bound.
 func configurePool(db *sql.DB) {
 	db.SetMaxOpenConns(poolMaxOpen)
@@ -30,21 +33,46 @@ func configurePool(db *sql.DB) {
 }
 
 // serverSchemaUpdates holds idempotent schema updates applied to server.db on
-// every startup. AI.md PART 10 forbids migration files and version tracking:
+// every startup. AI.md requirements forbids migration files and version tracking:
 // the base ServerSchema creates every table, and each statement here brings an
 // older database forward without dropping or renaming anything.
 var serverSchemaUpdates = []string{
-	`CREATE TABLE IF NOT EXISTS secrets (key VARCHAR(512) PRIMARY KEY, value_enc TEXT NOT NULL, version BIGINT NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_by VARCHAR(255) NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS srv_secrets (key VARCHAR(512) PRIMARY KEY, value_enc TEXT NOT NULL, version BIGINT NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_by VARCHAR(255) NOT NULL)`,
 	`ALTER TABLE security_reports ADD COLUMN cve_id TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE admin_sessions ADD COLUMN token_hash TEXT`,
 	`ALTER TABLE admin_sessions ADD COLUMN last_used_at DATETIME`,
 	`ALTER TABLE admin_sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
+	`ALTER TABLE admin_sessions ADD COLUMN auth_method TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token'))`,
+	`ALTER TABLE admin_sessions ADD COLUMN idp_sid TEXT`,
+	`ALTER TABLE admin_sessions ADD COLUMN idp_sub TEXT`,
+	`CREATE INDEX IF NOT EXISTS idx_admin_sessions_oidc_sid ON admin_sessions(source, idp_sid)`,
+	`CREATE INDEX IF NOT EXISTS idx_admin_sessions_oidc_sub ON admin_sessions(source, idp_sub)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_sessions_token_hash ON admin_sessions(token_hash)`,
+	`CREATE INDEX IF NOT EXISTS idx_admin_sessions_source ON admin_sessions(source)`,
+	`CREATE INDEX IF NOT EXISTS idx_admin_sessions_auth_method ON admin_sessions(auth_method)`,
 	`ALTER TABLE audit_log ADD COLUMN source TEXT DEFAULT 'api'`,
 	`ALTER TABLE server_blocklists ADD COLUMN block_type TEXT NOT NULL DEFAULT 'permanent'`,
 	`ALTER TABLE server_blocklists ADD COLUMN offense_count INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE server_blocklists ADD COLUMN auto_blocked BOOLEAN NOT NULL DEFAULT 0`,
 	`ALTER TABLE server_blocklists ADD COLUMN blocked_by TEXT`,
+	`CREATE TABLE IF NOT EXISTS server_blocklist_history (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		type TEXT NOT NULL CHECK(type IN ('ip', 'cidr')),
+		value TEXT NOT NULL,
+		reason TEXT,
+		source TEXT NOT NULL,
+		added_by TEXT,
+		added_at DATETIME NOT NULL,
+		expires_at DATETIME,
+		block_type TEXT NOT NULL,
+		offense_count INTEGER NOT NULL DEFAULT 0,
+		auto_blocked BOOLEAN NOT NULL DEFAULT 0,
+		blocked_by TEXT,
+		released_at DATETIME NOT NULL,
+		released_by TEXT NOT NULL DEFAULT ''
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_blocklist_history_value ON server_blocklist_history(type, value, added_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_blocklist_history_retention ON server_blocklist_history(released_at)`,
 	`ALTER TABLE server_join_tokens ADD COLUMN token_hash TEXT`,
 	`ALTER TABLE server_join_tokens ADD COLUMN id VARCHAR(36) NOT NULL DEFAULT ''`,
 	`ALTER TABLE server_join_tokens ADD COLUMN hostname TEXT NOT NULL DEFAULT ''`,
@@ -107,7 +135,65 @@ var serverSchemaUpdates = []string{
 // every startup. Columns added here also exist in the base UsersSchema, so on a
 // fresh database every statement is a no-op that reports "duplicate column".
 var usersSchemaUpdates = []string{
+	`CREATE TABLE IF NOT EXISTS privacy_requests (
+		id TEXT PRIMARY KEY,
+		kind TEXT NOT NULL CHECK (kind IN ('export', 'delete')),
+		user_id INTEGER,
+		subject_ref TEXT NOT NULL,
+		status TEXT NOT NULL CHECK (status IN ('queued', 'processing', 'ready', 'completed', 'failed', 'cancelled', 'expired')),
+		active_key TEXT NOT NULL UNIQUE,
+		attempts INTEGER NOT NULL DEFAULT 0,
+		claimed_at INTEGER,
+		claimed_by TEXT,
+		error_code TEXT,
+		file_path TEXT,
+		file_size INTEGER,
+		run_after INTEGER NOT NULL,
+		status_hash TEXT,
+		status_expires_at INTEGER,
+		status_used_at INTEGER,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL,
+		finished_at INTEGER
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_privacy_requests_user ON privacy_requests(user_id, created_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_privacy_requests_claim ON privacy_requests(status, run_after)`,
+	`CREATE TABLE IF NOT EXISTS privacy_subjects (
+		subject_ref TEXT PRIMARY KEY,
+		user_id INTEGER NOT NULL UNIQUE,
+		created_at INTEGER NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS privacy_request_outbox (
+		id TEXT PRIMARY KEY,
+		request_id TEXT NOT NULL,
+		subject_ref TEXT NOT NULL,
+		action TEXT NOT NULL,
+		payload TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'processing', 'completed', 'failed')),
+		attempts INTEGER NOT NULL DEFAULT 0,
+		run_after INTEGER NOT NULL,
+		claimed_at INTEGER,
+		claimed_by TEXT,
+		error_code TEXT,
+		created_at INTEGER NOT NULL,
+		finished_at INTEGER
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_privacy_outbox_request ON privacy_request_outbox(request_id, status)`,
+	`CREATE INDEX IF NOT EXISTS idx_privacy_outbox_claim ON privacy_request_outbox(status, run_after)`,
+	`CREATE TABLE IF NOT EXISTS partial_sessions (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		token_hash TEXT UNIQUE NOT NULL,
+		owner_type TEXT NOT NULL CHECK(owner_type IN ('admin', 'user')),
+		owner_id INTEGER NOT NULL,
+		source TEXT NOT NULL DEFAULT 'local',
+		created_at DATETIME NOT NULL,
+		expires_at DATETIME NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_partial_sessions_owner ON partial_sessions(owner_type, owner_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_partial_sessions_expires ON partial_sessions(expires_at)`,
 	`ALTER TABLE admin_invites ADD COLUMN revoked_at DATETIME`,
+	`ALTER TABLE admin_invites ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE admin_invites ADD COLUMN max_uses INTEGER NOT NULL DEFAULT 1`,
 	`ALTER TABLE admins ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
 	`ALTER TABLE admins ADD COLUMN external_id TEXT`,
 	`ALTER TABLE admins ADD COLUMN groups_json TEXT NOT NULL DEFAULT '[]'`,
@@ -147,7 +233,10 @@ var usersSchemaUpdates = []string{
 	`ALTER TABLE users ADD COLUMN lockout_until DATETIME`,
 	`ALTER TABLE users ADD COLUMN purge_after DATETIME`,
 	`ALTER TABLE admins ADD COLUMN lockout_until DATETIME`,
+	`ALTER TABLE admins ADD COLUMN password_changed_at DATETIME`,
+	`ALTER TABLE admins ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT 0`,
 	`ALTER TABLE users ADD COLUMN password_changed_at DATETIME`,
+	`ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT 0`,
 	`ALTER TABLE users ADD COLUMN notification_email_verified BOOLEAN NOT NULL DEFAULT 0`,
 	`INSERT INTO user_activity(user_id,event_type,occurred_at,result)
 	 SELECT old.user_id,'login',old.created_at,
@@ -177,18 +266,18 @@ var usersSchemaUpdates = []string{
 	`ALTER TABLE tokens ADD COLUMN token_last4 TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE user_preferences ADD COLUMN font_size TEXT NOT NULL DEFAULT 'medium'`,
 	`ALTER TABLE user_preferences ADD COLUMN reduce_motion BOOLEAN NOT NULL DEFAULT 0`,
-	`ALTER TABLE user_preferences ADD COLUMN date_format TEXT NOT NULL DEFAULT 'YYYY-MM-DD'`,
-	`ALTER TABLE user_preferences ADD COLUMN time_format TEXT NOT NULL DEFAULT '24h'`,
+	`ALTER TABLE user_preferences ADD COLUMN date_format TEXT NOT NULL DEFAULT 'auto'`,
+	`ALTER TABLE user_preferences ADD COLUMN time_format TEXT NOT NULL DEFAULT 'auto'`,
 	`ALTER TABLE user_preferences ADD COLUMN notifications TEXT NOT NULL DEFAULT '{}'`,
 	`ALTER TABLE user_preferences ADD COLUMN use_tor_network BOOLEAN DEFAULT NULL`,
 	`ALTER TABLE user_preferences ADD COLUMN show_email BOOLEAN NOT NULL DEFAULT 0`,
-	// Add the AI.md PART 17 per-event admin preferences to legacy admin rows.
+	// Add the AI.md requirements per-event admin preferences to legacy admin rows.
 	`ALTER TABLE admin_preferences ADD COLUMN id INTEGER`,
 	`ALTER TABLE admin_preferences ADD COLUMN theme TEXT NOT NULL DEFAULT 'dark'`,
 	`ALTER TABLE admin_preferences ADD COLUMN font_size TEXT NOT NULL DEFAULT 'medium'`,
 	`ALTER TABLE admin_preferences ADD COLUMN reduce_motion BOOLEAN NOT NULL DEFAULT 0`,
-	`ALTER TABLE admin_preferences ADD COLUMN date_format TEXT NOT NULL DEFAULT 'YYYY-MM-DD'`,
-	`ALTER TABLE admin_preferences ADD COLUMN time_format TEXT NOT NULL DEFAULT '24h'`,
+	`ALTER TABLE admin_preferences ADD COLUMN date_format TEXT NOT NULL DEFAULT 'auto'`,
+	`ALTER TABLE admin_preferences ADD COLUMN time_format TEXT NOT NULL DEFAULT 'auto'`,
 	`ALTER TABLE admin_preferences ADD COLUMN notifications TEXT NOT NULL DEFAULT '{}'`,
 	`ALTER TABLE admin_preferences ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE admin_preferences ADD COLUMN preferences TEXT NOT NULL DEFAULT '{}'`,
@@ -203,30 +292,224 @@ var usersSchemaUpdates = []string{
 	`ALTER TABLE user_sessions ADD COLUMN data TEXT`,
 
 	// Hashed session tokens replaced the original plaintext session_id column.
-	// The old column is left in place and unused per AI.md PART 10 (add new,
+	// The old column is left in place and unused per AI.md requirements (add new,
 	// never drop), and rows written before the change are never readable
 	// because lookups now match on the SHA-256 hash only.
 	`ALTER TABLE user_sessions ADD COLUMN token_hash TEXT`,
 	`ALTER TABLE user_sessions ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
+	`ALTER TABLE user_sessions ADD COLUMN idp_sid TEXT`,
+	`ALTER TABLE user_sessions ADD COLUMN idp_sub TEXT`,
+	`CREATE INDEX IF NOT EXISTS idx_sessions_oidc_sid ON user_sessions(source, idp_sid)`,
+	`CREATE INDEX IF NOT EXISTS idx_sessions_oidc_sub ON user_sessions(source, idp_sub)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_hash ON user_sessions(token_hash)`,
 
 	// Invite metadata for PART 34 invite-only registration
 	`ALTER TABLE user_invites ADD COLUMN username TEXT`,
 	`ALTER TABLE user_invites ADD COLUMN role TEXT NOT NULL DEFAULT 'user'`,
+	`ALTER TABLE user_invites ADD COLUMN revoked_at DATETIME`,
+	`CREATE TABLE IF NOT EXISTS invites (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		kind TEXT NOT NULL CHECK (kind IN ('user', 'server_admin')),
+		code_hash TEXT UNIQUE NOT NULL,
+		username TEXT,
+		role TEXT NOT NULL,
+		max_uses INTEGER NOT NULL,
+		use_count INTEGER NOT NULL DEFAULT 0,
+		status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'used', 'revoked', 'expired')),
+		revoked_at DATETIME,
+		expires_at DATETIME,
+		created_by INTEGER,
+		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		used_by INTEGER,
+		used_at DATETIME
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_invites_kind_created ON invites(kind, created_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_invites_expiry_status ON invites(expires_at, status)`,
+}
+
+type legacyInvite struct {
+	id        int64
+	code      string
+	username  sql.NullString
+	role      string
+	createdBy sql.NullInt64
+	createdAt any
+	expiresAt any
+	usedBy    sql.NullInt64
+	usedAt    any
+	revokedAt any
+	maxUses   int
+	useCount  int
+	kind      string
+}
+
+// migrateLegacyInvites copies both legacy invite tables into the shared
+// history table and replaces any legacy plaintext code with its SHA-256 hash.
+func migrateLegacyInvites(db *sql.DB) error {
+	if db == nil {
+		return fmt.Errorf("users database is unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), TimeoutMigration)
+	defer cancel()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin invite migration: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	var records []legacyInvite
+	userRows, err := tx.QueryContext(ctx, `SELECT id, code, COALESCE(username, ''), COALESCE(role, 'user'), created_at, expires_at, used_by, used_at, revoked_at, COALESCE(max_uses, 1), COALESCE(use_count, 0) FROM user_invites`)
+	if err != nil {
+		return fmt.Errorf("read legacy user invites: %w", err)
+	}
+	for userRows.Next() {
+		var invite legacyInvite
+		invite.kind = "user"
+		if err := userRows.Scan(&invite.id, &invite.code, &invite.username, &invite.role, &invite.createdAt, &invite.expiresAt, &invite.usedBy, &invite.usedAt, &invite.revokedAt, &invite.maxUses, &invite.useCount); err != nil {
+			_ = userRows.Close()
+			return fmt.Errorf("scan legacy user invite: %w", err)
+		}
+		records = append(records, invite)
+	}
+	if err := userRows.Err(); err != nil {
+		_ = userRows.Close()
+		return fmt.Errorf("read legacy user invite history: %w", err)
+	}
+	if err := userRows.Close(); err != nil {
+		return fmt.Errorf("close legacy user invite rows: %w", err)
+	}
+
+	adminRows, err := tx.QueryContext(ctx, `SELECT token, invited_by, created_at, expires_at, used_by, used_at, revoked_at, COALESCE(max_uses, 1), COALESCE(use_count, 0) FROM admin_invites`)
+	if err != nil {
+		return fmt.Errorf("read legacy admin invites: %w", err)
+	}
+	for adminRows.Next() {
+		var invite legacyInvite
+		invite.kind = "server_admin"
+		invite.role = "admin"
+		if err := adminRows.Scan(&invite.code, &invite.createdBy, &invite.createdAt, &invite.expiresAt, &invite.usedBy, &invite.usedAt, &invite.revokedAt, &invite.maxUses, &invite.useCount); err != nil {
+			_ = adminRows.Close()
+			return fmt.Errorf("scan legacy admin invite: %w", err)
+		}
+		records = append(records, invite)
+	}
+	if err := adminRows.Err(); err != nil {
+		_ = adminRows.Close()
+		return fmt.Errorf("read legacy admin invite history: %w", err)
+	}
+	if err := adminRows.Close(); err != nil {
+		return fmt.Errorf("close legacy admin invite rows: %w", err)
+	}
+
+	now := time.Now().UTC()
+	for _, invite := range records {
+		hash := inviteCodeHash(invite.code)
+		if invite.kind == "user" && invite.expiresAt == nil {
+			if createdAt, ok := dbtime.ParseStoredTimestamp(invite.createdAt); ok {
+				invite.expiresAt = dbtime.FormatSQLTimestamp(createdAt.Add(appconfig.GetUserInviteExpiration()))
+			}
+		}
+		var existingKind string
+		existingErr := tx.QueryRowContext(ctx, `SELECT kind FROM invites WHERE code_hash = ?`, hash).Scan(&existingKind)
+		if existingErr != nil && !errors.Is(existingErr, sql.ErrNoRows) {
+			return fmt.Errorf("check migrated invite: %w", existingErr)
+		}
+		if existingErr == nil && existingKind != invite.kind {
+			return fmt.Errorf("invite hash appears in both legacy invite kinds")
+		}
+		if errors.Is(existingErr, sql.ErrNoRows) {
+			status := legacyInviteStatus(invite, now)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO invites (kind, code_hash, username, role, max_uses, use_count, status, revoked_at, expires_at, created_by, created_at, used_by, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				invite.kind, hash, nullableString(invite.username), invite.role, invite.maxUses, invite.useCount, status,
+				invite.revokedAt, invite.expiresAt, nullableInt64(invite.createdBy), invite.createdAt, nullableInt64(invite.usedBy), invite.usedAt); err != nil {
+				return fmt.Errorf("migrate legacy %s invite: %w", invite.kind, err)
+			}
+		}
+		if invite.kind == "user" {
+			if _, err := tx.ExecContext(ctx, `UPDATE user_invites SET code = ?, email = NULL, invited_by = NULL WHERE id = ?`, hash, invite.id); err != nil {
+				return fmt.Errorf("clear legacy user invite credential: %w", err)
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `UPDATE admin_invites SET token = ? WHERE token = ?`, hash, invite.code); err != nil {
+				return fmt.Errorf("clear legacy admin invite credential: %w", err)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit invite migration: %w", err)
+	}
+	committed = true
+	return nil
+}
+
+func inviteCodeHash(value string) string {
+	if len(value) == 64 {
+		if _, err := hex.DecodeString(value); err == nil {
+			return strings.ToLower(value)
+		}
+	}
+	hash := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(hash[:])
+}
+
+func legacyInviteStatus(invite legacyInvite, now time.Time) string {
+	if invite.revokedAt != nil {
+		return "revoked"
+	}
+	if invite.usedAt != nil || invite.maxUses > 0 && invite.useCount >= invite.maxUses {
+		return "used"
+	}
+	if expiresAt, ok := dbtime.ParseStoredTimestamp(invite.expiresAt); ok && !expiresAt.After(now) {
+		return "expired"
+	}
+	return "active"
+}
+
+func nullableInt64(value sql.NullInt64) any {
+	if !value.Valid {
+		return nil
+	}
+	return value.Int64
+}
+
+func nullableString(value sql.NullString) any {
+	if !value.Valid || value.String == "" {
+		return nil
+	}
+	return value.String
 }
 
 // applySchemaUpdates runs every statement in updates against db, ignoring
-// errors that only mean the column or index is already present. AI.md PART 10:
+// errors that only mean the column or index is already present. AI.md requirements:
 // schema/DDL statements use the Migration timeout tier.
 func applySchemaUpdates(db *sql.DB, updates []string) error {
 	ctx := context.Background()
-
+	phases := [3][]string{}
 	for _, stmt := range updates {
-		if _, err := ExecContext(ctx, db, TimeoutMigration, stmt); err != nil {
-			if isColumnExistsError(err) {
-				continue
+		normalized := strings.ToUpper(strings.TrimSpace(stmt))
+		switch {
+		case strings.HasPrefix(normalized, "CREATE TABLE"):
+			phases[0] = append(phases[0], stmt)
+		case strings.HasPrefix(normalized, "ALTER TABLE") && strings.Contains(normalized, " ADD COLUMN "):
+			phases[1] = append(phases[1], stmt)
+		default:
+			phases[2] = append(phases[2], stmt)
+		}
+	}
+
+	for _, phase := range phases {
+		for _, stmt := range phase {
+			if _, err := ExecContext(ctx, db, TimeoutMigration, stmt); err != nil {
+				if isColumnExistsError(err) {
+					continue
+				}
+				return fmt.Errorf("schema update %q: %w", stmt, err)
 			}
-			return fmt.Errorf("schema update %q: %w", stmt, err)
 		}
 	}
 

@@ -126,6 +126,8 @@ func TestSameSlash24(t *testing.T) {
 		{"listen_unspecified", "10.0.0.5", "0.0.0.0:8080", false},
 		{"listen_empty", "10.0.0.5", "", false},
 		{"ipv6_ip", "fc00::1", "10.0.0.1:8080", false},
+		{"same_ipv6_64", "2001:db8:1:2::9", "[2001:db8:1:2::1]:8080", true},
+		{"different_ipv6_64", "2001:db8:1:3::9", "[2001:db8:1:2::1]:8080", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -134,6 +136,16 @@ func TestSameSlash24(t *testing.T) {
 				t.Errorf("sameSlash24(%q, %q) = %v, want %v", tt.ip, tt.listenAddr, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestIsTrustedPeer_SameIPv6Slash64AsListenAddress(t *testing.T) {
+	withTestConfig(t, &config.AppConfig{Server: config.ServerSettings{Address: "[2001:db8:1:2::1]:8080"}})
+	if !isTrustedPeer("[2001:db8:1:2::8]:80") {
+		t.Error("peer in the same IPv6 /64 as the listen address should be trusted")
+	}
+	if isTrustedPeer("[2001:db8:1:3::8]:80") {
+		t.Error("peer outside the listen address IPv6 /64 should not be trusted")
 	}
 }
 
@@ -187,16 +199,17 @@ func TestTrustedGetClientIP_UntrustedPeerNoPort(t *testing.T) {
 
 func TestTrustedGetHostFromRequest_OverlayBypassesGate(t *testing.T) {
 	withTestConfig(t, &config.AppConfig{})
+	withExposedOverlayAddresses(t)
 
 	tests := []struct {
 		name string
 		host string
 		want string
 	}{
-		{"onion", "test123.onion", "test123.onion"},
-		{"onion_uppercase", "test.ONION", "test.onion"},
-		{"i2p", "test123.b32.i2p", "test123.b32.i2p"},
-		{"i2p_uppercase", "TEST.B32.I2P", "test.b32.i2p"},
+		{"onion", "abcdefghij234567.onion", "abcdefghij234567.onion"},
+		{"onion_uppercase", "ABCDEFGHIJ234567.ONION", "abcdefghij234567.onion"},
+		{"i2p", "abcdefghij234567.b32.i2p", "abcdefghij234567.b32.i2p"},
+		{"i2p_uppercase", "ABCDEFGHIJ234567.B32.I2P", "abcdefghij234567.b32.i2p"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

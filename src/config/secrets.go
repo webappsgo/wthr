@@ -3,11 +3,13 @@ package config
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,9 +81,104 @@ func ReadSecret(key string) (string, error) {
 	return text, nil
 }
 
+// ReadBackupEncryptionPassword migrates the legacy backup secret path atomically.
+func ReadBackupEncryptionPassword() (string, error) {
+	const canonicalKey = "backup.encryption.password"
+	const legacyKey = "server.backup.encryption_password"
+	secretsFileMu.Lock()
+	defer secretsFileMu.Unlock()
+	values, err := readSecretsFile()
+	if err != nil {
+		return "", err
+	}
+	if SecretsFileUnreadable() {
+		return "", fmt.Errorf("secrets.yml is unreadable")
+	}
+	readString := func(key string) string {
+		var current interface{} = values
+		for _, part := range strings.Split(key, ".") {
+			mapping, ok := current.(map[string]interface{})
+			if !ok {
+				return ""
+			}
+			current = mapping[part]
+		}
+		text, _ := current.(string)
+		return text
+	}
+	canonical := readString(canonicalKey)
+	legacy := readString(legacyKey)
+	if canonical != "" {
+		if legacy != "" {
+			if SecretsFileUnreadable() {
+				return "", fmt.Errorf("secrets.yml is unreadable; refusing to migrate it")
+			}
+			path := secretsFilePath()
+			root, err := readConfigRoot(path)
+			if err != nil {
+				return "", err
+			}
+			deleteNodePath(root, strings.Split(legacyKey, "."))
+			if err := writeSecretsNode(path, root); err != nil {
+				return "", err
+			}
+		}
+		return canonical, nil
+	}
+	if legacy == "" {
+		return "", nil
+	}
+	if SecretsFileUnreadable() {
+		return "", fmt.Errorf("secrets.yml is unreadable; refusing to migrate it")
+	}
+	path := secretsFilePath()
+	root, err := readConfigRoot(path)
+	if err != nil {
+		return "", err
+	}
+	value := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: legacy}
+	if err := setNodePath(root, strings.Split(canonicalKey, "."), value); err != nil {
+		return "", err
+	}
+	deleteNodePath(root, strings.Split(legacyKey, "."))
+	if err := writeSecretsNode(path, root); err != nil {
+		return "", err
+	}
+	return legacy, nil
+}
+
+// WriteBackupEncryptionPassword stores the scheduled backup password canonically.
+func WriteBackupEncryptionPassword(value string) error {
+	if value == "" {
+		return fmt.Errorf("secret value is required")
+	}
+	if _, err := ReadBackupEncryptionPassword(); err != nil {
+		return err
+	}
+	return WriteSecret("backup.encryption.password", value)
+}
+
+// DeleteBackupEncryptionPassword removes both canonical and legacy backup paths atomically.
+func DeleteBackupEncryptionPassword() error {
+	secretsFileMu.Lock()
+	defer secretsFileMu.Unlock()
+	if SecretsFileUnreadable() {
+		return fmt.Errorf("secrets.yml is unreadable; refusing to replace it")
+	}
+	path := secretsFilePath()
+	root, err := readConfigRoot(path)
+	if err != nil {
+		return err
+	}
+	deleteNodePath(root, strings.Split("backup.encryption.password", "."))
+	deleteNodePath(root, strings.Split("server.backup.encryption_password", "."))
+	return writeSecretsNode(path, root)
+}
+
 // ReadSecretValue reads any scalar, mapping, or sequence stored at a dotted
 // secret path and reports whether the path exists.
 func ReadSecretValue(key string) (any, bool, error) {
+	key = canonicalCredentialKey(key)
 	secretsFileMu.Lock()
 	defer secretsFileMu.Unlock()
 	values, err := readSecretsFile()
@@ -110,6 +207,37 @@ func ReadSecretValue(key string) (any, bool, error) {
 	return current, current != nil, nil
 }
 
+// SecretValuesForRedaction returns scalar values from secrets.yml only for
+// outbound log redaction. Callers must not display, persist, or log the result.
+func SecretValuesForRedaction() ([]string, error) {
+	secretsFileMu.Lock()
+	defer secretsFileMu.Unlock()
+	values, err := readSecretsFile()
+	if err != nil {
+		return nil, err
+	}
+	result := make([]string, 0)
+	var visit func(any)
+	visit = func(value any) {
+		switch typed := value.(type) {
+		case string:
+			if typed != "" {
+				result = append(result, typed)
+			}
+		case map[string]interface{}:
+			for _, child := range typed {
+				visit(child)
+			}
+		case []interface{}:
+			for _, child := range typed {
+				visit(child)
+			}
+		}
+	}
+	visit(values)
+	return result, nil
+}
+
 // WriteSecret atomically stores a dotted secret value in secrets.yml with
 // owner-only permissions.
 func WriteSecret(key, value string) error {
@@ -136,6 +264,7 @@ func WriteSecretValues(values map[string]string) error {
 		return err
 	}
 	for key, value := range values {
+		key = canonicalCredentialKey(key)
 		if !validSecretPath(key) || value == "" {
 			return fmt.Errorf("invalid secret value")
 		}
@@ -144,6 +273,101 @@ func WriteSecretValues(values map[string]string) error {
 		}
 	}
 	return writeSecretsNode(path, root)
+}
+
+// StageEncryptionKeyRotation writes the next AES key and version to the
+// fsynced secrets.yml.new file while retaining the current secrets.yml.
+func StageEncryptionKeyRotation(key string, version int) error {
+	if key == "" || version < 1 {
+		return fmt.Errorf("invalid staged encryption key")
+	}
+	secretsFileMu.Lock()
+	defer secretsFileMu.Unlock()
+	if SecretsFileUnreadable() {
+		return fmt.Errorf("secrets.yml is unreadable; refusing to stage rotation")
+	}
+	path := secretsFilePath()
+	root, err := readConfigRoot(path)
+	if err != nil {
+		return err
+	}
+	if err := setConfigScalar(root, "security.encryption_key", key); err != nil {
+		return err
+	}
+	if err := setConfigScalar(root, "security.encryption_key_version", version); err != nil {
+		return err
+	}
+	return writeSecretsNode(path+".new", root)
+}
+
+// ReadStagedEncryptionKeyRotation reads the staged AES key and version.
+func ReadStagedEncryptionKeyRotation() (string, int, error) {
+	secretsFileMu.Lock()
+	defer secretsFileMu.Unlock()
+	path := secretsFilePath() + ".new"
+	if _, err := os.Stat(path); err != nil {
+		return "", 0, err
+	}
+	root, err := readConfigRoot(path)
+	if err != nil {
+		return "", 0, err
+	}
+	key, err := configScalar(root, "security.encryption_key")
+	if err != nil {
+		return "", 0, err
+	}
+	versionText, err := configScalar(root, "security.encryption_key_version")
+	if err != nil {
+		return "", 0, err
+	}
+	version, err := strconv.Atoi(versionText)
+	if err != nil {
+		return "", 0, err
+	}
+	return key, version, nil
+}
+
+// PromoteStagedEncryptionKeyRotation atomically installs secrets.yml.new.
+func PromoteStagedEncryptionKeyRotation() error {
+	secretsFileMu.Lock()
+	defer secretsFileMu.Unlock()
+	path := secretsFilePath()
+	if err := os.Rename(path+".new", path); err != nil {
+		return err
+	}
+	directory, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = directory.Close() }()
+	if err := directory.Sync(); err != nil && runtime.GOOS != "windows" {
+		return err
+	}
+	return nil
+}
+
+func setConfigScalar(root *yaml.Node, key string, value any) error {
+	data, err := yaml.Marshal(value)
+	if err != nil {
+		return err
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return err
+	}
+	node, err := rootValue(&document)
+	if err != nil {
+		return err
+	}
+	return setNodePath(root, strings.Split(key, "."), node)
+}
+
+func configScalar(root *yaml.Node, key string) (string, error) {
+	node := nodeAtPath(root, strings.Split(key, "."))
+	if node == nil {
+		return "", os.ErrNotExist
+	}
+	return node.Value, nil
 }
 
 // EnsureContactWebhookSecrets creates one 32-byte HMAC key for every
@@ -163,7 +387,7 @@ func EnsureContactWebhookSecrets(cfg *AppConfig) error {
 			if strings.TrimSpace(endpoint) == "" {
 				continue
 			}
-			key := fmt.Sprintf("server.contact.%s.webhooks.%s_secret", role, transport)
+			key := fmt.Sprintf("contact.%s.webhooks_%s_secret", role, transport)
 			secret, err := ReadSecret(key)
 			if err != nil {
 				return fmt.Errorf("read contact webhook secret: %w", err)
@@ -252,6 +476,7 @@ func WriteSecretValue(key string, value any) error {
 	if strings.TrimSpace(key) == "" || value == nil {
 		return fmt.Errorf("secret key and value are required")
 	}
+	key = canonicalCredentialKey(key)
 	encoded, err := yaml.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("encode secret value: %w", err)
@@ -325,7 +550,7 @@ func writeSecretsNode(path string, root *yaml.Node) error {
 	var document yaml.Node
 	document.Kind = yaml.DocumentNode
 	document.Content = []*yaml.Node{root}
-	data, err := yaml.Marshal(&document)
+	data, err := marshalYAMLNode(&document)
 	if err != nil {
 		return fmt.Errorf("encode secrets.yml: %w", err)
 	}
@@ -365,12 +590,14 @@ func flattenClusterSecrets(node map[string]interface{}, prefix string, values ma
 }
 
 func isClusterSharedSecretKey(key string) bool {
-	return validSecretPath(key) && key != "server.security.encryption_key"
+	key = canonicalCredentialKey(key)
+	return validSecretPath(key) && key != "security.encryption_key" && key != "security.encryption_key_rotation"
 }
 
 // DeleteSecret removes a dotted secret from secrets.yml using the same atomic,
 // owner-only write guarantees as WriteSecret.
 func DeleteSecret(key string) error {
+	key = canonicalCredentialKey(key)
 	secretsFileMu.Lock()
 	defer secretsFileMu.Unlock()
 	if SecretsFileUnreadable() {
@@ -388,8 +615,62 @@ func DeleteSecret(key string) error {
 	return writeSecretsNode(path, root)
 }
 
+// migrateContactWebhookSecretKeys moves historical nested webhook secrets to
+// the canonical contact.{role}.webhooks_{transport}_secret paths.
+func migrateContactWebhookSecretKeys() error {
+	secretsFileMu.Lock()
+	defer secretsFileMu.Unlock()
+	if SecretsFileUnreadable() {
+		return nil
+	}
+	path := secretsFilePath()
+	root, err := readConfigRoot(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	var moves []struct {
+		oldKey, newKey string
+		value          *yaml.Node
+	}
+	walkConfigLeaves(root, "", func(key string, value *yaml.Node) {
+		legacyKey := strings.Replace(key, ".webhooks.", ".webhooks_", 1)
+		canonical := canonicalCredentialKey(legacyKey)
+		if canonical != key && strings.HasPrefix(canonical, "contact.") && strings.Contains(canonical, ".webhooks_") {
+			moves = append(moves, struct {
+				oldKey, newKey string
+				value          *yaml.Node
+			}{key, canonical, cloneYAMLNode(value)})
+		}
+	})
+	if len(moves) == 0 {
+		return nil
+	}
+	for _, move := range moves {
+		deleteNodePath(root, strings.Split(move.oldKey, "."))
+		if nodeAtPath(root, strings.Split(move.newKey, ".")) == nil {
+			if err := setNodePath(root, strings.Split(move.newKey, "."), move.value); err != nil {
+				return err
+			}
+		}
+	}
+	pruneEmptyMappings(root)
+	return writeSecretsNode(path, root)
+}
+
 func readSecretsFile() (map[string]interface{}, error) {
 	path := secretsFilePath()
+	if runtime.GOOS != "windows" {
+		warning, err := enforceConfigPrivateMode(path, 0o600, true)
+		if warning != "" {
+			log.Printf("WARNING: private configuration file %s", warning)
+		}
+		if err != nil {
+			return secretsFileFallback(path, 0), err
+		}
+	}
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		clearSecretFileState(path)

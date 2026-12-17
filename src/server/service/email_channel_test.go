@@ -68,7 +68,7 @@ func TestEmailChannel_IsEnabled_DisabledSMTP(t *testing.T) {
 
 // TestEmailChannel_IsEnabled_EnabledSMTP verifies the happy path: once a
 // working SMTP server answers the handshake, the channel reports enabled.
-// AI.md PART 18 enables email only for a configured AND working server.
+// AI.md requirements enables email only for a configured AND working server.
 func TestEmailChannel_IsEnabled_EnabledSMTP(t *testing.T) {
 	serverDB := setupSMTPServerDB(t)
 	wireSMTPGlobalDB(t, serverDB)
@@ -235,7 +235,7 @@ func TestEmailChannel_Refresh_ReflectsConfigChange(t *testing.T) {
 	if err := smtp.LoadConfig(); err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	// AI.md PART 18: the reload alone is not enough — a working handshake must
+	// AI.md requirements: the reload alone is not enough — a working handshake must
 	// be confirmed before the channel reports enabled.
 	if err := smtp.VerifyConfiguredConnection(); err != nil {
 		t.Fatalf("VerifyConfiguredConnection: %v", err)

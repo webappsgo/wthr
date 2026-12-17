@@ -3,6 +3,7 @@ package middleware
 import (
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -47,7 +48,7 @@ func GeoIPCountryBlocker(lookup func(string) (string, error)) func(http.Handler)
 			clientIP := util.TrustedGetClientIP(r)
 			allowlisted := config.IsIPAllowlisted(clientIP)
 			activeTorAddress := util.ActiveTorAddress()
-			if activeTorAddress != "" && strings.EqualFold(util.OverlayHostFromRequest(r), activeTorAddress) {
+			if activeTorAddress != "" && isActiveTorRequest(r, activeTorAddress) {
 				if !allowlisted && cfg.Server.GeoIP.BlocksTor() {
 					writeGeoIPBlockedResponse(w, r, "TOR", clientIP)
 					return
@@ -90,6 +91,22 @@ func GeoIPCountryBlocker(lookup func(string) (string, error)) func(http.Handler)
 			writeGeoIPBlockedResponse(w, r, country, clientIP)
 		})
 	}
+}
+
+func isActiveTorRequest(r *http.Request, activeAddress string) bool {
+	want := normalizeGeoIPHost(activeAddress)
+	if want == "" {
+		return false
+	}
+	return normalizeGeoIPHost(r.Host) == want || normalizeGeoIPHost(util.TrustedGetHostFromRequest(r)) == want
+}
+
+func normalizeGeoIPHost(host string) string {
+	host = strings.TrimSpace(host)
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		host = parsed
+	}
+	return strings.ToLower(strings.TrimSuffix(host, "."))
 }
 
 func logGeoIPUnavailable(now time.Time, err error) {

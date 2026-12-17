@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,9 +76,7 @@ func decodeNotificationList(t *testing.T, body []byte) notificationListResponse 
 	t.Helper()
 
 	var payload notificationListResponse
-	if err := json.Unmarshal(body, &payload); err != nil {
-		t.Fatalf("decode list response: %v (body=%s)", err, body)
-	}
+	decodeNotificationResponseData(t, body, &payload)
 
 	return payload
 }
@@ -259,9 +259,7 @@ func TestNotificationHandler_GetUnreadCount(t *testing.T) {
 		var payload struct {
 			UnreadCount int `json:"unread_count"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
+		decodeNotificationResponseData(t, w.Body.Bytes(), &payload)
 		if payload.UnreadCount != 2 {
 			t.Errorf("unread_count = %d, want 2", payload.UnreadCount)
 		}
@@ -350,6 +348,57 @@ func TestNotificationHandler_MarkAsRead(t *testing.T) {
 			t.Errorf("status = %d, want 401; body=%s", w.Code, w.Body.String())
 		}
 	})
+}
+
+func TestNotificationHandler_MarkAsReadFormRedirectsToSafeRelatedPage(t *testing.T) {
+	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name       string
+		redirectTo string
+		want       string
+	}{
+		{name: "related local page", redirectTo: "/users/settings?tab=profile", want: "/users/settings?tab=profile"},
+		{name: "external target falls back", redirectTo: "https://attacker.example/", want: "/users/notifications"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := newNotificationsTestDB(t)
+			h := &NotificationHandler{DB: storeForDB(db)}
+			seedNotification(t, db, "01JMARKFORM000000000000000", 1, "info", "toast", "mine", nil, false, false, base)
+			form := url.Values{"redirect_to": {test.redirectTo}}
+			csrfResponse := httptest.NewRecorder()
+			csrfRequest := httptest.NewRequest(http.MethodGet, "/users/notifications", nil)
+			middleware.CSRFProtection(middleware.DefaultCSRFConfig())(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(csrfResponse, csrfRequest)
+			var csrfToken string
+			for _, cookie := range csrfResponse.Result().Cookies() {
+				if cookie.Name == middleware.DefaultCSRFConfig().CookieName {
+					csrfToken = cookie.Value
+					break
+				}
+			}
+			if csrfToken == "" {
+				t.Fatal("CSRF middleware did not issue a token")
+			}
+			form.Set("csrf_token", csrfToken)
+			r := httptest.NewRequest(http.MethodPost, "/users/notifications/01JMARKFORM000000000000000/read", strings.NewReader(form.Encode()))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.AddCookie(&http.Cookie{Name: middleware.DefaultCSRFConfig().CookieName, Value: csrfToken})
+			r = setUserIDContext(r, 1)
+			r = withURLParam(r, "notification_id", "01JMARKFORM000000000000000")
+			w := httptest.NewRecorder()
+
+			h.MarkAsReadForm(w, r)
+
+			if w.Code != http.StatusSeeOther {
+				t.Fatalf("status = %d, want 303; body=%s", w.Code, w.Body.String())
+			}
+			if got := w.Header().Get("Location"); got != test.want {
+				t.Errorf("Location = %q, want %q", got, test.want)
+			}
+			if read, _, _ := readNotificationRow(t, db, "01JMARKFORM000000000000000"); !read {
+				t.Error("notification read = false, want true")
+			}
+		})
+	}
 }
 
 func TestNotificationHandler_MarkAllAsRead(t *testing.T) {
@@ -528,7 +577,7 @@ func TestNotificationHandler_CreateNotification(t *testing.T) {
 		h := &NotificationHandler{DB: storeForDB(db)}
 
 		before := time.Now().UTC().Add(-time.Second)
-		if err := h.CreateNotification(1, "security", "New sign-in", "A new device signed in", "/users/sessions"); err != nil {
+		if err := h.CreateNotification(1, "security", "New sign-in", "A new device signed in", "/users/security/sessions"); err != nil {
 			t.Fatalf("CreateNotification: %v", err)
 		}
 
@@ -582,8 +631,8 @@ func TestNotificationHandler_CreateNotification(t *testing.T) {
 		if err := json.Unmarshal([]byte(actionJSON.String), &action); err != nil {
 			t.Fatalf("decode action_json: %v", err)
 		}
-		if action.URL != "/users/sessions" {
-			t.Errorf("action url = %q, want /users/sessions", action.URL)
+		if action.URL != "/users/security/sessions" {
+			t.Errorf("action url = %q, want /users/security/sessions", action.URL)
 		}
 		if action.Label != "New sign-in" {
 			t.Errorf("action label = %q, want the notification title", action.Label)

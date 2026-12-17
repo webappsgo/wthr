@@ -29,7 +29,7 @@ try {
 Write-Host "✓ Detected: windows/$Arch" -ForegroundColor Green
 
 # Get latest version
-$Repo = "casapps/wthr"
+$Repo = "webappsgo/wthr"
 if ($Version -eq "latest") {
     Write-Host "🔍 Fetching latest version..."
     try {
@@ -44,7 +44,7 @@ if ($Version -eq "latest") {
 Write-Host "✓ Version: $Version" -ForegroundColor Green
 
 # Construct download URL
-$BinaryFile = "weather-windows-$Arch.exe"
+$BinaryFile = "wthr-windows-$Arch.exe"
 $DownloadUrl = "https://github.com/$Repo/releases/download/$Version/$BinaryFile"
 
 Write-Host "📥 Downloading from: $DownloadUrl"
@@ -59,24 +59,12 @@ try {
     Invoke-WebRequest -Uri $DownloadUrl -OutFile $TempFile
     Write-Host "✓ Downloaded successfully" -ForegroundColor Green
 
-    # Create directories
-    Write-Host "📁 Creating directories..."
     if (!(Test-Path $InstallDir)) {
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     }
-    if (!(Test-Path $DataDir)) {
-        New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
-    }
-    # Create subdirectories
-    New-Item -ItemType Directory -Path "$DataDir\db" -Force | Out-Null
-    New-Item -ItemType Directory -Path "$DataDir\backups" -Force | Out-Null
-    New-Item -ItemType Directory -Path "$env:APPDATA\weather\certs" -Force | Out-Null
-    New-Item -ItemType Directory -Path "$env:APPDATA\weather\databases" -Force | Out-Null
-    New-Item -ItemType Directory -Path "$env:LOCALAPPDATA\weather\logs" -Force | Out-Null
-    New-Item -ItemType Directory -Path "$env:LOCALAPPDATA\weather\cache\weather" -Force | Out-Null
 
     # Install binary
-    $DestFile = Join-Path $InstallDir "weather.exe"
+    $DestFile = Join-Path $InstallDir "wthr.exe"
     Write-Host "📦 Installing to $DestFile..."
     Copy-Item $TempFile $DestFile -Force
 
@@ -96,31 +84,15 @@ try {
     Write-Host ""
 
     if ($InstallService) {
-        Write-Host "⚙️  Installing Windows Service..."
-
-        # Create NSSM configuration (if NSSM is available)
-        if (Get-Command nssm -ErrorAction SilentlyContinue) {
-            nssm install wthr "$DestFile"
-            nssm set wthr AppDirectory "$DataDir"
-            nssm set wthr AppEnvironmentExtra "DATA_DIR=$DataDir" "MODE=production"
-            nssm set wthr Description "wthr Weather Service"
-            nssm set wthr Start SERVICE_AUTO_START
-
-            Write-Host "✓ Service installed. Start with: nssm start wthr" -ForegroundColor Green
-        } else {
-            Write-Host "⚠️  NSSM not found. To install as a service:" -ForegroundColor Yellow
-            Write-Host "   1. Install NSSM: choco install nssm"
-            Write-Host "   2. Re-run with -InstallService flag"
+        Write-Host "Installing Windows Service..."
+        & $DestFile --service --install
+        if ($LASTEXITCODE -ne 0) {
+            throw "The binary could not install the Windows service (exit $LASTEXITCODE)."
         }
     } else {
-        Write-Host "Run: weather.exe"
-        Write-Host "Or:  weather.exe --help"
-        Write-Host ""
-        Write-Host "To install as a Windows Service:"
-        Write-Host "  Install NSSM: choco install nssm"
-        Write-Host "  Then run: .\windows.ps1 -InstallService"
+        Write-Host "Run: wthr.exe --help"
+        Write-Host "To install the Windows Service, rerun with -InstallService from an elevated prompt."
     }
-
 } finally {
     # Cleanup
     if (Test-Path $TempDir) {

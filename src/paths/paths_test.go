@@ -1,4 +1,4 @@
-// Tests for paths.go per AI.md PART 4 (Directory paths) / PART 29 (Testing)
+// Tests for paths.go per AI.md requirements (Directory paths) /
 package paths
 
 import (
@@ -74,9 +74,41 @@ func TestEnsureDir_CreatesAndVerifiesWritable(t *testing.T) {
 	}
 }
 
+func TestEnsureDirectoriesKeepsProjectTempRootPrivateInSystemMode(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("PROJECT_TMP_DIR", "")
+	t.Setenv("TMPDIR", base)
+	tempRoot := filepath.Join(base, "webappsgo", "wthr")
+	if err := os.MkdirAll(tempRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldMode := systemModeAtStart
+	systemModeAtStart = true
+	t.Cleanup(func() { systemModeAtStart = oldMode })
+
+	paths := &Paths{
+		DataDir:      filepath.Join(base, "data"),
+		ConfigDir:    filepath.Join(base, "config"),
+		LogDir:       filepath.Join(base, "log"),
+		CacheDir:     filepath.Join(base, "cache"),
+		TempDir:      tempRoot,
+		IsPrivileged: true,
+	}
+	if err := paths.EnsureDirectories(); err != nil {
+		t.Fatalf("EnsureDirectories(): %v", err)
+	}
+	info, err := os.Stat(tempRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o700 {
+		t.Errorf("project temp root mode = %04o, want 0700", got)
+	}
+}
+
 // TestEnsureFile_WritesWithPermsAndCreatesParent verifies EnsureFile writes
 // content, sets exact permission bits, and creates missing parent
-// directories per AI.md PART 7.
+// directories per AI.md requirements.
 func TestEnsureFile_WritesWithPermsAndCreatesParent(t *testing.T) {
 	base := t.TempDir()
 	path := filepath.Join(base, "nested", "sub", "file.txt")
@@ -174,9 +206,9 @@ func TestResolveConfigPath(t *testing.T) {
 	})
 }
 
-	// setTempDirEnv points every supported path override at a fresh temp dir and
-	// uses TMPDIR for the OS temp base, so tests never touch real system or
-	// project paths (testing-rules.md).
+// setTempDirEnv points every supported path override at a fresh temp dir and
+// uses TMPDIR for the OS temp base, so tests never touch real system or
+// project paths (testing-rules.md).
 func setTempDirEnv(t *testing.T) {
 	t.Helper()
 	base := t.TempDir()
@@ -185,7 +217,7 @@ func setTempDirEnv(t *testing.T) {
 		"CONFIG_DIR": filepath.Join(base, "config"),
 		"LOG_DIR":    filepath.Join(base, "log"),
 		"CACHE_DIR":  filepath.Join(base, "cache"),
-	"TMPDIR":     filepath.Join(base, "tmp"),
+		"TMPDIR":     filepath.Join(base, "tmp"),
 	}
 	for k, v := range vars {
 		old, had := os.LookupEnv(k)

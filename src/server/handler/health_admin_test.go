@@ -2,8 +2,8 @@ package handler
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +11,7 @@ import (
 )
 
 // TestAdminServerStatus_Healthy verifies the admin status endpoint returns
-// 200 with a healthy status when the wired DB responds normally.
+// the privacy-safe status envelope.
 func TestAdminServerStatus_Healthy(t *testing.T) {
 	db := newTestDatabaseDB(t)
 
@@ -23,9 +23,49 @@ func TestAdminServerStatus_Healthy(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", w.Code, w.Body.String())
 	}
-	body := w.Body.String()
-	if !strings.Contains(body, `"status": "healthy"`) {
-		t.Errorf("expected healthy status in body, got: %s", body)
+	var body struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Version       string `json:"version"`
+			StartedAt     string `json:"started_at"`
+			UptimeSeconds int64  `json:"uptime_seconds"`
+			Health        string `json:"health"`
+			Checks        []struct {
+				Status string `json:"status"`
+				Code   string `json:"code"`
+			} `json:"checks"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("status response is not JSON: %v", err)
+	}
+	if !body.OK || body.Data.Health == "" || body.Data.Version == "" || body.Data.StartedAt == "" || body.Data.UptimeSeconds < 0 {
+		t.Fatalf("status response omitted required safe fields: %#v", body)
+	}
+	for _, check := range body.Data.Checks {
+		if check.Code == "" || (check.Status != "ok" && check.Status != "degraded" && check.Status != "error") {
+			t.Fatalf("status check exposed invalid fields: %#v", check)
+		}
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal(envelope["data"], &data); err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != 5 {
+		t.Fatalf("status response data has %d fields, want only version/started_at/uptime_seconds/health/checks", len(data))
+	}
+	var checks []map[string]json.RawMessage
+	if err := json.Unmarshal(data["checks"], &checks); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range checks {
+		if len(check) != 2 {
+			t.Fatalf("status check exposes fields other than status/code: %#v", check)
+		}
 	}
 }
 
@@ -34,20 +74,51 @@ func TestAdminServerStatus_Healthy(t *testing.T) {
 // wired DB responds normally.
 func TestBuildAdminServerStatusResponse_Healthy(t *testing.T) {
 	db := newTestDatabaseDB(t)
-	c, _ := newAPITestContext("/server/administration/status")
-
-	httpStatus, response := buildAdminServerStatusResponse(db, c, "8090", 8443, nil)
-
-	if httpStatus != http.StatusOK {
-		t.Fatalf("expected status 200, got %d", httpStatus)
+	_ = db
+	response := buildAdminRuntimeStatusResponse()
+	if response.Version == "" || response.StartedAt == "" || response.UptimeSeconds < 0 || response.Health == "" {
+		t.Fatalf("status response = %#v, missing required AI.md fields", response)
 	}
-	for _, key := range []string{"status", "timestamp", "version", "uptime_seconds", "checks"} {
-		if _, ok := response[key]; !ok {
-			t.Errorf("expected response to contain key %q, got: %+v", key, response)
+	for _, check := range response.Checks {
+		if check.Code == "" || (check.Status != "ok" && check.Status != "degraded" && check.Status != "error") {
+			t.Errorf("status check = %#v, want only a stable code and supported status", check)
 		}
 	}
-	if response["status"] != "healthy" {
-		t.Errorf("status = %v, want healthy", response["status"])
+}
+
+func TestAdminServerStatsReturnsAggregateMetricsOnly(t *testing.T) {
+	adminRequestSample.Lock()
+	adminRequestSample.total = 0
+	adminRequestSample.at = time.Time{}
+	adminRequestSample.Unlock()
+	handlerFunc := AdminServerStats(nil)
+	c, w := newAPITestContext("/server/administration/stats")
+	handlerFunc(w, c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("AdminServerStats() status = %d: %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			IntervalTimestamp   string   `json:"interval_timestamp"`
+			RequestsTotal       *uint64  `json:"requests_total"`
+			RequestsPerSecond   *float64 `json:"requests_per_second"`
+			ActiveRequests      float64  `json:"active_requests"`
+			Goroutines          int      `json:"goroutines"`
+			MemoryBytes         uint64   `json:"memory_bytes"`
+			DatabaseConnections *int64   `json:"database_connections"`
+			Users               *int64   `json:"users"`
+			Resources           *int64   `json:"resources"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("AdminServerStats() returned invalid JSON: %v", err)
+	}
+	if !body.OK || body.Data.IntervalTimestamp == "" || body.Data.Goroutines <= 0 || body.Data.MemoryBytes == 0 {
+		t.Fatalf("AdminServerStats() omitted aggregate runtime metrics: %#v", body)
+	}
+	if body.Data.Resources != nil {
+		t.Fatalf("unsupported resource counts must be null: %#v", body.Data)
 	}
 }
 

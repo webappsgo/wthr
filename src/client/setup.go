@@ -10,7 +10,7 @@ import (
 	"github.com/webappsgo/wthr/src/common/display"
 )
 
-// Setup wizard per AI.md PART 33 line 43869-44105
+// Setup wizard per AI.md requirements
 // Launched on first run when no server is configured
 
 // setupModel is the bubbletea model for the setup wizard
@@ -118,7 +118,7 @@ func (m setupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // View renders the setup wizard
 func (m setupModel) View() string {
-	// Styles using the shared theme-aware ANSI palette (AI.md PART 16)
+	// Styles using the shared theme-aware ANSI palette (AI.md requirements)
 	titleStyle := lipgloss.NewStyle().
 		Foreground(colorPurple).
 		Bold(true).
@@ -249,7 +249,7 @@ func testConnection(serverURL string) tea.Cmd {
 }
 
 // runSetupWizard launches the setup wizard
-// Per AI.md PART 33 line 43869-44105
+// Per AI.md requirements
 func runSetupWizard(config *CLIConfig) error {
 	applyTUITheme(config.TUI.Theme)
 	m := newSetupModel()

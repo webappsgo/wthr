@@ -90,7 +90,7 @@ func IsDualMode() bool {
 
 // UsersDBOr returns the process-global users.db handle, or fallback when no
 // dual database is wired (single-handle unit tests). Server Admin accounts live
-// in users.db (AI.md PART 12) while admin sessions live in server.db, so code
+// in users.db (AI.md requirements) while admin sessions live in server.db, so code
 // that was handed one handle uses this to reach the other side.
 func UsersDBOr(fallback *sql.DB) *sql.DB {
 	if users := GetUsersDB(); users != nil {

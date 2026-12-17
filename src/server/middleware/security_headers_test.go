@@ -16,7 +16,7 @@ var stubOKHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request
 })
 
 // TestSecurityHeaders_ExactValues verifies SecurityHeaders sets the exact
-// header values AI.md PART 11 "Security Headers" mandates, not just "some CSP
+// header values AI.md requirements "Security Headers" mandates, not just "some CSP
 // present". Wrong values silently defeat the protection.
 func TestSecurityHeaders_ExactValues(t *testing.T) {
 	tests := []struct {
@@ -54,7 +54,7 @@ func TestSecurityHeaders_ExactValues(t *testing.T) {
 }
 
 // TestSecurityHeaders_ReportingEndpoints verifies the Reporting API headers
-// AI.md PART 11 requires on every response, all pointing at the same group.
+// AI.md requires default reports and NEL to use separate reporting groups.
 func TestSecurityHeaders_ReportingEndpoints(t *testing.T) {
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -62,14 +62,36 @@ func TestSecurityHeaders_ReportingEndpoints(t *testing.T) {
 	SecurityHeaders()(stubOKHandler).ServeHTTP(w, req)
 
 	wantEndpoint := "http://wthr.example.com/api/v1/server/reports/default"
-	if got := w.Header().Get("Reporting-Endpoints"); got != `default="`+wantEndpoint+`"` {
-		t.Errorf("Reporting-Endpoints = %q, want default=%q", got, wantEndpoint)
+	wantNELEndpoint := "http://wthr.example.com/api/v1/server/reports/nel"
+	wantReportingEndpoints := `default="` + wantEndpoint + `", nel="` + wantNELEndpoint + `"`
+	if got := w.Header().Get("Reporting-Endpoints"); got != wantReportingEndpoints {
+		t.Errorf("Reporting-Endpoints = %q, want %q", got, wantReportingEndpoints)
 	}
-	if got := w.Header().Get("Report-To"); !strings.Contains(got, wantEndpoint) {
-		t.Errorf("Report-To = %q, want it to contain %q", got, wantEndpoint)
+	wantReportTo := `{"group":"default","max_age":10886400,"endpoints":[{"url":"` + wantEndpoint + `"}]}, {"group":"nel","max_age":10886400,"endpoints":[{"url":"` + wantNELEndpoint + `"}]}`
+	if got := w.Header().Get("Report-To"); got != wantReportTo {
+		t.Errorf("Report-To = %q, want %q", got, wantReportTo)
 	}
-	if got := w.Header().Get("NEL"); got != `{"report_to":"default","max_age":2592000,"include_subdomains":true}` {
-		t.Errorf("NEL = %q, want the default reporting policy", got)
+	if got := w.Header().Get("NEL"); got != `{"report_to":"nel","max_age":2592000,"include_subdomains":true,"failure_fraction":1.0}` {
+		t.Errorf("NEL = %q, want the NEL reporting policy", got)
+	}
+}
+
+func TestSecurityHeaders_NELConfiguration(t *testing.T) {
+	cfg := DefaultSecurityHeadersConfig()
+	cfg.NEL.MaxAgeSeconds = 600
+	cfg.NEL.IncludeSubdomain = false
+	cfg.NEL.FailureFraction = 0.1
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	SecurityHeadersWithConfig(cfg)(stubOKHandler).ServeHTTP(w, req)
+	if got := w.Header().Get("NEL"); got != `{"report_to":"nel","max_age":600,"failure_fraction":0.1}` {
+		t.Fatalf("NEL = %q", got)
+	}
+	cfg.NEL.Enabled = false
+	w = httptest.NewRecorder()
+	SecurityHeadersWithConfig(cfg)(stubOKHandler).ServeHTTP(w, req)
+	if got := w.Header().Get("NEL"); got != "" {
+		t.Fatalf("NEL = %q when disabled", got)
 	}
 }
 
@@ -91,7 +113,7 @@ func TestSecurityHeaders_RejectsForgedHost(t *testing.T) {
 
 // TestSecurityHeaders_PermissionsPolicy verifies the generated policy locks
 // sensors and advertising proposals while leaving the features this project
-// actually uses scoped to self (AI.md PART 11 Permissions-Policy).
+// actually uses scoped to self (AI.md requirements Permissions-Policy).
 func TestSecurityHeaders_PermissionsPolicy(t *testing.T) {
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)

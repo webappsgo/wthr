@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"net/smtp"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,7 +25,7 @@ import (
 // initialized yet (e.g. unit tests constructing SMTPService directly).
 // SMTPService has no gin.Context (it also runs from schedulers/GraphQL/CLI
 // paths), so per-request language selection isn't available here — per
-// AI.md PART 31's CLI/Agent/Server Output Translation fallback chain, the
+// AI.md requirements's CLI/Agent/Server Output Translation fallback chain, the
 // server default language is the correct fallback for non-request output.
 func translate(key, fallback string) string {
 	inst := i18n.GetGlobalI18n()
@@ -60,10 +59,12 @@ type SMTPService struct {
 	db     *database.Store
 	config *SMTPConfig
 	// verified records whether a working SMTP handshake was confirmed during
-	// this process lifetime. AI.md PART 18 requires email features to be
+	// this process lifetime. AI.md requirements requires email features to be
 	// enabled only while a real server answers, never from config presence
 	// alone, so every IsEnabled check consults this flag.
-	verified bool
+	verified     bool
+	autoDetected bool
+	detectSMTP   func() (string, int)
 }
 
 // SMTPProviderPreset represents a known SMTP provider configuration
@@ -146,7 +147,7 @@ func NewSMTPService(db *database.Store) *SMTPService {
 }
 
 // sharedSMTPInstances maps a server.db handle to the single SMTPService bound
-// to it. AI.md PART 18 requires the working-SMTP check to happen "once at
+// to it. AI.md requirements requires the working-SMTP check to happen "once at
 // startup and on config change", so every caller for a given database must
 // share one instance: a caller that built its own SMTPService would never see
 // the startup handshake and would wrongly report email as unavailable. Keying
@@ -185,23 +186,23 @@ func (s *SMTPService) GetConfig() *SMTPConfig {
 }
 
 // IsEnabled reports whether email features may be used right now.
-// AI.md PART 18: "SMTP configured and working" is the only state that
+// AI.md requirements: "SMTP configured and working" is the only state that
 // enables email — a configured-but-unreachable host, or no host at all,
 // must leave every email feature disabled.
 func (s *SMTPService) IsEnabled() bool {
 	if s.config == nil {
 		_ = s.LoadConfig()
 	}
-	return s.config != nil && s.config.Host != "" && s.config.FromAddress != "" && s.verified
+	return s.config != nil && s.verified
 }
 
 // VerifyConfiguredConnection tests the configured SMTP host and records the
-// result. AI.md PART 18 requires this check once at startup and again on
+// result. AI.md requirements requires this check once at startup and again on
 // every config change: success enables email, failure disables it with a
 // warning and leaves the server running.
 func (s *SMTPService) VerifyConfiguredConnection() error {
 	// Always re-read rather than trusting the cached config: this is the
-	// "on config change" half of AI.md PART 18's "check SMTP status once at
+	// "on config change" half of AI.md requirements's "check SMTP status once at
 	// startup and on config change", and a stale cached host would verify a
 	// server the admin has already replaced.
 	if err := s.LoadConfig(); err != nil {
@@ -210,86 +211,58 @@ func (s *SMTPService) VerifyConfiguredConnection() error {
 	}
 
 	if s.config.Host == "" {
-		s.verified = false
+		found, err := s.AutoDetect()
+		if err != nil {
+			s.verified = false
+			return err
+		}
+		if !found {
+			s.verified = false
+		}
 		return nil
 	}
 
 	if err := s.TestConnection(s.config); err != nil {
 		s.verified = false
+		s.config.Enabled = false
 		return err
 	}
 	s.verified = true
+	s.config.Enabled = true
 	return nil
 }
 
 // LoadConfig loads SMTP configuration from file-backed settings and environment
 func (s *SMTPService) LoadConfig() error {
+	previous := s.config
 	smtpCfg := &SMTPConfig{}
 
 	// Load from configuration files first.
-	enabled, _ := s.getSetting("smtp.enabled")
-	host, _ := s.getSetting("smtp.host")
-	port, _ := s.getSetting("smtp.port")
-	username, _ := s.getSetting("smtp.username")
-	password, secretErr := appconfig.ReadSecret("server.notifications.email.smtp.password")
+	host, _ := s.getSetting("notify.email.smtp_host")
+	port, _ := s.getSetting("notify.email.smtp_port")
+	username, _ := s.getSetting("notify.email.smtp_username")
+	password, secretErr := appconfig.ReadSecret("notify.email.smtp_password")
 	if secretErr != nil {
 		return fmt.Errorf("read SMTP password secret: %w", secretErr)
 	}
-	fromAddr, _ := s.getSetting("from.email")
+	fromAddr, _ := s.getSetting("notify.email.from_email")
 	if fromAddr == "" {
-		fromAddr, _ = s.getSetting("smtp.from_address")
+		if fqdn := util.GetFQDN(); fqdn != "" {
+			fromAddr = "no-reply@" + fqdn
+		}
 	}
-	fromName, _ := s.getSetting("from.name")
-	if fromName == "" {
-		fromName, _ = s.getSetting("smtp.from_name")
-	}
-	tlsMode, _ := s.getSetting("smtp.tls")
-	if tlsMode == "" {
-		tlsMode, _ = s.getSetting("smtp.encryption")
-	}
-	useTLS, _ := s.getSetting("smtp.use_tls")
-	autoEnable, _ := s.getSetting("smtp.auto_enable")
-	testRecipient, _ := s.getSetting("smtp.test_recipient")
-
-	// Environment variables override the config file, per AI.md PART 18's
-	// Environment Variable Priority table. This is deliberately an override
-	// (not a fallback): the table states SMTP_* env vars override config.
-	if envHost := os.Getenv("SMTP_HOST"); envHost != "" {
-		host = envHost
-	}
-	if envPort := os.Getenv("SMTP_PORT"); envPort != "" {
-		port = envPort
-	}
+	fromName, _ := s.getSetting("notify.email.from_name")
+	tlsMode, _ := s.getSetting("notify.email.smtp_tls")
+	configuredHost := host
 	if port == "" {
 		port = "587"
 	}
-	if envUser := os.Getenv("SMTP_USERNAME"); envUser != "" {
-		username = envUser
-	}
-	if envPass := os.Getenv("SMTP_PASSWORD"); envPass != "" {
-		password = envPass
-	}
-	if envFrom := os.Getenv("SMTP_FROM_EMAIL"); envFrom != "" {
-		fromAddr = envFrom
-	}
-	if envName := os.Getenv("SMTP_FROM_NAME"); envName != "" {
-		fromName = envName
+	if host == "" && s.autoDetected && previous != nil {
+		host = previous.Host
+		port = previous.Port
 	}
 	if tlsMode == "" {
-		if truth, err := appconfig.ParseBool(useTLS, false); err == nil && truth {
-			tlsMode = "starttls"
-		} else {
-			tlsMode = "auto"
-		}
-	}
-	if envTLS := strings.TrimSpace(strings.ToLower(os.Getenv("SMTP_TLS"))); envTLS != "" {
-		tlsMode = envTLS
-	}
-	if tlsMode == "true" || tlsMode == "1" || tlsMode == "yes" {
-		tlsMode = "starttls"
-	}
-	if tlsMode == "false" || tlsMode == "0" || tlsMode == "no" {
-		tlsMode = "none"
+		tlsMode = "auto"
 	}
 	if !validSMTPMode(tlsMode) {
 		return fmt.Errorf("invalid smtp.tls mode %q", tlsMode)
@@ -298,7 +271,9 @@ func (s *SMTPService) LoadConfig() error {
 		fromName = translate("app.name", "Weather")
 	}
 
-	smtpCfg.Enabled, _ = appconfig.ParseBool(enabled, false)
+	if configuredHost != "" {
+		s.autoDetected = false
+	}
 	smtpCfg.Host = host
 	smtpCfg.Port = port
 	smtpCfg.Username = username
@@ -307,15 +282,17 @@ func (s *SMTPService) LoadConfig() error {
 	smtpCfg.FromName = fromName
 	smtpCfg.TLSMode = tlsMode
 	smtpCfg.UseTLS = tlsMode == "tls" || tlsMode == "starttls" || (tlsMode == "auto" && port == "465")
-	smtpCfg.AutoEnable, _ = appconfig.ParseBool(autoEnable, false)
-	smtpCfg.TestRecipient = testRecipient
+	if previous != nil && (previous.Host != smtpCfg.Host || previous.Port != smtpCfg.Port || previous.Username != smtpCfg.Username || previous.Password != smtpCfg.Password || previous.TLSMode != smtpCfg.TLSMode) {
+		s.verified = false
+	}
+	smtpCfg.Enabled = s.verified
 
 	s.config = smtpCfg
 	return nil
 }
 
 // AutoDetect attempts to auto-detect SMTP server
-// AI.md PART 18: reuse the shared host/port priority list and require a
+// AI.md requirements: reuse the shared host/port priority list and require a
 // real EHLO handshake, so a non-SMTP listener is never reported as mail.
 func (s *SMTPService) AutoDetect() (bool, error) {
 	if s.config == nil {
@@ -323,32 +300,42 @@ func (s *SMTPService) AutoDetect() (bool, error) {
 			return false, err
 		}
 	}
-
-	host, port := util.AutoDetectSMTP()
-	if host == "" {
-		return false, fmt.Errorf("no SMTP server detected")
-	}
-
-	// AI.md PART 18 auto-detection step 4: save the detected host:port and
-	// enable email features. A successful detection is a verified handshake,
-	// so the service is usable immediately.
-	portText := strconv.Itoa(port)
-	for _, setting := range [][2]string{{"smtp.host", host}, {"smtp.port", portText}, {"smtp.enabled", "true"}} {
-		if err := s.saveSetting(setting[0], setting[1]); err != nil {
-			return false, fmt.Errorf("save detected SMTP setting %s: %w", setting[0], err)
+	if s.config.Host != "" {
+		s.autoDetected = false
+		if err := s.TestConnection(s.config); err != nil {
+			s.verified = false
+			s.config.Enabled = false
+			return false, err
 		}
+		s.verified = true
+		s.config.Enabled = true
+		return true, nil
 	}
+
+	detect := s.detectSMTP
+	if detect == nil {
+		detect = util.AutoDetectSMTP
+	}
+	host, port := detect()
+	if host == "" {
+		return false, nil
+	}
+
+	// Auto-detected endpoints are process-local; explicit operator settings stay
+	// persistent and are never replaced by discovery.
+	portText := strconv.Itoa(port)
 	s.config.Host = host
 	s.config.Port = portText
 	s.config.UseTLS = port == 465
 	s.config.TLSMode = "auto"
 	s.config.Enabled = true
 	s.verified = true
+	s.autoDetected = true
 	return true, nil
 }
 
 // TestConnection tests the SMTP connection
-// AI.md PART 18: "Attempt SMTP handshake (EHLO)" — a bare TCP connect is
+// AI.md requirements: "Attempt SMTP handshake (EHLO)" — a bare TCP connect is
 // not enough, any listener must actually answer EHLO with a 2xx reply.
 func (s *SMTPService) TestConnection(config *SMTPConfig) error {
 	if config == nil {
@@ -387,7 +374,7 @@ func validSMTPMode(mode string) bool {
 func smtpTLSConfig(host string) *tls.Config {
 	settings := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
 	if address := net.ParseIP(host); address != nil && isPrivateSMTPAddress(address) {
-		settings.InsecureSkipVerify = true //nolint:gosec // AI.md PART 18 permits private literal relays while retaining encryption.
+		settings.InsecureSkipVerify = true //nolint:gosec // AI.md requirements permits private literal relays while retaining encryption.
 	}
 	return settings
 }
@@ -472,7 +459,7 @@ func (s *SMTPService) SendEmail(to, subject, body string) error {
 		}
 	}
 
-	// AI.md PART 18: "ALL emails require a valid and working SMTP server. No
+	// AI.md requirements: "ALL emails require a valid and working SMTP server. No
 	// SMTP = No emails. Don't even try." A configured-but-unverified host must
 	// not reach smtp.SendMail, so gate on the same check as every caller-facing
 	// feature.
@@ -676,9 +663,16 @@ func (s *SMTPService) EnableChannel() error {
 // Helper methods
 
 func (s *SMTPService) getSetting(key string) (string, error) {
-	value, exists, err := appconfig.ReadSetting(key)
+	canonical, legacy := smtpSettingPaths(key)
+	value, exists, err := appconfig.ReadSetting(canonical)
 	if err != nil {
 		return "", err
+	}
+	if !exists && legacy != "" {
+		value, exists, err = appconfig.ReadSetting(legacy)
+		if err != nil {
+			return "", err
+		}
 	}
 	if !exists {
 		return "", sql.ErrNoRows
@@ -687,15 +681,10 @@ func (s *SMTPService) getSetting(key string) (string, error) {
 }
 
 func (s *SMTPService) saveSetting(key, value string) error {
+	key, _ = smtpSettingPaths(key)
 	var typedValue any = value
 	switch key {
-	case "smtp.enabled":
-		parsed, err := appconfig.ParseBool(value, false)
-		if err != nil {
-			return fmt.Errorf("invalid boolean setting %s: %w", key, err)
-		}
-		typedValue = parsed
-	case "smtp.port":
+	case "notify.email.smtp_port":
 		parsed, err := strconv.Atoi(value)
 		if err != nil {
 			return fmt.Errorf("invalid numeric setting %s: %w", key, err)
@@ -703,6 +692,37 @@ func (s *SMTPService) saveSetting(key, value string) error {
 		typedValue = parsed
 	}
 	return appconfig.WriteSetting(key, typedValue)
+}
+
+func smtpSettingPaths(key string) (string, string) {
+	switch key {
+	case "smtp.host":
+		return "notify.email.smtp_host", ""
+	case "notify.email.smtp_host":
+		return key, ""
+	case "smtp.port":
+		return "notify.email.smtp_port", ""
+	case "notify.email.smtp_port":
+		return key, ""
+	case "smtp.username":
+		return "notify.email.smtp_username", ""
+	case "notify.email.smtp_username":
+		return key, ""
+	case "smtp.tls", "smtp.encryption":
+		return "notify.email.smtp_tls", ""
+	case "notify.email.smtp_tls":
+		return key, ""
+	case "from.email", "smtp.from_address":
+		return "notify.email.from_email", ""
+	case "notify.email.from_email":
+		return key, ""
+	case "from.name", "smtp.from_name":
+		return "notify.email.from_name", ""
+	case "notify.email.from_name":
+		return key, ""
+	default:
+		return key, ""
+	}
 }
 
 func (s *SMTPService) configToJSON() string {

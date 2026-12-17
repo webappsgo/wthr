@@ -221,18 +221,33 @@ func TestUserPublicHandler_GetPublicProfile(t *testing.T) {
 		h, usersDB := newUserPublicTestHandler(t)
 		seedPublicUser(t, usersDB, "getpub", "getpub@example.com", "password123")
 
-		r, w := newTestContext(http.MethodGet, "/api/v1/public/users/getpub")
+		r, w := newTestContext(http.MethodGet, "/api/v1/users/getpub")
 		r = withChiParam(r, "username", "getpub")
 		h.GetPublicProfile(w, r)
 
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
+		var envelope struct {
+			Data map[string]json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+			t.Fatalf("decode profile response: %v", err)
+		}
+		payload := envelope.Data
+		for _, forbidden := range []string{"verified", "email_verified", "avatar"} {
+			if _, exists := payload[forbidden]; exists {
+				t.Errorf("public profile exposed forbidden field %q", forbidden)
+			}
+		}
+		if _, exists := payload["avatar_url"]; !exists {
+			t.Error("public profile omitted avatar_url field")
+		}
 	})
 
 	t.Run("not found returns 404", func(t *testing.T) {
 		h, _ := newUserPublicTestHandler(t)
-		r, w := newTestContext(http.MethodGet, "/api/v1/public/users/ghost")
+		r, w := newTestContext(http.MethodGet, "/api/v1/users/ghost")
 		r = withChiParam(r, "username", "ghost")
 		h.GetPublicProfile(w, r)
 
@@ -246,7 +261,7 @@ func TestUserPublicHandler_GetPublicProfile(t *testing.T) {
 		if _, err := usersDB.Exec(`DROP TABLE users`); err != nil {
 			t.Fatalf("drop table: %v", err)
 		}
-		r, w := newTestContext(http.MethodGet, "/api/v1/public/users/whoever")
+		r, w := newTestContext(http.MethodGet, "/api/v1/users/whoever")
 		r = withChiParam(r, "username", "whoever")
 		h.GetPublicProfile(w, r)
 
@@ -261,7 +276,7 @@ func TestUserPublicHandler_GetPublicProfile(t *testing.T) {
 		if _, err := usersDB.Exec(`UPDATE users SET visibility = 'private' WHERE id = ?`, u.ID); err != nil {
 			t.Fatalf("set private: %v", err)
 		}
-		r, w := newTestContext(http.MethodGet, "/api/v1/public/users/ctxowner")
+		r, w := newTestContext(http.MethodGet, "/api/v1/users/ctxowner")
 		r = withChiParam(r, "username", "ctxowner")
 		r = setAdminCurrentUser(r, u.ID)
 		h.GetPublicProfile(w, r)
@@ -738,7 +753,7 @@ func TestUserPublicHandler_UploadAvatar(t *testing.T) {
 		}
 	})
 
-	// AI.md PART 9: validation failures map to BAD_REQUEST -> 400.
+	// AI.md requirements: validation failures map to BAD_REQUEST -> 400.
 	// uploadCurrentUserAvatar returns the ErrAvatarInvalidImage sentinel for
 	// a disallowed content type, and avatarValidationKey compares via
 	// errors.Is, so this correctly reaches the 400 branch.
@@ -1040,7 +1055,7 @@ func TestUserPublicHandler_ChangeEmail(t *testing.T) {
 
 	// util.ValidateEmailWithBlocklist blocks disposable email domains (AI.md
 	// PART 33's optional blocklist), not local-part patterns — the username
-	// blocklist (AI.md PART 34) is a separate check scoped to the `username`
+	// blocklist (AI.md requirements) is a separate check scoped to the `username`
 	// field, never applied to the email address.
 	t.Run("disposable domain returns 400", func(t *testing.T) {
 		h, usersDB := newUserPublicTestHandler(t)
@@ -1104,78 +1119,6 @@ func TestAvatarValidationKey(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestUserPublicHandler_DeleteAccount(t *testing.T) {
-	t.Run("unauthenticated returns 401", func(t *testing.T) {
-		h, _ := newUserPublicTestHandler(t)
-		r, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/delete", map[string]interface{}{})
-		h.DeleteAccount(w, r)
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401", w.Code)
-		}
-	})
-
-	t.Run("bad json returns 400", func(t *testing.T) {
-		h, usersDB := newUserPublicTestHandler(t)
-		u := seedPublicUser(t, usersDB, "da1", "da1@example.com", "password123")
-		r, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/delete", "{not json")
-		r = setAdminCurrentUser(r, u.ID)
-		h.DeleteAccount(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", w.Code)
-		}
-	})
-
-	t.Run("wrong confirmation string returns 400", func(t *testing.T) {
-		h, usersDB := newUserPublicTestHandler(t)
-		u := seedPublicUser(t, usersDB, "da2", "da2@example.com", "password123")
-		r, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/delete", map[string]interface{}{
-			"current_password": "password123",
-			"confirm":          "delete", // wrong case
-		})
-		r = setAdminCurrentUser(r, u.ID)
-		h.DeleteAccount(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("wrong password returns 401", func(t *testing.T) {
-		h, usersDB := newUserPublicTestHandler(t)
-		u := seedPublicUser(t, usersDB, "da3", "da3@example.com", "password123")
-		r, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/delete", map[string]interface{}{
-			"current_password": "wrongpass",
-			"confirm":          "DELETE",
-		})
-		r = setAdminCurrentUser(r, u.ID)
-		h.DeleteAccount(w, r)
-		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("status = %d, want 401; body=%s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("success deletes the user", func(t *testing.T) {
-		h, usersDB := newUserPublicTestHandler(t)
-		u := seedPublicUser(t, usersDB, "da4", "da4@example.com", "password123")
-		r, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/delete", map[string]interface{}{
-			"current_password": "password123",
-			"confirm":          "DELETE",
-		})
-		r = setAdminCurrentUser(r, u.ID)
-		h.DeleteAccount(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-		}
-
-		var count int
-		if err := usersDB.QueryRow(`SELECT COUNT(*) FROM users WHERE id = ?`, u.ID).Scan(&count); err != nil {
-			t.Fatalf("query count: %v", err)
-		}
-		if count != 0 {
-			t.Fatalf("account still present after delete: count=%d", count)
-		}
-	})
 }
 
 // unused imports guard (keeps gofmt/govet happy if a branch above is trimmed later)

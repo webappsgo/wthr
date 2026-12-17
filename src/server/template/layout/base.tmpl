@@ -1,0 +1,20 @@
+{{define "base"}}
+{{- $lang := "en" -}}
+{{- if .lang}}{{$lang = .lang}}{{else if .server.Lang}}{{$lang = .server.Lang}}{{end -}}
+<!DOCTYPE html>
+<html lang="{{$lang}}" dir="{{t $lang "meta.direction"}}" class="{{if .server.ThemeClass}}{{.server.ThemeClass}}{{else}}theme-dark{{end}}" data-gpc-opt-out="{{.gpc_opt_out}}">
+{{template "head" .}}
+<body>
+  {{template "skip_links" .}}
+  {{if not .maintenance_shell}}
+  {{template "banner_dock" .}}
+  {{end}}
+  {{block "body" .}}{{end}}
+  {{if not .maintenance_shell}}
+  {{template "toast" .}}
+  {{template "confirm_dialog" .}}
+  {{end}}
+  {{template "scripts" .}}
+</body>
+</html>
+{{end}}

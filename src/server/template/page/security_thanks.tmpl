@@ -1,11 +1,8 @@
-{{template "head" .}}
+{{define "content"}}
 
-{{template "navbar" .}}
-
-<main id="main-content" class="site-main">
   <div class="container container-sm">
     <header class="page-header">
-      <nav class="breadcrumb" aria-label="Breadcrumb"><a href="{{path "/server/security"}}">{{t .server.Lang "security.back"}}</a></nav>
+      <nav class="breadcrumb" aria-label="{{t .server.Lang "aria.breadcrumb"}}"><a class="nav-link" href="{{path "/server/security"}}">{{t .server.Lang "security.back"}}</a></nav>
       <h1 class="page-title">{{t .server.Lang "security.thanks.title"}}</h1>
       <p class="page-lead">{{t .server.Lang "security.thanks.intro"}}</p>
     </header>
@@ -20,8 +17,5 @@
         {{end}}
     </section>
   </div>
-</main>
 
-{{template "nav-panel" .}}
-
-{{template "footer" .}}
+{{end}}

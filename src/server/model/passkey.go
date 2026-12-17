@@ -9,11 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/util"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -34,8 +37,80 @@ type UserPasskey struct {
 	AttestationType string     `json:"-"`
 	BackupEligible  bool       `json:"-"`
 	BackupState     bool       `json:"-"`
+	RPID            string     `json:"-"`
+	CredentialJSON  string     `json:"-"`
 	CreatedAt       time.Time  `json:"created_at"`
 	LastUsedAt      *time.Time `json:"last_used_at,omitempty"`
+}
+
+func DefaultPasskeyRPID() (string, error) {
+	resolved, ok := util.BuildStartupURL("")
+	if !ok {
+		return "", errors.New("startup URL is unresolved")
+	}
+	parsed, err := url.Parse(resolved)
+	if err != nil || parsed.Hostname() == "" || net.ParseIP(parsed.Hostname()) != nil {
+		return "", errors.New("startup URL does not have a valid passkey hostname")
+	}
+	return parsed.Hostname(), nil
+}
+
+// EnsureWebAuthnUserHandle returns the stable per-account handle for one RP.
+func EnsureWebAuthnUserHandle(db *database.Store, userType string, userID int64, rpID string) ([]byte, error) {
+	if db == nil || (userType != "admin" && userType != "user") || userID <= 0 || strings.TrimSpace(rpID) == "" {
+		return nil, errors.New("invalid WebAuthn account scope")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutWrite)
+	defer cancel()
+	var stored string
+	err := database.QueryRowContext(ctx, db, database.TimeoutSimpleSelect,
+		`SELECT user_handle FROM webauthn_users WHERE user_type=? AND user_id=? AND rp_id=?`, userType, userID, rpID).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		raw := make([]byte, 32)
+		if _, err := rand.Read(raw); err != nil {
+			return nil, err
+		}
+		stored = base64.RawURLEncoding.EncodeToString(raw)
+		_, err = database.ExecContext(ctx, db, database.TimeoutWrite,
+			`INSERT INTO webauthn_users (user_type,user_id,rp_id,user_handle) VALUES (?,?,?,?)`, userType, userID, rpID, stored)
+		if err != nil {
+			if lookupErr := database.QueryRowContext(ctx, db, database.TimeoutSimpleSelect,
+				`SELECT user_handle FROM webauthn_users WHERE user_type=? AND user_id=? AND rp_id=?`, userType, userID, rpID).Scan(&stored); lookupErr != nil {
+				return nil, fmt.Errorf("create WebAuthn user handle: %w", err)
+			}
+		}
+	} else if err != nil {
+		return nil, fmt.Errorf("load WebAuthn user handle: %w", err)
+	}
+	handle, err := base64.RawURLEncoding.DecodeString(stored)
+	if err != nil || len(handle) != 32 {
+		return nil, errors.New("stored WebAuthn user handle is invalid")
+	}
+	return handle, nil
+}
+
+func ensureWebAuthnUserHandleTx(ctx context.Context, tx *sql.Tx, userType string, userID int64, rpID string) ([]byte, error) {
+	var stored string
+	err := tx.QueryRowContext(ctx, `SELECT user_handle FROM webauthn_users WHERE user_type=? AND user_id=? AND rp_id=?`, userType, userID, rpID).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		raw := make([]byte, 32)
+		if _, err := rand.Read(raw); err != nil {
+			return nil, err
+		}
+		stored = base64.RawURLEncoding.EncodeToString(raw)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO webauthn_users (user_type,user_id,rp_id,user_handle) VALUES (?,?,?,?)`, userType, userID, rpID, stored); err != nil {
+			if lookupErr := tx.QueryRowContext(ctx, `SELECT user_handle FROM webauthn_users WHERE user_type=? AND user_id=? AND rp_id=?`, userType, userID, rpID).Scan(&stored); lookupErr != nil {
+				return nil, err
+			}
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	handle, err := base64.RawURLEncoding.DecodeString(stored)
+	if err != nil || len(handle) != 32 {
+		return nil, errors.New("stored WebAuthn user handle is invalid")
+	}
+	return handle, nil
 }
 
 // EnsurePasskeyPublicID returns the opaque UUID for a stored passkey ID. New
@@ -400,17 +475,12 @@ func unmarshalPasskeyTransport(raw string) ([]protocol.AuthenticatorTransport, e
 func (m *UserPasskeyModel) scanPasskey(rowScanner interface {
 	Scan(dest ...interface{}) error
 }) (*UserPasskey, error) {
-	// created_at and last_used_at are scanned as raw driver values and resolved
-	// with parseStoredTimestamp rather than scanned into time.Time/sql.NullTime.
-	// A row written before this project standardised on canonical UTC text holds
-	// the local-zone time.Time.String() form, which database/sql cannot convert
-	// to a time.Time - every passkey listing failed with a scan error.
 	var (
 		passkey         UserPasskey
 		storedID        interface{}
 		storedCreatedAt interface{}
 		storedLastUsed  interface{}
-		transportRaw    sql.NullString
+		state           string
 		signCount       int64
 	)
 
@@ -422,10 +492,10 @@ func (m *UserPasskeyModel) scanPasskey(rowScanner interface {
 		&passkey.AAGUID,
 		&signCount,
 		&passkey.Name,
-		&transportRaw,
-		&passkey.AttestationType,
-		&passkey.BackupEligible,
-		&passkey.BackupState,
+		&passkey.TransportJSON,
+		&passkey.RPID,
+		&passkey.CredentialJSON,
+		&state,
 		&storedCreatedAt,
 		&storedLastUsed,
 	); err != nil {
@@ -437,16 +507,7 @@ func (m *UserPasskeyModel) scanPasskey(rowScanner interface {
 		return nil, fmt.Errorf("resolve passkey public ID: %w", err)
 	}
 	passkey.ID = publicID
-	var pendingCount int
-	if err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect,
-		`SELECT COUNT(*) FROM passkeys WHERE id = ? AND user_type = 'user' AND user_id = ? AND state = 'pending_ack'`, passkey.StoredID, passkey.UserID).Scan(&pendingCount); err != nil {
-		return nil, err
-	}
-	passkey.PendingAck = pendingCount > 0
-
-	if transportRaw.Valid {
-		passkey.TransportJSON = transportRaw.String
-	}
+	passkey.PendingAck = state == "pending_ack"
 	passkey.SignCount = uint32(signCount)
 	if parsed, ok := parseStoredTimestamp(storedCreatedAt); ok {
 		passkey.CreatedAt = parsed
@@ -464,8 +525,7 @@ func (m *UserPasskeyModel) ListByUserID(userID int64) ([]*UserPasskey, error) {
 	}
 	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
 		SELECT id, user_id, credential_id, public_key, COALESCE(aaguid, ''), sign_count, name,
-		       COALESCE(transport, '[]'), COALESCE(attestation_type, ''), backup_eligible, backup_state,
-		       created_at, last_used_at
+		       COALESCE(transports, '[]'), rp_id, credential_json, state, created_at, last_used
 		FROM passkeys
 		WHERE user_type = 'user' AND user_id = ?
 		ORDER BY created_at ASC, id ASC
@@ -510,62 +570,65 @@ func (m *UserPasskeyModel) HasPasskeys(userID int64) (bool, error) {
 }
 
 func (m *UserPasskeyModel) ListCredentialsByUserID(userID int64) ([]webauthn.Credential, error) {
-	passkeys, err := m.ListByUserID(userID)
+	rpID, err := DefaultPasskeyRPID()
 	if err != nil {
 		return nil, err
 	}
+	return m.ListCredentialsByUserIDForRPID(userID, rpID)
+}
 
-	credentials := make([]webauthn.Credential, 0, len(passkeys))
-	for _, passkey := range passkeys {
-		if passkey.PendingAck {
-			continue
-		}
-		credentialID, err := decodePasskeyBytes(passkey.CredentialID)
-		if err != nil {
-			return nil, err
-		}
-		publicKey, err := decodePasskeyBytes(passkey.PublicKey)
-		if err != nil {
-			return nil, err
-		}
-		aaguid, err := decodePasskeyBytes(passkey.AAGUID)
-		if err != nil {
-			return nil, err
-		}
-		transports, err := unmarshalPasskeyTransport(passkey.TransportJSON)
-		if err != nil {
-			return nil, err
-		}
-
-		credentials = append(credentials, webauthn.Credential{
-			ID:              credentialID,
-			PublicKey:       publicKey,
-			AttestationType: passkey.AttestationType,
-			Transport:       transports,
-			Flags: webauthn.CredentialFlags{
-				BackupEligible: passkey.BackupEligible,
-				BackupState:    passkey.BackupState,
-			},
-			Authenticator: webauthn.Authenticator{
-				AAGUID:    aaguid,
-				SignCount: passkey.SignCount,
-			},
-		})
+func (m *UserPasskeyModel) ListCredentialsByUserIDForRPID(userID int64, rpID string) ([]webauthn.Credential, error) {
+	if strings.TrimSpace(rpID) == "" {
+		return nil, errors.New("passkey RP ID is required")
 	}
-
+	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
+		SELECT credential_json FROM passkeys
+		WHERE user_type='user' AND user_id=? AND rp_id=? AND state='active'
+		ORDER BY created_at ASC, id ASC
+	`, userID, rpID)
+	if err != nil {
+		return nil, err
+	}
+	defer closeRows(rows)
+	credentials := make([]webauthn.Credential, 0)
+	for rows.Next() {
+		var serialized string
+		if err := rows.Scan(&serialized); err != nil {
+			return nil, err
+		}
+		var credential webauthn.Credential
+		if err := json.Unmarshal([]byte(serialized), &credential); err != nil || len(credential.ID) == 0 || len(credential.PublicKey) == 0 {
+			return nil, errors.New("stored passkey credential is invalid")
+		}
+		credentials = append(credentials, credential)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return credentials, nil
 }
 
 func (m *UserPasskeyModel) CreateUserPasskey(userID int64, name string, credential *webauthn.Credential) (*UserPasskey, error) {
+	rpID, err := DefaultPasskeyRPID()
+	if err != nil {
+		return nil, err
+	}
+	return m.CreateUserPasskeyForRPID(userID, name, rpID, credential)
+}
+
+func (m *UserPasskeyModel) CreateUserPasskeyForRPID(userID int64, name, rpID string, credential *webauthn.Credential) (*UserPasskey, error) {
 	transportJSON, err := marshalPasskeyTransport(credential.Transport)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := EnsureWebAuthnUserHandle(m.getDB(), "user", userID, rpID); err != nil {
 		return nil, err
 	}
 	integerID, err := PasskeyIDColumnIsInteger(m.getDB())
 	if err != nil {
 		return nil, err
 	}
-	storedID, err := insertUserPasskey(context.Background(), m.getDB().DB(), userID, name, credential, transportJSON, integerID)
+	storedID, err := insertUserPasskey(context.Background(), m.getDB().DB(), userID, name, rpID, credential, transportJSON, integerID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to store passkey: %w", err)
 	}
@@ -576,30 +639,30 @@ type passkeyExecer interface {
 	ExecContext(context.Context, string, ...interface{}) (sql.Result, error)
 }
 
-func insertUserPasskey(ctx context.Context, execer passkeyExecer, userID int64, name string, credential *webauthn.Credential, transportJSON string, integerID bool) (string, error) {
+func insertUserPasskey(ctx context.Context, execer passkeyExecer, userID int64, name, rpID string, credential *webauthn.Credential, transportJSON string, integerID bool) (string, error) {
+	credentialJSON, err := json.Marshal(credential)
+	if err != nil {
+		return "", fmt.Errorf("serialize WebAuthn credential: %w", err)
+	}
 	args := []interface{}{
 		userID,
 		encodePasskeyBytes(credential.ID),
-		encodePasskeyBytes(credential.PublicKey),
-		encodePasskeyBytes(credential.Authenticator.AAGUID),
-		credential.Authenticator.SignCount,
 		name,
+		encodePasskeyBytes(credential.PublicKey),
+		credential.Authenticator.SignCount,
 		transportJSON,
-		credential.AttestationType,
-		credential.Flags.BackupEligible,
-		credential.Flags.BackupState,
-		sqlTimestamp(time.Now()),
+		encodePasskeyBytes(credential.Authenticator.AAGUID),
+		rpID,
+		string(credentialJSON),
 	}
 	query := `INSERT INTO passkeys (
-		user_type, user_id, credential_id, public_key, aaguid, sign_count, name, transport,
-		attestation_type, backup_eligible, backup_state, created_at, last_used_at
-	) VALUES ('user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+		user_type, user_id, credential_id, name, public_key, sign_count, transports, aaguid, rp_id, credential_json
+	) VALUES ('user', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if !integerID {
 		storedID := uuid.NewString()
 		query = `INSERT INTO passkeys (
-			id, user_type, user_id, credential_id, public_key, aaguid, sign_count, name, transport,
-			attestation_type, backup_eligible, backup_state, created_at, last_used_at
-		) VALUES (?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
+			id, user_type, user_id, credential_id, name, public_key, sign_count, transports, aaguid, rp_id, credential_json
+		) VALUES (?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		args = append([]interface{}{storedID}, args...)
 		if _, err := execer.ExecContext(ctx, query, args...); err != nil {
 			return "", err
@@ -624,8 +687,7 @@ func (m *UserPasskeyModel) loadByStoredID(storedID string) (*UserPasskey, error)
 	}
 	row := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
 		SELECT id, user_id, credential_id, public_key, COALESCE(aaguid, ''), sign_count, name,
-		       COALESCE(transport, '[]'), COALESCE(attestation_type, ''), backup_eligible, backup_state,
-		       created_at, last_used_at
+		       COALESCE(transports, '[]'), rp_id, credential_json, state, created_at, last_used
 		FROM passkeys
 		WHERE id = ? AND user_type = 'user'
 	`, idValue)
@@ -640,6 +702,17 @@ func (m *UserPasskeyModel) loadByStoredID(storedID string) (*UserPasskey, error)
 // the one-time acknowledgement in one transaction. The credential is excluded
 // from login until AcknowledgePendingPasskey consumes that acknowledgement.
 func (m *UserPasskeyModel) CreatePendingUserPasskey(userID int64, name string, credential *webauthn.Credential) (*UserPasskey, []string, string, error) {
+	rpID, err := DefaultPasskeyRPID()
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return m.CreatePendingUserPasskeyForRPID(userID, name, rpID, credential)
+}
+
+func (m *UserPasskeyModel) CreatePendingUserPasskeyForRPID(userID int64, name, rpID string, credential *webauthn.Credential) (*UserPasskey, []string, string, error) {
+	if strings.TrimSpace(rpID) == "" {
+		return nil, nil, "", errors.New("passkey RP ID is required")
+	}
 	transportJSON, err := marshalPasskeyTransport(credential.Transport)
 	if err != nil {
 		return nil, nil, "", err
@@ -664,6 +737,9 @@ func (m *UserPasskeyModel) CreatePendingUserPasskey(userID int64, name string, c
 	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutWrite)
 	defer cancel()
 	err = database.WithTransaction(ctx, m.getDB(), func(tx *sql.Tx) error {
+		if _, err := ensureWebAuthnUserHandleTx(ctx, tx, "user", userID, rpID); err != nil {
+			return err
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT credential_id FROM recovery_acknowledgements WHERE user_type = 'user' AND user_id = ? AND credential_kind = 'passkey' AND used_at IS NULL`, userID)
 		if err != nil {
 			return err
@@ -705,7 +781,7 @@ func (m *UserPasskeyModel) CreatePendingUserPasskey(userID int64, name string, c
 		if _, err := tx.ExecContext(ctx, `DELETE FROM totp_secrets WHERE user_type = 'user' AND user_id = ? AND state <> 'active'`, userID); err != nil {
 			return err
 		}
-		storedID, err = insertUserPasskey(ctx, tx, userID, name, credential, transportJSON, integerID)
+		storedID, err = insertUserPasskey(ctx, tx, userID, name, rpID, credential, transportJSON, integerID)
 		if err != nil {
 			return err
 		}
@@ -749,29 +825,34 @@ func storedPasskeyIDValue(integerID bool, storedID string) (interface{}, error) 
 }
 
 func (m *UserPasskeyModel) UpdateCredential(userID int64, credential *webauthn.Credential) error {
+	rpID, err := DefaultPasskeyRPID()
+	if err != nil {
+		return err
+	}
+	return m.UpdateCredentialForRPID(userID, rpID, credential)
+}
+
+func (m *UserPasskeyModel) UpdateCredentialForRPID(userID int64, rpID string, credential *webauthn.Credential) error {
 	transportJSON, err := marshalPasskeyTransport(credential.Transport)
 	if err != nil {
 		return err
 	}
-
-	// last_used_at is bound as canonical UTC text instead of CURRENT_TIMESTAMP so
-	// every backend stores the identical layout scanPasskey parses. The
-	// placeholder sits second in the SET list, so its value is passed second in
-	// the argument list, right after sign_count.
+	credentialJSON, err := json.Marshal(credential)
+	if err != nil {
+		return err
+	}
 	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
 		UPDATE passkeys
-		SET sign_count = ?, last_used_at = ?, transport = ?, attestation_type = ?,
-		    backup_eligible = ?, backup_state = ?, aaguid = ?
-		WHERE user_type = 'user' AND user_id = ? AND credential_id = ?
+		SET sign_count = ?, last_used = ?, transports = ?, aaguid = ?, credential_json = ?
+		WHERE user_type = 'user' AND user_id = ? AND rp_id = ? AND credential_id = ? AND state='active'
 	`,
 		credential.Authenticator.SignCount,
-		sqlTimestamp(time.Now()),
+		time.Now().UTC().Unix(),
 		transportJSON,
-		credential.AttestationType,
-		credential.Flags.BackupEligible,
-		credential.Flags.BackupState,
 		encodePasskeyBytes(credential.Authenticator.AAGUID),
+		string(credentialJSON),
 		userID,
+		rpID,
 		encodePasskeyBytes(credential.ID),
 	)
 	if err != nil {
@@ -787,6 +868,23 @@ func (m *UserPasskeyModel) UpdateCredential(userID int64, credential *webauthn.C
 	}
 
 	return nil
+}
+
+func FindPasskeyCredentialOwner(db *database.Store, rpID string, rawID []byte) (string, int64, error) {
+	if len(rawID) == 0 || strings.TrimSpace(rpID) == "" {
+		return "", 0, sql.ErrNoRows
+	}
+	var ownerType string
+	var ownerID int64
+	err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
+		`SELECT user_type,user_id FROM passkeys WHERE credential_id=? AND rp_id=? AND state='active'`, encodePasskeyBytes(rawID), rpID).Scan(&ownerType, &ownerID)
+	if err != nil {
+		return "", 0, err
+	}
+	if (ownerType != "user" && ownerType != "admin") || ownerID <= 0 {
+		return "", 0, sql.ErrNoRows
+	}
+	return ownerType, ownerID, nil
 }
 
 func (m *UserPasskeyModel) DeleteByID(userID int64, publicID string) error {

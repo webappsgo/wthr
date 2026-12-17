@@ -11,12 +11,16 @@ import (
 func TestSaveGeoIPAreaPreservesOtherSecuritySettings(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CONFIG_DIR", dir)
-	yamlDir := filepath.Join(dir, "yaml.d")
-	if err := os.MkdirAll(yamlDir, 0700); err != nil {
+	configPath := filepath.Join(dir, "server.yml")
+	if err := os.WriteFile(configPath, []byte("server:\n  port: 8080\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(yamlDir, "security.yml")
-	if err := os.WriteFile(path, []byte("server:\n  security:\n    allowlist:\n      - cidr: 10.0.0.0/8\n        description: office\n"), 0600); err != nil {
+	dropinDir := filepath.Join(dir, DropinDirName)
+	if err := os.MkdirAll(dropinDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dropinDir, "security.yml")
+	if err := os.WriteFile(path, []byte("security:\n  allowlist:\n    - cidr: 10.0.0.0/8\n      description: office\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	want := DefaultGeoIPConfig()
@@ -37,20 +41,18 @@ func TestSaveGeoIPAreaPreservesOtherSecuritySettings(t *testing.T) {
 	if err := yaml.Unmarshal(data, &saved); err != nil {
 		t.Fatal(err)
 	}
-	server := saved["server"].(map[string]interface{})
-	if _, ok := server["security"]; !ok {
-		t.Fatal("existing server.security configuration was removed")
+	if _, ok := saved["security"]; !ok {
+		t.Fatal("existing canonical security configuration was removed")
 	}
-	var got struct {
-		Server struct {
-			GeoIP    GeoIPConfig    `yaml:"geoip"`
-			Security SecurityConfig `yaml:"security"`
-		} `yaml:"server"`
-	}
-	if err := yaml.Unmarshal(data, &got); err != nil {
+	merged, _, err := loadLayers(configPath, true)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Server.GeoIP.DenyCountries[0] != "CN" || got.Server.GeoIP.Presets["custom"][0] != "CN" {
+	got := DefaultAppConfig()
+	if err := applyLayers(got, merged); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Server.GeoIP.DenyCountries) != 1 || got.Server.GeoIP.DenyCountries[0] != "CN" || got.Server.GeoIP.Presets["custom"][0] != "CN" {
 		t.Fatalf("saved GeoIP settings = %#v", got.Server.GeoIP)
 	}
 	if len(got.Server.Security.Allowlist) != 1 || got.Server.Security.Allowlist[0] != allowlist[0] {

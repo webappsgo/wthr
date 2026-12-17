@@ -2,13 +2,12 @@ package handler
 
 import (
 	"net/http"
-	"strings"
+	"net/url"
 	"time"
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/scheduler"
 	"github.com/webappsgo/wthr/src/server/middleware"
-	"github.com/webappsgo/wthr/src/util"
 )
 
 // schedulerTimeLayout is how the scheduler page prints a run time: the date, the
@@ -37,7 +36,7 @@ var schedulerPageTimezones = []string{
 	"Asia/Shanghai", "Australia/Sydney",
 }
 
-// schedulerPageStatus maps a task's live state onto the AI.md PART 19 legend:
+// schedulerPageStatus maps a task's live state onto the AI.md requirements legend:
 // running, success, failed, pending or disabled.
 func schedulerPageStatus(info scheduler.TaskInfo) string {
 	switch {
@@ -63,7 +62,7 @@ func (h *SchedulerHandler) schedulerPageRows(loc *time.Location) ([]schedulerPag
 
 	rows := make([]schedulerPageRow, 0, len(infos))
 	for _, info := range infos {
-		view := h.buildSchedulerTaskView(info)
+		view := h.buildSchedulerTaskView(info, nil)
 		row := schedulerPageRow{
 			Name:      info.Name,
 			Schedule:  info.Schedule,
@@ -101,9 +100,13 @@ func schedulerLocation() *time.Location {
 	return time.UTC
 }
 
-// ShowPage renders the admin scheduler page (AI.md PART 19 "Admin Panel"): the
+// ShowPage renders the admin scheduler page (AI.md requirements "Admin Panel"): the
 // task list with status, schedule, last and next run, and the scheduler settings.
 func (h *SchedulerHandler) ShowPage(w http.ResponseWriter, r *http.Request) {
+	h.renderPage(w, r, http.StatusOK, "", nil)
+}
+
+func (h *SchedulerHandler) renderPage(w http.ResponseWriter, r *http.Request, status int, errorKey string, values map[string]string) {
 	loc := schedulerLocation()
 	rows, err := h.schedulerPageRows(loc)
 	if err != nil {
@@ -117,21 +120,36 @@ func (h *SchedulerHandler) ShowPage(w http.ResponseWriter, r *http.Request) {
 	}
 	serverCtx, _ := middleware.GetServerContext(r.Context())
 
-	middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_scheduler.tmpl", AdminTemplateData(r, map[string]interface{}{
-		"title":      Translate(r, "admin.scheduler.page_title"),
-		"page":       "scheduler",
-		"breadcrumb": Translate(r, "admin.scheduler.page_title"),
-		"flash":      TakeFlash(w, r),
-		"tasks":      rows,
-		"timezone":   settings.Timezone,
-		"catch_up":   settings.CatchUpWindow,
-		"timezones":  schedulerPageTimezones,
-		"server":     serverCtx,
+	middleware.RenderHTML(w, r, status, "admin/admin_scheduler.tmpl", AdminTemplateData(r, map[string]interface{}{
+		"title":         Translate(r, "admin.scheduler.page_title"),
+		"page":          "scheduler",
+		"breadcrumb":    Translate(r, "admin.scheduler.page_title"),
+		"flash":         TakeFlash(w, r),
+		"tasks":         rows,
+		"timezone":      settings.Timezone,
+		"catch_up":      settings.CatchUpWindow,
+		"timezones":     schedulerPageTimezones,
+		"server":        serverCtx,
+		"form_error":    errorKey,
+		"form_active":   values != nil,
+		"form_timezone": schedulerFormValue(values, "timezone", settings.Timezone),
+		"form_catch_up": schedulerFormValue(values, "catch_up_window", settings.CatchUpWindow),
 	}))
 }
 
-// ShowTaskPage renders one task's settings and execution history (AI.md PART 19 "Task Detail").
+func schedulerFormValue(values map[string]string, key, fallback string) string {
+	if value, exists := values[key]; exists {
+		return value
+	}
+	return fallback
+}
+
+// ShowTaskPage renders one task's settings and execution history (AI.md requirements "Task Detail").
 func (h *SchedulerHandler) ShowTaskPage(w http.ResponseWriter, r *http.Request) {
+	h.renderTaskPage(w, r, http.StatusOK, "", nil)
+}
+
+func (h *SchedulerHandler) renderTaskPage(w http.ResponseWriter, r *http.Request, status int, errorKey string, values map[string]string) {
 	taskName := schedulerTaskID(r)
 	loc := schedulerLocation()
 
@@ -146,8 +164,11 @@ func (h *SchedulerHandler) ShowTaskPage(w http.ResponseWriter, r *http.Request) 
 		}
 		history, err := h.Scheduler.GetTaskHistory(taskName, 100)
 		if err != nil {
-			InternalError(w, r, Translate(r, "errors.scheduler.history_failed"))
-			return
+			if status < http.StatusBadRequest || status >= http.StatusInternalServerError {
+				InternalError(w, r, Translate(r, "errors.scheduler.history_failed"))
+				return
+			}
+			history = nil
 		}
 
 		type historyRow struct {
@@ -166,7 +187,7 @@ func (h *SchedulerHandler) ShowTaskPage(w http.ResponseWriter, r *http.Request) 
 			})
 		}
 
-		view := h.buildSchedulerTaskView(info)
+		view := h.buildSchedulerTaskView(info, history)
 		row := schedulerPageRow{
 			Name: info.Name, Schedule: info.Schedule, Enabled: info.Enabled,
 			Critical: view.Critical, Global: view.Global, Status: schedulerPageStatus(info),
@@ -180,119 +201,156 @@ func (h *SchedulerHandler) ShowTaskPage(w http.ResponseWriter, r *http.Request) 
 		}
 		serverCtx, _ := middleware.GetServerContext(r.Context())
 
-		middleware.RenderHTML(w, r, http.StatusOK, "admin/admin_scheduler_task.tmpl", AdminTemplateData(r, map[string]interface{}{
-			"title":      Translate(r, "admin.scheduler.detail_title"),
-			"page":       "scheduler",
-			"breadcrumb": Translate(r, "admin.scheduler.detail_title"),
-			"flash":      TakeFlash(w, r),
-			"task":       row,
-			"settings":   view.Settings,
-			"history":    runs,
-			"server":     serverCtx,
+		middleware.RenderHTML(w, r, status, "admin/admin_scheduler_task.tmpl", AdminTemplateData(r, map[string]interface{}{
+			"title":         Translate(r, "admin.scheduler.detail_title"),
+			"page":          "scheduler",
+			"breadcrumb":    Translate(r, "admin.scheduler.detail_title"),
+			"flash":         TakeFlash(w, r),
+			"task":          row,
+			"settings":      view.Settings,
+			"history":       runs,
+			"server":        serverCtx,
+			"form_error":    errorKey,
+			"form_active":   values != nil,
+			"form_schedule": schedulerFormValue(values, "schedule", row.Schedule),
 		}))
 		return
 	}
 
-	middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
+	middleware.RenderHTML(w, r, http.StatusNotFound, "page/error.tmpl", PublicTemplateData(r, map[string]interface{}{
 		"title": Translate(r, "error.not_found"),
 		"error": Translate(r, "error.not_found"),
 	}))
 }
 
-// SubmitPage handles the scheduler page forms (POST /scheduler): saving the
-// settings, saving or toggling one task, and running a task now. Every form is a
-// plain POST that redirects back with a flash message, so it works without JavaScript.
+// SubmitPage handles the scheduler settings form and uses POST/redirect on success.
 func (h *SchedulerHandler) SubmitPage(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		BadRequest(w, r, Translate(r, "errors.admin.scheduler.invalid_request_body"))
+		h.renderPage(w, r, http.StatusBadRequest, "errors.admin.scheduler.invalid_request_body", nil)
 		return
 	}
-
-	back := adminPagePath(r, "/scheduler")
-	taskName := strings.TrimSpace(r.PostFormValue("task"))
-	if taskName != "" && r.PostFormValue("return") == "task" {
-		back = adminPagePath(r, "/scheduler/"+taskName)
+	values := map[string]string{"timezone": r.PostFormValue("timezone"), "catch_up_window": r.PostFormValue("catch_up_window")}
+	for key := range r.PostForm {
+		if key != "csrf_token" && key != "action" && key != "timezone" && key != "catch_up_window" {
+			h.renderPage(w, r, http.StatusUnprocessableEntity, "errors.scheduler.update_failed", values)
+			return
+		}
 	}
+	if r.PostFormValue("action") != "settings" {
+		h.renderPage(w, r, http.StatusBadRequest, "errors.scheduler.update_failed", values)
+		return
+	}
+	errs := config.UpdateSchedulerSettings(r.PostFormValue("timezone"), r.PostFormValue("catch_up_window"))
+	h.finishSchedulerForm(w, r, errs, "flash.scheduler_settings_saved", values)
+}
 
-	switch r.PostFormValue("action") {
-	case "settings":
-		errs := config.UpdateSchedulerSettings(r.PostFormValue("timezone"), r.PostFormValue("catch_up_window"))
-		h.finishSchedulerForm(w, r, back, errs, "flash.scheduler_settings_saved")
-
-	case "run":
-		if err := h.Scheduler.TriggerTask(taskName); err != nil {
-			SetFlash(w, r, "error", "flash.scheduler_unknown_task")
-		} else {
-			SetFlash(w, r, "success", "flash.scheduler_run_started")
-		}
-		http.Redirect(w, r, back, http.StatusSeeOther)
-
-	case "enable", "disable":
-		if h.Scheduler.GetTask(taskName) == nil {
-			SetFlash(w, r, "error", "flash.scheduler_unknown_task")
-			http.Redirect(w, r, back, http.StatusSeeOther)
+// SubmitTaskForm saves the one field defined for the no-JavaScript task form.
+func (h *SchedulerHandler) SubmitTaskForm(w http.ResponseWriter, r *http.Request) {
+	taskName := schedulerTaskID(r)
+	if err := r.ParseForm(); err != nil {
+		h.renderTaskPage(w, r, http.StatusBadRequest, "errors.admin.scheduler.invalid_request_body", nil)
+		return
+	}
+	values := map[string]string{"schedule": r.PostFormValue("schedule")}
+	for key := range r.PostForm {
+		if key != "csrf_token" && key != "schedule" {
+			h.renderTaskPage(w, r, http.StatusBadRequest, "errors.scheduler.update_failed", values)
 			return
 		}
-		enabled := r.PostFormValue("action") == "enable"
-		errs := h.setTaskEnabled(taskName, enabled)
-		key := "flash.scheduler_task_disabled"
-		if enabled {
-			key = "flash.scheduler_task_enabled"
-		}
-		h.finishSchedulerForm(w, r, back, errs, key)
+	}
+	if h.Scheduler.GetTask(taskName) == nil {
+		h.renderPage(w, r, http.StatusNotFound, "errors.scheduler.task_not_found", nil)
+		return
+	}
+	cfg := config.GetGlobalConfig()
+	if cfg == nil {
+		h.renderTaskPage(w, r, http.StatusInternalServerError, "errors.scheduler.update_failed", values)
+		return
+	}
+	task := cfg.Server.Scheduler.SchedulerTaskSettings(taskName)
+	task.Schedule = r.PostFormValue("schedule")
+	errs := config.UpdateSchedulerTask(taskName, task, scheduler.ValidSchedule)
+	h.finishTaskForm(w, r, errs, "flash.scheduler_task_saved", values)
+}
 
-	case "task":
-		if h.Scheduler.GetTask(taskName) == nil {
-			SetFlash(w, r, "error", "flash.scheduler_unknown_task")
-			http.Redirect(w, r, back, http.StatusSeeOther)
+func (h *SchedulerHandler) SubmitTaskAction(action string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if action != "run" && action != "enable" && action != "disable" {
+			BadRequest(w, r, Translate(r, "errors.admin.scheduler.invalid_request_body"))
 			return
 		}
-		cfg := config.GetGlobalConfig()
-		if cfg == nil {
-			SetFlash(w, r, "error", "flash.scheduler_invalid")
-			http.Redirect(w, r, back, http.StatusSeeOther)
+		if err := r.ParseForm(); err != nil {
+			h.renderTaskPage(w, r, http.StatusBadRequest, "errors.admin.scheduler.invalid_request_body", nil)
 			return
 		}
-		task := cfg.Server.Scheduler.SchedulerTaskSettings(taskName)
-		task.Schedule = r.PostFormValue("schedule")
-		task.Enabled = r.PostFormValue("enabled") == "on"
-		task.RetryOnFail = r.PostFormValue("retry_on_fail") == "on"
-		task.Compress = r.PostFormValue("compress") == "on"
-		if v := r.PostFormValue("retry_delay"); v != "" {
-			task.RetryDelay = v
-		}
-		if v := r.PostFormValue("max_age"); v != "" {
-			task.MaxAge = v
-		}
-		if v := r.PostFormValue("max_size"); v != "" {
-			task.MaxSize = v
-		}
-		errs := config.UpdateSchedulerTask(taskName, task, scheduler.ValidSchedule)
-		if len(errs) == 0 {
-			if updated := config.GetGlobalConfig(); updated != nil {
-				h.Scheduler.Configure(updated.Server.Scheduler)
+		for key := range r.PostForm {
+			if key != "csrf_token" {
+				h.renderTaskPage(w, r, http.StatusUnprocessableEntity, "errors.scheduler.update_failed", nil)
+				return
 			}
 		}
-		h.finishSchedulerForm(w, r, back, nil, "flash.scheduler_task_saved", errs...)
-
-	default:
-		SetFlash(w, r, "error", "flash.scheduler_invalid")
-		http.Redirect(w, r, back, http.StatusSeeOther)
+		taskName := schedulerTaskID(r)
+		if h.Scheduler.GetTask(taskName) == nil {
+			h.renderPage(w, r, http.StatusNotFound, "errors.scheduler.task_not_found", nil)
+			return
+		}
+		switch action {
+		case "run":
+			if err := h.Scheduler.TriggerTask(taskName); err != nil {
+				h.renderTaskPage(w, r, http.StatusInternalServerError, "errors.scheduler.update_failed", nil)
+				return
+			}
+			SetFlash(w, r, "success", "flash.scheduler_run_started")
+		case "enable", "disable":
+			enabled := action == "enable"
+			errs := h.setTaskEnabled(taskName, enabled)
+			if len(errs) != 0 {
+				status := http.StatusInternalServerError
+				if action == "disable" {
+					status = http.StatusBadRequest
+				}
+				h.renderTaskPage(w, r, status, "errors.scheduler.update_failed", nil)
+				return
+			}
+			key := "flash.scheduler_task_disabled"
+			if enabled {
+				key = "flash.scheduler_task_enabled"
+			}
+			SetFlash(w, r, "success", key)
+		}
+		http.Redirect(w, r, adminPagePath(r, "/scheduler/"+url.PathEscape(schedulerTaskID(r))), http.StatusSeeOther)
 	}
 }
 
-// finishSchedulerForm applies a saved config to the running scheduler and
-// redirects back with a success or failure flash.
-func (h *SchedulerHandler) finishSchedulerForm(w http.ResponseWriter, r *http.Request, back string, errs []config.ValidationError, successKey string, more ...config.ValidationError) {
-	errs = append(errs, more...)
+// finishSchedulerForm applies a validated settings update and redirects only on success.
+func (h *SchedulerHandler) finishSchedulerForm(w http.ResponseWriter, r *http.Request, errs []config.ValidationError, successKey string, values map[string]string) {
 	if len(errs) > 0 {
-		SetFlash(w, r, "error", "flash.scheduler_invalid")
-		http.Redirect(w, r, back, http.StatusSeeOther)
+		status := http.StatusBadRequest
+		if errs[0].Field == "scheduler" {
+			status = http.StatusInternalServerError
+		}
+		h.renderPage(w, r, status, "errors.scheduler.update_failed", values)
 		return
 	}
 	if updated := config.GetGlobalConfig(); updated != nil {
 		h.Scheduler.Configure(updated.Server.Scheduler)
 	}
 	SetFlash(w, r, "success", successKey)
-	http.Redirect(w, r, back, http.StatusSeeOther)
+	http.Redirect(w, r, adminPagePath(r, "/scheduler"), http.StatusSeeOther)
+}
+
+func (h *SchedulerHandler) finishTaskForm(w http.ResponseWriter, r *http.Request, errs []config.ValidationError, successKey string, values map[string]string) {
+	if len(errs) > 0 {
+		status := http.StatusBadRequest
+		if errs[0].Field == "scheduler" {
+			status = http.StatusInternalServerError
+		}
+		h.renderTaskPage(w, r, status, "errors.scheduler.update_failed", values)
+		return
+	}
+	if updated := config.GetGlobalConfig(); updated != nil {
+		h.Scheduler.Configure(updated.Server.Scheduler)
+	}
+	SetFlash(w, r, "success", successKey)
+	http.Redirect(w, r, adminPagePath(r, "/scheduler/"+url.PathEscape(schedulerTaskID(r))), http.StatusSeeOther)
 }

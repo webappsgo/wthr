@@ -11,6 +11,7 @@ import (
 	"net"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	mysql "github.com/go-sql-driver/mysql"
@@ -19,17 +20,25 @@ import (
 )
 
 type mirrorRoutingConnector struct {
-	remote *sql.DB
-	mirror *LocalSQLiteMirror
-	users  bool
-	maxAge time.Duration
+	remote    *sql.DB
+	remoteRef *atomic.Pointer[sql.DB]
+	mirror    *LocalSQLiteMirror
+	users     bool
+	maxAge    time.Duration
 }
 
 func (c mirrorRoutingConnector) Connect(context.Context) (driver.Conn, error) {
-	if c.remote == nil || c.mirror == nil {
+	if c.mirror == nil {
 		return nil, ErrDatabaseMaintenance
 	}
 	return &mirrorRoutingConn{connector: c}, nil
+}
+
+func (c mirrorRoutingConnector) remoteDB() *sql.DB {
+	if c.remoteRef != nil {
+		return c.remoteRef.Load()
+	}
+	return c.remote
 }
 
 func (c mirrorRoutingConnector) Driver() driver.Driver { return mirrorRoutingDriver{} }
@@ -56,6 +65,9 @@ func (c *mirrorRoutingConn) Begin() (driver.Tx, error) {
 	return c.BeginTx(context.Background(), driver.TxOptions{})
 }
 func (c *mirrorRoutingConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if c.maintenance() {
+		return nil, ErrDatabaseMaintenance
+	}
 	if c.degraded() {
 		if !opts.ReadOnly && !c.connector.mirror.beginJournalWrite() {
 			return nil, ErrDatabaseMaintenance
@@ -70,7 +82,11 @@ func (c *mirrorRoutingConn) BeginTx(ctx context.Context, opts driver.TxOptions) 
 		c.tx = &mirrorRoutingTx{conn: c, local: tx, journalGate: !opts.ReadOnly}
 		return c.tx, nil
 	}
-	remoteTx, err := c.connector.remote.BeginTx(ctx, &sql.TxOptions{Isolation: sql.IsolationLevel(opts.Isolation), ReadOnly: opts.ReadOnly})
+	remote := c.connector.remoteDB()
+	if remote == nil {
+		return nil, ErrDatabaseMaintenance
+	}
+	remoteTx, err := remote.BeginTx(ctx, &sql.TxOptions{Isolation: sql.IsolationLevel(opts.Isolation), ReadOnly: opts.ReadOnly})
 	if err != nil {
 		if !isRemoteConnectionError(err) || !c.transitionToDegraded(err) {
 			return nil, err
@@ -105,6 +121,10 @@ func (c *mirrorRoutingConn) degraded() bool {
 	return c.connector.mirror.State() == "degraded"
 }
 
+func (c *mirrorRoutingConn) maintenance() bool {
+	return c.connector.mirror.State() == "maintenance"
+}
+
 func (c *mirrorRoutingConn) localDB() *sql.DB {
 	if c.connector.users {
 		return c.connector.mirror.UsersDB()
@@ -125,6 +145,9 @@ func (c *mirrorRoutingConn) transitionToDegraded(err error) bool {
 }
 
 func (c *mirrorRoutingConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if c.maintenance() {
+		return nil, ErrDatabaseMaintenance
+	}
 	if c.tx != nil {
 		return c.tx.ExecContext(ctx, query, args)
 	}
@@ -136,7 +159,11 @@ func (c *mirrorRoutingConn) ExecContext(ctx context.Context, query string, args 
 		defer c.connector.mirror.endJournalWrite()
 		return c.localDB().ExecContext(ctx, query, values...)
 	}
-	result, err := c.connector.remote.ExecContext(ctx, query, values...)
+	remote := c.connector.remoteDB()
+	if remote == nil {
+		return nil, ErrDatabaseMaintenance
+	}
+	result, err := remote.ExecContext(ctx, query, values...)
 	if err != nil {
 		if !isRemoteConnectionError(err) || !c.transitionToDegraded(err) {
 			return nil, err
@@ -153,6 +180,9 @@ func (c *mirrorRoutingConn) ExecContext(ctx context.Context, query string, args 
 }
 
 func (c *mirrorRoutingConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if c.maintenance() {
+		return nil, ErrDatabaseMaintenance
+	}
 	if c.tx != nil {
 		return c.tx.QueryContext(ctx, query, args)
 	}
@@ -172,7 +202,11 @@ func (c *mirrorRoutingConn) QueryContext(ctx context.Context, query string, args
 			return rows, nil
 		}
 	}
-	rows, err := queryRows(ctx, c.connector.remote, query, values...)
+	remote := c.connector.remoteDB()
+	if remote == nil {
+		return nil, ErrDatabaseMaintenance
+	}
+	rows, err := queryRows(ctx, remote, query, values...)
 	if err == nil {
 		if isMirrorWrite(query) {
 			if mirrorErr := c.applyHealthyWrite(ctx, query, values); mirrorErr != nil {
@@ -193,10 +227,17 @@ func (c *mirrorRoutingConn) QueryContext(ctx context.Context, query string, args
 }
 
 func (c *mirrorRoutingConn) Ping(ctx context.Context) error {
+	if c.maintenance() {
+		return ErrDatabaseMaintenance
+	}
 	if c.degraded() {
 		return ErrDatabaseMaintenance
 	}
-	return c.connector.remote.PingContext(ctx)
+	remote := c.connector.remoteDB()
+	if remote == nil {
+		return ErrDatabaseMaintenance
+	}
+	return remote.PingContext(ctx)
 }
 
 func (c *mirrorRoutingConn) canReadMirror(ctx context.Context, query string) bool {

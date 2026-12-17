@@ -9,7 +9,6 @@ import (
 
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/service"
-	"github.com/webappsgo/wthr/src/util"
 )
 
 // HistoryHandler handles the historical weather page
@@ -29,8 +28,8 @@ func NewHistoryHandler(weatherService *service.WeatherService, settingsModel *mo
 // ShowHistory displays the historical weather page
 func (h *HistoryHandler) ShowHistory(w http.ResponseWriter, r *http.Request) {
 	if !h.settingsModel.GetBool("history.enabled", true) {
-		middleware.RenderHTML(w, r, http.StatusServiceUnavailable, "page/error.tmpl", util.TemplateData(r, map[string]interface{}{
-			"title":   "Feature Disabled",
+		middleware.RenderHTML(w, r, http.StatusServiceUnavailable, "page/error.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title":   Translate(r, "admin.pages.feature_disabled"),
 			"code":    503,
 			"message": Translate(r, "errors.history.disabled"),
 		}))
@@ -46,7 +45,7 @@ func (h *HistoryHandler) ShowHistory(w http.ResponseWriter, r *http.Request) {
 	yearsStr := r.URL.Query().Get("years")
 
 	data := map[string]interface{}{
-		"title":        "Historical Weather",
+		"title":        Translate(r, "admin.pages.historical_weather"),
 		"page":         "history",
 		"defaultYears": defaultYears,
 		"minYears":     minYears,

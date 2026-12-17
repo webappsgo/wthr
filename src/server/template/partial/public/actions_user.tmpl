@@ -1,0 +1,96 @@
+{{define "public/actions_user"}}
+<div class="notification-bell">
+  <button class="bell-button" id="notification-bell" type="button" popovertarget="notification-dropdown" aria-label="{{t .lang "nav.notifications"}}" aria-haspopup="true" aria-controls="notification-dropdown">
+    {{if .user_unread_notification_count}}
+    <svg class="bell-icon" width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M10 2a6 6 0 00-6 6v3.586l-.707.707A1 1 0 004 14h12a1 1 0 00.707-1.707L16 11.586V8a6 6 0 00-6-6zM10 18a3 3 0 01-3-3h6a3 3 0 01-3 3z"/></svg>
+    {{else}}
+    <svg class="bell-icon" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M10 2a6 6 0 00-6 6v3.586l-.707.707A1 1 0 004 14h12a1 1 0 00.707-1.707L16 11.586V8a6 6 0 00-6-6zM10 18a3 3 0 01-3-3h6a3 3 0 01-3 3z"/></svg>
+    {{end}}
+    {{if .user_unread_notification_count}}<span class="badge" aria-label="{{.user_unread_notification_count}} {{tp .lang "admin.chrome.unread_notifications" .user_unread_notification_count}}">{{if gt .user_unread_notification_count 9}}9+{{else}}{{.user_unread_notification_count}}{{end}}</span>{{end}}
+  </button>
+  <div class="notification-dropdown" id="notification-dropdown" popover="auto" aria-label="{{t .lang "nav.notifications"}}">
+    <div class="dropdown-header">
+      <span>{{t .lang "nav.notifications"}}</span>
+      {{if .user_notifications_available}}
+      <form class="settings-form" action="{{path "/users/notifications/read-all"}}" method="post">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <button class="mark-all-read" type="submit">{{t .lang "notifications.mark_all_read"}}</button>
+      </form>
+      {{end}}
+    </div>
+    <ul class="notification-list">
+      {{if .user_notifications_available}}
+        {{range .user_notifications}}
+        <li class="notification-item{{if not .Read}} notification-item--unread{{end}}">
+          {{if not .Read}}
+          <form method="post" action="{{path (printf "/users/notifications/%s/read" (urlquery .ID))}}" class="notification-content">
+            <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
+            <input type="hidden" name="redirect_to" value="{{if .Link}}{{destination .Link}}{{else}}{{path "/users/notifications"}}{{end}}">
+            <button type="submit" class="notification-content">
+              <span class="notification-dot" aria-hidden="true"></span>
+              <span class="notification-icon" aria-hidden="true">{{if eq .Type "success"}}&#10003;{{else if eq .Type "warning"}}&#9888;{{else if eq .Type "error"}}&#10007;{{else}}&#8505;{{end}}</span>
+              <span class="notification-content">
+                <span class="notification-title">{{.Title}}</span>
+                <span class="notification-message">{{.Message}}</span>
+                <time class="notification-time" datetime="{{call $.timestampRFC3339 .CreatedAt}}">{{call $.formatTimestamp .CreatedAt "datetime-zone"}}</time>
+                <span class="visually-hidden">{{t $.lang "notifications.mark_read"}}</span>
+              </span>
+            </button>
+          </form>
+          {{else}}
+          <a class="notification-content" href="{{if .Link}}{{destination .Link}}{{else}}{{path "/users/notifications"}}{{end}}">
+            <span class="notification-dot" aria-hidden="true"></span>
+            <span class="notification-icon" aria-hidden="true">{{if eq .Type "success"}}&#10003;{{else if eq .Type "warning"}}&#9888;{{else if eq .Type "error"}}&#10007;{{else}}&#8505;{{end}}</span>
+            <span class="notification-content">
+              <span class="notification-title">{{.Title}}</span>
+              <span class="notification-message">{{.Message}}</span>
+              <time class="notification-time" datetime="{{call $.timestampRFC3339 .CreatedAt}}">{{call $.formatTimestamp .CreatedAt "datetime-zone"}}</time>
+            </span>
+          </a>
+          {{end}}
+        </li>
+        {{else}}
+        <li class="notification-empty" role="status">{{t .lang "notifications.empty_message"}}</li>
+        {{end}}
+      {{else}}
+      <li class="notification-empty" role="status">{{t .lang "nav.no_notifications"}}</li>
+      {{end}}
+    </ul>
+    <a href="{{path "/users/notifications"}}" class="dropdown-footer">{{t .lang "nav.view_all"}}</a>
+  </div>
+</div>
+<div class="profile-menu">
+  <button class="profile-button avatar" id="profile-avatar" type="button" popovertarget="profile-dropdown" aria-label="{{t .lang "nav.user_menu"}}" aria-haspopup="true" aria-controls="profile-dropdown">
+    {{if .user.AvatarURL}}<img src="{{.user.AvatarURL}}" alt="" width="32" height="32">{{else}}<span aria-hidden="true">&#128100;</span>{{end}}
+    <span class="visually-hidden">{{if .user.DisplayName}}{{.user.DisplayName}}{{else if .user.Username}}{{.user.Username}}{{else}}{{.user.Email}}{{end}}</span>
+  </button>
+  <div class="profile-dropdown" id="profile-dropdown" popover="auto" aria-labelledby="profile-avatar">
+    <div class="profile-dropdown-header">
+      <div class="profile-dropdown-name">{{if .user.DisplayName}}{{.user.DisplayName}}{{else if .user.Username}}{{.user.Username}}{{else}}{{.user.Email}}{{end}}</div>
+      <div class="profile-dropdown-role">{{t .lang "nav.profile"}}</div>
+    </div>
+    <nav class="profile-dropdown-menu" aria-label="{{t .lang "nav.user_menu"}}">
+      <a href="{{path "/users"}}" class="profile-dropdown-item" role="menuitem">{{t .lang "nav.profile"}}</a>
+      <a href="{{path "/users/settings"}}" class="profile-dropdown-item" role="menuitem">{{t .lang "nav.settings"}}</a>
+      <a href="{{path "/users/security"}}" class="profile-dropdown-item" role="menuitem">{{t .lang "nav.security"}}</a>
+      <a href="{{path "/users/tokens"}}" class="profile-dropdown-item" role="menuitem">{{t .lang "nav.api_tokens"}}</a>
+      <a href="{{path "/server/preferences"}}" class="profile-dropdown-item" role="menuitem">{{t .lang "nav.preferences"}}</a>
+      <div class="dropdown-divider" role="separator"></div>
+      <a href="{{path "/server/help"}}" class="profile-dropdown-item" role="menuitem">{{t .lang "nav.help"}}</a>
+      <form action="{{path "/server/auth/logout"}}" method="post" class="profile-dropdown-item logout-form">
+        <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+        <button type="submit" class="nav-logout" role="menuitem">{{t .lang "nav.logout"}}</button>
+      </form>
+    </nav>
+  </div>
+</div>
+{{if ne .page "preferences"}}
+<form action="{{path "/server/preferences"}}" method="post" class="theme-toggle-form">
+  <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+  <input type="hidden" name="theme" value="{{nextTheme (or .server.Theme "dark")}}">
+  <button type="submit" class="theme-button" aria-label="{{t .lang "theme.switch"}} ({{t .lang (printf "theme.%s" (or .server.Theme "dark"))}})" title="{{t .lang "theme.switch"}}">
+    {{t .lang (printf "theme.%s" (or .server.Theme "dark"))}}
+  </button>
+</form>
+{{end}}
+{{end}}

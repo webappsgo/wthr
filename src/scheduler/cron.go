@@ -8,7 +8,7 @@ import (
 )
 
 // Schedule computes the next run time after a given reference time.
-// AI.md PART 19: "Use Go's time/ticker - No external cron libraries required" -
+// AI.md requirements: "Use Go's time/ticker - No external cron libraries required" -
 // this file is the built-in replacement for the previously used robfig/cron/v3
 // dependency, supporting the same schedule syntax the rest of the codebase
 // already relies on: standard 5-field cron expressions ("0 2 * * *"),

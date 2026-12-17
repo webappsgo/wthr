@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
@@ -69,6 +71,102 @@ func TestAuthMiddleware_RequiredRejectsUnauthenticatedJSON(t *testing.T) {
 
 	if w.Code != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401 for unauthenticated required-auth API request", w.Code)
+	}
+}
+
+func TestAuthMiddlewareRequiresMFAEnrollmentAndAllowsSecurityRoutes(t *testing.T) {
+	usersDB := openAuthTestUsersDB(t)
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	if err := config.WriteSetting("user.auth.require_2fa", true); err != nil {
+		t.Fatalf("enable required user MFA: %v", err)
+	}
+	user, err := (&models.UserModel{Store: storeForDB(usersDB)}).CreateUserAccount("mfa-user", "mfa-user@example.com", "correct horse battery staple")
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	session, err := (&models.SessionModel{Store: storeForDB(usersDB)}).CreateSession(user.ID, 3600)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	handler := RequireAuth(storeForDB(usersDB))(okHandler)
+	request := func(path string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("Accept", "application/json")
+		r.AddCookie(&http.Cookie{Name: UserSessionCookieName(), Value: session.ID})
+		return r
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, request("/users/settings"))
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "MFA_ENROLLMENT_REQUIRED") || !strings.Contains(w.Body.String(), "/users/security") {
+		t.Fatalf("unenrolled account response = %d %s; want 403 with security link", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, request("/users/security"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("security page status = %d; want 200", w.Code)
+	}
+	if _, err := usersDB.Exec(`INSERT INTO totp_secrets (user_type, user_id, secret, state) VALUES ('user', ?, 'test-secret', 'active')`, user.ID); err != nil {
+		t.Fatalf("activate user TOTP: %v", err)
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, request("/users/settings"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("enrolled account status = %d; want 200", w.Code)
+	}
+}
+
+func TestMFAEnrollmentExemptPaths(t *testing.T) {
+	config.SetGlobalConfig(config.DefaultAppConfig())
+	t.Cleanup(func() { config.SetGlobalConfig(nil) })
+	for _, path := range []string{
+		"/server/auth/logout",
+		"/api/v1/server/auth/logout",
+		"/users/security",
+		"/api/v1/users/security/totp",
+		"/users/reauthenticate",
+		"/api/v1/users/reauthenticate/passkey/challenge",
+		"/server/administration/setup/totp",
+		"/server/administration/alice/profile/security",
+	} {
+		if !isMFAEnrollmentExemptPath(httptest.NewRequest(http.MethodPost, path, nil)) {
+			t.Errorf("%s should be exempt while enrolling", path)
+		}
+	}
+	for _, path := range []string{"/users/settings", "/server/administration/alice/profile", "/server/administration/setup/password"} {
+		if isMFAEnrollmentExemptPath(httptest.NewRequest(http.MethodGet, path, nil)) {
+			t.Errorf("%s must remain gated", path)
+		}
+	}
+}
+
+func TestEnforceMFAEnrollmentAdminRendersSecurityLink(t *testing.T) {
+	usersDB := openAuthTestUsersDB(t)
+	t.Setenv("CONFIG_DIR", t.TempDir())
+	if err := config.WriteSetting("security.mfa.enabled", true); err != nil {
+		t.Fatalf("enable required admin MFA: %v", err)
+	}
+	cfg := config.DefaultAppConfig()
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(nil) })
+	previousRenderer := RenderHTML
+	RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
+		if name != "page/error.tmpl" || data["SecurityURL"] != "/server/administration/alice/profile/security" {
+			t.Errorf("HTML enrollment response = %q %#v", name, data)
+		}
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { RenderHTML = previousRenderer })
+	admin := &models.Admin{Username: "alice"}
+	ctx := reqctx.SetValue(httptest.NewRequest(http.MethodGet, "/server/administration/alice/profile", nil).Context(), "admin", admin)
+	ctx = reqctx.SetValue(ctx, "admin_id", 42)
+	r := httptest.NewRequest(http.MethodGet, "/server/administration/alice/profile", nil).WithContext(ctx)
+	r.Header.Set("Accept", "text/html")
+	w := httptest.NewRecorder()
+	if enforceMFAEnrollment(w, r, "admin", 42, storeForDB(usersDB)) {
+		t.Fatal("unenrolled administrator was allowed to continue")
+	}
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", w.Code)
 	}
 }
 
@@ -156,6 +254,71 @@ func TestAuthMiddleware_ValidSessionCookieAuthenticates(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Errorf("status = %d, want 200 for valid session cookie", w.Code)
+	}
+}
+
+func TestAuthMiddlewareHeadAndOptionsDoNotMutateSessionState(t *testing.T) {
+	for _, method := range []string{http.MethodHead, http.MethodOptions} {
+		t.Run(method, func(t *testing.T) {
+			usersDB := openAuthTestUsersDB(t)
+			user, err := (&models.UserModel{Store: storeForDB(usersDB)}).CreateUserAccount("probe-user", "probe@example.com", "correct horse battery staple")
+			if err != nil {
+				t.Fatalf("create user: %v", err)
+			}
+			sessions := &models.SessionModel{Store: storeForDB(usersDB)}
+			session, err := sessions.CreateSession(user.ID, 3600)
+			if err != nil {
+				t.Fatalf("create session: %v", err)
+			}
+			old := time.Now().Add(-time.Hour).UTC()
+			if _, err := usersDB.Exec(`UPDATE user_sessions SET last_used_at = ? WHERE user_id = ?`, old.Format(time.RFC3339Nano), user.ID); err != nil {
+				t.Fatalf("age session: %v", err)
+			}
+
+			handler := RequireAuth(storeForDB(usersDB))(okHandler)
+			request := httptest.NewRequest(method, "/users/settings", nil)
+			request.Header.Set("Accept", "application/json")
+			request.AddCookie(&http.Cookie{Name: UserSessionCookieName(), Value: session.ID})
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", response.Code)
+			}
+			var got string
+			if err := usersDB.QueryRow(`SELECT last_used_at FROM user_sessions WHERE user_id = ?`, user.ID).Scan(&got); err != nil {
+				t.Fatalf("read session activity: %v", err)
+			}
+			if got != old.Format(time.RFC3339Nano) {
+				t.Errorf("last_used_at = %q, want unchanged %q", got, old.Format(time.RFC3339Nano))
+			}
+		})
+	}
+}
+
+func TestAuthMiddlewareInvalidatesLegacyImpersonationSession(t *testing.T) {
+	usersDB := openAuthTestUsersDB(t)
+	if _, err := usersDB.Exec(`INSERT INTO users (username, email, password_hash, display_name, is_active, is_banned) VALUES (?, ?, ?, ?, 1, 0)`, "legacy-user", "legacy@example.com", "hash", "Legacy User"); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	sessions := &models.SessionModel{Store: storeForDB(usersDB)}
+	session, err := sessions.CreateSession(1, 3600)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if err := sessions.UpdateData(session.ID, map[string]interface{}{"admin_impersonation": true}); err != nil {
+		t.Fatalf("mark legacy session: %v", err)
+	}
+	handler := RequireAuth(storeForDB(usersDB))(okHandler)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/users/settings", nil)
+	req.Header.Set("Accept", "application/json")
+	req.AddCookie(&http.Cookie{Name: UserSessionCookieName(), Value: session.ID})
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", w.Code)
+	}
+	if _, err := sessions.GetByID(session.ID); err == nil {
+		t.Fatal("legacy impersonation session remains valid")
 	}
 }
 
@@ -304,6 +467,35 @@ func TestRestrictAdminToAdminRoutes_ExemptsAPIRoutes(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Errorf("status = %d, want 200", w.Code)
+	}
+}
+
+func TestUserAPIAuthMiddlewareKeepsStaticResourcesProtected(t *testing.T) {
+	usersDB := openAuthTestUsersDB(t)
+	handler := UserAPIAuthMiddleware(storeForDB(usersDB), "/api/v1")(okHandler)
+	tests := []struct {
+		name       string
+		method     string
+		path       string
+		wantStatus int
+	}{
+		{name: "public profile read", method: http.MethodGet, path: "/api/v1/users/alice", wantStatus: http.StatusOK},
+		{name: "static settings resource", method: http.MethodGet, path: "/api/v1/users/settings", wantStatus: http.StatusUnauthorized},
+		{name: "static token resource", method: http.MethodGet, path: "/api/v1/users/tokens", wantStatus: http.StatusUnauthorized},
+		{name: "static avatar resource", method: http.MethodGet, path: "/api/v1/users/avatar", wantStatus: http.StatusUnauthorized},
+		{name: "profile writes remain protected", method: http.MethodPost, path: "/api/v1/users/alice", wantStatus: http.StatusUnauthorized},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(tt.method, tt.path, nil)
+			req.Header.Set("Accept", "application/json")
+			handler.ServeHTTP(w, req)
+			if w.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", w.Code, tt.wantStatus)
+			}
+		})
 	}
 }
 

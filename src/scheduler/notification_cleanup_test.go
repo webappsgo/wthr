@@ -204,7 +204,7 @@ func TestEnforceLimits(t *testing.T) {
 
 // --- ScheduleNotificationCleanup / ScheduleNotificationLimitEnforcement --------------
 //
-// Both register their job with the built-in scheduler (AI.md PART 19 allows no
+// Both register their job with the built-in scheduler (AI.md requirements allows no
 // other scheduling mechanism), so the assertions cover registration under the
 // expected task id rather than any goroutine/ticker behavior.
 

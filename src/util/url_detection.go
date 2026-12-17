@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -157,11 +158,58 @@ func validURLPort(port string) bool {
 
 func requestURLHostAllowed(host string, cfg *config.AppConfig) bool {
 	domains := NormalizeDomainEntries(os.Getenv("DOMAIN"))
-	if len(domains) == 0 || configuredDomain(host, domains) {
+	if configuredDomain(host, domains) {
 		return true
 	}
 	wildcard := inferredURLWildcard(domains)
-	return wildcard != "" && hostMatchesURLWildcard(host, wildcard)
+	if wildcard != "" && hostMatchesURLWildcard(host, wildcard) {
+		return true
+	}
+	if cfg != nil && cfg.Server.PublicOrigin != "" {
+		if origin, err := url.Parse(cfg.Server.PublicOrigin); err == nil && strings.EqualFold(origin.Hostname(), host) {
+			return true
+		}
+	}
+	learnedURLState.Lock()
+	learned := learnedURLState.hosts[host]
+	learnedURLState.Unlock()
+	if learned || OverlayHostFromRequest(&http.Request{Host: host}) != "" {
+		return true
+	}
+	if len(domains) != 0 || (cfg != nil && cfg.Server.PublicOrigin != "") {
+		return false
+	}
+	return isSelfIdentityHost(host)
+}
+
+func isSelfIdentityHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() {
+			return true
+		}
+		interfaces, err := net.InterfaceAddrs()
+		if err != nil {
+			return false
+		}
+		for _, address := range interfaces {
+			var local net.IP
+			switch value := address.(type) {
+			case *net.IPNet:
+				local = value.IP
+			case *net.IPAddr:
+				local = value.IP
+			}
+			if local != nil && local.Equal(ip) {
+				return true
+			}
+		}
+		return false
+	}
+	hostname, err := os.Hostname()
+	return err == nil && strings.EqualFold(strings.TrimSuffix(hostname, "."), host)
 }
 
 func proxyURLHostAllowed(host string, cfg *config.AppConfig) bool {

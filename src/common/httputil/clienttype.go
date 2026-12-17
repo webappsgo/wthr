@@ -1,11 +1,13 @@
 package httputil
 
 import (
+	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
-// httpToolAgents is the AI.md PART 14 denylist of non-interactive HTTP clients.
+// httpToolAgents is the AI.md requirements denylist of non-interactive HTTP clients.
 // Any User-Agent not matched here is treated as a browser.
 var httpToolAgents = []string{
 	"curl/", "wget/", "httpie/", "xh/", "hurl/", "libcurl/",
@@ -21,13 +23,12 @@ var textBrowserAgents = []string{
 	"lynx/", "w3m/", "links ", "links/", "elinks/", "browsh/", "carbonyl/", "netsurf",
 }
 
-// IsHTTPTool reports whether the request came from a non-interactive HTTP tool
-// (curl, wget, httpie, scripting libraries, API clients, or no User-Agent at
-// all), which AI.md PART 14 answers with formatted text on frontend routes.
+// IsHTTPTool reports whether the request came from a recognized non-interactive
+// HTTP tool, which AI.md answers with formatted text on frontend routes.
 func IsHTTPTool(r *http.Request) bool {
 	ua := strings.ToLower(r.Header.Get("User-Agent"))
 	if ua == "" {
-		return true
+		return false
 	}
 	for _, tool := range httpToolAgents {
 		if strings.Contains(ua, tool) {
@@ -51,16 +52,14 @@ func IsTextBrowser(r *http.Request) bool {
 	return false
 }
 
-// FrontendWantsText applies the AI.md PART 14 frontend chain to a request whose
-// page is already rendered as HTML: an explicit Accept: text/html keeps HTML,
-// an explicit Accept: text/plain asks for formatted text, text browsers keep
-// HTML, and HTTP tools get formatted text. Everything else gets HTML.
+// FrontendWantsText applies the frontend negotiation chain to a request whose
+// page is already rendered as HTML.
 func FrontendWantsText(r *http.Request) bool {
 	accept := r.Header.Get("Accept")
 	switch {
-	case strings.Contains(accept, "text/html"):
+	case acceptsExplicit(accept, "application/json"), acceptsExplicit(accept, "text/html"):
 		return false
-	case strings.Contains(accept, "text/plain"):
+	case acceptsExplicit(accept, "text/plain"):
 		return true
 	case strings.HasPrefix(r.Header.Get("User-Agent"), "wthr-cli/"):
 		return false
@@ -69,4 +68,21 @@ func FrontendWantsText(r *http.Request) bool {
 	}
 
 	return IsHTTPTool(r)
+}
+
+func acceptsExplicit(accept, mediaType string) bool {
+	for _, part := range strings.Split(accept, ",") {
+		matchedType, params, err := mime.ParseMediaType(strings.TrimSpace(part))
+		if err != nil || !strings.EqualFold(matchedType, mediaType) {
+			continue
+		}
+		if quality, ok := params["q"]; ok {
+			value, err := strconv.ParseFloat(quality, 64)
+			if err != nil || value <= 0 || value > 1 {
+				continue
+			}
+		}
+		return true
+	}
+	return false
 }

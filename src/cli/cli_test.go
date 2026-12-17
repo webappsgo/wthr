@@ -1,4 +1,4 @@
-// Tests for cli.go per AI.md PART 8 (CLI) / PART 29 (Testing).
+// Tests for cli.go per AI.md requirements (CLI) /.
 //
 // Parse() calls os.Exit(0) directly for --help/--version, so those are
 // tested by calling ShowHelp()/ShowVersion() directly instead (never via
@@ -200,7 +200,7 @@ func TestCLI_Parse_StatusFlag(t *testing.T) {
 }
 
 // TestCLI_Parse_EnvVarPropagation covers that each configuration flag sets
-// its documented environment variable (AI.md PART 5).
+// its documented environment variable (AI.md requirements).
 func TestCLI_Parse_EnvVarPropagation(t *testing.T) {
 	envVars := []string{
 		"MODE", "DEBUG", "PORT", "LISTEN", "CONFIG_DIR", "DATA_DIR",
@@ -323,6 +323,10 @@ func TestCLI_ShowVersion(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("ShowVersion() output missing %q; got %q", want, out)
 		}
+	}
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 4 {
+		t.Errorf("ShowVersion() emitted %d lines, want 4: %q", len(lines), out)
 	}
 }
 

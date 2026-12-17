@@ -29,7 +29,7 @@ func (s *Store) IsFirstRun() (bool, error) {
 }
 
 // IsFirstRun checks if this is the first run (no server admins exist)
-// Per AI.md PART 12: Server Admins are in the admins table of users.db
+// Per AI.md requirements: Server Admins are in the admins table of users.db
 func (db *DB) IsFirstRun() (bool, error) {
 	usersStore := GetUsersStore()
 	if usersStore == nil {

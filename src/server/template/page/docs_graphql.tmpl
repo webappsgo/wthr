@@ -1,7 +1,5 @@
-{{template "head" .}}
-{{template "header" .}}
-{{template "navbar" .}}
-<main id="main-content" class="site-main">
+{{define "content"}}
+
   <div class="container container-md">
     <header class="page-header">
       <h1 class="page-title">{{.title}}</h1>
@@ -9,7 +7,15 @@
     </header>
     <section class="section-card" aria-labelledby="graphql-tool-heading">
       <h2 id="graphql-tool-heading">{{t .server.Lang "api.docs_graphql_launch"}}</h2>
+      {{if .text_browser}}
+      <form class="stack" method="get" action="{{.plain_path}}">
+        <label class="form-group-label" for="graphql-query">{{t .server.Lang "api.docs_graphql_query_label"}}</label>
+        <textarea class="input" id="graphql-query" name="query" rows="8" required></textarea>
+        <button class="btn btn-primary" type="submit">{{t .server.Lang "api.docs_graphql_run"}}</button>
+      </form>
+      {{else}}
       <iframe class="docs-tool-frame" src="{{.tool_path}}" title="{{.title}}" loading="lazy"></iframe>
+      {{end}}
     </section>
     <noscript>
       <section class="section-card" aria-labelledby="graphql-noscript-heading">
@@ -18,7 +24,5 @@
       </section>
     </noscript>
   </div>
-</main>
 
-{{template "nav-panel" .}}
-{{template "footer" .}}
+{{end}}

@@ -1,9 +1,9 @@
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
-{{template "head" .}}
 
 
-    <main id="main-content" class="site-main">
+
       <div class="container container-sm">
         <header class="page-header"><h1 class="page-title">{{ .branding.Title }}</h1></header>
         <section class="section-card" aria-labelledby="admin-login-heading">
@@ -14,7 +14,7 @@
             <div class="error-message" role="alert">{{ .error }}</div>
             {{ end }}
 
-            <form id="admin-login-form" method="POST" action="{{.admin_path}}/login" autocomplete="off">
+            <form id="admin-login-form" method="POST" action="{{path (printf "%s/login" .admin_path)}}" autocomplete="off">
     <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
                 <div class="form-group">
                     <label for="username" class="form-label form-group-label">{{t $lang "admin.admins.col_username"}}</label>
@@ -41,7 +41,7 @@
                            aria-required="true">
                 </div>
 
-                {{/* Remember me checkbox per AI.md PART 18 */}}
+                {{/* Remember me checkbox per AI.md requirements */}}
                 <div class="form-checkbox">
                     <input type="checkbox"
                            id="remember"
@@ -50,15 +50,16 @@
                     <label for="remember" class="form-checkbox-label">{{t $lang "admin.login.remember_me_label"}}</label>
                 </div>
 
-                <button type="submit" class="btn-login">{{t $lang "nav.login"}}</button>
+                <button type="submit" class="btn btn-primary btn--block">{{t $lang "nav.login"}}</button>
             </form>
         </section>
 
-        {{/* Version number at bottom per AI.md PART 18 */}}
+        {{/* Version number at bottom per AI.md requirements */}}
         <div class="login-footer">
             v{{ .version }}
         </div>
       </div>
-    </main>
-</body>
-</html>
+
+
+
+{{end}}

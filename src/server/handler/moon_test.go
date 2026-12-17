@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +33,7 @@ func TestMoonHandler_CalculateSunTimes_NormalLatitude(t *testing.T) {
 	h := &MoonHandler{}
 	date := time.Date(2026, 3, 20, 0, 0, 0, 0, time.UTC)
 
-	got := h.calculateSunTimes(40.0, -74.0, date)
+	got := h.calculateSunTimes(&http.Request{}, 40.0, -74.0, date)
 
 	if got["sunrise"] == nil {
 		t.Error("expected non-nil sunrise for mid-latitude location")
@@ -56,7 +57,7 @@ func TestMoonHandler_CalculateSunTimes_PolarNight(t *testing.T) {
 	h := &MoonHandler{}
 	date := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
 
-	got := h.calculateSunTimes(89.9, 0.0, date)
+	got := h.calculateSunTimes(&http.Request{}, 89.9, 0.0, date)
 
 	if got["sunrise"] != nil {
 		t.Errorf("expected nil sunrise during polar night, got: %v", got["sunrise"])
@@ -76,7 +77,7 @@ func TestMoonHandler_CalculateSunTimes_MidnightSun(t *testing.T) {
 	h := &MoonHandler{}
 	date := time.Date(2026, 6, 21, 0, 0, 0, 0, time.UTC)
 
-	got := h.calculateSunTimes(89.9, 0.0, date)
+	got := h.calculateSunTimes(&http.Request{}, 89.9, 0.0, date)
 
 	if got["sunrise"] != nil {
 		t.Errorf("expected nil sunrise during midnight sun, got: %v", got["sunrise"])

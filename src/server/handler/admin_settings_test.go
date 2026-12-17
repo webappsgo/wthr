@@ -2,6 +2,7 @@ package handler
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/route"
 )
 
 func newAdminSettingsTestHandler(t *testing.T) (*AdminSettingsHandler, *sql.DB) {
@@ -36,6 +38,31 @@ func TestAdminSettingsHandler_GetAllSettings(t *testing.T) {
 	h.GetAllSettings(w, c)
 	if w.Code != 200 {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminSettingsHandler_GetAllSettingsRedactsSecretValues(t *testing.T) {
+	h, _ := newAdminSettingsTestHandler(t)
+	const secret = "must-not-appear-in-api-output"
+	if err := (&model.SettingsModel{}).SetString("smtp.password", secret); err != nil {
+		t.Fatal(err)
+	}
+	c, w := newTestContext("GET", "/api/v1/server/administration/settings/all")
+	h.GetAllSettings(w, c)
+	if w.Code != 200 {
+		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Data route.AdminSettingsAllResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if strings.Contains(w.Body.String(), secret) {
+		t.Fatal("response contains the secret value")
+	}
+	if got, exists := body.Data.Settings["smtp.password"]; exists && got != "********" {
+		t.Fatalf("settings smtp.password = %#v, want omitted or redacted", got)
 	}
 }
 
@@ -83,10 +110,43 @@ func TestAdminSettingsHandler_UpdateSettingsRejectsMalformedJSON(t *testing.T) {
 	}
 }
 
+func TestAdminSettingsHandler_UpdateSettingsRejectsUnknownRequestFields(t *testing.T) {
+	h, _ := newAdminSettingsTestHandler(t)
+	c, w := newTestContextJSON(t, "PUT", "/api/v1/server/administration/settings", map[string]any{
+		"settings":   map[string]any{"smtp.host": "new.example.com"},
+		"unexpected": true,
+	})
+	h.UpdateSettings(w, c)
+	if w.Code != 400 {
+		t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminSettingsHandler_ImportRejectsUnknownRequestFields(t *testing.T) {
+	h, _ := newAdminSettingsTestHandler(t)
+	c, w := newTestContextJSON(t, "POST", "/api/v1/server/administration/settings/import", map[string]any{
+		"settings":   map[string]any{"smtp.host": "imported.example.com"},
+		"unexpected": true,
+	})
+	h.ImportSettings(w, c)
+	if w.Code != 400 {
+		t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminSettingsHandler_UpdateSettingsRejectsMultipleJSONValues(t *testing.T) {
+	h, _ := newAdminSettingsTestHandler(t)
+	c, w := newTestContextJSON(t, "PUT", "/api/v1/server/administration/settings", `{"settings":{}} {}`)
+	h.UpdateSettings(w, c)
+	if w.Code != 400 {
+		t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+	}
+}
+
 func TestAdminSettingsHandler_ResetSettings(t *testing.T) {
 	h, _ := newAdminSettingsTestHandler(t)
 	settings := &model.SettingsModel{}
-	if err := settings.SetString("custom.key", "custom.value"); err != nil {
+	if err := settings.SetString("branding.title", "custom.value"); err != nil {
 		t.Fatal(err)
 	}
 	c, w := newTestContext("POST", "/api/v1/server/administration/settings/reset")
@@ -94,8 +154,12 @@ func TestAdminSettingsHandler_ResetSettings(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
-	if _, err := settings.GetSetting("custom.key"); err == nil {
-		t.Error("custom setting remains after reset")
+	cfg, err := config.CurrentConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Branding.Title != "wthr" {
+		t.Errorf("branding.title after reset = %q, want default %q", cfg.Server.Branding.Title, "wthr")
 	}
 }
 
@@ -111,6 +175,29 @@ func TestAdminSettingsHandler_ExportSettings(t *testing.T) {
 	}
 	if w.Header().Get("Content-Disposition") == "" {
 		t.Error("Content-Disposition header not set")
+	}
+}
+
+func TestAdminSettingsHandler_ExportSettingsOmitsSecrets(t *testing.T) {
+	h, _ := newAdminSettingsTestHandler(t)
+	const secret = "must-not-appear-in-export"
+	if err := (&model.SettingsModel{}).SetString("db.password", secret); err != nil {
+		t.Fatal(err)
+	}
+	c, w := newTestContext("GET", "/api/v1/server/administration/settings/export")
+	h.ExportSettings(w, c)
+	if w.Code != 200 {
+		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var response route.AdminSettingsExportResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("unmarshal export: %v", err)
+	}
+	if _, exists := response.Settings["db.password"]; exists {
+		t.Fatal("export contains a secrets.yml-owned key")
+	}
+	if strings.Contains(w.Body.String(), secret) {
+		t.Fatal("export contains the secret value")
 	}
 }
 
@@ -139,7 +226,7 @@ func TestAdminSettingsHandler_ReloadConfig(t *testing.T) {
 func TestAdminSettingsHandler_ResetUsesTypedDefaults(t *testing.T) {
 	h, _ := newAdminSettingsTestHandler(t)
 	settings := &model.SettingsModel{}
-	if err := settings.SetString("server.branding.title", "custom"); err != nil {
+	if err := settings.SetJSON("geoip.deny_countries", []string{"US"}); err != nil {
 		t.Fatal(err)
 	}
 	c, w := newTestContext("POST", "/api/v1/server/administration/settings/reset")
@@ -151,7 +238,7 @@ func TestAdminSettingsHandler_ResetUsesTypedDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.Branding.Title == "custom" {
-		t.Error("reset retained a custom branding title")
+	if len(cfg.Server.GeoIP.DenyCountries) != 0 {
+		t.Errorf("reset retained custom typed GeoIP defaults: %v", cfg.Server.GeoIP.DenyCountries)
 	}
 }

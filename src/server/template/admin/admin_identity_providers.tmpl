@@ -1,28 +1,27 @@
-{{template "head" .}}
-{{template "admin_header" .}}
+{{define "content"}}
 {{- $lang := "en" -}}
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $ap := "/server/administration" -}}
 {{- if .admin_path}}{{$ap = .admin_path}}{{end -}}
-<div class="admin-header">
-  <header class="page-header"><h1 class="page-title">{{.title}}</h1></header>
-  <p class="admin-page-intro">Manage named {{.kind}} identity providers. Provider secrets are write-only.</p>
-</div>
+<header class="page-header">
+  <h1 class="page-title">{{if eq .kind "saml"}}{{t $lang "admin.auth.saml_heading"}}{{else if eq .kind "ldap"}}{{t $lang "admin.auth.ldap_heading"}}{{else}}{{t $lang "admin.auth.oidc_heading"}}{{end}}</h1>
+  {{if eq .kind "saml"}}<p class="page-lead">{{tf $lang "admin.identity.manage_intro" "kind" "SAML"}}</p>{{else if eq .kind "ldap"}}<p class="page-lead">{{tf $lang "admin.identity.manage_intro" "kind" "LDAP"}}</p>{{else}}<p class="page-lead">{{tf $lang "admin.identity.manage_intro" "kind" "OIDC"}}</p>{{end}}
+</header>
 {{if .flash}}<div class="alert alert-{{.flash.Kind}}" role="status">{{t $lang .flash.Key}}</div>{{end}}
-<section class="admin-section" aria-labelledby="identity-providers-heading">
-  <div class="section-header"><h2 id="identity-providers-heading" class="section-header-title">Configured providers</h2><a class="btn btn-primary" href="{{$ap}}/security/auth/{{.kind}}/new">Add provider</a></div>
+<section class="section-card" aria-labelledby="identity-providers-heading">
+  <div class="cluster"><h2 id="identity-providers-heading" class="section-card-title">{{t $lang "admin.identity.providers_heading"}}</h2><a class="btn btn-primary" href="{{path (printf "%s/security/auth/%s/new" $ap (urlquery .kind))}}">{{t $lang "admin.identity.add_provider"}}</a></div>
   {{if .providers}}
-  <div class="table-wrapper"><div class="table-wrapper"><table class="admin-table data-table">
-    <thead><tr><th scope="col">Name</th><th scope="col">Display name</th><th scope="col">Enabled</th><th scope="col">Actions</th></tr></thead>
+  <div class="table-wrapper"><table class="admin-table data-table">
+    <thead><tr><th scope="col">{{t $lang "admin.identity.name"}}</th><th scope="col">{{t $lang "admin.identity.display_name"}}</th><th scope="col">{{t $lang "admin.identity.enabled"}}</th><th scope="col">{{t $lang "admin.identity.actions"}}</th></tr></thead>
     <tbody>{{range .providers}}<tr>
-      <th scope="row"><a class="admin-table-link" href="{{$ap}}/security/auth/{{$.kind}}/{{.Name}}">{{.Name}}</a></th>
-      <td>{{.DisplayName}}</td><td>{{if .Enabled}}Yes{{else}}No{{end}}</td>
-      <td><a class="btn btn-secondary" href="{{$ap}}/security/auth/{{$.kind}}/{{.Name}}">Edit</a>
-        <form method="post" action="{{$ap}}/security/auth/{{$.kind}}/{{.Name}}/enabled"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><input type="hidden" name="enabled" value="{{if .Enabled}}0{{else}}1{{end}}"><button class="btn btn-secondary" type="submit">{{if .Enabled}}Disable{{else}}Enable{{end}}</button></form>
-        <form method="post" action="{{$ap}}/security/auth/{{$.kind}}/{{.Name}}/test"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><button class="btn btn-secondary" type="submit">Test</button></form>
+      <th scope="row"><a class="admin-table-link" href="{{path (printf "%s/security/auth/%s/%s" $ap (urlquery $.kind) (urlquery .Name))}}">{{.Name}}</a></th>
+      <td>{{.DisplayName}}</td><td>{{if .Enabled}}{{t $lang "admin.identity.yes"}}{{else}}{{t $lang "admin.identity.no"}}{{end}}</td>
+      <td><a class="btn btn-secondary" href="{{path (printf "%s/security/auth/%s/%s" $ap (urlquery $.kind) (urlquery .Name))}}">{{t $lang "admin.identity.edit"}}</a>
+        <form method="post" action="{{path (printf "%s/security/auth/%s/%s/enabled" $ap (urlquery $.kind) (urlquery .Name))}}"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><input type="hidden" name="enabled" value="{{if .Enabled}}0{{else}}1{{end}}"><button class="btn btn-secondary" type="submit">{{if .Enabled}}{{t $lang "admin.identity.disable"}}{{else}}{{t $lang "admin.identity.enable"}}{{end}}</button></form>
+        <form method="post" action="{{path (printf "%s/security/auth/%s/%s/test" $ap (urlquery $.kind) (urlquery .Name))}}"><input type="hidden" name="csrf_token" value="{{$.csrf_token}}"><button class="btn btn-secondary" type="submit">{{t $lang "admin.identity.test"}}</button></form>
       </td>
     </tr>{{end}}</tbody>
-  </table></div></div>
-  {{else}}<p>No {{.kind}} providers are configured.</p>{{end}}
+  </table></div>
+  {{else}}{{if eq .kind "saml"}}<div class="empty-state"><p class="empty-state-icon" aria-hidden="true">&#128100;</p><h3 class="empty-state-title">{{t $lang "admin.identity.empty_title"}}</h3><p class="empty-state-message">{{tf $lang "admin.identity.empty_message" "kind" "SAML"}}</p><a class="btn btn-primary" href="{{path (printf "%s/security/auth/%s/new" $ap (urlquery .kind))}}">{{t $lang "admin.identity.add_provider"}}</a></div>{{else if eq .kind "ldap"}}<div class="empty-state"><p class="empty-state-icon" aria-hidden="true">&#128100;</p><h3 class="empty-state-title">{{t $lang "admin.identity.empty_title"}}</h3><p class="empty-state-message">{{tf $lang "admin.identity.empty_message" "kind" "LDAP"}}</p><a class="btn btn-primary" href="{{path (printf "%s/security/auth/%s/new" $ap (urlquery .kind))}}">{{t $lang "admin.identity.add_provider"}}</a></div>{{else}}<div class="empty-state"><p class="empty-state-icon" aria-hidden="true">&#128100;</p><h3 class="empty-state-title">{{t $lang "admin.identity.empty_title"}}</h3><p class="empty-state-message">{{tf $lang "admin.identity.empty_message" "kind" "OIDC"}}</p><a class="btn btn-primary" href="{{path (printf "%s/security/auth/%s/new" $ap (urlquery .kind))}}">{{t $lang "admin.identity.add_provider"}}</a></div>{{end}}{{end}}
 </section>
-{{template "admin_footer" .}}
+{{end}}

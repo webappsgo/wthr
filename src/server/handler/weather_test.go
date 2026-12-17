@@ -10,7 +10,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/server/middleware"
-	"github.com/webappsgo/wthr/src/server/service"
 )
 
 // newWeatherTestContext builds a bare GET request/recorder pair, mirroring
@@ -65,31 +64,6 @@ func TestWeatherHandler_HandleRoot_NotInitialized(t *testing.T) {
 			t.Fatalf("status = %d, want %d; body=%s", w.Code, http.StatusServiceUnavailable, w.Body.String())
 		}
 	})
-}
-
-func TestWeatherHandler_HandleRootUsesBrowserFallbackWithoutLocation(t *testing.T) {
-	SetInitStatus(true, true, true)
-	t.Cleanup(func() { SetInitStatus(false, false, false) })
-	previousRenderer := middleware.RenderHTML
-	var renderedTemplate string
-	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, _ map[string]interface{}) {
-		renderedTemplate = name
-		w.WriteHeader(status)
-	}
-	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
-
-	r, w := newWeatherTestContext("/")
-	r.Header.Set("User-Agent", "Mozilla/5.0")
-	r.Header.Set("Accept", "text/html")
-	ctx, cancel := context.WithCancel(r.Context())
-	cancel()
-	r = r.WithContext(ctx)
-	enhancer := service.NewLocationEnhancer(nil)
-	h := NewWeatherHandler(service.NewWeatherService(enhancer, nil), enhancer)
-	h.HandleRoot(w, r)
-	if w.Code != http.StatusOK || renderedTemplate != "page/index.tmpl" {
-		t.Fatalf("root browser fallback = status %d, template %q; want 200 page/index.tmpl", w.Code, renderedTemplate)
-	}
 }
 
 // isGPSCoordinates is a pure parser with no service dependency, so it's

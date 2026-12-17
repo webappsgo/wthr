@@ -1,6 +1,6 @@
 # install-windows.ps1 - Windows installer for the wthr weather service
 # Requires: PowerShell 5.0+, Administrator privileges for service installation
-# Installs as Windows Service using NSSM
+# Delegates Windows Service setup to the installed binary
 
 param(
     [switch]$UserInstall = $false
@@ -46,12 +46,7 @@ if ($UserInstall -or -not $IsAdmin) {
 
 Write-Host "Install mode: $InstallMode"
 
-# Create directories
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
-New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
-New-Item -ItemType Directory -Force -Path "$DataDir\db" | Out-Null
-New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
 # Download binary
 Write-Host "Downloading ${ProjectNameLower}-windows-${Arch}.exe..."
@@ -75,59 +70,13 @@ if ($UserInstall -or -not $IsAdmin) {
     }
 }
 
-# Install as Windows Service (system installation only)
+# The binary owns Windows service registration and uses a Virtual Service Account.
 if (-not $UserInstall -and $IsAdmin) {
-    Write-Host "Installing as Windows Service..."
-
-    # Check if NSSM is installed
-    $NssmPath = (Get-Command nssm -ErrorAction SilentlyContinue).Source
-
-    if (-not $NssmPath) {
-        Write-Host "NSSM not found. Attempting to download..." -ForegroundColor Yellow
-
-        # Download NSSM
-        $NssmUrl = "https://nssm.cc/release/nssm-2.24.zip"
-        $NssmZip = "$env:TEMP\nssm.zip"
-        $NssmExtract = "$env:TEMP\nssm"
-
-        Invoke-WebRequest -Uri $NssmUrl -OutFile $NssmZip
-        Expand-Archive -Path $NssmZip -DestinationPath $NssmExtract -Force
-
-        # Copy appropriate architecture
-        $NssmExe = "$NssmExtract\nssm-2.24\win64\nssm.exe"
-        Copy-Item $NssmExe -Destination "$env:SystemRoot\System32\nssm.exe"
-
-        Write-Host "✓ NSSM installed" -ForegroundColor Green
-        $NssmPath = "$env:SystemRoot\System32\nssm.exe"
+    Write-Host "Installing Windows Service..."
+    & $BinaryPath --service --install
+    if ($LASTEXITCODE -ne 0) {
+        throw "The binary could not install the Windows service (exit $LASTEXITCODE)."
     }
-
-    # Stop and remove existing service if present
-    & $NssmPath stop $ProjectName 2>$null
-    & $NssmPath remove $ProjectName confirm 2>$null
-
-    # Install service
-    & $NssmPath install $ProjectName "$BinaryPath"
-    & $NssmPath set $ProjectName AppDirectory $DataDir
-    & $NssmPath set $ProjectName AppStdout "$LogDir\output.log"
-    & $NssmPath set $ProjectName AppStderr "$LogDir\error.log"
-    & $NssmPath set $ProjectName AppRotateFiles 1
-    & $NssmPath set $ProjectName AppRotateBytes 10485760  # 10MB
-    & $NssmPath set $ProjectName AppEnvironmentExtra "PORT=80" "CONFIG_DIR=$ConfigDir" "DATA_DIR=$DataDir" "LOG_DIR=$LogDir"
-    & $NssmPath set $ProjectName DisplayName "wthr Weather Service"
-    & $NssmPath set $ProjectName Description "Production-grade weather API service"
-    & $NssmPath set $ProjectName Start SERVICE_AUTO_START
-
-    # Start service
-    & $NssmPath start $ProjectName
-
-    Write-Host "✓ Service installed and started" -ForegroundColor Green
-    Write-Host ""
-    Write-Host "Service Commands:"
-    Write-Host "  nssm status $ProjectName"
-    Write-Host "  nssm stop $ProjectName"
-    Write-Host "  nssm start $ProjectName"
-    Write-Host "  nssm restart $ProjectName"
-    Write-Host "  nssm remove $ProjectName confirm"
 }
 
 # Print summary

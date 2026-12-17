@@ -22,6 +22,7 @@ import (
 
 const (
 	torLifecycleStarting = "starting"
+	torLifecycleBuilding = "building"
 	torLifecycleRunning  = "running"
 	torLifecycleFailed   = "failed"
 	torLifecycleDisabled = "disabled"
@@ -188,6 +189,7 @@ func (ts *TorService) StartTorService(httpPort int) error {
 		return binaryErr
 	}
 	ts.setLifecycle(torLifecycleStarting)
+	ts.setLifecycle(torLifecycleBuilding)
 	if err := ts.startTorService(httpPort); err != nil {
 		ts.setLifecycle(torLifecycleFailed)
 		return err
@@ -325,6 +327,13 @@ func (ts *TorService) Enabled() bool {
 	return ts.lifecycle != torLifecycleDisabled && torBinaryFound(ts.torConfig.Binary)
 }
 
+func (ts *TorService) BinaryAvailable() bool {
+	ts.mu.RLock()
+	binary := ts.torConfig.Binary
+	ts.mu.RUnlock()
+	return torBinaryFound(binary)
+}
+
 // Status returns one of the four health-contract words: disabled, starting,
 // healthy or unavailable. Failure detail goes to the log, never to this value.
 func (ts *TorService) Status() string {
@@ -338,6 +347,30 @@ func (ts *TorService) Status() string {
 		return "healthy"
 	case ts.lifecycle == torLifecycleFailed || ts.isRunning:
 		return "unavailable"
+	default:
+		return "starting"
+	}
+}
+
+// LifecycleState exposes the safe lifecycle value used by public health output.
+func (ts *TorService) LifecycleState() string {
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+	if !ts.torConfig.UseNetwork {
+		return "disabled"
+	}
+	if !torBinaryFound(ts.torConfig.Binary) {
+		return "no_provider"
+	}
+	switch ts.lifecycle {
+	case torLifecycleRunning:
+		return "running"
+	case torLifecycleBuilding:
+		return "building"
+	case torLifecycleFailed:
+		return "error"
+	case torLifecycleDisabled:
+		return "disabled"
 	default:
 		return "starting"
 	}

@@ -60,6 +60,8 @@ func TestRedactOneShotTokenPath(t *testing.T) {
 	}{
 		{"/server/auth/verify/secret-token", "/server/auth/verify/[redacted]"},
 		{"/server/auth/activate/secret-token", "/server/auth/activate/[redacted]"},
+		{"/server/auth/invite/user/secret-token", "/server/auth/invite/user/[redacted]"},
+		{"/server/auth/invite/server/secret-token", "/server/auth/invite/server/[redacted]"},
 		{"/server/auth/login", "/server/auth/login"},
 	}
 	for _, test := range tests {
@@ -143,5 +145,47 @@ func TestAccessLoggerWithFormat_WritesFormattedLine(t *testing.T) {
 	}
 	if len(data) == 0 {
 		t.Error("access.log is empty, want a formatted access log line written via logger.Write")
+	}
+}
+
+func TestAccessLoggerSuppressesSuccessfulHealthAndRecordsFailures(t *testing.T) {
+	logDir := t.TempDir()
+	logger, err := utils.NewLogger(logDir)
+	if err != nil {
+		t.Fatalf("NewLogger: %v", err)
+	}
+	handler := AccessLoggerWithFormat(logger, service.NewLogFormatter(service.LogFormatApache))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{{"/server/healthz", http.StatusOK}, {"/api/v1/server/healthz", http.StatusOK}, {"/api/healthz", http.StatusOK}, {"/healthz", http.StatusServiceUnavailable}} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if recorder.Code != tc.status {
+			t.Fatalf("%s status = %d, want %d", tc.path, recorder.Code, tc.status)
+		}
+	}
+	access, err := os.ReadFile(filepath.Join(logDir, "access.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(access), "/server/healthz") || strings.Contains(string(access), "/api/v1/server/healthz") || strings.Contains(string(access), "/api/healthz") {
+		t.Errorf("successful health checks were logged: %q", access)
+	}
+	if !strings.Contains(string(access), "/healthz") {
+		t.Errorf("failed health check was not logged: %q", access)
+	}
+	errorLog, err := os.ReadFile(filepath.Join(logDir, "error.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(errorLog), "Health check failed") {
+		t.Errorf("failed health check was not recorded as an error: %q", errorLog)
 	}
 }

@@ -4,7 +4,7 @@ import "testing"
 
 func noEnv(string) string { return "" }
 
-// TestDefaultDirectories verifies the AI.md PART 4 tables for every OS and mode.
+// TestDefaultDirectories verifies the AI.md requirements tables for every OS and mode.
 func TestDefaultDirectories(t *testing.T) {
 	env := func(key string) string {
 		return map[string]string{"ProgramData": `/pd`, "AppData": `/ad`, "LocalAppData": `/lad`}[key]
@@ -35,7 +35,7 @@ func TestDefaultDirectories(t *testing.T) {
 	}
 }
 
-// TestResolveBackupDir verifies the AI.md PART 8 GetBackupDir order.
+// TestResolveBackupDir verifies the AI.md requirements GetBackupDir order.
 func TestResolveBackupDir(t *testing.T) {
 	writable := func(string) bool { return true }
 	notWritable := func(string) bool { return false }
