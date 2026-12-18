@@ -318,7 +318,7 @@ blocks remain in history for the configured retention period.
 
 #### Email/SMTP Settings
 
-- Configure `notify.email.smtp_host`, `smtp_port`, `smtp_username`, `smtp_tls`, `from_name`, and `from_email` from the Email page.
+- Configure `notify.email.smtp_host`, `notify.email.smtp_port`, `notify.email.smtp_username`, `notify.email.smtp_tls`, `notify.email.from_name`, and `notify.email.from_email` from the Email page. The write-only `notify.email.smtp_password` secret is stored in `secrets.yml`.
 - An empty SMTP host enables local relay autodetection. Detected relays stay process-local and are not written to configuration.
 - The page tests delivery and can run relay autodetection. Email availability is derived from a successful SMTP check; there is no `smtp.enabled` setting.
 - The password field is write-only. The password is stored in `secrets.yml` and never rendered or returned by the API.

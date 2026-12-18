@@ -337,7 +337,7 @@ wthr can send email notifications for:
 - Alert subscription notifications (severe weather, earthquakes)
 - Admin notifications (backup complete, update available)
 
-Configure SMTP in the admin panel under **Settings → Email**, or in `server.yml` under `smtp.*`.
+Configure SMTP in the admin panel under **Settings → Email**, or in `server.yml` with `notify.email.smtp_host`, `notify.email.smtp_port`, `notify.email.smtp_username`, `notify.email.smtp_tls`, `notify.email.from_name`, and `notify.email.from_email`. The `notify.email.smtp_password` secret belongs in `secrets.yml`.
 TLS and STARTTLS are both supported.
 
 ## Outbound Contact Webhooks
