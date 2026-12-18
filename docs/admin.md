@@ -742,6 +742,11 @@ The admin panel is fully responsive and works on:
 3. Set a new password for the existing primary admin and retrieve the
    replacement API token.
 
+The `mfa` scope removes the primary admin's TOTP secret, passkeys, recovery
+keys, and pending recovery acknowledgements. It preserves the account password,
+profile API token, sessions, other accounts, and configuration, and records
+`admin.mfa_recovered` in the audit log. MFA recovery does not issue a setup token.
+
 Setup tokens are disclosed only once on an interactive operator terminal. If
 the token was not visible, root can rotate a pending token with
 `wthr --maintenance setup-token` from an interactive terminal. Rotation stops

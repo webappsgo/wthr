@@ -227,6 +227,10 @@ The Weather settings page persists these project-specific keys in `server.yml` a
 Admins manage TOTP from their profile Security page. Enrollment requires a password check and
 authenticator verification, and creates ten one-time recovery codes.
 
+Root can recover the primary admin's password and profile API token together, or separately
+reset that admin's TOTP, passkeys, and recovery keys. The MFA reset preserves passwords,
+profile tokens, sessions, other accounts, and server configuration.
+
 **Permission matrix:**
 
 | Action | Anonymous | Regular User | Server Admin |

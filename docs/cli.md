@@ -55,9 +55,9 @@ Global flags:
 | `--server URL` | Select a server; it must pass `/api/autodiscover` validation |
 | `--token TOKEN` | Authenticate with an API token |
 | `--token-file FILE` | Read the API token from a file |
-| `--user NAME` | Select a user or organization (`@user`, `+org`, or auto-detect) |
+| `--user NAME` | Weather commands do not accept a user context |
 | `--config NAME` | Load a named `cli.yml` profile |
-| `--output FORMAT` | Select `json`, `table`, `plain`, `yaml`, or `csv` output |
+| `--format FORMAT` | Select `table`, `json`, or `plain` output |
 | `--debug` | Enable debug output |
 | `--color MODE` | Select `auto`, `on`, or `off` color output |
 | `--update MODE` | Check or install an update (`check` or `yes`) |
@@ -67,9 +67,16 @@ Global flags:
 | `-v`, `--version` | Show version information |
 | `-h`, `--help` | Show help |
 
-The client also provides `current`, `forecast`, `alerts`, `moon`, `history`,
-`earthquakes`, `hurricanes`, `config`, `login`, `logout`, and `version`
-commands. Run `wthr-cli --help` for the complete syntax and examples.
+Weather commands are `current`, `forecast`, `alerts`, `moon`, `moon-calendar`,
+`sun`, `locations`, `severe-weather`, `history`, `earthquakes`, and `hurricanes`.
+Authentication commands are `login` and `logout`. There are no `config` or
+`version` subcommands; use the documented flags. Run `wthr-cli --help` for the
+complete syntax and examples.
+
+Server administration requests use `--admin server request METHOD PATH [JSON]`.
+The path must stay under `/api/{api_version}/server/{admin_path}/`; the command
+uses the configured bearer token and prints the JSON response. See the server
+API reference for endpoint contracts.
 
 Install the companion client:
 
@@ -86,12 +93,17 @@ candidate must answer `/api/autodiscover` with this project's identity. The
 interactive client opens setup when none passes; noninteractive commands
 report the sources tried and require a valid server.
 
+The client refreshes cluster nodes from the server health response and tries
+those configured nodes after connection failures to the preferred server.
+
 `WTHR_SERVER_PRIMARY` selects this project's server for one run and is checked
 before `DOMAIN`. `DOMAIN` is the server host or full URL, optionally with
 `PORT`, shared by the server and clients in the same container or CI job. Both
-values are validated through `/api/autodiscover` and neither is saved. For the
-API token, `WTHR_TOKEN` takes precedence over the generic `TOKEN`; neither
-environment value is written to `cli.yml`.
+values are validated through `/api/autodiscover` and neither is saved. Token
+Token lookup starts with `--token` and `--token-file`, then uses `WTHR_TOKEN`
+or the generic `TOKEN` fallback, followed by `cli.yml` `auth.token`,
+`auth.token_file`, and the default `token` file. Environment tokens are never
+saved to `cli.yml`.
 
 To select a server explicitly:
 
@@ -132,9 +144,11 @@ wthr --status
 wthr-cli --help
 ```
 
-The CLI honors the project color/plain-output rules, including `NO_COLOR`.
-For screen-reader use, set `display.mode: tui` in `cli.yml` or use CLI commands,
-which print plain text in order.
+The CLI honors the project color/plain-output rules, including `NO_COLOR` and
+`TERM=dumb`. Inaccessible or non-interactive terminals use plain CLI mode. Every
+TUI action has a corresponding command for screen-reader use. Shell completion
+scripts are built in for bash, zsh, fish, powershell, and pwsh; `--shell init`
+prints the appropriate initialization command.
 
 ## Configuration
 
@@ -153,14 +167,17 @@ The client binary (`wthr-cli`) reads these environment variables
 | `PORT` | Optional port added to `DOMAIN` |
 | `WTHR_SERVER_TIMEOUT` | Request timeout |
 | `WTHR_TOKEN` | API token for authenticated requests; the environment value is never saved to `cli.yml` |
-| `TOKEN` | Generic fallback for `WTHR_TOKEN`; never saved to `cli.yml` |
-| `WTHR_OUTPUT_FORMAT` | Default output format (e.g. `json`, `text`) |
+| `WTHR_OUTPUT_FORMAT` | Default output format (`table`, `json`, or `plain`) |
 | `WTHR_OUTPUT_COLOR` | Color output mode |
 | `WTHR_OUTPUT_EMOJI` | Enable or disable emoji in output |
 | `WTHR_DEBUG` | Enable client debug output |
 
-These are the complete client configuration environment overrides. The default
-location is read from `cli.yml` or supplied with a command flag.
+The default location is read from `cli.yml` or supplied with a command flag.
+On Unix, the config and standalone token files must have mode `0600`; on
+Windows, their ACL must restrict access to the running user and approved system
+administrators. The client refuses to use credentials from files with broader
+permissions. A revoked stored token is removed and the CLI reports that login
+is required again.
 
 When an unauthenticated create request returns an `owner_token`, the client
 saves it to `auth.token` in the active `cli.yml` with mode `0600`. It reports
