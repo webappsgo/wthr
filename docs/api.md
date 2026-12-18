@@ -330,6 +330,7 @@ credential and has no CSRF field.
 |------------------|---------|----------|
 | `GET /api/v1/server/{admin_path}/setup` | No body; setup Bearer token | Durable per-step `done`/`pending` status |
 | `POST /api/v1/server/{admin_path}/setup/verify` | No body; setup token in `Authorization` | Verified setup status |
+| `POST /api/v1/server/{admin_path}/setup/recovery` | `password`; credentials-recovery setup token in `Authorization` | New profile token disclosed once; `409 SETUP_STEP_ORDER` unless credentials recovery is pending |
 | `POST /api/v1/server/{admin_path}/setup/account` | `username`, `email`, `password`, `confirm_password` | Pending primary admin; no session is created |
 | `POST /api/v1/server/{admin_path}/setup/token` | No body | One-time API token disclosure; API response acknowledges the step |
 | `POST /api/v1/server/{admin_path}/setup/config` | Server-config fields: `app_name`, `domain`, `mode`; no timezone or skip field | Saved configuration and step status |

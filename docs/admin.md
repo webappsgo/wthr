@@ -36,6 +36,7 @@ completion transaction:
 |------------------|---------|
 | `GET /api/{api_version}/server/{admin_path}/setup` | Return durable per-step `done`/`pending` status |
 | `POST /api/{api_version}/server/{admin_path}/setup/verify` | Verify the setup token |
+| `POST /api/{api_version}/server/{admin_path}/setup/recovery` | Recover the primary admin password and disclose the replacement profile token once |
 | `POST /api/{api_version}/server/{admin_path}/setup/account` | Create the pending primary admin (`username`, `email`, `password`, `confirm_password`) |
 | `POST /api/{api_version}/server/{admin_path}/setup/token` | Generate and disclose the API token once; this acknowledges the API token step |
 | `POST /api/{api_version}/server/{admin_path}/setup/config` | Save `app_name`, `domain`, and `mode`; the web form also requires `token_ack=1`; timezone is read-only |
