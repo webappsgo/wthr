@@ -69,6 +69,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tor \
     i2pd \
     tzdata \
+    && if [ -e /etc/ssl/private/ssl-cert-snakeoil.key ]; then \
+        rm -- /etc/ssl/private/ssl-cert-snakeoil.key; \
+    fi \
     && rm -rf /var/lib/apt/lists/*
 
 # Debian keeps PostgreSQL tools under a versioned path that is not on PATH.
