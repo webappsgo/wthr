@@ -211,7 +211,11 @@ func (h *SetupHandler) RecoverPrimaryCredentials(w http.ResponseWriter, r *http.
 		createdLogger = true
 	}
 	if createdLogger {
-		defer logger.Close()
+		defer func() {
+			if err := logger.Close(); err != nil {
+				log.Printf("ERROR: close setup recovery audit logger: %v", err)
+			}
+		}()
 	}
 	recovery := &service.SetupRecoveryService{UsersDB: database.GetUsersStore(), ServerDB: database.GetServerStore(), Audit: logger}
 	profileToken, err := recovery.RecoverPrimaryCredentials(r.Context(), paths.GetConfigDir(), password, util.TrustedGetClientIP(r))

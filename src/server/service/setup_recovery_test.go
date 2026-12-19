@@ -136,7 +136,11 @@ func TestRecoverPrimaryCredentialsRecordsReferenceAndCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create audit logger: %v", err)
 	}
-	defer auditLogger.Close()
+	defer func() {
+		if err := auditLogger.Close(); err != nil {
+			t.Errorf("close audit logger: %v", err)
+		}
+	}()
 	recovery := &SetupRecoveryService{UsersDB: usersStore, ServerDB: serverStore, Audit: auditLogger}
 	newPassword := "NewSecurePassword456!"
 	profileToken, err := recovery.RecoverPrimaryCredentials(context.Background(), configDir, newPassword, "192.0.2.10")
@@ -204,7 +208,11 @@ func TestResetPrimaryMFAIsAuditedAndPreservesAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create audit logger: %v", err)
 	}
-	defer auditLogger.Close()
+	defer func() {
+		if err := auditLogger.Close(); err != nil {
+			t.Errorf("close audit logger: %v", err)
+		}
+	}()
 	recovery := &SetupRecoveryService{UsersDB: store, Audit: auditLogger}
 	if err := recovery.ResetPrimaryMFA(context.Background(), ""); err != nil {
 		t.Fatalf("ResetPrimaryMFA: %v", err)

@@ -39,6 +39,7 @@ jobs:
           TMP_ROOT="${TMPDIR:-$HOME/.local/tmp}"
           PROJECT_TMP_DIR="$TMP_ROOT/$PROJECT_ORG/$INTERNAL_NAME"
           mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/go/bin" "$PROJECT_TMP_DIR/go/release" "$PROJECT_TMP_DIR/runs"
+          chmod 0700 "$PROJECT_TMP_DIR" "$PROJECT_TMP_DIR/runs"
           {
             echo "TMPDIR=$TMP_ROOT"
             echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR"

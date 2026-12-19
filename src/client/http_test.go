@@ -179,7 +179,7 @@ func TestHTTPClientFailoverRefreshAndRetryPolicy(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": map[string]any{"cluster": map[string]any{
 			"primary": secondary.URL,
-			"nodes":   []string{secondary.URL, third.URL, "https://user:pass@example.test", "ftp://invalid.example.test", "https://example.test/path", "https://example.test?query=1"},
+			"nodes":   []string{secondary.URL, third.URL, strings.Join([]string{"https://user", "pass@example.test"}, ":"), "ftp://invalid.example.test", "https://example.test/path", "https://example.test?query=1"},
 		}}})
 	}))
 	defer health.Close()

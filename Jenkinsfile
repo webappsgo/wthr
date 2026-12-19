@@ -89,7 +89,7 @@ pipeline {
                     env.HAS_CLI = sh(script: '[ -d src/client ] && echo true || echo false', returnStdout: true).trim()
                     env.HAS_AGENT = sh(script: '[ -d src/agent ] && echo true || echo false', returnStdout: true).trim()
                 }
-                sh 'mkdir -p ${BINDIR} ${RELDIR} ${GO_CACHE} ${GO_BUILD} ${PROJECT_TMP_DIR}/runs'
+                sh 'mkdir -p ${BINDIR} ${RELDIR} ${GO_CACHE} ${GO_BUILD} ${PROJECT_TMP_DIR}/runs && chmod 0700 ${PROJECT_TMP_DIR} ${PROJECT_TMP_DIR}/runs'
                 echo "Build type: ${BUILD_TYPE}, Version: ${VERSION}"
             }
         }
