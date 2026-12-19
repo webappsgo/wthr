@@ -232,8 +232,10 @@ The check verifies the required runtime commands and waits up to 180 seconds for
 the JSON health route to report healthy Tor status. Without outbound networking,
 `starting` or `unavailable` is reported as `SKIP`; set `REQUIRE_OVERLAY=1` to
 require a healthy Tor bootstrap. CI checks the standard, devel, and All-in-One
-images. `tests/Dockerfile.image` supplies the pinned Docker CLI and check tools,
-so CI does not install packages during a job.
+images. GitHub, Gitea, and Forgejo run the check on the host runner, which
+provides the Docker daemon and the `docker`, `curl`, and `jq` tools. GitLab and
+Jenkins use `tests/Dockerfile.image` for the pinned Docker CLI and check tools.
+The workflows do not install packages inline.
 
 Run the check directly with an image reference:
 

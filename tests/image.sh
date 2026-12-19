@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612160801-git
+##@Version           :  202612190200-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  MIT
@@ -10,7 +10,7 @@
 # @@Created          :  Sunday, December 13, 2026 12:00 EDT
 # @@File             :  image.sh
 # @@Description      :  Verify the required runtime tools and health contract of a built image
-# @@Changelog        :  Add required local and CI image contract checks
+# @@Changelog        :  Clean app-owned data before removing image-check run directories
 # @@TODO             :  none
 # @@Other            :  none
 # @@Resource         :  none
@@ -19,7 +19,7 @@
 # @@Template         :  shell/bash
 # - - - - - - - - - - - - - - - - - - - - - - - -
 # AI.md PART 27/28: image check after each local image build and in CI
-VERSION="202612160801-git"
+VERSION="202612190200-git"
 : "$VERSION"
 set -eo pipefail
 
@@ -46,6 +46,7 @@ IMAGE=$1
 SUFFIX=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 CHECK_CONTAINER="${PROJECT_NAME}-${SUFFIX}"
 APP_CONTAINER="${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+CLEANUP_CONTAINER="${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 RUN_DIR=
 APP_CREATED=0
 
@@ -64,7 +65,17 @@ __cleanup() {
     fi
   fi
   if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
-    rm -r -- "$RUN_DIR"
+    if [ "$APP_CREATED" -eq 1 ] && ! docker run --rm --no-healthcheck \
+      --name "$CLEANUP_CONTAINER" --user 0:0 \
+      --volume "$RUN_DIR:/cleanup" --entrypoint sh "$IMAGE" \
+      -c 'rm -r -- /cleanup/config /cleanup/data'; then
+      printf 'ERROR: failed to remove app-owned image-check data at %s.\n' "$RUN_DIR" >&2
+      status=1
+    fi
+    if [ -d "$RUN_DIR" ] && ! rm -r -- "$RUN_DIR"; then
+      printf 'ERROR: failed to remove image-check run directory at %s.\n' "$RUN_DIR" >&2
+      status=1
+    fi
   fi
   exit "$status"
 }
@@ -72,7 +83,9 @@ trap '__cleanup $?' EXIT
 trap '__cleanup 130' INT
 trap '__cleanup 143' TERM
 
+umask 077
 mkdir -p "$PROJECT_TMP_DIR/runs"
+chmod 0700 "$PROJECT_TMP_DIR" "$PROJECT_TMP_DIR/runs"
 RUN_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
 chmod 0700 "$RUN_DIR"
 mkdir -m 0755 "$RUN_DIR/config" "$RUN_DIR/data"

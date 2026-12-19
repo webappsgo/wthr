@@ -248,7 +248,10 @@ func migrateOlderCanonicalPasskeysWithRPID(db *sql.DB, prefix string, resolveRPI
 }
 
 func startupPasskeyRPID() (string, bool) {
-	resolved, ok := util.BuildStartupURL("")
+	return startupPasskeyRPIDFromURL(util.BuildStartupURL(""))
+}
+
+func startupPasskeyRPIDFromURL(resolved string, ok bool) (string, bool) {
 	if !ok {
 		return "", false
 	}

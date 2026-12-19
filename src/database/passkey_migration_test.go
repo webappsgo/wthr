@@ -121,10 +121,6 @@ func TestMigrateOlderCanonicalPasskeysUsesStartupRPAndCreatesStableHandles(t *te
 }
 
 func TestMigrateOlderCanonicalPasskeysSkipsIPStartupURL(t *testing.T) {
-	previous := config.GetGlobalConfig()
-	config.SetGlobalConfig(config.DefaultAppConfig())
-	t.Cleanup(func() { config.SetGlobalConfig(previous) })
-	t.Setenv("DOMAIN", "127.0.0.1")
 	db, err := sql.Open("sqlite", memDSN("older_canonical_passkey_ip"))
 	if err != nil {
 		t.Fatalf("open database: %v", err)
@@ -133,7 +129,9 @@ func TestMigrateOlderCanonicalPasskeysSkipsIPStartupURL(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE passkeys (id TEXT PRIMARY KEY, user_type TEXT NOT NULL, user_id INTEGER NOT NULL, name TEXT NOT NULL, public_key TEXT)`); err != nil {
 		t.Fatalf("create old canonical passkeys: %v", err)
 	}
-	skipped, err := migrateOlderCanonicalPasskeys(db, "")
+	skipped, err := migrateOlderCanonicalPasskeysWithRPID(db, "", func() (string, bool) {
+		return startupPasskeyRPIDFromURL("http://127.0.0.1", true)
+	})
 	if err != nil {
 		t.Fatalf("migration should safely skip an IP startup URL: %v", err)
 	}
