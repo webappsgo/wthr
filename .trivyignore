@@ -1,0 +1,48 @@
+CVE-2025-69720 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; ncurses is used by local image utilities, not the statically linked Go server.
+CVE-2026-113351 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; Expat is a transitive system library and is not used by the statically linked Go server.
+CVE-2026-115506 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; Expat is a transitive system library and is not used by the statically linked Go server.
+CVE-2026-117610 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; Expat is a transitive system library and is not used by the statically linked Go server.
+CVE-2026-118370 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; Expat is a transitive system library and is not used by the statically linked Go server.
+CVE-2026-119373 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; the AIO server uses PostgreSQL and its Go binary is statically linked.
+CVE-2026-119374 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; the AIO server uses PostgreSQL and its Go binary is statically linked.
+CVE-2026-119379 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; the AIO server uses PostgreSQL and its Go binary is statically linked.
+CVE-2026-119586 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; the AIO server uses PostgreSQL and its Go binary is statically linked.
+CVE-2026-12064 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; the static Go server does not link libcurl or invoke the curl utility for request handling.
+CVE-2026-125939 # Reviewed 2026-12-19: Debian 13.8 has no fixed Valkey version; Valkey is restricted to the AIO private Unix socket and no external cache port is exposed.
+CVE-2026-125940 # Reviewed 2026-12-19: Debian 13.8 has no fixed Valkey version; Valkey is restricted to the AIO private Unix socket and no external cache port is exposed.
+CVE-2026-125941 # Reviewed 2026-12-19: Debian 13.8 has no fixed Valkey version; Valkey is restricted to the AIO private Unix socket and no external cache port is exposed.
+CVE-2026-125943 # Reviewed 2026-12-19: Debian 13.8 has no fixed Valkey version; Valkey is restricted to the AIO private Unix socket and no external cache port is exposed.
+CVE-2026-125944 # Reviewed 2026-12-19: Debian 13.8 has no fixed Valkey version; Valkey is restricted to the AIO private Unix socket and no external cache port is exposed.
+CVE-2026-125945 # Reviewed 2026-12-19: Debian 13.8 has no fixed Valkey version; Valkey is restricted to the AIO private Unix socket and no external cache port is exposed.
+CVE-2026-125946 # Reviewed 2026-12-19: Debian 13.8 has no fixed Valkey version; Valkey is restricted to the AIO private Unix socket and no external cache port is exposed.
+CVE-2026-125947 # Reviewed 2026-12-19: Debian 13.8 has no fixed Valkey version; Valkey is restricted to the AIO private Unix socket and no external cache port is exposed.
+CVE-2026-130822 # Reviewed 2026-12-19: Debian 13.8 has no fixed Valkey version; Valkey is restricted to the AIO private Unix socket and no external cache port is exposed.
+CVE-2026-136155 # Reviewed 2026-12-19: Debian 13.8 has no fixed Valkey version; Valkey is restricted to the AIO private Unix socket and no external cache port is exposed.
+CVE-2026-136156 # Reviewed 2026-12-19: Debian 13.8 has no fixed Valkey version; Valkey is restricted to the AIO private Unix socket and no external cache port is exposed.
+CVE-2026-136157 # Reviewed 2026-12-19: Debian 13.8 has no fixed Valkey version; Valkey is restricted to the AIO private Unix socket and no external cache port is exposed.
+CVE-2026-137717 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; Kerberos libraries are not used by the statically linked Go server or exposed as a service.
+CVE-2026-137992 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; Expat is a transitive system library and is not used by the statically linked Go server.
+CVE-2026-15308 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; Python is not used by the statically linked Go server and no Python service is exposed.
+CVE-2026-154739 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; the AIO server uses PostgreSQL and its Go binary is statically linked.
+CVE-2026-154740 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; the AIO server uses PostgreSQL and its Go binary is statically linked.
+CVE-2026-16742 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; systemd libraries are not used by the AIO image, which starts services under Supervisor.
+CVE-2026-19445 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; Python is not used by the statically linked Go server and no Python service is exposed.
+CVE-2026-19553 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; Python is not used by the statically linked Go server and no Python service is exposed.
+CVE-2026-23949 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; Python package resources are not used by the statically linked Go server.
+CVE-2026-54369 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; ACL library is not used by the statically linked Go server or exposed as a service.
+CVE-2026-6653 # Reviewed 2026-12-19: Debian 13.8 has no fixed libxml2 version; libxml2 is not linked by the static Go server and no XML service is exposed.
+CVE-2026-7210 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; Python is not used by the statically linked Go server and no Python service is exposed.
+CVE-2026-74860 # Reviewed 2026-12-19: Debian 13.8 has no fixed libxml2 version; libxml2 is not linked by the static Go server and no XML service is exposed.
+CVE-2026-76642 # Reviewed 2026-12-19: Debian 13.8 has no fixed util-linux version; affected utilities and libraries are not invoked with attacker-controlled arguments by the server.
+CVE-2026-78408 # Reviewed 2026-12-19: Debian 13.8 has no fixed util-linux version; affected utilities and libraries are not invoked with attacker-controlled arguments by the server.
+CVE-2026-78409 # Reviewed 2026-12-19: Debian 13.8 has no fixed util-linux version; affected utilities and libraries are not invoked with attacker-controlled arguments by the server.
+CVE-2026-78410 # Reviewed 2026-12-19: Debian 13.8 has no fixed util-linux version; affected utilities and libraries are not invoked with attacker-controlled arguments by the server.
+CVE-2026-82049 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; Python is not used by the statically linked Go server and no Python service is exposed.
+CVE-2026-8458 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; the static Go server does not link libcurl or invoke the curl utility for request handling.
+CVE-2026-86138 # Reviewed 2026-12-19: Debian 13.8 has no fixed libxml2 version; libxml2 is not linked by the static Go server and no XML service is exposed.
+CVE-2026-86140 # Reviewed 2026-12-19: Debian 13.8 has no fixed libxml2 version; libxml2 is not linked by the static Go server and no XML service is exposed.
+CVE-2026-86142 # Reviewed 2026-12-19: Debian 13.8 has no fixed libxml2 version; libxml2 is not linked by the static Go server and no XML service is exposed.
+CVE-2026-86143 # Reviewed 2026-12-19: Debian 13.8 has no fixed libxml2 version; libxml2 is not linked by the static Go server and no XML service is exposed.
+CVE-2026-86144 # Reviewed 2026-12-19: Debian 13.8 has no fixed libxml2 version; libxml2 is not linked by the static Go server and no XML service is exposed.
+CVE-2026-91094 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; dpkg is used for image setup, not invoked by the running server.
+CVE-2026-9538 # Reviewed 2026-12-19: Debian deferred the Perl fix; Perl is not used by the statically linked Go server or exposed as a service.

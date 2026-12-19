@@ -37,6 +37,61 @@ func TestCreateBackupArchiveRequiresEncryptionForCompliance(t *testing.T) {
 	}
 }
 
+func TestBackupDirectoryDetailsReportsPathPermissionsAndOwner(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.Chmod(directory, 0o700); err != nil {
+		t.Fatalf("set directory permissions: %v", err)
+	}
+	details := backupDirectoryDetails(directory)
+	for _, expected := range []string{"path=" + directory, "mode=0700", "running_user="} {
+		if !strings.Contains(details, expected) {
+			t.Errorf("backupDirectoryDetails() = %q, want it to contain %q", details, expected)
+		}
+	}
+}
+
+func TestActivateVerifiedBackupReplacesOnlySameDirectorySlot(t *testing.T) {
+	directory := t.TempDir()
+	candidate := filepath.Join(directory, "candidate.tar.gz")
+	slot := filepath.Join(directory, "daily.tar.gz")
+	if err := os.WriteFile(candidate, []byte("verified backup"), 0o600); err != nil {
+		t.Fatalf("write candidate: %v", err)
+	}
+	if err := os.WriteFile(slot, []byte("previous backup"), 0o600); err != nil {
+		t.Fatalf("write existing slot: %v", err)
+	}
+	if err := ActivateVerifiedBackup(candidate, slot); err != nil {
+		t.Fatalf("ActivateVerifiedBackup() error = %v", err)
+	}
+	if data, err := os.ReadFile(slot); err != nil || string(data) != "verified backup" {
+		t.Fatalf("activated slot = %q, err = %v", data, err)
+	}
+	if _, err := os.Stat(candidate); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("candidate remains after activation: stat error = %v", err)
+	}
+	if err := ActivateVerifiedBackup(slot, filepath.Join(t.TempDir(), "other.tar.gz")); err == nil {
+		t.Fatal("ActivateVerifiedBackup() accepted paths from different directories")
+	}
+}
+
+func TestBackupHeaderMatchesPassword(t *testing.T) {
+	service := New("", "")
+	const password = "header-match-test-password"
+	encrypted, err := service.encrypt([]byte("backup payload"), password)
+	if err != nil {
+		t.Fatalf("encrypt backup: %v", err)
+	}
+	if !BackupHeaderMatchesPassword(encrypted, password) {
+		t.Fatal("BackupHeaderMatchesPassword() rejected the matching password")
+	}
+	if BackupHeaderMatchesPassword(encrypted, "wrong-password") {
+		t.Fatal("BackupHeaderMatchesPassword() accepted a wrong password")
+	}
+	if BackupHeaderMatchesPassword([]byte("invalid header"), password) {
+		t.Fatal("BackupHeaderMatchesPassword() accepted a malformed header")
+	}
+}
+
 // TestEncryptDecryptRoundTrip verifies AES-256-GCM encrypt/decrypt returns
 // the original plaintext exactly, and that a wrong password fails to decrypt.
 func TestEncryptDecryptRoundTrip(t *testing.T) {
