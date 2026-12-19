@@ -69,12 +69,8 @@ func openSetupTestServerDB(t *testing.T) *sql.DB {
 		}
 	})
 
-	// SetupTokenRequired/BlockSetupAfterComplete/BlockSetupAfterAdminExists
-	// all query the global database handles directly, so they no longer take a
-	// db parameter; this global dual-DB registration is what they actually
-	// read (the same dead DB parameter pattern remains in
-	// auth.go/server_context.go/admin.go's GetByAPIToken, tracked
-	// separately in TODO.AI.md).
+	// Setup middleware reads the global database stores, so register both test
+	// handles before exercising those middleware chains.
 	database.SetGlobalDualDB(&database.DualDB{Server: db, Users: db})
 	t.Cleanup(func() { database.SetGlobalDualDB(nil) })
 

@@ -114,6 +114,7 @@ timeout -k 30 "$DOCKER_TIMEOUT" docker run --rm --no-healthcheck \
   -v "$WTHR_GO_BUILD:/usr/local/share/go/cache" \
   -w /app \
   -e CGO_ENABLED=0 -e GOFLAGS=-buildvcs=false \
+  -e GOMODCACHE=/usr/local/share/go/pkg/mod -e GOCACHE=/usr/local/share/go/cache \
   -e "PROJECT_NAME=$PROJECT_NAME" -e "BUILD_LDFLAGS=$BUILD_LDFLAGS" \
   -e BUILD_GCFLAGS='all=-N -l' \
   casjaysdev/go:latest sh -c '

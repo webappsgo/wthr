@@ -30,6 +30,7 @@
 - Provide log settings, filtered exports, generated Fail2ban files and a fixed-sample format test; the Fail2ban page must explain that operators install generated files themselves.
 - Resolve WebAuthn RP ID and origin from the resolved URL; when it resolves to an IP address, explain that passkeys need a hostname and keep TOTP available.
 - Validate present `Sec-Fetch-Dest` values for frontend documents against the effective CSP `frame-ancestors`; absent headers remain a supported-browser fallback.
+- The language selector exists only on `/server/preferences`; supported locales come from the single checked registry and enabled-language list, with no duplicate hardcoded locale lists.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

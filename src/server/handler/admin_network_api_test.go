@@ -48,6 +48,7 @@ func TestAdminNetworkSettingsAPIReadPatchAndValidation(t *testing.T) {
 		`{"port":1.2}`,
 		`{"port":"80,443,8080"}`,
 		`{"trusted_proxies":{"additional":["192.0.2.7/24"]}}`,
+		`{"trusted_proxies":{"additional":["proxy.example.com"]}}`,
 		`{"trusted_proxies":{"client_ip_header":"X-Bad\nHeader"}}`,
 		`{} {}`,
 	}

@@ -200,6 +200,13 @@ func createFullAPIAdminToken(db *database.Store, admin *models.Admin) (*AuthLogi
 }
 
 func loginAPIAdmin(db *database.Store, admin *models.Admin, clientIP string) (*AuthLoginResponse, error) {
+	recoveryPending, recoveryErr := middleware.PrimaryAdminRecoveryPending(db, admin.ID)
+	if recoveryErr != nil {
+		return nil, fmt.Errorf("authentication unavailable")
+	}
+	if recoveryPending {
+		return nil, fmt.Errorf("invalid credentials")
+	}
 	if locked, err := models.AccountLocked(db, models.OwnerTypeAdmin, admin.ID, time.Now()); err != nil {
 		return nil, fmt.Errorf("failed to check account lockout: %w", err)
 	} else if locked {

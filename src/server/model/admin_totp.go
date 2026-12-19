@@ -288,6 +288,34 @@ func DisableAdminTOTP(db *database.Store, adminID int64) error {
 	})
 }
 
+// ResetPrimaryAdminMFA removes every registered MFA factor and recovery proof
+// for the active primary admin while leaving accounts, sessions, and tokens intact.
+func ResetPrimaryAdminMFA(ctx context.Context, db *database.Store) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, database.TimeoutWrite)
+	defer cancel()
+	adminID := int64(0)
+	err := database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM admins WHERE is_super_admin = 1 AND is_active = 1 ORDER BY id LIMIT 1`).Scan(&adminID); err != nil {
+			return err
+		}
+		for _, query := range []string{
+			`DELETE FROM recovery_acknowledgements WHERE user_type = 'admin' AND user_id = ?`,
+			`DELETE FROM recovery_keys WHERE user_type = 'admin' AND user_id = ?`,
+			`DELETE FROM passkeys WHERE user_type = 'admin' AND user_id = ?`,
+			`DELETE FROM totp_secrets WHERE user_type = 'admin' AND user_id = ?`,
+		} {
+			if _, err := tx.ExecContext(ctx, query, adminID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return adminID, nil
+}
+
 // RegenerateAdminRecoveryKeys replaces all existing codes after caller verification.
 func RegenerateAdminRecoveryKeys(db *database.Store, adminID int64) ([]string, error) {
 	keys, hashes, err := generateAdminRecoveryKeys()

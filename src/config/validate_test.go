@@ -40,6 +40,23 @@ func TestValidateConfigLeavesValidValuesAlone(t *testing.T) {
 	}
 }
 
+func TestValidateConfigTrustedProxyEntriesAcceptOnlyIPsAndCIDRs(t *testing.T) {
+	cfg := validConfig()
+	cfg.Server.TrustedProxies.Additional = []string{"203.0.113.10", "198.51.100.0/24", "localhost", "2001:db8::1"}
+
+	validateConfig(cfg)
+
+	want := []string{"203.0.113.10", "198.51.100.0/24", "2001:db8::1"}
+	if len(cfg.Server.TrustedProxies.Additional) != len(want) {
+		t.Fatalf("trusted proxy entries = %v, want %v", cfg.Server.TrustedProxies.Additional, want)
+	}
+	for i := range want {
+		if cfg.Server.TrustedProxies.Additional[i] != want[i] {
+			t.Errorf("trusted proxy entry %d = %q, want %q", i, cfg.Server.TrustedProxies.Additional[i], want[i])
+		}
+	}
+}
+
 func TestValidateUserRegistrationInviteExpiration(t *testing.T) {
 	for _, tc := range []struct {
 		value string

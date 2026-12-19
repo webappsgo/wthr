@@ -3529,6 +3529,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		registerRenderedPage(adminSetupRegistry, pageRegistry, serverroute.MustBind("setup.services.page", setupHandler.ShowServices))
 		mustAddRoute(adminSetupRegistry, serverroute.MustBind("setup.services.action", setupHandler.ProcessServices))
 		mustAddRoute(adminSetupRegistry, serverroute.MustBind("setup.complete", setupHandler.CompleteSetup))
+		mustAddRoute(adminSetupRegistry, serverroute.MustBind("setup.recovery", setupHandler.RecoverPrimaryCredentials))
 	}
 
 	// Authentication routes (public) - AI.md requirements
@@ -5252,6 +5253,17 @@ func runServerWithHooks(hooks serverRunHooks) {
 				handler.RespondError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", handler.Translate(r, "errors.setup.invalid_setup_token"))
 				return
 			}
+			var activePrimaryCount int
+			stateErr := database.QueryRowContext(r.Context(), database.GetUsersStore(), database.TimeoutSimpleSelect,
+				`SELECT COUNT(*) FROM admins WHERE is_super_admin = 1 AND is_active = 1`).Scan(&activePrimaryCount)
+			if stateErr != nil {
+				handler.InternalError(w, r, handler.Translate(r, "errors.setup.database_error"))
+				return
+			}
+			if activePrimaryCount > 0 && r.URL.Path != "/api/"+cfg.Server.APIVersion+"/server/"+cfg.GetAdminPath()+"/setup/verify" && r.URL.Path != "/api/"+cfg.Server.APIVersion+"/server/"+cfg.GetAdminPath()+"/setup/recovery" {
+				handler.RespondError(w, r, http.StatusConflict, "SETUP_STEP_ORDER", handler.Translate(r, "errors.invalid_request"))
+				return
+			}
 			next.ServeHTTP(w, r)
 		})
 	}
@@ -5268,6 +5280,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.totp.recovery.keys.ack", wrapRouteHandler(handler.SetupAPIFormStep(setupHandler.AcknowledgeTOTPRecoveryKeys, setupAPIPrefix+"/totp/recovery-keys/ack", setupAPIPrefix+"/services", "acknowledgement_id", "acknowledged"), middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
 	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.services", wrapRouteHandler(handler.SetupAPIFormStep(setupHandler.ProcessServices, setupAPIPrefix+"/services", setupAPIPrefix+"/complete", "enable_ssl", "enable_letsencrypt", "ssl_domain", "ssl_email"), middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
 	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.complete", wrapRouteHandler(handler.SetupAPIComplete(setupHandler.CompleteSetup, "/server/"+cfg.GetAdminPath()), middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
+	mustAddRoute(apiRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.setup.recovery", wrapRouteHandler(setupHandler.RecoverPrimaryCredentials, middleware.StrictRateLimitMiddleware(), setupTokenAuth)))
 	adminAPI := chi.NewRouter()
 	adminAPI.Use(middleware.StrictRateLimitMiddleware())
 	adminAPI.Use(middleware.TokenAuthMiddleware(database.GetServerStore(), db))

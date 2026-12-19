@@ -73,6 +73,50 @@ func TestUserSessionExpired(t *testing.T) {
 	})
 }
 
+func TestHasDuplicateExternalIdentityFailsClosedForLegacyDuplicates(t *testing.T) {
+	newUserTestDB(t)
+	usersDB := database.GetUsersStore()
+	for _, row := range []struct{ username, email string }{
+		{"external-one", "one@example.test"},
+		{"external-two", "two@example.test"},
+	} {
+		if _, err := usersDB.DB().Exec(`INSERT INTO users (username,email,source,external_id) VALUES (?,?,?,?)`, row.username, row.email, "oidc:example", "duplicate-subject"); err != nil {
+			t.Fatalf("insert legacy duplicate user: %v", err)
+		}
+	}
+	duplicate, err := (&UserModel{Store: usersDB}).HasDuplicateExternalIdentity("oidc:example", "duplicate-subject")
+	if err != nil || !duplicate {
+		t.Fatalf("HasDuplicateExternalIdentity() = (%t, %v), want (true, nil)", duplicate, err)
+	}
+	duplicate, err = (&UserModel{Store: usersDB}).HasDuplicateExternalIdentity("oidc:example", "missing-subject")
+	if err != nil || duplicate {
+		t.Fatalf("HasDuplicateExternalIdentity() for missing identity = (%t, %v), want (false, nil)", duplicate, err)
+	}
+}
+
+func TestHasDuplicateLDAPIdentityIncludesAmbiguousMappings(t *testing.T) {
+	newUserTestDB(t)
+	usersDB := database.GetUsersStore()
+	for _, row := range []struct {
+		id                  int
+		username, email, dn string
+	}{
+		{1, "ldap-one", "ldap-one@example.test", "uid=one,dc=example"},
+		{2, "ldap-two", "ldap-two@example.test", "uid=two,dc=example"},
+	} {
+		if _, err := usersDB.DB().Exec(`INSERT INTO users (id,username,email) VALUES (?,?,?)`, row.id, row.username, row.email); err != nil {
+			t.Fatalf("insert LDAP user: %v", err)
+		}
+		if _, err := usersDB.DB().Exec(`INSERT INTO user_ldap_mappings (user_id,ldap_server,ldap_dn,ldap_uid) VALUES (?,?,?,?)`, row.id, "example", row.dn, "duplicate-uid"); err != nil {
+			t.Fatalf("insert LDAP mapping: %v", err)
+		}
+	}
+	duplicate, err := (&UserModel{Store: usersDB}).HasDuplicateLDAPIdentity("example", "duplicate-uid")
+	if err != nil || !duplicate {
+		t.Fatalf("HasDuplicateLDAPIdentity() = (%t, %v), want (true, nil)", duplicate, err)
+	}
+}
+
 func TestCreatePendingActivationAccount(t *testing.T) {
 	newUserTestDB(t)
 	usersDB := database.GetUsersStore()

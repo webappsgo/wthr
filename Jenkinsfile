@@ -107,6 +107,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -126,6 +128,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -146,6 +150,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -165,6 +171,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -185,6 +193,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -204,6 +214,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -224,6 +236,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -243,6 +257,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -271,6 +287,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -290,6 +308,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -309,6 +329,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -328,6 +350,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -347,6 +371,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -366,6 +392,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -385,6 +413,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -404,6 +434,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -432,6 +464,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -451,6 +485,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=linux \
@@ -470,6 +506,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -489,6 +527,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=darwin \
@@ -508,6 +548,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -527,6 +569,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=windows \
@@ -546,6 +590,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -565,6 +611,8 @@ pipeline {
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app \
                                 -e CGO_ENABLED=0 \
                                 -e GOOS=freebsd \
@@ -586,6 +634,8 @@ pipeline {
                         -v ${WORKSPACE}:/app \\
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \\
                         -v ${GO_BUILD}:/usr/local/share/go/cache \\
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \\
+                        -e GOCACHE=/usr/local/share/go/cache \\
                         -w /app casjaysdev/go:latest sh -ec 'go vet ./... && staticcheck ./...'
                 '''
             }
@@ -601,6 +651,8 @@ pipeline {
                             -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD}:/usr/local/share/go/cache \
+                        -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                        -e GOCACHE=/usr/local/share/go/cache \
                         -e PROJECT_NAME="${PROJECT_NAME}" \
                         -e PROJECT_ORG="${PROJECT_ORG}" \
                         -e INTERNAL_NAME="${INTERNAL_NAME}" \
@@ -673,6 +725,8 @@ CONTAINER_SCRIPT
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
+                                -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+                                -e GOCACHE=/usr/local/share/go/cache \
                                 -w /app casjaysdev/go:latest govulncheck ./...
                         '''
                     }

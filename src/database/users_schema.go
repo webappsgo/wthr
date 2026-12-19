@@ -49,7 +49,12 @@ CREATE TABLE IF NOT EXISTS users (
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	last_login_at DATETIME,
-	last_login_ip TEXT
+	last_login_ip TEXT,
+	-- OIDC/LDAP/SAML identity currently associated with this account
+	source VARCHAR(255) NOT NULL DEFAULT 'local',
+	external_id VARCHAR(255),
+	groups TEXT,
+	last_sync DATETIME
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone_unique ON users(phone);
@@ -87,7 +92,7 @@ CREATE TABLE IF NOT EXISTS partial_sessions (
 	token_hash TEXT UNIQUE NOT NULL,
 	owner_type TEXT NOT NULL CHECK(owner_type IN ('admin', 'user')),
 	owner_id INTEGER NOT NULL,
-	source TEXT NOT NULL DEFAULT 'local',
+	source VARCHAR(255) NOT NULL DEFAULT 'local',
 	created_at DATETIME NOT NULL,
 	expires_at DATETIME NOT NULL
 );
@@ -348,8 +353,8 @@ CREATE TABLE IF NOT EXISTS admins (
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	last_login_at DATETIME,
-	source TEXT NOT NULL DEFAULT 'local',
-	external_id TEXT,
+	source VARCHAR(255) NOT NULL DEFAULT 'local',
+	external_id VARCHAR(255),
 	groups_json TEXT NOT NULL DEFAULT '[]',
 	last_sync_at DATETIME,
 	personal_pgp_public_key TEXT

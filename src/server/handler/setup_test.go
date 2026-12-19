@@ -12,13 +12,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	paths "github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/reqctx"
 	"github.com/webappsgo/wthr/src/server/route"
+	"github.com/webappsgo/wthr/src/server/service"
 	utils "github.com/webappsgo/wthr/src/util"
 )
 
@@ -52,6 +55,150 @@ func writeRealSetupToken(t *testing.T, token string) {
 	t.Cleanup(func() {
 		_ = os.Remove(filepath.Join(configDir, "setup_token.txt"))
 	})
+}
+
+func TestRecoverPrimaryCredentialsAPI(t *testing.T) {
+	h, _ := newSetupTestHandler(t)
+	adminModel := &model.AdminModel{Store: database.GetUsersStore()}
+	admin, err := adminModel.CreateAdminAccount("primary-recovery", "primary-recovery@example.test", "OldPassword123!", true)
+	if err != nil {
+		t.Fatalf("create primary admin: %v", err)
+	}
+	if _, _, _, err := adminModel.CreateOrRotateProfileAPIToken(admin.ID); err != nil {
+		t.Fatalf("seed profile token: %v", err)
+	}
+	if _, err := (&model.AdminSessionModel{Store: h.DB}).CreateSession(admin.ID, "127.0.0.1", "setup recovery test", 24*time.Hour); err != nil {
+		t.Fatalf("seed admin session: %v", err)
+	}
+	if err := utils.SaveCredentialRecoverySetupToken(paths.GetConfigDir(), "credentials-recovery-token", true); err != nil {
+		t.Fatalf("save recovery marker: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(filepath.Join(paths.GetConfigDir(), "setup_token.txt")) })
+	payload, err := json.Marshal(route.SetupRecoveryRequest{Password: "NewPassword123!"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/setup/recovery", bytes.NewReader(payload))
+	auditDir := t.TempDir()
+	auditLogger, err := service.NewAuditLogger(auditDir)
+	if err != nil {
+		t.Fatalf("create recovery audit logger: %v", err)
+	}
+	t.Cleanup(func() { _ = auditLogger.Close() })
+	r = r.WithContext(reqctx.SetValue(r.Context(), "auditLogger", auditLogger))
+	r.Header.Set("Authorization", "Bearer credentials-recovery-token")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.RecoverPrimaryCredentials(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("recovery status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var response route.SetupRecoveryResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode recovery response: %v", err)
+	}
+	if !response.OK || response.Data.Token == "" {
+		t.Fatal("recovery response did not disclose the replacement profile token")
+	}
+	if _, err := adminModel.VerifyCredentials("primary-recovery", "NewPassword123!"); err != nil {
+		t.Fatalf("new primary password was not accepted: %v", err)
+	}
+	var profileTokenCount, sessionCount int
+	if err := database.QueryRowContext(r.Context(), database.GetUsersStore(), database.TimeoutSimpleSelect,
+		`SELECT COUNT(*) FROM tokens WHERE owner_type = 'admin' AND owner_id = ? AND name = 'profile'`, admin.ID).Scan(&profileTokenCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.QueryRowContext(r.Context(), h.DB, database.TimeoutSimpleSelect,
+		`SELECT COUNT(*) FROM admin_sessions WHERE admin_id = ?`, admin.ID).Scan(&sessionCount); err != nil {
+		t.Fatal(err)
+	}
+	if profileTokenCount != 1 || sessionCount != 0 {
+		t.Fatalf("recovery left profile tokens=%d sessions=%d, want 1 and 0", profileTokenCount, sessionCount)
+	}
+	if err := auditLogger.Close(); err != nil {
+		t.Fatalf("close recovery audit logger: %v", err)
+	}
+	auditFiles, err := os.ReadDir(auditDir)
+	if err != nil {
+		t.Fatalf("list recovery audit logs: %v", err)
+	}
+	var auditData []byte
+	for _, entry := range auditFiles {
+		if entry.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(auditDir, entry.Name()))
+		if err != nil {
+			t.Fatalf("read recovery audit log %q: %v", entry.Name(), err)
+		}
+		auditData = append(auditData, data...)
+	}
+	if !strings.Contains(string(auditData), "admin.credentials_recovered") || !strings.Contains(string(auditData), "admin.restore_verified") {
+		t.Fatalf("recovery audit log is missing required events: %s", auditData)
+	}
+	if utils.SetupTokenExists(paths.GetConfigDir()) {
+		t.Fatal("recovery marker remained after successful credential recovery")
+	}
+}
+
+func TestRecoverPrimaryCredentialsKeepsMarkerWhenAuditFails(t *testing.T) {
+	h, _ := newSetupTestHandler(t)
+	adminModel := &model.AdminModel{Store: database.GetUsersStore()}
+	if _, err := adminModel.CreateAdminAccount("primary-audit-failure", "primary-audit-failure@example.test", "OldPassword123!", true); err != nil {
+		t.Fatalf("create primary admin: %v", err)
+	}
+	if err := utils.SaveCredentialRecoverySetupToken(paths.GetConfigDir(), "credentials-audit-failure-token", false); err != nil {
+		t.Fatalf("save recovery marker: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(filepath.Join(paths.GetConfigDir(), "setup_token.txt")) })
+	logger, err := service.NewAuditLogger(t.TempDir())
+	if err != nil {
+		t.Fatalf("create recovery audit logger: %v", err)
+	}
+	if err := logger.Close(); err != nil {
+		t.Fatalf("close recovery audit logger: %v", err)
+	}
+	payload, err := json.Marshal(route.SetupRecoveryRequest{Password: "NewPassword123!"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/setup/recovery", bytes.NewReader(payload))
+	r = r.WithContext(reqctx.SetValue(r.Context(), "auditLogger", logger))
+	r.Header.Set("Authorization", "Bearer credentials-audit-failure-token")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.RecoverPrimaryCredentials(w, r)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("recovery status = %d, want 500; body=%s", w.Code, w.Body.String())
+	}
+	if !utils.SetupTokenExists(paths.GetConfigDir()) {
+		t.Fatal("recovery marker was removed after audit logging failed")
+	}
+}
+
+func TestRecoverPrimaryCredentialsRequiresCredentialsMarker(t *testing.T) {
+	h, _ := newSetupTestHandler(t)
+	writeRealSetupToken(t, "pending-first-run-token")
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/setup/recovery", strings.NewReader(`{"password":"NewPassword123!"}`))
+	r.Header.Set("Authorization", "Bearer pending-first-run-token")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	h.RecoverPrimaryCredentials(w, r)
+
+	if w.Code != http.StatusConflict {
+		t.Fatalf("recovery status = %d, want 409; body=%s", w.Code, w.Body.String())
+	}
+	var response map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode recovery response: %v", err)
+	}
+	if response["error"] != "SETUP_STEP_ORDER" {
+		t.Fatalf("recovery error = %#v, want SETUP_STEP_ORDER", response["error"])
+	}
+	if !utils.SetupTokenExists(paths.GetConfigDir()) {
+		t.Fatal("first-run setup token was removed after out-of-order recovery request")
+	}
 }
 
 // TestVerifySetupToken covers one-time setup-token validation without creating

@@ -15,6 +15,7 @@
 - Distinguish every-start variables from init-only variables; never persist every-start values.
 - Validate paths and merged configuration; warn once and use the next valid layer/default.
 - Store credentials in the prescribed secrets file, redact them in views and diagnostics, and preserve operator-owned settings.
+- Enforce private configuration permissions before reading: `server.yml`, `secrets.yml`, and drop-ins are mode `0600`, and `server.d/` is `0700`; an unfixable world/group-readable file is fatal at startup and rejected as a whole on reload.
 - Keep production/development/debug mode and debug-flag behavior separate and consistent.
 - Keep the source of truth for shared and node-local configuration aligned with single-instance/cluster mode.
 - Do not define or read a CORS methods setting: preflight methods come from the matched route plus `OPTIONS`; unmatched paths return `404` without CORS headers.

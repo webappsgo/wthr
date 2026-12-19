@@ -219,9 +219,13 @@ func TestConfigMarshalUsesCanonicalRootSections(t *testing.T) {
 func TestLegacyCredentialPathsNormalizeInPlace(t *testing.T) {
 	var doc yaml.Node
 	data := []byte(`server:
+  email:
+    smtp:
+      port: 2587
   notifications:
     email:
       smtp:
+        host: legacy.example.test
         password: smtp-secret
   backup:
     encryption_password: backup-secret
@@ -231,6 +235,11 @@ metrics:
       loki: pull-secret
   loki:
     token: push-secret
+notify:
+  email:
+    smtp_host: canonical.example.test
+    smtp:
+      password: unlisted-alias
 `)
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		t.Fatal(err)
@@ -250,8 +259,15 @@ metrics:
 			t.Errorf("canonical key %q missing after migration", path)
 		}
 	}
+	if got := nodeAtPath(root, []string{"notify", "email", "smtp_host"}); got == nil || got.Value != "canonical.example.test" {
+		t.Errorf("canonical SMTP host = %v, want canonical.example.test", got)
+	}
+	if got := nodeAtPath(root, []string{"notify", "email", "smtp_port"}); got == nil || got.Value != "2587" {
+		t.Errorf("legacy SMTP port = %v, want 2587", got)
+	}
 	for _, path := range []string{
 		"server.notifications", "backup.encryption_password", "metrics.auth.tokens.loki",
+		"server.notifications.email.smtp.host", "server.notifications.email.smtp.password",
 	} {
 		if nodeAtPath(root, strings.Split(path, ".")) != nil {
 			t.Errorf("legacy key %q remains after migration", path)
@@ -260,6 +276,9 @@ metrics:
 	legacyToken := nodeAtPath(root, []string{"metrics", "loki", "token"})
 	if legacyToken == nil || legacyToken.Kind != yaml.MappingNode || nodeAtPath(root, []string{"metrics", "loki", "token", "push"}) == nil {
 		t.Errorf("legacy loki token was not migrated to token.push: %#v", legacyToken)
+	}
+	if nodeAtPath(root, []string{"notify", "email", "smtp", "password"}) == nil {
+		t.Fatal("unlisted notify.email.smtp.password alias was changed")
 	}
 }
 

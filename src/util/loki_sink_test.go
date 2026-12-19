@@ -4,12 +4,19 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestValidateLokiPushURL(t *testing.T) {
+	credentialURL := (&url.URL{
+		Scheme: "https",
+		User:   url.UserPassword("user", "pass"),
+		Host:   "logs.example.test",
+		Path:   "/loki/api/v1/push",
+	}).String()
 	for _, test := range []struct {
 		url   string
 		valid bool
@@ -18,7 +25,7 @@ func TestValidateLokiPushURL(t *testing.T) {
 		{"http://127.0.0.1:3100/loki/api/v1/push", true},
 		{"http://8.8.8.8/loki/api/v1/push", false},
 		{"https://logs.example.test/loki/api/v1/query", false},
-		{"https://user:pass@logs.example.test/loki/api/v1/push", false},
+		{credentialURL, false},
 	} {
 		_, err := validateLokiURL(test.url)
 		if (err == nil) != test.valid {

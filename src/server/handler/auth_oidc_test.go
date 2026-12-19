@@ -74,6 +74,44 @@ func TestOIDCAPIARequestLifecycle(t *testing.T) {
 	}
 }
 
+func TestOIDCAdminIdentityReenablesDemotedAdminWithMatchingGroups(t *testing.T) {
+	serverDB := newTestServerDB(t)
+	usersDB := newTestUsersDB(t)
+	setGlobalTestDualDB(t, serverDB, usersDB)
+	if _, err := usersDB.Exec(`INSERT INTO admins (id,username,email,password_hash,source,external_id,is_active,groups_json) VALUES (7,'weather-admin','admin@example.test','hash','oidc:weather','subject-7',0,'[]')`); err != nil {
+		t.Fatalf("create demoted admin: %v", err)
+	}
+	if _, err := usersDB.Exec(`INSERT INTO admin_external_mappings (admin_id,provider_type,provider_name,external_id) VALUES (7,'oidc','weather','subject-7')`); err != nil {
+		t.Fatalf("create external admin mapping: %v", err)
+	}
+	if _, err := usersDB.Exec(`INSERT INTO totp_secrets (user_type,user_id,secret,state) VALUES ('admin',7,'encrypted-secret','active')`); err != nil {
+		t.Fatalf("enable admin TOTP: %v", err)
+	}
+	h := &OIDCAuthHandler{SAML: &SAMLAuthHandler{identities: make(map[string]pendingSAMLIdentity)}}
+	claims := &service.OIDCClaims{Sub: "subject-7", Email: "admin@example.test", Name: "Weather Admin", Groups: []string{"operators"}}
+	request, response := newOIDCTestRequest("/server/auth/oidc/weather/callback", "weather")
+	for attempt := 0; attempt < 2; attempt++ {
+		if !h.handleOIDCAdminIdentity(response, request, "weather", &service.OIDCProviderConfig{}, claims, nil) {
+			t.Fatal("handleOIDCAdminIdentity did not handle the mapped administrator")
+		}
+	}
+	var active int
+	var groups string
+	if err := usersDB.QueryRow(`SELECT is_active,groups_json FROM admins WHERE id=7`).Scan(&active, &groups); err != nil {
+		t.Fatalf("read restored admin: %v", err)
+	}
+	if active != 1 || groups != "[\"operators\"]" {
+		t.Fatalf("restored admin = (active %d, groups %s)", active, groups)
+	}
+	var enabledEvents int
+	if err := serverDB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action='admin.enabled'`).Scan(&enabledEvents); err != nil || enabledEvents != 1 {
+		t.Fatalf("admin.enabled events = %d, error %v; want one idempotent event", enabledEvents, err)
+	}
+	if len(h.SAML.identities) != 2 {
+		t.Fatalf("pending admin MFA handoffs = %d, want 2", len(h.SAML.identities))
+	}
+}
+
 func TestOIDCUsernamePolicyDefaultsAndExplicitRestriction(t *testing.T) {
 	if !oidcAllowsCustomUsername(nil) {
 		t.Fatal("missing OIDC username policy must default to allowing custom usernames")

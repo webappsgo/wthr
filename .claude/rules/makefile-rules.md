@@ -11,7 +11,7 @@
 ## CRITICAL - ALWAYS DO
 - Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Use IDEA.md/remote/path fallback for project identity and stable `internal_name` for the project-scoped temp root.
-- Build all eight server/CLI targets in a single bounded toolchain container per target.
+- Build all eight server/CLI targets through one bounded toolchain container invocation; preserve the shared cache and resource limits.
 - Keep caches and outputs under the project-scoped temp root, outside the checkout.
 - Make `test` run the prescribed lint, security, unit/coverage, and binary checks; maintain its coverage gate.
 - Keep local build/version behavior aligned with `release.txt` and PART 13; CI owns tags and publishing.

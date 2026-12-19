@@ -2,6 +2,7 @@ package model
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"log"
 	"testing"
@@ -89,6 +90,56 @@ func TestAdminTOTPEnrollmentRecoveryAndDisable(t *testing.T) {
 	status, err = AdminTOTPStatusFor(store, adminID)
 	if err != nil || status.Enabled {
 		t.Fatalf("expected disabled status: %+v err=%v", status, err)
+	}
+}
+
+func TestResetPrimaryAdminMFAClearsOnlyPrimaryFactors(t *testing.T) {
+	db := newModelUsersDB(t)
+	store := database.NewStore(db)
+	for _, account := range []struct {
+		id, username, accountType string
+	}{
+		{"1", "primary-mfa", "admin"},
+		{"2", "additional-mfa", "admin"},
+		{"5", "user-mfa", "user"},
+	} {
+		if account.accountType == "admin" {
+			if _, err := db.Exec(`INSERT INTO admins (id, username, email, password_hash, is_super_admin, is_active) VALUES (?, ?, ?, 'hash', ?, 1)`, account.id, account.username, account.username+"@example.test", account.id == "1"); err != nil {
+				t.Fatalf("insert admin %q: %v", account.username, err)
+			}
+		} else if _, err := db.Exec(`INSERT INTO users (id, username, email, password_hash) VALUES (?, ?, ?, 'hash')`, account.id, account.username, account.username+"@example.test"); err != nil {
+			t.Fatalf("insert user %q: %v", account.username, err)
+		}
+		if _, err := db.Exec(`INSERT INTO totp_secrets (user_type, user_id, secret, state) VALUES (?, ?, 'sealed-secret', 'active')`, account.accountType, account.id); err != nil {
+			t.Fatalf("insert TOTP for %q: %v", account.username, err)
+		}
+		if _, err := db.Exec(`INSERT INTO passkeys (id, credential_id, user_type, user_id, name, public_key, rp_id, credential_json) VALUES (?, ?, ?, ?, 'key', 'public', 'example.test', '{}')`, account.id, "credential-"+account.id, account.accountType, account.id); err != nil {
+			t.Fatalf("insert passkey for %q: %v", account.username, err)
+		}
+		if _, err := db.Exec(`INSERT INTO recovery_keys (user_type, user_id, set_id, key_hash, state) VALUES (?, ?, 'set', ?, 'active')`, account.accountType, account.id, "hash-"+account.id); err != nil {
+			t.Fatalf("insert recovery key for %q: %v", account.username, err)
+		}
+		if _, err := db.Exec(`INSERT INTO recovery_acknowledgements (id_hash, user_type, user_id, credential_kind, credential_id, set_id, expires_at) VALUES (?, ?, ?, 'totp', '1', 'set', 9999999999)`, "ack-"+account.id, account.accountType, account.id); err != nil {
+			t.Fatalf("insert recovery acknowledgement for %q: %v", account.username, err)
+		}
+	}
+
+	adminID, err := ResetPrimaryAdminMFA(context.Background(), store)
+	if err != nil || adminID != 1 {
+		t.Fatalf("ResetPrimaryAdminMFA() = %d, %v; want primary admin 1", adminID, err)
+	}
+	for _, table := range []string{"totp_secrets", "passkeys", "recovery_keys", "recovery_acknowledgements"} {
+		var primaryCount, otherCount int
+		query := `SELECT COUNT(*) FROM ` + table + ` WHERE user_type = 'admin' AND user_id = 1`
+		if err := db.QueryRow(query).Scan(&primaryCount); err != nil {
+			t.Fatalf("count primary %s: %v", table, err)
+		}
+		if err := db.QueryRow(`SELECT COUNT(*) FROM ` + table + ` WHERE user_id <> 1`).Scan(&otherCount); err != nil {
+			t.Fatalf("count other %s: %v", table, err)
+		}
+		if primaryCount != 0 || otherCount != 2 {
+			t.Errorf("%s rows after reset: primary=%d other=%d, want 0 and 2", table, primaryCount, otherCount)
+		}
 	}
 }
 

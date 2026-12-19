@@ -3,6 +3,7 @@ package util
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -57,6 +58,26 @@ func HashSetupToken(token string) string {
 // SaveSetupToken saves the setup token hash to {config_dir}/setup_token.txt
 // AI.md: File contains SHA-256 hash of token, not plaintext
 func SaveSetupToken(configDir, token string) error {
+	return saveSetupToken(configDir, token, "")
+}
+
+// SaveRecoverySetupToken stores a setup token with its recovery authorization scope.
+func SaveRecoverySetupToken(configDir, token, scope string) error {
+	if scope != "restore" && scope != "credentials" {
+		return fmt.Errorf("invalid setup recovery scope")
+	}
+	return saveSetupToken(configDir, token, scope)
+}
+
+func SaveCredentialRecoverySetupToken(configDir, token string, replacedRestore bool) error {
+	return saveSetupTokenRecord(configDir, token, "credentials", replacedRestore)
+}
+
+func saveSetupToken(configDir, token, scope string) error {
+	return saveSetupTokenRecord(configDir, token, scope, false)
+}
+
+func saveSetupTokenRecord(configDir, token, scope string, replacedRestore bool) error {
 	// Ensure config directory exists
 	dirPerm := os.FileMode(0700)
 	if privilege.StartedAsRoot() {
@@ -81,7 +102,14 @@ func SaveSetupToken(configDir, token string) error {
 		_ = tempFile.Close()
 		return fmt.Errorf("failed to secure setup token file: %w", err)
 	}
-	if _, err := tempFile.WriteString(hashedToken); err != nil {
+	storedToken := hashedToken
+	if scope != "" {
+		storedToken = "recovery:" + scope + ":" + hashedToken
+		if scope == "credentials" && replacedRestore {
+			storedToken += "\nreplaced:restore"
+		}
+	}
+	if _, err := tempFile.WriteString(storedToken); err != nil {
 		_ = tempFile.Close()
 		return fmt.Errorf("failed to write setup token file: %w", err)
 	}
@@ -108,7 +136,7 @@ func ValidateSetupToken(configDir, token string) (bool, error) {
 	tokenPath := filepath.Join(configDir, "setup_token.txt")
 
 	// Read stored hash
-	storedHash, err := os.ReadFile(tokenPath)
+	storedHashBytes, err := os.ReadFile(tokenPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, fmt.Errorf("setup token file not found")
@@ -116,9 +144,88 @@ func ValidateSetupToken(configDir, token string) (bool, error) {
 		return false, fmt.Errorf("failed to read setup token file: %w", err)
 	}
 
-	// Hash the provided token and compare
+	storedHash, _, _, parseErr := parseSetupTokenRecord(string(storedHashBytes))
+	if parseErr != nil {
+		return false, parseErr
+	}
+	if !validSetupTokenHash(storedHash) {
+		return false, fmt.Errorf("setup token file has an invalid format")
+	}
+	// Compare fixed-length digests in constant time.
 	providedHash := HashSetupToken(strings.TrimSpace(token))
-	return providedHash == strings.TrimSpace(string(storedHash)), nil
+	return subtle.ConstantTimeCompare([]byte(providedHash), []byte(storedHash)) == 1, nil
+}
+
+// SetupTokenRecoveryScope returns the recovery scope stored with the token.
+func SetupTokenRecoveryScope(configDir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(configDir, "setup_token.txt"))
+	if err != nil {
+		return "", err
+	}
+	_, scope, _, err := parseSetupTokenRecord(string(data))
+	return scope, err
+}
+
+func SetupTokenReplacedRestore(configDir string) (bool, error) {
+	data, err := os.ReadFile(filepath.Join(configDir, "setup_token.txt"))
+	if err != nil {
+		return false, err
+	}
+	_, _, replacedRestore, err := parseSetupTokenRecord(string(data))
+	return replacedRestore, err
+}
+
+func SetupTokenRecoveryReference(configDir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(configDir, "setup_token.txt"))
+	if err != nil {
+		return "", err
+	}
+	hash, _, _, err := parseSetupTokenRecord(string(data))
+	if err != nil {
+		return "", err
+	}
+	return hash[:12], nil
+}
+
+func parseSetupTokenRecord(value string) (string, string, bool, error) {
+	lines := strings.Split(strings.TrimSpace(value), "\n")
+	if len(lines) > 2 {
+		return "", "", false, fmt.Errorf("setup token file has an invalid format")
+	}
+	first := strings.TrimSpace(lines[0])
+	hash := first
+	scope := ""
+	if strings.HasPrefix(first, "recovery:") {
+		parts := strings.SplitN(first, ":", 3)
+		if len(parts) == 3 && (parts[1] == "restore" || parts[1] == "credentials") {
+			scope = parts[1]
+			hash = parts[2]
+		} else if len(parts) == 2 {
+			scope = "restore"
+			hash = parts[1]
+		} else {
+			return "", "", false, fmt.Errorf("setup recovery marker has an invalid format")
+		}
+	}
+	if !validSetupTokenHash(hash) {
+		return "", "", false, fmt.Errorf("setup token file has an invalid format")
+	}
+	replacedRestore := false
+	if len(lines) == 2 {
+		if scope != "credentials" || strings.TrimSpace(lines[1]) != "replaced:restore" {
+			return "", "", false, fmt.Errorf("setup token recovery metadata has an invalid format")
+		}
+		replacedRestore = true
+	}
+	return hash, scope, replacedRestore, nil
+}
+
+func validSetupTokenHash(value string) bool {
+	if len(value) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
 }
 
 // DeleteSetupToken removes the setup token file after successful setup
@@ -143,6 +250,13 @@ func SetupTokenExists(configDir string) bool {
 // may disclose that value once only when an interactive operator TTY exists.
 func InitializeSetupToken(configDir string, activePrimaryAdmin bool) (string, error) {
 	if activePrimaryAdmin {
+		scope, err := SetupTokenRecoveryScope(configDir)
+		if err == nil && scope != "" {
+			return "", nil
+		}
+		if err != nil && SetupTokenExists(configDir) {
+			return "", err
+		}
 		if err := DeleteSetupToken(configDir); err != nil {
 			return "", err
 		}

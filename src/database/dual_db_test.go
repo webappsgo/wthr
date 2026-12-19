@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -59,15 +60,16 @@ func TestSeedDatabaseSeparateEnvironmentSettingsAndProtectSecrets(t *testing.T) 
 }
 
 func TestDatabaseURLPrecedesSeparateEnvironmentSettings(t *testing.T) {
+	databaseURL := (&url.URL{Scheme: "postgres", User: url.UserPassword("url-user", "url-pass"), Host: "db.example", Path: "/weather"}).String()
 	t.Setenv("CONFIG_DIR", t.TempDir())
-	t.Setenv("DATABASE_URL", "postgres://url-user:url-pass@db.example/weather")
+	t.Setenv("DATABASE_URL", databaseURL)
 	t.Setenv("DB_TYPE", "mysql")
 	t.Setenv("DB_HOST", "ignored.example")
 	if err := seedDatabaseEnvironmentOnFirstRun(t.TempDir()); err != nil {
 		t.Fatalf("seedDatabaseEnvironmentOnFirstRun(): %v", err)
 	}
 	got, exists, err := config.ReadSetting("db.url")
-	if err != nil || !exists || settingText(got) != "postgres://url-user:url-pass@db.example/weather" {
+	if err != nil || !exists || settingText(got) != databaseURL {
 		t.Fatalf("saved URL = (%v, %v, %v)", got, exists, err)
 	}
 	driver, _, err := config.ReadSetting("db.driver")
@@ -317,6 +319,54 @@ func TestInitUsersDB_NewDatabase(t *testing.T) {
 	// schema is post-v7), so no migration path should have been needed.
 	if _, err := db.Exec("SELECT token_hash FROM user_sessions LIMIT 0"); err != nil {
 		t.Errorf("user_sessions.token_hash missing on fresh db: %v", err)
+	}
+}
+
+func TestInitUsersDBEnforcesUniqueExternalAdminIdentity(t *testing.T) {
+	setDatabaseTestConfig(t)
+	store, err := initUsersDB(filepath.Join(t.TempDir(), "users.db"))
+	if err != nil {
+		t.Fatalf("initUsersDB: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	db := store.DB()
+	if _, err := db.Exec(`INSERT INTO admins (username,email,password_hash,source,external_id) VALUES ('linked-one','one@example.test','hash','oidc:example','subject-1')`); err != nil {
+		t.Fatalf("insert first linked admin: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO admins (username,email,password_hash,source,external_id) VALUES ('linked-two','two@example.test','hash','oidc:example','subject-1')`); err == nil {
+		t.Fatal("duplicate external identity was accepted")
+	}
+	for _, admin := range []struct{ username, email string }{
+		{"local-one", "local-one@example.test"},
+		{"local-two", "local-two@example.test"},
+	} {
+		if _, err := db.Exec(`INSERT INTO admins (username,email,password_hash,source) VALUES (?,?,?,'local')`, admin.username, admin.email, "hash"); err != nil {
+			t.Fatalf("insert local admin %s with NULL external ID: %v", admin.username, err)
+		}
+	}
+}
+
+func TestInitUsersDBEnforcesUniqueExternalUserIdentity(t *testing.T) {
+	setDatabaseTestConfig(t)
+	store, err := initUsersDB(filepath.Join(t.TempDir(), "users.db"))
+	if err != nil {
+		t.Fatalf("initUsersDB: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	db := store.DB()
+	if _, err := db.Exec(`INSERT INTO users (username,email,source,external_id) VALUES ('linked-one','one@example.test','oidc:example','subject-1')`); err != nil {
+		t.Fatalf("insert first linked user: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO users (username,email,source,external_id) VALUES ('linked-two','two@example.test','oidc:example','subject-1')`); err == nil {
+		t.Fatal("duplicate external user identity was accepted")
+	}
+	for _, user := range []struct{ username, email string }{
+		{"local-one", "local-one@example.test"},
+		{"local-two", "local-two@example.test"},
+	} {
+		if _, err := db.Exec(`INSERT INTO users (username,email,source) VALUES (?,?, 'local')`, user.username, user.email); err != nil {
+			t.Fatalf("insert local user %s with NULL external ID: %v", user.username, err)
+		}
 	}
 }
 

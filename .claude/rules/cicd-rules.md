@@ -19,6 +19,7 @@
 - Validate staged workflow changes with the prescribed local workflow listing/checks before commit.
 - After every push, inspect the actual triggered provider run and fix failures before completion.
 - Keep releases reproducible and verify artifacts, checksums, and attestations as specified.
+- Keep workflow artifacts in provider-required ephemeral staging only; Jenkins staging is run-scoped and removed by workspace cleanup.
 - Enforce the same minimum 60% Go unit-test coverage on every provider; endpoint and admin-route coverage is a separate 100% integration-test requirement.
 - Expand release names, descriptions, links, and artifact paths before publishing; generate checksums/SBOM/provenance from the verified staged asset set.
 

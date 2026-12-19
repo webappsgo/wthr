@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -27,12 +28,19 @@ type CLIConfig struct {
 	emojiFromEnvironment         bool         `yaml:"-"`
 	serverPrimaryFromEnvironment bool         `yaml:"-"`
 	resolvedServer               string       `yaml:"-"`
+	configPath                   string       `yaml:"-"`
+	configReadOnly               bool         `yaml:"-"`
+	tokenOrigin                  string       `yaml:"-"`
+	cachedConfigToken            string       `yaml:"-"`
+	draftInput                   string       `yaml:"-"`
+	draftLabel                   string       `yaml:"-"`
+	draftView                    int          `yaml:"-"`
 	// Display mode override; this binary currently includes the TUI but not the optional GUI.
 	Display DisplayConfig `yaml:"display,omitempty"`
 	// TUI preferences
 	TUI TUIConfig `yaml:"tui,omitempty"`
 	// Logging
-	Logging LoggingConfig `yaml:"logging,omitempty"`
+	Log LoggingConfig `yaml:"log,omitempty"`
 	// Cache
 	Cache CacheConfig `yaml:"cache,omitempty"`
 	// Update controls per-invocation CLI release checks.
@@ -41,10 +49,8 @@ type CLIConfig struct {
 	Debug bool `yaml:"debug,omitempty"`
 	// Default location for weather queries
 	Location string `yaml:"location,omitempty"`
-	// User/org context (--user flag value)
-	User string `yaml:"user,omitempty"`
-	// Language override for client output.
-	Language      string `yaml:"lang,omitempty"`
+	// Client defaults.
+	Defaults      ClientDefaultsConfig `yaml:"defaults,omitempty"`
 	configProfile string
 }
 
@@ -53,9 +59,11 @@ type DisplayConfig struct {
 }
 
 type ClientUpdateConfig struct {
-	Auto          bool   `yaml:"auto,omitempty"`
-	CheckInterval string `yaml:"check_interval,omitempty"`
-	Channel       string `yaml:"channel,omitempty"`
+	Auto bool `yaml:"auto,omitempty"`
+}
+
+type ClientDefaultsConfig struct {
+	Language string `yaml:"lang,omitempty"`
 }
 
 // ServerConfig holds server connection settings
@@ -100,10 +108,10 @@ type TUIConfig struct {
 // LoggingConfig holds logging settings
 // Per AI.md requirements
 type LoggingConfig struct {
-	Level    string `yaml:"level,omitempty"`
-	File     string `yaml:"file,omitempty"`
-	MaxSize  string `yaml:"max_size,omitempty"`
-	MaxFiles int    `yaml:"max_files,omitempty"`
+	Level  string `yaml:"level,omitempty"`
+	File   string `yaml:"file,omitempty"`
+	Rotate string `yaml:"rotate,omitempty"`
+	Keep   string `yaml:"keep,omitempty"`
 }
 
 // CacheConfig holds cache settings
@@ -181,18 +189,17 @@ func DefaultConfig() *CLIConfig {
 			Mouse:   true,
 			Unicode: true,
 		},
-		Logging: LoggingConfig{
-			Level:    "warn",
-			MaxSize:  "10MB",
-			MaxFiles: 5,
+		Log: LoggingConfig{
+			Level:  "warn",
+			Rotate: "weekly,50MB",
+			Keep:   "none",
 		},
 		Cache: CacheConfig{
 			Enabled: true,
 			TTL:     "5m",
 			MaxSize: "100MB",
 		},
-		Update:   ClientUpdateConfig{CheckInterval: "per_invocation", Channel: "stable"},
-		Language: "auto",
+		Defaults: ClientDefaultsConfig{Language: "auto"},
 	}
 }
 
@@ -216,6 +223,13 @@ func TokenPath() (string, error) {
 // on stderr and return an error so the caller skips using the token.
 // On Windows the mode bits are not meaningful; ACL inheritance handles access.
 func checkSensitiveFilePerms(path string) error {
+	if runtime.GOOS == "windows" {
+		if err := checkWindowsSensitiveACL(path); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: %s has an insecure Windows ACL; token will not be loaded\n", path)
+			return fmt.Errorf("insecure file ACL on %s", path)
+		}
+		return nil
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -237,39 +251,52 @@ func LoadConfig() (*CLIConfig, error) {
 // LoadConfigFromProfile loads configuration from a named profile or default
 // Per AI.md requirements: --config NAME resolves to {config_dir}/{name}.yml
 func LoadConfigFromProfile(profile string) (*CLIConfig, error) {
-	configPath, err := ConfigPath()
+	defaultPath, err := ConfigPath()
 	if err != nil {
 		return nil, NewConfigError(fmt.Sprintf("failed to get config path: %v", err))
 	}
-
-	// If profile specified, use profile-specific config
-	if profile != "" {
-		configDir := filepath.Dir(configPath)
-		configPath, err = configProfilePath(configDir, profile)
-		if err != nil {
-			return nil, err
-		}
+	configPath, readOnly, err := resolveConfigSelection(filepath.Dir(defaultPath), profile)
+	if err != nil {
+		return nil, err
 	}
 
 	// Start with defaults
 	config := DefaultConfig()
 	config.configProfile = profile
+	config.configPath = configPath
+	config.configReadOnly = readOnly
 
-	// If config exists, load it — but check permissions first per AI.md requirements
-	if _, err := os.Stat(configPath); err == nil {
-		if permErr := checkSensitiveFilePerms(configPath); permErr != nil {
-			// Permissions too loose: skip loading token from config, warn already printed
-			config.Auth.Token = ""
-		} else {
-			data, err := os.ReadFile(configPath)
-			if err != nil {
-				return nil, NewConfigError(fmt.Sprintf("failed to read config: %v", err))
-			}
-
-			if err := yaml.Unmarshal(data, config); err != nil {
-				return nil, NewConfigError(fmt.Sprintf("failed to parse config: %v", err))
-			}
+	// Load non-sensitive preferences even when credential permissions are unsafe.
+	var rejectConfigToken bool
+	if info, statErr := os.Stat(configPath); statErr == nil {
+		if !readOnly && info.Mode().Perm()&0o022 != 0 {
+			return nil, NewConfigError("config file is writable by group or others; restrict its permissions and retry")
 		}
+		if permErr := checkSensitiveFilePerms(configPath); permErr != nil {
+			rejectConfigToken = true
+		}
+		data, err := os.ReadFile(configPath)
+		if err != nil {
+			return nil, NewConfigError(fmt.Sprintf("failed to read config: %v", err))
+		}
+		if err := yaml.Unmarshal(data, config); err != nil {
+			return nil, NewConfigError(fmt.Sprintf("failed to parse config: %v", err))
+		}
+		config.cachedConfigToken = config.Auth.Token
+		if config.Auth.Token != "" {
+			config.tokenOrigin = "config"
+		}
+		if rejectConfigToken {
+			config.Auth.Token = ""
+			config.cachedConfigToken = ""
+			config.tokenOrigin = ""
+		}
+	} else if !os.IsNotExist(statErr) {
+		return nil, NewConfigError(fmt.Sprintf("failed to inspect config file: %v", statErr))
+	} else if readOnly {
+		return nil, NewConfigError("user-selected config file does not exist")
+	} else if err := writeConfigFile(configPath, config); err != nil {
+		return nil, err
 	}
 
 	// Apply only the client environment variables listed in AI.md requirements.
@@ -282,11 +309,16 @@ func LoadConfigFromProfile(profile string) (*CLIConfig, error) {
 	}
 	if v := os.Getenv("WTHR_TOKEN"); v != "" {
 		config.Auth.Token = v
+		config.tokenOrigin = "environment"
 	} else if v := os.Getenv("TOKEN"); v != "" {
 		config.Auth.Token = v
+		config.tokenOrigin = "environment"
 	}
 	if v := os.Getenv("WTHR_OUTPUT_FORMAT"); v != "" {
 		config.Output.Format = v
+	}
+	if !validOutputFormat(config.Output.Format) {
+		return nil, NewConfigError("output.format must be table, json, or plain")
 	}
 	if v := os.Getenv("WTHR_OUTPUT_COLOR"); v != "" {
 		v = strings.ToLower(strings.TrimSpace(v))
@@ -311,6 +343,9 @@ func LoadConfigFromProfile(profile string) (*CLIConfig, error) {
 		}
 	}
 	config.Debug = appconfig.ParseBoolOrDefault("client.debug", os.Getenv("WTHR_DEBUG"), config.Debug)
+	if config.Defaults.Language == "" {
+		config.Defaults.Language = "auto"
+	}
 	var colorPreference *bool
 	if enabled, err := appconfig.ParseBool(config.Output.Color, false); err == nil && config.Output.Color != display.ColorModeAuto {
 		colorPreference = &enabled
@@ -323,82 +358,225 @@ func LoadConfigFromProfile(profile string) (*CLIConfig, error) {
 
 // GetToken returns the API token using priority order per AI.md requirements
 // Priority: 1. explicit flag, 2. token-file flag, 3. project/generic env var, 4. config, 5. token file
-func GetToken(flagToken, flagTokenFile string, config *CLIConfig) string {
+func GetToken(flagToken, flagTokenFile string, config *CLIConfig) (string, error) {
 	// 1. Explicit --token flag
 	if flagToken != "" {
-		return flagToken
+		config.tokenOrigin = "flag"
+		return flagToken, nil
 	}
 
 	// 2. --token-file flag
 	if flagTokenFile != "" {
-		if data, err := os.ReadFile(flagTokenFile); err == nil {
-			return strings.TrimSpace(string(data))
+		config.tokenOrigin = "flag-file"
+		token, err := readClientToken(flagTokenFile, true)
+		if err != nil {
+			return "", NewConfigError(fmt.Sprintf("failed to read token file: %v", err))
 		}
+		return token, nil
 	}
 
 	// 3. Environment variables: WTHR_TOKEN, then TOKEN
 	if token := os.Getenv("WTHR_TOKEN"); token != "" {
-		return token
+		config.tokenOrigin = "environment"
+		return token, nil
 	}
 	if token := os.Getenv("TOKEN"); token != "" {
-		return token
+		config.tokenOrigin = "environment"
+		return token, nil
 	}
 
 	// 4. Config file auth.token
 	if config.Auth.Token != "" {
-		return config.Auth.Token
+		config.tokenOrigin = "config"
+		return config.Auth.Token, nil
+	}
+
+	if config.Auth.TokenFile != "" {
+		path := config.Auth.TokenFile
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(CLIConfigDir(), path)
+		}
+		token, err := readClientToken(path, true)
+		if err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+		if token != "" {
+			config.tokenOrigin = "config-file"
+			return token, nil
+		}
 	}
 
 	// 5. Default token file: {config_dir}/token (check perms per AI.md requirements)
 	tokenPath, err := TokenPath()
 	if err == nil {
-		if checkSensitiveFilePerms(tokenPath) == nil {
-			if data, err := os.ReadFile(tokenPath); err == nil {
-				return strings.TrimSpace(string(data))
-			}
+		if token, err := readClientToken(tokenPath, true); err == nil {
+			config.tokenOrigin = "token-file"
+			return token, nil
+		} else if !os.IsNotExist(err) {
+			return "", err
 		}
 	}
 
-	return "" // No token (anonymous access if allowed)
+	return "", nil // No token (anonymous access if allowed)
+}
+
+func readClientToken(path string, requirePrivate bool) (string, error) {
+	if requirePrivate {
+		if err := checkSensitiveFilePerms(path); err != nil {
+			return "", err
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(data)), nil
 }
 
 // SaveConfig saves the configuration to the config file
 func SaveConfig(config *CLIConfig) error {
-	configPath, err := ConfigPath()
-	if err != nil {
-		return NewConfigError(fmt.Sprintf("failed to get config path: %v", err))
+	if config.configReadOnly {
+		return NewConfigError("user-selected config files are read-only")
+	}
+	configPath := config.configPath
+	if configPath == "" {
+		var err error
+		configPath, err = ConfigPath()
+		if err != nil {
+			return NewConfigError(fmt.Sprintf("failed to get config path: %v", err))
+		}
 	}
 	return writeConfigFile(configPath, config)
 }
 
 func SaveConfigToProfile(config *CLIConfig, profile string) error {
-	configPath, err := ConfigPath()
+	defaultPath, err := ConfigPath()
 	if err != nil {
 		return NewConfigError(fmt.Sprintf("failed to get config path: %v", err))
 	}
-	if profile != "" {
-		configPath, err = configProfilePath(filepath.Dir(configPath), profile)
-		if err != nil {
-			return err
-		}
+	configPath, readOnly, err := resolveConfigSelection(filepath.Dir(defaultPath), profile)
+	if err != nil {
+		return err
 	}
+	if readOnly || config.configReadOnly {
+		return NewConfigError("user-selected config files are read-only")
+	}
+	config.configPath = configPath
 	return writeConfigFile(configPath, config)
 }
 
-func configProfilePath(configDir, profile string) (string, error) {
-	profileName, err := normalizeConfigProfile(profile)
+func resolveConfigSelection(configDir, selection string) (string, bool, error) {
+	if selection == "" {
+		return filepath.Join(configDir, "cli.yml"), false, nil
+	}
+	readOnly := filepath.IsAbs(selection) || strings.HasPrefix(selection, "~")
+	path := selection
+	if strings.HasPrefix(path, "~") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", false, NewConfigError("cannot resolve home directory in --config path")
+		}
+		if path == "~" {
+			path = home
+		} else if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, "~\\") {
+			path = filepath.Join(home, path[2:])
+		} else {
+			return "", false, NewUsageError("--config supports only the current user's ~/ path")
+		}
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(configDir, path)
+	}
+	if filepath.Ext(path) == "" {
+		if _, err := os.Stat(path + ".yml"); err == nil {
+			path += ".yml"
+		} else if _, err := os.Stat(path + ".yaml"); err == nil {
+			path += ".yaml"
+		} else {
+			path += ".yml"
+		}
+	}
+	if ext := strings.ToLower(filepath.Ext(path)); ext != ".yml" && ext != ".yaml" {
+		return "", false, NewUsageError("--config file must use .yml or .yaml")
+	}
+	path = filepath.Clean(path)
+	configRoot, err := filepath.Abs(configDir)
 	if err != nil {
-		return "", err
+		return "", false, NewConfigError("cannot resolve config directory")
 	}
-	configPath := filepath.Join(configDir, profileName)
-	info, err := os.Lstat(configPath)
+	configRoot, err = filepath.EvalSymlinks(configRoot)
 	if err != nil && !os.IsNotExist(err) {
-		return "", NewConfigError(fmt.Sprintf("failed to inspect config profile: %v", err))
+		return "", false, NewConfigError("cannot resolve config directory")
 	}
-	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return "", NewConfigError("config profile must not be a symbolic link")
+	if err != nil { // A not-yet-created default config directory still has a stable absolute path.
+		configRoot, _ = filepath.Abs(configDir)
 	}
-	return configPath, nil
+	inside, err := resolvedPathWithin(configRoot, path)
+	if err != nil {
+		return "", false, NewConfigError(fmt.Sprintf("failed to resolve config selection: %v", err))
+	}
+	if !inside {
+		readOnly = true
+	}
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", false, NewConfigError("config file must not be a symbolic link")
+	} else if err != nil && !os.IsNotExist(err) {
+		return "", false, NewConfigError(fmt.Sprintf("failed to inspect config path: %v", err))
+	}
+	return path, readOnly, nil
+}
+
+func resolvedPathWithin(root, path string) (bool, error) {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return false, err
+	}
+	rootAbs, err = resolveThroughExistingParent(rootAbs)
+	if err != nil {
+		return false, err
+	}
+	pathAbs, err := filepath.Abs(path)
+	if err != nil {
+		return false, err
+	}
+	pathAbs, err = resolveThroughExistingParent(pathAbs)
+	if err != nil {
+		return false, err
+	}
+	return pathIsWithin(rootAbs, pathAbs), nil
+}
+
+func resolveThroughExistingParent(path string) (string, error) {
+	probe := filepath.Clean(path)
+	var suffix []string
+	for {
+		resolved, evalErr := filepath.EvalSymlinks(probe)
+		if evalErr == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		if !os.IsNotExist(evalErr) {
+			return "", evalErr
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return "", evalErr
+		}
+		suffix = append(suffix, filepath.Base(probe))
+		probe = parent
+	}
+}
+
+func pathIsWithin(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func configProfilePath(configDir, profile string) (string, error) {
+	path, _, err := resolveConfigSelection(configDir, profile)
+	return path, err
 }
 
 func normalizeConfigProfile(profile string) (string, error) {
@@ -413,8 +591,11 @@ func normalizeConfigProfile(profile string) (string, error) {
 
 func writeConfigFile(configPath string, config *CLIConfig) error {
 	configDir := filepath.Dir(configPath)
-	if err := os.MkdirAll(configDir, 0755); err != nil {
+	if err := os.MkdirAll(configDir, 0700); err != nil {
 		return NewConfigError(fmt.Sprintf("failed to create config directory: %v", err))
+	}
+	if err := os.Chmod(configDir, 0700); err != nil {
+		return NewConfigError(fmt.Sprintf("failed to protect config directory permissions: %v", err))
 	}
 
 	configToWrite := *config
@@ -473,6 +654,9 @@ func SaveToken(token string) error {
 	if err := os.WriteFile(tokenPath, []byte(token+"\n"), 0600); err != nil {
 		return NewConfigError(fmt.Sprintf("failed to write token: %v", err))
 	}
+	if err := os.Chmod(tokenPath, 0600); err != nil {
+		return NewConfigError(fmt.Sprintf("failed to protect token file permissions: %v", err))
+	}
 
 	return nil
 }
@@ -527,8 +711,6 @@ func GetConfigValue(key string) (string, error) {
 		return config.TUI.Theme, nil
 	case "location":
 		return config.Location, nil
-	case "user":
-		return config.User, nil
 	case "debug":
 		return fmt.Sprintf("%t", config.Debug), nil
 	default:
@@ -554,8 +736,8 @@ func SetConfigValue(key, value string) error {
 	case "auth.token":
 		config.Auth.Token = value
 	case "output.format":
-		if value != "json" && value != "table" && value != "plain" && value != "yaml" && value != "csv" {
-			return NewConfigError("output.format must be json, table, plain, yaml, or csv")
+		if !validOutputFormat(value) {
+			return NewConfigError("output.format must be table, json, or plain")
 		}
 		config.Output.Format = value
 	case "output.color":
@@ -588,8 +770,6 @@ func SetConfigValue(key, value string) error {
 		config.TUI.Theme = value
 	case "location":
 		config.Location = value
-	case "user":
-		config.User = value
 	case "debug":
 		config.Debug = parseBoolValue(value)
 	default:

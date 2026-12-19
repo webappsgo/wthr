@@ -1,14 +1,18 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
 
 	"github.com/webappsgo/wthr/src/common/display"
 	"github.com/webappsgo/wthr/src/common/terminal"
@@ -53,6 +57,7 @@ type menuItem struct {
 // Per AI.md requirements: TUI must have 100% feature coverage and be responsive
 type tuiModel struct {
 	config       *CLIConfig
+	client       *HTTPClient
 	view         tuiView
 	previousView tuiView
 	cursor       int
@@ -64,6 +69,8 @@ type tuiModel struct {
 	resultTitle  string
 	loading      bool
 	err          error
+	authExpired  bool
+	relogin      bool
 	width        int
 	height       int
 	sizeMode     terminal.SizeMode
@@ -79,8 +86,9 @@ type apiResultMsg struct {
 
 // newTUIModel creates a new TUI model
 func newTUIModel(config *CLIConfig) tuiModel {
-	return tuiModel{
+	model := tuiModel{
 		config: config,
+		client: NewHTTPClient(config),
 		view:   viewMenu,
 		cursor: 0,
 		menuItems: []menuItem{
@@ -96,11 +104,43 @@ func newTUIModel(config *CLIConfig) tuiModel {
 		height:   24,
 		sizeMode: terminal.SizeModeStandard,
 	}
+	if config.draftInput != "" {
+		model.input = config.draftInput
+		model.inputLabel = config.draftLabel
+		if config.draftView >= int(viewMenu) && config.draftView <= int(viewHelp) {
+			model.view = tuiView(config.draftView)
+		} else {
+			model.view = viewInput
+		}
+	}
+	return model
 }
 
 // Init initializes the TUI
 func (m tuiModel) Init() tea.Cmd {
-	return nil
+	return tea.Tick(30*time.Minute, func(time.Time) tea.Msg { return clusterRefreshMsg{} })
+}
+
+type clusterRefreshMsg struct{}
+type clusterRefreshDoneMsg struct{ err error }
+
+func clientSizeMode(width, height int) terminal.SizeMode {
+	switch {
+	case width < 40 || height < 10:
+		return terminal.SizeModeMicro
+	case width < 60 || height < 16:
+		return terminal.SizeModeMinimal
+	case width < 80 || height < 24:
+		return terminal.SizeModeCompact
+	case width < 120 || height < 40:
+		return terminal.SizeModeStandard
+	case width < 200 || height < 60:
+		return terminal.SizeModeWide
+	case width < 400 || height < 80:
+		return terminal.SizeModeUltrawide
+	default:
+		return terminal.SizeModeMassive
+	}
 }
 
 // Update handles messages
@@ -112,13 +152,29 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Per AI.md requirements: Window awareness
 		m.width = msg.Width
 		m.height = msg.Height
-		m.sizeMode = terminal.GetTerminalSize().Mode
+		m.sizeMode = clientSizeMode(m.width, m.height)
+		return m, nil
+	case clusterRefreshMsg:
+		refresh := func() tea.Msg {
+			return clusterRefreshDoneMsg{err: m.client.RefreshCluster()}
+		}
+		return m, tea.Batch(refresh, tea.Tick(30*time.Minute, func(time.Time) tea.Msg { return clusterRefreshMsg{} }))
+	case clusterRefreshDoneMsg:
+		if msg.err != nil && m.config.Debug {
+			m.err = msg.err
+		}
 		return m, nil
 	case apiResultMsg:
 		m.loading = false
 		if msg.err != nil {
 			m.err = msg.err
 			m.result = ""
+			if exitErr, ok := msg.err.(*ExitError); ok && exitErr.Code == ExitAuthError && strings.Contains(exitErr.Message, "API token was rejected") {
+				m.authExpired = true
+				if err := saveTUIDraft(m.input, m.inputLabel, int(viewInput)); err != nil {
+					slog.Warn("could not preserve TUI draft", "error", err)
+				}
+			}
 		} else {
 			m.err = nil
 			m.result = msg.result
@@ -128,6 +184,78 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, nil
+}
+
+func saveTUIDraft(input, label string, view int) error {
+	if strings.TrimSpace(input) == "" {
+		return nil
+	}
+	dir := filepath.Join(CLIConfigDir(), "draft")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(struct {
+		Input string `json:"input"`
+		Label string `json:"label"`
+		View  int    `json:"view"`
+	}{Input: input, Label: label, View: view})
+	if err != nil {
+		return err
+	}
+	temporary, err := os.CreateTemp(dir, ".session-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := temporary.Name()
+	removeTemporary := true
+	defer func() {
+		if removeTemporary {
+			_ = os.Remove(name)
+		}
+	}()
+	if err := temporary.Chmod(0600); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if _, err := temporary.Write(data); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(name, filepath.Join(dir, "session.json")); err != nil {
+		return err
+	}
+	removeTemporary = false
+	return nil
+}
+
+func loadTUIDraft() (string, string, int, error) {
+	path := filepath.Join(CLIConfigDir(), "draft", "session.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", "", 0, nil
+		}
+		return "", "", 0, err
+	}
+	var draft struct {
+		Input string `json:"input"`
+		Label string `json:"label"`
+		View  int    `json:"view"`
+	}
+	if err := json.Unmarshal(data, &draft); err != nil {
+		return "", "", 0, err
+	}
+	return draft.Input, draft.Label, draft.View, nil
 }
 
 // handleKeyPress handles keyboard input
@@ -195,6 +323,17 @@ func (m tuiModel) handleInputKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m tuiModel) handleResultKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.authExpired {
+		switch msg.String() {
+		case "r":
+			m.relogin = true
+			return m, tea.Quit
+		case "q", "ctrl+c":
+			return m, tea.Quit
+		default:
+			return m, nil
+		}
+	}
 	switch msg.String() {
 	case "q", "ctrl+c":
 		return m, tea.Quit
@@ -265,7 +404,7 @@ func (m tuiModel) submitInput() (tea.Model, tea.Cmd) {
 
 func (m tuiModel) fetchData(command, input string) tea.Cmd {
 	return func() tea.Msg {
-		client := NewHTTPClient(m.config)
+		client := m.client
 		apiPath := m.config.GetAPIPath()
 		var path string
 		var result map[string]interface{}
@@ -477,6 +616,12 @@ func (m tuiModel) renderResult() string {
 		return s.String()
 	}
 
+	if m.authExpired {
+		s.WriteString(errorStyle.Render("Your session is no longer valid. Please log in again."))
+		s.WriteString("\n\n")
+		s.WriteString(helpStyle.Render("r: Re-login │ q: Quit"))
+		return s.String()
+	}
 	if m.err != nil {
 		s.WriteString(errorStyle.Render("Error: " + m.err.Error()))
 		s.WriteString("\n\n")
@@ -509,8 +654,12 @@ func (m tuiModel) renderResult() string {
 
 	for _, line := range lines[start:end] {
 		// Truncate long lines
-		if len(line) > m.width-2 {
-			line = line[:m.width-5] + "..."
+		maxWidth := m.width - 2
+		if maxWidth < 1 {
+			maxWidth = 1
+		}
+		if runewidth.StringWidth(line) > maxWidth {
+			line = runewidth.Truncate(line, maxWidth, "…")
 		}
 		s.WriteString(line)
 		s.WriteString("\n")
@@ -597,10 +746,36 @@ func applyTUITheme(pref string) {
 // runTUI starts the TUI
 func runTUI(config *CLIConfig) error {
 	applyTUITheme(config.TUI.Theme)
-	p := tea.NewProgram(
-		newTUIModel(config),
-		tea.WithAltScreen(),
-	)
-	_, err := p.Run()
-	return err
+	input, label, view, draftErr := loadTUIDraft()
+	if draftErr != nil {
+		slog.Warn("could not restore TUI draft", "error", draftErr)
+	} else {
+		config.draftInput, config.draftLabel, config.draftView = input, label, view
+	}
+	for {
+		p := tea.NewProgram(newTUIModel(config), tea.WithAltScreen())
+		finalModel, err := p.Run()
+		if err != nil {
+			return err
+		}
+		model, ok := finalModel.(tuiModel)
+		if !ok || !model.relogin {
+			return nil
+		}
+		config.draftInput, config.draftLabel, config.draftView = model.input, model.inputLabel, int(viewInput)
+		config.Auth.Token = ""
+		if err := handleLoginCommand(config, nil); err != nil {
+			return err
+		}
+		tokenPath, err := TokenPath()
+		if err != nil {
+			return err
+		}
+		token, err := readClientToken(tokenPath, true)
+		if err != nil {
+			return err
+		}
+		config.Auth.Token = token
+		config.tokenOrigin = "token-file"
+	}
 }

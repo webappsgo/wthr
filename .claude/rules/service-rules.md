@@ -18,6 +18,7 @@
 - Bind privileged sockets before dropping identity/capabilities, then retain only the capabilities required by the selected server mode.
 - Keep install, upgrade, repair, uninstall, and control operations explicit and report refused or unsupported operations.
 - For runit, link the service into the running `runsvdir` scan directory, wait for `supervise/ok`, and issue service controls against that resolved directory.
+- On Windows, use the prescribed service-control boundary and ACLs; do not treat POSIX ownership or executable-bit behavior as a substitute for Windows permissions.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

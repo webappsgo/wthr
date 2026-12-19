@@ -224,6 +224,47 @@ func newAdminTestDB(t *testing.T) {
 	setModelGlobalDualDB(t, newModelServerDB(t), newModelUsersDB(t))
 }
 
+func TestAdminModelDetectsDuplicateExternalIdentity(t *testing.T) {
+	newAdminTestDB(t)
+	db := database.GetUsersStore()
+	for _, admin := range []struct{ username, email string }{
+		{"first-linked", "first@example.test"},
+		{"second-linked", "second@example.test"},
+	} {
+		if _, err := database.ExecContext(context.Background(), db, database.TimeoutWrite,
+			`INSERT INTO admins (username,email,password_hash,source,external_id) VALUES (?,?,?,'oidc:example','duplicate-subject')`, admin.username, admin.email, "hash"); err != nil {
+			t.Fatalf("insert admin %s: %v", admin.username, err)
+		}
+	}
+	duplicate, err := (&AdminModel{Store: db}).HasDuplicateExternalIdentity("oidc:example", "duplicate-subject")
+	if err != nil || !duplicate {
+		t.Fatalf("HasDuplicateExternalIdentity() = (%t, %v), want (true, nil)", duplicate, err)
+	}
+	unique, err := (&AdminModel{Store: db}).HasDuplicateExternalIdentity("oidc:example", "missing-subject")
+	if err != nil || unique {
+		t.Fatalf("HasDuplicateExternalIdentity() for missing subject = (%t, %v), want (false, nil)", unique, err)
+	}
+}
+
+func TestValidExternalIdentityIDUses255UnicodeCharacters(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		id   string
+		want bool
+	}{
+		{name: "empty", id: "", want: false},
+		{name: "255 characters", id: strings.Repeat("é", 255), want: true},
+		{name: "256 characters", id: strings.Repeat("é", 256), want: false},
+		{name: "invalid UTF-8", id: string([]byte{0xff}), want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := ValidExternalIdentityID(test.id); got != test.want {
+				t.Fatalf("ValidExternalIdentityID() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
 func TestAdminModelCreateAndGet(t *testing.T) {
 	newAdminTestDB(t)
 	m := &AdminModel{}

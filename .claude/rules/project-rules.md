@@ -18,6 +18,8 @@
 - Keep committed team AI configuration synchronized with AI.md and preserve personal settings.
 - Record provenance and license compatibility before embedding datasets; regenerate license attribution when dependency lockfiles change.
 - Keep Go source directories singular and match the exact allowed layout and root-file rules in PART 3.
+- Keep the checkout source-only: runtime data, test output, caches, binaries, and generated candidates belong under the stable project temp root; only intentional source snapshots may be generated in-tree.
+- Keep root `AGENTS.md` and `CLAUDE.md` as short synchronized loaders; do not duplicate AI.md or IDEA.md content in them.
 - Declare project API operations in the IDEA.md route inventory with complete request, response, auth, status, persistence, and audit contracts; route metadata and generated schemas implement that inventory.
 
 ## KEY DECISIONS

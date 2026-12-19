@@ -132,6 +132,16 @@ func TokenAuthMiddleware(serverStore, usersStore *database.Store) func(http.Hand
 					rejectInvalidToken(w, r, "Invalid token")
 					return
 				}
+				recoveryPending, recoveryErr := PrimaryAdminRecoveryPending(usersStore, admin.ID)
+				if recoveryErr != nil {
+					writeAPIError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Service temporarily unavailable")
+					return
+				}
+				if recoveryPending {
+					recordFailure()
+					writeAPIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required")
+					return
+				}
 				if !readOnlyProbe && model.ShouldUpdateLastUsed(admin.APITokenLastUsedAt, time.Now()) {
 					if err := adminModel.QueueAPITokenLastUsed(admin.APITokenID); err != nil {
 						util.LogError("Unable to queue admin API token last-used time: %v", err)

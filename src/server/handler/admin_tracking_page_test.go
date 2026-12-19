@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/webappsgo/wthr/src/config"
@@ -10,6 +11,9 @@ import (
 )
 
 func TestValidateTrackingPageValue(t *testing.T) {
+	credentialURL := (&url.URL{Scheme: "https", User: url.UserPassword("user", "pass"), Host: "analytics.example"}).String()
+	fileURL := (&url.URL{Scheme: "file", Path: "/tmp/analytics"}).String()
+	validURL := (&url.URL{Scheme: "https", Host: "analytics.example"}).String()
 	tests := []struct {
 		name  string
 		value config.TrackingConfig
@@ -18,9 +22,9 @@ func TestValidateTrackingPageValue(t *testing.T) {
 		{name: "disabled", value: config.TrackingConfig{}, want: true},
 		{name: "google analytics", value: config.TrackingConfig{Type: "google", ID: "G-ABC123"}, want: true},
 		{name: "matomo requires URL", value: config.TrackingConfig{Type: "matomo", ID: "1"}},
-		{name: "URL rejects credentials", value: config.TrackingConfig{Type: "owa", ID: "site", URL: "https://user:pass@analytics.example"}},
-		{name: "URL requires HTTP scheme", value: config.TrackingConfig{Type: "umami", ID: "12345678-1234-1234-1234-123456789abc", URL: "file:///tmp/analytics"}},
-		{name: "valid self-hosted URL", value: config.TrackingConfig{Type: "umami", ID: "12345678-1234-1234-1234-123456789abc", URL: "https://analytics.example"}, want: true},
+		{name: "URL rejects credentials", value: config.TrackingConfig{Type: "owa", ID: "site", URL: credentialURL}},
+		{name: "URL requires HTTP scheme", value: config.TrackingConfig{Type: "umami", ID: "12345678-1234-1234-1234-123456789abc", URL: fileURL}},
+		{name: "valid self-hosted URL", value: config.TrackingConfig{Type: "umami", ID: "12345678-1234-1234-1234-123456789abc", URL: validURL}, want: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

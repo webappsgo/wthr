@@ -53,6 +53,39 @@ func TestFormatJSON(t *testing.T) {
 	}
 }
 
+func TestFormatGenericModesAndNestedPlainValues(t *testing.T) {
+	data := map[string]any{
+		"zeta": "last",
+		"alpha": map[string]any{
+			"enabled": true,
+			"items":   []any{"first", 2},
+		},
+	}
+	if got := NewFormatter("json", true).FormatGeneric(data); !strings.Contains(got, `"alpha"`) || !strings.Contains(got, `"zeta"`) {
+		t.Fatalf("JSON generic output = %q", got)
+	}
+	plain := NewFormatter("plain", true).FormatGeneric(data)
+	for _, want := range []string{"alpha.enabled: true", "alpha.items[0]: first", "alpha.items[1]: 2", "zeta: last"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("plain output %q omitted %q", plain, want)
+		}
+	}
+	rootArray := NewFormatter("plain", true).FormatGeneric([]any{"one", map[string]any{"key": "two"}})
+	if !strings.Contains(rootArray, "[0]: one") || !strings.Contains(rootArray, "[1].key: two") {
+		t.Fatalf("plain root-array output = %q", rootArray)
+	}
+	table := NewFormatter("table", true).FormatGeneric(map[string]any{"z": 1, "a": "first", "bad": make(chan int)})
+	if !strings.Contains(table, "a ") || !strings.Contains(table, "z ") || strings.Index(table, "a ") > strings.Index(table, "z ") || strings.Contains(table, "bad") {
+		t.Fatalf("table generic output = %q", table)
+	}
+	if got := NewFormatter("table", true).FormatGeneric([]int{1, 2}); !strings.Contains(got, "[\n  1,") {
+		t.Fatalf("non-object table fallback = %q", got)
+	}
+	if got := NewFormatter("json", true).FormatGeneric(make(chan int)); !strings.HasPrefix(got, "Error formatting JSON:") {
+		t.Fatalf("invalid JSON value output = %q", got)
+	}
+}
+
 func TestFormatPlainWeather(t *testing.T) {
 	formatter := NewFormatter("plain", false)
 

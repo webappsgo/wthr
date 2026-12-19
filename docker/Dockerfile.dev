@@ -3,6 +3,9 @@
 # =============================================================================
 FROM casjaysdev/go:latest AS builder
 
+ENV GOMODCACHE=/usr/local/share/go/pkg/mod \
+    GOCACHE=/usr/local/share/go/cache
+
 ARG TARGETARCH
 ARG VERSION=devel
 ARG BUILD_DATE

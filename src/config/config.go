@@ -487,7 +487,7 @@ func DefaultMetricsConfig() MetricsConfig {
 // TrustedProxiesConfig represents the trusted-proxy allow-list per AI.md requirements.
 // Private ranges, link-local addresses, and the same /24 as the listen address
 // are always trusted with no config; Additional extends that set with public
-// upstream proxies (IP, CIDR, or DNS name), refreshed every 5 minutes.
+// upstream proxy IP addresses and CIDR ranges.
 type TrustedProxiesConfig struct {
 	Additional []string `yaml:"additional"`
 	// ClientIPHeader is "auto" (first present of the known headers) or one pinned

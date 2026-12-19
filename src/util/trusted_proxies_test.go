@@ -96,7 +96,7 @@ func TestIsTrustedPeer_AdditionalIPAndCIDR(t *testing.T) {
 	}
 }
 
-func TestIsTrustedPeer_AdditionalDNSName(t *testing.T) {
+func TestIsTrustedPeer_IgnoresInvalidAdditionalEntry(t *testing.T) {
 	withTestConfig(t, &config.AppConfig{
 		Server: config.ServerSettings{
 			TrustedProxies: config.TrustedProxiesConfig{
@@ -105,11 +105,8 @@ func TestIsTrustedPeer_AdditionalDNSName(t *testing.T) {
 		},
 	})
 
-	// "localhost" resolves to a loopback address, which is already covered
-	// by the always-trusted set — this exercises the DNS resolution path
-	// without depending on external network access.
-	if !isTrustedPeer("127.0.0.1:80") {
-		t.Error("DNS name resolving to a trusted address should be trusted")
+	if isTrustedPeer("203.0.113.10:80") {
+		t.Error("invalid DNS entry must not make a public peer trusted")
 	}
 }
 

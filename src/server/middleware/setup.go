@@ -2,6 +2,8 @@ package middleware
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"html/template"
 	"net/http"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/paths"
+	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -91,7 +94,11 @@ func SetupPending() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return !activePrimary && util.SetupTokenExists(paths.GetConfigDir()), nil
+	if activePrimary {
+		scope, scopeErr := util.SetupTokenRecoveryScope(paths.GetConfigDir())
+		return scopeErr == nil && scope != "", nil
+	}
+	return util.SetupTokenExists(paths.GetConfigDir()), nil
 }
 
 func activePrimaryAdminExists() (bool, error) {
@@ -101,6 +108,25 @@ func activePrimaryAdminExists() (bool, error) {
 		return false, err
 	}
 	return count > 0, nil
+}
+
+func PrimaryAdminRecoveryPending(usersStore *database.Store, adminID int64) (bool, error) {
+	if usersStore == nil || adminID <= 0 || !util.SetupTokenExists(paths.GetConfigDir()) {
+		return false, nil
+	}
+	var isPrimary, active bool
+	if err := database.QueryRowContext(context.Background(), usersStore, database.TimeoutSimpleSelect,
+		`SELECT is_super_admin, is_active FROM admins WHERE id = ?`, adminID).Scan(&isPrimary, &active); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !isPrimary || !active {
+		return false, nil
+	}
+	scope, err := util.SetupTokenRecoveryScope(paths.GetConfigDir())
+	return scope != "", err
 }
 
 // SetupTokenRequired shows setup token entry form at /server/administration when no admin exists
@@ -135,6 +161,32 @@ func SetupTokenRequired(cfg *config.AppConfig) func(http.Handler) http.Handler {
 				return
 			}
 			if activePrimary {
+				var primaryID int64
+				if err := database.QueryRowContext(context.Background(), database.GetUsersStore(), database.TimeoutSimpleSelect,
+					`SELECT id FROM admins WHERE is_super_admin = 1 AND is_active = 1 ORDER BY id LIMIT 1`).Scan(&primaryID); err != nil {
+					writeAPIError(w, http.StatusInternalServerError, "DATABASE_ERROR", "Could not determine setup state")
+					return
+				}
+				recoveryPending, err := PrimaryAdminRecoveryPending(database.GetUsersStore(), primaryID)
+				if err != nil {
+					writeAPIError(w, http.StatusInternalServerError, "DATABASE_ERROR", "Could not determine setup state")
+					return
+				}
+				if recoveryPending && reqPath == adminPath {
+					if cookie, cookieErr := r.Cookie(AdminSessionCookieName()); cookieErr == nil {
+						serverStore := GetDB(r)
+						if serverStore == nil {
+							serverStore = database.GetServerStore()
+						}
+						session, sessionErr := (&model.AdminSessionModel{Store: serverStore}).GetSession(cookie.Value)
+						if sessionErr == nil && session != nil && session.AdminID != primaryID {
+							next.ServeHTTP(w, r)
+							return
+						}
+					}
+					renderSetupTokenEntry(w, r, adminPath)
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -161,24 +213,23 @@ func SetupTokenRequired(cfg *config.AppConfig) func(http.Handler) http.Handler {
 				return
 			}
 
-			// No active primary admin, setup token exists - show token entry form at /admin
-			// AI.md: Step 2: User navigates to /admin → Step 3: User enters setup token
-			title := "Weather"
-			cfgLoaded, _ := config.CurrentConfig()
-			if cfgLoaded != nil && cfgLoaded.Server.Branding.Title != "" {
-				title = cfgLoaded.Server.Branding.Title
-			}
-
-			renderHTML(w, r, http.StatusOK, "admin/setup_token.tmpl", map[string]interface{}{
-				"title":      title + " - " + setupTranslate(r, "admin.setup_token.page_title"),
-				"lang":       requestLang(r),
-				"admin_path": adminPath,
-				"branding": map[string]interface{}{
-					"Title": title,
-				},
-			})
+			renderSetupTokenEntry(w, r, adminPath)
 		})
 	}
+}
+
+func renderSetupTokenEntry(w http.ResponseWriter, r *http.Request, adminPath string) {
+	title := "Weather"
+	cfg, _ := config.CurrentConfig()
+	if cfg != nil && cfg.Server.Branding.Title != "" {
+		title = cfg.Server.Branding.Title
+	}
+	renderHTML(w, r, http.StatusOK, "admin/setup_token.tmpl", map[string]interface{}{
+		"title":      title + " - " + setupTranslate(r, "admin.setup_token.page_title"),
+		"lang":       requestLang(r),
+		"admin_path": adminPath,
+		"branding":   map[string]interface{}{"Title": title},
+	})
 }
 
 // BlockSetupAfterComplete blocks access to setup routes after server setup is complete
@@ -194,6 +245,21 @@ func BlockSetupAfterComplete(cfg *config.AppConfig) func(http.Handler) http.Hand
 			if !pending {
 				http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
 				return
+			}
+			activePrimary, err := activePrimaryAdminExists()
+			if err != nil {
+				writeAPIError(w, http.StatusInternalServerError, "DATABASE_ERROR", "Could not determine setup state")
+				return
+			}
+			if activePrimary {
+				scope, scopeErr := util.SetupTokenRecoveryScope(paths.GetConfigDir())
+				adminSetupPath := "/server/" + cfg.GetAdminPath() + "/setup"
+				allowed := r.URL.Path == adminSetupPath && (r.Method == http.MethodPost || r.Method == http.MethodGet)
+				allowed = allowed || r.URL.Path == adminSetupPath+"/recovery" && r.Method == http.MethodPost
+				if scopeErr != nil || scope == "" || !allowed || r.URL.Path == adminSetupPath+"/recovery" && scope != "credentials" {
+					http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+					return
+				}
 			}
 
 			next.ServeHTTP(w, r)

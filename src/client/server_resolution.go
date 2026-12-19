@@ -226,6 +226,62 @@ func checkServerAddress(server string) (autodiscoverResponse, error) {
 	return discovered, nil
 }
 
+func validateAndPersistTokenFlag(config *CLIConfig, token string) error {
+	valid, err := checkAPIToken(config, token)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return NewAuthError("your API token was rejected (revoked, expired or no longer valid)")
+	}
+	persist := config.cachedConfigToken == ""
+	if config.cachedConfigToken != "" {
+		cachedValid, checkErr := checkAPIToken(config, config.cachedConfigToken)
+		persist = checkErr == nil && !cachedValid
+	}
+	if !persist || config.configReadOnly {
+		return nil
+	}
+	config.Auth.Token = token
+	if err := SaveConfig(config); err != nil {
+		return err
+	}
+	config.tokenOrigin = "config"
+	config.cachedConfigToken = token
+	return nil
+}
+
+func checkAPIToken(config *CLIConfig, token string) (bool, error) {
+	server := config.GetPrimaryServer()
+	if server == "" {
+		return false, NewConnectionError("no server configured for token validation")
+	}
+	timeout := serverDiscoveryTimeout
+	if configured, err := time.ParseDuration(config.Server.Timeout); err == nil && configured > 0 {
+		timeout = configured
+	}
+	request, err := http.NewRequest(http.MethodGet, strings.TrimRight(server, "/")+config.GetAPIPath()+"/server/auth/check", nil)
+	if err != nil {
+		return false, NewConnectionError("failed to create token validation request")
+	}
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("User-Agent", UserAgent())
+	response, err := (&http.Client{Timeout: timeout}).Do(request)
+	if err != nil {
+		return false, NewConnectionError("failed to validate API token")
+	}
+	defer func() { _ = response.Body.Close() }()
+	switch response.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return false, nil
+	default:
+		return false, NewAPIError(fmt.Sprintf("token validation returned HTTP %d", response.StatusCode))
+	}
+}
+
 func readStoredServerPrimary(profile string) (string, error) {
 	configPath, err := ConfigPath()
 	if err != nil {

@@ -198,6 +198,10 @@ var usersSchemaUpdates = []string{
 	`ALTER TABLE admins ADD COLUMN external_id TEXT`,
 	`ALTER TABLE admins ADD COLUMN groups_json TEXT NOT NULL DEFAULT '[]'`,
 	`ALTER TABLE admins ADD COLUMN last_sync_at DATETIME`,
+	`ALTER TABLE users ADD COLUMN source TEXT NOT NULL DEFAULT 'local'`,
+	`ALTER TABLE users ADD COLUMN external_id TEXT`,
+	`ALTER TABLE users ADD COLUMN groups TEXT`,
+	`ALTER TABLE users ADD COLUMN last_sync DATETIME`,
 	`CREATE TABLE IF NOT EXISTS admin_external_mappings (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		admin_id INTEGER NOT NULL,

@@ -1,13 +1,17 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/webappsgo/wthr/src/common/display"
+	"github.com/webappsgo/wthr/src/common/terminal"
 )
 
 // captureStdout redirects os.Stdout for the duration of fn and returns what
@@ -114,14 +118,9 @@ func TestHandleCommand(t *testing.T) {
 		}
 	})
 
-	t.Run("version command routes correctly", func(t *testing.T) {
-		out := captureStdout(t, func() {
-			if err := handleCommand(DefaultConfig(), []string{"version"}, "wthr-cli"); err != nil {
-				t.Errorf("expected nil error, got %v", err)
-			}
-		})
-		if !strings.Contains(out, "wthr-cli ") {
-			t.Errorf("expected version text, got %q", out)
+	t.Run("version is available only as a flag", func(t *testing.T) {
+		if err := handleCommand(DefaultConfig(), []string{"version"}, "wthr-cli"); err == nil {
+			t.Fatal("version subcommand unexpectedly succeeded")
 		}
 	})
 
@@ -151,10 +150,23 @@ func TestPrintUsage(t *testing.T) {
 	out := captureStdout(t, func() {
 		printUsage("wthr-cli")
 	})
-	for _, want := range []string{"wthr-cli", "current", "forecast", "--server URL", "Environment Variables:", "display.mode: tui", "plain text in order"} {
+	for _, want := range []string{"wthr-cli", "current", "forecast", "--server URL", "--format FORMAT", "Environment Variables:", "accessible terminal use"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected usage output to contain %q", want)
 		}
+	}
+	for _, forbidden := range []string{"--output", "yaml, csv", "config       Manage", "version      Show", "screen reader users can set display.mode: tui"} {
+		if strings.Contains(out, forbidden) {
+			t.Errorf("usage output contains unsupported text %q", forbidden)
+		}
+	}
+}
+
+func TestNormalizeClientGlobalArgs(t *testing.T) {
+	got := normalizeClientGlobalArgs([]string{"current", "--location", "Boston", "--format", "json"})
+	want := []string{"--format", "json", "current", "--location", "Boston"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("normalized args = %q, want %q", got, want)
 	}
 }
 
@@ -177,10 +189,12 @@ func TestPrintShellCompletions(t *testing.T) {
 		wantErr bool
 		want    string
 	}{
-		{"bash", false, "_wthr-cli_completions"},
-		{"zsh", false, "#compdef wthr-cli"},
-		{"fish", false, "complete -c wthr-cli"},
-		{"powershell", true, ""},
+		{"bash", false, "--shell complete bash"},
+		{"zsh", false, "--shell complete zsh"},
+		{"fish", false, "--shell complete fish"},
+		{"powershell", false, "--shell complete powershell"},
+		{"pwsh", false, "--shell complete powershell"},
+		{"sh", true, ""},
 	}
 
 	for _, tt := range tests {
@@ -191,7 +205,7 @@ func TestPrintShellCompletions(t *testing.T) {
 			})
 			if tt.wantErr {
 				if err == nil {
-					t.Fatal("expected error for unsupported shell")
+					t.Fatal("expected error for shell without completion support")
 				}
 				if exitErr, ok := err.(*ExitError); !ok || exitErr.Code != ExitUsageError {
 					t.Errorf("expected usage error, got %v", err)
@@ -205,6 +219,126 @@ func TestPrintShellCompletions(t *testing.T) {
 				t.Errorf("expected output to contain %q, got %q", tt.want, out)
 			}
 		})
+	}
+}
+
+func TestClientCompletionWholeLineAndNoRepeat(t *testing.T) {
+	for _, line := range []string{"wthr-cli current --", "wthr-cli --format json current --"} {
+		got := completeClientLine("wthr-cli", line, len(line))
+		if !containsString(got, "--lat") || !containsString(got, "--location") {
+			t.Errorf("completion for %q omitted current-command flags: %v", line, got)
+		}
+	}
+	line := "wthr-cli current --lat 40 --"
+	got := completeClientLine("wthr-cli", line, len(line))
+	if containsString(got, "--lat") {
+		t.Errorf("already-used flag was offered again: %v", got)
+	}
+	for _, test := range []struct{ line, want string }{
+		{"wthr-cli --format ", "json"},
+		{"wthr-cli --shell completions ", "powershell"},
+	} {
+		got := completeClientLine("wthr-cli", test.line, len(test.line))
+		if !containsString(got, test.want) {
+			t.Errorf("completion for %q omitted %q: %v", test.line, test.want, got)
+		}
+	}
+}
+
+func TestClientCompletionTokenizationAndCursorPositions(t *testing.T) {
+	tokens, partial := completionTokens(`wthr-cli current --location "New York" --format js`)
+	if partial != "js" || strings.Join(tokens, "|") != "wthr-cli|current|--location|New York|--format|js" {
+		t.Fatalf("completionTokens() = (%q, %q)", tokens, partial)
+	}
+	tokens, partial = completionTokens("wthr-cli current --location New\\ York ")
+	if partial != "" || strings.Join(tokens, "|") != "wthr-cli|current|--location|New York" {
+		t.Fatalf("escaped completionTokens() = (%q, %q)", tokens, partial)
+	}
+	tests := []struct {
+		name     string
+		line     string
+		shell    string
+		position int
+		want     int
+	}{
+		{"start", "abc", "bash", 0, 0},
+		{"bash byte offset", "abc", "bash", 9, 3},
+		{"zsh rune offset", "a界b", "zsh", 2, len("a界")},
+		{"PowerShell UTF-16 offset", "a😀b", "powershell", 3, len("a😀")},
+		{"PowerShell clamp", "abc", "pwsh", 99, 3},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := completionCursorByteIndex(test.line, test.shell, test.position); got != test.want {
+				t.Fatalf("completionCursorByteIndex() = %d, want %d", got, test.want)
+			}
+		})
+	}
+}
+
+func TestClientCompletionProfilesAndFlagValues(t *testing.T) {
+	home := withTempHome(t)
+	configDir := filepath.Join(home, ".config", "webappsgo", "wthr")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cli.yml", "work.yml", "shared.yaml", "ignored.txt"} {
+		if err := os.WriteFile(filepath.Join(configDir, name), []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		line string
+		want string
+	}{
+		{"wthr-cli --format ", "table"},
+		{"wthr-cli --color o", "on"},
+		{"wthr-cli --shell completions ", "pwsh"},
+		{"wthr-cli hurricanes --active ", "false"},
+		{"wthr-cli --config work", "work"},
+	}
+	for _, test := range tests {
+		got := completeClientLine("wthr-cli", test.line, len(test.line))
+		if !containsString(got, test.want) {
+			t.Errorf("completion for %q omitted %q: %v", test.line, test.want, got)
+		}
+	}
+	if got := completeClientLine("wthr-cli", "wthr-cli --config ", len("wthr-cli --config ")); !containsString(got, "shared") {
+		t.Fatalf("profile completion omitted shared.yaml: %v", got)
+	}
+	if completionFlagTakesValue("--debug") || completionFlagTakesValue("--help") || completionFlagTakesValue("--version") || !completionFlagTakesValue("--unknown") {
+		t.Fatal("completionFlagTakesValue() returned incorrect boolean behavior")
+	}
+}
+
+func TestRunClientCompletionInvalidArgumentsAreNoOp(t *testing.T) {
+	output := captureStdout(t, func() {
+		if err := runClientCompletion([]string{"complete", "bash"}); err != nil {
+			t.Errorf("runClientCompletion() error = %v", err)
+		}
+	})
+	if output != "" {
+		t.Fatalf("invalid completion arguments printed %q", output)
+	}
+}
+
+func TestTUIDraftPersistenceAndMinimumSizing(t *testing.T) {
+	withTempHome(t)
+	if err := saveTUIDraft("NYC,2026-12-18", "Location,Date", int(viewInput)); err != nil {
+		t.Fatalf("saveTUIDraft() failed: %v", err)
+	}
+	input, label, view, err := loadTUIDraft()
+	if err != nil {
+		t.Fatalf("loadTUIDraft() failed: %v", err)
+	}
+	if input != "NYC,2026-12-18" || label != "Location,Date" || view != int(viewInput) {
+		t.Fatalf("restored draft = (%q, %q, %d)", input, label, view)
+	}
+	if got := clientSizeMode(39, 24); got != terminal.SizeModeMicro {
+		t.Errorf("39-column terminal mode = %v, want micro", got)
+	}
+	if got := clientSizeMode(80, 24); got != terminal.SizeModeStandard {
+		t.Errorf("80x24 terminal mode = %v, want standard", got)
 	}
 }
 
@@ -445,6 +579,113 @@ func TestHandleEarthquakesAndHurricanesCommandFlags(t *testing.T) {
 			t.Errorf("expected usage error, got %v", err)
 		}
 	})
+}
+
+func TestPublicWeatherCommandRejectsUnknownFlags(t *testing.T) {
+	for _, route := range []string{"moon/calendar", "sun", "weather/locations", "severe-weather"} {
+		err := handlePublicWeatherCommand(DefaultConfig(), route, []string{"--unknown"}, nil)
+		if err == nil {
+			t.Errorf("route %q accepted an unknown flag", route)
+			continue
+		}
+		if exitErr, ok := err.(*ExitError); !ok || exitErr.Code != ExitUsageError {
+			t.Errorf("route %q error = %v, want usage error", route, err)
+		}
+	}
+}
+
+func TestValidateAdminAPIPath(t *testing.T) {
+	config := DefaultConfig()
+	valid := config.GetAPIPath() + "/server/administration/logs"
+	if _, err := validateAdminAPIPath(config, valid); err != nil {
+		t.Fatalf("valid admin path rejected: %v", err)
+	}
+	for _, invalid := range []string{
+		"https://example.invalid" + valid,
+		"/api/v1/server/administration/../auth/check",
+		"/api/v1/server/administration%2flogs",
+	} {
+		if _, err := validateAdminAPIPath(config, invalid); err == nil {
+			t.Errorf("invalid admin path %q accepted", invalid)
+		}
+	}
+}
+
+func TestAdminCommandValidationAndRequest(t *testing.T) {
+	for _, args := range [][]string{
+		{},
+		{"other", "GET", "/api/v1/server/administration/logs"},
+		{"request", "TRACE", "/api/v1/server/administration/logs"},
+		{"request", "GET", "/api/v1/server/administration/logs", "{}"},
+		{"request", "POST", "/api/v1/server/administration/logs", "{"},
+	} {
+		if err := handleAdminCommand(DefaultConfig(), "server", args); err == nil {
+			t.Errorf("handleAdminCommand(%q) succeeded, want validation error", args)
+		}
+	}
+	if err := handleAdminCommand(DefaultConfig(), "user", []string{"request", "GET", "/api/v1/server/administration/logs"}); err == nil {
+		t.Fatal("handleAdminCommand accepted a non-server admin scope")
+	}
+	for _, args := range [][]string{{"request", "GET"}, {"request", "GET", "/api/v1/server/administration/logs", "{}", "extra"}} {
+		if err := handleAdminCommand(DefaultConfig(), "server", args); err == nil {
+			t.Errorf("handleAdminCommand(%q) succeeded with invalid argument count", args)
+		}
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/server/administration/logs/settings" {
+			t.Errorf("request = %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer admin-token" {
+			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		if body["enabled"] != true {
+			t.Errorf("request body = %#v", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"data":{"enabled":true}}`)
+	}))
+	defer server.Close()
+	config := DefaultConfig()
+	config.Server.Primary = server.URL
+	config.Auth.Token = "admin-token"
+	config.Server.Retry = 0
+	output := captureStdout(t, func() {
+		if err := handleAdminCommand(config, "server", []string{
+			"request", "POST", "/api/v1/server/administration/logs/settings", `{"enabled":true}`,
+		}); err != nil {
+			t.Errorf("handleAdminCommand() error = %v", err)
+		}
+	})
+	if !strings.Contains(output, "enabled") {
+		t.Fatalf("admin request output = %q, want decoded JSON data", output)
+	}
+}
+
+func TestAdminHelpRequestedAndPrinted(t *testing.T) {
+	for _, args := range [][]string{
+		{"--admin", "--help"},
+		{"--admin", "help"},
+		{"--admin", "server", "--help"},
+		{"--admin", "server", "help"},
+	} {
+		if !adminHelpRequested(args) {
+			t.Errorf("adminHelpRequested(%q) = false", args)
+		}
+	}
+	for _, args := range [][]string{{"--help"}, {"--admin"}, {"--admin", "server"}} {
+		if adminHelpRequested(args) {
+			t.Errorf("adminHelpRequested(%q) = true", args)
+		}
+	}
+	output := captureStdout(t, func() { printAdminHelp("renamed-cli") })
+	if !strings.Contains(output, "renamed-cli --admin server request") || !strings.Contains(output, "authorization uses the configured bearer token") {
+		t.Fatalf("admin help omitted usage details: %q", output)
+	}
 }
 
 // TestClientCommandHelp covers the command-flag help pre-scan (AI.md requirements).

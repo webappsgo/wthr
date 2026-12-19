@@ -127,6 +127,18 @@ func RequireAdminAuth() func(http.Handler) http.Handler {
 				redirectAdminUnauthenticated(w, r)
 				return
 			}
+			recoveryPending, recoveryErr := PrimaryAdminRecoveryPending(usersStore, int64(activity.AdminID))
+			if recoveryErr != nil {
+				http.Error(w, setupTranslate(r, "errors.service_unavailable"), http.StatusServiceUnavailable)
+				return
+			}
+			if recoveryPending {
+				if !readOnlyProbe {
+					recordAnonymousAdminAction(r)
+				}
+				redirectAdminUnauthenticated(w, r)
+				return
+			}
 			passwordChangeRequired, lifecycleErr := model.PasswordChangeRequired(usersStore, "admin", int64(activity.AdminID), now)
 			if lifecycleErr != nil {
 				log.Printf("WARNING: admin password lifecycle check failed")

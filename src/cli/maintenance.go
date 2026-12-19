@@ -1,9 +1,9 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -12,11 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oklog/ulid/v2"
-
 	"github.com/webappsgo/wthr/src/common/display"
 	"github.com/webappsgo/wthr/src/database"
 	projectpath "github.com/webappsgo/wthr/src/paths"
+	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/term"
@@ -113,9 +112,9 @@ func printMaintenanceHelp() {
 	fmt.Println("mode <mode>                           - Set application mode")
 	fmt.Println("                                        production    - Normal operation (default)")
 	fmt.Println("                                        development   - Relaxed dev defaults (does NOT enable debug; use --debug/DEBUG=true)")
-	fmt.Println("setup                                 - Run interactive setup wizard")
+	fmt.Println("setup                                 - Initialize first-run state or recover primary admin credentials/MFA")
 	fmt.Println("setup-token                           - Rotate pending setup token (root, interactive TTY only)")
-	fmt.Println("                                        Creates primary Server Admin, configures server")
+	fmt.Println("                                        Discloses the replacement token once on the terminal")
 	fmt.Println("\nExamples:")
 	fmt.Printf("  %s --maintenance backup\n", projectName)
 	fmt.Printf("  %s --maintenance backup /path/to/backup.tar.gz\n", projectName)
@@ -144,7 +143,22 @@ func rotateSetupToken(isRoot, isTTY bool) error {
 	if err != nil {
 		return fmt.Errorf("generate setup token: %w", err)
 	}
-	if err := util.SaveSetupToken(configDir, token); err != nil {
+	scope, scopeErr := util.SetupTokenRecoveryScope(configDir)
+	if scopeErr != nil {
+		return fmt.Errorf("read pending setup token state: %w", scopeErr)
+	}
+	replacedRestore, replacedErr := util.SetupTokenReplacedRestore(configDir)
+	if replacedErr != nil {
+		return fmt.Errorf("read pending setup token metadata: %w", replacedErr)
+	}
+	if scope == "credentials" {
+		err = util.SaveCredentialRecoverySetupToken(configDir, token, replacedRestore)
+	} else if scope != "" {
+		err = util.SaveRecoverySetupToken(configDir, token, scope)
+	} else {
+		err = util.SaveSetupToken(configDir, token)
+	}
+	if err != nil {
 		return fmt.Errorf("save setup token: %w", err)
 	}
 	fmt.Printf("Setup token (shown once): %s\n", token)
@@ -256,6 +270,14 @@ func updateYAMLKey(yaml, key, value string) string {
 
 // adminRecoverySetup allows recovery of admin access after restore or lockout
 func adminRecoverySetup(setupToken string) (retErr error) {
+	return adminRecoverySetupWithOptions(setupToken, os.Geteuid() == 0, term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())), os.Stdin)
+}
+
+func adminRecoverySetupWithOptions(setupToken string, isRoot, isTTY bool, input *os.File) (retErr error) {
+	return adminRecoverySetupWithLogDir(setupToken, isRoot, isTTY, "", input)
+}
+
+func adminRecoverySetupWithLogDir(setupToken string, isRoot, isTTY bool, logDir string, input *os.File) (retErr error) {
 	fmt.Printf(T("cli.maintenance.admin_recovery_title")+"\n", display.Emoji("🔧", "*"))
 	fmt.Println(T("cli.maintenance.admin_recovery_description"))
 	fmt.Println()
@@ -274,8 +296,10 @@ func adminRecoverySetup(setupToken string) (retErr error) {
 	usersDBPath := filepath.Join(dataDir, "db", "users.db")
 
 	// Check if database exists
-	if _, err := os.Stat(usersDBPath); os.IsNotExist(err) {
-		return fmt.Errorf("users database not found at %s", usersDBPath)
+	if _, err := os.Stat(usersDBPath); errors.Is(err, os.ErrNotExist) {
+		return initializeMissingSetupState(configDir, isTTY)
+	} else if err != nil {
+		return fmt.Errorf("inspect users database: %w", err)
 	}
 
 	store, err := openDatabase(usersDBPath)
@@ -285,163 +309,100 @@ func adminRecoverySetup(setupToken string) (retErr error) {
 	defer func() { retErr = errors.Join(retErr, store.Close()) }()
 	db := store
 
-	// Check if database is empty (first-run)
-	var adminCount int
-	err = database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM admins").Scan(&adminCount)
+	var activePrimaryCount int
+	err = database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
+		"SELECT COUNT(*) FROM admins WHERE is_super_admin = 1 AND is_active = 1").Scan(&activePrimaryCount)
 	if err != nil {
-		return fmt.Errorf("failed to check admin accounts: %w", err)
+		return fmt.Errorf("failed to check primary admin state: %w", err)
 	}
-
-	// AI.md requirements: Setup authorization flow
-	// Check authorization in order:
-	// 1. Is database empty (no admins exist)?
-	// 2. Is user root/admin?
-	// 3. Is valid setup token provided (--token=XXX)?
-	// 4. NO authorization → Reject with helpful error
-
-	isFirstRun := adminCount == 0
-	isRoot := os.Geteuid() == 0
-	hasValidToken := false
-
+	if activePrimaryCount == 0 {
+		return initializeMissingSetupState(configDir, isTTY)
+	}
+	if !isRoot {
+		return errors.New("installed-server setup recovery requires root")
+	}
+	if !isTTY || input == nil {
+		return errors.New("installed-server setup recovery requires an interactive terminal")
+	}
 	if setupToken != "" {
-		// Validate the provided token
-		valid, err := util.ValidateSetupToken(configDir, setupToken)
-		if err != nil {
-			fmt.Printf("\n"+T("cli.maintenance.invalid_token")+"\n", display.Emoji("❌", "[FAIL]"))
-			fmt.Println(T("cli.maintenance.token_error"), err.Error())
-			return fmt.Errorf("invalid setup token")
-		}
-		hasValidToken = valid
+		return errors.New("setup tokens are not accepted as command-line arguments")
 	}
-
-	// Determine authorization status
-	if !isFirstRun && !isRoot && !hasValidToken {
-		// No authorization
-		fmt.Printf("\n"+T("cli.maintenance.setup_denied")+"\n", display.Emoji("❌", "[FAIL]"))
-		fmt.Println("\nSetup already completed. To reconfigure:")
-		fmt.Println("1. Use existing admin credentials via WebUI")
-		fmt.Println("2. Run as root: sudo wthr --maintenance setup")
-		fmt.Println("3. Use setup token shown at first-run (if you saved it)")
-		return fmt.Errorf("setup authorization required")
+	fmt.Println("Select primary-admin recovery scope: credentials or mfa")
+	reader := bufio.NewReader(input)
+	scopeLine, err := reader.ReadString('\n')
+	if err != nil {
+		return errors.New("could not read recovery scope")
 	}
-
-	// Handle first-run: generate and display setup token
-	if isFirstRun {
-		token, err := util.GenerateSetupToken()
+	scope := strings.ToLower(strings.TrimSpace(scopeLine))
+	if scope == "mfa" {
+		fmt.Print("Type RECOVER MFA to remove the primary admin's TOTP, passkeys and recovery keys: ")
+		confirmation, err := reader.ReadString('\n')
+		if err != nil || strings.TrimSpace(confirmation) != "RECOVER MFA" {
+			return errors.New("MFA recovery confirmation did not match")
+		}
+		if logDir == "" {
+			logDir = projectpath.GetLogDir()
+		}
+		auditLogger, err := service.NewAuditLogger(logDir)
 		if err != nil {
-			return fmt.Errorf("failed to generate setup token: %w", err)
+			return fmt.Errorf("open audit log for MFA recovery: %w", err)
 		}
-
-		if err := util.SaveSetupToken(configDir, token); err != nil {
-			return fmt.Errorf("failed to save setup token: %w", err)
+		defer func() {
+			retErr = errors.Join(retErr, auditLogger.Close())
+		}()
+		recovery := &service.SetupRecoveryService{UsersDB: db, Audit: auditLogger}
+		if err := recovery.ResetPrimaryMFA(context.Background(), ""); err != nil {
+			return err
 		}
-
-		fmt.Printf(T("cli.maintenance.first_run_detected")+"\n", display.Emoji("🔑", "[KEY]"))
-		fmt.Println("\n" + T("cli.maintenance.setup_token_instructions"))
-		fmt.Printf("\n  %s\n\n", token)
-		fmt.Println(T("cli.maintenance.setup_token_warning"))
-		fmt.Println("\n" + T("cli.maintenance.setup_token_note") + "\n")
-
+		fmt.Println("Primary-admin MFA factors and recovery keys were reset.")
+		fmt.Println("The primary admin account, password, API tokens, sessions, users and configuration are preserved.")
 		return nil
 	}
-
-	// Authorized recovery (root, or a valid setup token): confirm when running as
-	// root without a token, then clear the admin credentials and issue a new token
-	if isRoot && !hasValidToken {
-		fmt.Printf(T("cli.maintenance.root_recovery_title")+"\n\n", display.Emoji("🔐", "[AUTH]"))
-		fmt.Print(T("cli.maintenance.confirm_token_regen"))
-		var confirm string
-		_, _ = fmt.Scanln(&confirm)
-
-		if !strings.EqualFold(strings.TrimSpace(confirm), "yes") && !strings.EqualFold(strings.TrimSpace(confirm), "y") {
-			fmt.Println(T("cli.maintenance.operation_cancelled"))
-			return nil
-		}
-	} else {
-		fmt.Printf("\n"+T("cli.maintenance.setup_authorized")+"\n", display.Emoji("✓", "[OK]"))
-		fmt.Println(T("cli.maintenance.token_accepted"))
+	if scope != "credentials" {
+		return errors.New("invalid recovery scope; expected credentials or mfa")
 	}
-
-	// AI.md requirements: clear the admin password, API token and passkeys; user data is untouched
-	if err := clearAdminCredentials(db, filepath.Join(dataDir, "db", "server.db")); err != nil {
-		return fmt.Errorf("failed to clear admin credentials: %w", err)
+	fmt.Print("Type RECOVER CREDENTIALS to confirm primary-admin password and profile-token recovery: ")
+	confirmation, err := reader.ReadString('\n')
+	if err != nil || strings.TrimSpace(confirmation) != "RECOVER CREDENTIALS" {
+		return errors.New("recovery confirmation did not match")
 	}
-	fmt.Printf("\n"+T("cli.maintenance.admin_credentials_cleared")+"\n", display.Emoji("🔑", "[KEY]"))
-
 	token, err := util.GenerateSetupToken()
 	if err != nil {
-		return fmt.Errorf("failed to generate setup token: %w", err)
+		return fmt.Errorf("generate credentials recovery token: %w", err)
 	}
-	if err := util.SaveSetupToken(configDir, token); err != nil {
-		return fmt.Errorf("failed to save setup token: %w", err)
+	previousScope, err := util.SetupTokenRecoveryScope(configDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read previous setup recovery scope: %w", err)
 	}
-
-	fmt.Printf("\n"+T("cli.maintenance.new_setup_token")+"\n", display.Emoji("🔑", "[KEY]"))
-	fmt.Printf("\n  %s\n\n", token)
-	fmt.Println(T("cli.maintenance.setup_token_warning"))
-
+	if err := util.SaveCredentialRecoverySetupToken(configDir, token, previousScope == "restore"); err != nil {
+		return fmt.Errorf("save credentials recovery marker: %w", err)
+	}
+	fmt.Println("Primary-admin credentials recovery is pending. Start the server and open /server/{admin_path}.")
+	fmt.Println("The primary admin account, MFA state, unrelated tokens, users and configuration are preserved.")
+	fmt.Printf("Setup token (shown once): %s\n", token)
 	return nil
 }
 
-// clearAdminCredentials removes every Server Admin account together with its API
-// tokens, passkeys, preferences, notifications and login sessions, which resets the
-// installation to the setup wizard (AI.md requirements admin recovery). usersDB is the
-// users.db handle; the admin sessions live in server.db at serverDBPath. Regular
-// users, their data and the configuration are not touched. The action is written
-// to the audit log when server.db is available.
-func clearAdminCredentials(usersDB *database.Store, serverDBPath string) error {
-	ctx := context.Background()
-	if usersDB == nil {
-		return errors.New("users database is unavailable")
-	}
-	var adminIDs []int64
-	rows, err := database.QueryContext(ctx, usersDB, database.TimeoutSimpleSelect, `SELECT id FROM admins`)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return err
+func initializeMissingSetupState(configDir string, isTTY bool) error {
+	if util.SetupTokenExists(configDir) {
+		if _, err := util.SetupTokenRecoveryScope(configDir); err != nil {
+			return fmt.Errorf("read pending setup token state: %w", err)
 		}
-		adminIDs = append(adminIDs, id)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := usersDB.Write(ctx, func(tx *sql.Tx) error {
-		for _, id := range adminIDs {
-			if err := database.DeleteAdminRows(ctx, tx, id); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-
-	serverStore, err := openDatabase(serverDBPath)
-	if err != nil {
+		fmt.Printf(T("cli.maintenance.first_run_detected")+"\n", display.Emoji("🔑", "[KEY]"))
+		fmt.Println("Setup is already pending; the existing token remains valid.")
 		return nil
 	}
-	defer func() { _ = serverStore.Close() }()
-	serverDB := serverStore
-	if _, err := database.ExecContext(ctx, serverDB, database.TimeoutWrite, "DELETE FROM admin_saml_sessions"); err != nil {
-		return err
+	token, err := util.InitializeSetupToken(configDir, false)
+	if err != nil {
+		return fmt.Errorf("initialize setup token: %w", err)
 	}
-	if _, err := database.ExecContext(ctx, serverDB, database.TimeoutWrite, "DELETE FROM admin_sessions"); err != nil {
-		return err
+	fmt.Printf(T("cli.maintenance.first_run_detected")+"\n", display.Emoji("🔑", "[KEY]"))
+	fmt.Println(T("cli.maintenance.setup_token_instructions"))
+	if token != "" && isTTY {
+		fmt.Printf("Setup token (shown once): %s\n", token)
+	} else {
+		fmt.Println("Setup token is pending. Root can disclose a replacement with --maintenance setup-token from an interactive terminal.")
 	}
-	// The audit entry is best effort: recovery must still succeed on a damaged log
-	_, _ = database.ExecContext(ctx, serverDB, database.TimeoutWrite, `
-		INSERT INTO audit_log (ulid, actor_type, actor_id, action, resource_type, source, status)
-		VALUES (?, 'system', 'console', 'maintenance.setup', 'admins', 'cli', 'success')
-	`, ulid.Make().String())
 	return nil
 }
 

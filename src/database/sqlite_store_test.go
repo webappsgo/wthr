@@ -369,26 +369,35 @@ func TestSQLiteStoreConcurrentReadersAndWriters(t *testing.T) {
 	})
 	if err := store.Write(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(context.Background(), "CREATE TABLE writes (id INTEGER PRIMARY KEY, value TEXT NOT NULL)")
-		return err
+		if err != nil {
+			return err
+		}
+		for worker := 0; worker < 20; worker++ {
+			if _, err := tx.ExecContext(context.Background(), "INSERT INTO writes (id, value) VALUES (?, ?)", worker+1, fmt.Sprintf("writer-%d", worker)); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	testEndsAt := time.Now().Add(10 * time.Second)
 	errCh := make(chan error, 40)
 	var workers sync.WaitGroup
 	for worker := 0; worker < 20; worker++ {
 		workers.Add(1)
 		go func(worker int) {
 			defer workers.Done()
-			for ctx.Err() == nil {
-				err := store.Write(ctx, func(tx *sql.Tx) error {
-					_, err := tx.ExecContext(ctx, "INSERT INTO writes (value) VALUES (?)", fmt.Sprintf("writer-%d", worker))
+			for time.Now().Before(testEndsAt) {
+				opCtx, cancel := context.WithTimeout(context.Background(), TimeoutWrite)
+				err := store.Write(opCtx, func(tx *sql.Tx) error {
+					_, err := tx.ExecContext(opCtx, "UPDATE writes SET value=? WHERE id=?", fmt.Sprintf("writer-%d", worker), worker+1)
 					return err
 				})
+				cancel()
 				if err != nil {
-					if ctx.Err() == nil {
+					if time.Now().Before(testEndsAt) {
 						errCh <- err
 					}
 					return
@@ -400,18 +409,21 @@ func TestSQLiteStoreConcurrentReadersAndWriters(t *testing.T) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			for ctx.Err() == nil {
-				reader, err := store.Read(ctx)
+			for time.Now().Before(testEndsAt) {
+				opCtx, cancel := context.WithTimeout(context.Background(), TimeoutSimpleSelect)
+				reader, err := store.Read(opCtx)
 				if err != nil {
-					if ctx.Err() == nil {
+					cancel()
+					if time.Now().Before(testEndsAt) {
 						errCh <- err
 					}
 					return
 				}
-				rows, err := reader.QueryContext(ctx, "SELECT COUNT(*) FROM writes")
+				rows, err := reader.QueryContext(opCtx, "SELECT COUNT(*) FROM writes")
 				if err != nil {
 					_ = reader.Close()
-					if ctx.Err() == nil {
+					cancel()
+					if time.Now().Before(testEndsAt) {
 						errCh <- err
 					}
 					return
@@ -419,6 +431,9 @@ func TestSQLiteStoreConcurrentReadersAndWriters(t *testing.T) {
 				if rows.Next() {
 					var count int
 					err = rows.Scan(&count)
+					if err == nil && count != 20 {
+						err = fmt.Errorf("reader observed %d rows, want 20", count)
+					}
 				} else if rows.Err() != nil {
 					err = rows.Err()
 				} else {
@@ -430,8 +445,9 @@ func TestSQLiteStoreConcurrentReadersAndWriters(t *testing.T) {
 				if closeErr := reader.Close(); err == nil {
 					err = closeErr
 				}
+				cancel()
 				if err != nil {
-					if ctx.Err() == nil {
+					if time.Now().Before(testEndsAt) {
 						errCh <- err
 					}
 					return

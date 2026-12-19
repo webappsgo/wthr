@@ -25,6 +25,7 @@
 - Scheduled task failure email is sent on the first failure and at most once every 24 hours per task until success resets the limit; retries do not send separate mail.
 - Render every declared email-template variable, using `n/a` when unavailable; literal `{variable}` placeholders must never reach a recipient, including test sends.
 - `healthcheck_self` performs one bounded loopback GET to the bound server's API health route and accepts both healthy `200` and maintenance `503` responses.
+- Keep security-data licensing/provenance recorded before embedding any dataset; GeoIP data remains downloaded runtime data and is updated by the scheduler.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

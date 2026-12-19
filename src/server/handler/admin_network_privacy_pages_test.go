@@ -93,6 +93,7 @@ func TestSaveAdminNetworkFormRejectsInvalidFields(t *testing.T) {
 		{name: "invalid address", values: url.Values{"address": {"bad\naddress"}, "port": {"8080"}}, status: http.StatusUnprocessableEntity},
 		{name: "invalid port", values: url.Values{"address": {"127.0.0.1"}, "port": {"0"}}, status: http.StatusUnprocessableEntity},
 		{name: "invalid proxy", values: url.Values{"address": {"127.0.0.1"}, "port": {"8080"}, "proxy.trusted": {"192.0.2.9/24"}}, status: http.StatusUnprocessableEntity},
+		{name: "proxy DNS name", values: url.Values{"address": {"127.0.0.1"}, "port": {"8080"}, "proxy.trusted": {"proxy.example.com"}}, status: http.StatusUnprocessableEntity},
 		{name: "invalid header", values: url.Values{"address": {"127.0.0.1"}, "port": {"8080"}, "proxy.ip_header": {"Bad Header"}}, status: http.StatusUnprocessableEntity},
 	} {
 		t.Run(test.name, func(t *testing.T) {

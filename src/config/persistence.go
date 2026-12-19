@@ -76,9 +76,6 @@ func DeleteLegacyClusterID() error {
 // CanonicalConfigOwner returns the current file supplying a setting, or the
 // default write target when no drop-in supplies it.
 func CanonicalConfigOwner(key string) string {
-	if key == "smtp.password" {
-		key = "server.notifications.email.smtp.password"
-	}
 	if isSecretConfigKey(key, "") {
 		return "secrets.yml"
 	}
@@ -803,6 +800,22 @@ func isSecretConfigKey(key, value string) bool {
 }
 
 func canonicalCredentialKey(key string) string {
+	switch key {
+	case "server.email.smtp.host", "server.notifications.email.smtp.host":
+		return "notify.email.smtp_host"
+	case "server.email.smtp.port", "server.notifications.email.smtp.port":
+		return "notify.email.smtp_port"
+	case "server.email.smtp.username", "server.notifications.email.smtp.username":
+		return "notify.email.smtp_username"
+	case "server.email.smtp.password", "server.notifications.email.smtp.password":
+		return "notify.email.smtp_password"
+	case "server.email.smtp.tls", "server.notifications.email.smtp.tls":
+		return "notify.email.smtp_tls"
+	case "server.email.from_name", "server.notifications.email.from_name":
+		return "notify.email.from_name"
+	case "server.email.from_email", "server.notifications.email.from_email":
+		return "notify.email.from_email"
+	}
 	for _, mapping := range [][2]string{
 		{"server.logs.", "log."},
 		{"server.logging.", "log."},
@@ -839,9 +852,6 @@ func canonicalCredentialKey(key string) string {
 		key = "web.headers.clear_site_data_" + strings.ReplaceAll(strings.TrimPrefix(key, "server.security.headers.clear_site_data."), ".", "_")
 	} else if strings.HasPrefix(key, "server.ssl.dns01.provider") || key == "server.ssl.letsencrypt.provider" {
 		key = "ssl.letsencrypt.dns_provider"
-	}
-	if key == "notify.email.smtp.password" {
-		key = "notify.email.smtp_password"
 	}
 	if key == "backup.encryption_password" {
 		key = "backup.encryption.password"

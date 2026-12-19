@@ -16,6 +16,7 @@
 - Regenerate all 14 topic rules whenever AI.md is newer; preserve their mandatory sections and summarize current requirements rather than copying stale text.
 - Read files before editing and search for existing implementations before adding new ones.
 - Keep AI.md, IDEA.md, SPEC.md, TODO files and PLAN files current; use the newest on-disk versions and check their fingerprints before work and before commit.
+- For an explicit project audit, enumerate every AI.md PART and verify each normative requirement against the real implementation; do not claim compliance from a partial scan.
 - Use `TODO.AI.md` for unfinished project implementation work. A committed task list must not claim completed work remains open.
 - If an explicit audit has more than five findings, use temporary `AUDIT.AI.md`; remove it after all findings are resolved.
 - Report AI.md defects under the project heading in the parent template inbox through `TODO.SERVER.md` for SERVER projects; preserve its symlink and do not edit AI.md.

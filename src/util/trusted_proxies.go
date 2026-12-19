@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/webappsgo/wthr/src/config"
 )
@@ -36,45 +34,6 @@ func mustParseCIDRs(cidrs ...string) []*net.IPNet {
 		nets = append(nets, n)
 	}
 	return nets
-}
-
-// dnsTrustEntry caches the resolved IPs for a DNS-name entry in the
-// `trusted_proxies.additional` allow-list, refreshed every 5 minutes per
-// AI.md requirements ("resolved at startup and refreshed every 5 minutes").
-type dnsTrustEntry struct {
-	ips      []net.IP
-	resolved time.Time
-}
-
-var (
-	dnsTrustCacheMu sync.Mutex
-	dnsTrustCache   = map[string]*dnsTrustEntry{}
-)
-
-const dnsTrustRefresh = 5 * time.Minute
-
-// resolveDNSTrustEntry returns the cached (or freshly resolved) IPs for a
-// DNS-name entry in the additional allow-list.
-func resolveDNSTrustEntry(name string) []net.IP {
-	dnsTrustCacheMu.Lock()
-	entry, ok := dnsTrustCache[name]
-	if ok && time.Since(entry.resolved) < dnsTrustRefresh {
-		ips := entry.ips
-		dnsTrustCacheMu.Unlock()
-		return ips
-	}
-	dnsTrustCacheMu.Unlock()
-
-	addrs, err := net.LookupIP(name)
-	if err != nil {
-		addrs = nil
-	}
-
-	dnsTrustCacheMu.Lock()
-	dnsTrustCache[name] = &dnsTrustEntry{ips: addrs, resolved: time.Now()}
-	dnsTrustCacheMu.Unlock()
-
-	return addrs
 }
 
 // sameSlash24 reports whether ip is in the configured listener's /24 (IPv4)
@@ -111,7 +70,7 @@ func sameSlash24(ip net.IP, listenAddr string) bool {
 // peer — see AI.md requirements "Middleware ordering") is allowed to set
 // forwarded/real-IP headers: always-trusted private/link-local ranges, the
 // same /24 as the configured listen address, or an entry in
-// server.trusted_proxies.additional (IP, CIDR, or DNS name).
+// server.trusted_proxies.additional (IP or CIDR).
 func isTrustedPeer(remoteAddr string) bool {
 	addr, ok := NormalizeClientIP(remoteAddr)
 	if !ok {
@@ -171,12 +130,7 @@ func isTrustedAddr(addr netip.Addr) bool {
 			continue
 		}
 
-		// DNS name, resolved and cached (refreshed every 5 minutes).
-		for _, resolvedIP := range resolveDNSTrustEntry(entry) {
-			if resolvedIP.Equal(ip) {
-				return true
-			}
-		}
+		// Invalid entries are ignored. Configuration validation reports them.
 	}
 
 	return false

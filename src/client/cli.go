@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net/url"
@@ -11,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/webappsgo/wthr/src/common/display"
-	appconfig "github.com/webappsgo/wthr/src/config"
 	"golang.org/x/term"
 )
 
@@ -30,6 +30,10 @@ func Execute() error {
 	// AI.md requirements "Command-Flag Help": help for a command flag is routed before any parsing
 	if name, ok := commandHelp(os.Args[1:], "shell", "update"); ok {
 		printCommandHelp(binaryName, name)
+		return nil
+	}
+	if adminHelpRequested(os.Args[1:]) {
+		printAdminHelp(binaryName)
 		return nil
 	}
 
@@ -52,14 +56,16 @@ func Execute() error {
 			if i+1 < len(os.Args)-1 {
 				subArg := os.Args[i+2]
 				switch subArg {
+				case "complete":
+					return runClientCompletion(os.Args[i+2:])
 				case "completions":
-					shell := "bash"
+					shell := detectShell()
 					if i+2 < len(os.Args)-1 {
 						shell = os.Args[i+3]
 					}
 					return printShellCompletions(binaryName, shell)
 				case "init":
-					shell := "bash"
+					shell := detectShell()
 					if i+2 < len(os.Args)-1 {
 						shell = os.Args[i+3]
 					}
@@ -77,21 +83,28 @@ func Execute() error {
 	}
 
 	// Define global flags per AI.md requirements
-	// Standard Config Flags: --server, --token, --config, --output, --debug
+	// Standard client flags are defined by PART 33.
 	serverFlag := flagSet.String("server", "", serverFlagHelp())
 	tokenFlag := flagSet.String("token", "", "API token for authentication")
 	tokenFileFlag := flagSet.String("token-file", "", "Read token from file")
 	userFlag := flagSet.String("user", "", "Target user or org (@user, +org, or auto-detect)")
 	configFlag := flagSet.String("config", "", "Config profile name")
-	outputFlag := flagSet.String("output", "", "Output format: json, table, plain, yaml, csv")
+	formatFlag := flagSet.String("format", "", "Output format: table, json, plain")
 	debugFlag := flagSet.Bool("debug", false, "Enable debug mode")
-	colorFlag := flagSet.String("color", "auto", "Color output: auto or a boolean value")
+	colorFlag := flagSet.String("color", "auto", "Color output: auto, on, or off")
 	updateFlag := flagSet.String("update", "", "Check or install CLI updates: check, yes")
 	langFlag := flagSet.String("lang", "", "Language for output: auto, en, es, zh, fr, ar, de, ja")
+	adminFlag := flagSet.String("admin", "", "Admin operations (server)")
 
 	// Parse flags - supports both --flag=value and --flag value per line 45527-45540
-	if err := flagSet.Parse(normalizeClientUpdateArgs(os.Args[1:])); err != nil {
+	if err := flagSet.Parse(normalizeClientGlobalArgs(normalizeClientUpdateArgs(os.Args[1:]))); err != nil {
 		return NewUsageError(err.Error())
+	}
+	if *formatFlag != "" && !validOutputFormat(*formatFlag) {
+		return NewUsageError("--format must be table, json, or plain")
+	}
+	if *colorFlag != display.ColorModeAuto && *colorFlag != "on" && *colorFlag != "off" {
+		return NewUsageError("--color must be auto, on, or off")
 	}
 
 	// Ensure directories exist before any file operations
@@ -107,25 +120,39 @@ func Execute() error {
 		return err
 	}
 
-	// Get token using priority order per AI.md requirements
-	// 1. --token flag, 2. --token-file, 3. WEATHER_TOKEN env, 4. config, 5. token file
-	config.Auth.Token = GetToken(*tokenFlag, *tokenFileFlag, config)
+	// Get token using the PART 33 source priority.
+	runToken, err := GetToken(*tokenFlag, *tokenFileFlag, config)
+	if err != nil {
+		return err
+	}
+	if config.tokenOrigin == "flag" || config.tokenOrigin == "flag-file" {
+		config.Auth.Token = config.cachedConfigToken
+	}
 
 	// Override config with flags (CLI has highest priority per line 11712-11719)
 	if *serverFlag != "" {
 		config.Server.Primary = *serverFlag
 	}
-	if *langFlag != "" {
-		config.Language = *langFlag
+	if *userFlag != "" {
+		return NewUsageError("--user is not supported by weather commands")
 	}
-	setCLIUpdateLanguage(config.Language)
+	if *langFlag != "" {
+		config.Defaults.Language = *langFlag
+	}
+	setCLIUpdateLanguage(config.Defaults.Language)
 
 	config.configProfile = *configFlag
 	serverResolved := false
 	var triedServers []string
-	if requiresServer(flagSet.Args()) || len(flagSet.Args()) == 0 || *updateFlag != "" {
+	if requiresServer(flagSet.Args()) || len(flagSet.Args()) == 0 || *updateFlag != "" || *adminFlag != "" {
 		serverResolved, triedServers, err = resolveServerAddress(config, *serverFlag)
 		if err != nil {
+			return err
+		}
+	}
+	config.Auth.Token = runToken
+	if *tokenFlag != "" && serverResolved {
+		if err := validateAndPersistTokenFlag(config, *tokenFlag); err != nil {
 			return err
 		}
 	}
@@ -181,12 +208,8 @@ func Execute() error {
 		}
 	}
 
-	if *userFlag != "" {
-		config.User = *userFlag
-	}
-
-	if *outputFlag != "" {
-		config.Output.Format = *outputFlag
+	if *formatFlag != "" {
+		config.Output.Format = *formatFlag
 	}
 
 	if *debugFlag {
@@ -197,14 +220,13 @@ func Execute() error {
 	// only the explicit command-line flag, never the config-file preference.
 	colorMode := display.ColorModeAuto
 	if *colorFlag != display.ColorModeAuto {
-		enabled, err := appconfig.ParseBool(*colorFlag, false)
-		if err != nil {
-			return NewUsageError("--color must be auto or a boolean value")
-		}
-		if enabled {
+		switch strings.ToLower(*colorFlag) {
+		case "on":
 			colorMode = display.ColorModeYes
-		} else {
+		case "off":
 			colorMode = display.ColorModeNo
+		default:
+			return NewUsageError("--color must be auto, on, or off")
 		}
 	}
 	if err := os.Setenv(display.ColorModeEnvVar, colorMode); err != nil {
@@ -261,7 +283,10 @@ func Execute() error {
 				return err
 			}
 		}
-		return handleCommand(config, flagSet.Args(), binaryName)
+	if *adminFlag != "" {
+		return handleAdminCommand(config, *adminFlag, flagSet.Args())
+	}
+	return handleCommand(config, flagSet.Args(), binaryName)
 	default:
 		return NewUsageError("failed to detect mode")
 	}
@@ -274,15 +299,138 @@ func serverFlagHelp() string {
 	return "Server URL"
 }
 
+func validOutputFormat(format string) bool {
+	switch format {
+	case "table", "json", "plain":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeClientGlobalArgs(args []string) []string {
+	valueFlags := map[string]bool{
+		"--server": true, "--token": true, "--token-file": true, "--user": true,
+		"--config": true, "--format": true, "--color": true, "--update": true,
+		"--lang": true, "--shell": true, "--admin": true,
+	}
+	boolFlags := map[string]bool{"--debug": true, "--help": true, "-h": true, "--version": true, "-v": true}
+	flags := make([]string, 0, len(args))
+	positionals := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positionals = append(positionals, args[i:]...)
+			break
+		}
+		name := arg
+		if equals := strings.IndexByte(arg, '='); equals >= 0 {
+			name = arg[:equals]
+		}
+		if valueFlags[name] || boolFlags[name] {
+			flags = append(flags, arg)
+			if valueFlags[name] && !strings.Contains(arg, "=") && i+1 < len(args) {
+				flags = append(flags, args[i+1])
+				i++
+			}
+			continue
+		}
+		positionals = append(positionals, arg)
+	}
+	return append(flags, positionals...)
+}
+
+func adminHelpRequested(args []string) bool {
+	for i, arg := range args {
+		if arg != "--admin" {
+			continue
+		}
+		if i+1 < len(args) && (args[i+1] == "--help" || args[i+1] == "-h" || args[i+1] == "help") {
+			return true
+		}
+		if i+2 < len(args) && args[i+1] == "server" && (args[i+2] == "--help" || args[i+2] == "-h" || args[i+2] == "help") {
+			return true
+		}
+	}
+	return false
+}
+
+func printAdminHelp(binaryName string) {
+	fmt.Printf("Usage: %s --admin server request METHOD PATH [JSON]\n", binaryName)
+	fmt.Println("Send one JSON API request to a configured server admin route.")
+	fmt.Println("METHOD: GET, HEAD, OPTIONS, POST, PUT, PATCH, or DELETE")
+	fmt.Println("PATH must be inside /api/{api_version}/server/{admin_path}/.")
+	fmt.Println("JSON is an optional request body; authorization uses the configured bearer token.")
+}
+
+func handleAdminCommand(config *CLIConfig, adminScope string, args []string) error {
+	if adminScope != "server" {
+		return NewUsageError("--admin supports the server scope")
+	}
+	if len(args) != 3 && len(args) != 4 || len(args) > 0 && args[0] != "request" {
+		return NewUsageError("usage: --admin server request METHOD PATH [JSON]")
+	}
+	method := strings.ToUpper(args[1])
+	switch method {
+	case "GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE":
+	default:
+		return NewUsageError("admin request method must be GET, HEAD, OPTIONS, POST, PUT, PATCH, or DELETE")
+	}
+	path, err := validateAdminAPIPath(config, args[2])
+	if err != nil {
+		return err
+	}
+	var body any
+	if len(args) == 4 {
+		if method == "GET" || method == "HEAD" || method == "OPTIONS" {
+			return NewUsageError("admin request bodies are not allowed for this method")
+		}
+		if err := json.Unmarshal([]byte(args[3]), &body); err != nil {
+			return NewUsageError("admin request body must be valid JSON")
+		}
+	}
+	client := NewHTTPClient(config)
+	var result json.RawMessage
+	if err := client.RequestJSON(method, path, body, &result); err != nil {
+		return err
+	}
+	var decoded any
+	if len(result) > 0 && json.Unmarshal(result, &decoded) == nil {
+		fmt.Println(NewFormatter(config.Output.Format, config.Output.Color == "no").FormatGeneric(decoded))
+	}
+	return nil
+}
+
+func validateAdminAPIPath(config *CLIConfig, value string) (string, error) {
+	parsed, err := url.ParseRequestURI(value)
+	if err != nil || parsed.IsAbs() || parsed.Host != "" || parsed.Fragment != "" || !strings.HasPrefix(parsed.Path, "/") {
+		return "", NewUsageError("admin PATH must be a versioned server-admin API path")
+	}
+	adminPath := strings.Trim(config.Server.AdminPath, "/")
+	if adminPath == "" || strings.ContainsAny(adminPath, "?#\\") {
+		adminPath = "administration"
+	}
+	prefix := config.GetAPIPath() + "/server/" + url.PathEscape(adminPath) + "/"
+	if !strings.HasPrefix(parsed.EscapedPath(), prefix) {
+		return "", NewUsageError("admin PATH must stay under " + prefix)
+	}
+	for _, segment := range strings.Split(parsed.Path, "/") {
+		if segment == "." || segment == ".." {
+			return "", NewUsageError("admin PATH cannot contain dot segments")
+		}
+	}
+	return parsed.RequestURI(), nil
+}
+
 func requiresServer(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
 	switch args[0] {
-	case "config", "version", "logout":
-		return false
-	default:
+	case "current", "forecast", "alerts", "moon", "moon-calendar", "sun", "locations", "severe-weather", "history", "earthquakes", "hurricanes", "login":
 		return true
+	default:
+		return false
 	}
 }
 
@@ -314,6 +462,13 @@ func normalizeClientUpdateArgs(args []string) []string {
 		normalized = append(normalized, argument)
 	}
 	return normalized
+}
+
+func detectShell() string {
+	if shell := strings.TrimSpace(os.Getenv("SHELL")); shell != "" {
+		return filepath.Base(shell)
+	}
+	return "bash"
 }
 
 // detectMode determines if we should use TUI or CLI mode
@@ -370,10 +525,6 @@ func handleCommand(config *CLIConfig, args []string, binaryName string) error {
 	// Route to appropriate command handler
 	// Per AI.md requirements: No "tui" subcommand - TUI is auto-launched when no args
 	switch command {
-	case "config":
-		return handleConfigCommand(commandArgs, binaryName)
-	case "version":
-		return printVersion(binaryName)
 	case "login":
 		return handleLoginCommand(config, commandArgs)
 	case "logout":
@@ -386,6 +537,19 @@ func handleCommand(config *CLIConfig, args []string, binaryName string) error {
 		return handleAlertsCommand(config, commandArgs)
 	case "moon":
 		return handleMoonCommand(config, commandArgs)
+	case "moon-calendar":
+		return handlePublicWeatherCommand(config, "moon/calendar", commandArgs, []string{"location", "lat", "lon", "year", "month"})
+	case "sun":
+		return handlePublicWeatherCommand(config, "sun", commandArgs, []string{"location", "lat", "lon", "date"})
+	case "locations":
+		return handlePublicWeatherCommand(config, "weather/locations", commandArgs, nil)
+	case "severe-weather":
+		path := "severe-weather"
+		if len(commandArgs) > 0 && !strings.HasPrefix(commandArgs[0], "-") {
+			path += "/" + url.PathEscape(commandArgs[0])
+			commandArgs = commandArgs[1:]
+		}
+		return handlePublicWeatherCommand(config, path, commandArgs, []string{"location"})
 	case "history":
 		return handleHistoryCommand(config, commandArgs)
 	case "earthquakes":
@@ -407,17 +571,9 @@ func printUsage(binaryName string) {
 	fmt.Printf("  %s                          # Launch interactive TUI\n", binaryName)
 	fmt.Println()
 	fmt.Println("Commands:")
-	fmt.Println("  current      Get current weather")
-	fmt.Println("  forecast     Get weather forecast")
-	fmt.Println("  alerts       Get weather alerts")
-	fmt.Println("  moon         Get moon phase information")
-	fmt.Println("  history      Get historical weather data")
-	fmt.Println("  earthquakes  Get earthquake data")
-	fmt.Println("  hurricanes   Get hurricane data")
-	fmt.Println("  config       Manage configuration (init, show, get, set)")
-	fmt.Println("  login        Authenticate and save token")
-	fmt.Println("  logout       Remove saved token")
-	fmt.Println("  version      Show version information")
+	for _, command := range clientCompletionCommands {
+		fmt.Printf("  %-14s %s\n", command, clientCommandDescriptions[command])
+	}
 	fmt.Println()
 	fmt.Println("Global Flags:")
 	fmt.Println("  --server URL          " + strings.TrimPrefix(serverFlagHelp(), "Server URL"))
@@ -425,7 +581,7 @@ func printUsage(binaryName string) {
 	fmt.Println("  --token-file FILE     Read token from file")
 	fmt.Println("  --user NAME           Target user or org (@user, +org, or auto-detect)")
 	fmt.Println("  --config NAME         Config profile name")
-	fmt.Println("  --output FORMAT       Output format: json, table, plain, yaml, csv")
+	fmt.Println("  --format FORMAT       Output format: table, json, plain")
 	fmt.Println("  --debug               Enable debug mode")
 	fmt.Println("  --color MODE          Color output: auto|on|off (default: auto)")
 	fmt.Println("  --update MODE         Check for updates or install one (check, yes)")
@@ -435,14 +591,14 @@ func printUsage(binaryName string) {
 	fmt.Println("  -v, --version         Show version information")
 	fmt.Println("  -h, --help            Show this help message")
 	fmt.Println()
-	fmt.Println("Accessibility: screen reader users can set display.mode: tui in cli.yml or use CLI commands, which print plain text in order.")
+	fmt.Println("CLI commands print plain text for accessible terminal use.")
 	fmt.Println()
 	fmt.Println("Examples:")
 	fmt.Printf("  %s                                    # Launch TUI\n", binaryName)
 	fmt.Printf("  %s current --location \"New York\"      # Current weather\n", binaryName)
 	fmt.Printf("  %s forecast --zip 10001               # 7-day forecast\n", binaryName)
 	fmt.Printf("  %s moon                               # Moon phase today\n", binaryName)
-	fmt.Printf("  %s --output json current              # JSON output\n", binaryName)
+	fmt.Printf("  %s --format json current              # JSON output\n", binaryName)
 	fmt.Println()
 	fmt.Println("Environment Variables:")
 	fmt.Println("  WTHR_TOKEN              API token")
@@ -494,7 +650,7 @@ func commandHelp(args []string, commands ...string) (string, bool) {
 func printCommandHelp(binaryName, name string) {
 	switch name {
 	case "shell":
-		fmt.Printf("Usage: %s --shell {completions|init} [bash|zsh|fish]\n", binaryName)
+		fmt.Printf("Usage: %s --shell {completions|init} [SHELL]\n", binaryName)
 		fmt.Println("  --shell completions   Print shell completions")
 		fmt.Println("  --shell init          Print shell init command")
 	case "update":
@@ -510,41 +666,29 @@ func printShellCompletions(binaryName, shell string) error {
 	case "bash":
 		fmt.Printf(`# Bash completion for %s
 _%s_completions() {
-    local cur="${COMP_WORDS[COMP_CWORD]}"
-    local prev="${COMP_WORDS[COMP_CWORD-1]}"
-    if [[ "$prev" == "--color" ]]; then
-        COMPREPLY=($(compgen -W "auto on off" -- "$cur"))
-        return
-    fi
-    local commands="current forecast alerts moon history earthquakes hurricanes config login logout version"
-    COMPREPLY=($(compgen -W "$commands" -- "$cur"))
+    mapfile -t COMPREPLY < <(%s --shell complete bash "$COMP_LINE" "$COMP_POINT")
 }
 complete -F _%s_completions %s
-`, binaryName, binaryName, binaryName, binaryName)
+`, binaryName, binaryName, binaryName, binaryName, binaryName)
 	case "zsh":
 		fmt.Printf(`#compdef %s
-_arguments \
-    '--color=[Color output]:mode:(auto on off)' \
-    '1:command:(current forecast alerts moon history earthquakes hurricanes config login logout version)' \
-    '*::arg:->args'
-`, binaryName)
+_%s_completions() { compadd -- "${(@f)$('%s' --shell complete zsh "$BUFFER" "$CURSOR")}" }
+compdef _%s_completions %s
+`, binaryName, binaryName, binaryName, binaryName, binaryName)
 	case "fish":
 		fmt.Printf(`# Fish completion for %s
-complete -c %s -f -n "__fish_use_subcommand" -a "current" -d "Get current weather"
-complete -c %s -f -n "__fish_use_subcommand" -a "forecast" -d "Get weather forecast"
-complete -c %s -f -n "__fish_use_subcommand" -a "alerts" -d "Get weather alerts"
-complete -c %s -f -n "__fish_use_subcommand" -a "moon" -d "Get moon phase"
-complete -c %s -f -n "__fish_use_subcommand" -a "history" -d "Get historical weather"
-complete -c %s -f -n "__fish_use_subcommand" -a "earthquakes" -d "Get earthquake data"
-complete -c %s -f -n "__fish_use_subcommand" -a "hurricanes" -d "Get hurricane data"
-complete -c %s -f -n "__fish_use_subcommand" -a "config" -d "Manage configuration"
-complete -c %s -f -n "__fish_use_subcommand" -a "login" -d "Authenticate"
-complete -c %s -f -n "__fish_use_subcommand" -a "logout" -d "Remove token"
-complete -c %s -f -n "__fish_use_subcommand" -a "version" -d "Show version"
-complete -c %s -l color -x -a "auto on off" -d "Color output"
-`, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName, binaryName)
+complete -c %s -f -a '(%s --shell complete fish (commandline --current-process) (commandline --cursor))'
+`, binaryName, binaryName, binaryName)
+	case "powershell", "pwsh":
+		fmt.Printf(`Register-ArgumentCompleter -Native -CommandName '%s' -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+    & '%s' --shell complete powershell $commandAst.ToString() $cursorPosition | ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }
+}
+`, binaryName, binaryName)
+	case "sh", "dash", "ksh":
+		return NewUsageError(fmt.Sprintf("shell completions are unavailable for %s", shell))
 	default:
-		return NewUsageError(fmt.Sprintf("unsupported shell: %s (use bash, zsh, or fish)", shell))
+		return NewUsageError(fmt.Sprintf("unsupported shell: %s", shell))
 	}
 	return nil
 }
@@ -558,8 +702,12 @@ func printShellInit(binaryName, shell string) error {
 		fmt.Printf("eval \"$(%s --shell completions zsh)\"\n", binaryName)
 	case "fish":
 		fmt.Printf("%s --shell completions fish | source\n", binaryName)
+	case "powershell", "pwsh":
+		fmt.Printf("Invoke-Expression (& %s --shell completions %s)\n", binaryName, shell)
+	case "sh", "dash", "ksh":
+		fmt.Printf("# %s: %s has no programmable completion\n", binaryName, shell)
 	default:
-		return NewUsageError(fmt.Sprintf("unsupported shell: %s (use bash, zsh, or fish)", shell))
+		return NewUsageError(fmt.Sprintf("unsupported shell: %s", shell))
 	}
 	return nil
 }
@@ -750,6 +898,40 @@ func handleHurricanesCommand(config *CLIConfig, args []string) error {
 	formatter := NewFormatter(config.Output.Format, config.Output.Color == "no")
 	fmt.Println(formatter.FormatJSON(result))
 
+	return nil
+}
+
+func handlePublicWeatherCommand(config *CLIConfig, route string, args []string, optionNames []string) error {
+	flagSet := flag.NewFlagSet(route, flag.ContinueOnError)
+	values := make(map[string]*string, len(optionNames))
+	for _, name := range optionNames {
+		values[name] = flagSet.String(name, "", "")
+	}
+	if err := flagSet.Parse(args); err != nil {
+		return NewUsageError(err.Error())
+	}
+	if flagSet.NArg() != 0 {
+		return NewUsageError("unexpected argument: " + flagSet.Arg(0))
+	}
+	query := url.Values{}
+	for name, value := range values {
+		if *value != "" {
+			query.Set(name, *value)
+		}
+	}
+	path := config.GetAPIPath() + "/" + route
+	if encoded := query.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var result json.RawMessage
+	if err := NewHTTPClient(config).GetJSON(path, &result); err != nil {
+		return err
+	}
+	var decoded any
+	if err := json.Unmarshal(result, &decoded); err != nil {
+		return NewAPIError("server returned invalid JSON")
+	}
+	fmt.Println(NewFormatter(config.Output.Format, config.Output.Color == "no").FormatGeneric(decoded))
 	return nil
 }
 

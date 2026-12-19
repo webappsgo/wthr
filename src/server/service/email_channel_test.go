@@ -11,20 +11,20 @@ import (
 // is seeded whenever supplied so tests can use a local SMTP responder.
 func seedEmailChannelSMTPConfig(t *testing.T, host, fromAddress string, port ...string) {
 	t.Helper()
-	if err := config.WriteSetting("smtp.host", host); err != nil {
-		t.Fatalf("write smtp.host: %v", err)
+	if err := config.WriteSetting("notify.email.smtp_host", host); err != nil {
+		t.Fatalf("write notify.email.smtp_host: %v", err)
 	}
 	if len(port) > 0 {
 		portValue, err := strconv.Atoi(port[0])
 		if err != nil {
 			t.Fatalf("parse SMTP port: %v", err)
 		}
-		if err := config.WriteSetting("smtp.port", portValue); err != nil {
-			t.Fatalf("write smtp.port: %v", err)
+		if err := config.WriteSetting("notify.email.smtp_port", portValue); err != nil {
+			t.Fatalf("write notify.email.smtp_port: %v", err)
 		}
 	}
-	if err := config.WriteSetting("from.email", fromAddress); err != nil {
-		t.Fatalf("write from.email: %v", err)
+	if err := config.WriteSetting("notify.email.from_email", fromAddress); err != nil {
+		t.Fatalf("write notify.email.from_email: %v", err)
 	}
 }
 

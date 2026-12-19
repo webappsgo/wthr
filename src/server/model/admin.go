@@ -15,6 +15,7 @@ import (
 	"log"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/webappsgo/wthr/src/database"
@@ -269,6 +270,22 @@ func (m *AdminModel) getDB() *database.Store {
 	}
 
 	return database.GetUsersStore()
+}
+
+func (m *AdminModel) HasDuplicateExternalIdentity(source, externalID string) (bool, error) {
+	if strings.TrimSpace(source) == "" || strings.TrimSpace(externalID) == "" {
+		return false, nil
+	}
+	var count int
+	if err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect,
+		`SELECT COUNT(*) FROM admins WHERE source=? AND external_id=?`, source, externalID).Scan(&count); err != nil {
+		return false, fmt.Errorf("check external admin identity uniqueness: %w", err)
+	}
+	return count > 1, nil
+}
+
+func ValidExternalIdentityID(externalID string) bool {
+	return externalID != "" && utf8.ValidString(externalID) && utf8.RuneCountInString(externalID) <= 255
 }
 
 // GetAll returns all admins (with privacy: no passwords, minimal info)

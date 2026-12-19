@@ -657,7 +657,7 @@ __check_cli_functionality() {
   local out="$TEST_DIR/cli.out"
 
   if ! "/usr/local/bin/${PROJECTNAME}-cli" --server "$BASE_URL" --token "$ADMIN_TOKEN" \
-    --output json current --location London >"$out" 2>&1; then
+    --format json current --location London >"$out" 2>&1; then
     __fail "cli current :: command failed"
     head -c 200 "$out" >&2 || true
     printf '\n' >&2
@@ -668,7 +668,7 @@ __check_cli_functionality() {
   fi
 
   if ! "/usr/local/bin/${PROJECTNAME}-cli" --server "$BASE_URL" --token "$ADMIN_TOKEN" \
-    --output json forecast --location London >"$out" 2>&1; then
+    --format json forecast --location London >"$out" 2>&1; then
     __fail "cli forecast :: command failed"
   fi
 

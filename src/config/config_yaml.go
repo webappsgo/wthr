@@ -118,6 +118,7 @@ func splitCanonicalLimitSection(server *yaml.Node) {
 func migrateLegacyServerSections(root *yaml.Node) bool {
 	changed := migrateLegacyClusterFields(root)
 	changed = migrateLegacyLimitAliases(root) || changed
+	changed = migrateLegacySMTPPaths(root) || changed
 	server, ok := mappingValue(root, "server")
 	conflictingAliases := conflictingLegacyAliases(root, server, ok)
 	for index := 0; ok && server.Kind == yaml.MappingNode && index+1 < len(server.Content); {
@@ -170,6 +171,53 @@ func migrateLegacyServerSections(root *yaml.Node) bool {
 	changed = migrateLegacyDNSProviderAliases(root) || changed
 	changed = migrateAuditFilenameKey(root) || changed
 	changed = migrateLegacySchedulerLogRotation(root) || changed
+	return changed
+}
+
+func migrateLegacySMTPPaths(root *yaml.Node) bool {
+	legacyEmailPaths := [][]string{
+		{"server", "email"},
+		{"server", "notifications", "email"},
+	}
+	legacySettings := []struct {
+		path []string
+		key  string
+	}{
+		{path: []string{"smtp", "host"}, key: "smtp_host"},
+		{path: []string{"smtp", "port"}, key: "smtp_port"},
+		{path: []string{"smtp", "username"}, key: "smtp_username"},
+		{path: []string{"smtp", "password"}, key: "smtp_password"},
+		{path: []string{"smtp", "tls"}, key: "smtp_tls"},
+		{path: []string{"from_name"}, key: "from_name"},
+		{path: []string{"from_email"}, key: "from_email"},
+	}
+	changed := false
+	for _, emailPath := range legacyEmailPaths {
+		for _, setting := range legacySettings {
+			legacyPath := append(append([]string(nil), emailPath...), setting.path...)
+			legacyValue := nodeAtPath(root, legacyPath)
+			if legacyValue == nil {
+				continue
+			}
+			canonicalPath := []string{"notify", "email", setting.key}
+			if nodeAtPath(root, canonicalPath) == nil {
+				if err := setNodePath(root, canonicalPath, cloneYAMLNode(legacyValue)); err != nil {
+					continue
+				}
+			}
+			removeNodePath(root, legacyPath)
+			changed = true
+		}
+		for _, emptyPath := range [][]string{
+			append(append([]string(nil), emailPath...), "smtp"),
+			emailPath,
+		} {
+			if node := nodeAtPath(root, emptyPath); node != nil && node.Kind == yaml.MappingNode && len(node.Content) == 0 {
+				removeNodePath(root, emptyPath)
+				changed = true
+			}
+		}
+	}
 	return changed
 }
 
@@ -490,7 +538,6 @@ func migrateLegacyCredentialPaths(root *yaml.Node) bool {
 		}
 	}
 	for _, path := range [][2]string{
-		{"notify.email.smtp.password", "notify.email.smtp_password"},
 		{"backup.encryption_password", "backup.encryption.password"},
 	} {
 		changed = renameLegacyConfigPath(root, path[0], path[1]) || changed

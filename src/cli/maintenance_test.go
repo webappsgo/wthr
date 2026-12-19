@@ -2,10 +2,10 @@
 package cli
 
 import (
-	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -499,17 +499,24 @@ func TestVerifySystem_AllPresent(t *testing.T) {
 	}
 }
 
-// TestAdminRecoverySetup_MissingDatabase covers the error path returned
-// before any database is opened or any stdin prompt is issued.
+// TestAdminRecoverySetup_MissingDatabase verifies first-run setup initializes
+// only the token hash when the database has not been created yet.
 func TestAdminRecoverySetup_MissingDatabase(t *testing.T) {
+	configDir := t.TempDir()
 	t.Setenv("DATA_DIR", t.TempDir())
-
-	err := adminRecoverySetup("")
-	if err == nil {
-		t.Fatal("adminRecoverySetup(\"\") with no users.db = nil, want error")
+	t.Setenv("CONFIG_DIR", configDir)
+	var setupErr error
+	output := captureStdout(t, func() {
+		setupErr = adminRecoverySetup("")
+	})
+	if setupErr != nil {
+		t.Fatalf("adminRecoverySetup() without a database = %v, want first-run initialization", setupErr)
 	}
-	if !strings.Contains(err.Error(), "users database not found") {
-		t.Errorf("error = %q, want substring %q", err.Error(), "users database not found")
+	if !util.SetupTokenExists(configDir) {
+		t.Fatal("first-run setup did not persist its token hash")
+	}
+	if strings.Contains(output, "Setup token (shown once):") {
+		t.Fatalf("non-TTY output disclosed the setup token: %q", output)
 	}
 }
 
@@ -518,6 +525,7 @@ func TestAdminRecoverySetup_MissingDatabase(t *testing.T) {
 // Per AI.md requirements, the actual credential creation happens via WebUI wizard.
 func TestAdminRecoverySetup_FirstRun(t *testing.T) {
 	dataDir := t.TempDir()
+	configDir := t.TempDir()
 	dbDir := filepath.Join(dataDir, "db")
 	if err := os.MkdirAll(dbDir, 0755); err != nil {
 		t.Fatalf("setup: %v", err)
@@ -527,6 +535,7 @@ func TestAdminRecoverySetup_FirstRun(t *testing.T) {
 	applySchema(t, filepath.Join(dbDir, "users.db"), database.UsersSchema)
 
 	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("CONFIG_DIR", configDir)
 
 	var err error
 	output := captureStdout(t, func() {
@@ -538,8 +547,11 @@ func TestAdminRecoverySetup_FirstRun(t *testing.T) {
 	if !strings.Contains(output, "First-run detected") {
 		t.Errorf("output = %q, want it to indicate first-run", output)
 	}
-	if !strings.Contains(output, "Setup token") {
-		t.Errorf("output = %q, want setup token displayed", output)
+	if strings.Contains(output, "Setup token (shown once):") {
+		t.Errorf("non-TTY output disclosed setup token: %q", output)
+	}
+	if !util.SetupTokenExists(configDir) {
+		t.Fatal("first-run setup did not persist a token hash")
 	}
 }
 
@@ -548,6 +560,7 @@ func TestAdminRecoverySetup_FirstRun(t *testing.T) {
 // Per AI.md requirements, the actual credential setup happens via WebUI wizard with the token.
 func TestAdminRecoverySetup_FirstRun_ShowsToken(t *testing.T) {
 	dataDir := t.TempDir()
+	configDir := t.TempDir()
 	dbDir := filepath.Join(dataDir, "db")
 	if err := os.MkdirAll(dbDir, 0755); err != nil {
 		t.Fatalf("setup: %v", err)
@@ -557,6 +570,7 @@ func TestAdminRecoverySetup_FirstRun_ShowsToken(t *testing.T) {
 	applySchema(t, filepath.Join(dbDir, "users.db"), database.UsersSchema)
 
 	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("CONFIG_DIR", configDir)
 
 	var err error
 	out := captureStdout(t, func() {
@@ -566,12 +580,15 @@ func TestAdminRecoverySetup_FirstRun_ShowsToken(t *testing.T) {
 		t.Fatalf("adminRecoverySetup(\"\") first-run error = %v, want nil", err)
 	}
 
-	// Verify token is shown
+	// Setup token disclosure is forbidden when stdout is not a TTY.
 	if !strings.Contains(out, "First-run detected") {
 		t.Errorf("output missing first-run indicator")
 	}
-	if !strings.Contains(out, "Setup token") {
-		t.Errorf("output missing setup token header")
+	if strings.Contains(out, "Setup token (shown once):") {
+		t.Errorf("non-TTY output disclosed setup token: %q", out)
+	}
+	if !util.SetupTokenExists(configDir) {
+		t.Fatal("first-run setup did not persist a token hash")
 	}
 
 	// Verify no admin account was created (setup only shows token; WebUI creates account)
@@ -590,45 +607,60 @@ func TestAdminRecoverySetup_FirstRun_ShowsToken(t *testing.T) {
 	}
 }
 
-// TestClearAdminCredentials proves the recovery reset removes every admin
-// account with its tokens, passkeys and sessions while leaving regular users
-// and their tokens untouched (AI.md requirements).
-func TestClearAdminCredentials(t *testing.T) {
-	dbDir := t.TempDir()
+// TestAdminRecoverySetupCredentialsPreservesAdmin verifies setup starts only
+// the scoped recovery flow and preserves existing admin and server state.
+func TestAdminRecoverySetupCredentialsPreservesAdmin(t *testing.T) {
+	dataDir := t.TempDir()
+	dbDir := filepath.Join(dataDir, "db")
+	if err := os.MkdirAll(dbDir, 0755); err != nil {
+		t.Fatalf("create database directory: %v", err)
+	}
 	usersPath := filepath.Join(dbDir, "users.db")
 	serverPath := filepath.Join(dbDir, "server.db")
 	applySchema(t, usersPath, database.UsersSchema)
 	applySchema(t, serverPath, database.ServerSchema)
+	configDir := t.TempDir()
+	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("CONFIG_DIR", configDir)
 
-	execFixture(t, usersPath, "INSERT INTO admins (id, username, email, password_hash) VALUES (1, 'root', 'root@example.com', 'hash')")
-	execFixture(t, usersPath, "INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4) VALUES ('admin', 1, 'default', 'adm-hash', 'adm_1234', '1234')")
-	execFixture(t, usersPath, "INSERT INTO passkeys (user_type, user_id, credential_id, public_key, name, rp_id, credential_json) VALUES ('admin', 1, 'cred-a', 'pk', 'key', 'example.com', '{}')")
+	execFixture(t, usersPath, "INSERT INTO admins (id, username, email, password_hash, is_super_admin, is_active) VALUES (1, 'root', 'root@example.com', 'hash', 1, 1)")
+	execFixture(t, usersPath, "INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4) VALUES ('admin', 1, 'profile', 'adm-hash', 'adm_1234', '1234')")
 	execFixture(t, usersPath, "INSERT INTO users (id, username, email, password_hash) VALUES (5, 'weather', 'w@example.com', 'hash')")
 	execFixture(t, usersPath, "INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4) VALUES ('user', 5, 'cli', 'usr-hash', 'usr_1234', '1234')")
 	execFixture(t, serverPath, "INSERT INTO admin_sessions (id, token_hash, admin_id, expires_at) VALUES ('s1', 'h1', 1, '2099-01-01 00:00:00')")
-
-	usersStore, err := openDatabase(usersPath)
-	if err != nil {
-		t.Fatalf("open users db: %v", err)
+	if err := util.SaveRecoverySetupToken(configDir, "previous-restore-token", "restore"); err != nil {
+		t.Fatalf("seed restore recovery marker: %v", err)
 	}
-	defer func() { _ = usersStore.Close() }()
 
-	if err := clearAdminCredentials(usersStore, serverPath); err != nil {
-		t.Fatalf("clearAdminCredentials: %v", err)
+	var recoveryErr error
+	output := captureStdout(t, func() {
+		withStdin(t, "credentials\nRECOVER CREDENTIALS\n", func() {
+			recoveryErr = adminRecoverySetupWithOptions("", true, true, os.Stdin)
+		})
+	})
+	if recoveryErr != nil {
+		t.Fatalf("adminRecoverySetupWithOptions() = %v", recoveryErr)
+	}
+	if !strings.Contains(output, "Setup token (shown once): ") {
+		t.Fatalf("recovery output did not disclose the token once: %q", output)
+	}
+	scope, err := util.SetupTokenRecoveryScope(configDir)
+	if err != nil || scope != "credentials" {
+		t.Fatalf("recovery scope = %q, %v; want credentials", scope, err)
+	}
+	replacedRestore, err := util.SetupTokenReplacedRestore(configDir)
+	if err != nil || !replacedRestore {
+		t.Fatalf("recovery replacement metadata = (%t, %v), want true", replacedRestore, err)
 	}
 
 	count := func(dbPath, query string) int {
-		store, err := openDatabase(dbPath)
+		verifyDB, err := sql.Open("sqlite", dbPath)
 		if err != nil {
 			t.Fatalf("open %s: %v", dbPath, err)
 		}
-		t.Cleanup(func() {
-			if err := store.Close(); err != nil {
-				t.Errorf("close verification database: %v", err)
-			}
-		})
+		defer func() { _ = verifyDB.Close() }()
 		var n int
-		if err := database.QueryRowContext(context.Background(), store, database.TimeoutSimpleSelect, query).Scan(&n); err != nil {
+		if err := verifyDB.QueryRow(query).Scan(&n); err != nil {
 			t.Fatalf("%s: %v", query, err)
 		}
 		return n
@@ -638,16 +670,108 @@ func TestClearAdminCredentials(t *testing.T) {
 		path, query string
 		want        int
 	}{
-		{usersPath, "SELECT COUNT(*) FROM admins", 0},
-		{usersPath, "SELECT COUNT(*) FROM tokens WHERE owner_type = 'admin'", 0},
-		{usersPath, "SELECT COUNT(*) FROM passkeys WHERE user_type = 'admin'", 0},
-		{serverPath, "SELECT COUNT(*) FROM admin_sessions", 0},
+		{usersPath, "SELECT COUNT(*) FROM admins WHERE id = 1 AND username = 'root' AND is_super_admin = 1 AND is_active = 1", 1},
+		{usersPath, "SELECT COUNT(*) FROM tokens WHERE owner_type = 'admin' AND owner_id = 1 AND name = 'profile' AND token_hash = 'adm-hash'", 1},
+		{serverPath, "SELECT COUNT(*) FROM admin_sessions WHERE admin_id = 1", 1},
 		{usersPath, "SELECT COUNT(*) FROM users", 1},
 		{usersPath, "SELECT COUNT(*) FROM tokens WHERE owner_type = 'user'", 1},
-		{serverPath, "SELECT COUNT(*) FROM audit_log WHERE action = 'maintenance.setup'", 1},
 	} {
 		if got := count(check.path, check.query); got != check.want {
 			t.Errorf("%s = %d, want %d", check.query, got, check.want)
 		}
+	}
+}
+
+func TestAdminRecoverySetupMFAResetsPrimaryFactorsAndAudits(t *testing.T) {
+	dataDir := t.TempDir()
+	dbDir := filepath.Join(dataDir, "db")
+	if err := os.MkdirAll(dbDir, 0700); err != nil {
+		t.Fatalf("create database directory: %v", err)
+	}
+	usersPath := filepath.Join(dbDir, "users.db")
+	serverPath := filepath.Join(dbDir, "server.db")
+	applySchema(t, usersPath, database.UsersSchema)
+	applySchema(t, serverPath, database.ServerSchema)
+	configDir := t.TempDir()
+	logDir := t.TempDir()
+	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("CONFIG_DIR", configDir)
+	execFixture(t, usersPath, "INSERT INTO admins (id, username, email, password_hash, is_super_admin, is_active) VALUES (1, 'root', 'root@example.test', 'hash', 1, 1), (2, 'operator', 'operator@example.test', 'hash', 0, 1)")
+	execFixture(t, usersPath, "INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4) VALUES ('admin', 1, 'profile', 'profile-hash', 'adm_test', 'test')")
+	execFixture(t, serverPath, "INSERT INTO admin_sessions (id, token_hash, admin_id, expires_at) VALUES ('primary-session', 'session-hash', 1, '2099-01-01 00:00:00')")
+	execFixture(t, usersPath, "INSERT INTO users (id, username, email, password_hash) VALUES (5, 'weather', 'weather@example.test', 'hash')")
+	for _, account := range []struct {
+		id       int
+		typeName string
+	}{
+		{1, "admin"}, {2, "admin"}, {5, "user"},
+	} {
+		execFixture(t, usersPath, "INSERT INTO totp_secrets (user_type, user_id, secret, state) VALUES (?, ?, 'sealed', 'active')", account.typeName, account.id)
+		accountID := strconv.Itoa(account.id)
+		execFixture(t, usersPath, "INSERT INTO passkeys (id, credential_id, user_type, user_id, name, public_key, rp_id, credential_json) VALUES (?, ?, ?, ?, 'key', 'public', 'example.test', '{}')", account.typeName+"-"+accountID, "credential-"+accountID, account.typeName, account.id)
+		execFixture(t, usersPath, "INSERT INTO recovery_keys (user_type, user_id, set_id, key_hash, state) VALUES (?, ?, 'set', ?, 'active')", account.typeName, account.id, "hash-"+accountID)
+		execFixture(t, usersPath, "INSERT INTO recovery_acknowledgements (id_hash, user_type, user_id, credential_kind, credential_id, set_id, expires_at) VALUES (?, ?, ?, 'totp', '1', 'set', 9999999999)", "ack-"+accountID, account.typeName, account.id)
+	}
+
+	var recoveryErr error
+	output := captureStdout(t, func() {
+		withStdin(t, "mfa\nRECOVER MFA\n", func() {
+			recoveryErr = adminRecoverySetupWithLogDir("", true, true, logDir, os.Stdin)
+		})
+	})
+	if recoveryErr != nil {
+		t.Fatalf("adminRecoverySetupWithLogDir() = %v", recoveryErr)
+	}
+	if strings.Contains(output, "Setup token (shown once):") {
+		t.Fatalf("MFA recovery unexpectedly issued a setup token: %q", output)
+	}
+
+	verifyDB, err := sql.Open("sqlite", usersPath)
+	if err != nil {
+		t.Fatalf("open users database: %v", err)
+	}
+	defer func() { _ = verifyDB.Close() }()
+	for _, table := range []string{"totp_secrets", "passkeys", "recovery_keys", "recovery_acknowledgements"} {
+		var primaryCount, otherCount int
+		if err := verifyDB.QueryRow("SELECT COUNT(*) FROM " + table + " WHERE user_type = 'admin' AND user_id = 1").Scan(&primaryCount); err != nil {
+			t.Fatalf("count primary %s: %v", table, err)
+		}
+		if err := verifyDB.QueryRow("SELECT COUNT(*) FROM " + table + " WHERE user_id <> 1").Scan(&otherCount); err != nil {
+			t.Fatalf("count other %s: %v", table, err)
+		}
+		if primaryCount != 0 || otherCount != 2 {
+			t.Errorf("%s rows after recovery: primary=%d other=%d, want 0 and 2", table, primaryCount, otherCount)
+		}
+	}
+	var passwordHash string
+	if err := verifyDB.QueryRow("SELECT password_hash FROM admins WHERE id = 1").Scan(&passwordHash); err != nil || passwordHash != "hash" {
+		t.Fatalf("primary password hash after MFA reset = %q, err=%v", passwordHash, err)
+	}
+	var tokenCount, sessionCount int
+	if err := verifyDB.QueryRow("SELECT COUNT(*) FROM tokens WHERE owner_type = 'admin' AND owner_id = 1 AND name = 'profile' AND token_hash = 'profile-hash'").Scan(&tokenCount); err != nil || tokenCount != 1 {
+		t.Fatalf("primary profile token count after MFA reset = %d, err=%v", tokenCount, err)
+	}
+	serverDB, err := sql.Open("sqlite", serverPath)
+	if err != nil {
+		t.Fatalf("open server database: %v", err)
+	}
+	defer func() { _ = serverDB.Close() }()
+	if err := serverDB.QueryRow("SELECT COUNT(*) FROM admin_sessions WHERE admin_id = 1").Scan(&sessionCount); err != nil || sessionCount != 1 {
+		t.Fatalf("primary session count after MFA reset = %d, err=%v", sessionCount, err)
+	}
+	auditFiles, err := os.ReadDir(logDir)
+	if err != nil {
+		t.Fatalf("list audit files: %v", err)
+	}
+	var auditData []byte
+	for _, file := range auditFiles {
+		data, err := os.ReadFile(filepath.Join(logDir, file.Name()))
+		if err != nil {
+			t.Fatalf("read audit file %q: %v", file.Name(), err)
+		}
+		auditData = append(auditData, data...)
+	}
+	if !strings.Contains(string(auditData), "admin.mfa_recovered") {
+		t.Fatalf("MFA recovery audit event missing: %s", auditData)
 	}
 }

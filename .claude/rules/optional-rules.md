@@ -17,6 +17,7 @@
 - Apply required invitation/registration, verification, session, deletion/export, and domain verification safeguards.
 - When PART 34 is active, registration modes are only `open` or `private`; admins may invite/create users but never set or view user passwords or private credentials.
 - User invites are single-use, expiring, hash-only tokens; invitees supply their own unique email/password, and invalid tokens disclose no state or token.
+- For PART 34 external identities, first-login account creation honors `auto_register` and always uses the username-confirmation flow; a role or external group never grants Server Admin access by itself.
 - Every project feature that proves domain ownership uses the `_verify.{domain}` TXT token and DNS lookup contract; do not add HTTP-file or email proof alternatives.
 
 ## KEY DECISIONS

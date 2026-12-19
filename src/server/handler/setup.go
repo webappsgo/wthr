@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -19,7 +20,9 @@ import (
 	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
+	"github.com/webappsgo/wthr/src/server/reqctx"
 	"github.com/webappsgo/wthr/src/server/route"
+	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -92,6 +95,26 @@ func (h *SetupHandler) VerifySetupTokenAtAdmin(w http.ResponseWriter, r *http.Re
 			"error": Translate(r, "errors.setup.invalid_setup_token")}))
 		return
 	}
+	scope, scopeErr := util.SetupTokenRecoveryScope(configDir)
+	if scopeErr != nil {
+		InternalError(w, r, Translate(r, "errors.setup.database_error"))
+		return
+	}
+	if scope == "restore" {
+		if err := util.DeleteSetupToken(configDir); err != nil {
+			InternalError(w, r, Translate(r, "errors.setup.database_error"))
+			return
+		}
+		if logger := setupAuditLogger(r); logger != nil {
+			_ = logger.LogSuccess("admin.restore_verified", "authentication", "system", "primary_admin", util.TrustedGetClientIP(r), nil)
+		}
+		http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+		return
+	}
+	if scope == "credentials" {
+		h.renderCredentialsRecovery(w, r, http.StatusOK, "", "")
+		return
+	}
 
 	// Render the first setup step in this response so its hidden field can carry
 	// the validated token without server-side or URL persistence.
@@ -128,7 +151,108 @@ func (h *SetupHandler) VerifySetupToken(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	writeJSON(w, http.StatusOK, route.SetupVerifyResponse{OK: true, Data: route.SetupVerifyData{Valid: true}})
+	scope, scopeErr := util.SetupTokenRecoveryScope(configDir)
+	if scopeErr != nil {
+		InternalError(w, r, Translate(r, "errors.setup.database_error"))
+		return
+	}
+	if scope == "restore" {
+		if err := util.DeleteSetupToken(configDir); err != nil {
+			InternalError(w, r, Translate(r, "errors.setup.database_error"))
+			return
+		}
+		if logger := setupAuditLogger(r); logger != nil {
+			_ = logger.LogSuccess("admin.restore_verified", "authentication", "system", "primary_admin", util.TrustedGetClientIP(r), nil)
+		}
+		http.Redirect(w, r, "/server/auth/login", http.StatusSeeOther)
+		return
+	}
+	writeJSON(w, http.StatusOK, route.SetupVerifyResponse{OK: true, Data: route.SetupVerifyData{Valid: true, Scope: scope}})
+}
+
+// RecoverPrimaryCredentials applies the credentials recovery contract to both
+// the browser form and the setup-token API.
+func (h *SetupHandler) RecoverPrimaryCredentials(w http.ResponseWriter, r *http.Request) {
+	if !requireSetupRequestToken(w, r) {
+		return
+	}
+	scope, err := util.SetupTokenRecoveryScope(paths.GetConfigDir())
+	if err != nil || scope != "credentials" {
+		RespondError(w, r, http.StatusConflict, "SETUP_STEP_ORDER", Translate(r, "errors.invalid_request"))
+		return
+	}
+	apiRequest := strings.HasPrefix(r.URL.Path, "/api/")
+	var password, confirm string
+	if apiRequest {
+		var input route.SetupRecoveryRequest
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil {
+			BadRequest(w, r, "Invalid recovery request")
+			return
+		}
+		password = input.Password
+	} else {
+		password = r.PostFormValue("password")
+		confirm = r.PostFormValue("confirm_password")
+	}
+	if !apiRequest && password != confirm {
+		h.renderCredentialsRecovery(w, r, http.StatusBadRequest, "Passwords do not match", "")
+		return
+	}
+	logger := setupAuditLogger(r)
+	createdLogger := false
+	if logger == nil {
+		logger, err = service.NewAuditLogger(paths.GetLogDir())
+		if err != nil {
+			InternalError(w, r, Translate(r, "errors.setup.database_error"))
+			return
+		}
+		createdLogger = true
+	}
+	if createdLogger {
+		defer logger.Close()
+	}
+	recovery := &service.SetupRecoveryService{UsersDB: database.GetUsersStore(), ServerDB: database.GetServerStore(), Audit: logger}
+	profileToken, err := recovery.RecoverPrimaryCredentials(r.Context(), paths.GetConfigDir(), password, util.TrustedGetClientIP(r))
+	if err != nil {
+		if errors.Is(err, service.ErrSetupRecoveryOrder) {
+			RespondError(w, r, http.StatusConflict, "SETUP_STEP_ORDER", Translate(r, "errors.invalid_request"))
+			return
+		}
+		if model.IsPasswordPolicyError(err) {
+			if apiRequest {
+				ValidationFailed(w, r, "Password does not meet the configured policy", map[string]interface{}{"field": "password"})
+			} else {
+				h.renderCredentialsRecovery(w, r, http.StatusBadRequest, "Password does not meet the configured policy", "")
+			}
+			return
+		}
+		InternalError(w, r, Translate(r, "errors.setup.database_error"))
+		return
+	}
+	if apiRequest {
+		writeJSON(w, http.StatusOK, route.SetupRecoveryResponse{OK: true, Data: route.SetupRecoveryData{Token: profileToken}})
+		return
+	}
+	h.renderCredentialsRecovery(w, r, http.StatusOK, "", profileToken)
+}
+
+func setupAuditLogger(r *http.Request) *service.AuditLogger {
+	value, _ := reqctx.GetValue(r.Context(), "auditLogger")
+	logger, _ := value.(*service.AuditLogger)
+	return logger
+}
+
+func (h *SetupHandler) renderCredentialsRecovery(w http.ResponseWriter, r *http.Request, status int, errorMessage, profileToken string) {
+	adminPath := setupAdminBasePath()
+	middleware.RenderHTML(w, r, status, "page/setup_recovery.tmpl", PublicTemplateData(r, map[string]interface{}{
+		"Title":        "Administrator credential recovery",
+		"SetupToken":   setupRequestToken(r),
+		"AdminPath":    adminPath,
+		"Error":        errorMessage,
+		"ProfileToken": profileToken,
+	}))
 }
 
 func validateSetupRequestToken(r *http.Request) error {

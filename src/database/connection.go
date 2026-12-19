@@ -160,6 +160,14 @@ func initializeRemoteSchema(db *sql.DB, driver string) error {
 			return err
 		}
 		if schema.name == "users" {
+			if err := migrateAdminExternalIdentityIndex(db, driver, "usr_admins"); err != nil {
+				return fmt.Errorf("migrate remote external admin identity index: %w", err)
+			}
+			if err := migrateUserExternalIdentityIndex(db, driver, "usr_users"); err != nil {
+				return fmt.Errorf("migrate remote external user identity index: %w", err)
+			}
+		}
+		if schema.name == "users" {
 			if err := migrateRemoteNullablePasswordHash(db, driver); err != nil {
 				return fmt.Errorf("migrate nullable user password hash: %w", err)
 			}

@@ -1037,6 +1037,14 @@ func initUsersDB(path string) (*Store, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to apply users schema updates: %w", err)
 	}
+	if err := migrateAdminExternalIdentityIndex(db, "sqlite", "admins"); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate external admin identity index: %w", err)
+	}
+	if err := migrateUserExternalIdentityIndex(db, "sqlite", "users"); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate external user identity index: %w", err)
+	}
 	if err := migrateLegacyInvites(db); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to migrate legacy invites: %w", err)

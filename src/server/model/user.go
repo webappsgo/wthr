@@ -201,6 +201,31 @@ func (m *UserModel) getDB() *database.Store {
 	return database.GetUsersStore()
 }
 
+func (m *UserModel) HasDuplicateExternalIdentity(source, externalID string) (bool, error) {
+	if strings.TrimSpace(source) == "" || strings.TrimSpace(externalID) == "" {
+		return false, nil
+	}
+	var count int
+	if err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect,
+		`SELECT COUNT(*) FROM users WHERE source=? AND external_id=?`, source, externalID).Scan(&count); err != nil {
+		return false, fmt.Errorf("check external user identity uniqueness: %w", err)
+	}
+	return count > 1, nil
+}
+
+func (m *UserModel) HasDuplicateLDAPIdentity(provider, externalID string) (bool, error) {
+	duplicate, err := m.HasDuplicateExternalIdentity("ldap:"+provider, externalID)
+	if err != nil || duplicate {
+		return duplicate, err
+	}
+	var count int
+	if err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect,
+		`SELECT COUNT(*) FROM user_ldap_mappings WHERE ldap_server=? AND ldap_uid=?`, provider, externalID).Scan(&count); err != nil {
+		return false, fmt.Errorf("check LDAP user identity uniqueness: %w", err)
+	}
+	return count > 1, nil
+}
+
 // CreateUserAccount creates a new user account
 // Per AI.md requirements: Uses Argon2id for password hashing
 func (m *UserModel) CreateUserAccount(username, email, password string, role ...string) (*User, error) {

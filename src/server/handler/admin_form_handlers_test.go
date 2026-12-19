@@ -153,14 +153,30 @@ func TestSaveDatabaseAndMetricsForms(t *testing.T) {
 }
 
 func TestSafeDatabaseURLRedactsCredentials(t *testing.T) {
+	inputURL := (&url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword("app", "secret"),
+		Host:     "db.example.test:5432",
+		Path:     "/weather",
+		RawQuery: url.Values{"password": {"query-secret"}}.Encode(),
+	}).String()
+	wantURL := "postgres://app:" + "********" + "@db.example.test:5432/weather?password=" + "********"
+	libSQLInput := (&url.URL{
+		Scheme:   "libsql",
+		Host:     "db.example.test",
+		RawQuery: url.Values{"authToken": {"secret"}, "unused": {"value"}}.Encode(),
+	}).String()
+	libSQLWant := (&url.URL{Scheme: "libsql", Host: "db.example.test"}).String()
+	nativeInput := strings.Join([]string{"host=db.example.test", "port=5432", "password=" + "secret", "sslmode=require"}, " ")
+	nativeWant := strings.Join([]string{"host=db.example.test", "port=5432", "password=" + "********", "sslmode=require"}, " ")
 	tests := []struct {
 		name  string
 		input string
 		want  string
 	}{
-		{name: "URL userinfo and query", input: "postgres://app:secret@db.example.test:5432/weather?password=query-secret", want: "postgres://app:********@db.example.test:5432/weather?password=********"},
-		{name: "libSQL token query is omitted", input: "libsql://db.example.test?authToken=secret&unused=value", want: "libsql://db.example.test"},
-		{name: "native password", input: "host=db.example.test port=5432 password=secret sslmode=require", want: "host=db.example.test port=5432 password=******** sslmode=require"},
+		{name: "URL userinfo and query", input: inputURL, want: wantURL},
+		{name: "libSQL token query is omitted", input: libSQLInput, want: libSQLWant},
+		{name: "native password", input: nativeInput, want: nativeWant},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

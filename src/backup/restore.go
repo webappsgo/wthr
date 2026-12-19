@@ -378,7 +378,7 @@ func (s *BackupService) Restore(opts RestoreOptions) error {
 	if err != nil {
 		return fmt.Errorf("failed to generate setup token: %w", err)
 	}
-	if err := util.SaveSetupToken(opts.ConfigDir, setupToken); err != nil {
+	if err := util.SaveRecoverySetupToken(opts.ConfigDir, setupToken, "restore"); err != nil {
 		return fmt.Errorf("failed to save setup token: %w", err)
 	}
 

@@ -265,7 +265,7 @@ func (s *SMTPService) LoadConfig() error {
 		tlsMode = "auto"
 	}
 	if !validSMTPMode(tlsMode) {
-		return fmt.Errorf("invalid smtp.tls mode %q", tlsMode)
+		return fmt.Errorf("invalid notify.email.smtp_tls mode %q", tlsMode)
 	}
 	if fromName == "" {
 		fromName = translate("app.name", "Weather")
@@ -708,15 +708,15 @@ func smtpSettingPaths(key string) (string, string) {
 		return "notify.email.smtp_username", ""
 	case "notify.email.smtp_username":
 		return key, ""
-	case "smtp.tls", "smtp.encryption":
+	case "smtp.tls":
 		return "notify.email.smtp_tls", ""
 	case "notify.email.smtp_tls":
 		return key, ""
-	case "from.email", "smtp.from_address":
+	case "from.email":
 		return "notify.email.from_email", ""
 	case "notify.email.from_email":
 		return key, ""
-	case "from.name", "smtp.from_name":
+	case "from.name":
 		return "notify.email.from_name", ""
 	case "notify.email.from_name":
 		return key, ""

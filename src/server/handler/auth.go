@@ -259,6 +259,16 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			respondWithError(w, r, http.StatusUnauthorized, "Invalid credentials")
 			return
 		}
+		recoveryPending, recoveryErr := middleware.PrimaryAdminRecoveryPending(database.GetUsersStore(), primaryAdmin.ID)
+		if recoveryErr != nil {
+			respondWithError(w, r, http.StatusServiceUnavailable, "Invalid credentials")
+			return
+		}
+		if recoveryPending {
+			recordLoginFailure(r, "server_token")
+			respondWithError(w, r, http.StatusUnauthorized, "Invalid credentials")
+			return
+		}
 		cfg := config.GetGlobalConfig()
 		if cfg == nil {
 			respondWithError(w, r, http.StatusServiceUnavailable, "Invalid credentials")
@@ -350,6 +360,16 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	admin, adminErr := adminModel.VerifyCredentials(req.Identifier, req.Password)
 
 	if adminErr == nil && admin != nil {
+		recoveryPending, recoveryErr := middleware.PrimaryAdminRecoveryPending(database.GetUsersStore(), admin.ID)
+		if recoveryErr != nil {
+			respondWithError(w, r, http.StatusServiceUnavailable, "Invalid credentials")
+			return
+		}
+		if recoveryPending {
+			recordLoginFailure(r, req.Identifier)
+			respondWithError(w, r, http.StatusUnauthorized, "Invalid credentials")
+			return
+		}
 		// Admin password verified. If the admin has registered passkeys,
 		// hold them in a pending state and require a passkey challenge
 		// before issuing the admin_session cookie. Per AI.md requirements line

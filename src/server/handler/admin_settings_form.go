@@ -137,7 +137,7 @@ func localizeServerSettings(r *http.Request, sections []settingsFormSection) {
 	}
 }
 
-// humanizeSettingKey turns "smtp.from_address" into "From address".
+// humanizeSettingKey formats a flattened configuration key for display.
 func humanizeSettingKey(key string) string {
 	name := key
 	if idx := strings.Index(key, "."); idx >= 0 {

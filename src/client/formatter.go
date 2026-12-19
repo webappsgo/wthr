@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -75,6 +76,65 @@ func (f *Formatter) FormatMoon(data map[string]interface{}) string {
 // FormatJSON formats data as JSON (public method)
 func (f *Formatter) FormatJSON(data interface{}) string {
 	return f.formatJSON(data)
+}
+
+// FormatGeneric formats arbitrary API response data using the selected output mode.
+func (f *Formatter) FormatGeneric(data any) string {
+	switch f.Format {
+	case "json":
+		return f.formatJSON(data)
+	case "plain":
+		var builder strings.Builder
+		writePlainValue(&builder, "", data)
+		return strings.TrimSuffix(builder.String(), "\n")
+	default:
+		object, ok := data.(map[string]any)
+		if !ok {
+			return f.formatJSON(data)
+		}
+		keys := make([]string, 0, len(object))
+		for key := range object {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		var builder strings.Builder
+		for _, key := range keys {
+			value, err := json.Marshal(object[key])
+			if err != nil {
+				continue
+			}
+			fmt.Fprintf(&builder, "%-24s %s\n", key, value)
+		}
+		return builder.String()
+	}
+}
+
+func writePlainValue(builder *strings.Builder, prefix string, value any) {
+	switch typed := value.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(typed))
+		for key := range typed {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			name := key
+			if prefix != "" {
+				name = prefix + "." + key
+			}
+			writePlainValue(builder, name, typed[key])
+		}
+	case []any:
+		for index, item := range typed {
+			writePlainValue(builder, fmt.Sprintf("%s[%d]", prefix, index), item)
+		}
+	default:
+		if prefix == "" {
+			fmt.Fprintf(builder, "%v\n", typed)
+		} else {
+			fmt.Fprintf(builder, "%s: %v\n", prefix, typed)
+		}
+	}
 }
 
 // formatJSON formats data as JSON (internal)

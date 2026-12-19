@@ -1107,7 +1107,7 @@ func TestRequiresEmailVerification(t *testing.T) {
 		t.Setenv("SMTP_FROM_ADDRESS", "")
 		serverDB := newTestServerDB(t)
 		setGlobalTestDualDB(t, serverDB, nil)
-		seedServerConfigRow(t, serverDB, "smtp.from_address", "noreply@example.com", "string")
+		seedServerConfigRow(t, serverDB, "notify.email.from_email", "noreply@example.com", "string")
 		config.SetGlobalConfig(&config.AppConfig{
 			Users: config.UsersConfig{
 				Enabled: true,
@@ -1122,7 +1122,7 @@ func TestRequiresEmailVerification(t *testing.T) {
 		// AI.md requirements enables email only for a configured AND working
 		// server, so a config pointing at an unroutable TEST-NET-1 address
 		// must still leave verification skipped.
-		replaceServerConfigRow(t, serverDB, "smtp.host", "192.0.2.1")
+		replaceServerConfigRow(t, serverDB, "notify.email.smtp_host", "192.0.2.1")
 		if requiresEmailVerification() {
 			t.Fatal("requiresEmailVerification() = true with an unreachable SMTP host, want false " +
 				"(AI.md requirements: only a working SMTP server enables email)")
@@ -1142,8 +1142,8 @@ func TestRequiresEmailVerification(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SplitHostPort: %v", err)
 		}
-		replaceServerConfigRow(t, serverDB, "smtp.host", "127.0.0.1")
-		seedServerConfigRow(t, serverDB, "smtp.port", port, "string")
+		replaceServerConfigRow(t, serverDB, "notify.email.smtp_host", "127.0.0.1")
+		seedServerConfigRow(t, serverDB, "notify.email.smtp_port", port, "string")
 		if err := service.SharedSMTPService(database.GetServerStore()).VerifyConfiguredConnection(); err != nil {
 			t.Fatalf("VerifyConfiguredConnection: %v", err)
 		}
@@ -1208,9 +1208,9 @@ func configureWorkingSMTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("split test SMTP address: %v", err)
 	}
-	seedServerConfigRow(t, database.GetServerDB(), "smtp.host", "127.0.0.1", "string")
-	seedServerConfigRow(t, database.GetServerDB(), "smtp.port", port, "string")
-	seedServerConfigRow(t, database.GetServerDB(), "smtp.from_address", "noreply@example.test", "string")
+	seedServerConfigRow(t, database.GetServerDB(), "notify.email.smtp_host", "127.0.0.1", "string")
+	seedServerConfigRow(t, database.GetServerDB(), "notify.email.smtp_port", port, "string")
+	seedServerConfigRow(t, database.GetServerDB(), "notify.email.from_email", "noreply@example.test", "string")
 	if err := service.SharedSMTPService(database.GetServerStore()).VerifyConfiguredConnection(); err != nil {
 		t.Fatalf("verify test SMTP configuration: %v", err)
 	}

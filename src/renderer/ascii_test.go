@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mattn/go-runewidth"
 	utils "github.com/webappsgo/wthr/src/util"
 )
 
@@ -95,7 +96,7 @@ func TestStripAnsiCodes(t *testing.T) {
 }
 
 // TestPadToWidth verifies padding accounts for ANSI codes (using visible
-// length, not byte length) and handles the negative-padding edge case
+// terminal display width, not byte length) and handles negative padding
 // where text is already longer than the target width.
 func TestPadToWidth(t *testing.T) {
 	t.Run("plain_text_padded", func(t *testing.T) {
@@ -110,8 +111,8 @@ func TestPadToWidth(t *testing.T) {
 		colored := colorizeWithFlag("ab", "#ff0000", false, false)
 		got := padToWidth(colored, 5)
 		visible := stripAnsiCodes(got)
-		if len(visible) != 5 {
-			t.Errorf("padToWidth() visible length = %d, want 5 (got %q)", len(visible), got)
+		if width := runewidth.StringWidth(visible); width != 5 {
+			t.Errorf("padToWidth() terminal width = %d, want 5 (got %q)", width, got)
 		}
 	})
 
@@ -119,6 +120,13 @@ func TestPadToWidth(t *testing.T) {
 		got := padToWidth("abcdefgh", 3)
 		if got != "abcdefgh" {
 			t.Errorf("padToWidth() = %q, want unchanged text with no padding", got)
+		}
+	})
+
+	t.Run("unicode_text_padded_by_terminal_width", func(t *testing.T) {
+		got := padToWidth("+41(43) °F", 30)
+		if width := runewidth.StringWidth(stripAnsiCodes(got)); width != 30 {
+			t.Errorf("padToWidth() terminal width = %d, want 30 (%q)", width, got)
 		}
 	})
 }
@@ -172,6 +180,63 @@ func TestCenterInWidth(t *testing.T) {
 			t.Errorf("centerInWidth() truncated visible text = %q, want %q", visible, "abcd")
 		}
 	})
+
+	t.Run("unicode_text_is_not_split_by_byte", func(t *testing.T) {
+		got := centerInWidth("☀️ sunny", 3)
+		if width := runewidth.StringWidth(stripAnsiCodes(got)); width != 3 {
+			t.Errorf("centerInWidth() terminal width = %d, want 3 (%q)", width, got)
+		}
+		if strings.ContainsRune(got, '\uFFFD') {
+			t.Errorf("centerInWidth() produced a replacement rune while truncating: %q", got)
+		}
+	})
+}
+
+func TestRenderForecastTable_UnicodeColumnsStayAligned(t *testing.T) {
+	r := NewASCIIRenderer()
+	forecast := []utils.ForecastData{{
+		Date:          "2026-12-18",
+		TempMax:       7,
+		TempMin:       2,
+		Condition:     "Clear",
+		WindSpeed:     4,
+		WindDirection: 180,
+	}}
+	lines := r.renderForecastTable(forecast, utils.RenderParams{Units: "imperial", NoColors: true})
+	wantSeparators := []int{0, 31, 62, 93, 124}
+	for _, line := range lines {
+		if line == "" || strings.Contains(line, "Fri 18 Dec") {
+			continue
+		}
+		plain := stripAnsiCodes(line)
+		if strings.Contains(plain, " | ") {
+			t.Errorf("forecast data uses a pipe that resembles a table border (%q)", plain)
+		}
+		if width := runewidth.StringWidth(plain); width != 125 {
+			t.Errorf("forecast line terminal width = %d, want 125 (%q)", width, plain)
+		}
+		if !strings.ContainsRune(plain, '│') {
+			continue
+		}
+		var separators []int
+		column := 0
+		for _, char := range plain {
+			if char == '│' {
+				separators = append(separators, column)
+			}
+			column += runewidth.RuneWidth(char)
+		}
+		if len(separators) != len(wantSeparators) {
+			t.Errorf("forecast line has separators at %v, want %v (%q)", separators, wantSeparators, plain)
+			continue
+		}
+		for index := range wantSeparators {
+			if separators[index] != wantSeparators[index] {
+				t.Errorf("forecast separators = %v, want %v (%q)", separators, wantSeparators, plain)
+				break
+			}
+		}
+	}
 }
 
 // TestGetWindArrow covers all 8 compass points and wraparound at 360.

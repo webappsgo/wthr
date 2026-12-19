@@ -7,7 +7,23 @@ type SetupVerifyResponse struct {
 }
 
 type SetupVerifyData struct {
-	Valid bool `json:"valid"`
+	Valid bool   `json:"valid"`
+	Scope string `json:"scope,omitempty"`
+}
+
+// SetupRecoveryRequest supplies the new primary-admin password.
+type SetupRecoveryRequest struct {
+	Password string `json:"password"`
+}
+
+// SetupRecoveryResponse discloses the replacement profile token once.
+type SetupRecoveryResponse struct {
+	OK   bool              `json:"ok"`
+	Data SetupRecoveryData `json:"data"`
+}
+
+type SetupRecoveryData struct {
+	Token string `json:"token"`
 }
 
 // SetupStatusResponse reports durable setup progress for every required step.

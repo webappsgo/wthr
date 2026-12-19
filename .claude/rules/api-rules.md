@@ -21,6 +21,7 @@
 - Keep API schemas, GraphQL, Swagger, docs, examples, and routes in IDEA.md synchronized.
 - Give operations unique IDs and explicit request/response/error contracts; disabled conditional routes are absent from both mounting and served schemas.
 - Preserve method, path, auth class, media type, status, and required cache/security headers across route metadata and handlers.
+- Derive CORS preflight methods from the methods registered for that exact path plus `OPTIONS`; `HEAD` follows registered `GET`, and unmatched paths return `404` without CORS headers.
 - Use one passkey route pair for admins and users; resolve the owner from the stored credential. Browser verification sets that account's session cookie, while API verification returns `data.token` and no cookie.
 - Rate-limit both passkey route pairs, require CSRF on browser routes only, and verify the same single-use challenge in both transports.
 - Apply the route's typed response allow-list recursively at the API output boundary; preserve only declared response fields and fail closed on malformed JSON.

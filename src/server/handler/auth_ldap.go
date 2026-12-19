@@ -50,6 +50,7 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	provider := chi.URLParam(r, "provider")
 	usersDB := database.GetUsersStore()
 	var candidateUserID int64
+	var demotedUserID int64
 	if err := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT id FROM users WHERE username=?`, req.Username).Scan(&candidateUserID); err == nil {
 		locked, lockErr := models.AccountLocked(usersDB, models.OwnerTypeUser, candidateUserID, time.Now())
 		if lockErr != nil {
@@ -84,20 +85,42 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		email, displayName, externalID = identity.Email, identity.DisplayName, identity.ExternalID
 	}
 	if provider != "" {
+		if err == nil && !models.ValidExternalIdentityID(externalID) {
+			Unauthorized(w, r, Translate(r, "errors.auth.ldap.invalid_credentials"))
+			return
+		}
+		if err == nil {
+			duplicateIdentity, identityErr := (&models.AdminModel{Store: usersDB}).HasDuplicateExternalIdentity("ldap:"+provider, externalID)
+			if identityErr != nil {
+				InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
+				return
+			}
+			if duplicateIdentity {
+				Unauthorized(w, r, Translate(r, "errors.auth.ldap.invalid_credentials"))
+				return
+			}
+		}
 		if samlGroupMatch(identity.Groups, providerConfig.AdminGroups) {
 			if h.OIDC == nil || !h.OIDC.handleLDAPAdminIdentity(w, r, provider, providerConfig, identity) {
 				Unauthorized(w, r, Translate(r, "errors.auth.ldap.invalid_credentials"))
 			}
 			return
 		}
-		var mappedAdmin int64
-		mapErr := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT admin_id FROM admin_external_mappings WHERE provider_type='ldap' AND provider_name=? AND external_id=?`, provider, externalID).Scan(&mappedAdmin)
-		if mapErr == nil {
-			Unauthorized(w, r, Translate(r, "errors.auth.ldap.invalid_credentials"))
+		transition, transitionErr := service.DemoteExternalAdmin(r.Context(), usersDB, database.GetServerStore(), "ldap:"+provider, externalID, provider, util.TrustedGetClientIP(r), r.UserAgent())
+		if transitionErr != nil {
+			InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
 			return
 		}
-		if mapErr != sql.ErrNoRows {
+		if transition.AdminFound {
+			demotedUserID = transition.UserID
+		}
+		duplicateUserIdentity, userIdentityErr := (&models.UserModel{Store: usersDB}).HasDuplicateLDAPIdentity(provider, externalID)
+		if userIdentityErr != nil {
 			InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
+			return
+		}
+		if duplicateUserIdentity {
+			Unauthorized(w, r, Translate(r, "errors.auth.ldap.invalid_credentials"))
 			return
 		}
 	}
@@ -129,11 +152,19 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			req.Username,
 		).Scan(&userID)
 	} else {
-		err = database.QueryRowContext(context.Background(), usersDB, database.TimeoutSimpleSelect, `
+		if demotedUserID > 0 {
+			userID = demotedUserID
+			err = database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT id FROM users WHERE id=?`, userID).Scan(&userID)
+		} else {
+			err = database.QueryRowContext(context.Background(), usersDB, database.TimeoutSimpleSelect, `
 			SELECT u.id FROM users u
 			JOIN user_ldap_mappings m ON m.user_id = u.id
 			WHERE m.ldap_server = ? AND m.ldap_uid = ? AND u.is_active = 1 AND u.is_banned = 0
 		`, provider, externalID).Scan(&userID)
+			if err == sql.ErrNoRows {
+				err = database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT id FROM users WHERE source=? AND external_id=?`, "ldap:"+provider, externalID).Scan(&userID)
+			}
+		}
 	}
 
 	if err == sql.ErrNoRows {
@@ -146,6 +177,12 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			candidate := email
 			if candidate == "" {
 				candidate = req.Username
+			}
+			if demotedUserID == 0 {
+				var adminUsername string
+				if database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT username FROM admins WHERE source=? AND external_id=?`, "ldap:"+provider, externalID).Scan(&adminUsername) == nil {
+					candidate = adminUsername
+				}
 			}
 			pendingToken, tokenErr := models.GenerateSecureToken(32)
 			if tokenErr != nil {
@@ -230,10 +267,21 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
 		return
 	}
+	var active, banned bool
+	if err := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT is_active,is_banned FROM users WHERE id=?`, userID).Scan(&active, &banned); err != nil || !active || banned {
+		Unauthorized(w, r, Translate(r, "errors.auth.ldap.invalid_credentials"))
+		return
+	}
 	if provider != "" {
 		groupsJSON, _ := json.Marshal(identity.Groups)
 		now := dbtime.FormatSQLTimestamp(time.Now())
 		if _, syncErr := database.ExecContext(r.Context(), usersDB, database.TimeoutWrite, `UPDATE user_ldap_mappings SET groups=?,updated_at=?,last_sync_at=? WHERE user_id=? AND ldap_server=? AND ldap_uid=?`, string(groupsJSON), now, now, userID, provider, externalID); syncErr != nil {
+			InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
+			return
+		}
+		if _, syncErr := database.ExecContext(r.Context(), usersDB, database.TimeoutWrite,
+			`UPDATE users SET source=?,external_id=?,groups=?,last_sync=?,updated_at=? WHERE id=?`,
+			"ldap:"+provider, externalID, string(groupsJSON), now, now, userID); syncErr != nil {
 			InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
 			return
 		}

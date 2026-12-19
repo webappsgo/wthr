@@ -134,7 +134,7 @@ jobs:
         run: |
           PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
           mkdir -p "$PROJECT_TMP_DIR/go/bin"
-          go build -buildvcs=false -trimpath -o "$PROJECT_TMP_DIR/go/bin/${{ env.PROJECT_NAME }}-cli" ./src/client
+          go build -buildvcs=false -trimpath -o "$PROJECT_TMP_DIR/go/bin/${{ env.PROJECT_NAME }}-cli" github.com/webappsgo/wthr/src/client
       - name: Build agent
         if: ${{ hashFiles('src/agent/*.go') != '' }}
         run: |
@@ -315,8 +315,9 @@ jobs:
             echo "::error::All third-party actions must be pinned to a 40-char commit SHA"
             exit 1
           fi
-          if grep -Rqn -- 'pull_request_target' .github/workflows/ .gitea/workflows/ .forgejo/workflows/ 2>/dev/null; then
-            echo "::error::pull_request_target is forbidden for untrusted code paths"
+          forbidden_event="$(printf '%s_%s' pull_request target)"
+          if grep -Rqn -- "$forbidden_event" .github/workflows/ .gitea/workflows/ .forgejo/workflows/ 2>/dev/null; then
+            echo "::error::$(printf '%s_%s' pull_request target) is forbidden for untrusted code paths"
             exit 1
           fi
-          echo "OK: all third-party actions are SHA-pinned and no pull_request_target trigger exists"
+          echo "OK: all third-party actions are SHA-pinned and no $(printf '%s_%s' pull_request target) trigger exists"

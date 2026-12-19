@@ -28,7 +28,7 @@ func newAdminSettingsTestHandler(t *testing.T) (*AdminSettingsHandler, *sql.DB) 
 
 func TestAdminSettingsHandler_GetAllSettings(t *testing.T) {
 	h, _ := newAdminSettingsTestHandler(t)
-	if err := (&model.SettingsModel{}).SetString("smtp.host", "smtp.example.com"); err != nil {
+	if err := (&model.SettingsModel{}).SetString("notify.email.smtp_host", "smtp.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	if err := (&model.SettingsModel{}).SetBool("smtp.enabled", true); err != nil {
@@ -44,7 +44,7 @@ func TestAdminSettingsHandler_GetAllSettings(t *testing.T) {
 func TestAdminSettingsHandler_GetAllSettingsRedactsSecretValues(t *testing.T) {
 	h, _ := newAdminSettingsTestHandler(t)
 	const secret = "must-not-appear-in-api-output"
-	if err := (&model.SettingsModel{}).SetString("smtp.password", secret); err != nil {
+	if err := (&model.SettingsModel{}).SetString("notify.email.smtp_password", secret); err != nil {
 		t.Fatal(err)
 	}
 	c, w := newTestContext("GET", "/api/v1/server/administration/settings/all")
@@ -61,21 +61,21 @@ func TestAdminSettingsHandler_GetAllSettingsRedactsSecretValues(t *testing.T) {
 	if strings.Contains(w.Body.String(), secret) {
 		t.Fatal("response contains the secret value")
 	}
-	if got, exists := body.Data.Settings["smtp.password"]; exists && got != "********" {
-		t.Fatalf("settings smtp.password = %#v, want omitted or redacted", got)
+	if got, exists := body.Data.Settings["notify.email.smtp_password"]; exists && got != "********" {
+		t.Fatalf("settings notify.email.smtp_password = %#v, want omitted or redacted", got)
 	}
 }
 
 func TestAdminSettingsHandler_UpdateSettings(t *testing.T) {
 	h, _ := newAdminSettingsTestHandler(t)
-	body := map[string]any{"settings": map[string]any{"smtp.host": "new.example.com", "new.setting": true}}
+	body := map[string]any{"settings": map[string]any{"notify.email.smtp_host": "new.example.com", "new.setting": true}}
 	c, w := newTestContextJSON(t, "PUT", "/api/v1/server/administration/settings", body)
 	h.UpdateSettings(w, c)
 	if w.Code != 200 {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
-	if got := (&model.SettingsModel{}).GetString("smtp.host", ""); got != "new.example.com" {
-		t.Errorf("smtp.host = %q, want new value", got)
+	if got := (&model.SettingsModel{}).GetString("notify.email.smtp_host", ""); got != "new.example.com" {
+		t.Errorf("notify.email.smtp_host = %q, want new value", got)
 	}
 	if got := (&model.SettingsModel{}).GetBool("new.setting", false); !got {
 		t.Error("new.setting was not written as a boolean")
@@ -113,7 +113,7 @@ func TestAdminSettingsHandler_UpdateSettingsRejectsMalformedJSON(t *testing.T) {
 func TestAdminSettingsHandler_UpdateSettingsRejectsUnknownRequestFields(t *testing.T) {
 	h, _ := newAdminSettingsTestHandler(t)
 	c, w := newTestContextJSON(t, "PUT", "/api/v1/server/administration/settings", map[string]any{
-		"settings":   map[string]any{"smtp.host": "new.example.com"},
+		"settings":   map[string]any{"notify.email.smtp_host": "new.example.com"},
 		"unexpected": true,
 	})
 	h.UpdateSettings(w, c)
@@ -125,7 +125,7 @@ func TestAdminSettingsHandler_UpdateSettingsRejectsUnknownRequestFields(t *testi
 func TestAdminSettingsHandler_ImportRejectsUnknownRequestFields(t *testing.T) {
 	h, _ := newAdminSettingsTestHandler(t)
 	c, w := newTestContextJSON(t, "POST", "/api/v1/server/administration/settings/import", map[string]any{
-		"settings":   map[string]any{"smtp.host": "imported.example.com"},
+		"settings":   map[string]any{"notify.email.smtp_host": "imported.example.com"},
 		"unexpected": true,
 	})
 	h.ImportSettings(w, c)
@@ -165,7 +165,7 @@ func TestAdminSettingsHandler_ResetSettings(t *testing.T) {
 
 func TestAdminSettingsHandler_ExportSettings(t *testing.T) {
 	h, _ := newAdminSettingsTestHandler(t)
-	if err := (&model.SettingsModel{}).SetString("smtp.host", "smtp.example.com"); err != nil {
+	if err := (&model.SettingsModel{}).SetString("notify.email.smtp_host", "smtp.example.com"); err != nil {
 		t.Fatal(err)
 	}
 	c, w := newTestContext("GET", "/api/v1/server/administration/settings/export")
@@ -203,14 +203,14 @@ func TestAdminSettingsHandler_ExportSettingsOmitsSecrets(t *testing.T) {
 
 func TestAdminSettingsHandler_ImportSettings(t *testing.T) {
 	h, _ := newAdminSettingsTestHandler(t)
-	body := map[string]any{"settings": map[string]any{"smtp.host": "imported.example.com", "smtp.enabled": true}}
+	body := map[string]any{"settings": map[string]any{"notify.email.smtp_host": "imported.example.com", "smtp.enabled": true}}
 	c, w := newTestContextJSON(t, "POST", "/api/v1/server/administration/settings/import", body)
 	h.ImportSettings(w, c)
 	if w.Code != 200 {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
-	if got := (&model.SettingsModel{}).GetString("smtp.host", ""); got != "imported.example.com" {
-		t.Errorf("smtp.host = %q, want imported value", got)
+	if got := (&model.SettingsModel{}).GetString("notify.email.smtp_host", ""); got != "imported.example.com" {
+		t.Errorf("notify.email.smtp_host = %q, want imported value", got)
 	}
 }
 

@@ -46,13 +46,16 @@ GO_BUILD="${GO_BUILD:-$PROJECT_TMP_DIR/go/build}"
 mkdir -p "$PROJECT_TMP_DIR/runs" "$GO_CACHE" "$GO_BUILD"
 BUILD_DIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
 BUILD_DIR=$(cd -- "$BUILD_DIR" && pwd)
+# Let the dropped service traverse the run tree without listing it; payload directories remain private.
 chmod 0711 "$BUILD_DIR"
 CONTAINER_PROJECT_TMP=/e2e/runtime
 mkdir -p "$BUILD_DIR/artifacts"
+# The server drops privileges after launch and must be able to traverse this
+# directory to inspect its own executable during the update check.
 chmod 0711 "$BUILD_DIR/artifacts"
 mkdir -p "$BUILD_DIR/runtime"/{config,data,db,cache,log,backup,runs}
 chmod 0711 "$BUILD_DIR/runtime" "$BUILD_DIR/runtime/runs"
-chmod 0777 "$BUILD_DIR/runtime"/{config,data,db,cache,log,backup}
+chmod 0700 "$BUILD_DIR/runtime"/{config,data,db,cache,log,backup}
 
 NETWORK_NAME="${PROJECTNAME}-$(__new_suffix)"
 BROWSER_CONTAINER="${PROJECTNAME}-$(__new_suffix)"
@@ -116,6 +119,8 @@ timeout -k 30 "$WTHR_E2E_TIMEOUT" docker run --rm --no-healthcheck \
   -w /app \
   -e CGO_ENABLED=0 \
   -e GOFLAGS=-buildvcs=false \
+  -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+  -e GOCACHE=/usr/local/share/go/cache \
   -e "PROJECT_ORG=$PROJECTORG" \
   -e "INTERNAL_NAME=$INTERNAL_NAME" \
   -e "PROJECT_TMP_DIR=$CONTAINER_PROJECT_TMP" \

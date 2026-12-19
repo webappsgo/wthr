@@ -9,6 +9,9 @@
 # =============================================================================
 FROM casjaysdev/go:latest AS builder
 
+ENV GOMODCACHE=/usr/local/share/go/pkg/mod \
+    GOCACHE=/usr/local/share/go/cache
+
 WORKDIR /build
 ARG PROJECT_ORG
 ARG INTERNAL_NAME

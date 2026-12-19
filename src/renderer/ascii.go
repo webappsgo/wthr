@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mattn/go-runewidth"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -180,7 +181,7 @@ func (r *ASCIIRenderer) renderForecastTable(forecast []util.ForecastData, params
 
 		// Day header (centered)
 		headerWidth := periodsPerDay*colWidth + periodsPerDay + 1
-		padding := (headerWidth - len(dayHeader) - 4) / 2
+		padding := (headerWidth - runewidth.StringWidth(dayHeader) - 4) / 2
 		lines = append(lines, strings.Repeat(" ", padding)+r.colorize("┌─"+dayHeader+"─┐", "#bd93f9", false))
 
 		// Top border
@@ -312,7 +313,7 @@ func (r *ASCIIRenderer) generateDayPeriods(day util.ForecastData, params util.Re
 	createPeriodLines := func(temp, feels int, windMod float64) []string {
 		tempLine := fmt.Sprintf("+%d(%d) %s", temp, feels, tempUnit)
 		windLine := fmt.Sprintf("%s %d %s", windDir, int(math.Max(1, float64(windSpeed)*windMod)), speedUnit)
-		precipLine := fmt.Sprintf("%s %s | %d%%", precipitation, precipUnit, precipProb)
+		precipLine := fmt.Sprintf("%s %s  %d%%", precipitation, precipUnit, precipProb)
 
 		// EXACTLY 7 lines - NEVER change this count or alignment will break!
 		return []string{
@@ -547,10 +548,10 @@ func stripAnsiCodes(text string) string {
 	return result
 }
 
-// padToWidth pads text to a specific width (accounting for ANSI codes)
+// padToWidth pads text to a terminal-cell width while ignoring ANSI codes.
 func padToWidth(text string, width int) string {
 	cleanText := stripAnsiCodes(text)
-	actualLength := len(cleanText)
+	actualLength := runewidth.StringWidth(cleanText)
 	padding := width - actualLength
 	if padding < 0 {
 		padding = 0
@@ -558,10 +559,10 @@ func padToWidth(text string, width int) string {
 	return text + strings.Repeat(" ", padding)
 }
 
-// centerInWidth centers text within a specific width (accounting for ANSI codes)
+// centerInWidth centers text to a terminal-cell width while ignoring ANSI codes.
 func centerInWidth(text string, width int) string {
 	cleanText := stripAnsiCodes(text)
-	textLength := len(cleanText)
+	textLength := runewidth.StringWidth(cleanText)
 
 	// If text is too long, truncate it
 	if textLength > width {
@@ -571,10 +572,10 @@ func centerInWidth(text string, width int) string {
 			// Extract color prefix and reset code
 			colorStart := text[:strings.Index(text, "m")+1]
 			resetCode := "\x1b[0m"
-			truncated := cleanText[:width]
+			truncated := runewidth.Truncate(cleanText, width, "")
 			return colorStart + truncated + resetCode
 		}
-		return cleanText[:width]
+		return runewidth.Truncate(cleanText, width, "")
 	}
 
 	totalPadding := width - textLength

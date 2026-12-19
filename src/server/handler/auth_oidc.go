@@ -316,7 +316,15 @@ func (h *OIDCAuthHandler) handleOIDCAdminIdentity(w http.ResponseWriter, r *http
 	usersDB := database.GetUsersStore()
 	var adminID int64
 	err := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT admin_id FROM admin_external_mappings WHERE provider_type='oidc' AND provider_name=? AND external_id=?`, provider, claims.Sub).Scan(&adminID)
+	if err == sql.ErrNoRows {
+		err = database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT id FROM admins WHERE source=? AND external_id=?`, "oidc:"+provider, claims.Sub).Scan(&adminID)
+	}
 	if err == nil {
+		if err := service.EnableExternalAdmin(r.Context(), usersDB, database.GetServerStore(), adminID, "oidc:"+provider, claims.Sub, provider, util.TrustedGetClientIP(r), r.UserAgent(), claims.Groups); err != nil {
+			h.failOIDCAPIRequest(apiRequest)
+			http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
+			return true
+		}
 		groupsJSON, _ := json.Marshal(claims.Groups)
 		now := dbtime.FormatSQLTimestamp(time.Now())
 		if _, updateErr := database.ExecContext(r.Context(), usersDB, database.TimeoutWrite, `UPDATE admin_external_mappings SET email=?,name=?,groups_json=?,updated_at=?,last_sync_at=? WHERE provider_type='oidc' AND provider_name=? AND external_id=?`, claims.Email, claims.Name, string(groupsJSON), now, now, provider, claims.Sub); updateErr != nil {
@@ -399,7 +407,14 @@ func (h *OIDCAuthHandler) handleLDAPAdminIdentity(w http.ResponseWriter, r *http
 	usersDB := database.GetUsersStore()
 	var adminID int64
 	err := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT admin_id FROM admin_external_mappings WHERE provider_type='ldap' AND provider_name=? AND external_id=?`, provider, identity.ExternalID).Scan(&adminID)
+	if err == sql.ErrNoRows {
+		err = database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT id FROM admins WHERE source=? AND external_id=?`, "ldap:"+provider, identity.ExternalID).Scan(&adminID)
+	}
 	if err == nil {
+		if err := service.EnableExternalAdmin(r.Context(), usersDB, database.GetServerStore(), adminID, "ldap:"+provider, identity.ExternalID, provider, util.TrustedGetClientIP(r), r.UserAgent(), identity.Groups); err != nil {
+			http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
+			return true
+		}
 		groupsJSON, _ := json.Marshal(identity.Groups)
 		now := dbtime.FormatSQLTimestamp(time.Now())
 		if _, err := database.ExecContext(r.Context(), usersDB, database.TimeoutWrite, `UPDATE admin_external_mappings SET email=?,name=?,groups_json=?,updated_at=?,last_sync_at=? WHERE provider_type='ldap' AND provider_name=? AND external_id=?`, identity.Email, identity.DisplayName, string(groupsJSON), now, now, provider, identity.ExternalID); err != nil {
@@ -899,6 +914,14 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		}))
 		return
 	}
+	if !models.ValidExternalIdentityID(claims.Sub) {
+		h.failOIDCAPIRequest(apiRequest)
+		middleware.RenderHTML(w, r, http.StatusUnauthorized, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
+			"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider,
+			"error": Translate(r, "errors.server.authentication_failed_please_try_again"),
+		}))
+		return
+	}
 
 	cfg, err := h.OIDCService.GetProviderConfig(provider)
 	if err != nil || !cfg.Enabled {
@@ -912,29 +935,56 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	usersDB := database.GetUsersStore()
+	duplicateIdentity, identityErr := (&models.AdminModel{Store: usersDB}).HasDuplicateExternalIdentity("oidc:"+provider, claims.Sub)
+	if identityErr != nil {
+		h.failOIDCAPIRequest(apiRequest)
+		http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
+		return
+	}
+	if duplicateIdentity {
+		h.failOIDCAPIRequest(apiRequest)
+		http.Error(w, Translate(r, "errors.server.authentication_failed_please_try_again"), http.StatusUnauthorized)
+		return
+	}
+	var demotedUserID int64
 	if h.OIDCService.IsAdminGroup(cfg, claims.Groups) {
 		if h.handleOIDCAdminIdentity(w, r, provider, cfg, claims, apiRequest) {
 			return
 		}
 	} else {
-		var mappedAdmin int64
-		if mapErr := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT admin_id FROM admin_external_mappings WHERE provider_type='oidc' AND provider_name=? AND external_id=?`, provider, claims.Sub).Scan(&mappedAdmin); mapErr == nil {
-			h.failOIDCAPIRequest(apiRequest)
-			http.Error(w, Translate(r, "errors.auth.admin_group_authorization_invalid"), http.StatusForbidden)
-			return
-		} else if mapErr != sql.ErrNoRows {
+		transition, transitionErr := service.DemoteExternalAdmin(r.Context(), usersDB, database.GetServerStore(), "oidc:"+provider, claims.Sub, provider, util.TrustedGetClientIP(r), r.UserAgent())
+		if transitionErr != nil {
 			h.failOIDCAPIRequest(apiRequest)
 			http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
 			return
 		}
+		if transition.AdminFound {
+			demotedUserID = transition.UserID
+		}
+	}
+	duplicateUserIdentity, userIdentityErr := (&models.UserModel{Store: usersDB}).HasDuplicateExternalIdentity("oidc:"+provider, claims.Sub)
+	if userIdentityErr != nil {
+		h.failOIDCAPIRequest(apiRequest)
+		http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
+		return
+	}
+	if duplicateUserIdentity {
+		h.failOIDCAPIRequest(apiRequest)
+		http.Error(w, Translate(r, "errors.server.authentication_failed_please_try_again"), http.StatusUnauthorized)
+		return
 	}
 
 	// Look up existing user by external identity mapping
-	var userID int64
-	err = database.QueryRowContext(context.Background(), usersDB, database.TimeoutSimpleSelect, `
+	userID := demotedUserID
+	if userID == 0 {
+		err = database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `
 		SELECT user_id FROM user_oidc_mappings
 		WHERE provider_name = ? AND provider_user_id = ?
-	`, provider, claims.Sub).Scan(&userID)
+		`, provider, claims.Sub).Scan(&userID)
+		if err == sql.ErrNoRows {
+			err = database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT id FROM users WHERE source=? AND external_id=?`, "oidc:"+provider, claims.Sub).Scan(&userID)
+		}
+	}
 
 	if err == sql.ErrNoRows {
 		// New accounts require explicit username confirmation before provisioning.
@@ -962,7 +1012,13 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 				delete(h.pending, key)
 			}
 		}
-		h.pending[token] = pendingOIDCIdentity{provider: provider, issuer: cfg.Issuer, claims: *claims, expires: time.Now().Add(10 * time.Minute), usernameMode: cfg.UsernameResolution.Mode, allowCustomUsername: oidcAllowsCustomUsername(cfg), role: service.MapExternalRole(claims.Groups, cfg.RoleMapping)}
+		suggestedUsername := ""
+		if demotedUserID == 0 {
+			var adminUsername string
+			_ = database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT username FROM admins WHERE source=? AND external_id=?`, "oidc:"+provider, claims.Sub).Scan(&adminUsername)
+			suggestedUsername = adminUsername
+		}
+		h.pending[token] = pendingOIDCIdentity{provider: provider, issuer: cfg.Issuer, claims: *claims, expires: time.Now().Add(10 * time.Minute), usernameMode: cfg.UsernameResolution.Mode, allowCustomUsername: oidcAllowsCustomUsername(cfg), role: service.MapExternalRole(claims.Groups, cfg.RoleMapping), suggestedUsername: suggestedUsername}
 		if apiRequest != nil {
 			pendingIdentity := h.pending[token]
 			pendingIdentity.apiRequestID = apiRequest.requestID
@@ -998,6 +1054,14 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 			WHERE provider_name = ? AND provider_user_id = ?
 		`, now, claims.Email, claims.Name, string(groupsJSON), now, provider, claims.Sub); updateErr != nil {
 			logLoginPersistenceFailure("sync_oidc_identity", updateErr)
+			h.failOIDCAPIRequest(apiRequest)
+			middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.authentication_is_unavailable")}))
+			return
+		}
+		if _, updateErr := database.ExecContext(r.Context(), usersDB, database.TimeoutWrite,
+			`UPDATE users SET source=?,external_id=?,groups=?,last_sync=?,updated_at=? WHERE id=?`,
+			"oidc:"+provider, claims.Sub, string(groupsJSON), now, now, userID); updateErr != nil {
+			logLoginPersistenceFailure("sync_oidc_user_identity", updateErr)
 			h.failOIDCAPIRequest(apiRequest)
 			middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.authentication_is_unavailable")}))
 			return
@@ -1105,6 +1169,9 @@ func (h *OIDCAuthHandler) ShowExternalUsername(w http.ResponseWriter, r *http.Re
 		return
 	}
 	candidate := deriveUsernameFromClaims(&pending.claims, pending.provider)
+	if pending.suggestedUsername != "" {
+		candidate = pending.suggestedUsername
+	}
 	username := candidate
 	message := ""
 	pending.usernameBlocked = false
@@ -1225,6 +1292,19 @@ func (h *OIDCAuthHandler) CompleteExternalUsername(w http.ResponseWriter, r *htt
 		verified = 1
 	}
 	now := dbtime.FormatSQLTimestamp(time.Now())
+	identitySource := "oidc:" + pending.provider
+	identityID := claims.Sub
+	identityGroups := claims.Groups
+	if pending.identityKind == "ldap" {
+		identitySource = "ldap:" + pending.provider
+		identityID = pending.externalID
+		identityGroups = pending.groups
+	}
+	identityGroupsJSON, err := json.Marshal(identityGroups)
+	if err != nil {
+		h.renderExternalUsername(w, r, pending, username, Translate(r, "errors.auth.external_username_create_failed"), http.StatusInternalServerError)
+		return
+	}
 	role := pending.role
 	if role == "" {
 		defaultRole, roleErr := models.ConfiguredDefaultRole()
@@ -1243,9 +1323,9 @@ func (h *OIDCAuthHandler) CompleteExternalUsername(w http.ResponseWriter, r *htt
 	writeStage := "user"
 	err = usersDB.Write(r.Context(), func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(r.Context(), `
-			INSERT INTO users (username, email, display_name, password_hash, role, role_id, is_active, email_verified, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-		`, username, email, displayName, pwHash, role, roleID, verified, now, now)
+			INSERT INTO users (username,email,display_name,password_hash,role,role_id,is_active,email_verified,created_at,updated_at,source,external_id,groups,last_sync)
+			VALUES (?,?,?,?,?,?,1,?,?,?,?,?,?,?)
+		`, username, email, displayName, pwHash, role, roleID, verified, now, now, identitySource, identityID, string(identityGroupsJSON), now)
 		if err != nil {
 			return err
 		}

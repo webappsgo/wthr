@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/user"
@@ -32,6 +33,7 @@ func validateConfig(cfg *AppConfig) bool {
 	validateServerIPBlock(cfg)
 	validateServerLimits(cfg)
 	validateServerSession(cfg)
+	validateServerTrustedProxies(cfg)
 	validateServerRateLimit(cfg)
 	validateServerNotificationWebUI(cfg)
 	validateServerScheduler(cfg)
@@ -50,6 +52,28 @@ func validateConfig(cfg *AppConfig) bool {
 	validateServerLogs(cfg)
 	validateWebRobots(cfg)
 	return portReplaced
+}
+
+func validateServerTrustedProxies(cfg *AppConfig) {
+	valid := make([]string, 0, len(cfg.Server.TrustedProxies.Additional))
+	invalid := false
+	for _, entry := range cfg.Server.TrustedProxies.Additional {
+		entry = strings.TrimSpace(entry)
+		if address, err := netip.ParseAddr(entry); err == nil {
+			valid = append(valid, address.Unmap().String())
+			continue
+		}
+		prefix, err := netip.ParsePrefix(entry)
+		if err != nil || prefix != prefix.Masked() {
+			invalid = true
+			continue
+		}
+		valid = append(valid, prefix.String())
+	}
+	if invalid {
+		warnConfig("invalid proxy.trusted entry; ignoring invalid entries")
+	}
+	cfg.Server.TrustedProxies.Additional = valid
 }
 
 func validateServerAdminMFA(cfg *AppConfig) {

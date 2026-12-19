@@ -478,6 +478,10 @@ func (h *SAMLAuthHandler) ACS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !models.ValidExternalIdentityID(externalID) {
+		h.failed(w, r, provider)
+		return
+	}
 	username := get(cfg.AttributeMapping.Username)
 	email := get(cfg.AttributeMapping.Email)
 	name := get(cfg.AttributeMapping.Name)
@@ -488,9 +492,19 @@ func (h *SAMLAuthHandler) ACS(w http.ResponseWriter, r *http.Request) {
 		sessionIndex = assertion.AuthnStatements[0].SessionIndex
 	}
 	usersDB := database.GetUsersStore()
+	var demotedUserID int64
+	var demotedAdminUsername string
+	duplicateIdentity, identityErr := (&models.AdminModel{Store: usersDB}).HasDuplicateExternalIdentity("saml:"+provider, externalID)
+	if identityErr != nil || duplicateIdentity {
+		h.failed(w, r, provider)
+		return
+	}
 	if samlGroupMatch(groups, cfg.AdminGroups) {
 		var adminID int64
 		adminErr := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT admin_id FROM admin_saml_mappings WHERE provider_name=? AND external_id=?`, provider, externalID).Scan(&adminID)
+		if adminErr == sql.ErrNoRows {
+			adminErr = database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT id FROM admins WHERE source=? AND external_id=?`, "saml:"+provider, externalID).Scan(&adminID)
+		}
 		if adminErr == sql.ErrNoRows {
 			if err := markSAMLAPIUsernameRequired(r.Context(), apiRelayState); err != nil {
 				h.failed(w, r, provider)
@@ -513,6 +527,10 @@ func (h *SAMLAuthHandler) ACS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if adminErr != nil {
+			h.failed(w, r, provider)
+			return
+		}
+		if err := service.EnableExternalAdmin(r.Context(), usersDB, database.GetServerStore(), adminID, "saml:"+provider, externalID, provider, util.TrustedGetClientIP(r), r.UserAgent(), groups); err != nil {
 			h.failed(w, r, provider)
 			return
 		}
@@ -544,16 +562,27 @@ func (h *SAMLAuthHandler) ACS(w http.ResponseWriter, r *http.Request) {
 		h.createAdminSession(w, r, usersDB, admin, pendingSAMLIdentity{Provider: provider, ExternalID: externalID, NameID: assertion.Subject.NameID.Value, SessionIndex: sessionIndex, APIRelayState: apiRelayState})
 		return
 	}
-	var priorAdmin int
-	if adminErr := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT 1 FROM admin_saml_mappings WHERE provider_name=? AND external_id=?`, provider, externalID).Scan(&priorAdmin); adminErr == nil {
-		h.failed(w, r, provider)
-		return
-	} else if adminErr != sql.ErrNoRows {
+	transition, transitionErr := service.DemoteExternalAdmin(r.Context(), usersDB, database.GetServerStore(), "saml:"+provider, externalID, provider, util.TrustedGetClientIP(r), r.UserAgent())
+	if transitionErr != nil {
 		h.failed(w, r, provider)
 		return
 	}
-	var userID int64
-	err = database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT user_id FROM user_saml_mappings WHERE provider_name = ? AND external_id = ?`, provider, externalID).Scan(&userID)
+	if transition.AdminFound {
+		demotedUserID = transition.UserID
+		demotedAdminUsername = transition.AdminUsername
+	}
+	duplicateUserIdentity, userIdentityErr := (&models.UserModel{Store: usersDB}).HasDuplicateExternalIdentity("saml:"+provider, externalID)
+	if userIdentityErr != nil || duplicateUserIdentity {
+		h.failed(w, r, provider)
+		return
+	}
+	userID := demotedUserID
+	if userID == 0 {
+		err = database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT user_id FROM user_saml_mappings WHERE provider_name = ? AND external_id = ?`, provider, externalID).Scan(&userID)
+		if err == sql.ErrNoRows {
+			err = database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT id FROM users WHERE source=? AND external_id=?`, "saml:"+provider, externalID).Scan(&userID)
+		}
+	}
 	if err == sql.ErrNoRows {
 		if !cfg.AutoRegister {
 			http.Error(w, Translate(r, "errors.saml.account_not_provisioned"), http.StatusForbidden)
@@ -567,6 +596,9 @@ func (h *SAMLAuthHandler) ACS(w http.ResponseWriter, r *http.Request) {
 		if tokenErr != nil {
 			h.failed(w, r, provider)
 			return
+		}
+		if demotedAdminUsername != "" {
+			username = demotedAdminUsername
 		}
 		h.mu.Lock()
 		if h.identities == nil {
@@ -738,7 +770,8 @@ func (h *SAMLAuthHandler) CompleteExternalUsername(w http.ResponseWriter, r *htt
 	var userID int64
 	writeStage := "user"
 	err = usersDB.Write(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `INSERT INTO users (username,email,display_name,password_hash,role,role_id,is_active,created_at,updated_at) VALUES (?,?,?,?,?,?,1,?,?)`, username, email, name, hash, role, roleID, now, now)
+		groups, _ := json.Marshal(pending.Groups)
+		result, err := tx.ExecContext(ctx, `INSERT INTO users (username,email,display_name,password_hash,role,role_id,is_active,created_at,updated_at,source,external_id,groups,last_sync) VALUES (?,?,?,?,?,?,1,?,?,?,?,?,?)`, username, email, name, hash, role, roleID, now, now, "saml:"+pending.Provider, pending.ExternalID, string(groups), now)
 		if err != nil {
 			return err
 		}
@@ -748,7 +781,6 @@ func (h *SAMLAuthHandler) CompleteExternalUsername(w http.ResponseWriter, r *htt
 			return err
 		}
 		writeStage = "mapping"
-		groups, _ := json.Marshal(pending.Groups)
 		_, err = tx.ExecContext(ctx, `INSERT INTO user_saml_mappings (user_id,provider_name,external_id,email,name,groups_json,last_sync_at) VALUES (?,?,?,?,?,?,?)`, userID, pending.Provider, pending.ExternalID, email, name, string(groups), now)
 		return err
 	})
@@ -933,7 +965,9 @@ func (h *SAMLAuthHandler) syncMapping(ctx context.Context, db *database.Store, u
 	if err != nil {
 		return err
 	}
-	_, err = database.ExecContext(ctx, db, database.TimeoutWrite, `UPDATE users SET role=?,role_id=?,updated_at=? WHERE id=?`, role, roleID, now, userID)
+	_, err = database.ExecContext(ctx, db, database.TimeoutWrite,
+		`UPDATE users SET role=?,role_id=?,source=?,external_id=?,groups=?,last_sync=?,updated_at=? WHERE id=?`,
+		role, roleID, "saml:"+provider, externalID, string(b), now, now, userID)
 	return err
 }
 func (h *SAMLAuthHandler) createSAMLUserSession(w http.ResponseWriter, r *http.Request, db *database.Store, userID int64, identity pendingSAMLIdentity) {

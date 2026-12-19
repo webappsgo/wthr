@@ -47,6 +47,68 @@ func TestConfigPath(t *testing.T) {
 	}
 }
 
+func TestResolveConfigSelectionMakesEscapingPathsReadOnly(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	if err := os.Mkdir(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(root, "outside.yml")
+	if err := os.WriteFile(outside, []byte("output:\n  format: plain\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	path, readOnly, err := resolveConfigSelection(configDir, "../outside.yml")
+	if err != nil {
+		t.Fatalf("resolve relative outside config: %v", err)
+	}
+	if path != outside || !readOnly {
+		t.Fatalf("resolved outside config = (%q, readOnly=%t), want (%q, true)", path, readOnly, outside)
+	}
+
+	t.Setenv("HOME", root)
+	config, err := LoadConfigFromProfile("../../../outside.yml")
+	if err != nil {
+		t.Fatalf("load existing outside config: %v", err)
+	}
+	if err := SaveConfig(config); err == nil {
+		t.Fatal("SaveConfig accepted an outside configuration path")
+	}
+
+	if _, _, err := resolveConfigSelection(configDir, "../missing.yml"); err != nil {
+		t.Fatalf("resolve missing outside config: %v", err)
+	}
+	t.Setenv("HOME", root)
+	if _, err := LoadConfigFromProfile("../../../missing.yml"); err == nil {
+		t.Fatal("LoadConfigFromProfile accepted a missing outside configuration file")
+	}
+}
+
+func TestResolveConfigSelectionDetectsSymlinkParentEscape(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	outsideDir := filepath.Join(root, "outside")
+	if err := os.Mkdir(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(outsideDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideDir, "profile.yml"), []byte("output:\n  format: plain\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(configDir, "linked")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	path, readOnly, err := resolveConfigSelection(configDir, "linked/profile.yml")
+	if err != nil {
+		t.Fatalf("resolve symlink-parent config: %v", err)
+	}
+	if path != filepath.Join(configDir, "linked", "profile.yml") || !readOnly {
+		t.Fatalf("resolved symlink-parent config = (%q, readOnly=%t), want outside path read-only", path, readOnly)
+	}
+}
+
 func TestLoadConfigNonExistent(t *testing.T) {
 	// Set a custom config path that doesn't exist
 	tempDir := t.TempDir()
@@ -108,7 +170,7 @@ func TestLoadConfigUsesGenericTokenOnlyWhenProjectTokenIsUnset(t *testing.T) {
 	if config.Auth.Token != "generic-environment-token" {
 		t.Fatalf("generic TOKEN = %q, want generic environment token", config.Auth.Token)
 	}
-	if got := GetToken("", "", config); got != "generic-environment-token" {
+	if got, err := GetToken("", "", config); err != nil || got != "generic-environment-token" {
 		t.Fatalf("GetToken() = %q, want generic environment token", got)
 	}
 	if err := SaveConfig(config); err != nil {

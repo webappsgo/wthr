@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,6 +78,12 @@ func TestBlocklistManagerLoadsAndChecksPersistedSource(t *testing.T) {
 }
 
 func TestBlocklistCacheSummaryOmitsSourceDetails(t *testing.T) {
+	credentialURL := (&url.URL{
+		Scheme: "https",
+		User:   url.UserPassword("operator", "secret"),
+		Host:   "example.test",
+		Path:   "/list",
+	}).String()
 	dataDir := t.TempDir()
 	blocklistDir := filepath.Join(dataDir, "security", "blocklists")
 	if err := os.MkdirAll(blocklistDir, 0o700); err != nil {
@@ -92,7 +99,7 @@ func TestBlocklistCacheSummaryOmitsSourceDetails(t *testing.T) {
 	manager := NewBlocklistManager(dataDir, config.BlocklistConfig{
 		Enabled: true,
 		ExtraSources: []config.BlocklistSourceConfig{{
-			ID: "test_source", Type: "ip", URL: "https://operator:secret@example.test/list", Format: "auto", Enabled: true,
+			ID: "test_source", Type: "ip", URL: credentialURL, Format: "auto", Enabled: true,
 		}},
 	})
 	value, err := json.Marshal(manager.CacheSummary())

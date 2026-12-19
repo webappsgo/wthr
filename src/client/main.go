@@ -13,7 +13,11 @@ import (
 func main() {
 	// Execute CLI
 	if err := Execute(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		prefix := "Error:"
+		if exitErr, ok := err.(*ExitError); ok && exitErr.Code == ExitAuthError {
+			prefix = "error:"
+		}
+		fmt.Fprintf(os.Stderr, "%s %v\n", prefix, err)
 
 		// Exit with appropriate code based on error type
 		if exitErr, ok := err.(*ExitError); ok {

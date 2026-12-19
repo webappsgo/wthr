@@ -49,6 +49,11 @@ APP_CONTAINER="${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 RUN_DIR=
 APP_CREATED=0
 
+__print_app_logs() {
+  docker logs "$APP_CONTAINER" 2>&1 |
+    sed -E 's/((token|password|secret|key)[[:space:]":=]+)[[:alnum:]_-]{8,}/\1xxxxx/Ig'
+}
+
 __cleanup() {
   local status="${1:-$?}"
   trap - EXIT INT TERM
@@ -79,30 +84,28 @@ docker run --rm --no-healthcheck --name "$CHECK_CONTAINER" \
 
 docker create --no-healthcheck --name "$APP_CONTAINER" \
   --memory=2g --cpus=2 \
-  --publish 127.0.0.1::80 \
   --volume "$RUN_DIR/config:/config" \
   --volume "$RUN_DIR/data:/data" \
   "$IMAGE" >/dev/null
 APP_CREATED=1
 docker start "$APP_CONTAINER" >/dev/null
 
-if ! PORT_MAPPING=$(docker port "$APP_CONTAINER" 80/tcp); then
-  printf 'ERROR: %s container did not publish its HTTP port.\n' "$IMAGE" >&2
-  docker logs "$APP_CONTAINER" >&2 || true
-  exit 1
-fi
-PORT=${PORT_MAPPING##*:}
-HEALTH_URL="http://127.0.0.1:${PORT}/api/v1/server/healthz"
+HEALTH_URL="http://127.0.0.1:80/api/v1/server/healthz"
 TOR_STATUS=
+HTTP_STATUS=000
 DEADLINE=$((SECONDS + 180))
 
 while ((SECONDS < DEADLINE)); do
   if [ "$(docker inspect -f '{{.State.Running}}' "$APP_CONTAINER" 2>/dev/null || true)" != true ]; then
     printf 'ERROR: %s container stopped before its health endpoint became ready.\n' "$IMAGE" >&2
-    docker logs "$APP_CONTAINER" >&2 || true
+    __print_app_logs >&2 || true
     exit 1
   fi
-  RESPONSE=$(curl -q --silent --show-error --max-time 1 -H 'Accept: application/json' "$HEALTH_URL" 2>/dev/null || true)
+  RESPONSE_WITH_STATUS=$(docker exec "$APP_CONTAINER" curl -q --silent --show-error --max-time 1 \
+    -w '\n%{http_code}' -H 'Accept: application/json' "$HEALTH_URL" 2>/dev/null || true)
+  HTTP_STATUS=${RESPONSE_WITH_STATUS##*$'\n'}
+  HTTP_STATUS=${HTTP_STATUS:-000}
+  RESPONSE=${RESPONSE_WITH_STATUS%$'\n'*}
   TOR_STATUS=$(printf '%s' "$RESPONSE" | jq -r '.features.tor.status // empty' 2>/dev/null || true)
   case "$TOR_STATUS" in
     healthy)
@@ -111,7 +114,7 @@ while ((SECONDS < DEADLINE)); do
       ;;
     error)
       printf 'ERROR: %s reports Tor status error.\n' "$IMAGE" >&2
-      docker logs "$APP_CONTAINER" >&2 || true
+      __print_app_logs >&2 || true
       exit 1
       ;;
   esac
@@ -122,19 +125,19 @@ case "$TOR_STATUS" in
   starting | unavailable)
     if docker exec "$APP_CONTAINER" curl -q --silent --show-error --max-time 5 https://example.com/ >/dev/null 2>&1; then
       printf 'ERROR: outbound network is available but %s Tor status is %s after 180 seconds.\n' "$IMAGE" "$TOR_STATUS" >&2
-      docker logs "$APP_CONTAINER" >&2 || true
+      __print_app_logs >&2 || true
       exit 1
     fi
     if [ "${REQUIRE_OVERLAY:-0}" = 1 ]; then
       printf 'ERROR: %s Tor status is %s after 180 seconds.\n' "$IMAGE" "$TOR_STATUS" >&2
-      docker logs "$APP_CONTAINER" >&2 || true
+      __print_app_logs >&2 || true
       exit 1
     fi
     printf 'SKIP: no outbound network; %s Tor status is %s after 180 seconds.\n' "$IMAGE" "$TOR_STATUS" >&2
     ;;
   *)
-    printf 'ERROR: %s health endpoint returned no valid Tor status.\n' "$IMAGE" >&2
-    docker logs "$APP_CONTAINER" >&2 || true
+    printf 'ERROR: %s health endpoint returned no valid Tor status (HTTP %s).\n' "$IMAGE" "$HTTP_STATUS" >&2
+    __print_app_logs >&2 || true
     exit 1
     ;;
 esac

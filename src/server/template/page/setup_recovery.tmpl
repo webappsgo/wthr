@@ -1,0 +1,37 @@
+{{define "content"}}
+<div class="container container-sm">
+  <header class="page-header">
+    <h1 class="page-title">{{t .server.Lang "auth.password_change_required_heading"}}</h1>
+    <p class="page-lead">{{t .server.Lang "auth.password_change_required_intro"}}</p>
+  </header>
+
+  {{if .Error}}<p class="alert alert-error" role="alert">{{.Error}}</p>{{end}}
+
+  {{if .ProfileToken}}
+  <section class="section-card" aria-labelledby="setup-recovery-complete-heading">
+    <h2 id="setup-recovery-complete-heading">{{t .server.Lang "auth.password_change_required_submit"}}</h2>
+    <p class="alert alert-warning" role="status">{{t .server.Lang "settings.tokens_shown_once"}}</p>
+    <div class="copy-value select-all" id="recovery-profile-token" dir="ltr">{{.ProfileToken}}</div>
+    <button class="copy-btn" type="button" data-js-copy data-copy-target="recovery-profile-token" data-copied-label="{{t .server.Lang "copied"}}" aria-live="polite">{{t .server.Lang "btn.copy"}}</button>
+    <p><a class="btn btn-primary" href="{{path "/server/auth/login"}}">{{t .server.Lang "nav.login"}}</a></p>
+  </section>
+  {{else}}
+  <section class="section-card" aria-labelledby="setup-recovery-heading">
+    <h2 id="setup-recovery-heading">{{t .server.Lang "auth.password_change_required_heading"}}</h2>
+    <form method="post" action="{{path (printf "%s/setup/recovery" .AdminPath)}}" autocomplete="off">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <input type="hidden" name="setup_token" value="{{.SetupToken}}">
+      <div class="form-group">
+        <label for="recovery-password" class="form-group-label">{{t .server.Lang "auth.password_change_required_new_password"}}</label>
+        <input class="input" type="password" id="recovery-password" name="password" autocomplete="new-password" required>
+      </div>
+      <div class="form-group">
+        <label for="recovery-confirm-password" class="form-group-label">{{t .server.Lang "reset.password_confirm_password_label"}}</label>
+        <input class="input" type="password" id="recovery-confirm-password" name="confirm_password" autocomplete="new-password" required>
+      </div>
+      <button class="btn btn-primary" type="submit">{{t .server.Lang "auth.password_change_required_submit"}}</button>
+    </form>
+  </section>
+  {{end}}
+</div>
+{{end}}

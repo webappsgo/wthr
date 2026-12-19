@@ -92,6 +92,8 @@ if [ ! -x "$BINARY" ]; then
     -w /build \
     -e CGO_ENABLED=0 \
     -e GOFLAGS=-buildvcs=false \
+    -e GOMODCACHE=/usr/local/share/go/pkg/mod \
+    -e GOCACHE=/usr/local/share/go/cache \
     -e PROJECT_TMP_DIR="$PROJECT_TMP_DIR" \
     casjaysdev/go:latest \
     go build -mod=readonly -trimpath -ldflags '-s -w' -o "$BINARY" ./src || {

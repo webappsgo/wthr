@@ -129,6 +129,20 @@ logins use the stored provider/external identity mapping. During first login, th
 local fallback password, which allows password login if the identity provider becomes unavailable;
 the mapping uses provider name plus stable external ID and never links by email alone.
 `role_mapping` assigns regular-user roles.
+
+### External admin group changes
+
+For OIDC, LDAP, and SAML, the server checks `admin_groups` on every sign-in. If a
+linked Server Admin no longer matches, the existing admin row is disabled and
+its groups are cleared; the row and its local password and MFA credentials are
+retained. The transition revokes that admin's API tokens and web sessions, then
+continues login as the matching regular-user account when one exists. If no
+regular-user account exists, `auto_register: true` starts the usual first-login
+username confirmation flow; `false` denies the unmatched login. The server
+does not create a regular-user account before confirmation or copy the admin's
+credentials to it. If the provider groups match again later, the same admin
+row is re-enabled and an `admin.enabled` audit event is recorded.
+
 IdP-initiated login is accepted only when enabled for that provider. The admin page supports provider
 testing, metadata download, key regeneration or upload, and provider removal. A daily cluster task rotates
 generated certificates when they have 30 days or less remaining, or when 10% of their configured

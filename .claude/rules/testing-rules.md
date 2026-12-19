@@ -26,6 +26,8 @@
 - Keep capacity and soak checks explicitly started and separate from routine `make test`; reports are outside the project tree.
 - Test typed API response allow-lists, malformed response handling, log API filters/size limits/audit events, and database credential preserve/clear semantics.
 - Run both required phases for full alignment: the `make test` toolchain gate and the route-complete binary/browser tiers required by the current task; exercise every project endpoint and admin route.
+- Keep `tests/run_tests.sh` as the Docker-only basic tier; the Incus, VM, and Chromium E2E suites are separate tiers with isolated networks and exact cleanup.
+- Keep browser E2E deterministic and offline: seed fresh fixtures, stub external dependencies, start one server per suite, and retain failure artifacts only in the exact project-scoped run directory.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

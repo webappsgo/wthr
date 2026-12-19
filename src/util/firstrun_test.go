@@ -148,6 +148,79 @@ func TestInitializeSetupTokenLifecycle(t *testing.T) {
 	}
 }
 
+func TestRecoverySetupTokenScopesSurviveValidationAndStartup(t *testing.T) {
+	for _, scope := range []string{"restore", "credentials"} {
+		t.Run(scope, func(t *testing.T) {
+			configDir := t.TempDir()
+			token := "0123456789abcdef0123456789abcdef"
+			if err := SaveRecoverySetupToken(configDir, token, scope); err != nil {
+				t.Fatalf("SaveRecoverySetupToken: %v", err)
+			}
+			valid, err := ValidateSetupToken(configDir, token)
+			if err != nil || !valid {
+				t.Fatalf("ValidateSetupToken = (%t, %v), want (true, nil)", valid, err)
+			}
+			gotScope, err := SetupTokenRecoveryScope(configDir)
+			if err != nil || gotScope != scope {
+				t.Fatalf("SetupTokenRecoveryScope = (%q, %v), want (%q, nil)", gotScope, err, scope)
+			}
+			if _, err := InitializeSetupToken(configDir, true); err != nil {
+				t.Fatalf("InitializeSetupToken: %v", err)
+			}
+			if !SetupTokenExists(configDir) {
+				t.Fatal("startup removed a recovery-pending token")
+			}
+		})
+	}
+}
+
+func TestCredentialRecoveryTokenPreservesPriorRestoreScope(t *testing.T) {
+	configDir := t.TempDir()
+	token := "0123456789abcdef0123456789abcdef"
+	if err := SaveCredentialRecoverySetupToken(configDir, token, true); err != nil {
+		t.Fatalf("SaveCredentialRecoverySetupToken: %v", err)
+	}
+	scope, err := SetupTokenRecoveryScope(configDir)
+	if err != nil || scope != "credentials" {
+		t.Fatalf("SetupTokenRecoveryScope = (%q, %v), want credentials", scope, err)
+	}
+	replacedRestore, err := SetupTokenReplacedRestore(configDir)
+	if err != nil || !replacedRestore {
+		t.Fatalf("SetupTokenReplacedRestore = (%t, %v), want true", replacedRestore, err)
+	}
+	valid, err := ValidateSetupToken(configDir, token)
+	if err != nil || !valid {
+		t.Fatalf("ValidateSetupToken = (%t, %v), want true", valid, err)
+	}
+	if _, err := InitializeSetupToken(configDir, true); err != nil {
+		t.Fatalf("InitializeSetupToken: %v", err)
+	}
+	replacedRestore, err = SetupTokenReplacedRestore(configDir)
+	if err != nil || !replacedRestore {
+		t.Fatalf("startup changed replacement metadata = (%t, %v), want true", replacedRestore, err)
+	}
+	recoveryRef, err := SetupTokenRecoveryReference(configDir)
+	if err != nil || recoveryRef != HashSetupToken(token)[:12] {
+		t.Fatalf("SetupTokenRecoveryReference = (%q, %v), want first 12 hash characters", recoveryRef, err)
+	}
+}
+
+func TestLegacyRecoverySetupTokenUsesRestoreScope(t *testing.T) {
+	configDir := t.TempDir()
+	token := "legacy-recovery-token"
+	if err := os.WriteFile(filepath.Join(configDir, "setup_token.txt"), []byte("recovery:"+HashSetupToken(token)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := SetupTokenRecoveryScope(configDir)
+	if err != nil || scope != "restore" {
+		t.Fatalf("SetupTokenRecoveryScope = (%q, %v), want (restore, nil)", scope, err)
+	}
+	valid, err := ValidateSetupToken(configDir, token)
+	if err != nil || !valid {
+		t.Fatalf("ValidateSetupToken = (%t, %v), want (true, nil)", valid, err)
+	}
+}
+
 // TestValidateSetupToken_MissingFile verifies a clear error when no
 // token file exists yet.
 func TestValidateSetupToken_MissingFile(t *testing.T) {

@@ -368,7 +368,7 @@ func TestSMTP_IsEnabled(t *testing.T) {
 		if err := svc.saveSetting("smtp.host", "smtp.example.com"); err != nil {
 			t.Fatalf("saveSetting host: %v", err)
 		}
-		if err := svc.saveSetting("smtp.from_address", "noreply@example.com"); err != nil {
+		if err := svc.saveSetting("from.email", "noreply@example.com"); err != nil {
 			t.Fatalf("saveSetting from_address: %v", err)
 		}
 
@@ -390,7 +390,7 @@ func TestSMTP_IsEnabled(t *testing.T) {
 		if err := svc.saveSetting("smtp.port", port); err != nil {
 			t.Fatalf("saveSetting port: %v", err)
 		}
-		if err := svc.saveSetting("smtp.from_address", "noreply@example.com"); err != nil {
+		if err := svc.saveSetting("from.email", "noreply@example.com"); err != nil {
 			t.Fatalf("saveSetting from_address: %v", err)
 		}
 
@@ -414,7 +414,7 @@ func TestSMTP_IsEnabled(t *testing.T) {
 		if err := svc.saveSetting("smtp.port", "1"); err != nil {
 			t.Fatalf("saveSetting port: %v", err)
 		}
-		if err := svc.saveSetting("smtp.from_address", "noreply@example.com"); err != nil {
+		if err := svc.saveSetting("from.email", "noreply@example.com"); err != nil {
 			t.Fatalf("saveSetting from_address: %v", err)
 		}
 

@@ -1879,6 +1879,20 @@ func TestBrowserPagesHaveNoJavaScriptExceptions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("navigate %s: %v", path, err)
 		}
+		if path == "/server/healthz" {
+			var healthState struct {
+				Status string   `json:"status"`
+				Errors []string `json:"errors"`
+			}
+			if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => ({
+				status: document.querySelector('.status-banner')?.innerText.trim() || '',
+				errors: Array.from(document.querySelectorAll('tr')).filter(row => row.querySelector('.status-error')).map(row => row.cells[0]?.innerText.trim() + ': ' + row.cells[1]?.innerText.trim())
+			}))()`, &healthState)); err != nil {
+				t.Errorf("inspect health page status: %v", err)
+			} else if len(healthState.Errors) > 0 {
+				recordResponseError(fmt.Sprintf("health page reports status %q with failed checks: %s", healthState.Status, strings.Join(healthState.Errors, ", ")))
+			}
+		}
 		if path == "/server/about" {
 			var consent struct {
 				Present     bool   `json:"present"`

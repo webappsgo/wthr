@@ -429,9 +429,6 @@ func deleteOwnerValue(ownerPath, key string, serverFile bool) error {
 }
 
 func canonicalSettingKey(key string) string {
-	if key == "smtp.password" {
-		return "notify.email.smtp_password"
-	}
 	return canonicalCredentialKey(key)
 }
 

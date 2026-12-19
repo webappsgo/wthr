@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,6 +50,176 @@ func TestNewHTTPClientUsesConfiguredTimeout(t *testing.T) {
 				t.Fatalf("timeout = %v, want %v", client.HTTPClient.Timeout, test.want)
 			}
 		})
+	}
+}
+
+func TestRejectedTokenCodeAndCachedCredentialCleanup(t *testing.T) {
+	for _, test := range []struct {
+		body string
+		want bool
+	}{
+		{`{"code":"TOKEN_INVALID"}`, true},
+		{`{"error":"token_expired"}`, true},
+		{`{"code":"FORBIDDEN"}`, false},
+		{`{`, false},
+		{`{}`, false},
+	} {
+		if got := isRejectedTokenCode([]byte(test.body)); got != test.want {
+			t.Errorf("isRejectedTokenCode(%q) = %v, want %v", test.body, got, test.want)
+		}
+	}
+
+	t.Run("config token", func(t *testing.T) {
+		withTempHome(t)
+		t.Setenv("WTHR_TOKEN", "")
+		t.Setenv("TOKEN", "")
+		config, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		config.Auth.Token = "rejected-config-token"
+		config.cachedConfigToken = "rejected-config-token"
+		config.tokenOrigin = "config"
+		NewHTTPClient(config).clearRejectedCachedToken()
+		if config.Auth.Token != "" || config.cachedConfigToken != "" || config.tokenOrigin != "" {
+			t.Fatalf("config token state after rejection = %#v", config.Auth)
+		}
+		path, err := ConfigPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "rejected-config-token") {
+			t.Fatal("rejected token remains in cli.yml")
+		}
+	})
+
+	t.Run("token file", func(t *testing.T) {
+		withTempHome(t)
+		path := CLITokenFile()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("rejected-file-token\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		config := DefaultConfig()
+		config.tokenOrigin = "token-file"
+		NewHTTPClient(config).clearRejectedCachedToken()
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("token file stat error = %v, want not-exist", err)
+		}
+		if config.tokenOrigin != "" {
+			t.Fatalf("token origin = %q, want empty", config.tokenOrigin)
+		}
+	})
+
+	t.Run("configured token file", func(t *testing.T) {
+		withTempHome(t)
+		t.Setenv("WTHR_TOKEN", "")
+		t.Setenv("TOKEN", "")
+		config, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		config.Auth.TokenFile = "token"
+		config.tokenOrigin = "config-file"
+		NewHTTPClient(config).clearRejectedCachedToken()
+		if config.Auth.TokenFile != "" || config.tokenOrigin != "" {
+			t.Fatalf("configured token file state = %#v, origin=%q", config.Auth, config.tokenOrigin)
+		}
+	})
+
+	t.Run("explicit source is retained", func(t *testing.T) {
+		config := DefaultConfig()
+		config.Auth.Token = "explicit-token"
+		config.tokenOrigin = "flag"
+		NewHTTPClient(config).clearRejectedCachedToken()
+		if config.Auth.Token != "explicit-token" || config.tokenOrigin != "flag" {
+			t.Fatal("explicit token state was changed")
+		}
+	})
+}
+
+func TestHTTPClientFailoverRefreshAndRetryPolicy(t *testing.T) {
+	withTempHome(t)
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/server/healthz" {
+			t.Errorf("unexpected health request to primary test handler")
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer primary.Close()
+	secondary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"node":"secondary"}}`))
+	}))
+	defer secondary.Close()
+	third := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer third.Close()
+	config := DefaultConfig()
+	config.Server.Primary = primary.URL
+	config.Server.Cluster = []string{secondary.URL}
+	config.Server.Retry = 0
+	client := NewHTTPClient(config)
+	response, err := client.GetResource("/api/v1/test")
+	if err != nil {
+		t.Fatalf("GetResource() failover error: %v", err)
+	}
+	_ = response.Body.Close()
+	if client.currentServer != secondary.URL || client.primaryDownSince.IsZero() {
+		t.Fatalf("failover state = current %q, primaryDownSince %v", client.currentServer, client.primaryDownSince)
+	}
+
+	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/server/healthz" {
+			t.Errorf("health request path = %q", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": map[string]any{"cluster": map[string]any{
+			"primary": secondary.URL,
+			"nodes":   []string{secondary.URL, third.URL, "https://user:pass@example.test", "ftp://invalid.example.test", "https://example.test/path", "https://example.test?query=1"},
+		}}})
+	}))
+	defer health.Close()
+	config.Server.Primary = health.URL
+	if err := NewHTTPClient(config).RefreshCluster(); err != nil {
+		t.Fatalf("RefreshCluster() error: %v", err)
+	}
+	if len(config.Server.Cluster) != 2 || config.Server.Cluster[0] != secondary.URL || config.Server.Cluster[1] != third.URL {
+		t.Fatalf("validated cluster nodes = %v", config.Server.Cluster)
+	}
+	stored, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() after cluster refresh: %v", err)
+	}
+	if len(stored.Server.Cluster) != 2 {
+		t.Fatalf("persisted cluster nodes = %v", stored.Server.Cluster)
+	}
+
+	if retryDelay := client.retryDelay(0, "2"); retryDelay != 2*time.Second {
+		t.Errorf("numeric Retry-After delay = %v", retryDelay)
+	}
+	if retryDelay := client.retryDelay(0, "90"); retryDelay != 30*time.Second {
+		t.Errorf("Retry-After cap = %v", retryDelay)
+	}
+	if retryDelay := client.retryDelay(0, "Thu, 01 Jan 1970 00:00:00 GMT"); retryDelay != 0 {
+		t.Errorf("expired HTTP-date retry delay = %v", retryDelay)
+	}
+	config.Server.RetryDelay = "invalid"
+	if retryDelay := NewHTTPClient(config).retryDelay(0, ""); retryDelay < 750*time.Millisecond || retryDelay > 1250*time.Millisecond {
+		t.Errorf("fallback retry delay = %v, outside jittered one-second range", retryDelay)
+	}
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		if !retryableStatus(status) {
+			t.Errorf("retryableStatus(%d) = false", status)
+		}
+	}
+	for _, status := range []int{http.StatusOK, http.StatusBadRequest, http.StatusInternalServerError} {
+		if retryableStatus(status) {
+			t.Errorf("retryableStatus(%d) = true", status)
+		}
 	}
 }
 

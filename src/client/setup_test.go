@@ -34,6 +34,25 @@ func TestSetupModelUpdateWindowSize(t *testing.T) {
 	}
 }
 
+func TestUseInlineSetupForMinimalTerminalSizes(t *testing.T) {
+	for _, test := range []struct {
+		columns, rows int
+		want          bool
+	}{
+		{39, 24, true},
+		{40, 10, true},
+		{59, 30, true},
+		{60, 15, true},
+		{60, 16, false},
+		{80, 24, false},
+		{0, 0, true},
+	} {
+		if got := useInlineSetup(test.columns, test.rows); got != test.want {
+			t.Errorf("useInlineSetup(%d, %d) = %t, want %t", test.columns, test.rows, got, test.want)
+		}
+	}
+}
+
 func TestSetupModelUpdateTyping(t *testing.T) {
 	m := newSetupModel()
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("h")})
@@ -77,6 +96,10 @@ func TestSetupModelTabNavigation(t *testing.T) {
 	sm = updated.(setupModel)
 	updated, _ = sm.Update(tea.KeyMsg{Type: tea.KeyTab})
 	sm = updated.(setupModel)
+	updated, _ = sm.Update(tea.KeyMsg{Type: tea.KeyTab})
+	sm = updated.(setupModel)
+	updated, _ = sm.Update(tea.KeyMsg{Type: tea.KeyTab})
+	sm = updated.(setupModel)
 	if sm.focusedField != 0 {
 		t.Errorf("expected focusedField to wrap to 0, got %d", sm.focusedField)
 	}
@@ -84,14 +107,14 @@ func TestSetupModelTabNavigation(t *testing.T) {
 	// Shift-tab should go backward and wrap.
 	updated, _ = sm.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
 	sm = updated.(setupModel)
-	if sm.focusedField != 2 {
-		t.Errorf("expected focusedField 2 after shift-tab wrap, got %d", sm.focusedField)
+	if sm.focusedField != 4 {
+		t.Errorf("expected focusedField 4 after shift-tab wrap, got %d", sm.focusedField)
 	}
 }
 
 func TestSetupModelToggleSaveToConfig(t *testing.T) {
 	m := newSetupModel()
-	m.focusedField = 1
+	m.focusedField = 2
 	orig := m.saveToConfig
 
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeySpace})
