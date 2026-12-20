@@ -32,7 +32,6 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin ON admin_sessions(admin_id);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_source ON admin_sessions(source);
-CREATE INDEX IF NOT EXISTS idx_admin_sessions_auth_method ON admin_sessions(auth_method);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_oidc_sid ON admin_sessions(source, idp_sid);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_oidc_sub ON admin_sessions(source, idp_sub);
 

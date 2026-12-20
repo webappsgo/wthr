@@ -486,7 +486,6 @@ func TestApplySchemaUpdatesAddsColumnsBeforeIndexes(t *testing.T) {
 func TestApplySchemaUpdatesAddsAdminSessionAuthMethod(t *testing.T) {
 	db := newSchemaDB(t, "adminauthmethodmigration")
 	legacy := strings.Replace(ServerSchema, ",\n\tauth_method TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token'))", "", 1)
-	legacy = strings.Replace(legacy, "CREATE INDEX IF NOT EXISTS idx_admin_sessions_auth_method ON admin_sessions(auth_method);\n", "", 1)
 	if _, err := db.Exec(legacy); err != nil {
 		t.Fatalf("create legacy server schema: %v", err)
 	}
