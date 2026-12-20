@@ -23,8 +23,9 @@ type updateEventAuditRecorder struct {
 	entries []updateEventAudit
 }
 
-func (r *updateEventAuditRecorder) Audit(_, eventType, resource, _, _, _, _ string, success bool, reason string) {
+func (r *updateEventAuditRecorder) Audit(_, eventType, resource, _, _, _, _ string, success bool, reason string) error {
 	r.entries = append(r.entries, updateEventAudit{eventType: eventType, resource: resource, success: success, reason: reason})
+	return nil
 }
 
 func TestRelayUpdateEventsNotifiesAdminsAndAcknowledgesInstall(t *testing.T) {

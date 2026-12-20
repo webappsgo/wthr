@@ -98,6 +98,101 @@ func createPreMigrationSnapshot(db *sql.DB, table, backupDir string, now time.Ti
 	return nil
 }
 
+func createLibSQLPreMigrationSnapshot(db *sql.DB, table string, now time.Time) error {
+	if db == nil || !sqliteIdentifier.MatchString(table) {
+		return errors.New("invalid libSQL database or table")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	snapshot := table + "_premigration_" + now.UTC().Format("20060102T150405Z")
+	quotedTable := `"` + table + `"`
+	quotedSnapshot := `"` + snapshot + `"`
+	if _, err := db.Exec(`CREATE TABLE ` + quotedSnapshot + ` AS SELECT * FROM ` + quotedTable); err != nil {
+		return fmt.Errorf("create libSQL snapshot %q: %w", snapshot, err)
+	}
+	removeSnapshot := func() {
+		_, _ = db.Exec(`DROP TABLE ` + quotedSnapshot)
+	}
+	var sourceCount, snapshotCount int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM ` + quotedTable).Scan(&sourceCount); err != nil {
+		removeSnapshot()
+		return fmt.Errorf("count source rows for libSQL snapshot %q: %w", snapshot, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM ` + quotedSnapshot).Scan(&snapshotCount); err != nil {
+		removeSnapshot()
+		return fmt.Errorf("count rows in libSQL snapshot %q: %w", snapshot, err)
+	}
+	if sourceCount != snapshotCount {
+		removeSnapshot()
+		return fmt.Errorf("libSQL snapshot %q row count mismatch: source=%d snapshot=%d", snapshot, sourceCount, snapshotCount)
+	}
+	return nil
+}
+
+func libSQLNullablePasswordHashNeedsRebuild(db *sql.DB, table string) (bool, error) {
+	if db == nil || !sqliteIdentifier.MatchString(table) {
+		return false, errors.New("invalid libSQL database or table")
+	}
+	rows, err := db.Query(`PRAGMA table_info("` + table + `")`)
+	if err != nil {
+		return false, fmt.Errorf("inspect libSQL table %q: %w", table, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, dataType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false, fmt.Errorf("scan libSQL table %q: %w", table, err)
+		}
+		if name == "password_hash" {
+			return notNull != 0, rows.Err()
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("read libSQL table %q: %w", table, err)
+	}
+	return false, nil
+}
+
+func pruneLibSQLPreMigrationSnapshots(db *sql.DB, cutoff time.Time) error {
+	if db == nil {
+		return nil
+	}
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type='table'`)
+	if err != nil {
+		return fmt.Errorf("list libSQL pre-migration snapshots: %w", err)
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read libSQL table name: %w", err)
+		}
+		names = append(names, name)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("finish libSQL table listing: %w", err)
+	}
+	pattern := regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)_premigration_(\d{8}T\d{6}Z)$`)
+	for _, name := range names {
+		match := pattern.FindStringSubmatch(name)
+		if len(match) != 3 {
+			continue
+		}
+		created, err := time.Parse("20060102T150405Z", match[2])
+		if err != nil || !created.Before(cutoff.UTC()) {
+			continue
+		}
+		if _, err := db.Exec(`DROP TABLE "` + name + `"`); err != nil {
+			return fmt.Errorf("remove expired libSQL snapshot %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
 func prunePreMigrationSnapshots(backupDir string, cutoff time.Time) error {
 	if backupDir == "" {
 		return nil
@@ -129,5 +224,17 @@ func prunePreMigrationSnapshots(backupDir string, cutoff time.Time) error {
 
 // PrunePreMigrationSnapshots removes local rebuild snapshots older than seven days.
 func PrunePreMigrationSnapshots(backupDir string, now time.Time) error {
-	return prunePreMigrationSnapshots(backupDir, now.UTC().Add(-7*24*time.Hour))
+	cutoff := now.UTC().Add(-7 * 24 * time.Hour)
+	if err := prunePreMigrationSnapshots(backupDir, cutoff); err != nil {
+		return err
+	}
+	for _, store := range []*Store{GetServerStore(), GetUsersStore()} {
+		if store == nil || !IsRemoteDatabase(store.DB()) || RemoteDatabaseDialect(store.DB()) != "libsql" {
+			continue
+		}
+		if err := pruneLibSQLPreMigrationSnapshots(store.DB(), cutoff); err != nil {
+			return err
+		}
+	}
+	return nil
 }

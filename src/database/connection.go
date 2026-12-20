@@ -94,9 +94,6 @@ type DatabaseConfig struct {
 
 func initializeRemoteSchema(db *sql.DB, driver string) error {
 	driver = normalizeRemoteDriver(driver)
-	if err := migrateRemoteSchedulerSchema(db, driver); err != nil {
-		return fmt.Errorf("migrate remote scheduler schema: %w", err)
-	}
 	for _, schema := range []struct{ name, prefix, ddl string }{
 		{"server", "srv_", ServerSchema},
 		{"users", "usr_", UsersSchema},
@@ -125,39 +122,35 @@ func initializeRemoteSchema(db *sql.DB, driver string) error {
 		default:
 			rewritten = regexp.MustCompile(`(?i)CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).ReplaceAllString(rewritten, "CREATE ${1}INDEX IF NOT EXISTS "+schema.prefix+"$2")
 		}
+		var deferredIndexes []string
 		for _, statement := range strings.Split(stripSQLLineComments(rewritten), ";") {
 			statement = strings.TrimSpace(statement)
 			if statement == "" || strings.HasPrefix(strings.ToUpper(statement), "--") && !strings.Contains(strings.ToUpper(statement), "CREATE TABLE") && !strings.Contains(strings.ToUpper(statement), "CREATE INDEX") {
 				continue
 			}
+			if strings.Contains(strings.ToUpper(statement), "CREATE INDEX") {
+				deferredIndexes = append(deferredIndexes, statement)
+				continue
+			}
 			if driver == "mssql" && strings.Contains(strings.ToUpper(statement), "IF OBJECT_ID(") {
 				statement += " END"
-			}
-			if (driver == "mysql" || driver == "mariadb") && strings.Contains(strings.ToUpper(statement), "CREATE ") && strings.Contains(strings.ToUpper(statement), " INDEX ") {
-				indexName := regexp.MustCompile(`(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindStringSubmatch(statement)
-				if len(indexName) != 2 {
-					continue
-				}
-				var found int
-				if err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND index_name = ?`, indexName[1]).Scan(&found); err != nil {
-					return fmt.Errorf("check remote index %s: %w", indexName[1], err)
-				}
-				if found > 0 {
-					continue
-				}
-				statement = regexp.MustCompile(`(?i)\s+IF\s+NOT\s+EXISTS`).ReplaceAllString(statement, "")
 			}
 			if _, err := db.Exec(statement); err != nil {
 				return fmt.Errorf("create remote %s schema with statement %q: %w", schema.name, statement, err)
 			}
 		}
-		if driver == "mssql" && schema.name == "users" {
-			if err := migrateMSSQLNullablePhoneUniqueness(db); err != nil {
-				return err
+		if schema.name == "server" {
+			if err := migrateRemoteSchedulerSchema(db, driver); err != nil {
+				return fmt.Errorf("migrate remote scheduler schema: %w", err)
 			}
 		}
 		if err := applyRemoteSchemaUpdates(db, driver, schema.name); err != nil {
 			return err
+		}
+		if driver == "mssql" && schema.name == "users" {
+			if err := migrateMSSQLNullablePhoneUniqueness(db); err != nil {
+				return err
+			}
 		}
 		if schema.name == "users" {
 			if err := migrateAdminExternalIdentityIndex(db, driver, "usr_admins"); err != nil {
@@ -172,9 +165,35 @@ func initializeRemoteSchema(db *sql.DB, driver string) error {
 				return fmt.Errorf("migrate nullable user password hash: %w", err)
 			}
 		}
-	}
-	if err := migrateRemoteLegacyClusterState(db, driver); err != nil {
-		return fmt.Errorf("migrate remote legacy cluster state: %w", err)
+		if schema.name == "server" {
+			if err := migrateRemoteLegacyClusterState(db, driver); err != nil {
+				return fmt.Errorf("migrate remote legacy cluster state: %w", err)
+			}
+		}
+		for _, statement := range deferredIndexes {
+			if driver == "mysql" || driver == "mariadb" {
+				indexName := regexp.MustCompile(`(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindStringSubmatch(statement)
+				if len(indexName) != 2 {
+					return fmt.Errorf("cannot identify remote %s index in %q", driver, statement)
+				}
+				if schema.name == "server" && strings.EqualFold(indexName[1], "idx_join_tokens_hash") {
+					if _, err := db.Exec(`ALTER TABLE srv_server_join_tokens MODIFY token_hash VARCHAR(64)`); err != nil {
+						return fmt.Errorf("size remote join-token hash column: %w", err)
+					}
+				}
+				var found int
+				if err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND index_name = ?`, indexName[1]).Scan(&found); err != nil {
+					return fmt.Errorf("check remote index %s: %w", indexName[1], err)
+				}
+				if found > 0 {
+					continue
+				}
+				statement = regexp.MustCompile(`(?i)\s+IF\s+NOT\s+EXISTS`).ReplaceAllString(statement, "")
+			}
+			if _, err := db.Exec(statement); err != nil {
+				return fmt.Errorf("create remote %s schema index %q: %w", schema.name, statement, err)
+			}
+		}
 	}
 	return nil
 }
@@ -183,6 +202,15 @@ func migrateRemoteNullablePasswordHash(db *sql.DB, driver string) error {
 	table := "usr_users"
 	switch driver {
 	case "libsql":
+		needsRebuild, err := libSQLNullablePasswordHashNeedsRebuild(db, table)
+		if err != nil {
+			return err
+		}
+		if needsRebuild {
+			if err := createLibSQLPreMigrationSnapshot(db, table, time.Now().UTC()); err != nil {
+				return fmt.Errorf("snapshot remote users table before rebuild: %w", err)
+			}
+		}
 		return migrateSQLiteNullablePasswordHashForTable(db, table)
 	case "postgres":
 		_, err := db.Exec(`ALTER TABLE ` + table + ` ALTER COLUMN password_hash DROP NOT NULL`)
@@ -532,6 +560,24 @@ func applyRemoteSchemaUpdates(db *sql.DB, driver, schemaName string) error {
 	if schemaName == "users" {
 		updates = usersSchemaUpdates
 		tablePrefix = "usr_"
+	}
+	phases := [4][]string{}
+	for _, update := range updates {
+		normalized := strings.ToUpper(strings.TrimSpace(update))
+		switch {
+		case strings.HasPrefix(normalized, "CREATE TABLE"):
+			phases[0] = append(phases[0], update)
+		case strings.HasPrefix(normalized, "ALTER TABLE") && strings.Contains(normalized, " ADD COLUMN "):
+			phases[1] = append(phases[1], update)
+		case strings.HasPrefix(normalized, "CREATE INDEX"), strings.HasPrefix(normalized, "CREATE UNIQUE INDEX"), strings.HasPrefix(normalized, "CREATE VIEW"), strings.HasPrefix(normalized, "CREATE TRIGGER"):
+			phases[3] = append(phases[3], update)
+		default:
+			phases[2] = append(phases[2], update)
+		}
+	}
+	updates = make([]string, 0)
+	for _, phase := range phases {
+		updates = append(updates, phase...)
 	}
 	for _, update := range updates {
 		query := rewriteRemoteTableNamesForPrefix(update, tablePrefix)

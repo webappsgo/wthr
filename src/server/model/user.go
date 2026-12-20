@@ -50,9 +50,9 @@ type User struct {
 	// Never serialize 2FA secret
 	TwoFactorSecret string `json:"-"`
 	// Avatar settings per AI.md requirements
-	// AvatarType: gravatar, upload, url
+	// AvatarType: gravatar, upload
 	AvatarType string `json:"avatar_type,omitempty"`
-	// AvatarURL: URL or path
+	// AvatarURL: upload path; empty for Gravatar
 	AvatarURL string `json:"avatar_url,omitempty"`
 	// Profile fields per AI.md requirements
 	// Bio: Short biography (max 500 chars)

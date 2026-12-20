@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS users (
 	role_id INTEGER NOT NULL DEFAULT 3 REFERENCES server_roles(id),
 	-- Profile visibility per AI.md requirements: public or private
 	visibility TEXT DEFAULT 'public',
-	-- Avatar settings per AI.md requirements: gravatar, upload, or url
+	-- Avatar settings per AI.md requirements: gravatar or upload
 	avatar_type TEXT DEFAULT 'gravatar',
 	avatar_url TEXT,
 	-- Profile fields per AI.md requirements
@@ -121,9 +121,6 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON user_sessions(expires_at);
-CREATE INDEX IF NOT EXISTS idx_sessions_hash ON user_sessions(token_hash);
-CREATE INDEX IF NOT EXISTS idx_sessions_oidc_sid ON user_sessions(source, idp_sid);
-CREATE INDEX IF NOT EXISTS idx_sessions_oidc_sub ON user_sessions(source, idp_sub);
 
 CREATE TABLE IF NOT EXISTS user_security_locations (
 	user_id INTEGER PRIMARY KEY,

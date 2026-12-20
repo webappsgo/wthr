@@ -492,8 +492,7 @@ func nullableString(value sql.NullString) any {
 // errors that only mean the column or index is already present. AI.md requirements:
 // schema/DDL statements use the Migration timeout tier.
 func applySchemaUpdates(db *sql.DB, updates []string) error {
-	ctx := context.Background()
-	phases := [3][]string{}
+	phases := [4][]string{}
 	for _, stmt := range updates {
 		normalized := strings.ToUpper(strings.TrimSpace(stmt))
 		switch {
@@ -501,12 +500,47 @@ func applySchemaUpdates(db *sql.DB, updates []string) error {
 			phases[0] = append(phases[0], stmt)
 		case strings.HasPrefix(normalized, "ALTER TABLE") && strings.Contains(normalized, " ADD COLUMN "):
 			phases[1] = append(phases[1], stmt)
+		case strings.HasPrefix(normalized, "CREATE INDEX"), strings.HasPrefix(normalized, "CREATE UNIQUE INDEX"), strings.HasPrefix(normalized, "CREATE VIEW"), strings.HasPrefix(normalized, "CREATE TRIGGER"):
+			phases[3] = append(phases[3], stmt)
 		default:
 			phases[2] = append(phases[2], stmt)
 		}
 	}
 
-	for _, phase := range phases {
+	return applySchemaUpdatePhases(db, phases, 0, len(phases))
+}
+
+func applySchemaUpdatesBeforeIndexes(db *sql.DB, updates []string) error {
+	phases := schemaUpdatePhases(updates)
+	return applySchemaUpdatePhases(db, phases, 0, 3)
+}
+
+func applySchemaIndexes(db *sql.DB, updates []string) error {
+	phases := schemaUpdatePhases(updates)
+	return applySchemaUpdatePhases(db, phases, 3, 4)
+}
+
+func schemaUpdatePhases(updates []string) [4][]string {
+	phases := [4][]string{}
+	for _, stmt := range updates {
+		normalized := strings.ToUpper(strings.TrimSpace(stmt))
+		switch {
+		case strings.HasPrefix(normalized, "CREATE TABLE"):
+			phases[0] = append(phases[0], stmt)
+		case strings.HasPrefix(normalized, "ALTER TABLE") && strings.Contains(normalized, " ADD COLUMN "):
+			phases[1] = append(phases[1], stmt)
+		case strings.HasPrefix(normalized, "CREATE INDEX"), strings.HasPrefix(normalized, "CREATE UNIQUE INDEX"), strings.HasPrefix(normalized, "CREATE VIEW"), strings.HasPrefix(normalized, "CREATE TRIGGER"):
+			phases[3] = append(phases[3], stmt)
+		default:
+			phases[2] = append(phases[2], stmt)
+		}
+	}
+	return phases
+}
+
+func applySchemaUpdatePhases(db *sql.DB, phases [4][]string, first, last int) error {
+	ctx := context.Background()
+	for _, phase := range phases[first:last] {
 		for _, stmt := range phase {
 			if _, err := ExecContext(ctx, db, TimeoutMigration, stmt); err != nil {
 				if isColumnExistsError(err) {
@@ -517,6 +551,25 @@ func applySchemaUpdates(db *sql.DB, updates []string) error {
 		}
 	}
 
+	return nil
+}
+
+func executeSchemaBase(db *sql.DB, schema string, indexes bool) error {
+	ctx := context.Background()
+	for _, statement := range strings.Split(stripSQLLineComments(schema), ";") {
+		statement = strings.TrimSpace(statement)
+		if statement == "" {
+			continue
+		}
+		normalized := strings.ToUpper(statement)
+		isIndex := strings.HasPrefix(normalized, "CREATE INDEX") || strings.HasPrefix(normalized, "CREATE UNIQUE INDEX") || strings.HasPrefix(normalized, "CREATE VIEW") || strings.HasPrefix(normalized, "CREATE TRIGGER")
+		if isIndex != indexes {
+			continue
+		}
+		if _, err := ExecContext(ctx, db, TimeoutMigration, statement); err != nil {
+			return fmt.Errorf("create base schema statement %q: %w", statement, err)
+		}
+	}
 	return nil
 }
 

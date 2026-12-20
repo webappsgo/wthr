@@ -245,7 +245,7 @@ func publishSSLRenewalFailed(smtp infrastructureAlertMailer, usersStore *databas
 }
 
 func relayUpdateEvents(dataDir string, appLogger interface {
-	Audit(string, string, string, string, string, string, string, bool, string)
+	Audit(string, string, string, string, string, string, string, bool, string) error
 }, smtp infrastructureAlertMailer, usersStore *database.Store, notifications *service.NotificationService) error {
 	events, err := updater.PendingEvents(dataDir)
 	if err != nil {
@@ -259,7 +259,9 @@ func relayUpdateEvents(dataDir string, appLogger interface {
 		return err
 	}
 	for _, event := range events {
-		appLogger.Audit("system", event.Type, "update", event.PreviousVersion, event.AttemptedVersion, "", "", true, event.Reason)
+		if err := appLogger.Audit("system", event.Type, "update", event.PreviousVersion, event.AttemptedVersion, "", "", true, event.Reason); err != nil {
+			return fmt.Errorf("audit update event %s: %w", event.Type, err)
+		}
 		title, kind := "Update installed", model.NotificationTypeSuccess
 		if event.Type != "update.installed" {
 			title, kind = "Update failed", model.NotificationTypeError
@@ -277,7 +279,9 @@ func relayUpdateEvents(dataDir string, appLogger interface {
 			}
 			_, notifyErr := notifications.SendAdminNotification(int(admin.ID), kind, model.NotificationDisplayCenter, title, message, nil)
 			if notifyErr != nil {
-				appLogger.Audit("system", "update.notification_failed", "update", "", event.AttemptedVersion, "", "", false, "admin notification delivery failed")
+				if err := appLogger.Audit("system", "update.notification_failed", "update", "", event.AttemptedVersion, "", "", false, "admin notification delivery failed"); err != nil {
+					return fmt.Errorf("audit update notification failure: %w", err)
+				}
 			}
 		}
 		if event.Type == "update.failed" || event.Type == "update.rolled_back" {

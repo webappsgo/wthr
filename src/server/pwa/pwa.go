@@ -36,9 +36,9 @@ func revalidate(w http.ResponseWriter, r *http.Request, contentType string) bool
 // ServiceWorker serves /sw.js rendered with the running build stamp.
 func ServiceWorker(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Service-Worker-Allowed", "/")
-	if revalidate(w, r, "text/javascript; charset=utf-8") {
-		return
-	}
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", buildstamp.ETag())
 	body := strings.NewReplacer(
 		"{asset_stamp}", buildstamp.Stamp(),
 		"{app_name}", appName,

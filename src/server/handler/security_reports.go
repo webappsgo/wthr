@@ -33,10 +33,11 @@ func logSecurityEvent(r *http.Request, event, details string) {
 }
 
 // logSecurityAudit writes one audit.log entry for an admin action on the disclosure pipeline.
-func logSecurityAudit(r *http.Request, action, resource, detail string) {
-	if securityLogger != nil {
-		securityLogger.Audit(AdminUsername(r), action, resource, "", detail, util.TrustedGetClientIP(r), r.UserAgent(), true, "")
+func logSecurityAudit(r *http.Request, action, resource, detail string) error {
+	if securityLogger == nil {
+		return fmt.Errorf("security audit logger is unavailable")
 	}
+	return securityLogger.Audit(AdminUsername(r), action, resource, "", detail, util.TrustedGetClientIP(r), r.UserAgent(), true, "")
 }
 
 // securityKeyDir is where the project keypair files live (PART 11: {config_dir}/security/).

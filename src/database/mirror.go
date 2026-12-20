@@ -120,13 +120,22 @@ func OpenLocalSQLiteMirrorAt(path string) (*LocalSQLiteMirror, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("upgrade mirror journal metadata: %w", err)
 	}
-	if _, err := store.DB().Exec(ServerSchema); err != nil {
+	if err := executeSchemaBase(store.DB(), ServerSchema, false); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("initialize mirror server schema: %w", err)
 	}
-	if _, err := store.DB().Exec(rewriteMirrorUsersSchema(UsersSchema)); err != nil {
+	mirrorUsersSchema := rewriteMirrorUsersSchema(UsersSchema)
+	if err := executeSchemaBase(store.DB(), mirrorUsersSchema, false); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("initialize mirror users schema: %w", err)
+	}
+	if err := executeSchemaBase(store.DB(), ServerSchema, true); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("initialize mirror server indexes: %w", err)
+	}
+	if err := executeSchemaBase(store.DB(), mirrorUsersSchema, true); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("initialize mirror users indexes: %w", err)
 	}
 	if err := initializeMirrorJournalTriggers(store.DB()); err != nil {
 		_ = store.Close()

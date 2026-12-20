@@ -4,6 +4,7 @@ package handler
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
@@ -31,14 +33,16 @@ import (
 
 // OIDCAuthHandler handles OIDC-based authentication per AI.md requirements.
 type OIDCAuthHandler struct {
-	DB          *database.Store
-	OIDCService *service.OIDCService
-	Cache       *service.CacheManager
-	SAML        *SAMLAuthHandler
-	pendingMu   sync.Mutex
-	pending     map[string]pendingOIDCIdentity
-	apiRequests map[string]*oidcAPIRequest
-	apiStates   map[string]string
+	DB              *database.Store
+	OIDCService     *service.OIDCService
+	Cache           *service.CacheManager
+	SAML            *SAMLAuthHandler
+	pendingMu       sync.Mutex
+	pending         map[string]pendingOIDCIdentity
+	apiRequests     map[string]*oidcAPIRequest
+	apiStates       map[string]string
+	backchannelMu   sync.Mutex
+	backchannelJTIs map[string]time.Time
 }
 
 type pendingOIDCIdentity struct {
@@ -667,24 +671,15 @@ func (h *OIDCAuthHandler) BackchannelLogout(w http.ResponseWriter, r *http.Reque
 		h.writeBackchannelLogoutError(w, r, http.StatusBadRequest)
 		return
 	}
-	if h.Cache == nil {
-		writeAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable", "error_description": Translate(r, "errors.service_unavailable")})
-		return
-	}
 	replayKey := "oidc:bcl:" + provider + ":" + claims.JTI
-	accepted, err := h.Cache.SetCachedValueIfAbsent(replayKey, "1", 10*time.Minute)
-	if err != nil {
-		writeAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable", "error_description": Translate(r, "errors.service_unavailable")})
-		return
-	}
-	if !accepted {
+	tokenID := fmt.Sprintf("%x", sha256.Sum256([]byte(claims.JTI)))[:16]
+	if h.backchannelReplaySeen(provider, claims.JTI, tokenID) {
 		h.writeBackchannelLogoutError(w, r, http.StatusBadRequest)
 		return
 	}
 	serverDB, usersDB := database.GetServerStore(), database.GetUsersStore()
 	if serverDB == nil || usersDB == nil {
-		_ = h.Cache.DeleteCachedValue(replayKey)
-		writeAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable", "error_description": Translate(r, "errors.service_unavailable")})
+		h.writeBackchannelUnavailable(w, r)
 		return
 	}
 	matchColumn, matchValue := "idp_sub", claims.Sub
@@ -692,17 +687,106 @@ func (h *OIDCAuthHandler) BackchannelLogout(w http.ResponseWriter, r *http.Reque
 		matchColumn, matchValue = "idp_sid", claims.SID
 	}
 	source := "oidc:" + provider
-	adminResult, adminErr := database.ExecContext(r.Context(), serverDB, database.TimeoutWrite, `DELETE FROM admin_sessions WHERE source = ? AND `+matchColumn+` = ?`, source, matchValue)
-	userResult, userErr := database.ExecContext(r.Context(), usersDB, database.TimeoutWrite, `DELETE FROM user_sessions WHERE source = ? AND `+matchColumn+` = ?`, source, matchValue)
-	if adminErr != nil || userErr != nil {
-		_ = h.Cache.DeleteCachedValue(replayKey)
-		writeAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable", "error_description": Translate(r, "errors.service_unavailable")})
+	adminCount, err := countBackchannelSessions(r.Context(), serverDB, "admin_sessions", matchColumn, source, matchValue)
+	if err != nil {
+		h.writeBackchannelUnavailable(w, r)
 		return
 	}
-	adminCount, _ := adminResult.RowsAffected()
-	userCount, _ := userResult.RowsAffected()
-	logSecurityAudit(r, "oidc.backchannel_logout", provider, fmt.Sprintf("sessions_revoked=%d sub=[redacted]", adminCount+userCount))
+	userCount, err := countBackchannelSessions(r.Context(), usersDB, "user_sessions", matchColumn, source, matchValue)
+	if err != nil {
+		h.writeBackchannelUnavailable(w, r)
+		return
+	}
+	subHash := fmt.Sprintf("%x", sha256.Sum256([]byte(claims.Sub)))[:16]
+	detail := fmt.Sprintf("provider=%s revoked=%d sub=%s token_id=%s", provider, adminCount+userCount, subHash, tokenID)
+	if err := logSecurityAudit(r, "oidc.backchannel_logout", provider, detail); err != nil {
+		h.writeBackchannelUnavailable(w, r)
+		return
+	}
+	_, adminErr := database.ExecContext(r.Context(), serverDB, database.TimeoutWrite, `DELETE FROM admin_sessions WHERE source = ? AND `+matchColumn+` = ?`, source, matchValue)
+	_, userErr := database.ExecContext(r.Context(), usersDB, database.TimeoutWrite, `DELETE FROM user_sessions WHERE source = ? AND `+matchColumn+` = ?`, source, matchValue)
+	if adminErr != nil || userErr != nil {
+		h.writeBackchannelUnavailable(w, r)
+		return
+	}
+	if !h.rememberBackchannelJTI(provider, claims.JTI, replayKey, tokenID) {
+		h.writeBackchannelLogoutError(w, r, http.StatusBadRequest)
+		return
+	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func (h *OIDCAuthHandler) backchannelReplaySeen(provider, jti, tokenID string) bool {
+	key := provider + ":" + jti
+	now := time.Now()
+	h.backchannelMu.Lock()
+	for storedKey, expiry := range h.backchannelJTIs {
+		if !now.Before(expiry) {
+			delete(h.backchannelJTIs, storedKey)
+		}
+	}
+	_, seen := h.backchannelJTIs[key]
+	h.backchannelMu.Unlock()
+	if seen {
+		return true
+	}
+	if h.Cache != nil && h.Cache.IsEnabled() {
+		if _, err := h.Cache.GetCachedValue("oidc:bcl:" + provider + ":" + jti); err == nil {
+			return true
+		} else if !errors.Is(err, redis.Nil) {
+			log.Printf("WARN oidc.backchannel_logout_replay_cache_read_failed provider=%q token_id=%q", provider, tokenID)
+		}
+	}
+	return false
+}
+
+func (h *OIDCAuthHandler) rememberBackchannelJTI(provider, jti, cacheKey, tokenID string) bool {
+	accepted := true
+	if h.Cache != nil && h.Cache.IsEnabled() {
+		var err error
+		accepted, err = h.Cache.SetCachedValueIfAbsent(cacheKey, "1", 10*time.Minute)
+		if err != nil {
+			log.Printf("WARN oidc.backchannel_logout_replay_cache_write_failed provider=%q token_id=%q", provider, tokenID)
+			accepted = true
+		}
+	} else if h.Cache != nil && !h.Cache.IsConfiguredNone() {
+		log.Printf("WARN oidc.backchannel_logout_replay_cache_write_failed provider=%q token_id=%q", provider, tokenID)
+	}
+	if !accepted {
+		return false
+	}
+	h.backchannelMu.Lock()
+	if h.backchannelJTIs == nil {
+		h.backchannelJTIs = make(map[string]time.Time)
+	}
+	h.backchannelJTIs[provider+":"+jti] = time.Now().Add(10 * time.Minute)
+	h.backchannelMu.Unlock()
+	return true
+}
+
+func countBackchannelSessions(ctx context.Context, store *database.Store, table, matchColumn, source, matchValue string) (int64, error) {
+	rows, err := database.QueryContext(ctx, store, database.TimeoutSimpleSelect, `SELECT id FROM `+table+` WHERE source = ? AND `+matchColumn+` = ?`, source, matchValue)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	var count int64
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return 0, err
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (h *OIDCAuthHandler) writeBackchannelUnavailable(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", "30")
+	writeAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable", "error_description": Translate(r, "errors.service_unavailable")})
 }
 
 func (h *OIDCAuthHandler) writeBackchannelLogoutError(w http.ResponseWriter, r *http.Request, status int) {

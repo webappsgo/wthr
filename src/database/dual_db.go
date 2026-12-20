@@ -941,15 +941,18 @@ func initServerDB(path string) (*Store, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to rename legacy server tables: %w", err)
 	}
+	// Create server tables before applying migrations; indexes run after columns and data migrations.
+	if err := executeSchemaBase(db, ServerSchema, false); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to create server schema: %w", err)
+	}
+	if err := applySchemaUpdatesBeforeIndexes(db, serverSchemaUpdates); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to apply server schema updates: %w", err)
+	}
 	if err := migrateSchedulerSchema(db); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to migrate scheduler schema: %w", err)
-	}
-
-	// Create server schema
-	if _, err := ExecContext(context.Background(), db, TimeoutMigration, ServerSchema); err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("failed to create server schema: %w", err)
 	}
 	if err := migrateLegacyClusterState(db); err != nil {
 		_ = store.Close()
@@ -959,19 +962,21 @@ func initServerDB(path string) (*Store, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to migrate rate-limit schema: %w", err)
 	}
-
 	if err := copyLegacyAdminSessions(db); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to carry legacy admin sessions forward: %w", err)
 	}
-
-	if err := applySchemaUpdates(db, serverSchemaUpdates); err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("failed to apply server schema updates: %w", err)
-	}
 	if err := migrateLegacyAdminSessions(db); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to migrate legacy admin sessions: %w", err)
+	}
+	if err := applySchemaIndexes(db, serverSchemaUpdates); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to create server schema indexes: %w", err)
+	}
+	if err := executeSchemaBase(db, ServerSchema, true); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to create server indexes: %w", err)
 	}
 
 	return store, nil
@@ -1001,8 +1006,8 @@ func initUsersDB(path string) (*Store, error) {
 		return nil, fmt.Errorf("failed to rename legacy users tables: %w", err)
 	}
 
-	// Create users schema
-	if _, err := ExecContext(context.Background(), db, TimeoutMigration, UsersSchema); err != nil {
+	// Create users tables before applying migrations; indexes run after columns and data migrations.
+	if err := executeSchemaBase(db, UsersSchema, false); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to create users schema: %w", err)
 	}
@@ -1033,17 +1038,9 @@ func initUsersDB(path string) (*Store, error) {
 		return nil, fmt.Errorf("failed to add canonical user role references: %w", err)
 	}
 
-	if err := applySchemaUpdates(db, usersSchemaUpdates); err != nil {
+	if err := applySchemaUpdatesBeforeIndexes(db, usersSchemaUpdates); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to apply users schema updates: %w", err)
-	}
-	if err := migrateAdminExternalIdentityIndex(db, "sqlite", "admins"); err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("failed to migrate external admin identity index: %w", err)
-	}
-	if err := migrateUserExternalIdentityIndex(db, "sqlite", "users"); err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("failed to migrate external user identity index: %w", err)
 	}
 	if err := migrateLegacyInvites(db); err != nil {
 		_ = store.Close()
@@ -1082,6 +1079,22 @@ func initUsersDB(path string) (*Store, error) {
 			_ = store.Close()
 			return nil, fmt.Errorf("failed to migrate admin preference values: %w", err)
 		}
+	}
+	if err := migrateAdminExternalIdentityIndex(db, "sqlite", "admins"); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate external admin identity index: %w", err)
+	}
+	if err := migrateUserExternalIdentityIndex(db, "sqlite", "users"); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate external user identity index: %w", err)
+	}
+	if err := applySchemaIndexes(db, usersSchemaUpdates); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to create users schema indexes: %w", err)
+	}
+	if err := executeSchemaBase(db, UsersSchema, true); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to create users indexes: %w", err)
 	}
 
 	return store, nil

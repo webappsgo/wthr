@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/webappsgo/wthr/src/config"
 )
@@ -192,6 +193,9 @@ func remoteSchedulerColumns(ctx context.Context, db *sql.DB, dialect, table stri
 }
 
 func rebuildLibSQLSchedulerHistoryNullable(ctx context.Context, db *sql.DB, table string) error {
+	if err := createLibSQLPreMigrationSnapshot(db, table, time.Now().UTC()); err != nil {
+		return fmt.Errorf("snapshot scheduler history before rebuild: %w", err)
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

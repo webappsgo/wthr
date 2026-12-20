@@ -263,6 +263,11 @@ func (cm *CacheManager) IsEnabled() bool {
 	return cm != nil && (cm.backend == "memory" || ((cm.backend == "redis" || cm.backend == "valkey") && cm.client != nil))
 }
 
+// IsConfiguredNone reports that cache use was deliberately disabled.
+func (cm *CacheManager) IsConfiguredNone() bool {
+	return cm != nil && cm.backend == "none"
+}
+
 // IsDistributed reports whether Redis or Valkey is active as a shared cache.
 func (cm *CacheManager) IsDistributed() bool {
 	return cm != nil && (cm.backend == "redis" || cm.backend == "valkey") && cm.client != nil

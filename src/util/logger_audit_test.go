@@ -40,7 +40,9 @@ func TestLoggerConfiguresAuditFileRetentionAndDisable(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(logDir, "audit.log")); !os.IsNotExist(err) {
 		t.Fatalf("disabled audit log was created: %v", err)
 	}
-	logger.Audit("admin", "admin.updated", "account", "", "", "127.0.0.1", "test", true, "")
+	if err := logger.Audit("admin", "admin.updated", "account", "", "", "127.0.0.1", "test", true, ""); err == nil {
+		t.Fatal("audit append succeeded while audit logging was disabled")
+	}
 
 	settings := cfg.Server.Logs.Audit
 	settings.Enabled = true
@@ -50,7 +52,9 @@ func TestLoggerConfiguresAuditFileRetentionAndDisable(t *testing.T) {
 	if err := logger.ConfigureAudit(settings); err != nil {
 		t.Fatal(err)
 	}
-	logger.Audit("admin", "admin.updated", "account", "", "", "127.0.0.1", "test", true, "")
+	if err := logger.Audit("admin", "admin.updated", "account", "", "", "127.0.0.1", "test", true, ""); err != nil {
+		t.Fatalf("append configured audit event: %v", err)
+	}
 	path := filepath.Join(logDir, settings.Filename)
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("configured audit log was not created: %v", err)

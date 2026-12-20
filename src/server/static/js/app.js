@@ -893,6 +893,19 @@
   function connectServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
     const serviceWorkerMeta = doc.querySelector('meta[name="wthr-service-worker"]');
+    const workerRequired = doc.querySelector('meta[name="service-worker"][content="required"]') !== null;
+    const installed = win.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    if (!installed && !workerRequired) {
+      Promise.all([
+        navigator.serviceWorker.getRegistrations().then(function (registrations) {
+          return Promise.all(registrations.map(function (registration) { return registration.unregister(); }));
+        }),
+        win.caches.keys().then(function (names) {
+          return Promise.all(names.filter(function (name) { return name.startsWith('wthr-'); }).map(function (name) { return win.caches.delete(name); }));
+        })
+      ]).catch(function () {});
+      return;
+    }
     if (!serviceWorkerMeta || !serviceWorkerMeta.content) return;
     let acceptedUpdate = false;
     navigator.serviceWorker.addEventListener('controllerchange', function () {
@@ -943,7 +956,10 @@
       acceptUpdate(registration.waiting);
     }
     window.addEventListener('load', function () {
-      navigator.serviceWorker.register(serviceWorkerMeta.content).then(function () {
+      navigator.serviceWorker.register(serviceWorkerMeta.content, {
+        scope: '/',
+        updateViaCache: 'none'
+      }).then(function () {
         return navigator.serviceWorker.ready;
       }).then(function (registration) {
         const worker = navigator.serviceWorker.controller || registration.active || registration.waiting;
@@ -954,6 +970,16 @@
             worker.postMessage({ type: 'OFFLINE_VARIANT', variant: variantMeta ? variantMeta.content : '' });
           }
         }
+        const checkForUpdate = function () {
+          registration.update().catch(function () {});
+        };
+        checkForUpdate();
+        doc.addEventListener('visibilitychange', function () {
+          if (doc.visibilityState === 'visible') checkForUpdate();
+        });
+        win.addEventListener('online', checkForUpdate);
+        win.setInterval(checkForUpdate, 60 * 60 * 1000);
+
         registration.addEventListener('updatefound', function () {
           const installing = registration.installing;
           if (!installing) return;
@@ -961,7 +987,7 @@
             if (installing.state === 'installed' && navigator.serviceWorker.controller) showUpdate(registration);
           });
         });
-        if (registration.waiting && navigator.serviceWorker.controller) showUpdate(registration);
+        if (registration.waiting && navigator.serviceWorker.controller) acceptUpdate(registration.waiting);
       }).catch(function () {});
     });
     navigator.serviceWorker.addEventListener('message', function (event) {

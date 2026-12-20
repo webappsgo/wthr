@@ -14,10 +14,24 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/service"
 )
+
+func TestBackchannelLogoutReplayUsesMemoryWhenCacheIsDisabled(t *testing.T) {
+	h := &OIDCAuthHandler{Cache: service.NewCacheManager(config.CacheConfig{Type: "none"})}
+	if h.backchannelReplaySeen("provider", "jti-1", "token-id") {
+		t.Fatal("new logout token was treated as a replay")
+	}
+	if !h.rememberBackchannelJTI("provider", "jti-1", "oidc:bcl:provider:jti-1", "token-id") {
+		t.Fatal("first logout token was not remembered")
+	}
+	if !h.backchannelReplaySeen("provider", "jti-1", "token-id") {
+		t.Fatal("remembered logout token was not treated as a replay")
+	}
+}
 
 func TestOIDCAPIARequestLifecycle(t *testing.T) {
 	h := &OIDCAuthHandler{}

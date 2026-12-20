@@ -365,14 +365,14 @@ func (l *Logger) SchedulerLog(level, format string, v ...interface{}) {
 }
 
 // Audit logs an audit entry (JSON format)
-func (l *Logger) Audit(userID, action, resource, oldValue, newValue, ip, userAgent string, success bool, errorMsg string) {
+func (l *Logger) Audit(userID, action, resource, oldValue, newValue, ip, userAgent string, success bool, errorMsg string) error {
 	if l == nil {
-		return
+		return errors.New("audit logger is unavailable")
 	}
 	l.auditMu.RLock()
 	defer l.auditMu.RUnlock()
 	if !l.auditEnabled || l.auditLog == nil {
-		return
+		return errors.New("audit logging is disabled")
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	result, severity := "failure", "warn"
@@ -397,10 +397,12 @@ func (l *Logger) Audit(userID, action, resource, oldValue, newValue, ip, userAge
 	}
 	if _, err := l.auditLog.AppendJSON(entry); err != nil {
 		l.Error("Failed to append audit event: %v", err)
+		return err
 	}
 	if encoded, err := json.Marshal(entry); err == nil {
 		l.forwardSyslog("audit", severity, string(encoded))
 	}
+	return nil
 }
 
 // Print is a helper for general output (goes to access log)

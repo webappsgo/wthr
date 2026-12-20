@@ -15,7 +15,9 @@ import (
 func TestServiceWorkerRendersStamp(t *testing.T) {
 	buildstamp.Set("2.0.0", "abc1234")
 	w := httptest.NewRecorder()
-	ServiceWorker(w, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
+	r := httptest.NewRequest(http.MethodGet, "/sw.js", nil)
+	r.Header.Set("If-None-Match", buildstamp.ETag())
+	ServiceWorker(w, r)
 
 	body := w.Body.String()
 	if strings.Contains(body, "{asset_stamp}") || strings.Contains(body, "{app_name}") {
@@ -24,7 +26,7 @@ func TestServiceWorkerRendersStamp(t *testing.T) {
 	if !strings.Contains(body, "'2.0.0-abc1234'") || !strings.Contains(body, "wthr-cache-") {
 		t.Fatalf("stamp or cache name missing: %s", body[:200])
 	}
-	if w.Header().Get("Cache-Control") != "no-cache" || w.Header().Get("ETag") != `"2.0.0-abc1234"` {
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-cache" || w.Header().Get("ETag") != buildstamp.ETag() {
 		t.Fatalf("headers = %v", w.Header())
 	}
 }
@@ -170,6 +172,16 @@ func TestAppUpdateLifecycleWaitsForAcceptance(t *testing.T) {
 	for _, required := range []string{"registration.addEventListener('updatefound'", "registration.waiting", "type: 'SKIP_WAITING'", "controllerchange", "}, 5000)", "display-mode: standalone", "data-update-banner", "X-Build", "wthr-build-stamp"} {
 		if !strings.Contains(string(app), required) {
 			t.Errorf("app update flow is missing %q", required)
+		}
+	}
+	for _, required := range []string{"updateViaCache: 'none'", "registration.update().catch", "doc.visibilityState === 'visible'", "win.addEventListener('online', checkForUpdate)", "win.setInterval(checkForUpdate, 60 * 60 * 1000)", "acceptUpdate(registration.waiting)"} {
+		if !strings.Contains(string(app), required) {
+			t.Errorf("app update discovery is missing %q", required)
+		}
+	}
+	for _, required := range []string{"meta[name=\"service-worker\"][content=\"required\"]", "if (!installed && !workerRequired)", "navigator.serviceWorker.getRegistrations()", "name.startsWith('wthr-')", "registration.unregister()"} {
+		if !strings.Contains(string(app), required) {
+			t.Errorf("app service worker ownership is missing %q", required)
 		}
 	}
 	if !strings.Contains(string(dock), `data-update-later="{{t .lang "update.later"}}"`) {

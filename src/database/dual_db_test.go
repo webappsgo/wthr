@@ -483,9 +483,31 @@ func TestApplySchemaUpdatesAddsColumnsBeforeIndexes(t *testing.T) {
 	}
 }
 
-func TestApplySchemaUpdatesAddsAdminSessionAuthMethod(t *testing.T) {
+func TestApplySchemaUpdatesRunsDataMigrationsBeforeIndexes(t *testing.T) {
+	db := newSchemaDB(t, "schema_data_before_indexes")
+	if _, err := db.Exec(`CREATE TABLE schema_order_probe (id INTEGER PRIMARY KEY, value TEXT NOT NULL); INSERT INTO schema_order_probe (id, value) VALUES (1, 'duplicate'), (2, 'duplicate')`); err != nil {
+		t.Fatal(err)
+	}
+	updates := []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_schema_order_probe_value ON schema_order_probe(value)`,
+		`UPDATE schema_order_probe SET value = CAST(id AS TEXT)`,
+	}
+	if err := applySchemaUpdates(db.DB, updates); err != nil {
+		t.Fatalf("apply out-of-order data and index updates: %v", err)
+	}
+	var indexedRows int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_schema_order_probe_value'`).Scan(&indexedRows); err != nil || indexedRows != 1 {
+		t.Fatalf("schema index count = %d, err=%v; want 1", indexedRows, err)
+	}
+}
+
+func TestApplySchemaUpdatesAddsLegacyAdminSessionColumns(t *testing.T) {
 	db := newSchemaDB(t, "adminauthmethodmigration")
 	legacy := strings.Replace(ServerSchema, ",\n\tauth_method TEXT NOT NULL DEFAULT 'password' CHECK (auth_method IN ('password', 'server_token'))", "", 1)
+	legacy = strings.ReplaceAll(legacy, "\ttoken_hash TEXT NOT NULL,\n", "")
+	legacy = strings.ReplaceAll(legacy, "\tsource TEXT NOT NULL DEFAULT 'local',\n", "")
+	legacy = strings.ReplaceAll(legacy, "\tidp_sid TEXT,\n", "")
+	legacy = strings.ReplaceAll(legacy, "\tidp_sub TEXT,\n", "")
 	if _, err := db.Exec(legacy); err != nil {
 		t.Fatalf("create legacy server schema: %v", err)
 	}
