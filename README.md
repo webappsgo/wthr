@@ -40,7 +40,7 @@ https://wthr.top
 - Server Admin sign-in with passwords and optional passkey verification
 - TOTP and WebAuthn/passkey two-factor enrollment for regular users
 - One-time recovery keys for account recovery (shown once, hashed at rest)
-- Public user profiles with visibility controls and avatars (gravatar/upload/external)
+- Public user profiles with visibility controls and Gravatar or uploaded avatars
 - Registration modes configurable by the operator (see Configuration)
 - LDAP and OIDC single sign-on for user accounts
 - SAML single sign-on with configurable providers
