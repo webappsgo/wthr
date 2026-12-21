@@ -14,14 +14,17 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -589,6 +592,268 @@ func newBrowser(t *testing.T, noJavaScript bool) context.Context {
 		}
 	}
 	return browserCtx
+}
+
+type staleWorkerBrowserState struct {
+	Stamp         string   `json:"stamp"`
+	AppStamp      string   `json:"appStamp"`
+	Caches        []string `json:"caches"`
+	PageReady     bool     `json:"pageReady"`
+	PageError     bool     `json:"pageError"`
+	Controller    bool     `json:"controller"`
+	Active        bool     `json:"active"`
+	Waiting       bool     `json:"waiting"`
+	Registrations int      `json:"registrations"`
+	Online        bool     `json:"online"`
+	SetupError    string   `json:"setupError"`
+	UpdatePrompt  bool     `json:"updatePrompt"`
+}
+
+func staleWorkerProxy(t *testing.T, worker []byte) (string, *atomic.Bool) {
+	t.Helper()
+	target, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatalf("parse E2E server URL: %v", err)
+	}
+	servedPrevious := &atomic.Bool{}
+	reverse := httputil.NewSingleHostReverseProxy(target)
+	listener, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatalf("listen for stale-worker proxy: %v", err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/__stale_worker_setup__" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, `<!doctype html><title>worker setup</title><body>worker setup</body>`)
+			return
+		}
+		if r.URL.Path == "/sw.js" && servedPrevious.CompareAndSwap(false, true) {
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			w.Header().Set("Service-Worker-Allowed", "/")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(worker)
+			return
+		}
+		reverse.ServeHTTP(w, r)
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+	})
+	return "http://localhost:" + strconv.Itoa(listener.Addr().(*net.TCPAddr).Port), servedPrevious
+}
+
+func installPreviousWorkerBeforePageLoad(t *testing.T, ctx context.Context, installed bool) (string, *atomic.Bool) {
+	t.Helper()
+	worker, err := os.ReadFile(filepath.Join("..", "..", "src", "server", "pwa", "sw.js"))
+	if err != nil {
+		t.Fatalf("read worker source for previous-build fixture: %v", err)
+	}
+	workerSource := strings.NewReplacer("{asset_stamp}", "previous-build", "{app_name}", "wthr").Replace(string(worker))
+	proxyURL, servedPrevious := staleWorkerProxy(t, []byte(workerSource))
+	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+		script := `(() => {
+			if (` + strconv.FormatBool(installed) + `) Object.defineProperty(navigator, 'standalone', { configurable: true, value: true });
+			if (sessionStorage.getItem('__wthr_previous_worker_seeded') === 'true') return;
+			sessionStorage.setItem('__wthr_previous_worker_seeded', 'true');
+			window.__wthrPreviousWorkerReady = caches.open('wthr-cache-previous-build')
+				.then(cache => cache.put('/static/js/app.js?v=previous-build', new Response('previous build')))
+				.then(() => navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }))
+				.catch(error => { window.__wthrPreviousWorkerError = String(error); });
+		})();`
+		_, err := page.AddScriptToEvaluateOnNewDocument(script).Do(ctx)
+		return err
+	})); err != nil {
+		t.Fatalf("prepare previous worker: %v", err)
+	}
+	return proxyURL, servedPrevious
+}
+
+func readStaleWorkerBrowserState(ctx context.Context) (staleWorkerBrowserState, error) {
+	var state staleWorkerBrowserState
+	err := chromedp.Run(ctx, chromedp.Evaluate(`(async () => {
+		const registrations = await navigator.serviceWorker.getRegistrations();
+		const registration = registrations.find(item => item.scope === location.origin + '/') || null;
+		const app = [...document.scripts].find(script => script.src.includes('/static/js/app.js'));
+		return {
+			stamp: document.querySelector('meta[name="wthr-build-stamp"]')?.content || '',
+			appStamp: app ? new URL(app.src).searchParams.get('v') || '' : '',
+			caches: await caches.keys(),
+			pageReady: document.readyState === 'complete' && document.body.children.length > 0,
+			pageError: document.querySelector('main[role="alert"]') !== null,
+			controller: navigator.serviceWorker.controller !== null,
+			active: !!(registration && registration.active),
+			waiting: !!(registration && registration.waiting),
+			registrations: registrations.length,
+			online: navigator.onLine,
+			setupError: window.__wthrPreviousWorkerError || '',
+			updatePrompt: document.querySelector('[data-update-banner]') !== null
+		};
+	})()`, &state, func(params *runtime.EvaluateParams) *runtime.EvaluateParams {
+		return params.WithAwaitPromise(true)
+	}))
+	return state, err
+}
+
+func waitForStaleWorkerState(ctx context.Context, installed bool) (staleWorkerBrowserState, error) {
+	deadline := time.Now().Add(45 * time.Second)
+	var lastState staleWorkerBrowserState
+	var lastErr error
+	for time.Now().Before(deadline) {
+		state, err := readStaleWorkerBrowserState(ctx)
+		if err == nil {
+			lastState = state
+			if installed && state.Stamp != "" && state.AppStamp == state.Stamp && state.PageReady && !state.PageError && state.Controller && state.Active && !state.Waiting && hasOnlyCurrentWorkerCache(state.Caches, state.Stamp) {
+				return state, nil
+			}
+			if !installed && state.PageReady && !state.PageError && state.Registrations == 0 && len(state.Caches) == 0 {
+				return state, nil
+			}
+		} else if ctx.Err() != nil {
+			return state, err
+		} else {
+			lastErr = err
+		}
+		select {
+		case <-ctx.Done():
+			return state, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return lastState, fmt.Errorf("worker state did not converge before deadline: state=%+v last_error=%v", lastState, lastErr)
+}
+
+func waitForStaleWorkerUpdatePrompt(ctx context.Context) (staleWorkerBrowserState, error) {
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		state, err := readStaleWorkerBrowserState(ctx)
+		if err == nil && state.Waiting && state.UpdatePrompt {
+			return state, nil
+		}
+		if ctx.Err() != nil {
+			return state, ctx.Err()
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return staleWorkerBrowserState{}, fmt.Errorf("installed-app update prompt did not appear")
+}
+
+func waitForPreviousWorkerInstall(ctx context.Context) (staleWorkerBrowserState, error) {
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		state, err := readStaleWorkerBrowserState(ctx)
+		if err == nil && state.Active && contains(state.Caches, "wthr-cache-previous-build") {
+			return state, nil
+		}
+		if ctx.Err() != nil {
+			return state, ctx.Err()
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return staleWorkerBrowserState{}, fmt.Errorf("previous-build worker did not install")
+}
+
+func contains(values []string, wanted string) bool {
+	for _, value := range values {
+		if value == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+func hasOnlyCurrentWorkerCache(caches []string, stamp string) bool {
+	current := "wthr-cache-" + stamp
+	if !contains(caches, current) {
+		return false
+	}
+	for _, cache := range caches {
+		if strings.HasPrefix(cache, "wthr-cache-") && cache != current {
+			return false
+		}
+	}
+	return true
+}
+
+func TestStaleServiceWorkerRecoveryAndOrdinaryTabCleanup(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		installed bool
+	}{
+		{name: "installed app updates and clears previous cache", installed: true},
+		{name: "installed app recovers after offline window", installed: true},
+		{name: "ordinary tab removes previous worker and caches"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := newBrowser(t, false)
+			proxyURL, servedPrevious := installPreviousWorkerBeforePageLoad(t, ctx, test.installed)
+			if err := chromedp.Run(ctx, chromedp.Navigate(proxyURL+"/__stale_worker_setup__")); err != nil {
+				t.Fatalf("install previous worker before loading the app: %v", err)
+			}
+			if _, err := waitForPreviousWorkerInstall(ctx); err != nil {
+				t.Fatalf("wait for previous worker installation: %v", err)
+			}
+			if err := chromedp.Run(ctx, chromedp.Navigate(proxyURL+"/server/about")); err != nil {
+				t.Fatalf("load site with previous worker: %v", err)
+			}
+			if !servedPrevious.Load() {
+				t.Fatal("previous-build worker was not served before the current worker")
+			}
+			var state staleWorkerBrowserState
+			var err error
+			if test.installed {
+				state, err = waitForStaleWorkerUpdatePrompt(ctx)
+				if err == nil {
+					err = chromedp.Run(ctx, chromedp.Click(`[data-update-banner] .btn-primary`, chromedp.ByQuery))
+				}
+				if err == nil {
+					state, err = waitForStaleWorkerState(ctx, true)
+				}
+			} else {
+				state, err = waitForStaleWorkerState(ctx, false)
+			}
+			if err != nil {
+				t.Fatalf("wait for worker handover or cleanup: %v", err)
+			}
+			if state.SetupError != "" {
+				t.Fatalf("previous-worker registration failed in the browser: %s", state.SetupError)
+			}
+			if test.name == "installed app recovers after offline window" {
+				if err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+					return network.OverrideNetworkState(true, 0, -1, -1).Do(ctx)
+				})); err != nil {
+					t.Fatalf("disable browser network: %v", err)
+				}
+				time.Sleep(10 * time.Second)
+				state, err = readStaleWorkerBrowserState(ctx)
+				if err != nil || state.Online || !state.PageReady || state.PageError {
+					t.Fatalf("page did not stay usable during the offline window: state=%+v err=%v", state, err)
+				}
+				if err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+					return network.OverrideNetworkState(false, 0, -1, -1).Do(ctx)
+				})); err != nil {
+					t.Fatalf("restore browser network: %v", err)
+				}
+				state, err = waitForStaleWorkerState(ctx, true)
+				if err != nil || !state.Online {
+					t.Fatalf("page did not recover after restoring network: state=%+v err=%v", state, err)
+				}
+				return
+			}
+			if test.installed {
+				if err := chromedp.Run(ctx, chromedp.Navigate(proxyURL+"/server/about")); err != nil {
+					t.Fatalf("reload site after stale-worker update: %v", err)
+				}
+				state, err = waitForStaleWorkerState(ctx, true)
+				if err != nil {
+					t.Fatalf("verify second load after stale-worker update: %v", err)
+				}
+			}
+		})
+	}
 }
 
 func saveBrowserArtifacts(t *testing.T, ctx context.Context, label string) {
