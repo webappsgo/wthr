@@ -24,6 +24,7 @@
 - Validate every health check label, degraded-reason key, and section heading across all eight locales; reject generic unknown-check labels in rendered output.
 - Test admin routes through setup-token account creation and prove unauthenticated, valid-session, and invalid-credential behavior; debug never bypasses auth.
 - Keep capacity and soak checks explicitly started and separate from routine `make test`; reports are outside the project tree.
+- Capacity acceptance holds 500,000 connections for 2–3 minutes (3 by default), then runs a 2-minute soak at the specified share with its own baseline. A 24-hour soak runs only when the user explicitly requests it.
 - Test typed API response allow-lists, malformed response handling, log API filters/size limits/audit events, and database credential preserve/clear semantics.
 - Run both required phases for full alignment: the `make test` toolchain gate and the route-complete binary/browser tiers required by the current task; exercise every project endpoint and admin route.
 - Keep `tests/run_tests.sh` as the Docker-only basic tier; the Incus, VM, and Chromium E2E suites are separate tiers with isolated networks and exact cleanup.

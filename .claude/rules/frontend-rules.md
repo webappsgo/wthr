@@ -23,6 +23,7 @@
 - Give each page one `.container` within `<main>` and choose layout by page kind across base/sm/md/lg/xl; tables scroll in `.table-wrapper` and banners reserve footer space.
 - Match the AI.md `/server/healthz` markup contract: status cells include icon, translated word and `status-*` class; statistics use one `dl.info-list.stats-grid`; include `auto-refresh` and `time[datetime]` rows.
 - Render the six health sections in AI.md order, with translated section and status labels; degraded reasons use the translated title and reason keys.
+- Health statistics and uptime are request-specific and must not receive shared public caching; only identical public reads use the 30-second public API cache contract.
 - Keep Tor and I2P footer address rows inline in reading order at 320, 768 and 1280 px; long addresses wrap inside their `<code>` while icon and copy button stay beside it.
 - Use native input semantics and autocomplete values from PART 16; never block password paste, and make JS an enhancement to a working POST/redirect flow.
 - Render a refused admin form on the same page with the paired API error status and translated safe message; never redirect a refusal as success. Keep scheduler, compliance and profile refusal statuses aligned with their PART 17 table.

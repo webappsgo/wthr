@@ -14,6 +14,7 @@
 - Build the static Go binaries with `CGO_ENABLED=0` and embedded assets for all eight required OS/architecture targets.
 - Provide the required CLI client; include the agent only when the project enables it.
 - Implement documented flags, help, exit codes, NO_COLOR/color, display-mode, and output-stream behavior.
+- Keep setup-token rotation fail-closed: atomically replace the stored hash before disclosure, show plaintext only on an interactive TTY, and return the specified error if output or flush fails.
 - Pre-scan `--shell`, `--service`, `--maintenance`, and `--update` help requests before parsing; `<flag> --help` and `<flag> help` both print help and exit 0.
 - Keep command output/error streams, sysexits, path flags, and system-only operations exactly within the relevant binary's contract.
 - Use canonical binary names and build metadata while displaying a user-renamed executable's actual name where required.
@@ -22,6 +23,7 @@
 - Treat `agents.id` as the sole agent identity; project host or workspace records reference that UUID as `agent_id` and never invent a second agent identifier.
 - Use the shared startup-banner renderer only for the server and enabled agent; the CLI has no startup banner, and its TUI/GUI title bar is drawn by the interface. Follow the exact PART 7/33 lines for binaries that print a banner.
 - Render the non-TTY startup banner as plain text; never emit terminal-only formatting to a pipe or file.
+- Follow the responsive startup-banner layouts exactly: small layout omits the version; line 4 uses the resolved global address and line 8 uses only a resolved FQDN, never the raw bind address.
 - Keep terminal text width based on display cells, not UTF-8 byte length; Unicode symbols and ANSI color must not shift table columns or borders.
 
 ## KEY DECISIONS

@@ -1,4 +1,4 @@
-# AI Assistant Rules (PART 0, 1)
+# AI Assistant Rules (PART 0, 1; PART 37 reference)
 
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
@@ -20,6 +20,7 @@
 - Use `TODO.AI.md` for unfinished project implementation work. A committed task list must not claim completed work remains open.
 - If an explicit audit has more than five findings, use temporary `AUDIT.AI.md`; remove it after all findings are resolved.
 - Report AI.md defects under the project heading in the parent template inbox through `TODO.SERVER.md` for SERVER projects; preserve its symlink and do not edit AI.md.
+- Treat PART 37 as read-only worked examples for IDEA.md; PARTS 0–36 define implementation rules.
 - Keep README, docs, OpenAPI, GraphQL, and IDEA synchronized with actual behavior.
 - Keep the live project path on the requested branch, preserve all existing edits, and verify the current spec fingerprint again before commit.
 - Verify every changed area; run project validation only from the primary session.

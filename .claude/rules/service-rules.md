@@ -17,6 +17,7 @@
 - Keep elevated operations isolated behind the specified privilege boundary and validate every path/argument.
 - Bind privileged sockets before dropping identity/capabilities, then retain only the capabilities required by the selected server mode.
 - Keep install, upgrade, repair, uninstall, and control operations explicit and report refused or unsupported operations.
+- Keep `--service`, `--maintenance`, and `--update` help complete and pre-scanned; help must not accidentally run a host mutation or consume a following help token as an option value.
 - For runit, link the service into the running `runsvdir` scan directory, wait for `supervise/ok`, and issue service controls against that resolved directory.
 - On Windows, use the prescribed service-control boundary and ACLs; do not treat POSIX ownership or executable-bit behavior as a substitute for Windows permissions.
 

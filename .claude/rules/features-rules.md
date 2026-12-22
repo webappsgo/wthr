@@ -26,6 +26,8 @@
 - Render every declared email-template variable, using `n/a` when unavailable; literal `{variable}` placeholders must never reach a recipient, including test sends.
 - `healthcheck_self` performs one bounded loopback GET to the bound server's API health route and accepts both healthy `200` and maintenance `503` responses.
 - Keep security-data licensing/provenance recorded before embedding any dataset; GeoIP data remains downloaded runtime data and is updated by the scheduler.
+- Implement compliance breach records as retained, forward-only state transitions with compare-and-set updates; preserve immutable events and enforce the specified evidence, notification, audit, and access controls.
+- Keep public security report PGP metadata, key files, encrypted reports, and keyserver publication state consistent across backup/restore; remote databases remain outside local archives and cluster keyserver state is shared in the database.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

@@ -14,6 +14,7 @@
 - Use versioned, lowercase, plural-noun API routes and documented unversioned aliases only; aliases mount the same handler.
 - Propagate request IDs, validate input, negotiate HTML/JSON/text exactly as specified, and use the canonical success/error response formats.
 - Keep health/version endpoints public-safe and at their prescribed paths.
+- Every list route accepts `page` (starting at 1) and `limit`; return `pagination` with exactly `page`, `limit`, `total`, and `pages`. Default `limit` is 250 and maximum 250 unless the route specifies a lower value; `per_page` and `total_pages` are forbidden.
 - Render `/server/healthz` from registered checks: translate finite keys and dynamic kinds with emoji labels; never display `health.check.unknown`.
 - Keep health degraded reasons distinct (`config_conflict` versus `config_migration_failed`) and label every reason with `health.degraded_reasons.*` translations.
 - Pair user-facing pages and APIs; machine-only and privileged exceptions follow PART 1/PART 14.
@@ -37,5 +38,6 @@
 | Where are health/docs served? | At the canonical PART 13/14 routes and documented aliases. | PART 13, 14 |
 | How is HTTPS provisioned? | Through built-in ACME support and verified certificate handling. | PART 15 |
 | What defines an API operation? | The route registry entry, including its typed request/response and mount condition. | PART 14 |
+| What is the list pagination contract? | `page`, `limit`, `total`, `pages`; query `page` and `limit`. | PART 14 |
 
 For complete details, see AI.md PART 13, 14, 15.

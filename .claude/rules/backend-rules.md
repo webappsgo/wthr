@@ -17,6 +17,7 @@
 - Store `app_secrets` only in the configured primary database; with a remote primary, the local SQLite copy is an encrypted, read-only mirror and backups read secrets from the primary.
 - Include the canonical `delivery_views` and `security_allowlist` server tables and the schema-driven in-place legacy passkey migration. For the older canonical `passkeys` schema, follow the live AI.md contract: delete unparseable serialized credentials in the same transaction, log one WARN naming only the row id and user, then enforce the canonical required columns.
 - Treat database-file ownership explicitly: `admins` and their tokens belong to `users.db`, while admin sessions belong to `server.db`; never claim a cross-file SQLite transaction is atomic.
+- Keep each node's `db.*` and `cache.*` connection credentials local, including `db.password`, `db.token`, `cache.password`, and credentials embedded in `db.url` or `cache.url`; they are excluded from shared secret sync.
 - Resolve a credential's WebAuthn RP ID and expected origin from the resolved request URL; reject IP-address RP IDs and use `BuildStartupURL` for request-free startup migration.
 - A required MFA policy does not lock an unenrolled account out: allow sign-in, then restrict the account to security enrollment, acknowledgement, reauthentication, CSRF refresh, and logout until a verified TOTP or active passkey exists.
 - Hash credentials with the prescribed algorithms, compare secrets safely, and enforce auth, authorization, CSRF, rate limits, and path validation at the required boundaries.

@@ -13,10 +13,12 @@
 - Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Use the required MIT license and keep `LICENSE.md` dependency attributions current.
 - Keep project metadata, features, and public behavior accurate in README.md and docs.
+- Require IDEA.md route inventory contracts to identify the owning account/organization and how each request selects it; IDEA.md project-specific settings must declare their key, type, default, and validation.
 - Keep Go sources under `src/`; resolve project values from IDEA.md, then remote, then path.
 - Resolve runtime paths through OS-aware helpers using stable internal identifiers.
 - Keep committed team AI configuration synchronized with AI.md and preserve personal settings.
 - Record provenance and license compatibility before embedding datasets; regenerate license attribution when dependency lockfiles change.
+- Keep `.ci-tmp/` ignored and out of image build contexts; it is not a CI-created project artifact.
 - Keep Go source directories singular and match the exact allowed layout and root-file rules in PART 3.
 - Keep the checkout source-only: runtime data, test output, caches, binaries, and generated candidates belong under the stable project temp root; only intentional source snapshots may be generated in-tree.
 - Keep root `AGENTS.md` and `CLAUDE.md` as short synchronized loaders; do not duplicate AI.md or IDEA.md content in them.
