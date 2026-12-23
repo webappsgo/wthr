@@ -108,7 +108,9 @@ Complete that page in a system browser, then exchange the request with
 
 ### SAML authentication
 
-SAML providers are configured in the server authentication settings. Browser-initiated login uses
+When a SAML provider is enabled, the shared login page links to the provider chooser at
+`/server/auth/saml`. The chooser lists enabled providers using server-rendered links and works
+without JavaScript. SAML providers are configured in the server authentication settings. Browser-initiated login uses
 `/server/auth/saml/{provider}`, publishes SP metadata at
 `/server/auth/saml/{provider}/metadata`, and accepts IdP responses at
 `/server/auth/saml/{provider}/acs`. IdP metadata must use HTTPS. The SP signing private key is

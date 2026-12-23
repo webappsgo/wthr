@@ -1133,6 +1133,10 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/robots.txt` | GET | Page | Public | Public discovery or site metadata resource at robots.txt | N/A | N/A |
 | `/rss.xml` | GET | Page | Public | Public discovery or site metadata resource at rss.xml | N/A | N/A |
 | `/server/auth/ldap` | POST | Form action | Public | Authentication form or protocol action for server/auth/ldap | CSRF token and action-specific fields | N/A |
+| `/server/auth/ldap` | GET | Page | Public | Enabled LDAP provider chooser linked from the shared login page | N/A | N/A |
+| `/server/auth/oidc/{provider}` | GET | Page | Public | Start browser OIDC login for the enabled provider | N/A | N/A |
+| `/server/auth/saml` | GET | Page | Public | Enabled SAML provider chooser linked from the shared login page; server-rendered links work without JavaScript | N/A | N/A |
+| `/server/auth/saml/{provider}` | GET | Page | Public | Start browser SAML login for the enabled provider | N/A | N/A |
 | `/server/auth/saml/{provider}/slo` | POST | Form action | Public | Authentication form or protocol action for server/auth/saml/identity provider/slo | CSRF token and action-specific fields | N/A |
 | `/server/contact` | POST | Form action | Public | Administrator form action for server/contact | CSRF token and action-specific fields | N/A |
 | `/server/docs/graphql/assets/*` | GET | Page | Public | Server page or resource for server/docs/graphql/assets/* | N/A | N/A |
