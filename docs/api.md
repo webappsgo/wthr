@@ -367,6 +367,7 @@ absolute URLs for the origin the client used.
 |-------|--------------|-------------|
 | `/robots.txt` | `text/plain` | Generated from `web.robots.allow` and `web.robots.deny`, with the `Sitemap:` line |
 | `/sitemap.xml` | `application/xml` | Public frontend pages that `robots.txt` allows; always served |
+| `/sitemap-{n}.xml` | `application/xml` | One numbered sitemap file when the URL set exceeds 50,000 entries; otherwise `404` |
 | `/feed.xml` | `application/atom+xml` | Atom 1.0 feed of the most recent earthquakes (magnitude 2.5 and above); always served |
 | `/rss.xml` | `application/rss+xml` | The same items as RSS 2.0; always served |
 

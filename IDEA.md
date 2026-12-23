@@ -1144,6 +1144,7 @@ Route-specific request fields and response examples are documented in `docs/api.
 | `/server/docs/swagger/*` | GET | Page | Public | Server page or resource for server/docs/swagger/* | N/A | N/A |
 | `/server/tracking.js` | GET | Page | Public | Server page or resource for server/tracking.js | N/A | N/A |
 | `/sitemap.xml` | GET | Page | Public | Public discovery or site metadata resource at sitemap.xml | N/A | N/A |
+| `/sitemap-{n}.xml` | GET | Page | Public | Split sitemap child files for URL sets larger than 50,000 entries | N/A | N/A |
 | `/static/*` | GET | Static resource | Public | Public application static assets | N/A | N/A |
 | `/static/css/runtime.css` | GET | Static resource | Public | Generated runtime stylesheet containing theme tokens | N/A | N/A |
 | `/sw.js` | GET | Page | Public | Public page or resource for sw.js | N/A | N/A |
