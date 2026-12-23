@@ -1,7 +1,8 @@
 # Translating
 
-wthr ships in several languages. Any language can be added or improved without
-reading the code: a translation is one JSON file.
+wthr ships in several languages. Translators can improve an existing supported
+language by editing its JSON file. Adding a language also requires a registry
+entry, enabled-language default, and documentation update.
 
 `src/common/i18n/locales/en.json` is the single source. Translators never edit
 it; they translate it.
@@ -26,10 +27,11 @@ the project chose to keep. The count above always equals the number of files in
 ## Who translates
 
 Every new string is translated for all supported languages before it ships.
-Human translators can correct any language at any time: open a pull request
-with ONE locale file `{lang}.json`. Updating an existing language is the same:
-edit that language's file only. Human corrections are preserved in later
-translation updates.
+Human translators can correct an existing language at any time by opening a
+pull request with that locale file `{lang}.json`. Human corrections are
+preserved in later translation updates. To add a language, add its locale file,
+registry entry, enabled-language default, and this page's language table in one
+change; the build checks that the registry and locale files agree.
 
 ## File format
 
@@ -64,7 +66,10 @@ fails the build.
 - One consistent register per language (formal "you": `Sie`, `usted`, `vous`, `Lei`)
 - Short and neutral, matching the English tone; no slang or idioms
 - Follow the language's own typography (French non-breaking space before `: ; ! ?`)
-- Numbers, dates and currency come from `golang.org/x/text`, not from the translation
+- Numbers and currency use `golang.org/x/text` locale formatting, not translation
+  strings. Dates and times use each locale's `format.date`, `format.time`, and
+  `format.datetime` Go reference-time layouts; optional `format.am`, `format.pm`,
+  and `format.digits` values localize day periods and numerals.
 
 ## What stays untranslated
 
