@@ -3523,6 +3523,7 @@
   "admin.users.role_moderator": "Moderatore",
   "admin.users.role_user": "Utente",
   "admin.users.title": "Gestione degli utenti",
+  "admin.users.username_blocklist_extra": "Nomi utente aggiuntivi bloccati (uno per riga)",
   "admin.users.user_management_settings": "Impostazioni di gestione degli utenti",
   "admin.weather.alerts_heading": "Avvisi",
   "admin.weather.api_limits_heading": "Limiti API",
@@ -3731,6 +3732,9 @@
   "aria.search_form": "Ricerca della località meteo",
   "aria.skip_to_main": "Vai al contenuto principale",
   "aria.skip_to_nav": "Vai alla navigazione",
+  "auth.or": "oppure",
+  "auth.sign_in_with": "Accedi con {provider}",
+  "auth.saml.providers_heading": "Accedi con SAML",
   "auth.external_admin_fallback_password": "Password locale di emergenza",
   "auth.external_admin_fallback_password_confirm": "Conferma password locale di emergenza",
   "auth.external_admin_fallback_password_help": "Questa password consente l’accesso se il provider di identità non è disponibile.",
@@ -4599,6 +4603,7 @@
   "errors.csrf.csrf_validation_failed": "Convalida CSRF non riuscita",
   "errors.earthquake_feed_unavailable": "Il feed dei terremoti non è temporaneamente disponibile. Riprova più tardi.",
   "errors.forbidden": "Vietato",
+  "errors.help.unavailable": "Le pagine di aiuto non sono attualmente disponibili",
   "errors.generic.internal_error": "Errore interno del server",
   "errors.geoip.country_blocked": "Le richieste da questo paese non sono consentite",
   "errors.geoip.policy_blocked": "La richiesta non è consentita dalla regola geografica.",
@@ -6477,6 +6482,26 @@
       "one": "notifica non letta",
       "other": "notifiche non lette"
     },
+    "duration.days": {
+      "one": "{count} giorno",
+      "many": "{count} giorni",
+      "other": "{count} giorni"
+    },
+    "duration.hours": {
+      "one": "{count} ora",
+      "many": "{count} ore",
+      "other": "{count} ore"
+    },
+    "duration.minutes": {
+      "one": "{count} minuto",
+      "many": "{count} minuti",
+      "other": "{count} minuti"
+    },
+    "duration.seconds": {
+      "one": "{count} secondo",
+      "many": "{count} secondi",
+      "other": "{count} secondi"
+    },
     "security.passkeys_registered": {
       "many": "passkey",
       "one": "passkey",
@@ -6491,6 +6516,31 @@
       "many": "uragani monitorati",
       "one": "uragano monitorato",
       "other": "uragani monitorati"
+    },
+    "size.bytes": {
+      "one": "{count} byte",
+      "many": "{count} byte",
+      "other": "{count} byte"
+    },
+    "size.gigabytes": {
+      "one": "{count} gigabyte",
+      "many": "{count} gigabyte",
+      "other": "{count} gigabyte"
+    },
+    "size.kilobytes": {
+      "one": "{count} kilobyte",
+      "many": "{count} kilobyte",
+      "other": "{count} kilobyte"
+    },
+    "size.megabytes": {
+      "one": "{count} megabyte",
+      "many": "{count} megabyte",
+      "other": "{count} megabyte"
+    },
+    "size.terabytes": {
+      "one": "{count} terabyte",
+      "many": "{count} terabyte",
+      "other": "{count} terabyte"
     }
   },
   "preferences.application_heading": "Applicazione",
@@ -6754,6 +6804,7 @@
   "scheduler.weather_alerts.wind_message": "%s: la velocità del vento è di %.0f mph. Fissa gli oggetti non ancorati!",
   "scheduler.weather_alerts.wind_title": "Allerta vento forte",
   "security.2fa_disabled_message": "Abilita la 2FA per aggiungere un ulteriore livello di sicurezza al tuo account.",
+  "security.2fa_disabled_by_operator": "La configurazione dell’autenticazione a due fattori è disabilitata dall’amministratore del server.",
   "security.2fa_disabled_notice": "L'autenticazione a due fattori è disattivata",
   "security.2fa_enabled_message": "Il tuo account è protetto da un ulteriore livello di sicurezza.",
   "security.2fa_enabled_notice": "L'autenticazione a due fattori è attiva",
@@ -6989,6 +7040,8 @@
   "settings.timezone_label": "Fuso orario",
   "settings.tokens_1_month": "1 mese",
   "settings.tokens_1_year": "1 anno",
+  "settings.tokens_custom": "Data personalizzata",
+  "settings.tokens_custom_expiry_date": "Data di scadenza personalizzata (UTC)",
   "settings.tokens_30_days": "30 giorni",
   "settings.tokens_6_months": "6 mesi",
   "settings.tokens_7_days": "7 giorni",

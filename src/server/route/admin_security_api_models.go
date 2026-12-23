@@ -45,10 +45,10 @@ type SecurityReport struct {
 }
 
 type SecurityReportPagination struct {
-	Page       int `json:"page"`
-	Limit      int `json:"limit"`
-	Total      int `json:"total"`
-	TotalPages int `json:"total_pages"`
+	Page  int `json:"page"`
+	Limit int `json:"limit"`
+	Total int `json:"total"`
+	Pages int `json:"pages"`
 }
 
 type SecurityReportsResponse struct {

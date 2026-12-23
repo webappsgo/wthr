@@ -27,6 +27,7 @@ type AuthHandler struct {
 	DB          *database.Store
 	SAML        *SAMLAuthHandler
 	OIDCService *service.OIDCService
+	LDAPService *service.LDAPService
 }
 
 type CurrentUserProfileResponse = serverroute.CurrentUserProfileResponse
@@ -166,6 +167,30 @@ func (h *AuthHandler) ShowLoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	oidcProviders := make([]map[string]string, 0)
+	if h.OIDCService != nil && h.OIDCService.Enabled() {
+		for _, provider := range h.OIDCService.GetProviderConfigs() {
+			if provider.Enabled {
+				label := provider.DisplayName
+				if label == "" {
+					label = provider.Name
+				}
+				oidcProviders = append(oidcProviders, map[string]string{"Name": provider.Name, "DisplayName": label})
+			}
+		}
+	}
+	ldapEnabled := false
+	if h.LDAPService != nil && h.LDAPService.Enabled() {
+		for _, provider := range h.LDAPService.ProviderConfigs() {
+			ldapEnabled = ldapEnabled || provider.Enabled
+		}
+	}
+	samlEnabled := false
+	if h.SAML != nil && h.SAML.Service != nil && h.SAML.Service.Enabled() {
+		for _, provider := range h.SAML.Service.Providers() {
+			samlEnabled = samlEnabled || provider.Enabled
+		}
+	}
 	NegotiateResponse(w, r, "page/login.tmpl", map[string]interface{}{
 		"title":                  "Login",
 		"verified":               r.URL.Query().Get("verified") == "1",
@@ -173,6 +198,9 @@ func (h *AuthHandler) ShowLoginPage(w http.ResponseWriter, r *http.Request) {
 		"passwordResetRequested": r.URL.Query().Get("password_reset_requested") == "1",
 		"passwordReset":          r.URL.Query().Get("password_reset") == "1",
 		"registrationPublic":     isPublicRegistrationEnabled(),
+		"oidcProviders":          oidcProviders,
+		"ldapEnabled":            ldapEnabled,
+		"samlEnabled":            samlEnabled,
 	})
 }
 
@@ -592,6 +620,10 @@ func (h *AuthHandler) HandleRegister(w http.ResponseWriter, r *http.Request) {
 
 	if err := util.ValidateEmail(req.Email); err != nil {
 		respondWithError(w, r, http.StatusBadRequest, "Please enter a valid email address")
+		return
+	}
+	if !config.IsRegistrationEmailDomainAllowed(req.Email) {
+		respondWithError(w, r, http.StatusUnprocessableEntity, Translate(r, "errors.server.unable_to_complete_registration"))
 		return
 	}
 

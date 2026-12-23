@@ -38,7 +38,7 @@
               <span class="scheduler-status scheduler-status-{{.Status}}">{{t $lang (printf "admin.scheduler.status.%s" .Status)}}</span>
             </td>
             <td class="admin-table-body-cell"><code>{{.Schedule}}</code></td>
-            <td class="admin-table-body-cell">{{if .LastRun}}{{.LastRun}}<br><small>{{.LastDuration}}</small>{{else}}{{t $lang "admin.scheduler.never"}}{{end}}</td>
+            <td class="admin-table-body-cell">{{if .LastRun}}{{.LastRun}}<br><small>{{formatDuration .LastDuration $lang}}</small>{{else}}{{t $lang "admin.scheduler.never"}}{{end}}</td>
             <td class="admin-table-body-cell">{{if and .NextRun .Enabled}}{{.NextRun}}{{else}}{{t $lang "admin.scheduler.none"}}{{end}}</td>
             <td class="admin-table-body-cell">{{if .Global}}{{t $lang "admin.scheduler.scope_global"}}{{else}}{{t $lang "admin.scheduler.scope_local"}}{{end}}</td>
             <td class="admin-table-body-cell scheduler-actions">

@@ -9,7 +9,7 @@
             <a href="{{path "/users/dashboard"}}" class="add-location-back-link">← {{t .server.Lang "add.location_back_to_dashboard"}}</a>
         </div>
 
-        <section class="section-card" aria-labelledby="add-location-methods" data-api-path="{{.api_path}}" data-no-results="{{t .server.Lang "add.location_search_no_results"}}" data-lookup-error="{{t .server.Lang "errors.locations.location_not_found"}}" data-location-error="{{t .server.Lang "index.js_location_unavailable"}}">
+        <section class="section-card" aria-labelledby="add-location-methods" data-api-path="{{.api_path}}" data-locale="{{.server.Lang}}" data-no-results="{{t .server.Lang "add.location_search_no_results"}}" data-lookup-error="{{t .server.Lang "errors.locations.location_not_found"}}" data-location-error="{{t .server.Lang "index.js_location_unavailable"}}">
             <h2 id="add-location-methods" class="section-header-title">{{t .server.Lang "add.location_tabs_aria"}}</h2>
             <div >
                 <div id="message"></div>
@@ -53,7 +53,7 @@
                                 <input type="hidden" name="latitude" value="{{.latitude}}">
                                 <input type="hidden" name="longitude" value="{{.longitude}}">
                                 <input type="hidden" name="timezone" value="{{.timezone}}">
-                                <button class="result-item" type="submit"><span class="result-city">{{.display}}</span><span class="result-details">{{printf "%.4f" .latitude}}, {{printf "%.4f" .longitude}}</span></button>
+                                <button class="result-item" type="submit"><span class="result-city">{{.display}}</span><span class="result-details">{{formatNumber .latitude $.server.Lang 4}}, {{formatNumber .longitude $.server.Lang 4}}</span></button>
                             </form></li>
                             {{end}}
                         </ul>

@@ -42,9 +42,20 @@ func TestAdminSecurityReportPagesAndAPIs(t *testing.T) {
 	listRequest := httptest.NewRequest(http.MethodGet, "/api/v1/server/administration/security/reports?page=1&limit=5&status=received", nil)
 	listResponse := httptest.NewRecorder()
 	ListSecurityReportsAPI(listResponse, listRequest)
-	var listBody map[string]interface{}
-	if listResponse.Code != http.StatusOK || json.Unmarshal(listResponse.Body.Bytes(), &listBody) != nil || listBody["pagination"] == nil {
+	var listBody struct {
+		OK         bool `json:"ok"`
+		Pagination struct {
+			Page  int `json:"page"`
+			Limit int `json:"limit"`
+			Total int `json:"total"`
+			Pages int `json:"pages"`
+		} `json:"pagination"`
+	}
+	if listResponse.Code != http.StatusOK || json.Unmarshal(listResponse.Body.Bytes(), &listBody) != nil {
 		t.Fatalf("list API status=%d body=%s", listResponse.Code, listResponse.Body.String())
+	}
+	if !listBody.OK || listBody.Pagination.Page != 1 || listBody.Pagination.Limit != 5 || listBody.Pagination.Total != 1 || listBody.Pagination.Pages != 1 || strings.Contains(listResponse.Body.String(), "total_pages") {
+		t.Fatalf("list API pagination=%+v body=%s", listBody.Pagination, listResponse.Body.String())
 	}
 	for _, target := range []string{"/api/v1/server/administration/security/reports?page=0", "/api/v1/server/administration/security/reports?limit=251", "/api/v1/server/administration/security/reports?status=invalid"} {
 		response := httptest.NewRecorder()

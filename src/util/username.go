@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/webappsgo/wthr/src/config"
 )
 
 // Username validation rules per AI.md requirements
@@ -24,6 +26,16 @@ var usernameRegex = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`)
 // (PART 16) and the username blocklist. Rejects uppercase letters and
 // surrounding whitespace (does NOT normalize).
 func ValidateUsername(username string) error {
+	var extra []string
+	if cfg := config.GetGlobalConfig(); cfg != nil {
+		extra = cfg.Users.UsernameBlocklistExtra
+	}
+	return ValidateUsernameWithExtra(username, extra)
+}
+
+// ValidateUsernameWithExtra validates a regular-user name with configured
+// additions to the built-in username blocklist.
+func ValidateUsernameWithExtra(username string, extra []string) error {
 	if err := validateUsernameSyntax(username); err != nil {
 		return err
 	}
@@ -34,7 +46,7 @@ func ValidateUsername(username string) error {
 
 	// Create a fake email to use the blocklist checker
 	fakeEmail := username + "@example.com"
-	if IsUsernameBlocked(fakeEmail) {
+	if IsUsernameBlockedWithExtra(fakeEmail, extra) {
 		return fmt.Errorf("this username is reserved and cannot be used")
 	}
 

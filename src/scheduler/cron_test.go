@@ -167,6 +167,37 @@ func TestCronSchedule_NextUnreachable(t *testing.T) {
 	}
 }
 
+func TestCronSchedule_DST(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skipf("timezone database unavailable: %v", err)
+	}
+
+	spring, err := parseSchedule("30 2 * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	springRef := time.Date(2024, time.March, 10, 0, 0, 0, 0, loc)
+	springWant := time.Date(2024, time.March, 10, 3, 0, 0, 0, loc)
+	if got := spring.Next(springRef); !got.Equal(springWant) {
+		t.Errorf("spring gap Next() = %v, want %v", got, springWant)
+	}
+
+	autumn, err := parseSchedule("30 1 * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	autumnRef := time.Date(2024, time.November, 3, 0, 0, 0, 0, loc)
+	first := time.Date(2024, time.November, 3, 1, 30, 0, 0, loc)
+	if got := autumn.Next(autumnRef); !got.Equal(first) {
+		t.Errorf("autumn overlap first Next() = %v, want %v", got, first)
+	}
+	secondDay := time.Date(2024, time.November, 4, 1, 30, 0, 0, loc)
+	if got := autumn.Next(first); !got.Equal(secondDay) {
+		t.Errorf("autumn overlap second Next() = %v, want %v", got, secondDay)
+	}
+}
+
 // TestParseField covers wildcard, list, range, and step syntax, plus the
 // out-of-range and malformed-value error paths.
 func TestParseField(t *testing.T) {

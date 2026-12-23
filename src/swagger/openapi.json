@@ -6513,12 +6513,19 @@
           },
           "registration_require_email_verification": {
             "type": "boolean"
+          },
+          "username_blocklist_extra": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
           "enabled",
           "registration_mode",
-          "registration_require_email_verification"
+          "registration_require_email_verification",
+          "username_blocklist_extra"
         ],
         "type": "object"
       },
@@ -9549,20 +9556,22 @@
       },
       "CreateTokenRequest": {
         "properties": {
+          "expires_at": {
+            "type": "string"
+          },
           "expires_in": {
-            "type": "integer"
+            "type": "string"
           },
           "name": {
             "type": "string"
           },
-          "scopes": {
+          "scope": {
             "type": "string"
           }
         },
         "required": [
           "name",
-          "scopes",
-          "expires_in"
+          "scope"
         ],
         "type": "object"
       },
@@ -15752,10 +15761,10 @@
           "page": {
             "type": "integer"
           },
-          "total": {
+          "pages": {
             "type": "integer"
           },
-          "total_pages": {
+          "total": {
             "type": "integer"
           }
         },
@@ -15763,7 +15772,7 @@
           "page",
           "limit",
           "total",
-          "total_pages"
+          "pages"
         ],
         "type": "object"
       },
@@ -62274,7 +62283,7 @@
         "x-mounted-when": "users.enabled"
       },
       "post": {
-        "description": "Create a named API token for programmatic access (max 5 per user).",
+        "description": "Create a named API token for programmatic access.",
         "operationId": "postUsersTokens",
         "parameters": [
           {
@@ -62311,32 +62320,6 @@
                       "type": "string"
                     },
                     "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful response"
-          },
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "data": {
-                      "additionalProperties": true,
-                      "type": "object"
-                    },
-                    "ok": {
-                      "enum": [
-                        true
-                      ],
                       "type": "boolean"
                     }
                   },

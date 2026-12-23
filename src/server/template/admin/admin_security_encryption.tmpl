@@ -16,7 +16,7 @@
       <dd>{{.Key.Version}}</dd>
       {{if .Key.GraceActive}}
       <dt>{{t $lang "admin.security_encryption.grace_until"}}</dt>
-      <dd>{{.Key.GraceUntil}}</dd>
+      <dd>{{formatTimestamp .Key.GraceUntil "date"}}</dd>
       <dt>{{t $lang "admin.security_encryption.pending"}}</dt>
       <dd>{{.Key.PendingRows}}</dd>
       {{end}}

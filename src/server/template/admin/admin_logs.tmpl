@@ -15,7 +15,7 @@
     <li class="result-item">
       <div>
         <h3><a href="{{path (printf "%s/logs/%s" $ap (urlquery .Type))}}">{{.Type}}</a></h3>
-        <p class="text-muted">{{t $lang "admin.logs.file_size"}}: {{.Size}} · {{t $lang "admin.logs.file_modified"}}: {{.ModifiedAt}}</p>
+        <p class="text-muted">{{t $lang "admin.logs.file_size"}}: {{formatSize .Size $lang}} · {{t $lang "admin.logs.file_modified"}}: {{formatTimestamp .ModifiedAt "datetime-zone"}}</p>
       </div>
       <a class="btn btn-secondary" href="{{path (printf "%s/logs/%s/download" $ap (urlquery .Type))}}">{{t $lang "admin.logs.download_file"}}</a>
     </li>
@@ -82,7 +82,7 @@
     {{range .entries}}
     <li class="result-item">
       <div class="result-meta">
-        <time datetime="{{.Time}}">{{.Time}}</time>
+        <time datetime="{{.Time}}">{{formatTimestamp .Time "datetime-zone"}}</time>
         {{if .Level}}<span class="badge">{{.Level}}</span>{{end}}
         {{if .Source}}<span>{{.Source}}</span>{{end}}
       </div>

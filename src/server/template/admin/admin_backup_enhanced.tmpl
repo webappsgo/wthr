@@ -161,7 +161,7 @@
         {{range $i, $file := .backup_files}}
         <tr>
           <td class="long-string">{{$file.Filename}}</td>
-          <td>{{$file.Size}}</td>
+          <td>{{formatSize $file.Size $lang}}</td>
           <td><time datetime="{{call $.timestampRFC3339 $file.Created}}">{{call $.formatTimestamp $file.Created "datetime-zone"}}</time></td>
           <td>
             <div class="form-actions">

@@ -3523,6 +3523,7 @@
   "admin.users.role_moderator": "مشرف",
   "admin.users.role_user": "مستخدم",
   "admin.users.title": "إدارة المستخدمين",
+  "admin.users.username_blocklist_extra": "أسماء مستخدمين إضافية محظورة (اسم واحد في كل سطر)",
   "admin.users.user_management_settings": "إعدادات إدارة المستخدمين",
   "admin.weather.alerts_heading": "التنبيهات",
   "admin.weather.api_limits_heading": "حدود API",
@@ -3731,6 +3732,9 @@
   "aria.search_form": "البحث عن موقع للطقس",
   "aria.skip_to_main": "تخطَّ إلى المحتوى الرئيسي",
   "aria.skip_to_nav": "تخطَّ إلى شريط التنقل",
+  "auth.or": "أو",
+  "auth.sign_in_with": "تسجيل الدخول باستخدام {provider}",
+  "auth.saml.providers_heading": "تسجيل الدخول باستخدام SAML",
   "auth.external_admin_fallback_password": "كلمة مرور احتياطية محلية",
   "auth.external_admin_fallback_password_confirm": "تأكيد كلمة المرور الاحتياطية المحلية",
   "auth.external_admin_fallback_password_help": "تتيح لك كلمة المرور هذه تسجيل الدخول إذا تعذر الوصول إلى موفر الهوية.",
@@ -4599,6 +4603,7 @@
   "errors.csrf.csrf_validation_failed": "فشل التحقق من CSRF",
   "errors.earthquake_feed_unavailable": "مصدر بيانات الزلازل غير متاح مؤقتًا. يُرجى المحاولة مرة أخرى لاحقًا.",
   "errors.forbidden": "مُحرَّم",
+  "errors.help.unavailable": "صفحات المساعدة غير متاحة حاليًا",
   "errors.generic.internal_error": "Internal server error",
   "errors.geoip.country_blocked": "الطلب غير مسموح به من هذا البلد",
   "errors.geoip.policy_blocked": "هذا الطلب غير مسموح به وفق سياسة الموقع.",
@@ -6483,6 +6488,38 @@
       "two": "إشعاران غير مقروءين",
       "zero": "إشعارات غير مقروءة"
     },
+    "duration.days": {
+      "zero": "لا أيام",
+      "one": "{count} يوم",
+      "two": "{count} يومان",
+      "few": "{count} أيام",
+      "many": "{count} يومًا",
+      "other": "{count} يوم"
+    },
+    "duration.hours": {
+      "zero": "لا ساعات",
+      "one": "{count} ساعة",
+      "two": "{count} ساعتان",
+      "few": "{count} ساعات",
+      "many": "{count} ساعة",
+      "other": "{count} ساعة"
+    },
+    "duration.minutes": {
+      "zero": "لا دقائق",
+      "one": "{count} دقيقة",
+      "two": "{count} دقيقتان",
+      "few": "{count} دقائق",
+      "many": "{count} دقيقة",
+      "other": "{count} دقيقة"
+    },
+    "duration.seconds": {
+      "zero": "لا ثوانٍ",
+      "one": "{count} ثانية",
+      "two": "{count} ثانيتان",
+      "few": "{count} ثوانٍ",
+      "many": "{count} ثانية",
+      "other": "{count} ثانية"
+    },
     "security.passkeys_registered": {
       "few": "مفاتيح مرور",
       "many": "مفاتيح مرور",
@@ -6506,6 +6543,46 @@
       "other": "أعاصير متتبعة",
       "two": "إعصاران متتبعان",
       "zero": "لا توجد أعاصير متتبعة"
+    },
+    "size.bytes": {
+      "zero": "لا بايتات",
+      "one": "{count} بايت",
+      "two": "{count} بايتان",
+      "few": "{count} بايتات",
+      "many": "{count} بايتًا",
+      "other": "{count} بايت"
+    },
+    "size.gigabytes": {
+      "zero": "لا غيغابايت",
+      "one": "{count} غيغابايت",
+      "two": "{count} غيغابايتان",
+      "few": "{count} غيغابايت",
+      "many": "{count} غيغابايت",
+      "other": "{count} غيغابايت"
+    },
+    "size.kilobytes": {
+      "zero": "لا كيلوبايت",
+      "one": "{count} كيلوبايت",
+      "two": "{count} كيلوبايتان",
+      "few": "{count} كيلوبايت",
+      "many": "{count} كيلوبايت",
+      "other": "{count} كيلوبايت"
+    },
+    "size.megabytes": {
+      "zero": "لا ميغابايت",
+      "one": "{count} ميغابايت",
+      "two": "{count} ميغابايتان",
+      "few": "{count} ميغابايت",
+      "many": "{count} ميغابايت",
+      "other": "{count} ميغابايت"
+    },
+    "size.terabytes": {
+      "zero": "لا تيرابايت",
+      "one": "{count} تيرابايت",
+      "two": "{count} تيرابايتان",
+      "few": "{count} تيرابايت",
+      "many": "{count} تيرابايت",
+      "other": "{count} تيرابايت"
     }
   },
   "preferences.application_heading": "التطبيق",
@@ -6769,6 +6846,7 @@
   "scheduler.weather_alerts.wind_message": "%s: سرعة الرياح %.0f ميل/ساعة. ثبّت الأغراض غير المثبتة!",
   "scheduler.weather_alerts.wind_title": "تنبيه الرياح القوية",
   "security.2fa_disabled_message": "فعّل المصادقة الثنائية لإضافة طبقة أمان إضافية لحسابك.",
+  "security.2fa_disabled_by_operator": "إعداد المصادقة الثنائية معطّل بواسطة مسؤول الخادم.",
   "security.2fa_disabled_notice": "المصادقة الثنائية معطّلة",
   "security.2fa_enabled_message": "حسابك محمي بطبقة أمان إضافية.",
   "security.2fa_enabled_notice": "المصادقة الثنائية مفعّلة",
@@ -7004,6 +7082,8 @@
   "settings.timezone_label": "المنطقة الزمنية",
   "settings.tokens_1_month": "شهر واحد",
   "settings.tokens_1_year": "سنة واحدة",
+  "settings.tokens_custom": "تاريخ مخصص",
+  "settings.tokens_custom_expiry_date": "تاريخ انتهاء مخصص (UTC)",
   "settings.tokens_30_days": "30 يومًا",
   "settings.tokens_6_months": "6 أشهر",
   "settings.tokens_7_days": "7 أيام",

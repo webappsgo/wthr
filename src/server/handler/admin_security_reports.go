@@ -125,7 +125,7 @@ func ListSecurityReportsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, route.SecurityReportsResponse{
 		OK: true, Data: items,
-		Pagination: route.SecurityReportPagination{Page: page, Limit: limit, Total: total, TotalPages: (total + limit - 1) / limit},
+		Pagination: route.SecurityReportPagination{Page: page, Limit: limit, Total: total, Pages: (total + limit - 1) / limit},
 	})
 }
 

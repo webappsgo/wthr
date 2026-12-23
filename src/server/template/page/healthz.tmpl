@@ -26,7 +26,7 @@
     <section class="section-card" aria-labelledby="healthz-runtime-heading">
         <h2 id="healthz-runtime-heading">⏱️ {{t .server.Lang "health.section.runtime"}}</h2>
         <dl class="info-list">
-            <dt>⏱️ {{t .server.Lang "admin.system.uptime_label"}}</dt><dd>{{.health.Uptime}}</dd>
+            <dt>⏱️ {{t .server.Lang "admin.system.uptime_label"}}</dt><dd>{{formatDuration .uptimeDuration .server.Lang}}</dd>
             <dt>🚀 {{t .server.Lang "admin.system.mode_label"}}</dt><dd><span class="badge badge-{{.health.Mode}}">{{.health.Mode}}</span></dd>
         </dl>
     </section>
@@ -129,7 +129,7 @@
 
     <div class="text-muted">
         <p>{{t .server.Lang "healthz.last_checked"}} <time datetime="{{.health.Timestamp}}">{{.health_timestamp_display}}</time></p>
-        <p><a href="{{.health_refresh_url}}" data-health-refresh data-countdown-label="{{t .server.Lang "healthz.auto_refreshing"}}" data-pause-label="{{t .server.Lang "healthz.pause"}}" data-resume-label="{{t .server.Lang "healthz.resume"}}">{{t .server.Lang "healthz.refresh"}}</a></p>
+        <p><a href="{{.health_refresh_url}}" data-health-refresh data-locale="{{.server.Lang}}" data-unit-one="{{tp .server.Lang "duration.seconds" 1}}" data-unit-other="{{tp .server.Lang "duration.seconds" 2}}" data-countdown-label="{{t .server.Lang "healthz.auto_refreshing"}}" data-pause-label="{{t .server.Lang "healthz.pause"}}" data-resume-label="{{t .server.Lang "healthz.resume"}}">{{t .server.Lang "healthz.refresh"}}</a></p>
     </div>
   </div>
 

@@ -699,7 +699,7 @@ func (h *OIDCAuthHandler) BackchannelLogout(w http.ResponseWriter, r *http.Reque
 	}
 	subHash := fmt.Sprintf("%x", sha256.Sum256([]byte(claims.Sub)))[:16]
 	detail := fmt.Sprintf("provider=%s revoked=%d sub=%s token_id=%s", provider, adminCount+userCount, subHash, tokenID)
-	if err := logSecurityAudit(r, "oidc.backchannel_logout", provider, detail); err != nil {
+	if err := writeSecurityAudit(r, "oidc.backchannel_logout", provider, detail); err != nil {
 		h.writeBackchannelUnavailable(w, r)
 		return
 	}

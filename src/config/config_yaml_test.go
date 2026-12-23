@@ -235,6 +235,17 @@ metrics:
       loki: pull-secret
   loki:
     token: push-secret
+auth:
+  email_verify_ttl: 72h
+  password_reset_ttl: 2h
+server:
+  auth:
+    email_verify_ttl: 48h
+    password_reset_ttl: 3h
+user:
+  registration:
+    email_verify_ttl: 96h
+  password_reset_ttl: 4h
 notify:
   email:
     smtp_host: canonical.example.test
@@ -253,10 +264,20 @@ notify:
 	}
 	for _, path := range []string{
 		"notify.email.smtp_password", "backup.encryption.password",
+		"user.registration.email_verify_ttl", "user.password_reset_ttl",
 		"metrics.loki.token.pull", "metrics.loki.token.push",
 	} {
 		if nodeAtPath(root, strings.Split(path, ".")) == nil {
 			t.Errorf("canonical key %q missing after migration", path)
+		}
+	}
+	for path, want := range map[string]string{
+		"user.registration.email_verify_ttl": "96h",
+		"user.password_reset_ttl":            "4h",
+	} {
+		got := nodeAtPath(root, strings.Split(path, "."))
+		if got == nil || got.Value != want {
+			t.Errorf("canonical %s = %v, want %s", path, got, want)
 		}
 	}
 	if got := nodeAtPath(root, []string{"notify", "email", "smtp_host"}); got == nil || got.Value != "canonical.example.test" {
@@ -267,6 +288,8 @@ notify:
 	}
 	for _, path := range []string{
 		"server.notifications", "backup.encryption_password", "metrics.auth.tokens.loki",
+		"auth.email_verify_ttl", "auth.password_reset_ttl",
+		"server.auth.email_verify_ttl", "server.auth.password_reset_ttl",
 		"server.notifications.email.smtp.host", "server.notifications.email.smtp.password",
 	} {
 		if nodeAtPath(root, strings.Split(path, ".")) != nil {

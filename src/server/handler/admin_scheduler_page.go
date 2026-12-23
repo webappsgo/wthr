@@ -8,11 +8,8 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/scheduler"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/util"
 )
-
-// schedulerTimeLayout is how the scheduler page prints a run time: the date, the
-// time and the zone abbreviation, in the configured scheduler timezone.
-const schedulerTimeLayout = "2006-01-02 15:04:05 MST"
 
 // schedulerPageRow is one line of the task list on the admin scheduler page.
 type schedulerPageRow struct {
@@ -54,7 +51,7 @@ func schedulerPageStatus(info scheduler.TaskInfo) string {
 }
 
 // schedulerPageRows builds the task list rows in task-name order.
-func (h *SchedulerHandler) schedulerPageRows(loc *time.Location) ([]schedulerPageRow, error) {
+func (h *SchedulerHandler) schedulerPageRows(r *http.Request) ([]schedulerPageRow, error) {
 	infos, err := h.Scheduler.GetAllTaskInfo()
 	if err != nil {
 		return nil, err
@@ -74,11 +71,11 @@ func (h *SchedulerHandler) schedulerPageRows(loc *time.Location) ([]schedulerPag
 			FailCount: info.ErrorCount,
 		}
 		if info.LastRun != nil {
-			row.LastRun = info.LastRun.StartTime.In(loc).Format(schedulerTimeLayout)
+			row.LastRun = util.FormatTimestamp(r, info.LastRun.StartTime, "datetime-zone")
 			row.LastDuration = (time.Duration(info.LastRun.Duration) * time.Millisecond).String()
 		}
 		if info.NextRun != nil {
-			row.NextRun = info.NextRun.In(loc).Format(schedulerTimeLayout)
+			row.NextRun = util.FormatTimestamp(r, *info.NextRun, "datetime-zone")
 		}
 		rows = append(rows, row)
 	}
@@ -92,14 +89,6 @@ func (h *SchedulerHandler) schedulerPageRows(loc *time.Location) ([]schedulerPag
 	return rows, nil
 }
 
-// schedulerLocation returns the configured scheduler timezone for display.
-func schedulerLocation() *time.Location {
-	if cfg := config.GetGlobalConfig(); cfg != nil {
-		return cfg.Server.Scheduler.SchedulerLocation()
-	}
-	return time.UTC
-}
-
 // ShowPage renders the admin scheduler page (AI.md requirements "Admin Panel"): the
 // task list with status, schedule, last and next run, and the scheduler settings.
 func (h *SchedulerHandler) ShowPage(w http.ResponseWriter, r *http.Request) {
@@ -107,8 +96,7 @@ func (h *SchedulerHandler) ShowPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *SchedulerHandler) renderPage(w http.ResponseWriter, r *http.Request, status int, errorKey string, values map[string]string) {
-	loc := schedulerLocation()
-	rows, err := h.schedulerPageRows(loc)
+	rows, err := h.schedulerPageRows(r)
 	if err != nil {
 		InternalError(w, r, Translate(r, "errors.scheduler.list_failed"))
 		return
@@ -151,8 +139,6 @@ func (h *SchedulerHandler) ShowTaskPage(w http.ResponseWriter, r *http.Request) 
 
 func (h *SchedulerHandler) renderTaskPage(w http.ResponseWriter, r *http.Request, status int, errorKey string, values map[string]string) {
 	taskName := schedulerTaskID(r)
-	loc := schedulerLocation()
-
 	infos, err := h.Scheduler.GetAllTaskInfo()
 	if err != nil {
 		InternalError(w, r, Translate(r, "errors.scheduler.list_failed"))
@@ -180,7 +166,7 @@ func (h *SchedulerHandler) renderTaskPage(w http.ResponseWriter, r *http.Request
 		runs := make([]historyRow, 0, len(history))
 		for _, run := range history {
 			runs = append(runs, historyRow{
-				Started:  run.StartTime.In(loc).Format(schedulerTimeLayout),
+				Started:  util.FormatTimestamp(r, run.StartTime, "datetime-zone"),
 				Duration: (time.Duration(run.Duration) * time.Millisecond).String(),
 				Status:   run.Status,
 				Error:    run.Error,
@@ -194,10 +180,10 @@ func (h *SchedulerHandler) renderTaskPage(w http.ResponseWriter, r *http.Request
 			RunCount: info.RunCount, FailCount: info.ErrorCount,
 		}
 		if info.NextRun != nil {
-			row.NextRun = info.NextRun.In(loc).Format(schedulerTimeLayout)
+			row.NextRun = util.FormatTimestamp(r, *info.NextRun, "datetime-zone")
 		}
 		if info.LastRun != nil {
-			row.LastRun = info.LastRun.StartTime.In(loc).Format(schedulerTimeLayout)
+			row.LastRun = util.FormatTimestamp(r, info.LastRun.StartTime, "datetime-zone")
 		}
 		serverCtx, _ := middleware.GetServerContext(r.Context())
 

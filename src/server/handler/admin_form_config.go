@@ -43,3 +43,19 @@ func adminConfigString(config map[string]interface{}, path string) string {
 	value, _ := adminConfigValue(config, path).(string)
 	return value
 }
+
+func adminConfigStrings(config map[string]interface{}, path string) []string {
+	value := adminConfigValue(config, path)
+	var values []string
+	switch entries := value.(type) {
+	case []interface{}:
+		for _, entry := range entries {
+			if text, ok := entry.(string); ok {
+				values = append(values, text)
+			}
+		}
+	case []string:
+		values = append(values, entries...)
+	}
+	return values
+}

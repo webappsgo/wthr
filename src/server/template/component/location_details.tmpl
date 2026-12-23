@@ -12,7 +12,7 @@
         </div>
         <div class="location-detail">
             <dt class="location-detail-label"><span aria-hidden="true">🌐</span> {{t .Lang "location.coordinates"}}</dt>
-            <dd class="location-detail-value location-detail-value--coords">{{if and .Data.Location.Latitude .Data.Location.Longitude}}{{.Data.Location.Latitude}}, {{.Data.Location.Longitude}}{{else}}{{t .Lang "location.unknown"}}{{end}}</dd>
+            <dd class="location-detail-value location-detail-value--coords">{{if and .Data.Location.Latitude .Data.Location.Longitude}}{{formatNumber .Data.Location.Latitude .Lang 4}}, {{formatNumber .Data.Location.Longitude .Lang 4}}{{else}}{{t .Lang "location.unknown"}}{{end}}</dd>
         </div>
         {{if .Data.Location.Timezone}}
         <div class="location-detail">
@@ -23,7 +23,7 @@
         {{if .Data.Location.Population}}
         <div class="location-detail">
             <dt class="location-detail-label"><span aria-hidden="true">👥</span> {{t .Lang "location.population"}}</dt>
-            <dd class="location-detail-value location-detail-value--population">{{.Data.Location.PopulationFormatted}}</dd>
+            <dd class="location-detail-value location-detail-value--population">{{formatCount .Data.Location.Population .Lang}}</dd>
         </div>
         {{end}}
     </dl>

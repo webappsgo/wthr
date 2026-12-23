@@ -36,6 +36,7 @@ https://wthr.top
 - User accounts with saved locations and alert subscriptions (password auth, optional TOTP/passkey 2FA)
 - Guest and per-user theme/language preferences (`/server/preferences`)
 - Eight languages: English, Spanish, French, German, Italian, Arabic (right-to-left), Chinese, Japanese; see [Translating](docs/translating.md)
+- Locale-aware dates and times, with human-readable counts, sizes, and durations on server pages
 - MCP server (Streamable HTTP) so AI assistants can use the weather API; help at `/server/help/mcp`
 - Server Admin sign-in with passwords and optional passkey verification
 - TOTP and WebAuthn/passkey two-factor enrollment for regular users

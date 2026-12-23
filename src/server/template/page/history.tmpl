@@ -94,17 +94,17 @@
             <!-- Statistics Summary -->
             <section class="section-card stack" aria-labelledby="stats-heading">
                 <h2 id="stats-heading">📈 {{t .server.Lang "history.stats_heading"}} {{.Historical.Date}}</h2>
-                <p>{{t .server.Lang "history.stats_showing_data"}} {{.Historical.TotalYears}} {{t .server.Lang "history.years_word"}} ({{(index .Historical.Years (sub (len .Historical.Years) 1)).Year}} - {{(index .Historical.Years 0).Year}})</p>
+                <p>{{t .server.Lang "history.stats_showing_data"}} {{formatCount .Historical.TotalYears $.server.Lang}} {{t .server.Lang "history.years_word"}} ({{formatCount (index .Historical.Years (sub (len .Historical.Years) 1)).Year $.server.Lang}} - {{formatCount (index .Historical.Years 0).Year $.server.Lang}})</p>
 
                 <dl class="stats-grid grid">
-                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.warmest_year_label"}}</dt><dd class="stat-value">{{.Historical.Stats.WarmestYear}} — {{printf "%.1f" .Historical.Stats.MaxTempEver}}°</dd></div>
-                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.coldest_year_label"}}</dt><dd class="stat-value">{{.Historical.Stats.ColdestYear}} — {{printf "%.1f" .Historical.Stats.MinTempEver}}°</dd></div>
-                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.wettest_year_label"}}</dt><dd class="stat-value">{{.Historical.Stats.WettestYear}} — {{printf "%.1f" .Historical.Stats.MaxPrecipitation}} mm</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.warmest_year_label"}}</dt><dd class="stat-value">{{.Historical.Stats.WarmestYear}} — {{formatNumber .Historical.Stats.MaxTempEver $.server.Lang 1}}°</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.coldest_year_label"}}</dt><dd class="stat-value">{{.Historical.Stats.ColdestYear}} — {{formatNumber .Historical.Stats.MinTempEver $.server.Lang 1}}°</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.wettest_year_label"}}</dt><dd class="stat-value">{{.Historical.Stats.WettestYear}} — {{formatNumber .Historical.Stats.MaxPrecipitation $.server.Lang 1}} mm</dd></div>
                     <div class="stat"><dt class="stat-label">{{t .server.Lang "history.driest_year_label"}}</dt><dd class="stat-value">{{.Historical.Stats.DriestYear}} — {{t .server.Lang "history.no_rain_label"}}</dd></div>
-                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.avg_high_label"}}</dt><dd class="stat-value">{{printf "%.1f" .Historical.Stats.AvgTempMax}}°</dd><dd class="stat-label">{{t .server.Lang "history.across_all_years_label"}}</dd></div>
-                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.avg_low_label"}}</dt><dd class="stat-value">{{printf "%.1f" .Historical.Stats.AvgTempMin}}°</dd><dd class="stat-label">{{t .server.Lang "history.across_all_years_label"}}</dd></div>
-                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.avg_precip_label"}}</dt><dd class="stat-value">{{printf "%.1f" .Historical.Stats.AvgPrecipitation}}</dd><dd class="stat-label">{{t .server.Lang "history.mm_per_year_label"}}</dd></div>
-                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.total_years_label"}}</dt><dd class="stat-value">{{.Historical.Stats.TotalYears}}</dd><dd class="stat-label">{{t .server.Lang "history.data_points_label"}}</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.avg_high_label"}}</dt><dd class="stat-value">{{formatNumber .Historical.Stats.AvgTempMax $.server.Lang 1}}°</dd><dd class="stat-label">{{t .server.Lang "history.across_all_years_label"}}</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.avg_low_label"}}</dt><dd class="stat-value">{{formatNumber .Historical.Stats.AvgTempMin $.server.Lang 1}}°</dd><dd class="stat-label">{{t .server.Lang "history.across_all_years_label"}}</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.avg_precip_label"}}</dt><dd class="stat-value">{{formatNumber .Historical.Stats.AvgPrecipitation $.server.Lang 1}}</dd><dd class="stat-label">{{t .server.Lang "history.mm_per_year_label"}}</dd></div>
+                    <div class="stat"><dt class="stat-label">{{t .server.Lang "history.total_years_label"}}</dt><dd class="stat-value">{{formatCount .Historical.Stats.TotalYears $.server.Lang}}</dd><dd class="stat-label">{{t .server.Lang "history.data_points_label"}}</dd></div>
                 </dl>
             </section>
 
@@ -133,18 +133,18 @@
                             {{if eq $year.Year $.Historical.Stats.WettestYear}}class="wettest-year" aria-label="{{t $.server.Lang "history.wettest_year_aria"}}"{{end}}
                         >
                             <td role="cell">
-                                <strong>{{$year.Year}}</strong>
+                                <strong>{{formatCount $year.Year $.server.Lang}}</strong>
                                 {{if eq $year.Year $.Historical.Stats.WarmestYear}}<span aria-label="{{t $.server.Lang "history.warmest_label"}}">🔥</span>{{end}}
                                 {{if eq $year.Year $.Historical.Stats.ColdestYear}}<span aria-label="{{t $.server.Lang "history.coldest_label"}}">❄️</span>{{end}}
                                 {{if eq $year.Year $.Historical.Stats.WettestYear}}<span aria-label="{{t $.server.Lang "history.wettest_label"}}">💧</span>{{end}}
                             </td>
-                            <td role="cell">{{$year.Date}}</td>
-                            <td role="cell">{{printf "%.1f" $year.TempMax}}°</td>
-                            <td role="cell">{{printf "%.1f" $year.TempMin}}°</td>
-                            <td role="cell">{{printf "%.1f" $year.TempAvg}}°</td>
-                            <td role="cell">{{printf "%.1f" $year.Precipitation}} mm</td>
-                            <td role="cell">{{printf "%.0f" $year.WindSpeedMax}} km/h</td>
-                            <td role="cell">{{$year.HumidityMean}}%</td>
+                            <td role="cell">{{formatTimestamp $year.Date "date"}}</td>
+                            <td role="cell">{{formatNumber $year.TempMax $.server.Lang 1}}°</td>
+                            <td role="cell">{{formatNumber $year.TempMin $.server.Lang 1}}°</td>
+                            <td role="cell">{{formatNumber $year.TempAvg $.server.Lang 1}}°</td>
+                            <td role="cell">{{formatNumber $year.Precipitation $.server.Lang 1}} mm</td>
+                            <td role="cell">{{formatNumber $year.WindSpeedMax $.server.Lang 0}} km/h</td>
+                            <td role="cell">{{formatPercent $year.HumidityMean $.server.Lang 0}}</td>
                         </tr>
                     {{end}}
                     </tbody>

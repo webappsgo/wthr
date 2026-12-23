@@ -35,7 +35,7 @@
 
         <div class="eq-detail-summary">
             <div class="eq-magnitude">
-                <span class="eq-magnitude-badge {{$magnitudeClass}}">{{printf "%.1f" .Earthquake.Magnitude}}</span>
+                <span class="eq-magnitude-badge {{$magnitudeClass}}">{{formatNumber .Earthquake.Magnitude $.server.Lang 1}}</span>
                 <span class="eq-magnitude-label">{{t .server.Lang "earthquake.detail_magnitude_label"}}</span>
             </div>
 
@@ -53,13 +53,13 @@
 
             <div class="eq-detail-attribute">
                 <div class="eq-detail-attribute-label">{{t .server.Lang "earthquake.detail_location_label"}}</div>
-                <div class="eq-detail-attribute-value">{{.Earthquake.Latitude}}°, {{.Earthquake.Longitude}}°</div>
+                <div class="eq-detail-attribute-value">{{formatNumber .Earthquake.Latitude $.server.Lang 4}}°, {{formatNumber .Earthquake.Longitude $.server.Lang 4}}°</div>
                 <div class="eq-detail-attribute-meta">{{t .server.Lang "earthquake.detail_lat_lon_meta"}}</div>
             </div>
 
             <div class="eq-detail-attribute">
                 <div class="eq-detail-attribute-label">{{t .server.Lang "earthquake.detail_depth_label"}}</div>
-                <div class="eq-detail-attribute-value">{{printf "%.1f" .Earthquake.Depth}} km</div>
+                <div class="eq-detail-attribute-value">{{formatNumber .Earthquake.Depth $.server.Lang 1}} km</div>
                 <div class="eq-detail-attribute-meta">{{t .server.Lang "earthquake.detail_below_surface"}}</div>
             </div>
 
@@ -85,7 +85,7 @@
             {{if .Earthquake.CDI}}
             <div class="eq-detail-attribute">
                 <div class="eq-detail-attribute-label">CDI</div>
-                <div class="eq-detail-attribute-value">{{printf "%.1f" .Earthquake.CDI}}</div>
+                <div class="eq-detail-attribute-value">{{formatNumber .Earthquake.CDI $.server.Lang 1}}</div>
                 <div class="eq-detail-attribute-meta">{{t .server.Lang "earthquake.detail_cdi_meta"}}</div>
             </div>
             {{end}}
@@ -93,7 +93,7 @@
             {{if .Earthquake.MMI}}
             <div class="eq-detail-attribute">
                 <div class="eq-detail-attribute-label">MMI</div>
-                <div class="eq-detail-attribute-value">{{printf "%.1f" .Earthquake.MMI}}</div>
+                <div class="eq-detail-attribute-value">{{formatNumber .Earthquake.MMI $.server.Lang 1}}</div>
                 <div class="eq-detail-attribute-meta">{{t .server.Lang "earthquake.detail_mmi_meta"}}</div>
             </div>
             {{end}}
@@ -106,7 +106,7 @@
             {{end}}
         </div>
 
-        <div id="map" class="map-container" data-latitude="{{.Earthquake.Latitude}}" data-longitude="{{.Earthquake.Longitude}}" data-magnitude="{{.Earthquake.Magnitude}}" data-place="{{.Earthquake.Place}}" data-time="{{call $.timestampRFC3339 .Earthquake.Time}}" data-depth="{{.Earthquake.Depth}}" data-tsunami="{{.Earthquake.Tsunami}}" data-error-text="{{t .server.Lang "earthquake.map_load_error"}}" data-map-label="{{t .server.Lang "earthquake.map_aria_label"}}" data-zoom-in-label="{{t .server.Lang "earthquake.map_zoom_in"}}" data-zoom-out-label="{{t .server.Lang "earthquake.map_zoom_out"}}" data-depth-label="{{t .server.Lang "earthquake.map_depth_label"}}" data-tsunami-label="{{t .server.Lang "earthquake.map_tsunami_label"}}" data-detail-label="{{t .server.Lang "earthquake.map_detail_action"}}" data-close-label="{{t .server.Lang "earthquake.map_close_action"}}">
+        <div id="map" class="map-container" data-locale="{{.server.Lang}}" data-km-label="{{t .server.Lang "units.km"}}" data-latitude="{{.Earthquake.Latitude}}" data-longitude="{{.Earthquake.Longitude}}" data-magnitude="{{.Earthquake.Magnitude}}" data-place="{{.Earthquake.Place}}" data-time="{{call $.timestampRFC3339 .Earthquake.Time}}" data-depth="{{.Earthquake.Depth}}" data-tsunami="{{.Earthquake.Tsunami}}" data-error-text="{{t .server.Lang "earthquake.map_load_error"}}" data-map-label="{{t .server.Lang "earthquake.map_aria_label"}}" data-zoom-in-label="{{t .server.Lang "earthquake.map_zoom_in"}}" data-zoom-out-label="{{t .server.Lang "earthquake.map_zoom_out"}}" data-depth-label="{{t .server.Lang "earthquake.map_depth_label"}}" data-tsunami-label="{{t .server.Lang "earthquake.map_tsunami_label"}}" data-detail-label="{{t .server.Lang "earthquake.map_detail_action"}}" data-close-label="{{t .server.Lang "earthquake.map_close_action"}}">
             <div class="map-fallback">
                 <p>{{t .server.Lang "earthquake.map_fallback"}}</p>
                 <a class="btn btn-secondary" href="https://www.openstreetmap.org/?mlat={{.Earthquake.Latitude}}&amp;mlon={{.Earthquake.Longitude}}#map=8/{{.Earthquake.Latitude}}/{{.Earthquake.Longitude}}" target="_blank" rel="noopener noreferrer">{{t .server.Lang "earthquake.map_open_action"}}</a>

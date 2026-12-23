@@ -40,6 +40,7 @@ import (
 	"github.com/webappsgo/wthr/src/cluster"
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/common/display"
+	humanformat "github.com/webappsgo/wthr/src/common/format"
 	"github.com/webappsgo/wthr/src/common/httputil"
 	"github.com/webappsgo/wthr/src/common/i18n"
 	"github.com/webappsgo/wthr/src/config"
@@ -1865,7 +1866,12 @@ func runServerWithHooks(hooks serverRunHooks) {
 		"runtimeCSSAsset":       server.RuntimeCSSAsset,
 		"weatherAQICategoryKey": server.WeatherAQICategoryKey,
 		"timestampRFC3339":      func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
-		"formatTimestamp":       func(value time.Time, _ string) string { return value.UTC().Format(time.RFC3339) },
+		"formatTimestamp":       func(value interface{}, kind string) string { return util.FormatTimestampValue(nil, value, kind) },
+		"formatNumber":          humanformat.Number,
+		"formatPercent":         humanformat.Percent,
+		"formatCount":           humanformat.Count,
+		"formatSize":            humanformat.Size,
+		"formatDuration":        humanformat.Duration,
 		"lower":                 strings.ToLower,
 		"nextTheme":             server.NextTheme,
 		"dict":                  server.TemplateDict,
@@ -2906,7 +2912,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 	historyHandler := handler.NewHistoryHandler(weatherService, settingsModel)
 
 	// Create auth handlers
-	authHandler := &handler.AuthHandler{DB: db, SAML: samlAuthHandler}
+	authHandler := &handler.AuthHandler{DB: db, SAML: samlAuthHandler, OIDCService: oidcService, LDAPService: ldapService}
 	authAPIHandler := handler.NewAuthAPIHandler(db)
 	twoFAHandler := &handler.TwoFactorHandler{DB: db}
 	passkeyHandler := handler.NewPasskeyHandler(db)
@@ -3414,6 +3420,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 	// sitemap.xml endpoint (AI.md requirements: always served, public pages robots.txt allows)
 	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.sitemap.xml", adminWebHandler.ServeSitemap))
+	mustAddRoute(routeRegistry, serverroute.MustBind("auto.page.get.sitemap.shard", adminWebHandler.ServeSitemapShard))
 
 	// feed.xml (Atom 1.0) and rss.xml (RSS 2.0) are always served.
 	feedHandler := handler.NewFeedHandler(earthquakeService)
@@ -3901,6 +3908,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 	mustAddRoute(routeRegistry, serverroute.MustBind("auth.oidc.start.api", oidcAuthHandler.StartAPILogin))
 	mustAddRoute(routeRegistry, serverroute.MustBind("auth.oidc.exchange.api", oidcAuthHandler.ExchangeAPILogin))
 	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.get.server.auth.saml.provider", samlAuthHandler.StartLogin))
+	registerRenderedPage(routeRegistry, pageRegistry, serverroute.MustBind("page.auth.get.server.auth.saml", samlAuthHandler.ShowProviders))
 	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.get.server.auth.saml.provider.metadata", samlAuthHandler.Metadata))
 	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.post.server.auth.saml.provider.acs", samlAuthHandler.ACS))
 	mustAddRoute(routeRegistry, serverroute.MustBind("page.auth.get.server.auth.saml.provider.slo", samlAuthHandler.SAMLLogout))

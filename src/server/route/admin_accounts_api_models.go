@@ -66,9 +66,10 @@ type AdminCountResponse struct {
 // AdminUserSettingsRequest contains the server-wide regular-user feature
 // settings editable by an administrator.
 type AdminUserSettingsRequest struct {
-	Enabled                              bool   `json:"enabled"`
-	RegistrationMode                     string `json:"registration_mode"`
-	RegistrationRequireEmailVerification bool   `json:"registration_require_email_verification"`
+	Enabled                              bool     `json:"enabled"`
+	RegistrationMode                     string   `json:"registration_mode"`
+	RegistrationRequireEmailVerification bool     `json:"registration_require_email_verification"`
+	UsernameBlocklistExtra               []string `json:"username_blocklist_extra"`
 }
 
 // AdminUserSettingsResponse confirms that the settings update was applied.

@@ -437,6 +437,28 @@ func TestHandleAPIRegister(t *testing.T) {
 		}
 	})
 
+	t.Run("blocked email domain does not create an account", func(t *testing.T) {
+		h := newAuthAPITestHandler(t)
+		config.SetGlobalConfig(&config.AppConfig{Users: config.UsersConfig{Enabled: true, Registration: config.RegistrationConfig{
+			Mode: "open", BlockedDomains: []string{"blocked.example"},
+		}}})
+		t.Cleanup(func() { config.SetGlobalConfig(nil) })
+		r, w := newAuthAPITestRequest(t, http.MethodPost, "/api/v1/server/auth/register", APIRegisterRequest{
+			Username: "blocked-domain-user", Email: "user@blocked.example", Password: "correcthorse123",
+		})
+		h.HandleAPIRegister(w, r)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("status = %d, want 422; body=%s", w.Code, w.Body.String())
+		}
+		var count int
+		if err := h.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE username = 'blocked-domain-user'`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("blocked-domain registration created %d user rows", count)
+		}
+	})
+
 	t.Run("duplicate username returns a generic validation error", func(t *testing.T) {
 		h := newAuthAPITestHandler(t)
 		config.SetGlobalConfig(&config.AppConfig{Users: config.UsersConfig{Enabled: true, Registration: config.RegistrationConfig{Mode: "open"}}})

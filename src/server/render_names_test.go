@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	humanformat "github.com/webappsgo/wthr/src/common/format"
 )
 
 // buildProductionLikeTemplate replicates the production template loader in
@@ -46,7 +48,13 @@ func buildProductionLikeTemplate(t *testing.T) *template.Template {
 		"asset":                 func(p string) string { return p },
 		"runtimeCSSAsset":       func() string { return "/static/css/runtime.css" },
 		"timestampRFC3339":      func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
-		"formatTimestamp":       func(value time.Time, _ string) string { return value.UTC().Format(time.RFC3339) },
+		"formatTimestamp":       func(value interface{}, _ string) string { return fmt.Sprint(value) },
+		"formatNumber":          humanformat.Number,
+		"formatPercent":         humanformat.Percent,
+		"formatCount":           humanformat.Count,
+		"formatSize":            humanformat.Size,
+		"formatDuration":        humanformat.Duration,
+		"formatBuildDatetime":   func(...string) string { return "" },
 		"weatherAQICategoryKey": WeatherAQICategoryKey,
 		"title":                 func(s string) string { return s },
 		"add":                   func(a, b int) int { return a + b },

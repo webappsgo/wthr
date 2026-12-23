@@ -53,6 +53,7 @@ type UpdateSettingsRequest = AccountSettings
 // CreateTokenRequest is the request body for issuing a user API token.
 type CreateTokenRequest struct {
 	Name      string `json:"name" binding:"required"`
-	Scopes    string `json:"scopes"`
-	ExpiresIn int    `json:"expires_in"`
+	Scope     string `json:"scope"`
+	ExpiresIn string `json:"expires_in,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
 }

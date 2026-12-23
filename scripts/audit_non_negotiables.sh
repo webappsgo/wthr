@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612152348-git
+##@Version           :  202612221950-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  MIT
@@ -24,7 +24,7 @@
 # NON-NEGOTIABLE Compliance Audit Script
 # This script audits the project against ALL NON-NEGOTIABLE requirements in AI.md
 # Following PART 0 rules: Container-only development, fix issues directly, no reports
-VERSION="202612152348-git"
+VERSION="202612221950-git"
 #
 # Usage: ./scripts/audit_non_negotiables.sh
 
@@ -126,7 +126,7 @@ else
 fi
 
 # No feature gating (check for actual gating patterns, not just words)
-if rg -n --glob '*.go' --glob '!**/*_test.go' '(if|require|check).*\b(premium|pro|enterprise)\b|(upgrade|paid).*feature|license.*key.*check|tier.*(free|paid|premium)' src/ 2>/dev/null | rg -v 'ssl-provider|progress'; then
+if grep -R -n -E --include='*.go' --exclude='*_test.go' '(^|[^[:alnum:]_])(if|require|check).*(premium|pro|enterprise)([^[:alnum:]_]|$)|(upgrade|paid).*feature|license.*key.*check|tier.*(free|paid|premium)' src/ 2>/dev/null | grep -v -E 'ssl-provider|progress'; then
   __check_fail "Feature gating detected in code" "All features must be free and available to all users"
 else
   __check_pass "No feature gating detected in source code"
@@ -346,7 +346,7 @@ done
 __check_section "PART 0: Boolean Handling"
 
 # Check for strconv.ParseBool (forbidden)
-if rg -n --glob '*.go' --glob '!**/*_test.go' 'strconv\.ParseBool[[:space:]]*\(' src/ 2>/dev/null; then
+if grep -R -n -E --include='*.go' --exclude='*_test.go' 'strconv\.ParseBool[[:space:]]*\(' src/ 2>/dev/null; then
   __check_fail "strconv.ParseBool found in code" "Must use config.ParseBool() for all boolean parsing"
 else
   __check_pass "No strconv.ParseBool usage (correct: use config.ParseBool)"
@@ -367,7 +367,7 @@ fi
 __check_section "PART 0: Database Rules"
 
 # Check for bcrypt (forbidden)
-if rg -n --glob '*.go' --glob '!**/*_test.go' 'bcrypt\.(CompareHashAndPassword|GenerateFromPassword)' src/ 2>/dev/null; then
+if grep -R -n -E --include='*.go' --exclude='*_test.go' 'bcrypt\.(CompareHashAndPassword|GenerateFromPassword)' src/ 2>/dev/null; then
   __check_fail "bcrypt usage detected" "Must use Argon2id for password hashing"
 else
   __check_pass "No bcrypt usage (correct: use Argon2id)"

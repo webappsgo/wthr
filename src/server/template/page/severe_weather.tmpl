@@ -132,11 +132,11 @@
                             <div class="storm-details">
                                 <div class="stack">
                                     <span class="detail-label">{{t .server.Lang "severe.weather_wind_speed_label"}}</span>
-                                    <span class="detail-value">{{.WindSpeed}} {{t .server.Lang "units.mph"}}</span>
+                                    <span class="detail-value">{{formatNumber .WindSpeed .server.Lang 0}} {{t .server.Lang "units.mph"}}</span>
                                 </div>
                                 <div class="stack">
                                     <span class="detail-label">{{t .server.Lang "severe.weather_pressure_label"}}</span>
-                                    <span class="detail-value">{{.Pressure}} {{t .server.Lang "units.mb"}}</span>
+                                    <span class="detail-value">{{formatNumber .Pressure .server.Lang 0}} {{t .server.Lang "units.mb"}}</span>
                                 </div>
                                 <div class="stack">
                                     <span class="detail-label">{{t .server.Lang "severe.weather_movement_label"}}</span>

@@ -17,7 +17,7 @@
         <a href="{{path "/users/settings/notifications"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_notifications"}}</a>
         <a href="{{path "/users/settings/appearance"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_appearance"}}</a>
         <a href="{{path "/users/security"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_security"}}</a>
-        <a href="{{path "/users/tokens"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_api_tokens"}}</a>
+        {{if .tokensEnabled}}<a href="{{path "/users/tokens"}}" class="settings-nav-item">{{t .server.Lang "settings.nav_api_tokens"}}</a>{{end}}
     </div>
 
     <!-- Account Settings Form -->
@@ -29,17 +29,17 @@
             <form id="accountSettingsForm" method="post" action="{{path "/users/settings"}}">
                 <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
 
-                <div class="form-group">
+                {{if .allowDisplayName}}<div class="form-group">
                     <label for="displayName" class="form-label form-group-label">{{t .server.Lang "profile.display_name_label"}}</label>
                     <input type="text" id="displayName" name="display_name" class="form-input input" value="{{.user.DisplayName}}" placeholder="{{.user.Username}}">
                     <small class="text-muted form-group-help">{{t .server.Lang "settings.display_name_hint"}}</small>
-                </div>
+                </div>{{end}}
 
-                <div class="form-group">
+                {{if .allowBio}}<div class="form-group">
                     <label for="bio" class="form-label form-group-label">{{t .server.Lang "settings.bio_label"}}</label>
                     <textarea id="bio" name="bio" class="form-input input" rows="3" maxlength="500" placeholder="{{t .server.Lang "settings.bio_placeholder"}}">{{.user.Bio}}</textarea>
                     <small class="text-muted form-group-help"><span id="bioCount">{{len .user.Bio}}</span>{{t .server.Lang "settings.bio_char_count_suffix"}}</small>
-                </div>
+                </div>{{end}}
 
                 <div class="form-group">
                     <label for="location" class="form-label form-group-label">{{t .server.Lang "settings.location_label"}}</label>

@@ -67,12 +67,13 @@ func TestFormatForecastForWeb(t *testing.T) {
 	}
 	airQuality := &service.AirQuality{Hourly: []service.AirQualityHour{{Time: "2026-11-22T12:00", AQI: 28}, {Time: "2026-11-23T12:00", AQI: 31}}}
 
-	formatted := formatForecastForWeb(weatherService, &service.Forecast{Days: []service.ForecastDay{day}, Timezone: "UTC"}, airQuality)
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	formatted := formatForecastForWeb(r, weatherService, &service.Forecast{Days: []service.ForecastDay{day}, Timezone: "UTC"}, airQuality)
 	days, ok := formatted["Days"].([]map[string]interface{})
 	if !ok || len(days) != 1 {
 		t.Fatalf("formatted forecast days = %#v, want one day", formatted["Days"])
 	}
-	if days[0]["DateFormatted"] != "Sun 22 Nov" || days[0]["TempMax"] != float64(12) || days[0]["TempMin"] != float64(4) {
+	if got, ok := days[0]["DateFormatted"].(time.Time); !ok || got.Year() != 2026 || got.Month() != time.November || got.Day() != 22 || days[0]["TempMax"] != float64(12) || days[0]["TempMin"] != float64(4) {
 		t.Errorf("formatted forecast day = %#v", days[0])
 	}
 	if days[0]["Icon"] == "" || days[0]["Description"] == "" {
@@ -85,7 +86,7 @@ func TestFormatForecastForWeb(t *testing.T) {
 		t.Errorf("forecast timezone = %v, want UTC", formatted["Timezone"])
 	}
 
-	empty := formatForecastForWeb(weatherService, nil, nil)
+	empty := formatForecastForWeb(r, weatherService, nil, nil)
 	emptyDays, ok := empty["Days"].([]map[string]interface{})
 	if !ok || len(emptyDays) != 0 {
 		t.Errorf("nil forecast days = %#v, want an empty slice", empty["Days"])
@@ -198,8 +199,9 @@ func TestFormatHourMinToAMPM(t *testing.T) {
 }
 
 func TestFormatDistance(t *testing.T) {
-	if got := formatDistance(384400.4); got != "384400 km" {
-		t.Errorf("formatDistance(384400.4) = %q, want %q", got, "384400 km")
+	r, _ := newWebTestContext("/moon")
+	if got := formatDistance(384400.4, r); got != "384,400 km" {
+		t.Errorf("formatDistance(384400.4) = %q, want %q", got, "384,400 km")
 	}
 }
 

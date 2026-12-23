@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-
 	"github.com/webappsgo/wthr/src/common/httputil"
 	"github.com/webappsgo/wthr/src/common/i18n"
 	"github.com/webappsgo/wthr/src/config"
@@ -135,11 +134,18 @@ func writeText(w http.ResponseWriter, status int, format string, args ...interfa
 // pages, including the signed-in user's owner-scoped notification preview.
 func PublicTemplateData(r *http.Request, data map[string]interface{}) map[string]interface{} {
 	templateData := util.TemplateData(r, data)
+	applyRequestTemplateFormatters(r, templateData)
 	templateData["AdminSignedIn"] = AdminID(r) > 0
 	if _, alreadyEnriched := templateData["user_notifications_available"]; !alreadyEnriched {
 		addUserNotificationPreview(r, templateData)
 	}
 	return templateData
+}
+
+func applyRequestTemplateFormatters(r *http.Request, data map[string]interface{}) {
+	data["formatTimestamp"] = func(value interface{}, kind string) string {
+		return util.FormatTimestampValue(r, value, kind)
+	}
 }
 
 // RespondError sends a standardized error response per AI.md requirements

@@ -116,7 +116,7 @@
             <dl class="stats-grid grid progress-stats">
                 <div class="stat">
                     <dt class="stat-label">{{t $lang "admin.tor.vanity_attempts_label"}}</dt>
-                    <dd class="stat-value" id="attempts-count">{{.VanityStatus.Attempts}}</dd>
+                    <dd class="stat-value" id="attempts-count">{{formatCount .VanityStatus.Attempts $lang}}</dd>
                 </div>
                 <div class="stat">
                     <dt class="stat-label">{{t $lang "admin.tor.vanity_elapsed_label"}}</dt>

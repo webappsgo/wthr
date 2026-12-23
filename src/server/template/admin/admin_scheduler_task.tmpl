@@ -23,7 +23,7 @@
       <dt>{{t $lang "admin.scheduler.col_next_run"}}</dt>
       <dd>{{if and .task.NextRun .task.Enabled}}{{.task.NextRun}}{{else}}{{t $lang "admin.scheduler.none"}}{{end}}</dd>
       <dt>{{t $lang "admin.scheduler.run_count"}}</dt>
-      <dd>{{.task.RunCount}}</dd>
+      <dd>{{formatCount .task.RunCount $lang}}</dd>
       <dt>{{t $lang "admin.scheduler.fail_count"}}</dt>
       <dd>{{.task.FailCount}}</dd>
     </dl>
@@ -70,7 +70,7 @@
           {{range .history}}
           <tr class="admin-table-body-row">
             <td class="admin-table-body-cell">{{.Started}}</td>
-            <td class="admin-table-body-cell">{{.Duration}}</td>
+            <td class="admin-table-body-cell">{{formatDuration .Duration $lang}}</td>
             <td class="admin-table-body-cell"><span class="scheduler-status {{if eq .Status "success"}}status-ok{{else}}status-error{{end}}">{{if eq .Status "success"}}{{t $lang "admin.scheduler.status.success"}}{{else}}{{t $lang "admin.scheduler.status.failed"}}{{end}}</span></td>
             <td class="admin-table-body-cell scheduler-error">{{.Error}}</td>
           </tr>

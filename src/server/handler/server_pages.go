@@ -494,7 +494,7 @@ func ShowHelpPage(db *database.Store, cfg *config.AppConfig, registries ...*rout
 		if len(registries) > 0 && registries[0] != nil {
 			pages, err := registries[0].DirectChildren("/server/help")
 			if err != nil {
-				RespondError(w, r, http.StatusInternalServerError, ErrInternal, "Unable to load help pages")
+				RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.help.unavailable"))
 				return
 			}
 			for _, page := range pages {
@@ -749,7 +749,7 @@ func GetHelpAPI(db *database.Store, cfg *config.AppConfig, registries ...*route.
 		if len(registries) > 0 && registries[0] != nil {
 			pages, err := registries[0].DirectChildren("/server/help")
 			if err != nil {
-				RespondError(w, r, http.StatusInternalServerError, ErrInternal, "Unable to load help pages")
+				RespondError(w, r, http.StatusInternalServerError, ErrInternal, Translate(r, "errors.help.unavailable"))
 				return
 			}
 			for _, page := range pages {

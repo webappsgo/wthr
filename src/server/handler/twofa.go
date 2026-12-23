@@ -22,6 +22,8 @@ type TwoFactorHandler struct {
 	DB *database.Store
 }
 
+var errUserTwoFactorDisabled = errors.New("user two-factor authentication is disabled")
+
 type TwoFactorStatusResponse = route.UserTwoFactorStatusResponse
 
 type TwoFactorSetupResponse struct {
@@ -92,6 +94,9 @@ func (h *TwoFactorHandler) loadCurrentUserTwoFactorStatus(user *model.User) (*Tw
 }
 
 func (h *TwoFactorHandler) prepareCurrentUserTwoFactorSetup(user *model.User) (*TwoFactorSetupResponse, error) {
+	if !currentUserTwoFactorAllowed() {
+		return nil, errUserTwoFactorDisabled
+	}
 	if user.TwoFactorEnabled {
 		return nil, fmt.Errorf("two-factor authentication is already enabled")
 	}
@@ -115,6 +120,9 @@ func (h *TwoFactorHandler) prepareCurrentUserTwoFactorSetup(user *model.User) (*
 }
 
 func (h *TwoFactorHandler) enableCurrentUserTwoFactor(user *model.User, secret string, code string) (*RecoveryKeysResponse, error) {
+	if !currentUserTwoFactorAllowed() {
+		return nil, errUserTwoFactorDisabled
+	}
 	if user.TwoFactorEnabled {
 		return nil, fmt.Errorf("two-factor authentication is already enabled")
 	}
@@ -259,6 +267,7 @@ func (h *TwoFactorHandler) ShowSecurityPage(w http.ResponseWriter, r *http.Reque
 		"passkeys":                 passkeys,
 		"hasPasskeys":              hasActivePasskeys,
 		"passkeysHostnameRequired": passkeyHostnameRequired(r),
+		"allowTwoFactor":           currentUserTwoFactorAllowed(),
 		"flash":                    TakeFlash(w, r),
 	})
 }
@@ -323,6 +332,9 @@ func (h *TwoFactorHandler) StartTwoFactorSetupForm(w http.ResponseWriter, r *htt
 	}
 	setup, err := h.prepareCurrentUserTwoFactorSetup(user)
 	if err != nil {
+		if errors.Is(err, errUserTwoFactorDisabled) {
+			SetFlash(w, r, "error", "errors.validation_failed")
+		}
 		http.Redirect(w, r, "/users/security", http.StatusSeeOther)
 		return
 	}
@@ -426,6 +438,10 @@ func (h *TwoFactorHandler) StartTwoFactorSetup(w http.ResponseWriter, r *http.Re
 	}
 	setup, err := h.prepareCurrentUserTwoFactorSetup(user)
 	if err != nil {
+		if errors.Is(err, errUserTwoFactorDisabled) {
+			RespondError(w, r, http.StatusForbidden, "TWO_FACTOR_DISABLED", Translate(r, "errors.validation_failed"))
+			return
+		}
 		BadRequest(w, r, Translate(r, "errors.twofa.failed_to_prepare_setup"))
 		return
 	}
@@ -461,6 +477,10 @@ func (h *TwoFactorHandler) EnableTwoFactor(w http.ResponseWriter, r *http.Reques
 	}
 	response, err := h.enableCurrentUserTwoFactor(user, "", strings.TrimSpace(req.Code))
 	if err != nil {
+		if errors.Is(err, errUserTwoFactorDisabled) {
+			RespondError(w, r, http.StatusForbidden, "TWO_FACTOR_DISABLED", Translate(r, "errors.validation_failed"))
+			return
+		}
 		if errors.Is(err, model.ErrPendingMFASetupNotFound) || errors.Is(err, model.ErrPendingMFASetupExpired) || errors.Is(err, model.ErrPendingMFASetupVerified) || errors.Is(err, model.ErrPendingMFAAcknowledge) || err.Error() == "two-factor authentication is already enabled" {
 			writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "error": "TOTP_SETUP_MISSING", "message": Translate(r, "errors.twofa.failed_to_prepare_setup")})
 			return

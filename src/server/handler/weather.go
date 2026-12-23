@@ -338,15 +338,11 @@ func (h *WeatherHandler) serveHTMLWeather(w http.ResponseWriter, r *http.Request
 	// Enrich forecast days with icon and formatted date
 	enrichedDays := make([]map[string]interface{}, len(forecast.Days))
 	for i, day := range forecast.Days {
-		// Parse date for formatting (format as "Mon 2 Jan")
-		dateFormatted := day.Date
-		if t, err := time.Parse("2006-01-02", day.Date); err == nil {
-			dateFormatted = t.Format("Mon 2 Jan")
-		}
+		dateValue := forecastDateValue(r, day.Date)
 
 		enrichedDays[i] = map[string]interface{}{
 			"Date":          day.Date,
-			"DateFormatted": dateFormatted,
+			"DateFormatted": dateValue,
 			"WeatherCode":   day.WeatherCode,
 			"Icon":          h.weatherService.GetWeatherIcon(day.WeatherCode, true),
 			"Description":   h.weatherService.GetWeatherDescription(day.WeatherCode),

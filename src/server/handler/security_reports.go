@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -32,8 +33,14 @@ func logSecurityEvent(r *http.Request, event, details string) {
 	}
 }
 
-// logSecurityAudit writes one audit.log entry for an admin action on the disclosure pipeline.
-func logSecurityAudit(r *http.Request, action, resource, detail string) error {
+// logSecurityAudit writes one audit entry and reports failures to the application log.
+func logSecurityAudit(r *http.Request, action, resource, detail string) {
+	if err := writeSecurityAudit(r, action, resource, detail); err != nil {
+		log.Printf("audit log write failed: action=%s error=%v", action, err)
+	}
+}
+
+func writeSecurityAudit(r *http.Request, action, resource, detail string) error {
 	if securityLogger == nil {
 		return fmt.Errorf("security audit logger is unavailable")
 	}

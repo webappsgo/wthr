@@ -3523,6 +3523,7 @@
   "admin.users.role_moderator": "Moderator",
   "admin.users.role_user": "User",
   "admin.users.title": "User Management",
+  "admin.users.username_blocklist_extra": "Additional blocked usernames (one per line)",
   "admin.users.user_management_settings": "User management settings",
   "admin.weather.alerts_heading": "Alerts",
   "admin.weather.api_limits_heading": "API Limits",
@@ -3731,6 +3732,9 @@
   "aria.search_form": "Weather location search",
   "aria.skip_to_main": "Skip to main content",
   "aria.skip_to_nav": "Skip to navigation",
+  "auth.or": "or",
+  "auth.sign_in_with": "Sign in with {provider}",
+  "auth.saml.providers_heading": "Sign in with SAML",
   "auth.external_admin_fallback_password": "Local fallback password",
   "auth.external_admin_fallback_password_confirm": "Confirm local fallback password",
   "auth.external_admin_fallback_password_help": "This password lets you sign in if this identity provider is unavailable.",
@@ -4599,6 +4603,7 @@
   "errors.csrf.csrf_validation_failed": "CSRF validation failed",
   "errors.earthquake_feed_unavailable": "The earthquake feed is temporarily unavailable. Please try again later.",
   "errors.forbidden": "Forbidden",
+  "errors.help.unavailable": "Help pages are currently unavailable",
   "errors.generic.internal_error": "Internal server error",
   "errors.geoip.country_blocked": "Request is not allowed from this country",
   "errors.geoip.policy_blocked": "This request is not allowed by the location policy.",
@@ -6475,6 +6480,22 @@
       "one": "unread notification",
       "other": "unread notifications"
     },
+    "duration.days": {
+      "one": "{count} day",
+      "other": "{count} days"
+    },
+    "duration.hours": {
+      "one": "{count} hour",
+      "other": "{count} hours"
+    },
+    "duration.minutes": {
+      "one": "{count} minute",
+      "other": "{count} minutes"
+    },
+    "duration.seconds": {
+      "one": "{count} second",
+      "other": "{count} seconds"
+    },
     "security.passkeys_registered": {
       "one": "passkey is",
       "other": "passkeys are"
@@ -6486,6 +6507,26 @@
     "severe.weather_hurricane_tracked": {
       "one": "hurricane tracked",
       "other": "hurricanes tracked"
+    },
+    "size.bytes": {
+      "one": "{count} byte",
+      "other": "{count} bytes"
+    },
+    "size.gigabytes": {
+      "one": "{count} gigabyte",
+      "other": "{count} gigabytes"
+    },
+    "size.kilobytes": {
+      "one": "{count} kilobyte",
+      "other": "{count} kilobytes"
+    },
+    "size.megabytes": {
+      "one": "{count} megabyte",
+      "other": "{count} megabytes"
+    },
+    "size.terabytes": {
+      "one": "{count} terabyte",
+      "other": "{count} terabytes"
     }
   },
   "preferences.application_heading": "Application",
@@ -6749,6 +6790,7 @@
   "scheduler.weather_alerts.wind_message": "%s: Wind speed is %.0f mph. Secure loose objects!",
   "scheduler.weather_alerts.wind_title": "High Wind Alert",
   "security.2fa_disabled_message": "Enable 2FA to add an extra layer of security to your account.",
+  "security.2fa_disabled_by_operator": "Two-factor setup is disabled by the server administrator.",
   "security.2fa_disabled_notice": "Two-factor authentication is disabled",
   "security.2fa_enabled_message": "Your account is protected with an additional layer of security.",
   "security.2fa_enabled_notice": "Two-factor authentication is enabled",
@@ -6984,6 +7026,8 @@
   "settings.timezone_label": "Timezone",
   "settings.tokens_1_month": "1 month",
   "settings.tokens_1_year": "1 year",
+  "settings.tokens_custom": "Custom date",
+  "settings.tokens_custom_expiry_date": "Custom expiry date (UTC)",
   "settings.tokens_30_days": "30 days",
   "settings.tokens_6_months": "6 months",
   "settings.tokens_7_days": "7 days",

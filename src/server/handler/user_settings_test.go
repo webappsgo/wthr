@@ -19,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/webappsgo/wthr/src/common/dbtime"
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
@@ -324,6 +325,43 @@ func TestUserSettingsFormActions(t *testing.T) {
 }
 
 func TestUserSettingsHandler_Tokens(t *testing.T) {
+	t.Run("user token expiry presets and custom dates are bounded", func(t *testing.T) {
+		now := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
+		previous := config.GetGlobalConfig()
+		cfg := config.DefaultAppConfig()
+		cfg.Users.Tokens.ExpirationDays = 30
+		config.SetGlobalConfig(cfg)
+		defer config.SetGlobalConfig(previous)
+		for _, tc := range []struct {
+			name    string
+			req     CreateTokenRequest
+			form    bool
+			wantErr bool
+		}{
+			{name: "never", req: CreateTokenRequest{ExpiresIn: "never"}},
+			{name: "configured default", req: CreateTokenRequest{}},
+			{name: "preset", req: CreateTokenRequest{ExpiresIn: "7d"}},
+			{name: "custom UTC API", req: CreateTokenRequest{ExpiresIn: "custom", ExpiresAt: "2026-02-01T00:00:00Z"}},
+			{name: "custom form date", req: CreateTokenRequest{ExpiresIn: "custom", ExpiresAt: "2026-02-01"}, form: true},
+			{name: "custom non UTC API", req: CreateTokenRequest{ExpiresIn: "custom", ExpiresAt: "2026-02-01T00:00:00+01:00"}, wantErr: true},
+			{name: "past custom", req: CreateTokenRequest{ExpiresIn: "custom", ExpiresAt: "2025-12-01T00:00:00Z"}, wantErr: true},
+			{name: "over maximum", req: CreateTokenRequest{ExpiresIn: "custom", ExpiresAt: "2027-02-01T00:00:00Z"}, wantErr: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := resolveUserTokenExpiry(tc.req, tc.form, now)
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("resolveUserTokenExpiry() err = %v, wantErr %v", err, tc.wantErr)
+				}
+				if !tc.wantErr && tc.req.ExpiresIn != "never" && got == nil {
+					t.Fatal("expected expiring token timestamp")
+				}
+				if tc.name == "configured default" && (got == nil || !got.Equal(now.AddDate(0, 0, 30))) {
+					t.Fatalf("configured default expiry = %v, want 30 days after %v", got, now)
+				}
+			})
+		}
+	})
+
 	t.Run("CreateToken unauthenticated returns 401", func(t *testing.T) {
 		db := newTestUsersDB(t)
 		h := NewUserSettingsHandler(storeForDB(db))
@@ -346,8 +384,8 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 
 		h.CreateToken(w, r)
 
-		if w.Code != http.StatusCreated {
-			t.Fatalf("status = %d, want 201; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
 		var envelope struct {
 			Data map[string]string `json:"data"`
@@ -373,7 +411,7 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 		h := NewUserSettingsHandler(storeForDB(db))
 		seedUserAccountRow(t, db, 1, "scope@example.com", "scope-user")
 
-		r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/tokens", CreateTokenRequest{Name: "bad scope", Scopes: "read,write"})
+		r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/tokens", CreateTokenRequest{Name: "bad scope", Scope: "read,write"})
 		r = withUSCurrentUser(r, 1)
 		h.CreateToken(w, r)
 		if w.Code != http.StatusBadRequest {
@@ -386,7 +424,7 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 		h := NewUserSettingsHandler(storeForDB(db))
 		seedUserAccountRow(t, db, 1, "g@example.com", "gina")
 
-		for i, want := range []int{http.StatusCreated, http.StatusConflict} {
+		for i, want := range []int{http.StatusOK, http.StatusConflict} {
 			r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/tokens", CreateTokenRequest{Name: "same"})
 			r = withUSCurrentUser(r, 1)
 			h.CreateToken(w, r)
@@ -405,7 +443,7 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 			r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/tokens", CreateTokenRequest{Name: fmt.Sprintf("tok-%d", i)})
 			r = withUSCurrentUser(r, 1)
 			h.CreateToken(w, r)
-			if w.Code != http.StatusCreated {
+			if w.Code != http.StatusOK {
 				t.Fatalf("seed token %d: status = %d, body=%s", i, w.Code, w.Body.String())
 			}
 		}
@@ -438,8 +476,8 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 		r, w := newUSTestRequest(t, http.MethodPost, "/api/v1/users/tokens", CreateTokenRequest{Name: "fifth-named"})
 		r = withUSCurrentUser(r, 1)
 		h.CreateToken(w, r)
-		if w.Code != http.StatusCreated {
-			t.Fatalf("status = %d with 4 named + 2 login tokens, want 201; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d with 4 named + 2 login tokens, want 200; body=%s", w.Code, w.Body.String())
 		}
 	})
 
@@ -638,6 +676,34 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 		}
 		if got := takeUserTokenView(key); got != "" {
 			t.Fatalf("replayed reveal = %q, want empty", got)
+		}
+	})
+
+	t.Run("web token creation renders the one-time token without redirecting", func(t *testing.T) {
+		db := newTestUsersDB(t)
+		h := NewUserSettingsHandler(storeForDB(db))
+		seedUserAccountRow(t, db, 1, "web-token@example.test", "web-token")
+		previousRenderer := middleware.RenderHTML
+		var rendered map[string]interface{}
+		middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
+			if name != "page/user/settings_tokens.tmpl" {
+				t.Errorf("rendered template = %q", name)
+			}
+			rendered = data
+			w.WriteHeader(status)
+		}
+		t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+		form := url.Values{"name": {"browser token"}, "scope": {"read"}, "expires_in": {"never"}}
+		r, w := newUSTestRequest(t, http.MethodPost, "/users/tokens", form.Encode())
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Accept", "text/html")
+		r = withUSCurrentUser(r, 1)
+		h.CreateToken(w, r)
+		if w.Code != http.StatusOK || w.Header().Get("Location") != "" {
+			t.Fatalf("web token create = %d, Location %q; want direct 200", w.Code, w.Header().Get("Location"))
+		}
+		if token, ok := rendered["token"].(string); !ok || !strings.HasPrefix(token, "usr_") {
+			t.Fatalf("one-time token was not rendered: %#v", rendered["token"])
 		}
 	})
 }

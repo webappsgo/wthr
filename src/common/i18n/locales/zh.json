@@ -3523,6 +3523,7 @@
   "admin.users.role_moderator": "版主",
   "admin.users.role_user": "用户",
   "admin.users.title": "用户管理",
+  "admin.users.username_blocklist_extra": "其他禁止的用户名（每行一个）",
   "admin.users.user_management_settings": "用户管理设置",
   "admin.weather.alerts_heading": "预警",
   "admin.weather.api_limits_heading": "API 限制",
@@ -3731,6 +3732,9 @@
   "aria.search_form": "天气地点搜索",
   "aria.skip_to_main": "跳到主要内容",
   "aria.skip_to_nav": "跳到导航",
+  "auth.or": "或",
+  "auth.sign_in_with": "使用{provider}登录",
+  "auth.saml.providers_heading": "使用 SAML 登录",
   "auth.external_admin_fallback_password": "本地备用密码",
   "auth.external_admin_fallback_password_confirm": "确认本地备用密码",
   "auth.external_admin_fallback_password_help": "身份提供方不可用时，可使用此密码登录。",
@@ -4599,6 +4603,7 @@
   "errors.csrf.csrf_validation_failed": "CSRF 验证失败",
   "errors.earthquake_feed_unavailable": "地震数据源暂时不可用，请稍后重试。",
   "errors.forbidden": "禁止",
+  "errors.help.unavailable": "帮助页面目前不可用",
   "errors.generic.internal_error": "Internal server error",
   "errors.geoip.country_blocked": "不允许来自此国家/地区的请求",
   "errors.geoip.policy_blocked": "此请求不符合位置策略，无法访问。",
@@ -6473,6 +6478,18 @@
     "admin.chrome.unread_notifications": {
       "other": "条未读通知"
     },
+    "duration.days": {
+      "other": "{count}天"
+    },
+    "duration.hours": {
+      "other": "{count}小时"
+    },
+    "duration.minutes": {
+      "other": "{count}分钟"
+    },
+    "duration.seconds": {
+      "other": "{count}秒"
+    },
     "security.passkeys_registered": {
       "other": "个通行密钥已"
     },
@@ -6481,6 +6498,21 @@
     },
     "severe.weather_hurricane_tracked": {
       "other": "个飓风正在追踪"
+    },
+    "size.bytes": {
+      "other": "{count}字节"
+    },
+    "size.gigabytes": {
+      "other": "{count}吉字节"
+    },
+    "size.kilobytes": {
+      "other": "{count}千字节"
+    },
+    "size.megabytes": {
+      "other": "{count}兆字节"
+    },
+    "size.terabytes": {
+      "other": "{count}太字节"
     }
   },
   "preferences.application_heading": "应用",
@@ -6744,6 +6776,7 @@
   "scheduler.weather_alerts.wind_message": "%s：风速为 %.0f mph。请固定松动物品！",
   "scheduler.weather_alerts.wind_title": "强风警报",
   "security.2fa_disabled_message": "启用双因素认证，为您的账户增加一层额外的安全保护。",
+  "security.2fa_disabled_by_operator": "服务器管理员已禁用双因素认证设置。",
   "security.2fa_disabled_notice": "双因素认证已禁用",
   "security.2fa_enabled_message": "您的账户已受到额外安全层的保护。",
   "security.2fa_enabled_notice": "双因素认证已启用",
@@ -6979,6 +7012,8 @@
   "settings.timezone_label": "时区",
   "settings.tokens_1_month": "1个月",
   "settings.tokens_1_year": "1年",
+  "settings.tokens_custom": "自定义日期",
+  "settings.tokens_custom_expiry_date": "自定义到期日期（UTC）",
   "settings.tokens_30_days": "30天",
   "settings.tokens_6_months": "6个月",
   "settings.tokens_7_days": "7天",

@@ -83,3 +83,18 @@ func TestFormatTimestampIgnoresAdminTimezone(t *testing.T) {
 		t.Fatalf("FormatTimestamp() = %q, want %q", got, want)
 	}
 }
+
+func TestFormatTimestampValueParsesStringsAndHidesInvalidValues(t *testing.T) {
+	request := httptest.NewRequest("GET", "http://example.test/", nil)
+	t.Setenv("TZ", "UTC")
+	value := "2024-01-02T14:30:00Z"
+	if got, want := util.FormatTimestampValue(request, value, "datetime"), "01/02/2024 at 2:30 PM"; got != want {
+		t.Fatalf("FormatTimestampValue() = %q, want %q", got, want)
+	}
+	if got := util.FormatTimestampValue(request, "not a timestamp", "datetime"); got != "" {
+		t.Fatalf("FormatTimestampValue() for unknown text = %q", got)
+	}
+	if got := util.FormatTimestampValue(request, nil, "datetime"); got != "" {
+		t.Fatalf("FormatTimestampValue() for nil = %q", got)
+	}
+}

@@ -42,9 +42,9 @@
         <dt>{{t $lang "admin.geoip.update_schedule"}}</dt>
         <dd>{{if .GeoIPUpdateSchedule}}{{.GeoIPUpdateSchedule}}{{else}}{{t $lang "admin.geoip.no_update_schedule"}}{{end}}</dd>
         <dt>{{t $lang "admin.geoip.last_update"}}</dt>
-        <dd>{{if .GeoIPLastUpdate}}{{.GeoIPLastUpdate}}{{else}}{{t $lang "admin.geoip.not_available"}}{{end}}</dd>
+        <dd>{{if .GeoIPLastUpdate}}{{formatTimestamp .GeoIPLastUpdate "datetime-zone"}}{{else}}{{t $lang "admin.geoip.not_available"}}{{end}}</dd>
         <dt>{{t $lang "admin.geoip.database_size"}}</dt>
-        <dd>{{.GeoIPDatabaseSize}} {{t $lang "admin.geoip.bytes"}}</dd>
+        <dd>{{formatSize .GeoIPDatabaseSize $lang}}</dd>
         <dt>{{t $lang "admin.geoip.database_files"}}</dt>
         <dd>{{.GeoIPDatabasesPresent}} / 4</dd>
     </dl>

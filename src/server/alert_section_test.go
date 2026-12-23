@@ -4,6 +4,8 @@ import (
 	"html/template"
 	"strings"
 	"testing"
+
+	humanformat "github.com/webappsgo/wthr/src/common/format"
 )
 
 // TestAlertSectionRendersNativeDetails renders the shared alert partial and
@@ -15,7 +17,8 @@ func TestAlertSectionRendersNativeDetails(t *testing.T) {
 		t.Fatalf("read partial: %v", err)
 	}
 	funcs := template.FuncMap{
-		"t": func(lang, key string) string { return lang + ":" + key },
+		"t":            func(lang, key string) string { return lang + ":" + key },
+		"formatNumber": humanformat.Number,
 	}
 	tmpl, err := template.New("root").Funcs(funcs).Parse(string(raw))
 	if err != nil {

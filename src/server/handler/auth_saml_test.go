@@ -104,6 +104,40 @@ func TestSAMLAuthHandlerDisabledRoutes(t *testing.T) {
 	})
 }
 
+func TestSAMLProviderChooserShowsEnabledProvidersOnly(t *testing.T) {
+	h := newSAMLHandlerTest(t, true)
+	providers := `[{"name":"corp","display_name":"Corporate Login","enabled":true},{"name":"retired","display_name":"Retired Login","enabled":false}]`
+	if err := config.WriteSetting("server.auth.saml.providers", providers); err != nil {
+		t.Fatal(err)
+	}
+	previousRenderer := middleware.RenderHTML
+	var rendered map[string]interface{}
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, data map[string]interface{}) {
+		w.WriteHeader(status)
+		rendered = data
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	w := httptest.NewRecorder()
+	h.ShowProviders(w, httptest.NewRequest(http.MethodGet, "/server/auth/saml", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("ShowProviders() status = %d, want 200", w.Code)
+	}
+	got := rendered["providers"].([]map[string]string)
+	if len(got) != 1 || got[0]["Name"] != "corp" || got[0]["DisplayName"] != "Corporate Login" {
+		t.Fatalf("chooser providers = %#v, want the enabled provider only", got)
+	}
+
+	if err := config.WriteSetting("server.auth.saml.enabled", false); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	h.ShowProviders(w, httptest.NewRequest(http.MethodGet, "/server/auth/saml", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("disabled chooser status = %d, want 404", w.Code)
+	}
+}
+
 func TestSAMLAuthHandlerRejectsUnknownProviderAndMalformedExchange(t *testing.T) {
 	h := newSAMLHandlerTest(t, true)
 

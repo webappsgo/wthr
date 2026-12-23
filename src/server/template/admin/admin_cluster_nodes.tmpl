@@ -17,7 +17,7 @@
           <tr>
             <th scope="row"><div class="stack"><a href="{{path (printf "%s/nodes/%s" $ap (urlquery .ID))}}">{{.Name}}</a><small class="text-muted">{{.ID}}</small></div></th>
             <td><span class="status-badge status-{{.Status}}">{{t $lang (printf "admin.cluster_nodes.%s" .Status)}}</span></td>
-            <td>{{.Uptime}}</td>
+            <td>{{formatDuration .Uptime $lang}}</td>
             <td>{{if .Metadata.Version}}{{.Metadata.Version}}{{else}}{{t $lang "admin.cluster_nodes.unknown_version"}}{{end}}</td>
             <td>{{if .HasHeartbeat}}{{call $.formatTimestamp .LastHeartbeat "datetime-zone"}}{{else}}{{t $lang "admin.cluster_node.not_reported"}}{{end}}</td>
           </tr>

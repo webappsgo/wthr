@@ -300,8 +300,8 @@ func TemplateData(r *http.Request, data map[string]interface{}) map[string]inter
 			}
 			return formattedBuildDatetime
 		},
-		"formatTimestamp": func(value time.Time, kind string) string {
-			return FormatTimestamp(r, value, kind)
+		"formatTimestamp": func(value interface{}, kind string) string {
+			return FormatTimestampValue(r, value, kind)
 		},
 		"timestampRFC3339": func(value time.Time) string {
 			return value.UTC().Format(time.RFC3339Nano)

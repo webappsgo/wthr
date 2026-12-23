@@ -45,18 +45,54 @@ func (c cronSchedule) Next(t time.Time) time.Time {
 	next := t.Truncate(time.Minute).Add(time.Minute)
 
 	for i := 0; i < maxScanMinutes; i++ {
-		if c.month[int(next.Month())] &&
-			c.dom[next.Day()] &&
-			c.dow[int(next.Weekday())] &&
-			c.hour[next.Hour()] &&
-			c.minute[next.Minute()] {
-			return next
+		if cronWallMatch(c, next) {
+			if !isRepeatedWallMinute(next) {
+				return next
+			}
+		} else if i > 0 {
+			previous := next.Add(-time.Minute)
+			if firstAfterSkippedWallMatch(c, previous, next) {
+				return next
+			}
 		}
 		next = next.Add(time.Minute)
 	}
 
 	// Unreachable for any valid combination of standard cron fields.
 	return time.Time{}
+}
+
+func cronWallMatch(c cronSchedule, at time.Time) bool {
+	return c.month[int(at.Month())] && c.dom[at.Day()] && c.dow[int(at.Weekday())] && c.hour[at.Hour()] && c.minute[at.Minute()]
+}
+
+func wallMinute(at time.Time) time.Time {
+	year, month, day := at.Date()
+	return time.Date(year, month, day, at.Hour(), at.Minute(), 0, 0, time.UTC)
+}
+
+func isRepeatedWallMinute(at time.Time) bool {
+	wall := wallMinute(at)
+	for prior := at.Add(-3 * time.Hour); prior.Before(at); prior = prior.Add(time.Minute) {
+		if wallMinute(prior).Equal(wall) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstAfterSkippedWallMatch(c cronSchedule, previous, current time.Time) bool {
+	from := wallMinute(previous).Add(time.Minute)
+	to := wallMinute(current)
+	if !to.After(from) {
+		return false
+	}
+	for missing := from; missing.Before(to); missing = missing.Add(time.Minute) {
+		if cronWallMatch(c, missing) {
+			return true
+		}
+	}
+	return false
 }
 
 var descriptors = map[string]string{

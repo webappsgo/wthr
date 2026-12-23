@@ -34,6 +34,7 @@ func (h *AdminUsersHandler) renderUserSettings(w http.ResponseWriter, r *http.Re
 			"enabled":                    adminConfigBool(config, "user.enabled"),
 			"registration_mode":          registrationMode,
 			"require_email_verification": adminConfigBool(config, "user.registration.require_email_verification"),
+			"username_blocklist_extra":   strings.Join(util.NormalizeUsernameBlocklistExtra(adminConfigStrings(config, "user.username_blocklist_extra")), "\n"),
 		},
 		"flash": TakeFlash(w, r),
 	}
@@ -63,6 +64,7 @@ func (h *AdminUsersHandler) UpdateUserSettingsForm(w http.ResponseWriter, r *htt
 		"user.enabled":           adminCheckboxValue(r.PostForm["enabled"]),
 		"user.registration.mode": mode,
 		"user.registration.require_email_verification": adminCheckboxValue(r.PostForm["registration_require_email_verification"]),
+		"user.username_blocklist_extra":                util.NormalizeUsernameBlocklistExtra(strings.Split(r.FormValue("username_blocklist_extra"), "\n")),
 	}
 	err := util.UpdateYAMLConfig(h.ConfigPath, updates)
 	if err != nil {
@@ -114,6 +116,7 @@ func (h *AdminUsersHandler) UpdateUserSettings(w http.ResponseWriter, r *http.Re
 		"user.enabled":           req.Enabled,
 		"user.registration.mode": req.RegistrationMode,
 		"user.registration.require_email_verification": req.RegistrationRequireEmailVerification,
+		"user.username_blocklist_extra":                util.NormalizeUsernameBlocklistExtra(req.UsernameBlocklistExtra),
 	}
 
 	if err := util.UpdateYAMLConfig(h.ConfigPath, updates); err != nil {

@@ -152,6 +152,9 @@ func TestGetAboutAPI(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"title": "Weather"`) {
 		t.Errorf("body = %s, want it to contain the branding title", w.Body.String())
 	}
+	if !strings.Contains(w.Body.String(), "IP Geolocation by DB-IP") {
+		t.Errorf("body = %s, want the required DB-IP attribution", w.Body.String())
+	}
 }
 
 func TestGetPrivacyAPI(t *testing.T) {

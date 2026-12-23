@@ -27,6 +27,41 @@ func FormatTimestamp(r *http.Request, value time.Time, kind string) string {
 	return FormatTimeInZone(value, lang, zone, kind, dateFormat, timeFormat, translator)
 }
 
+// FormatTimestampValue formats a template timestamp supplied as a time.Time or
+// a supported timestamp string, preserving unknown strings for non-date data.
+func FormatTimestampValue(r *http.Request, value interface{}, kind string) string {
+	switch timestamp := value.(type) {
+	case time.Time:
+		return FormatTimestamp(r, timestamp, kind)
+	case *time.Time:
+		if timestamp != nil {
+			return FormatTimestamp(r, *timestamp, kind)
+		}
+		return ""
+	case *string:
+		if timestamp != nil {
+			return FormatTimestampValue(r, *timestamp, kind)
+		}
+		return ""
+	case string:
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05 MST", "2006-01-02 15:04:05", "2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02", "15:04:05", "15:04"} {
+			var parsed time.Time
+			var err error
+			if layout != time.RFC3339Nano && layout != time.RFC3339 && layout != "2006-01-02 15:04:05 MST" {
+				parsed, err = time.ParseInLocation(layout, strings.TrimSpace(timestamp), ResolveTimestampLocation(r))
+			} else {
+				parsed, err = time.Parse(layout, strings.TrimSpace(timestamp))
+			}
+			if err == nil {
+				return FormatTimestamp(r, parsed, kind)
+			}
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
 // ResolveTimestampLocation selects an explicit IANA location for a request.
 // Onion requests always use UTC; regular users may use their saved timezone;
 // other requests use TZ or the documented server default.

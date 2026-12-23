@@ -122,7 +122,7 @@ type UserEmailVerification struct {
 	Email     string    `json:"email"`
 	Purpose   string    `json:"purpose"`
 	CreatedAt time.Time `json:"created_at"`
-	// Expiry follows auth.email_verify_ttl.
+	// Expiry follows user.registration.email_verify_ttl.
 	ExpiresAt time.Time  `json:"expires_at"`
 	UsedAt    *time.Time `json:"used_at,omitempty"`
 }
@@ -133,7 +133,7 @@ type UserPasswordReset struct {
 	UserID    int64     `json:"user_id"`
 	Token     string    `json:"token"`
 	CreatedAt time.Time `json:"created_at"`
-	// 1 hour from creation
+	// Expiry follows user.password_reset_ttl.
 	ExpiresAt time.Time  `json:"expires_at"`
 	UsedAt    *time.Time `json:"used_at,omitempty"`
 }
@@ -1573,7 +1573,7 @@ func (m *UserPasswordResetModel) getDB() *database.Store {
 	return database.GetUsersStore()
 }
 
-// CreateReset creates a new password reset token (1-hour expiry)
+// CreateReset creates a new password reset token.
 func (m *UserPasswordResetModel) CreateReset(userID int64) (*UserPasswordReset, error) {
 	// Generate secure token
 	token, err := GenerateSecureToken(32)
@@ -1581,8 +1581,9 @@ func (m *UserPasswordResetModel) CreateReset(userID int64) (*UserPasswordReset, 
 		return nil, fmt.Errorf("failed to generate token: %w", err)
 	}
 
-	// 1-hour expiry
-	expiresAt := time.Now().Add(1 * time.Hour)
+	// Expiry follows user.password_reset_ttl.
+	createdAt := time.Now()
+	expiresAt := createdAt.Add(config.PasswordResetTTL())
 
 	tokenHash := HashAPIToken(token)
 
@@ -1591,7 +1592,7 @@ func (m *UserPasswordResetModel) CreateReset(userID int64) (*UserPasswordReset, 
 	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
 		INSERT INTO password_resets (user_id, token, created_at, expires_at)
 		VALUES (?, ?, ?, ?)
-	`, userID, tokenHash, sqlTimestamp(time.Now()), sqlTimestamp(expiresAt))
+	`, userID, tokenHash, sqlTimestamp(createdAt), sqlTimestamp(expiresAt))
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create reset: %w", err)

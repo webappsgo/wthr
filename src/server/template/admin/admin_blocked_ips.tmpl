@@ -14,9 +14,9 @@
     <dl>
       <dt>{{t $lang "admin.firewall.block_type_label"}}</dt><dd>{{.Block.Block.Type}}</dd>
       <dt>{{t $lang "admin.firewall.block_reason_label"}}</dt><dd>{{.Block.Block.Reason}}</dd>
-      <dt>{{t $lang "admin.firewall.blocked_at_label"}}</dt><dd><time datetime="{{.Block.Block.BlockedAt}}">{{.Block.Block.BlockedAt}}</time></dd>
-      <dt>{{t $lang "admin.firewall.offense_count_label"}}</dt><dd>{{.Block.Block.OffenseCount}}</dd>
-      {{if .Block.Block.ExpiresAt}}<dt>{{t $lang "admin.firewall.expires_label"}}</dt><dd><time datetime="{{.Block.Block.ExpiresAt}}">{{.Block.Block.ExpiresAt}}</time></dd>{{end}}
+      <dt>{{t $lang "admin.firewall.blocked_at_label"}}</dt><dd><time datetime="{{.Block.Block.BlockedAt}}">{{formatTimestamp .Block.Block.BlockedAt "datetime-zone"}}</time></dd>
+      <dt>{{t $lang "admin.firewall.offense_count_label"}}</dt><dd>{{formatCount .Block.Block.OffenseCount $lang}}</dd>
+      {{if .Block.Block.ExpiresAt}}<dt>{{t $lang "admin.firewall.expires_label"}}</dt><dd><time datetime="{{.Block.Block.ExpiresAt}}">{{formatTimestamp .Block.Block.ExpiresAt "datetime-zone"}}</time></dd>{{end}}
     </dl>
     {{if .Block.Active}}
     <form method="post" action="{{path (printf "%s/security/blocked-ips/%s/delete" $ap .Block.Path)}}">
@@ -42,7 +42,7 @@
     {{if .RelatedEvents}}
     <div class="table-wrapper"><table>
       <thead><tr><th scope="col">{{t $lang "admin.audit.column_time"}}</th><th scope="col">{{t $lang "admin.audit.column_event"}}</th><th scope="col">{{t $lang "admin.audit.column_result"}}</th></tr></thead>
-      <tbody>{{range .RelatedEvents}}<tr><td><time>{{.Time}}</time></td><td>{{.Event}}</td><td>{{.Result}}</td></tr>{{end}}</tbody>
+      <tbody>{{range .RelatedEvents}}<tr><td><time>{{formatTimestamp .Time "datetime-zone"}}</time></td><td>{{.Event}}</td><td>{{.Result}}</td></tr>{{end}}</tbody>
     </table></div>
     {{else}}
     <p>{{t $lang "admin.audit.empty_message"}}</p>
@@ -63,9 +63,9 @@
             <td><a href="{{path (printf "%s/security/blocked-ips/%s" $ap .Path)}}">{{if .Block.IP}}{{.Block.IP}}{{else}}{{.Block.CIDR}}{{end}}</a></td>
             <td>{{.Block.Type}}</td>
             <td>{{.Block.Reason}}</td>
-            <td><time datetime="{{.Block.BlockedAt}}">{{.Block.BlockedAt}}</time></td>
-            <td>{{.Block.OffenseCount}}</td>
-            <td>{{if .Block.ExpiresAt}}<time datetime="{{.Block.ExpiresAt}}">{{.Block.ExpiresAt}}</time>{{else}}—{{end}}</td>
+            <td><time datetime="{{.Block.BlockedAt}}">{{formatTimestamp .Block.BlockedAt "datetime-zone"}}</time></td>
+            <td>{{formatCount .Block.OffenseCount $lang}}</td>
+            <td>{{if .Block.ExpiresAt}}<time datetime="{{.Block.ExpiresAt}}">{{formatTimestamp .Block.ExpiresAt "datetime-zone"}}</time>{{else}}—{{end}}</td>
           </tr>
         {{end}}</tbody>
       </table></div>
@@ -81,7 +81,7 @@
     <h2 id="blocked-ips-history-heading">{{t $lang "admin.firewall.history_heading"}}</h2>
     <div class="table-wrapper"><table>
       <thead><tr><th scope="col">{{t $lang "admin.firewall.cidr_label"}}</th><th scope="col">{{t $lang "admin.firewall.block_type_label"}}</th><th scope="col">{{t $lang "admin.firewall.block_reason_label"}}</th><th scope="col">{{t $lang "admin.firewall.blocked_at_label"}}</th><th scope="col">{{t $lang "admin.firewall.offense_count_label"}}</th><th scope="col">{{t $lang "admin.firewall.expires_label"}}</th></tr></thead>
-      <tbody>{{range .History}}<tr><td><a href="{{path (printf "%s/security/blocked-ips/%s" $ap .Path)}}">{{if .Block.IP}}{{.Block.IP}}{{else}}{{.Block.CIDR}}{{end}}</a></td><td>{{.Block.Type}}</td><td>{{.Block.Reason}}</td><td><time datetime="{{.Block.BlockedAt}}">{{.Block.BlockedAt}}</time></td><td>{{.Block.OffenseCount}}</td><td>{{if .Block.ExpiresAt}}<time datetime="{{.Block.ExpiresAt}}">{{.Block.ExpiresAt}}</time>{{else}}—{{end}}</td></tr>{{end}}</tbody>
+      <tbody>{{range .History}}<tr><td><a href="{{path (printf "%s/security/blocked-ips/%s" $ap .Path)}}">{{if .Block.IP}}{{.Block.IP}}{{else}}{{.Block.CIDR}}{{end}}</a></td><td>{{.Block.Type}}</td><td>{{.Block.Reason}}</td><td><time datetime="{{.Block.BlockedAt}}">{{formatTimestamp .Block.BlockedAt "datetime-zone"}}</time></td><td>{{formatCount .Block.OffenseCount $lang}}</td><td>{{if .Block.ExpiresAt}}<time datetime="{{.Block.ExpiresAt}}">{{formatTimestamp .Block.ExpiresAt "datetime-zone"}}</time>{{else}}—{{end}}</td></tr>{{end}}</tbody>
     </table></div>
   </section>
   {{end}}

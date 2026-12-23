@@ -70,6 +70,8 @@ fails the build.
   strings. Dates and times use each locale's `format.date`, `format.time`, and
   `format.datetime` Go reference-time layouts; optional `format.am`, `format.pm`,
   and `format.digits` values localize day periods and numerals.
+- Duration and size unit names use the `plurals.duration.*` and `plurals.size.*`
+  messages. Each message needs every CLDR plural category required by its language.
 
 ## What stays untranslated
 

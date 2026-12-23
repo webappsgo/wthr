@@ -636,13 +636,13 @@ func TestLocaleKeyParity(t *testing.T) {
 				gotVars := interpolationVars(form)
 				filtered := make([]string, 0, len(gotVars))
 				for _, v := range gotVars {
-					if v != "count" {
+					if strings.Trim(v, "{}") != "count" {
 						filtered = append(filtered, v)
 					}
 				}
 				expectedOther := make([]string, 0, len(expectedVars))
 				for _, v := range expectedVars {
-					if v != "count" {
+					if strings.Trim(v, "{}") != "count" {
 						expectedOther = append(expectedOther, v)
 					}
 				}

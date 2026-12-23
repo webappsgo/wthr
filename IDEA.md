@@ -66,6 +66,7 @@ All weather data sources are free/public APIs and require no operator API keys o
 - Admin panel for all settings
 - Syndication: `/feed.xml` (Atom) and `/rss.xml` (RSS) list the most recent earthquakes; `/sitemap.xml` lists the public pages
 - User accounts with saved locations and alert subscriptions
+- Locale-aware date and time display, with human-readable counts, sizes, and durations on server pages
 - Tor hidden service (auto-enabled if Tor is present)
 - Backup/restore, scheduler, metrics, email notifications, and signed contact webhooks
 

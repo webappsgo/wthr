@@ -148,7 +148,11 @@ func (r *Registry) Add(route Route) error {
 	mountPath := ""
 	if mounted {
 		var err error
-		mountPath, err = r.mountPath(route.Path)
+		if route.Path == "/sitemap-{n}.xml" {
+			mountPath = "/sitemap-*"
+		} else {
+			mountPath, err = r.mountPath(route.Path)
+		}
 		if err != nil {
 			return err
 		}

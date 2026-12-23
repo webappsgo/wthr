@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	humanformat "github.com/webappsgo/wthr/src/common/format"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
@@ -133,7 +134,7 @@ func (h *WebHandler) ServeWebInterface(w http.ResponseWriter, r *http.Request) {
 				weatherData = map[string]interface{}{
 					"Location":   locationData,
 					"Current":    currentData,
-					"Forecast":   formatForecastForWeb(h.weatherService, forecast, airQuality),
+					"Forecast":   formatForecastForWeb(r, h.weatherService, forecast, airQuality),
 					"AirQuality": airQuality,
 					"Units":      units,
 				}
@@ -158,18 +159,15 @@ func (h *WebHandler) ServeWebInterface(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func formatForecastForWeb(weatherService *service.WeatherService, forecast *service.Forecast, airQuality *service.AirQuality) map[string]interface{} {
+func formatForecastForWeb(r *http.Request, weatherService *service.WeatherService, forecast *service.Forecast, airQuality *service.AirQuality) map[string]interface{} {
 	days := make([]map[string]interface{}, 0)
 	if forecast != nil {
 		days = make([]map[string]interface{}, len(forecast.Days))
 		for i, day := range forecast.Days {
-			dateFormatted := day.Date
-			if date, err := time.Parse("2006-01-02", day.Date); err == nil {
-				dateFormatted = date.Format("Mon 2 Jan")
-			}
+			dateValue := forecastDateValue(r, day.Date)
 			days[i] = map[string]interface{}{
 				"Date":                     day.Date,
-				"DateFormatted":            dateFormatted,
+				"DateFormatted":            dateValue,
 				"WeatherCode":              day.WeatherCode,
 				"Icon":                     weatherService.GetWeatherIcon(day.WeatherCode, true),
 				"Description":              weatherService.GetWeatherDescription(day.WeatherCode),
@@ -194,6 +192,15 @@ func formatForecastForWeb(weatherService *service.WeatherService, forecast *serv
 		timezone = forecast.Timezone
 	}
 	return map[string]interface{}{"Days": days, "Timezone": timezone}
+}
+
+func forecastDateValue(r *http.Request, value string) time.Time {
+	parsed, err := time.Parse("2006-01-02", value)
+	if err != nil {
+		return time.Time{}
+	}
+	zone := util.ResolveTimestampLocation(r)
+	return time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 12, 0, 0, 0, zone)
 }
 
 // ServeMoonInterface serves the moon phase interface
@@ -303,26 +310,26 @@ func (h *WebHandler) ServeMoonInterface(w http.ResponseWriter, r *http.Request) 
 			"Country":             enhanced.Country,
 			"CountryCode":         enhanced.CountryCode,
 			"Population":          enhanced.Population,
-			"PopulationFormatted": fmt.Sprintf("%d", enhanced.Population),
+			"PopulationFormatted": humanformat.Count(enhanced.Population, Lang(r)),
 		},
 		"Moon": map[string]interface{}{
 			"Phase":             moonDataCalc.Phase,
-			"Illumination":      fmt.Sprintf("%.1f", moonDataCalc.Illumination),
+			"Illumination":      moonDataCalc.Illumination,
 			"Icon":              moonDataCalc.Icon,
 			"Age":               moonDataCalc.Age,
-			"AgeFmt":            fmt.Sprintf("%.1f", moonDataCalc.Age),
+			"AgeFmt":            moonDataCalc.Age,
 			"Rise":              moonDataCalc.Rise,
 			"Set":               moonDataCalc.Set,
 			"RiseFormatted":     formatTimeToAMPM(moonDataCalc.Rise),
 			"SetFormatted":      formatTimeToAMPM(moonDataCalc.Set),
 			"NextNewMoon":       moonDataCalc.NextNewMoon,
-			"NextNewMoonFmt":    nextNewMoon.Format("Jan 2, 2006"),
+			"NextNewMoonFmt":    nextNewMoon,
 			"NextFullMoon":      moonDataCalc.NextFullMoon,
-			"NextFullMoonFmt":   nextFullMoon.Format("Jan 2, 2006"),
+			"NextFullMoonFmt":   nextFullMoon,
 			"Distance":          moonDataCalc.Distance,
-			"DistanceFormatted": formatDistance(moonDataCalc.Distance),
+			"DistanceFormatted": formatDistance(moonDataCalc.Distance, r),
 			"AngularSize":       moonDataCalc.AngularSize,
-			"AngularSizeFmt":    fmt.Sprintf("%.4f°", moonDataCalc.AngularSize),
+			"AngularSizeFmt":    humanformat.Number(moonDataCalc.AngularSize, Lang(r), 4) + "°",
 		},
 		"Sun": sunTimes,
 	}
@@ -458,8 +465,8 @@ func formatHourMinToAMPM(hour, min int) string {
 }
 
 // formatDistance formats distance in km with thousands separator
-func formatDistance(km float64) string {
-	return fmt.Sprintf("%.0f km", km)
+func formatDistance(km float64, r *http.Request) string {
+	return humanformat.Number(km, Lang(r), 0) + " " + Translate(r, "units.km")
 }
 
 // Math helper functions for sun calculations (wrappers around math package)

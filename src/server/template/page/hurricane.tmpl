@@ -11,7 +11,7 @@
                 {{ else if eq .Count 1 }}
                     {{t .server.Lang "hurricane.one_active_storm"}}
                 {{ else }}
-                    {{.Count}} {{t .server.Lang "hurricane.active_storms_count"}}
+                    {{formatCount .Count .server.Lang}} {{t .server.Lang "hurricane.active_storms_count"}}
                 {{ end }}
             </p>
         </div>
@@ -48,16 +48,16 @@
                 <div class="storm-details">
                     <div class="detail-item">
                         <span class="detail-label">{{t $.server.Lang "hurricane.wind_speed_label"}}</span>
-                        <span class="detail-value">{{.WindSpeed}} mph</span>
+                        <span class="detail-value">{{formatNumber .WindSpeed $.server.Lang 0}} {{t $.server.Lang "units.mph"}}</span>
                     </div>
                     <div class="detail-item">
                         <span class="detail-label">{{t $.server.Lang "hurricane.pressure_label"}}</span>
-                        <span class="detail-value">{{.Pressure}} mb</span>
+                        <span class="detail-value">{{formatNumber .Pressure $.server.Lang 0}} {{t $.server.Lang "units.mb"}}</span>
                     </div>
                     {{ if gt .MovementSpeed 0 }}
                     <div class="detail-item">
                         <span class="detail-label">{{t $.server.Lang "hurricane.movement_label"}}</span>
-                        <span class="detail-value">{{.MovementDir}} {{.MovementSpeed}} mph</span>
+                        <span class="detail-value">{{.MovementDir}} {{formatNumber .MovementSpeed $.server.Lang 0}} {{t $.server.Lang "units.mph"}}</span>
                     </div>
                     {{ end }}
                     <div class="detail-item">
@@ -67,7 +67,7 @@
                 </div>
 
                 <div class="storm-location">
-                    <strong>{{t $.server.Lang "index.location_label"}}:</strong> {{.Latitude}}, {{.Longitude}}
+                    <strong>{{t $.server.Lang "index.location_label"}}:</strong> {{formatNumber .Latitude $.server.Lang 4}}, {{formatNumber .Longitude $.server.Lang 4}}
                 </div>
 
                 <div class="storm-update">

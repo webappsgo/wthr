@@ -18,6 +18,7 @@
 </select>
  </div>
 <input type="hidden" name="registration_require_email_verification" value="0"><label class="checkbox-label"><input type="checkbox" name="registration_require_email_verification" value="1" {{if .settings.require_email_verification}}checked{{end}}> <span>{{t $lang "admin.users.require_email_verification_label"}}</span></label>
+<div class="form-group"><label class="form-group-label" for="username_blocklist_extra">{{t $lang "admin.users.username_blocklist_extra"}}</label><textarea class="input" id="username_blocklist_extra" name="username_blocklist_extra" rows="6" spellcheck="false">{{.settings.username_blocklist_extra}}</textarea></div>
 </section>
 <button class="btn btn-primary" type="submit">{{t $lang "admin.common.save_settings"}}</button>
 </form>

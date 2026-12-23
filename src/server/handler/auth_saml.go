@@ -76,6 +76,29 @@ type SAMLAuthHandler struct {
 	identities map[string]pendingSAMLIdentity
 }
 
+func (h *SAMLAuthHandler) ShowProviders(w http.ResponseWriter, r *http.Request) {
+	if h.Service == nil || !h.Service.Enabled() {
+		http.NotFound(w, r)
+		return
+	}
+	providers := make([]map[string]string, 0)
+	for _, provider := range h.Service.Providers() {
+		if !provider.Enabled {
+			continue
+		}
+		label := provider.DisplayName
+		if label == "" {
+			label = provider.Name
+		}
+		providers = append(providers, map[string]string{"Name": provider.Name, "DisplayName": label})
+	}
+	if len(providers) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	middleware.RenderHTML(w, r, http.StatusOK, "page/saml_providers.tmpl", PublicTemplateData(r, map[string]interface{}{"providers": providers}))
+}
+
 func (h *SAMLAuthHandler) StartLogin(w http.ResponseWriter, r *http.Request) {
 	provider := chi.URLParam(r, "provider")
 	if !h.Service.Enabled() {

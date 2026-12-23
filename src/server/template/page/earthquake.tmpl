@@ -106,7 +106,7 @@
                 {{range .Earthquakes}}
                     {{if gt .Magnitude $maxMag}}{{$maxMag = .Magnitude}}{{end}}
                 {{end}}
-                <div class="stat-box-value">{{printf "%.1f" $maxMag}}</div>
+                <div class="stat-box-value">{{formatNumber $maxMag $.server.Lang 1}}</div>
                 <div class="stat-box-label">{{t .server.Lang "earthquake.stat_largest_magnitude"}}</div>
             </div>
             <div class="stat-box">
@@ -120,7 +120,7 @@
         </div>
 
         <!-- Interactive Map -->
-        <div id="map" class="map-container" data-earthquake-map="{{.MapData}}" data-error-text="{{t .server.Lang "earthquake.map_load_error"}}" data-map-label="{{t .server.Lang "earthquake.map_aria_label"}}" data-zoom-in-label="{{t .server.Lang "earthquake.map_zoom_in"}}" data-zoom-out-label="{{t .server.Lang "earthquake.map_zoom_out"}}" data-depth-label="{{t .server.Lang "earthquake.map_depth_label"}}" data-tsunami-label="{{t .server.Lang "earthquake.map_tsunami_label"}}" data-detail-label="{{t .server.Lang "earthquake.map_detail_action"}}" data-close-label="{{t .server.Lang "earthquake.map_close_action"}}">
+        <div id="map" class="map-container" data-locale="{{.server.Lang}}" data-km-label="{{t .server.Lang "units.km"}}" data-earthquake-map="{{.MapData}}" data-error-text="{{t .server.Lang "earthquake.map_load_error"}}" data-map-label="{{t .server.Lang "earthquake.map_aria_label"}}" data-zoom-in-label="{{t .server.Lang "earthquake.map_zoom_in"}}" data-zoom-out-label="{{t .server.Lang "earthquake.map_zoom_out"}}" data-depth-label="{{t .server.Lang "earthquake.map_depth_label"}}" data-tsunami-label="{{t .server.Lang "earthquake.map_tsunami_label"}}" data-detail-label="{{t .server.Lang "earthquake.map_detail_action"}}" data-close-label="{{t .server.Lang "earthquake.map_close_action"}}">
             <div class="map-fallback">
                 <p>{{t .server.Lang "earthquake.map_fallback"}}</p>
                 <a class="btn btn-secondary" href="https://www.openstreetmap.org/?mlat={{.CenterLat}}&amp;mlon={{.CenterLon}}#map=5/{{.CenterLat}}/{{.CenterLon}}" target="_blank" rel="noopener noreferrer">{{t .server.Lang "earthquake.map_open_action"}}</a>
@@ -161,24 +161,24 @@
                 <article class="earthquake-item {{$severity}}">
                     <div class="cluster gap-4">
                         <span class="magnitude-badge {{$badge}}">
-                            {{printf "%.1f" .Magnitude}}
+                            {{formatNumber .Magnitude $.server.Lang 1}}
                         </span>
                         <div class="stack earthquake-item-content">
                             <strong>{{.Place}}</strong>
                             <button type="button" class="btn btn-ghost btn-sm" data-js-action="earthquake-focus-map" data-lat="{{.Latitude}}" data-lng="{{.Longitude}}">{{t $.server.Lang "earthquake.map_focus_action"}}</button>
                             {{if eq .Tsunami 1}}<strong class="text-muted">🌊 {{t $.server.Lang "earthquake.tsunami_badge"}}</strong>{{end}}
                             <div class="eq-info">
-                                {{call $.formatTimestamp .Time "datetime"}} • {{t $.server.Lang "earthquake.depth_label"}} {{printf "%.1f" .Depth}}km
+                                {{call $.formatTimestamp .Time "datetime"}} • {{t $.server.Lang "earthquake.depth_label"}} {{formatNumber .Depth $.server.Lang 1}}km
                                 {{if .DistanceFmt}} • <span class="text-muted">📍 {{.DistanceFmt}} {{t $.server.Lang "earthquake.away_label"}}</span>{{end}}
                                 {{if .Felt}} • {{t $.server.Lang "earthquake.felt_by_label"}} {{.Felt}} {{t $.server.Lang "earthquake.detail_felt_people"}}{{end}}
                             </div>
                             <details class="eq-details">
                                 <summary class="btn btn-ghost btn-sm">{{t $.server.Lang "earthquake.details_link"}}</summary>
-                                <div><strong>{{t $.server.Lang "earthquake.coordinates_label"}}:</strong> {{.Latitude}}, {{.Longitude}}</div>
+                                <div><strong>{{t $.server.Lang "earthquake.coordinates_label"}}:</strong> {{formatNumber .Latitude $.server.Lang 4}}, {{formatNumber .Longitude $.server.Lang 4}}</div>
                                 <div><strong>{{t $.server.Lang "earthquake.detail_type_label"}}:</strong> {{.MagnitudeType}} {{.Type}}</div>
                                 <div><strong>{{t $.server.Lang "earthquake.detail_status_label"}}:</strong> {{.Status}}</div>
-                                {{if .CDI}}<div><strong>CDI:</strong> {{printf "%.1f" .CDI}}</div>{{end}}
-                                {{if .MMI}}<div><strong>MMI:</strong> {{printf "%.1f" .MMI}}</div>{{end}}
+                                {{if .CDI}}<div><strong>CDI:</strong> {{formatNumber .CDI $.server.Lang 1}}</div>{{end}}
+                                {{if .MMI}}<div><strong>MMI:</strong> {{formatNumber .MMI $.server.Lang 1}}</div>{{end}}
                             </details>
                             <a href="{{path (printf "/earthquakes/detail/%s" (urlquery .ID))}}" class="text-muted">{{t $.server.Lang "earthquake.details_link"}} →</a>
                         </div>

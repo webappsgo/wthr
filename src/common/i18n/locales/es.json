@@ -3523,6 +3523,7 @@
   "admin.users.role_moderator": "Moderador",
   "admin.users.role_user": "Usuario",
   "admin.users.title": "Gestión de usuarios",
+  "admin.users.username_blocklist_extra": "Nombres de usuario bloqueados adicionales (uno por línea)",
   "admin.users.user_management_settings": "Configuración de gestión de usuarios",
   "admin.weather.alerts_heading": "Alertas",
   "admin.weather.api_limits_heading": "Límites de la API",
@@ -3731,6 +3732,9 @@
   "aria.search_form": "Búsqueda de ubicación meteorológica",
   "aria.skip_to_main": "Saltar al contenido principal",
   "aria.skip_to_nav": "Saltar a la navegación",
+  "auth.or": "o",
+  "auth.sign_in_with": "Iniciar sesión con {provider}",
+  "auth.saml.providers_heading": "Iniciar sesión con SAML",
   "auth.external_admin_fallback_password": "Contraseña local de respaldo",
   "auth.external_admin_fallback_password_confirm": "Confirmar contraseña local de respaldo",
   "auth.external_admin_fallback_password_help": "Esta contraseña te permite iniciar sesión si el proveedor de identidad no está disponible.",
@@ -4599,6 +4603,7 @@
   "errors.csrf.csrf_validation_failed": "Falló la validación CSRF",
   "errors.earthquake_feed_unavailable": "El servicio de terremotos no está disponible temporalmente. Inténtalo de nuevo más tarde.",
   "errors.forbidden": "Prohibido",
+  "errors.help.unavailable": "Las páginas de ayuda no están disponibles actualmente",
   "errors.generic.internal_error": "Internal server error",
   "errors.geoip.country_blocked": "No se permiten solicitudes desde este país",
   "errors.geoip.policy_blocked": "Esta solicitud no está permitida por la política de ubicación.",
@@ -6475,6 +6480,22 @@
       "one": "notificación sin leer",
       "other": "notificaciones sin leer"
     },
+    "duration.days": {
+      "one": "{count} día",
+      "other": "{count} días"
+    },
+    "duration.hours": {
+      "one": "{count} hora",
+      "other": "{count} horas"
+    },
+    "duration.minutes": {
+      "one": "{count} minuto",
+      "other": "{count} minutos"
+    },
+    "duration.seconds": {
+      "one": "{count} segundo",
+      "other": "{count} segundos"
+    },
     "security.passkeys_registered": {
       "one": "clave de acceso está",
       "other": "claves de acceso están"
@@ -6486,6 +6507,26 @@
     "severe.weather_hurricane_tracked": {
       "one": "huracán seguido",
       "other": "huracanes seguidos"
+    },
+    "size.bytes": {
+      "one": "{count} byte",
+      "other": "{count} bytes"
+    },
+    "size.gigabytes": {
+      "one": "{count} gigabyte",
+      "other": "{count} gigabytes"
+    },
+    "size.kilobytes": {
+      "one": "{count} kilobyte",
+      "other": "{count} kilobytes"
+    },
+    "size.megabytes": {
+      "one": "{count} megabyte",
+      "other": "{count} megabytes"
+    },
+    "size.terabytes": {
+      "one": "{count} terabyte",
+      "other": "{count} terabytes"
     }
   },
   "preferences.application_heading": "Aplicación",
@@ -6749,6 +6790,7 @@
   "scheduler.weather_alerts.wind_message": "%s: La velocidad del viento es %.0f mph. ¡Asegura los objetos sueltos!",
   "scheduler.weather_alerts.wind_title": "Alerta de viento fuerte",
   "security.2fa_disabled_message": "Activa la autenticación en dos pasos para añadir una capa extra de seguridad a tu cuenta.",
+  "security.2fa_disabled_by_operator": "El administrador del servidor ha desactivado la configuración de la autenticación en dos pasos.",
   "security.2fa_disabled_notice": "La autenticación de dos factores está desactivada",
   "security.2fa_enabled_message": "Tu cuenta está protegida con una capa adicional de seguridad.",
   "security.2fa_enabled_notice": "La autenticación de dos factores está activada",
@@ -6984,6 +7026,8 @@
   "settings.timezone_label": "Zona horaria",
   "settings.tokens_1_month": "1 mes",
   "settings.tokens_1_year": "1 año",
+  "settings.tokens_custom": "Fecha personalizada",
+  "settings.tokens_custom_expiry_date": "Fecha de vencimiento personalizada (UTC)",
   "settings.tokens_30_days": "30 días",
   "settings.tokens_6_months": "6 meses",
   "settings.tokens_7_days": "7 días",

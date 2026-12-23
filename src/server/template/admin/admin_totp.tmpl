@@ -92,8 +92,8 @@
             <li class="admin-passkey-item">
                 <div class="admin-passkey-details">
                     <strong>{{.Name}}</strong>
-                    <span class="admin-passkey-meta">{{t $.server.Lang "admin.passkey.created"}}: {{.CreatedAt}}</span>
-                    {{if .LastUsedAt}}<span class="admin-passkey-meta">{{t $.server.Lang "admin.passkey.last_used"}}: {{.LastUsedAt}}</span>{{end}}
+                    <span class="admin-passkey-meta">{{t $.server.Lang "admin.passkey.created"}}: {{call $.formatTimestamp .CreatedAt "datetime-zone"}}</span>
+                    {{if .LastUsedAt}}<span class="admin-passkey-meta">{{t $.server.Lang "admin.passkey.last_used"}}: {{call $.formatTimestamp .LastUsedAt "datetime-zone"}}</span>{{end}}
                 </div>
                 <div class="button-group">
                     <form method="post" action="{{path (printf "%s/profile/security/passkey/%s/rename" $.admin_self_path (urlquery .ID))}}" class="admin-passkey-rename-form">

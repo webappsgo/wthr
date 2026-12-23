@@ -4,7 +4,7 @@
     <h2 id="maintenance-state-heading">{{.maintenance.Message}}</h2>
     <dl class="info-list">
       <dt>{{t .lang "health.maintenance.reason"}}</dt><dd>{{.maintenance.Reason}}</dd>
-      <dt>{{t .lang "health.maintenance.since"}}</dt><dd><time datetime="{{.maintenance.Since}}">{{.maintenance.Since}}</time></dd>
+      <dt>{{t .lang "health.maintenance.since"}}</dt><dd><time datetime="{{.maintenance.Since}}">{{formatTimestamp .maintenance.Since "datetime-zone"}}</time></dd>
       <dt>{{t .lang "health.maintenance.recovery.label"}}</dt><dd>{{.maintenance_recovery}}</dd>
     </dl>
     <p>{{.maintenance_guidance}}</p>

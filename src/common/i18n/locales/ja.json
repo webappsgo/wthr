@@ -3523,6 +3523,7 @@
   "admin.users.role_moderator": "モデレーター",
   "admin.users.role_user": "ユーザー",
   "admin.users.title": "ユーザー管理",
+  "admin.users.username_blocklist_extra": "追加で禁止するユーザー名（1行に1つ）",
   "admin.users.user_management_settings": "ユーザー管理設定",
   "admin.weather.alerts_heading": "警報",
   "admin.weather.api_limits_heading": "API 制限",
@@ -3731,6 +3732,9 @@
   "aria.search_form": "天気の地点検索",
   "aria.skip_to_main": "メインコンテンツへスキップ",
   "aria.skip_to_nav": "ナビゲーションへスキップ",
+  "auth.or": "または",
+  "auth.sign_in_with": "{provider}でログイン",
+  "auth.saml.providers_heading": "SAMLでログイン",
   "auth.external_admin_fallback_password": "ローカル予備パスワード",
   "auth.external_admin_fallback_password_confirm": "ローカル予備パスワードの確認",
   "auth.external_admin_fallback_password_help": "このパスワードを使うと、ID プロバイダーが利用できない場合にログインできます。",
@@ -4599,6 +4603,7 @@
   "errors.csrf.csrf_validation_failed": "CSRF 検証に失敗しました",
   "errors.earthquake_feed_unavailable": "地震フィードは一時的に利用できません。しばらくしてからもう一度お試しください。",
   "errors.forbidden": "禁断",
+  "errors.help.unavailable": "ヘルプページは現在利用できません",
   "errors.generic.internal_error": "Internal server error",
   "errors.geoip.country_blocked": "この国からのリクエストは許可されていません",
   "errors.geoip.policy_blocked": "位置情報ポリシーにより、このリクエストは許可されていません。",
@@ -6473,6 +6478,18 @@
     "admin.chrome.unread_notifications": {
       "other": "件の未読通知"
     },
+    "duration.days": {
+      "other": "{count}日"
+    },
+    "duration.hours": {
+      "other": "{count}時間"
+    },
+    "duration.minutes": {
+      "other": "{count}分"
+    },
+    "duration.seconds": {
+      "other": "{count}秒"
+    },
     "security.passkeys_registered": {
       "other": "個のパスキーが"
     },
@@ -6481,6 +6498,21 @@
     },
     "severe.weather_hurricane_tracked": {
       "other": "個のハリケーンを追跡中"
+    },
+    "size.bytes": {
+      "other": "{count}バイト"
+    },
+    "size.gigabytes": {
+      "other": "{count}ギガバイト"
+    },
+    "size.kilobytes": {
+      "other": "{count}キロバイト"
+    },
+    "size.megabytes": {
+      "other": "{count}メガバイト"
+    },
+    "size.terabytes": {
+      "other": "{count}テラバイト"
     }
   },
   "preferences.application_heading": "アプリケーション",
@@ -6744,6 +6776,7 @@
   "scheduler.weather_alerts.wind_message": "%s: 風速は%.0f mphです。飛散物を固定してください！",
   "scheduler.weather_alerts.wind_title": "強風警報",
   "security.2fa_disabled_message": "2FAを有効にすると、アカウントに追加のセキュリティ層が加わります。",
+  "security.2fa_disabled_by_operator": "二要素認証の設定はサーバー管理者によって無効にされています。",
   "security.2fa_disabled_notice": "二要素認証は無効です",
   "security.2fa_enabled_message": "アカウントは追加のセキュリティ層で保護されています。",
   "security.2fa_enabled_notice": "二要素認証は有効です",
@@ -6979,6 +7012,8 @@
   "settings.timezone_label": "タイムゾーン",
   "settings.tokens_1_month": "1か月",
   "settings.tokens_1_year": "1年",
+  "settings.tokens_custom": "カスタム日付",
+  "settings.tokens_custom_expiry_date": "カスタム有効期限 (UTC)",
   "settings.tokens_30_days": "30日間",
   "settings.tokens_6_months": "6か月",
   "settings.tokens_7_days": "7日間",

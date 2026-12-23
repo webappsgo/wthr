@@ -13,8 +13,10 @@ import (
 	"strings"
 	"time"
 
+	humanformat "github.com/webappsgo/wthr/src/common/format"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/server/buildstamp"
+	"github.com/webappsgo/wthr/src/util"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 )
@@ -97,7 +99,12 @@ func templateFuncMap() template.FuncMap {
 		"runtimeCSSAsset":       RuntimeCSSAsset,
 		"timestampRFC3339":      func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
 		"weatherAQICategoryKey": WeatherAQICategoryKey,
-		"formatTimestamp":       func(value time.Time, _ string) string { return value.UTC().Format(time.RFC3339) },
+		"formatTimestamp":       func(value interface{}, kind string) string { return util.FormatTimestampValue(nil, value, kind) },
+		"formatNumber":          humanformat.Number,
+		"formatPercent":         humanformat.Percent,
+		"formatCount":           humanformat.Count,
+		"formatSize":            humanformat.Size,
+		"formatDuration":        humanformat.Duration,
 		"title":                 func(s string) string { return cases.Title(language.English).String(s) },
 		"add": func(a, b int) int {
 			return a + b

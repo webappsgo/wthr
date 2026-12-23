@@ -28,21 +28,21 @@
       {{template "location_details" (dict "Data" .WeatherData "Lang" .server.Lang)}}
       <div class="weather-icon" aria-hidden="true">{{.WeatherData.Current.Icon}}</div>
       <div class="weather-details">
-        <p class="temperature">{{printf "%.0f" .WeatherData.Current.Temperature}}{{if eq .Units "imperial"}}°F{{else}}°C{{end}}</p>
+        <p class="temperature">{{formatNumber .WeatherData.Current.Temperature $.server.Lang 0}}{{if eq .Units "imperial"}}°F{{else}}°C{{end}}</p>
         <p class="weather-description">{{.WeatherData.Current.Description}}</p>
         <dl class="weather-stats">
-          <div class="stat"><dt>{{t .server.Lang "weather.label_feels_like"}}</dt><dd>{{printf "%.0f" .WeatherData.Current.FeelsLike}}{{if eq .Units "imperial"}}°F{{else}}°C{{end}}</dd></div>
-          <div class="stat"><dt>{{t .server.Lang "weather.label_wind"}}</dt><dd>{{printf "%.0f" .WeatherData.Current.WindSpeed}} {{if eq .Units "imperial"}}mph{{else}}km/h{{end}}</dd></div>
-          <div class="stat"><dt>{{t .server.Lang "weather.label_humidity"}}</dt><dd>{{.WeatherData.Current.Humidity}}%</dd></div>
-          <div class="stat"><dt>{{t .server.Lang "weather.label_pressure"}}</dt><dd>{{if eq .Units "imperial"}}{{printf "%.2f" .WeatherData.Current.Pressure}} inHg{{else}}{{printf "%.0f" .WeatherData.Current.Pressure}} hPa{{end}}</dd></div>
+          <div class="stat"><dt>{{t .server.Lang "weather.label_feels_like"}}</dt><dd>{{formatNumber .WeatherData.Current.FeelsLike $.server.Lang 0}}{{if eq .Units "imperial"}}°F{{else}}°C{{end}}</dd></div>
+          <div class="stat"><dt>{{t .server.Lang "weather.label_wind"}}</dt><dd>{{formatNumber .WeatherData.Current.WindSpeed $.server.Lang 0}} {{if eq .Units "imperial"}}mph{{else}}km/h{{end}}</dd></div>
+          <div class="stat"><dt>{{t .server.Lang "weather.label_humidity"}}</dt><dd>{{formatPercent .WeatherData.Current.Humidity $.server.Lang 0}}</dd></div>
+          <div class="stat"><dt>{{t .server.Lang "weather.label_pressure"}}</dt><dd>{{if eq .Units "imperial"}}{{formatNumber .WeatherData.Current.Pressure $.server.Lang 2}} inHg{{else}}{{formatNumber .WeatherData.Current.Pressure $.server.Lang 0}} hPa{{end}}</dd></div>
           {{with .WeatherData.AirQuality}}
           <div class="stat"><dt>{{t $.server.Lang "weather.air_quality"}}</dt><dd>{{t $.server.Lang (weatherAQICategoryKey .Category)}} · {{t $.server.Lang "weather.aqi"}} {{.AQI}}</dd></div>
-          <div class="stat"><dt>PM2.5</dt><dd>{{printf "%.1f" .PM2_5}} µg/m³</dd></div>
-          <div class="stat"><dt>PM10</dt><dd>{{printf "%.1f" .PM10}} µg/m³</dd></div>
-          <div class="stat"><dt>{{t $.server.Lang "weather.ozone"}}</dt><dd>{{printf "%.1f" .Ozone}} µg/m³</dd></div>
-          <div class="stat"><dt>NO₂</dt><dd>{{printf "%.1f" .NO2}} µg/m³</dd></div>
-          <div class="stat"><dt>SO₂</dt><dd>{{printf "%.1f" .SO2}} µg/m³</dd></div>
-          <div class="stat"><dt>CO</dt><dd>{{printf "%.1f" .CO}} µg/m³</dd></div>
+          <div class="stat"><dt>PM2.5</dt><dd>{{formatNumber .PM2_5 $.server.Lang 1}} µg/m³</dd></div>
+          <div class="stat"><dt>PM10</dt><dd>{{formatNumber .PM10 $.server.Lang 1}} µg/m³</dd></div>
+          <div class="stat"><dt>{{t $.server.Lang "weather.ozone"}}</dt><dd>{{formatNumber .Ozone $.server.Lang 1}} µg/m³</dd></div>
+          <div class="stat"><dt>NO₂</dt><dd>{{formatNumber .NO2 $.server.Lang 1}} µg/m³</dd></div>
+          <div class="stat"><dt>SO₂</dt><dd>{{formatNumber .SO2 $.server.Lang 1}} µg/m³</dd></div>
+          <div class="stat"><dt>CO</dt><dd>{{formatNumber .CO $.server.Lang 1}} µg/m³</dd></div>
           {{else}}
           <div class="stat"><dt>{{t .server.Lang "weather.air_quality"}}</dt><dd>{{t .server.Lang "weather.air_quality_unavailable"}}</dd></div>
           {{end}}
@@ -55,17 +55,17 @@
         {{range $day := .WeatherData.Forecast.Days}}
         <details class="forecast-card">
           <summary class="forecast-card-header">
-            <span>{{$day.DateFormatted}}</span>
+            <span>{{call $.formatTimestamp $day.DateFormatted "date"}}</span>
             <span class="forecast-main"><span class="forecast-icon" aria-hidden="true">{{$day.Icon}}</span><span>{{$day.Description}}</span></span>
-            <span class="forecast-temp"><span class="forecast-temp-high">↑{{printf "%.0f" $day.TempMax}}°</span><span class="forecast-temp-low">↓{{printf "%.0f" $day.TempMin}}°</span></span>
+            <span class="forecast-temp"><span class="forecast-temp-high">↑{{formatNumber $day.TempMax $.server.Lang 0}}°</span><span class="forecast-temp-low">↓{{formatNumber $day.TempMin $.server.Lang 0}}°</span></span>
             <span class="text-muted">{{t $.server.Lang "weather.details_expand"}}</span>
           </summary>
           <div class="forecast-card-content">
             <dl class="weather-stats">
-              <div class="stat"><dt>{{t $.server.Lang "weather.card_feels_like"}}</dt><dd>↑{{printf "%.0f" $day.FeelsLikeMax}}° ↓{{printf "%.0f" $day.FeelsLikeMin}}°</dd></div>
-              <div class="stat"><dt>{{t $.server.Lang "weather.card_precip"}}</dt><dd>{{printf "%.1f" $day.Precipitation}} {{if eq $.Units "imperial"}}in{{else}}mm{{end}} · {{$day.PrecipitationProbability}}% · {{printf "%.1f" $day.PrecipitationHours}} {{t $.server.Lang "weather.card_hours"}}</dd></div>
-              <div class="stat"><dt>{{t $.server.Lang "weather.card_wind"}}</dt><dd>{{printf "%.0f" $day.WindSpeedMax}} {{if eq $.Units "imperial"}}mph{{else}}km/h{{end}} · {{printf "%.0f" $day.WindGustsMax}} {{if eq $.Units "imperial"}}mph{{else}}km/h{{end}} {{t $.server.Lang "weather.card_gusts"}}</dd></div>
-              <div class="stat"><dt>{{t $.server.Lang "weather.card_solar"}}</dt><dd>{{printf "%.1f" $day.SolarRadiation}} MJ/m²</dd></div>
+              <div class="stat"><dt>{{t $.server.Lang "weather.card_feels_like"}}</dt><dd>↑{{formatNumber $day.FeelsLikeMax $.server.Lang 0}}° ↓{{formatNumber $day.FeelsLikeMin $.server.Lang 0}}°</dd></div>
+              <div class="stat"><dt>{{t $.server.Lang "weather.card_precip"}}</dt><dd>{{formatNumber $day.Precipitation $.server.Lang 1}} {{if eq $.Units "imperial"}}in{{else}}mm{{end}} · {{formatPercent $day.PrecipitationProbability $.server.Lang 0}} · {{formatNumber $day.PrecipitationHours $.server.Lang 1}} {{t $.server.Lang "weather.card_hours"}}</dd></div>
+              <div class="stat"><dt>{{t $.server.Lang "weather.card_wind"}}</dt><dd>{{formatNumber $day.WindSpeedMax $.server.Lang 0}} {{if eq $.Units "imperial"}}mph{{else}}km/h{{end}} · {{formatNumber $day.WindGustsMax $.server.Lang 0}} {{if eq $.Units "imperial"}}mph{{else}}km/h{{end}} {{t $.server.Lang "weather.card_gusts"}}</dd></div>
+              <div class="stat"><dt>{{t $.server.Lang "weather.card_solar"}}</dt><dd>{{formatNumber $day.SolarRadiation $.server.Lang 1}} MJ/m²</dd></div>
             </dl>
             {{if $day.AirQualityHourly}}
             <div class="stack">
@@ -73,7 +73,7 @@
               <div class="table-wrapper">
                 <table class="forecast-table data-table">
                   <thead><tr><th scope="col">{{t $.server.Lang "weather.th_date"}}</th><th scope="col">{{t $.server.Lang "weather.aqi"}}</th><th scope="col">PM2.5</th><th scope="col">PM10</th><th scope="col">{{t $.server.Lang "weather.ozone"}}</th><th scope="col">NO₂</th><th scope="col">SO₂</th><th scope="col">CO</th></tr></thead>
-                  <tbody>{{range $hour := $day.AirQualityHourly}}<tr><td>{{$hour.Time}}</td><td>{{printf "%.0f" $hour.AQI}}</td><td>{{printf "%.1f" $hour.PM2_5}} µg/m³</td><td>{{printf "%.1f" $hour.PM10}} µg/m³</td><td>{{printf "%.1f" $hour.Ozone}} µg/m³</td><td>{{printf "%.1f" $hour.NO2}} µg/m³</td><td>{{printf "%.1f" $hour.SO2}} µg/m³</td><td>{{printf "%.1f" $hour.CO}} µg/m³</td></tr>{{end}}</tbody>
+                  <tbody>{{range $hour := $day.AirQualityHourly}}<tr><td>{{formatTimestamp $hour.Time "time"}}</td><td>{{formatNumber $hour.AQI $.server.Lang 0}}</td><td>{{formatNumber $hour.PM2_5 $.server.Lang 1}} µg/m³</td><td>{{formatNumber $hour.PM10 $.server.Lang 1}} µg/m³</td><td>{{formatNumber $hour.Ozone $.server.Lang 1}} µg/m³</td><td>{{formatNumber $hour.NO2 $.server.Lang 1}} µg/m³</td><td>{{formatNumber $hour.SO2 $.server.Lang 1}} µg/m³</td><td>{{formatNumber $hour.CO $.server.Lang 1}} µg/m³</td></tr>{{end}}</tbody>
                 </table>
               </div>
             </div>
@@ -86,7 +86,7 @@
                   <thead><tr><th scope="col">{{t $.server.Lang "weather.th_date"}}</th><th scope="col">{{t $.server.Lang "weather.th_conditions"}}</th><th scope="col">{{t $.server.Lang "weather.th_temperature"}}</th><th scope="col">{{t $.server.Lang "weather.th_feels_like"}}</th><th scope="col">{{t $.server.Lang "weather.label_humidity"}}</th><th scope="col">{{t $.server.Lang "weather.th_precipitation"}}</th><th scope="col">{{t $.server.Lang "weather.wind_speed"}}</th><th scope="col">{{t $.server.Lang "weather.th_wind_gusts"}}</th><th scope="col">{{t $.server.Lang "weather.visibility"}}</th><th scope="col">{{t $.server.Lang "weather.uv_index"}}</th></tr></thead>
                   <tbody>
                     {{range $hour := $day.Hourly}}
-                    <tr><td>{{$hour.Time}}</td><td>{{$hour.Icon}} {{$hour.Description}}</td><td>{{printf "%.0f" $hour.Temperature}}{{if eq $.Units "imperial"}}°F{{else}}°C{{end}}</td><td>{{printf "%.0f" $hour.FeelsLike}}{{if eq $.Units "imperial"}}°F{{else}}°C{{end}}</td><td>{{$hour.Humidity}}%</td><td>{{printf "%.1f" $hour.Precipitation}} {{if eq $.Units "imperial"}}in{{else}}mm{{end}} · {{$hour.PrecipitationProbability}}%</td><td>{{printf "%.0f" $hour.WindSpeed}} {{if eq $.Units "imperial"}}mph{{else}}km/h{{end}} · {{$hour.WindDirection}}°</td><td>{{printf "%.0f" $hour.WindGusts}} {{if eq $.Units "imperial"}}mph{{else}}km/h{{end}}</td><td>{{printf "%.0f" $hour.Visibility}} m</td><td>{{printf "%.1f" $hour.UVIndex}}</td></tr>
+                    <tr><td>{{formatTimestamp $hour.Time "time"}}</td><td>{{$hour.Icon}} {{$hour.Description}}</td><td>{{formatNumber $hour.Temperature $.server.Lang 0}}{{if eq $.Units "imperial"}}°F{{else}}°C{{end}}</td><td>{{formatNumber $hour.FeelsLike $.server.Lang 0}}{{if eq $.Units "imperial"}}°F{{else}}°C{{end}}</td><td>{{formatPercent $hour.Humidity $.server.Lang 0}}</td><td>{{formatNumber $hour.Precipitation $.server.Lang 1}} {{if eq $.Units "imperial"}}in{{else}}mm{{end}} · {{formatPercent $hour.PrecipitationProbability $.server.Lang 0}}</td><td>{{formatNumber $hour.WindSpeed $.server.Lang 0}} {{if eq $.Units "imperial"}}mph{{else}}km/h{{end}} · {{formatNumber $hour.WindDirection $.server.Lang 0}}°</td><td>{{formatNumber $hour.WindGusts $.server.Lang 0}} {{if eq $.Units "imperial"}}mph{{else}}km/h{{end}}</td><td>{{formatNumber $hour.Visibility $.server.Lang 0}} m</td><td>{{formatNumber $hour.UVIndex $.server.Lang 1}}</td></tr>
                     {{end}}
                   </tbody>
                 </table>

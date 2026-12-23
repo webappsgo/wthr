@@ -74,13 +74,12 @@
                     </div>
                 </div>
 
-                <p class="text-muted mt-4 mb-4">
-                    {{t .server.Lang "security.2fa_explanation"}}
-                </p>
-
-                <a class="btn btn-primary" href="{{path "/users/security/2fa"}}">
-                    🔒 {{t .server.Lang "security.enable_2fa"}}
-                </a>
+                {{if .allowTwoFactor}}
+                    <p class="text-muted mt-4 mb-4">{{t .server.Lang "security.2fa_explanation"}}</p>
+                    <a class="btn btn-primary" href="{{path "/users/security/2fa"}}">🔒 {{t .server.Lang "security.enable_2fa"}}</a>
+                {{else}}
+                    <p class="text-muted mt-4 mb-4">{{t .server.Lang "security.2fa_disabled_by_operator"}}</p>
+                {{end}}
             {{end}}
         </div>
     </div>

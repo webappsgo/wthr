@@ -54,10 +54,10 @@
                         {{.MoonData.Moon.Phase}}
                     </div>
                     <div class="weather-description">
-                        {{.MoonData.Moon.Illumination}}% {{t .server.Lang "moon.illuminated_suffix"}}
+                        {{formatPercent .MoonData.Moon.Illumination .server.Lang 1}} {{t .server.Lang "moon.illuminated_suffix"}}
                     </div>
                     <div class="weather-stats">
-                        <div class="stat">{{t .server.Lang "moon.age_label"}} <span class="stat-value">{{.MoonData.Moon.AgeFmt}} {{t .server.Lang "moon.days_suffix"}}</span></div>
+                        <div class="stat">{{t .server.Lang "moon.age_label"}} <span class="stat-value">{{formatNumber .MoonData.Moon.AgeFmt .server.Lang 1}} {{t .server.Lang "moon.days_suffix"}}</span></div>
                         <div class="stat">{{t .server.Lang "moon.next_phase_label"}} <span class="stat-value">
                             {{if lt .MoonData.Moon.Age 7.0}}{{t .server.Lang "moon.phase_first_quarter"}}{{else if lt .MoonData.Moon.Age 14.0}}{{t .server.Lang "moon.phase_full_moon"}}{{else if lt .MoonData.Moon.Age 21.0}}{{t .server.Lang "moon.phase_last_quarter"}}{{else}}{{t .server.Lang "moon.phase_new_moon"}}{{end}}
                         </span></div>
@@ -77,11 +77,11 @@
                         </div>
                         <div class="info-box-item">
                             <strong class="info-box-label">{{t .server.Lang "moon.illumination_label"}}</strong>
-                            <span class="info-box-value">{{.MoonData.Moon.Illumination}}%</span>
+                            <span class="info-box-value">{{formatPercent .MoonData.Moon.Illumination .server.Lang 1}}</span>
                         </div>
                         <div class="info-box-item">
                             <strong class="info-box-label">{{t .server.Lang "moon.age_label"}}</strong>
-                            <span class="info-box-value">{{.MoonData.Moon.AgeFmt}} {{t .server.Lang "moon.days_suffix"}}</span>
+                            <span class="info-box-value">{{formatNumber .MoonData.Moon.AgeFmt .server.Lang 1}} {{t .server.Lang "moon.days_suffix"}}</span>
                         </div>
                         {{if and .MoonData.Moon.Rise .MoonData.Moon.Set}}
                         <div class="info-box-item">
@@ -110,11 +110,11 @@
                     <div class="info-box-content">
                         <div class="info-box-item">
                             <strong class="info-box-label">🌑 {{t .server.Lang "moon.next_new_moon_label"}}</strong>
-                            <span class="info-box-value--primary">{{.MoonData.Moon.NextNewMoonFmt}}</span>
+                            <span class="info-box-value--primary">{{call $.formatTimestamp .MoonData.Moon.NextNewMoonFmt "date"}}</span>
                         </div>
                         <div class="info-box-item">
                             <strong class="info-box-label">🌕 {{t .server.Lang "moon.next_full_moon_label"}}</strong>
-                            <span class="info-box-value">{{.MoonData.Moon.NextFullMoonFmt}}</span>
+                            <span class="info-box-value">{{call $.formatTimestamp .MoonData.Moon.NextFullMoonFmt "date"}}</span>
                         </div>
                     </div>
                 </div>

@@ -2,6 +2,8 @@ package util
 
 import (
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // UsernameBlocklist contains reserved usernames per AI.md requirements
@@ -105,6 +107,11 @@ var criticalSubstringTerms = []string{
 // IsUsernameBlocked checks if a username (email local part) is on the blocklist per AI.md requirements
 // Returns true if the username is blocked, false otherwise
 func IsUsernameBlocked(email string) bool {
+	return IsUsernameBlockedWithExtra(email, nil)
+}
+
+// IsUsernameBlockedWithExtra applies the built-in rules plus configured names.
+func IsUsernameBlockedWithExtra(email string, extra []string) bool {
 	// Extract username from email (everything before @)
 	parts := strings.Split(email, "@")
 	if len(parts) < 2 || parts[0] == "" {
@@ -122,6 +129,12 @@ func IsUsernameBlocked(email string) bool {
 	// Check exact matches against full blocklist
 	for _, blocked := range UsernameBlocklist {
 		if username == strings.ToLower(blocked) {
+			return true
+		}
+	}
+
+	for _, blocked := range NormalizeUsernameBlocklistExtra(extra) {
+		if blocked == normalizeConfiguredUsername(username) {
 			return true
 		}
 	}
@@ -174,6 +187,29 @@ func IsUsernameBlocked(email string) bool {
 	}
 
 	return false
+}
+
+func normalizeConfiguredUsername(username string) string {
+	username = norm.NFKC.String(strings.TrimSpace(username))
+	return strings.TrimPrefix(strings.ToLower(username), "@")
+}
+
+// NormalizeUsernameBlocklistExtra normalizes and deduplicates configured names.
+func NormalizeUsernameBlocklistExtra(names []string) []string {
+	normalized := make([]string, 0, len(names))
+	seen := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		name = normalizeConfiguredUsername(name)
+		if name == "" {
+			continue
+		}
+		if _, exists := seen[name]; exists {
+			continue
+		}
+		seen[name] = struct{}{}
+		normalized = append(normalized, name)
+	}
+	return normalized
 }
 
 // isSimpleSuffix checks if a string contains only numbers, hyphens, and underscores

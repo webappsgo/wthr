@@ -539,6 +539,10 @@ func migrateLegacyCredentialPaths(root *yaml.Node) bool {
 	}
 	for _, path := range [][2]string{
 		{"backup.encryption_password", "backup.encryption.password"},
+		{"server.auth.email_verify_ttl", "user.registration.email_verify_ttl"},
+		{"auth.email_verify_ttl", "user.registration.email_verify_ttl"},
+		{"server.auth.password_reset_ttl", "user.password_reset_ttl"},
+		{"auth.password_reset_ttl", "user.password_reset_ttl"},
 	} {
 		changed = renameLegacyConfigPath(root, path[0], path[1]) || changed
 	}

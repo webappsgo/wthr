@@ -21,7 +21,7 @@
       {{if .history}}
       <ol class="stack">
         {{range .history}}
-        <li>{{if eq .Category "preferences"}}{{t $.server.Lang "user.consent.preferences"}}{{else if eq .Category "analytics"}}{{t $.server.Lang "user.consent.analytics"}}{{else}}{{.Category}}{{end}}: {{if .Granted}}{{t $.server.Lang "user.consent.granted"}}{{else}}{{t $.server.Lang "user.consent.revoked"}}{{end}} — {{.OccurredAt}}</li>
+        <li>{{if eq .Category "preferences"}}{{t $.server.Lang "user.consent.preferences"}}{{else if eq .Category "analytics"}}{{t $.server.Lang "user.consent.analytics"}}{{else}}{{.Category}}{{end}}: {{if .Granted}}{{t $.server.Lang "user.consent.granted"}}{{else}}{{t $.server.Lang "user.consent.revoked"}}{{end}} — {{formatTimestamp .OccurredAt "datetime-zone"}}</li>
         {{end}}
       </ol>
       {{else}}

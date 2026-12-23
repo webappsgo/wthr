@@ -801,6 +801,10 @@ func isSecretConfigKey(key, value string) bool {
 
 func canonicalCredentialKey(key string) string {
 	switch key {
+	case "server.auth.email_verify_ttl", "auth.email_verify_ttl":
+		return "user.registration.email_verify_ttl"
+	case "server.auth.password_reset_ttl", "auth.password_reset_ttl":
+		return "user.password_reset_ttl"
 	case "server.email.smtp.host", "server.notifications.email.smtp.host":
 		return "notify.email.smtp_host"
 	case "server.email.smtp.port", "server.notifications.email.smtp.port":

@@ -63,6 +63,17 @@
             <button type="submit" class="btn btn-secondary">{{t .server.Lang "admin.security.operator_token_heading"}}</button>
         </form>
 
+        {{if or .oidcProviders .ldapEnabled .samlEnabled}}
+        <div class="stack">
+            <p class="text-muted">{{t .server.Lang "auth.or"}}</p>
+            <ul class="hub-list">
+                {{range .oidcProviders}}<li><a class="hub-link" href="{{path (printf "/server/auth/oidc/%s" (urlquery .Name))}}">{{tf $.server.Lang "auth.sign_in_with" "provider" .DisplayName}}</a></li>{{end}}
+                {{if .ldapEnabled}}<li><a class="hub-link" href="{{path "/server/auth/ldap"}}">{{tf .server.Lang "auth.sign_in_with" "provider" "LDAP"}}</a></li>{{end}}
+                {{if .samlEnabled}}<li><a class="hub-link" href="{{path "/server/auth/saml"}}">{{tf .server.Lang "auth.sign_in_with" "provider" "SAML"}}</a></li>{{end}}
+            </ul>
+        </div>
+        {{end}}
+
         {{ if .registrationPublic }}
         <div class="form-footer">
             <p>{{t .server.Lang "login.no_account_text"}} <a href="{{path "/server/auth/register"}}" class="form-footer-link">{{t .server.Lang "login.register_link"}}</a></p>

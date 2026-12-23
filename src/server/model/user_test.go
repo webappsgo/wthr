@@ -773,7 +773,7 @@ func TestUserEmailVerificationModel(t *testing.T) {
 	newUserTestDB(t)
 	previousConfig := config.GetGlobalConfig()
 	verificationConfig := config.DefaultAppConfig()
-	verificationConfig.Auth.EmailVerifyTTL = "72h"
+	verificationConfig.Users.Registration.EmailVerifyTTL = "72h"
 	config.SetGlobalConfig(verificationConfig)
 	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
 	users := &UserModel{}
@@ -839,6 +839,11 @@ func TestUserEmailVerificationModel(t *testing.T) {
 // coverage for the password-reset lifecycle.
 func TestUserPasswordResetModel(t *testing.T) {
 	newUserTestDB(t)
+	previousConfig := config.GetGlobalConfig()
+	resetConfig := config.DefaultAppConfig()
+	resetConfig.Users.PasswordResetTTL = "2h"
+	config.SetGlobalConfig(resetConfig)
+	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
 	users := &UserModel{}
 	resets := &UserPasswordResetModel{}
 
@@ -854,6 +859,9 @@ func TestUserPasswordResetModel(t *testing.T) {
 		}
 		if r.Token == "" {
 			t.Fatal("expected non-empty token")
+		}
+		if remaining := time.Until(r.ExpiresAt); remaining < 119*time.Minute || remaining > 121*time.Minute {
+			t.Fatalf("reset expiry remaining = %s, want about 2h", remaining)
 		}
 
 		got, err := resets.GetReset(r.Token)

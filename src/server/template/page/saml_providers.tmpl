@@ -1,0 +1,11 @@
+{{define "content"}}
+<div class="container container-md stack">
+  <header class="page-header"><h1 class="page-title">{{t .server.Lang "auth.saml.providers_heading"}}</h1></header>
+  <section class="section-card" aria-labelledby="saml-providers-heading">
+    <h2 id="saml-providers-heading" class="section-card-title">{{t .server.Lang "login.sign_in_subtitle"}}</h2>
+    <ul class="hub-list">
+      {{range .providers}}<li><a class="hub-link" href="{{path (printf "/server/auth/saml/%s" (urlquery .Name))}}">{{.DisplayName}}</a></li>{{end}}
+    </ul>
+  </section>
+</div>
+{{end}}

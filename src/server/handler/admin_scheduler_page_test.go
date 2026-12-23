@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/scheduler"
@@ -36,27 +35,9 @@ func TestSchedulerPageStatus(t *testing.T) {
 	}
 }
 
-func TestSchedulerLocationFallsBackToUTC(t *testing.T) {
-	previous := config.GetGlobalConfig()
-	config.SetGlobalConfig(nil)
-	t.Cleanup(func() { config.SetGlobalConfig(previous) })
-
-	if got := schedulerLocation(); got != time.UTC {
-		t.Errorf("without a config the zone must be UTC, got %s", got)
-	}
-
-	cfg := &config.AppConfig{}
-	cfg.Server.Scheduler = config.DefaultSchedulerConfig()
-	cfg.Server.Scheduler.Timezone = "Asia/Tokyo"
-	config.SetGlobalConfig(cfg)
-	if got := schedulerLocation(); got.String() != "Asia/Tokyo" {
-		t.Errorf("configured zone not used, got %s", got)
-	}
-}
-
 func TestSchedulerPageRowsEmpty(t *testing.T) {
 	h := NewSchedulerHandler(scheduler.NewScheduler(nil))
-	rows, err := h.schedulerPageRows(time.UTC)
+	rows, err := h.schedulerPageRows(httptest.NewRequest(http.MethodGet, "/server/administration/scheduler", nil))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

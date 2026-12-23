@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/config"
 	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/server/service"
@@ -95,6 +96,61 @@ func TestSitemapHeadHasNoBody(t *testing.T) {
 	h.ServeSitemap(w, r)
 	if w.Code != http.StatusOK || w.Body.Len() != 0 {
 		t.Errorf("HEAD status=%d bodyLen=%d, want 200 and empty", w.Code, w.Body.Len())
+	}
+}
+
+func TestSitemapIndexAndShardRoutes(t *testing.T) {
+	resetGlobalConfig(t)
+	cfg := &config.AppConfig{}
+	cfg.Server.SEO.Sitemap.MaxURLs = 1
+	config.SetGlobalConfig(cfg)
+	registry := sitemapPageRegistryForTest(t)
+	h := &AdminWebHandler{}
+	h.SetPageRegistry(registry)
+	router := chi.NewRouter()
+	routes := serverroute.NewRegistry(router, nil)
+	if err := routes.Add(serverroute.MustBind("auto.page.get.sitemap.shard", h.ServeSitemapShard)); err != nil {
+		t.Fatal(err)
+	}
+
+	indexResponse := httptest.NewRecorder()
+	h.ServeSitemap(indexResponse, httptest.NewRequest(http.MethodGet, "http://wthr.example/sitemap.xml", nil))
+	var index sitemapIndex
+	if err := xml.Unmarshal(indexResponse.Body.Bytes(), &index); err != nil {
+		t.Fatalf("sitemap index is not valid XML: %v", err)
+	}
+	if len(index.Entries) < 2 {
+		t.Fatalf("index entries = %d, want multiple shards", len(index.Entries))
+	}
+
+	shardResponse := httptest.NewRecorder()
+	router.ServeHTTP(shardResponse, httptest.NewRequest(http.MethodGet, "http://wthr.example/sitemap-1.xml", nil))
+	var shard sitemapURLSet
+	if err := xml.Unmarshal(shardResponse.Body.Bytes(), &shard); err != nil || len(shard.URLs) != 1 {
+		t.Fatalf("first shard response status=%d urls=%d err=%v", shardResponse.Code, len(shard.URLs), err)
+	}
+
+	missingResponse := httptest.NewRecorder()
+	router.ServeHTTP(missingResponse, httptest.NewRequest(http.MethodGet, "http://wthr.example/sitemap-99.xml", nil))
+	if missingResponse.Code != http.StatusNotFound {
+		t.Errorf("missing shard status=%d, want 404", missingResponse.Code)
+	}
+}
+
+func TestSitemapIncludesConfiguredOpenGraphImages(t *testing.T) {
+	resetGlobalConfig(t)
+	cfg := &config.AppConfig{}
+	cfg.Server.SEO.Sitemap.IncludeImages = true
+	cfg.Server.SEO.OpenGraph.Enabled = true
+	cfg.Server.SEO.OGImage = "https://images.example.test/brand.png"
+	config.SetGlobalConfig(cfg)
+	h := &AdminWebHandler{}
+	h.SetPageRegistry(sitemapPageRegistryForTest(t))
+	w := httptest.NewRecorder()
+	h.ServeSitemap(w, httptest.NewRequest(http.MethodGet, "https://wthr.example/sitemap.xml", nil))
+	if !strings.Contains(w.Body.String(), `xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"`) ||
+		!strings.Contains(w.Body.String(), "https://images.example.test/brand.png") {
+		t.Fatalf("sitemap omitted configured Open Graph image namespace or URL:\n%s", w.Body.String())
 	}
 }
 

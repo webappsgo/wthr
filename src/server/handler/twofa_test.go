@@ -130,6 +130,23 @@ func TestStartTwoFactorSetup(t *testing.T) {
 		}
 	})
 
+	t.Run("disabled user 2FA policy rejects setup", func(t *testing.T) {
+		h, db := newTwoFactorTestHandler(t)
+		user := seedTwoFactorUser(t, db, "setup-disabled", "setup-disabled@example.com", "correcthorse123", false, "")
+		cfg := config.GetGlobalConfig()
+		allow := false
+		cfg.Users.Auth.Allow2FA = &allow
+		config.SetGlobalConfig(cfg)
+
+		c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/users/security/2fa/start", map[string]string{"current_password": "correcthorse123"})
+		c = withReqCtxValue(c, middleware.UserContextKey, user)
+		h.StartTwoFactorSetup(w, c)
+
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403; body=%s", w.Code, w.Body.String())
+		}
+	})
+
 	t.Run("valid password creates pending setup without enabling 2FA", func(t *testing.T) {
 		h, db := newTwoFactorTestHandler(t)
 		user := seedTwoFactorUser(t, db, "setupuser", "setupuser@example.com", "correcthorse123", false, "")

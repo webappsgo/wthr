@@ -301,6 +301,9 @@ func (h *UserPublicHandler) loadCurrentUserAvatar(userID int64) (*AvatarResponse
 }
 
 func (h *UserPublicHandler) updateCurrentUserAvatar(userID int64, req *UpdateAvatarRequest) error {
+	if !currentUserConfig().Profile.AllowAvatar {
+		return ErrAvatarInvalidType
+	}
 	if req == nil {
 		return fmt.Errorf("invalid request")
 	}
@@ -341,6 +344,9 @@ func (h *UserPublicHandler) updateCurrentUserAvatar(userID int64, req *UpdateAva
 }
 
 func (h *UserPublicHandler) resetCurrentUserAvatar(userID int64) error {
+	if !currentUserConfig().Profile.AllowAvatar {
+		return ErrAvatarInvalidType
+	}
 	// updated_at is bound as canonical UTC text rather than as a raw time.Time,
 	// which the SQLite driver would serialize in the host's LOCAL zone.
 	_, err := database.ExecContext(context.Background(), h.DB, database.TimeoutWrite, `
@@ -355,6 +361,9 @@ func (h *UserPublicHandler) resetCurrentUserAvatar(userID int64) error {
 }
 
 func (h *UserPublicHandler) uploadCurrentUserAvatar(userID int64, upload *AvatarUploadRequest) error {
+	if !currentUserConfig().Profile.AllowAvatar {
+		return ErrAvatarInvalidType
+	}
 	if upload == nil || upload.File == nil || userID <= 0 {
 		return ErrAvatarNoFile
 	}

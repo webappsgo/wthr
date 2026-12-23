@@ -11,7 +11,7 @@
         <article class="alert-card {{if eq .Severity "Extreme"}}severity-extreme{{end}}">
             <div class="alert-header">
                 <h3 class="alert-type">{{.Event}}</h3>
-                {{if .DistanceMiles}}<span class="alert-distance"><span aria-hidden="true">📍</span> {{printf "%.0f" .DistanceMiles}} {{t $.Lang "units.mi"}}</span>{{end}}
+                {{if .DistanceMiles}}<span class="alert-distance"><span aria-hidden="true">📍</span> {{formatNumber .DistanceMiles $.Lang 0}} {{t $.Lang "units.mi"}}</span>{{end}}
             </div>
             <p class="alert-headline">{{.Headline}}</p>
             <p class="alert-meta">

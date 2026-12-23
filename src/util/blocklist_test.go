@@ -2,6 +2,8 @@ package util
 
 import (
 	"testing"
+
+	"github.com/webappsgo/wthr/src/config"
 )
 
 // TestIsUsernameBlocked tests the username blocklist per AI.md requirements
@@ -81,4 +83,41 @@ func TestBlocklistSize(t *testing.T) {
 		t.Errorf("UsernameBlocklist size = %d, expected at least 100 entries per AI.md requirements", size)
 	}
 	t.Logf("Blocklist contains %d entries", size)
+}
+
+func TestValidateUsernameWithExtra(t *testing.T) {
+	for _, username := range []string{"custom-name", "foo"} {
+		if err := ValidateUsernameWithExtra(username, []string{" @Custom-Name ", "Ｆｏｏ", "custom-name"}); err == nil {
+			t.Errorf("ValidateUsernameWithExtra(%q) accepted a normalized custom blocklist entry", username)
+		}
+	}
+	if err := ValidateUsernameWithExtra("ordinary-user", []string{"custom-name"}); err != nil {
+		t.Errorf("ValidateUsernameWithExtra(ordinary-user) = %v, want nil", err)
+	}
+	if err := ValidateUsernameWithExtra("admin", nil); err == nil {
+		t.Error("built-in username blocklist was not applied")
+	}
+}
+
+func TestNormalizeUsernameBlocklistExtra(t *testing.T) {
+	got := NormalizeUsernameBlocklistExtra([]string{" @Custom ", "custom", "  ", "Ｆｏｏ"})
+	want := []string{"custom", "foo"}
+	if len(got) != len(want) {
+		t.Fatalf("normalized list = %#v, want %#v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("normalized list = %#v, want %#v", got, want)
+			break
+		}
+	}
+}
+
+func TestValidateUsernameUsesConfiguredExtra(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	config.SetGlobalConfig(&config.AppConfig{Users: config.UsersConfig{UsernameBlocklistExtra: []string{"custom-name"}}})
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+	if err := ValidateUsername("custom-name"); err == nil {
+		t.Fatal("ValidateUsername accepted a configured extra blocklist entry")
+	}
 }

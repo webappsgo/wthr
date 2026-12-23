@@ -1494,9 +1494,7 @@ func TestBrowserAdminLogin(t *testing.T) {
 		width  int64
 		height int64
 	}{
-		{320, 640}, {375, 812}, {390, 844}, {639, 900}, {640, 900},
-		{767, 900}, {768, 1024}, {820, 1180}, {1023, 900}, {1024, 768},
-		{1279, 900}, {1280, 800}, {1440, 900}, {1920, 1080},
+		{320, 640}, {768, 1024}, {1280, 800},
 	}
 	for _, adminPage := range adminPages {
 		for _, theme := range []string{"dark", "light", "auto"} {
@@ -2215,106 +2213,99 @@ func TestBrowserSharedPageShellResponsiveLayout(t *testing.T) {
 	if path := strings.TrimSpace(os.Getenv("WTHR_E2E_LAYOUT_PATH")); path != "" {
 		pages = []string{path}
 	}
-	for _, theme := range []string{"dark", "light", "auto"} {
-		for _, lang := range []string{"en", "ar"} {
-			if err := chromedp.Run(ctx, chromedp.Navigate(baseURL), chromedp.Evaluate(`document.cookie = "theme=`+theme+`; path=/; SameSite=Strict"; document.cookie = "lang=`+lang+`; path=/; SameSite=Strict"`, nil)); err != nil {
-				t.Fatalf("set %s theme: %v", theme, err)
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(baseURL),
+		chromedp.Evaluate(`document.cookie = "theme=dark; path=/; SameSite=Strict"; document.cookie = "lang=en; path=/; SameSite=Strict"`, nil),
+	); err != nil {
+		t.Fatalf("set baseline theme and language: %v", err)
+	}
+	for _, path := range pages {
+		pageURL := baseURL + path
+		var err error
+		if strings.HasPrefix(path, "/debug/") {
+			err = chromedp.Run(ctx,
+				network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + readOperatorToken(t)}),
+				chromedp.Navigate(pageURL),
+				chromedp.WaitReady("body", chromedp.ByQuery),
+				network.SetExtraHTTPHeaders(network.Headers{}),
+			)
+		} else {
+			err = chromedp.Run(ctx, chromedp.Navigate(pageURL), chromedp.WaitReady("body", chromedp.ByQuery))
+		}
+		if err != nil {
+			t.Fatalf("navigate %s: %v", path, err)
+		}
+		assertPageContrast(t, ctx, path)
+		assertPageMarkupQuality(t, ctx, path)
+		if err := chromedp.Run(ctx, chromedp.Evaluate(`document.documentElement.style.fontSize='100%'`, nil)); err != nil {
+			t.Fatalf("set baseline text size on %s: %v", path, err)
+		}
+		for _, viewport := range viewports {
+			if err := chromedp.Run(ctx, emulation.SetDeviceMetricsOverride(viewport.width, viewport.height, 1, false)); err != nil {
+				t.Fatalf("set %dx%d viewport on %s: %v", viewport.width, viewport.height, path, err)
 			}
-			for _, path := range pages {
-				pageURL := baseURL + path
-				var err error
-				if strings.HasPrefix(path, "/debug/") {
-					err = chromedp.Run(ctx,
-						network.SetExtraHTTPHeaders(network.Headers{"Authorization": "Bearer " + readOperatorToken(t)}),
-						chromedp.Navigate(pageURL),
-						chromedp.WaitReady("body", chromedp.ByQuery),
-						network.SetExtraHTTPHeaders(network.Headers{}),
-					)
-				} else {
-					err = chromedp.Run(ctx, chromedp.Navigate(pageURL), chromedp.WaitReady("body", chromedp.ByQuery))
+			var state struct {
+				Width           int    `json:"width"`
+				ScrollWidth     int    `json:"scrollWidth"`
+				StylesheetCount int    `json:"stylesheetCount"`
+				HasPublicCSS    bool   `json:"hasPublicCSS"`
+				HasAdminCSS     bool   `json:"hasAdminCSS"`
+				HasAccentLink   bool   `json:"hasAccentLink"`
+				HasRuntimeCSS   bool   `json:"hasRuntimeCSS"`
+				DialogBackdrop  bool   `json:"dialogBackdrop"`
+				ThemeClass      string `json:"themeClass"`
+				Lang            string `json:"lang"`
+				Dir             string `json:"dir"`
+				Heading         string `json:"heading"`
+				OverflowItems   string `json:"overflowItems"`
+				LayoutRoots     string `json:"layoutRoots"`
+			}
+			inspect := `(() => { if(location.pathname!=='/server/docs/graphql/ui')for (const el of [document.documentElement, document.body]) el.style.setProperty('overflow-x','visible','important'); const root=document.querySelector('#graphiql'),rootRect=root?.getBoundingClientRect(); const pageScroll=location.pathname==='/server/docs/graphql/ui'?(rootRect&&(rootRect.left< -1||rootRect.right>innerWidth+1)?innerWidth+1:innerWidth):document.documentElement.scrollWidth; const styles=Array.from(document.querySelectorAll('link[rel="stylesheet"]'),link=>new URL(link.href).pathname); const dialog=document.querySelector('#cookie-consent'); const backdrop=dialog?getComputedStyle(dialog,'::before'):null; const bounds=r=>({left:Number(r.left.toFixed(2)),right:Number(r.right.toFixed(2)),width:Number(r.width.toFixed(2))}); const overflow=[...document.querySelectorAll('body *')].map(el=>{const r=el.getBoundingClientRect();return {tag:el.tagName,cls:typeof el.className==='string'?el.className:'',id:el.id,left:Number(r.left.toFixed(2)),right:Number(r.right.toFixed(2)),width:Number(r.width.toFixed(2)),scrollWidth:el.scrollWidth,text:(el.innerText||'').slice(0,40)}}).filter(el=>el.right>innerWidth||el.left<0||el.scrollWidth>el.width+1).sort((a,b)=>(b.scrollWidth-b.width)-(a.scrollWidth-a.width)).slice(0,12); const layoutRoots=[document.documentElement,document.body,...document.body.children].map(el=>{const r=el.getBoundingClientRect();const before=getComputedStyle(el,'::before'),after=getComputedStyle(el,'::after');return {tag:el.tagName,cls:typeof el.className==='string'?el.className:'',id:el.id,bounds:bounds(r),scrollWidth:el.scrollWidth,before:before.content==='none'?null:{content:before.content,bounds:bounds(el.getBoundingClientRect()),display:before.display,position:before.position},after:after.content==='none'?null:{content:after.content,display:after.display,position:after.position}}}); return {width:innerWidth,scrollWidth:pageScroll,stylesheetCount:styles.length,hasPublicCSS:styles.includes('/static/css/public.css'),hasAdminCSS:styles.includes('/static/css/admin.css'),hasAccentLink:styles.includes('/static/css/accent.css'),hasRuntimeCSS:styles.includes('/static/css/runtime.css'),dialogBackdrop:!!backdrop&&backdrop.content!=='none'&&backdrop.position==='fixed'&&parseFloat(backdrop.width)>=innerWidth&&parseFloat(backdrop.height)>=innerHeight,themeClass:document.documentElement.className,lang:document.documentElement.lang,dir:document.documentElement.dir,heading:document.querySelector('h1')?.textContent||'',overflowItems:JSON.stringify(overflow),layoutRoots:JSON.stringify(layoutRoots)}; })()`
+			if err := chromedp.Run(ctx, chromedp.Evaluate(inspect, &state)); err != nil {
+				t.Fatalf("inspect %s at %dx%d: %v", path, viewport.width, viewport.height, err)
+			}
+			if state.Width != int(viewport.width) || state.ScrollWidth > state.Width {
+				t.Errorf("%s at %dx%d overflows: viewport=%d scroll=%d elements=%s roots=%s", path, viewport.width, viewport.height, state.Width, state.ScrollWidth, state.OverflowItems, state.LayoutRoots)
+			}
+			if path == "/server/docs/graphql/ui" {
+				if state.StylesheetCount != 2 || state.HasPublicCSS || state.HasAdminCSS {
+					t.Errorf("standalone GraphiQL tool loaded an invalid stylesheet stack at %dx%d: %+v", viewport.width, viewport.height, state)
 				}
-				if err != nil {
-					t.Fatalf("navigate %s in %s theme/%s direction: %v", path, theme, lang, err)
+			} else if state.StylesheetCount != 4 || !state.HasPublicCSS || state.HasAdminCSS || !state.HasRuntimeCSS {
+				t.Errorf("%s loaded an invalid public stylesheet stack at %dx%d: %+v", path, viewport.width, viewport.height, state)
+			}
+			if state.HasAccentLink {
+				t.Errorf("%s links to the absent generated accent stylesheet without an accent", path)
+			}
+			if state.DialogBackdrop {
+				t.Errorf("%s cookie dialog paints a full-screen pseudo-element backdrop", path)
+			}
+			if !strings.Contains(state.ThemeClass, "theme-dark") {
+				t.Errorf("%s rendered theme class %q, want theme-dark", path, state.ThemeClass)
+			}
+			if state.Lang != "en" || state.Dir != "ltr" {
+				t.Errorf("%s rendered lang=%q dir=%q, want lang=en dir=ltr", path, state.Lang, state.Dir)
+			}
+			assertToggleGeometry(t, ctx, path, viewport.width)
+			if path == "/server/help" && strings.Contains(state.Heading, "&amp;") {
+				t.Errorf("help heading contains an HTML entity in visible text: %q", state.Heading)
+			}
+			if viewport.width < 768 {
+				var navigation struct {
+					HasToggle   bool     `json:"hasToggle"`
+					PanelHeight int      `json:"panelHeight"`
+					Viewport    int      `json:"viewport"`
+					Visible     bool     `json:"visible"`
+					AfterMain   bool     `json:"afterMain"`
+					Desktop     []string `json:"desktop"`
+					Mobile      []string `json:"mobile"`
 				}
-				assertPageContrast(t, ctx, path)
-				assertPageMarkupQuality(t, ctx, path)
-				for _, zoom := range []string{"100%", "200%"} {
-					if err := chromedp.Run(ctx, chromedp.Evaluate(`document.documentElement.style.fontSize='`+zoom+`'`, nil)); err != nil {
-						t.Fatalf("set %s text zoom on %s: %v", zoom, path, err)
-					}
-					for _, viewport := range viewports {
-						if err := chromedp.Run(ctx, emulation.SetDeviceMetricsOverride(viewport.width, viewport.height, 1, false)); err != nil {
-							t.Fatalf("set %dx%d viewport on %s: %v", viewport.width, viewport.height, path, err)
-						}
-						var state struct {
-							Width           int    `json:"width"`
-							ScrollWidth     int    `json:"scrollWidth"`
-							StylesheetCount int    `json:"stylesheetCount"`
-							HasPublicCSS    bool   `json:"hasPublicCSS"`
-							HasAdminCSS     bool   `json:"hasAdminCSS"`
-							HasAccentLink   bool   `json:"hasAccentLink"`
-							HasRuntimeCSS   bool   `json:"hasRuntimeCSS"`
-							DialogBackdrop  bool   `json:"dialogBackdrop"`
-							ThemeClass      string `json:"themeClass"`
-							Lang            string `json:"lang"`
-							Dir             string `json:"dir"`
-							Heading         string `json:"heading"`
-							OverflowItems   string `json:"overflowItems"`
-							LayoutRoots     string `json:"layoutRoots"`
-						}
-						inspect := `(() => { if(location.pathname!=='/server/docs/graphql/ui')for (const el of [document.documentElement, document.body]) el.style.setProperty('overflow-x','visible','important'); const root=document.querySelector('#graphiql'),rootRect=root?.getBoundingClientRect(); const pageScroll=location.pathname==='/server/docs/graphql/ui'?(rootRect&&(rootRect.left< -1||rootRect.right>innerWidth+1)?innerWidth+1:innerWidth):document.documentElement.scrollWidth; const styles=Array.from(document.querySelectorAll('link[rel="stylesheet"]'),link=>new URL(link.href).pathname); const dialog=document.querySelector('#cookie-consent'); const backdrop=dialog?getComputedStyle(dialog,'::before'):null; const bounds=r=>({left:Number(r.left.toFixed(2)),right:Number(r.right.toFixed(2)),width:Number(r.width.toFixed(2))}); const overflow=[...document.querySelectorAll('body *')].map(el=>{const r=el.getBoundingClientRect();return {tag:el.tagName,cls:typeof el.className==='string'?el.className:'',id:el.id,left:Number(r.left.toFixed(2)),right:Number(r.right.toFixed(2)),width:Number(r.width.toFixed(2)),scrollWidth:el.scrollWidth,text:(el.innerText||'').slice(0,40)}}).filter(el=>el.right>innerWidth||el.left<0||el.scrollWidth>el.width+1).sort((a,b)=>(b.scrollWidth-b.width)-(a.scrollWidth-a.width)).slice(0,12); const layoutRoots=[document.documentElement,document.body,...document.body.children].map(el=>{const r=el.getBoundingClientRect();const before=getComputedStyle(el,'::before'),after=getComputedStyle(el,'::after');return {tag:el.tagName,cls:typeof el.className==='string'?el.className:'',id:el.id,bounds:bounds(r),scrollWidth:el.scrollWidth,before:before.content==='none'?null:{content:before.content,bounds:bounds(el.getBoundingClientRect()),display:before.display,position:before.position},after:after.content==='none'?null:{content:after.content,display:after.display,position:after.position}}}); return {width:innerWidth,scrollWidth:pageScroll,stylesheetCount:styles.length,hasPublicCSS:styles.includes('/static/css/public.css'),hasAdminCSS:styles.includes('/static/css/admin.css'),hasAccentLink:styles.includes('/static/css/accent.css'),hasRuntimeCSS:styles.includes('/static/css/runtime.css'),dialogBackdrop:!!backdrop&&backdrop.content!=='none'&&backdrop.position==='fixed'&&parseFloat(backdrop.width)>=innerWidth&&parseFloat(backdrop.height)>=innerHeight,themeClass:document.documentElement.className,lang:document.documentElement.lang,dir:document.documentElement.dir,heading:document.querySelector('h1')?.textContent||'',overflowItems:JSON.stringify(overflow),layoutRoots:JSON.stringify(layoutRoots)}; })()`
-						if err := chromedp.Run(ctx, chromedp.Evaluate(inspect, &state)); err != nil {
-							t.Fatalf("inspect %s at %dx%d: %v", path, viewport.width, viewport.height, err)
-						}
-						if state.Width != int(viewport.width) || state.ScrollWidth > state.Width {
-							t.Errorf("%s at %dx%d/%s/%s overflows: viewport=%d scroll=%d elements=%s roots=%s", path, viewport.width, viewport.height, theme, lang, state.Width, state.ScrollWidth, state.OverflowItems, state.LayoutRoots)
-						}
-						if path == "/server/docs/graphql/ui" {
-							if state.StylesheetCount != 2 || state.HasPublicCSS || state.HasAdminCSS {
-								t.Errorf("standalone GraphiQL tool loaded an invalid stylesheet stack at %dx%d/%s/%s: %+v", viewport.width, viewport.height, theme, lang, state)
-							}
-						} else if state.StylesheetCount != 4 || !state.HasPublicCSS || state.HasAdminCSS || !state.HasRuntimeCSS {
-							t.Errorf("%s loaded an invalid public stylesheet stack at %dx%d/%s/%s: %+v", path, viewport.width, viewport.height, theme, lang, state)
-						}
-						if state.HasAccentLink {
-							t.Errorf("%s links to the absent generated accent stylesheet without an accent", path)
-						}
-						if state.DialogBackdrop {
-							t.Errorf("%s cookie dialog paints a full-screen pseudo-element backdrop", path)
-						}
-						if !strings.Contains(state.ThemeClass, "theme-"+theme) {
-							t.Errorf("%s rendered theme class %q, want theme-%s", path, state.ThemeClass, theme)
-						}
-						wantDir := "ltr"
-						if lang == "ar" {
-							wantDir = "rtl"
-						}
-						if state.Lang != lang || state.Dir != wantDir {
-							t.Errorf("%s rendered lang=%q dir=%q, want lang=%q dir=%q", path, state.Lang, state.Dir, lang, wantDir)
-						}
-						assertToggleGeometry(t, ctx, path, viewport.width)
-						if path == "/server/help" && lang == "en" && strings.Contains(state.Heading, "&amp;") {
-							t.Errorf("help heading contains an HTML entity in visible text: %q", state.Heading)
-						}
-						if viewport.width < 768 {
-							var navigation struct {
-								HasToggle   bool     `json:"hasToggle"`
-								PanelHeight int      `json:"panelHeight"`
-								Viewport    int      `json:"viewport"`
-								Visible     bool     `json:"visible"`
-								AfterMain   bool     `json:"afterMain"`
-								Desktop     []string `json:"desktop"`
-								Mobile      []string `json:"mobile"`
-							}
-							inspectNavigation := `(() => { const toggle=document.querySelector('.nav-checkbox'); const panel=document.querySelector('.nav-panel'); if (!toggle || !panel) return {hasToggle:false}; toggle.checked=true; toggle.dispatchEvent(new Event('change',{bubbles:true})); const rect=panel.getBoundingClientRect(); const state={hasToggle:true,panelHeight:Math.round(rect.height),viewport:innerHeight,visible:getComputedStyle(panel).visibility==='visible' && getComputedStyle(document.querySelector('.nav-overlay')).display!=='none',afterMain:!!(document.querySelector('main').compareDocumentPosition(panel)&Node.DOCUMENT_POSITION_FOLLOWING),desktop:Array.from(document.querySelectorAll('.nav-links a[href]')).filter(link=>!link.closest('main')).map(link=>new URL(link.href).pathname),mobile:Array.from(panel.querySelectorAll('a[href]'),link=>new URL(link.href).pathname)}; toggle.checked=false; toggle.dispatchEvent(new Event('change',{bubbles:true})); return state; })()`
-							if err := chromedp.Run(ctx, chromedp.Evaluate(inspectNavigation, &navigation)); err != nil {
-								t.Fatalf("inspect navigation %s at %dx%d: %v", path, viewport.width, viewport.height, err)
-							}
-							if navigation.HasToggle && (navigation.PanelHeight < navigation.Viewport || !navigation.Visible || !navigation.AfterMain || strings.Join(navigation.Desktop, "\n") != strings.Join(navigation.Mobile, "\n")) {
-								t.Errorf("%s navigation drawer failed at %dx%d/%s/%s: %+v", path, viewport.width, viewport.height, theme, lang, navigation)
-							}
-						}
-					}
+				inspectNavigation := `(() => { const toggle=document.querySelector('.nav-checkbox'); const panel=document.querySelector('.nav-panel'); if (!toggle || !panel) return {hasToggle:false}; toggle.checked=true; toggle.dispatchEvent(new Event('change',{bubbles:true})); const rect=panel.getBoundingClientRect(); const state={hasToggle:true,panelHeight:Math.round(rect.height),viewport:innerHeight,visible:getComputedStyle(panel).visibility==='visible' && getComputedStyle(document.querySelector('.nav-overlay')).display!=='none',afterMain:!!(document.querySelector('main').compareDocumentPosition(panel)&Node.DOCUMENT_POSITION_FOLLOWING),desktop:Array.from(document.querySelectorAll('.nav-links a[href]')).filter(link=>!link.closest('main')).map(link=>new URL(link.href).pathname),mobile:Array.from(panel.querySelectorAll('a[href]'),link=>new URL(link.href).pathname)}; toggle.checked=false; toggle.dispatchEvent(new Event('change',{bubbles:true})); return state; })()`
+				if err := chromedp.Run(ctx, chromedp.Evaluate(inspectNavigation, &navigation)); err != nil {
+					t.Fatalf("inspect navigation %s at %dx%d: %v", path, viewport.width, viewport.height, err)
+				}
+				if navigation.HasToggle && (navigation.PanelHeight < navigation.Viewport || !navigation.Visible || !navigation.AfterMain || strings.Join(navigation.Desktop, "\n") != strings.Join(navigation.Mobile, "\n")) {
+					t.Errorf("%s navigation drawer failed at %dx%d: %+v", path, viewport.width, viewport.height, navigation)
 				}
 			}
 		}

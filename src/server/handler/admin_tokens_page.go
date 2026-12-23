@@ -42,12 +42,12 @@ func renderAdminTokensPage(w http.ResponseWriter, r *http.Request, status int, e
 	}
 	rows := make([]adminTokenRow, 0, len(tokens))
 	for _, item := range tokens {
-		row := adminTokenRow{ID: item.ID, Name: item.Name, IsLoginToken: item.IsLoginToken, Masked: item.TokenMasked, CreatedAt: item.CreatedAt.UTC().Format("2006-01-02 15:04 UTC")}
+		row := adminTokenRow{ID: item.ID, Name: item.Name, IsLoginToken: item.IsLoginToken, Masked: item.TokenMasked, CreatedAt: util.FormatTimestamp(r, item.CreatedAt, "datetime-zone")}
 		if item.LastUsedAt != nil {
-			row.LastUsedAt = item.LastUsedAt.UTC().Format("2006-01-02 15:04 UTC")
+			row.LastUsedAt = util.FormatTimestamp(r, *item.LastUsedAt, "datetime-zone")
 		}
 		if item.ExpiresAt != nil {
-			row.ExpiresAt = item.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC")
+			row.ExpiresAt = util.FormatTimestamp(r, *item.ExpiresAt, "datetime-zone")
 		}
 		rows = append(rows, row)
 	}

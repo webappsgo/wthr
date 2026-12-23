@@ -36,6 +36,25 @@ type UserSettingsHandler struct {
 
 const userTokenViewCookie = "user_token_view"
 
+func currentUserConfig() config.UsersConfig {
+	if cfg := config.GetGlobalConfig(); cfg != nil {
+		return cfg.Users
+	}
+	return config.DefaultAppConfig().Users
+}
+
+func currentSecurityTokenConfig() config.SecurityTokensConfig {
+	if cfg := config.GetGlobalConfig(); cfg != nil {
+		return cfg.Server.Security.Tokens
+	}
+	return config.DefaultAppConfig().Server.Security.Tokens
+}
+
+func currentUserTwoFactorAllowed() bool {
+	allow := currentUserConfig().Auth.Allow2FA
+	return allow == nil || *allow
+}
+
 var userTokenViewCache = struct {
 	sync.Mutex
 	values map[string]userTokenViewValue
@@ -63,12 +82,15 @@ func (h *UserSettingsHandler) ShowAccountSettings(w http.ResponseWriter, r *http
 	prefs, _ := h.getOrCreatePreferences(user.ID)
 
 	NegotiateResponse(w, r, "page/user/settings.tmpl", map[string]interface{}{
-		"title":       Translate(r, "user.settings.account_settings"),
-		"page":        "settings",
-		"settingsTab": "account",
-		"user":        user,
-		"preferences": prefs,
-		"flash":       TakeFlash(w, r),
+		"title":            Translate(r, "user.settings.account_settings"),
+		"page":             "settings",
+		"settingsTab":      "account",
+		"user":             user,
+		"allowDisplayName": currentUserConfig().Profile.AllowDisplayName,
+		"allowBio":         currentUserConfig().Profile.AllowBio,
+		"tokensEnabled":    currentUserConfig().Tokens.Enabled,
+		"preferences":      prefs,
+		"flash":            TakeFlash(w, r),
 	})
 }
 
@@ -162,6 +184,10 @@ func (h *UserSettingsHandler) ShowTokensSettings(w http.ResponseWriter, r *http.
 	user, ok := middleware.GetCurrentUser(r)
 	if !ok {
 		http.Redirect(w, r, "/server/auth/login", http.StatusFound)
+		return
+	}
+	if !currentUserConfig().Tokens.Enabled {
+		http.NotFound(w, r)
 		return
 	}
 
@@ -660,9 +686,12 @@ func (h *UserSettingsHandler) updateAccountSettings(userID int64, settings *Acco
 	// which the SQLite driver would serialize in the host's LOCAL zone.
 	_, err := database.ExecContext(context.Background(), h.DB, database.TimeoutWrite, `
 		UPDATE users
-		SET display_name = ?, bio = ?, location = ?, website = ?, timezone = ?, updated_at = ?
+		SET display_name = CASE WHEN ? THEN ? ELSE display_name END,
+		    bio = CASE WHEN ? THEN ? ELSE bio END,
+		    location = ?, website = ?, timezone = ?, updated_at = ?
 		WHERE id = ?
-	`, settings.DisplayName, settings.Bio, settings.Location, settings.Website,
+	`, currentUserConfig().Profile.AllowDisplayName, settings.DisplayName,
+		currentUserConfig().Profile.AllowBio, settings.Bio, settings.Location, settings.Website,
 		timezone, dbtime.FormatSQLTimestamp(time.Now()), userID)
 
 	return err
@@ -832,13 +861,13 @@ type CreateTokenRequest = serverroute.CreateTokenRequest
 // CreateToken creates a new API token for the user
 // Route: POST /api/v1/users/tokens
 // @Summary Create API token
-// @Description Create a named API token for programmatic access (max 5 per user).
+// @Description Create a named API token for programmatic access.
 // @Tags User
 // @Security BearerAuth
 // @Accept json
 // @Produce json
 // @Param body body CreateTokenRequest true "Token name"
-// @Success 201 {object} map[string]interface{} "Token created — plaintext token returned once"
+// @Success 200 {object} map[string]interface{} "Token created — plaintext token returned once"
 // @Failure 400 {object} map[string]interface{} "Validation error or token limit reached"
 // @Failure 401 {object} map[string]interface{} "Not authenticated"
 // @Router /api/v1/users/tokens [post]
@@ -853,9 +882,16 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 		Unauthorized(w, r, Translate(r, "errors.admin.admins.not_authenticated"))
 		return
 	}
+	if !currentUserConfig().Tokens.Enabled {
+		if formSubmit {
+			http.Redirect(w, r, "/users/settings", http.StatusSeeOther)
+		} else {
+			RespondError(w, r, http.StatusForbidden, "TOKENS_DISABLED", Translate(r, "errors.validation_failed"))
+		}
+		return
+	}
 
 	var req CreateTokenRequest
-	expiresInPreset := ""
 	if formSubmit {
 		if err := r.ParseForm(); err != nil {
 			SetFlash(w, r, "error", "flash.settings_save_failed")
@@ -863,16 +899,14 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 			return
 		}
 		req.Name = strings.TrimSpace(r.PostForm.Get("name"))
-		req.Scopes = strings.TrimSpace(r.PostForm.Get("scopes"))
-		expiresInPreset = strings.TrimSpace(r.PostForm.Get("expires_in"))
-		expiryDays := map[string]int{"never": 0, "7d": 7, "1m": 30, "6m": 180, "1y": 365}
-		expiresIn, ok := expiryDays[expiresInPreset]
-		if req.Name == "" || !ok {
+		req.Scope = strings.TrimSpace(r.PostForm.Get("scope"))
+		req.ExpiresIn = strings.TrimSpace(r.PostForm.Get("expires_in"))
+		req.ExpiresAt = strings.TrimSpace(r.PostForm.Get("expires_at"))
+		if req.Name == "" {
 			SetFlash(w, r, "error", "flash.settings_save_failed")
 			http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
 			return
 		}
-		req.ExpiresIn = expiresIn
 	} else if !DecodeAndValidate(w, r, &req) {
 		return
 	}
@@ -886,10 +920,10 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 		BadRequest(w, r, Translate(r, "errors.admin.admins.invalid_request_body"))
 		return
 	}
-	if req.Scopes == "" {
-		req.Scopes = models.ScopeGlobal
+	if req.Scope == "" {
+		req.Scope = models.ScopeGlobal
 	}
-	if req.Scopes != models.ScopeGlobal && req.Scopes != models.ScopeReadWrite && req.Scopes != models.ScopeRead {
+	if req.Scope != models.ScopeGlobal && req.Scope != models.ScopeReadWrite && req.Scope != models.ScopeRead {
 		if formSubmit {
 			SetFlash(w, r, "error", "flash.settings_save_failed")
 			http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
@@ -898,8 +932,22 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 		BadRequest(w, r, Translate(r, "errors.admin.admins.invalid_request_body"))
 		return
 	}
+	expiresAtTime, expiryErr := resolveUserTokenExpiry(req, formSubmit, time.Now())
+	if expiryErr != nil {
+		if formSubmit {
+			SetFlash(w, r, "error", "flash.settings_save_failed")
+			http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
+		} else {
+			RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
+		}
+		return
+	}
 
-	// Check token limit (max 5 per user per AI.md)
+	// Enforce the configured user token limit.
+	maxTokens := currentUserConfig().Tokens.MaxPerUser
+	if maxTokens <= 0 {
+		maxTokens = 5
+	}
 	var count int
 	if err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM tokens WHERE owner_type = 'user' AND owner_id = ? AND name != 'login' AND name NOT LIKE 'login:%'", user.ID).Scan(&count); err != nil {
 		if formSubmit {
@@ -910,7 +958,7 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
-	if count >= 5 {
+	if count >= maxTokens {
 		if formSubmit {
 			SetFlash(w, r, "error", "flash.settings_save_failed")
 			http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
@@ -959,29 +1007,18 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 	// expires_at stays NULL for never-expiring tokens; otherwise it is bound as
 	// canonical UTC text so every reader parses one layout.
 	var expiresAt interface{}
-	if req.ExpiresIn > 0 {
-		expiresAtTime := time.Now().AddDate(0, 0, req.ExpiresIn)
-		if formSubmit {
-			switch expiresInPreset {
-			case "1m":
-				expiresAtTime = time.Now().AddDate(0, 1, 0)
-			case "6m":
-				expiresAtTime = time.Now().AddDate(0, 6, 0)
-			case "1y":
-				expiresAtTime = time.Now().AddDate(1, 0, 0)
-			}
-		}
-		expiresAt = dbtime.FormatSQLTimestamp(expiresAtTime)
+	if expiresAtTime != nil {
+		expiresAt = dbtime.FormatSQLTimestamp(*expiresAtTime)
 	}
 
 	// created_at is bound as canonical UTC text. Binding a raw time.Time makes
 	// the SQLite driver serialize it as time.Time.String() in the host's LOCAL
 	// zone, which no reader can compare against a UTC instant without guessing
 	// the writer's offset.
-	result, dbErr := database.ExecContext(context.Background(), h.DB, database.TimeoutWrite, `
+	_, dbErr := database.ExecContext(context.Background(), h.DB, database.TimeoutWrite, `
 		INSERT INTO tokens (owner_type, owner_id, token_hash, token_prefix, token_last4, name, scope, created_at, expires_at)
 		VALUES ('user', ?, ?, ?, ?, ?, ?, ?, ?)
-	`, user.ID, tokenHash, tokenPrefix, tokenLast4, req.Name, req.Scopes, dbtime.FormatSQLTimestamp(time.Now()), expiresAt)
+	`, user.ID, tokenHash, tokenPrefix, tokenLast4, req.Name, req.Scope, dbtime.FormatSQLTimestamp(time.Now()), expiresAt)
 
 	if dbErr != nil {
 		if formSubmit {
@@ -995,21 +1032,79 @@ func (h *UserSettingsHandler) CreateToken(w http.ResponseWriter, r *http.Request
 
 	// Return the full token (only shown once)
 	if formSubmit {
-		tokenID, idErr := result.LastInsertId()
-		if idErr != nil {
-			SetFlash(w, r, "error", "flash.settings_save_failed")
-			http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
-			return
-		}
-		storeUserTokenForOneTimeView(w, r, user.ID, strconv.FormatInt(tokenID, 10), token)
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
+		tokens, _ := h.getUserTokens(user.ID)
+		NegotiateResponse(w, r, "page/user/settings_tokens.tmpl", map[string]interface{}{
+			"title": Translate(r, "user.settings.api_tokens"), "page": "settings",
+			"settingsTab": "tokens", "user": user, "tokens": tokens,
+			"token": token, "flash": TakeFlash(w, r),
+		})
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	writeJSON(w, http.StatusCreated, serverroute.TokenCreatedResponse{Token: token, Message: Translate(r, "success.user.settings.token_created_this_token_will_only_be_shown_once")})
+	writeJSON(w, http.StatusOK, serverroute.TokenCreatedResponse{Token: token, Message: Translate(r, "success.user.settings.token_created_this_token_will_only_be_shown_once")})
+}
+
+func resolveUserTokenExpiry(req CreateTokenRequest, formSubmit bool, now time.Time) (*time.Time, error) {
+	preset := strings.TrimSpace(req.ExpiresIn)
+	if preset == "" {
+		preset = "default"
+	}
+	var expires time.Time
+	switch preset {
+	case "never":
+		if strings.TrimSpace(req.ExpiresAt) != "" {
+			return nil, fmt.Errorf("expires_at is only valid with custom expiry")
+		}
+		return nil, nil
+	case "default":
+		days := currentUserConfig().Tokens.ExpirationDays
+		if days <= 0 {
+			return nil, nil
+		}
+		expires = now.AddDate(0, 0, days)
+	case "7d":
+		expires = now.AddDate(0, 0, 7)
+	case "1m":
+		expires = now.AddDate(0, 1, 0)
+	case "6m":
+		expires = now.AddDate(0, 6, 0)
+	case "1y":
+		expires = now.AddDate(1, 0, 0)
+	case "custom":
+		value := strings.TrimSpace(req.ExpiresAt)
+		var err error
+		if formSubmit {
+			parsed, parseErr := time.Parse("2006-01-02", value)
+			if parseErr == nil {
+				expires = time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 23, 59, 59, 0, time.UTC)
+			} else {
+				err = parseErr
+			}
+		} else {
+			expires, err = time.Parse(time.RFC3339, value)
+			if err == nil && (expires.Location() != time.UTC || !strings.HasSuffix(value, "Z")) {
+				err = fmt.Errorf("expires_at must be UTC")
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("invalid custom expiry: %w", err)
+		}
+	default:
+		return nil, fmt.Errorf("unsupported expiry preset")
+	}
+	if !expires.After(now) {
+		return nil, fmt.Errorf("token expiry must be in the future")
+	}
+	if raw := strings.TrimSpace(currentSecurityTokenConfig().MaxExpiry); raw != "" {
+		maximum, err := config.ParseDuration(raw)
+		if err != nil || maximum <= 0 || expires.After(now.Add(maximum)) {
+			return nil, fmt.Errorf("token expiry exceeds maximum lifetime")
+		}
+	}
+	return &expires, nil
 }
 
 // RotateToken replaces a user's token value in place and reveals it once.

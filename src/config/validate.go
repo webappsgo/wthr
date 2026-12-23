@@ -24,7 +24,6 @@ import (
 // whether the listen port was replaced, which the caller must persist so the
 // generated port survives the next restart.
 func validateConfig(cfg *AppConfig) bool {
-	validateAuthConfig(cfg)
 	validateUserRegistration(cfg)
 	portReplaced := validateServerIdentity(cfg)
 	validateServerPublicOrigin(cfg)
@@ -140,30 +139,34 @@ func validateServerPublicOrigin(cfg *AppConfig) {
 	cfg.Server.PublicOrigin = origin
 }
 
-func validateAuthConfig(cfg *AppConfig) {
-	value := strings.TrimSpace(cfg.Auth.EmailVerifyTTL)
-	if value == "" {
-		cfg.Auth.EmailVerifyTTL = "48h"
-		return
-	}
-	if ttl, err := time.ParseDuration(value); err != nil || ttl <= 0 {
-		warnConfig("invalid auth.email_verify_ttl %q, using 48h", value)
-		cfg.Auth.EmailVerifyTTL = "48h"
-	}
-}
-
 func validateUserRegistration(cfg *AppConfig) {
 	value := strings.TrimSpace(cfg.Users.Registration.InviteExpiration)
 	if value == "" {
 		cfg.Users.Registration.InviteExpiration = "7d"
-		return
-	}
-	if _, ok := parseUserInviteExpiration(value); !ok {
+	} else if _, ok := parseUserInviteExpiration(value); !ok {
 		warnConfig("invalid user.registration.invite_expiration %q, using 7d", value)
 		cfg.Users.Registration.InviteExpiration = "7d"
-		return
+	} else {
+		cfg.Users.Registration.InviteExpiration = value
 	}
-	cfg.Users.Registration.InviteExpiration = value
+	emailTTL := strings.TrimSpace(cfg.Users.Registration.EmailVerifyTTL)
+	if emailTTL == "" {
+		cfg.Users.Registration.EmailVerifyTTL = DefaultEmailVerifyTTL
+	} else if ttl, err := time.ParseDuration(emailTTL); err != nil || ttl < time.Hour || ttl > 7*24*time.Hour {
+		warnConfig("invalid user.registration.email_verify_ttl %q, using %s", emailTTL, DefaultEmailVerifyTTL)
+		cfg.Users.Registration.EmailVerifyTTL = DefaultEmailVerifyTTL
+	} else {
+		cfg.Users.Registration.EmailVerifyTTL = emailTTL
+	}
+	passwordResetTTL := strings.TrimSpace(cfg.Users.PasswordResetTTL)
+	if passwordResetTTL == "" {
+		cfg.Users.PasswordResetTTL = "1h"
+	} else if ttl, err := time.ParseDuration(passwordResetTTL); err != nil || ttl <= 0 {
+		warnConfig("invalid user.password_reset_ttl %q, using 1h", passwordResetTTL)
+		cfg.Users.PasswordResetTTL = "1h"
+	} else {
+		cfg.Users.PasswordResetTTL = passwordResetTTL
+	}
 }
 
 func validateServerNotificationWebUI(cfg *AppConfig) {

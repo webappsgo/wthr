@@ -253,7 +253,7 @@ func TestServerPageTemplatesDeclareSharedShell(t *testing.T) {
 		"locationCount":        0,
 		"Earthquake":           service.Earthquake{ID: "test-event", Time: time.Unix(0, 0), Place: "Test location", Magnitude: 1.0, Tsunami: 0, Status: "reviewed", Type: "earthquake", MagnitudeType: "mb", Alert: "orange"},
 		"Earthquakes":          []interface{}{},
-		"formatTimestamp":      func(time.Time, string) string { return "formatted time" },
+		"formatTimestamp":      func(interface{}, string) string { return "formatted time" },
 		"formatBuildDatetime":  func(...string) string { return "formatted build time" },
 		"timestampRFC3339":     func(value time.Time) string { return value.UTC().Format(time.RFC3339Nano) },
 	}

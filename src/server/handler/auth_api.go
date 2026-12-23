@@ -694,6 +694,9 @@ func RegisterAPIUser(db *database.Store, req *APIRegisterRequest, request ...*ht
 	if err := util.ValidateEmail(req.Email); err != nil {
 		return nil, err
 	}
+	if !config.IsRegistrationEmailDomainAllowed(req.Email) {
+		return nil, fmt.Errorf("registration email domain is not allowed")
+	}
 	if len(req.Password) < 8 {
 		return nil, fmt.Errorf("password must be at least 8 characters")
 	}
@@ -988,7 +991,7 @@ func RequestAPIUserPasswordReset(db *database.Store, req *APIPasswordForgotReque
 		_, err = database.ExecContext(context.Background(), db, database.TimeoutWrite, `
 			INSERT INTO password_resets (user_id, token, ip_address, created_at, expires_at)
 			VALUES (?, ?, ?, ?, ?)
-		`, user.ID, models.HashAPIToken(token), requestIP, dbtime.FormatSQLTimestamp(issuedAt), dbtime.FormatSQLTimestamp(issuedAt.Add(1*time.Hour)))
+		`, user.ID, models.HashAPIToken(token), requestIP, dbtime.FormatSQLTimestamp(issuedAt), dbtime.FormatSQLTimestamp(issuedAt.Add(config.PasswordResetTTL())))
 		if err != nil {
 			return
 		}
@@ -1291,6 +1294,8 @@ func (h *AuthAPIHandler) HandleAPIRegister(w http.ResponseWriter, r *http.Reques
 		case "registration is not available", "public registration is not available":
 			status = http.StatusNotFound
 		case "username or email already exists":
+			status = http.StatusUnprocessableEntity
+		case "registration email domain is not allowed":
 			status = http.StatusUnprocessableEntity
 		case "PUBLIC_ORIGIN_REQUIRED":
 			log.Printf("WARN: registration unavailable because no absolute origin resolves for email verification")

@@ -1,5 +1,23 @@
 {{define "scripts"}}
 {{if not .maintenance_shell}}
 <script src="{{asset "/static/js/app.js"}}" defer></script>
+{{if or (eq .page_template "page/index.tmpl") (eq .page_template "page/weather.tmpl") (eq .page_template "page/moon.tmpl") (eq .page_template "page/severe_weather.tmpl") (eq .page_template "page/add_location.tmpl") (eq .page_template "page/edit_location.tmpl")}}
+<script src="{{asset "/static/js/pages/location.js"}}" defer></script>
+{{end}}
+{{if eq .page_template "page/notifications.tmpl"}}
+<script src="{{asset "/static/js/pages/notifications.js"}}" defer></script>
+{{end}}
+{{if or (eq .page_template "page/passkey.tmpl") (eq .page_template "page/user/security.tmpl") (eq .page_template "admin/admin_passkey_setup.tmpl") (eq .page_template "admin/admin_totp.tmpl") (eq .page_template "admin/admin_profile.tmpl") (eq .page_template "admin/admin_security.tmpl") (eq .page_template "admin/admin_user_detail.tmpl")}}
+<script src="{{asset "/static/js/pages/passkey.js"}}" defer></script>
+{{end}}
+{{if or (eq .page_template "page/register.tmpl") (eq .page_template "page/reset_password.tmpl") (eq .page_template "page/password_change_required.tmpl")}}
+<script src="{{asset "/static/js/pages/password-strength.js"}}" defer></script>
+{{end}}
+{{if or (eq .page_template "page/earthquake.tmpl") (eq .page_template "page/earthquake_detail.tmpl")}}
+<script src="{{asset "/static/js/pages/earthquake.js"}}" defer></script>
+{{end}}
+{{if eq .page_template "page/healthz.tmpl"}}
+<script src="{{asset "/static/js/pages/health.js"}}" defer></script>
+{{end}}
 {{end}}
 {{end}}

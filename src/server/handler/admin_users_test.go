@@ -30,6 +30,26 @@ func TestAdminUsersHandler_ShowUserSettings(t *testing.T) {
 	}
 }
 
+func TestAdminUsersHandler_ShowUserSettingsIncludesUsernameBlocklistExtra(t *testing.T) {
+	h := newAdminUsersTestHandler(t)
+	if err := os.WriteFile(h.ConfigPath, []byte("user:\n  username_blocklist_extra:\n    - custom-name\n    - foo\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previousRenderer := middleware.RenderHTML
+	var rendered map[string]interface{}
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, data map[string]interface{}) {
+		rendered = data
+		w.WriteHeader(status)
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+	c, w := newTestContext(http.MethodGet, "/server/administration/users/settings")
+	h.ShowUserSettings(w, c)
+	settings, ok := rendered["settings"].(map[string]interface{})
+	if w.Code != http.StatusOK || !ok || settings["username_blocklist_extra"] != "custom-name\nfoo" {
+		t.Fatalf("settings render = %#v, want normalized extra username blocklist", rendered)
+	}
+}
+
 // newAdminUsersTestHandler writes a minimal valid server.yml to a scratch
 // temp dir (never the project tree, per testing-rules.md) and returns a
 // handler pointed at it.
@@ -52,6 +72,7 @@ func TestAdminUsersHandler_UpdateUserSettings_Success(t *testing.T) {
 		"enabled":           true,
 		"registration_mode": "private",
 		"registration_require_email_verification": true,
+		"username_blocklist_extra":                []string{" @Custom-Name ", "custom-name", "Ｆｏｏ"},
 	}
 	c, w := newTestContextJSON(t, http.MethodPost, "/api/v1/server/administration/users/settings", body)
 	h.UpdateUserSettings(w, c)
@@ -65,6 +86,9 @@ func TestAdminUsersHandler_UpdateUserSettings_Success(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "enabled: true") {
 		t.Errorf("config not updated on disk: %s", data)
+	}
+	if !strings.Contains(string(data), "username_blocklist_extra:") || !strings.Contains(string(data), "- custom-name") || !strings.Contains(string(data), "- foo") {
+		t.Errorf("normalized username blocklist extras were not persisted: %s", data)
 	}
 }
 
@@ -180,5 +204,27 @@ func TestAdminUsersHandler_UpdateUserSettingsFormReadsHiddenCheckboxValues(t *te
 		if !strings.Contains(string(data), expected) {
 			t.Errorf("config does not contain %q: %s", expected, data)
 		}
+	}
+}
+
+func TestAdminUsersHandler_UpdateUserSettingsFormSavesUsernameBlocklistExtra(t *testing.T) {
+	h := newAdminUsersTestHandler(t)
+	form := url.Values{
+		"registration_mode":        {"private"},
+		"username_blocklist_extra": {" @Custom-Name \ncustom-name\nＦｏｏ"},
+	}
+	r := httptest.NewRequest(http.MethodPost, "/server/administration/users/settings", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	h.UpdateUserSettingsForm(w, r)
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303; body=%s", w.Code, w.Body.String())
+	}
+	data, err := os.ReadFile(h.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(data), "- custom-name") != 1 || !strings.Contains(string(data), "- foo") {
+		t.Fatalf("normalized username blocklist extras were not saved once: %s", data)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"html/template"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,10 +20,12 @@ import (
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
 	"github.com/webappsgo/wthr/src/server/service"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 // newAuthTestHandler wires an AuthHandler against fresh in-memory
@@ -179,6 +182,94 @@ func TestAdminLoginAllowsUnenrolledAccountAndEnforcesMFAAfterLogin(t *testing.T)
 				t.Fatal("unenrolled account did not receive a full session")
 			}
 		})
+	}
+}
+
+func TestLoginPageListsEnabledExternalProviders(t *testing.T) {
+	h, _, _ := newAuthTestHandler(t)
+	settings := &models.SettingsModel{Store: database.GetServerStore()}
+	for key, raw := range map[string]string{
+		"server.auth.oidc.providers": `[{"name":"corp","display_name":"Corporate"},{"name":"off","display_name":"Disabled","enabled":false}]`,
+		"server.auth.ldap.providers": `[{"name":"directory","display_name":"Directory"},{"name":"off","enabled":false}]`,
+		"server.auth.saml.providers": `[{"name":"federation","display_name":"Federation"},{"name":"off","enabled":false}]`,
+	} {
+		if err := settings.SetSetting(key, raw, "json"); err != nil {
+			t.Fatalf("write %s: %v", key, err)
+		}
+	}
+	for key, enabled := range map[string]bool{
+		"server.auth.oidc.enabled": true,
+		"server.auth.ldap.enabled": true,
+		"server.auth.saml.enabled": true,
+	} {
+		if err := settings.SetBool(key, enabled); err != nil {
+			t.Fatalf("write %s: %v", key, err)
+		}
+	}
+	if err := config.WriteSecret("server.auth.oidc.providers.corp.client_secret", "test-client-secret"); err != nil {
+		t.Fatalf("write OIDC client secret: %v", err)
+	}
+	h.OIDCService = service.NewOIDCService()
+	h.LDAPService = service.NewLDAPService()
+	h.SAML = &SAMLAuthHandler{Service: service.NewSAMLService()}
+	previousRenderer := middleware.RenderHTML
+	var rendered map[string]interface{}
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, _ string, data map[string]interface{}) {
+		w.WriteHeader(status)
+		rendered = data
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+
+	w := httptest.NewRecorder()
+	h.ShowLoginPage(w, httptest.NewRequest(http.MethodGet, "/server/auth/login", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("login page status = %d, want 200", w.Code)
+	}
+	providers := rendered["oidcProviders"].([]map[string]string)
+	if len(providers) != 1 || providers[0]["Name"] != "corp" || providers[0]["DisplayName"] != "Corporate" {
+		t.Fatalf("OIDC providers = %#v, want enabled provider only", providers)
+	}
+	if rendered["ldapEnabled"] != true || rendered["samlEnabled"] != true {
+		t.Fatalf("chooser flags = LDAP %v, SAML %v, want both enabled", rendered["ldapEnabled"], rendered["samlEnabled"])
+	}
+	assertLoginSSOLinks(t, rendered, []string{`href="/server/auth/oidc/corp"`, `href="/server/auth/ldap"`, `href="/server/auth/saml"`, "Corporate", "LDAP", "SAML", "auth.or"})
+
+	for _, key := range []string{"server.auth.oidc.enabled", "server.auth.ldap.enabled", "server.auth.saml.enabled"} {
+		if err := settings.SetBool(key, false); err != nil {
+			t.Fatalf("disable %s: %v", key, err)
+		}
+	}
+	rendered = nil
+	w = httptest.NewRecorder()
+	h.ShowLoginPage(w, httptest.NewRequest(http.MethodGet, "/server/auth/login", nil))
+	if len(rendered["oidcProviders"].([]map[string]string)) != 0 || rendered["ldapEnabled"] != false || rendered["samlEnabled"] != false {
+		t.Fatalf("disabled providers remained available: %#v", rendered)
+	}
+	assertLoginSSOLinks(t, rendered, nil)
+}
+
+func assertLoginSSOLinks(t *testing.T, data map[string]interface{}, want []string) {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "/server/auth/login", nil)
+	data["server"] = map[string]interface{}{"Lang": "en"}
+	templates, err := server.LoadTemplateSetWithFuncs("page/login.tmpl", template.FuncMap{
+		"tf": func(_ string, _ string, values ...string) string { return "Sign in with " + values[len(values)-1] },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	if err := templates.ExecuteTemplate(&output, "content", util.TemplateData(r, data)); err != nil {
+		t.Fatal(err)
+	}
+	html := output.String()
+	for _, expected := range want {
+		if !strings.Contains(html, expected) {
+			t.Errorf("login page missing %q", expected)
+		}
+	}
+	if len(want) == 0 && (strings.Contains(html, "auth.or") || strings.Contains(html, `href="/server/auth/oidc/`) || strings.Contains(html, `href="/server/auth/ldap"`) || strings.Contains(html, `href="/server/auth/saml"`)) {
+		t.Error("login page rendered SSO links or separator while all providers were disabled")
 	}
 }
 
@@ -656,6 +747,30 @@ func TestHandleRegister(t *testing.T) {
 		}
 		if count != 1 {
 			t.Errorf("expected exactly 1 users row for newuser, got %d", count)
+		}
+	})
+
+	t.Run("blocked email domain does not create an account", func(t *testing.T) {
+		h, _, usersDB := newAuthTestHandler(t)
+		config.SetGlobalConfig(&config.AppConfig{Users: config.UsersConfig{Enabled: true, Registration: config.RegistrationConfig{
+			Mode: "open", BlockedDomains: []string{"blocked.example"},
+		}}})
+		t.Cleanup(func() { config.SetGlobalConfig(nil) })
+		r, w := newTestContextJSON(t, http.MethodPost, "/server/auth/register", map[string]string{
+			"username": "blocked-domain-user", "email": "user@blocked.example",
+			"password": "supersecret1", "confirm_password": "supersecret1",
+		})
+		withJSONAccept(r)
+		h.HandleRegister(w, r)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("status = %d, want 422; body=%s", w.Code, w.Body.String())
+		}
+		var count int
+		if err := usersDB.QueryRow(`SELECT COUNT(*) FROM users WHERE username = 'blocked-domain-user'`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("blocked-domain registration created %d user rows", count)
 		}
 	})
 

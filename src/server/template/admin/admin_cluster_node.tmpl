@@ -11,7 +11,7 @@
     <dt>{{t $lang "admin.cluster_node.hostname"}}</dt><dd>{{.node.Hostname}}</dd>
     <dt>{{t $lang "admin.cluster_node.public_url"}}</dt><dd>{{if .node.PublicURL}}<a href="{{.node.PublicURL}}" rel="noopener noreferrer">{{.node.PublicURL}}</a>{{else}}{{t $lang "admin.footer.unknown"}}{{end}}</dd>
     <dt>{{t $lang "admin.cluster_node.version"}}</dt><dd>{{if .node.Metadata.Version}}{{.node.Metadata.Version}}{{else}}{{t $lang "admin.footer.unknown"}}{{end}}</dd>
-    <dt>{{t $lang "admin.cluster_node.uptime"}}</dt><dd>{{.node.Uptime}}</dd>
+    <dt>{{t $lang "admin.cluster_node.uptime"}}</dt><dd>{{formatDuration .node.Uptime $lang}}</dd>
   </dl>
 </section>
 <section class="section-card" aria-labelledby="cluster-node-status">
@@ -24,9 +24,9 @@
 <section class="section-card" aria-labelledby="cluster-node-system">
   <div class="section-header"><h2 id="cluster-node-system" class="section-header-title">{{t $lang "admin.cluster_node.system"}}</h2></div>
   <dl class="stack">
-    <dt>{{t $lang "admin.cluster_node.cpu_usage"}}</dt><dd>{{if .node.Metadata.SystemInfo.CPUUsagePercent}}{{printf "%.1f%%" .node.Metadata.SystemInfo.CPUUsagePercent}}{{else}}{{t $lang "admin.cluster_node.unavailable"}}{{end}}</dd>
-    <dt>{{t $lang "admin.cluster_node.memory_usage"}}</dt><dd>{{if .node.Metadata.SystemInfo.MemoryUsagePercent}}{{printf "%.1f%%" .node.Metadata.SystemInfo.MemoryUsagePercent}}{{else}}{{t $lang "admin.cluster_node.unavailable"}}{{end}}</dd>
-    <dt>{{t $lang "admin.cluster_node.disk_usage"}}</dt><dd>{{if .node.Metadata.SystemInfo.DiskUsagePercent}}{{printf "%.1f%%" .node.Metadata.SystemInfo.DiskUsagePercent}}{{else}}{{t $lang "admin.cluster_node.unavailable"}}{{end}}</dd>
+    <dt>{{t $lang "admin.cluster_node.cpu_usage"}}</dt><dd>{{if .node.Metadata.SystemInfo.CPUUsagePercent}}{{formatPercent .node.Metadata.SystemInfo.CPUUsagePercent $lang 1}}{{else}}{{t $lang "admin.cluster_node.unavailable"}}{{end}}</dd>
+    <dt>{{t $lang "admin.cluster_node.memory_usage"}}</dt><dd>{{if .node.Metadata.SystemInfo.MemoryUsagePercent}}{{formatPercent .node.Metadata.SystemInfo.MemoryUsagePercent $lang 1}}{{else}}{{t $lang "admin.cluster_node.unavailable"}}{{end}}</dd>
+    <dt>{{t $lang "admin.cluster_node.disk_usage"}}</dt><dd>{{if .node.Metadata.SystemInfo.DiskUsagePercent}}{{formatPercent .node.Metadata.SystemInfo.DiskUsagePercent $lang 1}}{{else}}{{t $lang "admin.cluster_node.unavailable"}}{{end}}</dd>
   </dl>
 </section>
 <section class="section-card" aria-labelledby="cluster-node-database">

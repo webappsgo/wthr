@@ -45,6 +45,31 @@ type UsersConfig struct {
 	Enabled bool `yaml:"enabled"`
 	// Registration settings
 	Registration RegistrationConfig `yaml:"registration"`
+	// Additional regular-user names blocked during registration
+	UsernameBlocklistExtra []string          `yaml:"username_blocklist_extra"`
+	Tokens                 UserTokensConfig  `yaml:"tokens"`
+	Profile                UserProfileConfig `yaml:"profile"`
+	Auth                   UserAuthConfig    `yaml:"auth"`
+	PasswordResetTTL       string            `yaml:"password_reset_ttl"`
+}
+
+// UserTokensConfig controls regular-user API token creation and lifetime.
+type UserTokensConfig struct {
+	Enabled        bool `yaml:"enabled"`
+	MaxPerUser     int  `yaml:"max_per_user"`
+	ExpirationDays int  `yaml:"expiration_days"`
+}
+
+// UserProfileConfig controls the profile fields users may update.
+type UserProfileConfig struct {
+	AllowAvatar      bool `yaml:"allow_avatar"`
+	AllowDisplayName bool `yaml:"allow_display_name"`
+	AllowBio         bool `yaml:"allow_bio"`
+}
+
+// UserAuthConfig controls regular-user authentication options.
+type UserAuthConfig struct {
+	Allow2FA *bool `yaml:"allow_2fa"`
 }
 
 // RegistrationConfig represents user registration settings per AI.md requirements.
@@ -55,19 +80,18 @@ type RegistrationConfig struct {
 	//   private — no public form; admin invite or direct create still work
 	Mode string `yaml:"mode"`
 	// RequireEmailVerification requires users to verify email before login.
-	RequireEmailVerification bool `yaml:"require_email_verification"`
+	RequireEmailVerification bool   `yaml:"require_email_verification"`
+	EmailVerifyTTL           string `yaml:"email_verify_ttl"`
+	// AllowedDomains restricts public registration to these email domains.
+	AllowedDomains []string `yaml:"allowed_domains"`
+	// BlockedDomains prevents public registration from these email domains.
+	BlockedDomains []string `yaml:"blocked_domains"`
 	// InviteExpiration controls the lifetime of administrator-issued user invites.
 	InviteExpiration string `yaml:"invite_expiration"`
 }
 
-// AuthConfig contains token lifetimes shared by the account-authentication flows.
-type AuthConfig struct {
-	EmailVerifyTTL string `yaml:"email_verify_ttl"`
-}
-
 // ServerConfig is the aggregate runtime configuration consumed by the app.
 type ServerConfig struct {
-	Auth   AuthConfig     `yaml:"auth"`
 	Server ServerSettings `yaml:"server"`
 	Web    WebConfig      `yaml:"web"`
 	Notify NotifySettings `yaml:"notify"`
@@ -512,6 +536,13 @@ type SecurityConfig struct {
 	Allowlist            []IPAllowlistEntry    `yaml:"allowlist"`
 	Blocklists           BlocklistConfig       `yaml:"blocklists"`
 	BreachDetection      BreachDetectionConfig `yaml:"breach_detection"`
+	Tokens               SecurityTokensConfig  `yaml:"tokens"`
+}
+
+type SecurityTokensConfig struct {
+	DefaultExpiry    string `yaml:"default_expiry"`
+	MaxExpiry        string `yaml:"max_expiry"`
+	RotationReminder string `yaml:"rotation_reminder"`
 }
 
 // AdminMFAConfig controls the administrator-wide second-factor policy.
@@ -1464,18 +1495,26 @@ func DefaultAppConfig() *AppConfig {
 	// Get hostname for defaults
 	hostname := getDefaultFQDN()
 	adminEmail := defaultEmailAddressForHost("admin", hostname)
+	allowUser2FA := true
 
 	// Default config with sane defaults per AI.md requirements
 	cfg := &AppConfig{
-		Auth:   AuthConfig{EmailVerifyTTL: DefaultEmailVerifyTTL},
 		Notify: NotifySettings{Email: SMTPSettings{Port: 587, TLS: "auto"}},
 		// User/Multi-user defaults per AI.md requirements
 		Users: UsersConfig{
-			Enabled: false,
+			Enabled:                false,
+			UsernameBlocklistExtra: []string{},
+			Tokens:                 UserTokensConfig{Enabled: true, MaxPerUser: 5, ExpirationDays: 0},
+			Profile:                UserProfileConfig{AllowAvatar: true, AllowDisplayName: true, AllowBio: true},
+			Auth:                   UserAuthConfig{Allow2FA: &allowUser2FA},
+			PasswordResetTTL:       "1h",
 			Registration: RegistrationConfig{
 				// Open registration is the default when multi-user mode is enabled.
 				Mode:                     "open",
 				RequireEmailVerification: true,
+				EmailVerifyTTL:           DefaultEmailVerifyTTL,
+				AllowedDomains:           []string{},
+				BlockedDomains:           []string{},
 				InviteExpiration:         "7d",
 			},
 		},
@@ -1554,7 +1593,7 @@ func DefaultAppConfig() *AppConfig {
 			Contact:     DefaultContactConfig(hostname),
 			Pages:       DefaultPagesConfig(),
 			Privacy:     DefaultPrivacyConfig(),
-			Security:    SecurityConfig{MFA: DefaultAdminMFAConfig(), Password: DefaultPasswordPolicyConfig(), IPBlock: DefaultIPBlockConfig(), Blocklists: DefaultBlocklistConfig(), BreachDetection: DefaultBreachDetectionConfig()},
+			Security:    SecurityConfig{MFA: DefaultAdminMFAConfig(), Password: DefaultPasswordPolicyConfig(), IPBlock: DefaultIPBlockConfig(), Blocklists: DefaultBlocklistConfig(), BreachDetection: DefaultBreachDetectionConfig(), Tokens: SecurityTokensConfig{DefaultExpiry: "0", MaxExpiry: "365d", RotationReminder: "90d"}},
 			Cache:       DefaultCacheConfig(),
 			Database: DatabaseConfig{
 				Driver:  "file",
@@ -1673,6 +1712,7 @@ func loadConfig(strict bool) (*AppConfig, error) {
 			MFA:             DefaultAdminMFAConfig(),
 			Blocklists:      DefaultBlocklistConfig(),
 			BreachDetection: DefaultBreachDetectionConfig(),
+			Tokens:          SecurityTokensConfig{DefaultExpiry: "0", MaxExpiry: "365d", RotationReminder: "90d"},
 		}
 		if !SecretsFileUnreadable() {
 			if value, exists, err := ReadSecretValue("security.encryption_key"); err == nil && exists {
@@ -2010,12 +2050,24 @@ func GetGlobalConfig() *AppConfig {
 // EmailVerificationTTL returns the validated email-verification lifetime.
 func EmailVerificationTTL() time.Duration {
 	value := DefaultEmailVerifyTTL
-	if cfg := GetGlobalConfig(); cfg != nil && strings.TrimSpace(cfg.Auth.EmailVerifyTTL) != "" {
-		value = strings.TrimSpace(cfg.Auth.EmailVerifyTTL)
+	if cfg := GetGlobalConfig(); cfg != nil && strings.TrimSpace(cfg.Users.Registration.EmailVerifyTTL) != "" {
+		value = strings.TrimSpace(cfg.Users.Registration.EmailVerifyTTL)
 	}
 	ttl, err := time.ParseDuration(value)
 	if err != nil || ttl <= 0 {
 		return 48 * time.Hour
+	}
+	return ttl
+}
+
+func PasswordResetTTL() time.Duration {
+	value := "1h"
+	if cfg := GetGlobalConfig(); cfg != nil && strings.TrimSpace(cfg.Users.PasswordResetTTL) != "" {
+		value = strings.TrimSpace(cfg.Users.PasswordResetTTL)
+	}
+	ttl, err := time.ParseDuration(value)
+	if err != nil || ttl <= 0 {
+		return time.Hour
 	}
 	return ttl
 }
@@ -2317,6 +2369,38 @@ func parseUserInviteExpiration(value string) (time.Duration, bool) {
 // Per AI.md requirements: open mode = anyone can register.
 func IsRegistrationOpen() bool {
 	return GetRegistrationMode() == "open"
+}
+
+// IsRegistrationEmailDomainAllowed applies the configured exact-domain lists
+// to public self-registration. A blocked domain always takes precedence.
+func IsRegistrationEmailDomainAllowed(email string) bool {
+	parts := strings.Split(strings.TrimSpace(email), "@")
+	if len(parts) != 2 || parts[1] == "" {
+		return false
+	}
+	domain := strings.ToLower(strings.TrimSpace(parts[1]))
+	cfg := GetGlobalConfig()
+	if cfg == nil {
+		return true
+	}
+	for _, blocked := range cfg.Users.Registration.BlockedDomains {
+		if strings.ToLower(strings.TrimSpace(blocked)) == domain {
+			return false
+		}
+	}
+	allowed := cfg.Users.Registration.AllowedDomains
+	allowedCount := 0
+	for _, candidate := range allowed {
+		candidate = strings.ToLower(strings.TrimSpace(candidate))
+		if candidate == "" {
+			continue
+		}
+		allowedCount++
+		if candidate == domain {
+			return true
+		}
+	}
+	return allowedCount == 0
 }
 
 // IsRegistrationPrivate returns true when the public registration form is

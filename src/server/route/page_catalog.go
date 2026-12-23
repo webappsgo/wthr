@@ -32,6 +32,7 @@ var renderedPageMetadata = map[string]PageMetadata{
 	"page.auth.get.server.auth.external.username":         {},
 	"page.auth.get.server.auth.ldap":                      {},
 	"page.auth.get.server.auth.ldap.provider":             {},
+	"page.auth.get.server.auth.saml":                      {},
 	"user.page.data.request.status":                       {},
 	"auto.page.get.users":                                 {},
 	"auto.page.get.users.dashboard":                       {},

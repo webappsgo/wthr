@@ -24,7 +24,7 @@
                     <div class="stack">
                             <div>
                                 <h3 class="text-muted">{{.Name}}</h3>
-                                <p class="text-muted">📍 {{.Latitude}}, {{.Longitude}}</p>
+                                <p class="text-muted">📍 {{formatNumber .Latitude $.server.Lang 4}}, {{formatNumber .Longitude $.server.Lang 4}}</p>
                                 {{if .Timezone}}
                                 <p class="text-muted">🕐 {{.Timezone}}</p>
                                 {{end}}

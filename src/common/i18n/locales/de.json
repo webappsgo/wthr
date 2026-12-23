@@ -3523,6 +3523,7 @@
   "admin.users.role_moderator": "Moderator",
   "admin.users.role_user": "Benutzer",
   "admin.users.title": "Benutzerverwaltung",
+  "admin.users.username_blocklist_extra": "Zusätzliche gesperrte Benutzernamen (ein Name pro Zeile)",
   "admin.users.user_management_settings": "Benutzerverwaltungseinstellungen",
   "admin.weather.alerts_heading": "Warnungen",
   "admin.weather.api_limits_heading": "API-Limits",
@@ -3731,6 +3732,9 @@
   "aria.search_form": "Wetterstandortsuche",
   "aria.skip_to_main": "Zum Hauptinhalt springen",
   "aria.skip_to_nav": "Zur Navigation springen",
+  "auth.or": "oder",
+  "auth.sign_in_with": "Mit {provider} anmelden",
+  "auth.saml.providers_heading": "Mit SAML anmelden",
   "auth.external_admin_fallback_password": "Lokales Ersatzpasswort",
   "auth.external_admin_fallback_password_confirm": "Lokales Ersatzpasswort bestätigen",
   "auth.external_admin_fallback_password_help": "Mit diesem Passwort kannst du dich anmelden, wenn der Identitätsanbieter nicht verfügbar ist.",
@@ -4599,6 +4603,7 @@
   "errors.csrf.csrf_validation_failed": "CSRF-Validierung fehlgeschlagen",
   "errors.earthquake_feed_unavailable": "Der Erdbeben-Feed ist vorübergehend nicht verfügbar. Bitte versuchen Sie es später erneut.",
   "errors.forbidden": "Verboten",
+  "errors.help.unavailable": "Hilfeseiten sind derzeit nicht verfügbar",
   "errors.generic.internal_error": "Internal server error",
   "errors.geoip.country_blocked": "Anfragen aus diesem Land sind nicht zulässig",
   "errors.geoip.policy_blocked": "Diese Anfrage ist gemäß der Standortregel nicht zulässig.",
@@ -6475,6 +6480,22 @@
       "one": "ungelesene Benachrichtigung",
       "other": "ungelesene Benachrichtigungen"
     },
+    "duration.days": {
+      "one": "{count} Tag",
+      "other": "{count} Tage"
+    },
+    "duration.hours": {
+      "one": "{count} Stunde",
+      "other": "{count} Stunden"
+    },
+    "duration.minutes": {
+      "one": "{count} Minute",
+      "other": "{count} Minuten"
+    },
+    "duration.seconds": {
+      "one": "{count} Sekunde",
+      "other": "{count} Sekunden"
+    },
     "security.passkeys_registered": {
       "one": "Passkey ist",
       "other": "Passkeys sind"
@@ -6486,6 +6507,26 @@
     "severe.weather_hurricane_tracked": {
       "one": "Hurrikan verfolgt",
       "other": "Hurrikane verfolgt"
+    },
+    "size.bytes": {
+      "one": "{count} Byte",
+      "other": "{count} Byte"
+    },
+    "size.gigabytes": {
+      "one": "{count} Gigabyte",
+      "other": "{count} Gigabyte"
+    },
+    "size.kilobytes": {
+      "one": "{count} Kilobyte",
+      "other": "{count} Kilobyte"
+    },
+    "size.megabytes": {
+      "one": "{count} Megabyte",
+      "other": "{count} Megabyte"
+    },
+    "size.terabytes": {
+      "one": "{count} Terabyte",
+      "other": "{count} Terabyte"
     }
   },
   "preferences.application_heading": "Anwendung",
@@ -6749,6 +6790,7 @@
   "scheduler.weather_alerts.wind_message": "%s: Die Windgeschwindigkeit beträgt %.0f mph. Lose Gegenstände sichern!",
   "scheduler.weather_alerts.wind_title": "Warnung vor starkem Wind",
   "security.2fa_disabled_message": "Aktivieren Sie 2FA, um Ihrem Konto eine zusätzliche Sicherheitsebene hinzuzufügen.",
+  "security.2fa_disabled_by_operator": "Die Einrichtung der Zwei-Faktor-Authentifizierung wurde vom Serveradministrator deaktiviert.",
   "security.2fa_disabled_notice": "Die Zwei-Faktor-Authentifizierung ist deaktiviert",
   "security.2fa_enabled_message": "Ihr Konto ist durch eine zusätzliche Sicherheitsebene geschützt.",
   "security.2fa_enabled_notice": "Die Zwei-Faktor-Authentifizierung ist aktiviert",
@@ -6984,6 +7026,8 @@
   "settings.timezone_label": "Zeitzone",
   "settings.tokens_1_month": "1 Monat",
   "settings.tokens_1_year": "1 Jahr",
+  "settings.tokens_custom": "Benutzerdefiniertes Datum",
+  "settings.tokens_custom_expiry_date": "Benutzerdefiniertes Ablaufdatum (UTC)",
   "settings.tokens_30_days": "30 Tage",
   "settings.tokens_6_months": "6 Monate",
   "settings.tokens_7_days": "7 Tage",

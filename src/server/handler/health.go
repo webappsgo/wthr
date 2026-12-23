@@ -494,6 +494,7 @@ func HealthCheck(db *database.Store, startTime time.Time) http.HandlerFunc {
 				"title":                     Translate(r, "admin.pages.health_status"),
 				"page":                      "healthz",
 				"health":                    response,
+				"uptimeDuration":            time.Since(startTime),
 				"health_status_class":       publicHealthStatusClass(response.Status),
 				"health_status_text":        Translate(r, healthStatusTranslationKey(response.Status)),
 				"health_check_rows":         healthCheckRows(r, response),

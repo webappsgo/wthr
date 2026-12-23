@@ -378,6 +378,12 @@ func TestDefaultUserConfig(t *testing.T) {
 	if cfg.Users.Registration.Mode != "open" {
 		t.Fatalf("registration mode default = %q, want open when multi-user is enabled", cfg.Users.Registration.Mode)
 	}
+	if len(cfg.Users.UsernameBlocklistExtra) != 0 {
+		t.Fatalf("extra username blocklist default = %#v, want empty", cfg.Users.UsernameBlocklistExtra)
+	}
+	if len(cfg.Users.Registration.AllowedDomains) != 0 || len(cfg.Users.Registration.BlockedDomains) != 0 {
+		t.Fatalf("registration domain defaults = allowed %#v, blocked %#v; want empty lists", cfg.Users.Registration.AllowedDomains, cfg.Users.Registration.BlockedDomains)
+	}
 }
 
 func TestInfrastructureNotificationDefaults(t *testing.T) {
@@ -422,8 +428,15 @@ server:
   mode: production
 user:
   enabled: true
+  username_blocklist_extra:
+    - custom-name
+    - project-test
   registration:
     mode: open
+    allowed_domains:
+      - example.com
+    blocked_domains:
+      - blocked.example
 `
 	if err := os.WriteFile(path, []byte(yamlContent), 0644); err != nil {
 		t.Fatalf("failed to write test config: %v", err)
@@ -440,6 +453,37 @@ user:
 	}
 	if cfg.Users.Registration.Mode != "open" {
 		t.Errorf("LoadConfig() registration mode = %q, want open", cfg.Users.Registration.Mode)
+	}
+	if len(cfg.Users.UsernameBlocklistExtra) != 2 || cfg.Users.UsernameBlocklistExtra[0] != "custom-name" || cfg.Users.UsernameBlocklistExtra[1] != "project-test" {
+		t.Errorf("LoadConfig() username blocklist extras = %#v", cfg.Users.UsernameBlocklistExtra)
+	}
+	if len(cfg.Users.Registration.AllowedDomains) != 1 || cfg.Users.Registration.AllowedDomains[0] != "example.com" || len(cfg.Users.Registration.BlockedDomains) != 1 || cfg.Users.Registration.BlockedDomains[0] != "blocked.example" {
+		t.Errorf("LoadConfig() registration domains = allowed %#v, blocked %#v", cfg.Users.Registration.AllowedDomains, cfg.Users.Registration.BlockedDomains)
+	}
+}
+
+func TestRegistrationEmailDomainAllowed(t *testing.T) {
+	cases := []struct {
+		name    string
+		allowed []string
+		blocked []string
+		email   string
+		want    bool
+	}{
+		{name: "empty lists allow any valid domain", email: "user@example.com", want: true},
+		{name: "allowed domains are case insensitive", allowed: []string{"EXAMPLE.COM"}, email: "user@example.com", want: true},
+		{name: "allowed list rejects other domains", allowed: []string{"example.com"}, email: "user@other.com", want: false},
+		{name: "blocked list rejects matching domain", blocked: []string{"EXAMPLE.COM"}, email: "user@example.com", want: false},
+		{name: "blocked domain takes precedence", allowed: []string{"example.com"}, blocked: []string{"example.com"}, email: "user@example.com", want: false},
+		{name: "subdomains do not match exact entries", allowed: []string{"example.com"}, email: "user@sub.example.com", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withGlobalConfig(t, &AppConfig{Users: UsersConfig{Registration: RegistrationConfig{AllowedDomains: tc.allowed, BlockedDomains: tc.blocked}}})
+			if got := IsRegistrationEmailDomainAllowed(tc.email); got != tc.want {
+				t.Errorf("IsRegistrationEmailDomainAllowed(%q) = %v, want %v", tc.email, got, tc.want)
+			}
+		})
 	}
 }
 
