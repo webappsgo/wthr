@@ -23,6 +23,7 @@ import (
 	"github.com/go-acme/lego/v4/registration"
 
 	"github.com/webappsgo/wthr/src/ssl"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 // ChallengeCertSink receives the certificate a TLS-ALPN-01 validation handshake must be
@@ -309,6 +310,14 @@ func (s *LetsEncryptService) SetupChallenges(challengeType string) error {
 
 // ObtainCertificate obtains a new certificate
 func (s *LetsEncryptService) ObtainCertificate(domain string, altNames []string, challengeType string) (*certificate.Resource, error) {
+	if !util.IsValidSSLHost(domain) {
+		return nil, fmt.Errorf("certificate domain is invalid")
+	}
+	for _, altName := range altNames {
+		if !util.IsValidSSLHost(altName) {
+			return nil, fmt.Errorf("certificate alternate domain is invalid")
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -344,6 +353,9 @@ func (s *LetsEncryptService) ObtainCertificate(domain string, altNames []string,
 
 // RenewCertificate renews an existing certificate
 func (s *LetsEncryptService) RenewCertificate(domain string, challengeType string) (*certificate.Resource, error) {
+	if !util.IsValidSSLHost(domain) {
+		return nil, fmt.Errorf("certificate domain is invalid")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.renewalTransport != nil {

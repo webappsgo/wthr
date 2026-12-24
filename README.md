@@ -2,7 +2,7 @@
 
 [![Build](https://github.com/webappsgo/wthr/actions/workflows/ci.yml/badge.svg)](https://github.com/webappsgo/wthr/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/webappsgo/wthr)](https://github.com/webappsgo/wthr/releases)
-[![Documentation](https://readthedocs.org/projects/webappsgo-wthr/badge/?version=latest)](https://webappsgo-wthr.readthedocs.io)
+[![Docs](https://img.shields.io/badge/docs-repository-blue)](https://github.com/webappsgo/wthr/tree/main/docs)
 [![License](https://img.shields.io/github/license/webappsgo/wthr)](LICENSE.md)
 
 ## About
@@ -32,7 +32,7 @@ https://wthr.top
 - Production grade with always-on, configurable rate limiting, caching, and health checks
 - Cluster administration for node enrollment, status, shared settings, and removal
 - Tor hidden service (enabled by default when the Tor binary is found; can be disabled by the operator)
-- I2P eepsite support (opt-in, admin-configurable)
+- I2P eepsite support with a container-aware default, a managed i2pd router or an external SAM bridge
 - User accounts with saved locations and alert subscriptions (password auth, optional TOTP/passkey 2FA)
 - Guest and per-user theme/language preferences (`/server/preferences`)
 - Eight languages: English, Spanish, French, German, Italian, Arabic (right-to-left), Chinese, Japanese; see [Translating](docs/translating.md)
@@ -292,7 +292,7 @@ curl -q -LSsf https://YOUR_SERVER/api/v1/moon
 
 ### Support
 
-- Documentation: https://webappsgo-wthr.readthedocs.io
+- Documentation: https://github.com/webappsgo/wthr/tree/main/docs
 - Issues: https://github.com/webappsgo/wthr/issues
 
 ## Development

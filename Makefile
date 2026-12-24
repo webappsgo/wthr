@@ -16,7 +16,7 @@ COMMIT_ID := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "N/A")
 #   2. Environment variable: OFFICIAL_SITE=<url>
 #   3. Empty (self-hosted projects - users must use --server flag)
 # NEVER infer from project name, domain, or any other source
-OFFICIAL_SITE := $(shell [ -f site.txt ] && cat site.txt || echo "$${OFFICIAL_SITE:-}")
+OFFICIAL_SITE := $(shell [ -f site.txt ] && head -n 1 site.txt || echo "$${OFFICIAL_SITE:-}")
 
 # Linker flags to embed build info
 LDFLAGS := -s -w \
@@ -53,6 +53,10 @@ endif
 # Go caches and outputs stay under the project's stable temporary root.
 GO_CACHE ?= $(PROJECT_TMP_DIR)/go/mod
 GO_BUILD ?= $(PROJECT_TMP_DIR)/go/build
+# Size cap for the project-scoped Go compile cache in megabytes.
+GO_BUILD_MAX_MB ?= 20480
+# Run inside the toolchain container before any build or test work.
+TRIM_GO_BUILD = { [ $$(du -sm $$GOCACHE | cut -f1) -lt $(GO_BUILD_MAX_MB) ] || go clean -cache; }
 BINDIR := $(PROJECT_TMP_DIR)/go/bin
 RELDIR := $(PROJECT_TMP_DIR)/go/release
 
@@ -97,7 +101,7 @@ build: clean
 	@umask 077; mkdir -p $(BINDIR) $(GO_CACHE) $(GO_BUILD)
 	@echo "Building debug binaries, version $(VERSION)..."
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" casjaysdev/go:latest sh -c ' \
-		umask 077; set -e; go mod tidy; go mod download; mkdir -p "$$PROJECT_TMP_DIR/runs"; API_RUN=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); cleanup_api() { if [ -n "$$API_RUN" ] && [ -d "$$API_RUN" ]; then rm -r -- "$$API_RUN"; fi; }; trap cleanup_api EXIT; mkdir "$$API_RUN/generated-api"; go run ./src/swagger/generate --output-dir "$$API_RUN/generated-api"; cmp src/swagger/openapi.json "$$API_RUN/generated-api/openapi.json"; cmp src/graphql/schema.graphql "$$API_RUN/generated-api/schema.graphql"; \
+		umask 077; set -e; $(TRIM_GO_BUILD); go mod tidy; go mod download; mkdir -p "$$PROJECT_TMP_DIR/runs"; API_RUN=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); cleanup_api() { if [ -n "$$API_RUN" ] && [ -d "$$API_RUN" ]; then rm -r -- "$$API_RUN"; fi; }; trap cleanup_api EXIT; mkdir "$$API_RUN/generated-api"; go run ./src/swagger/generate --output-dir "$$API_RUN/generated-api"; cmp src/swagger/openapi.json "$$API_RUN/generated-api/openapi.json"; cmp src/graphql/schema.graphql "$$API_RUN/generated-api/schema.graphql"; \
 		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME) ./src; \
 		if [ -d src/client ]; then GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-cli ./src/client; fi; \
 		for platform in $(PLATFORMS); do \
@@ -118,7 +122,7 @@ release:
 	@find $(RELDIR) -mindepth 1 -maxdepth 1 -exec rm -r -- {} +
 	@echo "Building production binaries, version $(VERSION)..."
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" casjaysdev/go:latest sh -c ' \
-		umask 077; set -e; go mod tidy; go mod download; mkdir -p "$$PROJECT_TMP_DIR/runs"; API_RUN=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); cleanup_api() { if [ -n "$$API_RUN" ] && [ -d "$$API_RUN" ]; then rm -r -- "$$API_RUN"; fi; }; trap cleanup_api EXIT; mkdir "$$API_RUN/generated-api"; go run ./src/swagger/generate --output-dir "$$API_RUN/generated-api"; cmp src/swagger/openapi.json "$$API_RUN/generated-api/openapi.json"; cmp src/graphql/schema.graphql "$$API_RUN/generated-api/schema.graphql"; \
+		umask 077; set -e; $(TRIM_GO_BUILD); go mod tidy; go mod download; mkdir -p "$$PROJECT_TMP_DIR/runs"; API_RUN=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); cleanup_api() { if [ -n "$$API_RUN" ] && [ -d "$$API_RUN" ]; then rm -r -- "$$API_RUN"; fi; }; trap cleanup_api EXIT; mkdir "$$API_RUN/generated-api"; go run ./src/swagger/generate --output-dir "$$API_RUN/generated-api"; cmp src/swagger/openapi.json "$$API_RUN/generated-api/openapi.json"; cmp src/graphql/schema.graphql "$$API_RUN/generated-api/schema.graphql"; \
 		for platform in $(PLATFORMS); do \
 			OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; \
 			if [ "$$OS" = "windows" ]; then EXT=".exe"; fi; \
@@ -174,6 +178,7 @@ test:
 	trap 'docker network rm "$$NETWORK" >/dev/null 2>&1 || true' EXIT INT TERM; \
 	$(GO_DOCKER_RUN) --network "$$NETWORK" casjaysdev/go:latest sh -c ' \
 		umask 077; set -e; \
+		$(TRIM_GO_BUILD); \
 		mkdir -p "$$PROJECT_TMP_DIR/runs"; \
 		COVDIR=; \
 		cleanup() { if [ -n "$$COVDIR" ] && [ -d "$$COVDIR" ]; then rm -r -- "$$COVDIR"; fi; }; \

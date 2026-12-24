@@ -4,6 +4,8 @@ import (
 	"flag"
 	"fmt"
 	"net/url"
+
+	"github.com/webappsgo/wthr/src/common/urlutil"
 )
 
 // handleCurrentCommand handles the current weather command
@@ -59,7 +61,7 @@ func handleForecastCommand(config *CLIConfig, args []string) error {
 	if path == "" {
 		return NewUsageError("must specify --lat/--lon, --zip, or --location (or configure a default location)")
 	}
-	path += fmt.Sprintf("&days=%d", *days)
+	path = withQueryParameter(path, "days", fmt.Sprint(*days))
 
 	// Make API request
 	client := NewHTTPClient(config)
@@ -119,9 +121,9 @@ func handleMoonCommand(config *CLIConfig, args []string) error {
 
 	// Build query parameters
 	apiPath := config.GetAPIPath()
-	path := fmt.Sprintf("%s/weather/moon", apiPath)
+	path := urlutil.BuildAPIURL("", apiPath+"/weather/moon", nil, nil)
 	if *date != "" {
-		path = fmt.Sprintf("%s?date=%s", path, *date)
+		path = withQueryParameter(path, "date", *date)
 	}
 
 	// Make API request
@@ -162,7 +164,7 @@ func handleHistoryCommand(config *CLIConfig, args []string) error {
 	if path == "" {
 		return NewUsageError("must specify --lat/--lon, --zip, or --location (or configure a default location)")
 	}
-	path += fmt.Sprintf("&date=%s", url.QueryEscape(*date))
+	path = withQueryParameter(path, "date", *date)
 
 	// Make API request
 	client := NewHTTPClient(config)
@@ -181,19 +183,31 @@ func handleHistoryCommand(config *CLIConfig, args []string) error {
 // buildWeatherPath builds a URL path with proper URL encoding
 // Priority: lat/lon > zip > location > city_id (from env) > location (from config/env)
 func buildWeatherPath(apiPath, endpoint string, lat, lon float64, zip, location string, config *CLIConfig) string {
+	query := make(map[string]string)
 	if lat != 0 && lon != 0 {
-		return fmt.Sprintf("%s%s?lat=%f&lon=%f", apiPath, endpoint, lat, lon)
+		query["lat"], query["lon"] = fmt.Sprintf("%f", lat), fmt.Sprintf("%f", lon)
+	} else if zip != "" {
+		query["zip"] = zip
+	} else if location != "" {
+		query["location"] = location
+	} else if configured := config.GetDefaultLocation(); configured != "" {
+		query["location"] = configured
+	} else {
+		return ""
 	}
-	if zip != "" {
-		return fmt.Sprintf("%s%s?zip=%s", apiPath, endpoint, url.QueryEscape(zip))
-	}
-	if location != "" {
-		return fmt.Sprintf("%s%s?location=%s", apiPath, endpoint, url.QueryEscape(location))
-	}
+	return urlutil.BuildAPIURL("", apiPath+endpoint, nil, query)
+}
 
-	if location := config.GetDefaultLocation(); location != "" {
-		return fmt.Sprintf("%s%s?location=%s", apiPath, endpoint, url.QueryEscape(location))
+func withQueryParameter(rawPath, key, value string) string {
+	parsed, err := url.Parse(rawPath)
+	if err != nil {
+		return ""
 	}
-
-	return ""
+	query := parsed.Query()
+	query.Set(key, value)
+	params := make(map[string]string, len(query))
+	for name := range query {
+		params[name] = query.Get(name)
+	}
+	return urlutil.BuildAPIURL("", parsed.Path, nil, params)
 }

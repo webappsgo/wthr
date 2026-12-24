@@ -19,6 +19,8 @@
 - Set `CGO_ENABLED=0` and `GOFLAGS=-buildvcs=false`; pass project-scoped Go caches and binary output paths into the toolchain container.
 - Keep `test` within its specified Phase 1 gate; CI, release publication, and provider workflows stay outside Makefile targets.
 - Keep `.ci-tmp/` out of the checkout and container build context; use the prescribed external project temp directories for all generated output.
+- Read only the first line of `site.txt` for `OFFICIAL_SITE`; fall back to the environment variable only when the file is absent.
+- Before build, release, and test work, clear the Go compile cache when it is at or above the 20 GB (`20480 MB`) cap.
 - Collect Go coverage through `-test.gocoverdir` and `go tool covdata textfmt` under an exact project-scoped run directory; never use `-coverprofile` or leave coverage in the checkout.
 
 ## KEY DECISIONS

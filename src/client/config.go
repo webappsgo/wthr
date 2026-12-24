@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/webappsgo/wthr/src/common/display"
+	"github.com/webappsgo/wthr/src/common/urlutil"
 	appconfig "github.com/webappsgo/wthr/src/config"
 	"gopkg.in/yaml.v3"
 )
@@ -128,7 +129,7 @@ func (c *CLIConfig) GetAPIPath() string {
 	if version == "" {
 		version = "v1"
 	}
-	return "/api/" + version
+	return urlutil.BuildAPIURL("", "/api/{api_version}", map[string]string{"api_version": version}, nil)
 }
 
 // GetPrimaryServer returns the primary server URL

@@ -247,6 +247,9 @@ func (sm *SSLManager) Reload() error {
 // {ssl_dir}/local/{fqdn}/ (cert.pem and key.pem) and serves it. The user owns that
 // directory, so the app never renews it; an expired one is regenerated at startup.
 func (sm *SSLManager) GenerateSelfSignedCert(fqdn string) error {
+	if isOverlayHost(fqdn) {
+		return fmt.Errorf("overlay hosts do not use TLS certificates")
+	}
 	dir := LocalCertDir(sm.sslDir, fqdn)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("failed to create certs directory: %w", err)
@@ -278,6 +281,9 @@ func (sm *SSLManager) GenerateSelfSignedCert(fqdn string) error {
 // GenerateTemporarySelfSignedCert installs an in-memory certificate while ACME obtains the
 // first managed certificate. It writes no local certificate that could outlive the ACME setting.
 func (sm *SSLManager) GenerateTemporarySelfSignedCert(fqdn string) error {
+	if isOverlayHost(fqdn) {
+		return fmt.Errorf("overlay hosts do not use TLS certificates")
+	}
 	certPEM, keyPEM, err := generateSelfSignedPEM(fqdn)
 	if err != nil {
 		return err
@@ -293,6 +299,11 @@ func (sm *SSLManager) GenerateTemporarySelfSignedCert(fqdn string) error {
 	pair.Leaf = leaf
 	sm.install(&pair, leaf, CertLocation{Owner: CertOwnerTemporary}, fqdn)
 	return nil
+}
+
+func isOverlayHost(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	return strings.HasSuffix(host, ".onion") || strings.HasSuffix(host, ".i2p") || strings.HasSuffix(host, ".exit")
 }
 
 func generateSelfSignedPEM(fqdn string) ([]byte, []byte, error) {

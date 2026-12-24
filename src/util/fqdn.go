@@ -98,6 +98,22 @@ func IsValidHost(host string, devMode bool, projectName string) bool {
 	return len(etldPlusOne) > 0
 }
 
+// IsValidSSLHost accepts public production hosts but never overlay addresses.
+func IsValidSSLHost(host string) bool {
+	if host == "" || strings.TrimSpace(host) != host || strings.ContainsAny(host, ":/?#@\\[]") {
+		return false
+	}
+	lower := strings.ToLower(host)
+	lower = strings.TrimPrefix(lower, "*.")
+	if strings.Contains(lower, "*") {
+		return false
+	}
+	if strings.HasSuffix(lower, ".onion") || strings.HasSuffix(lower, ".i2p") || strings.HasSuffix(lower, ".exit") {
+		return false
+	}
+	return IsValidHost(lower, false, "")
+}
+
 // ValidateFQDN validates a domain (backward compatibility wrapper)
 // Defaults to production mode with no project name
 func ValidateFQDN(domain string) bool {

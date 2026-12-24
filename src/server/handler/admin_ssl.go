@@ -269,6 +269,16 @@ func (h *SSLHandler) ObtainCertificate(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	domains := append([]string{request.Domain}, request.AltNames...)
+	if !validSSLDomains(domains) {
+		log.Printf("WARNING: Let's Encrypt request skipped for an invalid certificate domain")
+		if wantsFormSubmission(r) {
+			h.refuseForm(w, r, http.StatusUnprocessableEntity, "errors.admin.ssl.invalid_domain")
+			return
+		}
+		RespondError(w, r, http.StatusUnprocessableEntity, ErrInvalidInput, Translate(r, "errors.admin.ssl.invalid_domain"))
+		return
+	}
 	if err := saveLetsEncryptSettings(request.Email, request.ChallengeType, request.Staging); err != nil {
 		log.Printf("ERROR: %s", sslSystemMessage("log.ssl.settings_save_failed"))
 		if wantsFormSubmission(r) {
@@ -494,7 +504,6 @@ func (h *SSLHandler) RevokeCertificate(w http.ResponseWriter, r *http.Request) {
 	} else if !DecodeAndValidate(w, r, &request) {
 		return
 	}
-
 	// Check if Let's Encrypt service is initialized
 	if h.leService == nil {
 		if err := h.initConfiguredLetsEncrypt(); err != nil {
@@ -550,6 +559,16 @@ func (h *SSLHandler) StartAutoRenewal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if !DecodeAndValidate(w, r, &request) {
+		return
+	}
+	request.Domains = normalizeSSLDomains(request.Domains)
+	if len(request.Domains) == 0 || !validSSLDomains(request.Domains) {
+		log.Printf("WARNING: Let's Encrypt auto-renewal skipped for an invalid certificate domain")
+		if wantsFormSubmission(r) {
+			h.refuseForm(w, r, http.StatusUnprocessableEntity, "errors.admin.ssl.invalid_domain")
+			return
+		}
+		RespondError(w, r, http.StatusUnprocessableEntity, ErrInvalidInput, Translate(r, "errors.admin.ssl.invalid_domain"))
 		return
 	}
 

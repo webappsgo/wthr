@@ -2,13 +2,16 @@
 
 package display
 
-import "os"
+import (
+	"os"
+	"strings"
+)
 
 // detectPlatformDisplay detects the display on Windows.
 // Windows always has a display except when running as a service (session 0).
 func (e *DisplayEnv) detectPlatformDisplay() {
 	// Remote Desktop sessions have a display.
-	if sessionName := os.Getenv("SESSIONNAME"); sessionName != "" && sessionName != "Console" {
+	if strings.HasPrefix(os.Getenv("SESSIONNAME"), "RDP-Tcp") {
 		e.HasDisplay = true
 		e.DisplayType = "windows-rdp"
 		return

@@ -23,6 +23,8 @@
 - Keep workflow artifacts in provider-required ephemeral staging only; Jenkins staging is run-scoped and removed by workspace cleanup.
 - Enforce the same minimum 60% Go unit-test coverage on every provider; endpoint and admin-route coverage is a separate 100% integration-test requirement.
 - Expand release names, descriptions, links, and artifact paths before publishing; generate checksums/SBOM/provenance from the verified staged asset set.
+- Mirror standard, devel, and AIO Docker tags when `DOCKER_USERNAME` is set, using `DOCKER_TOKEN` and optional `DOCKER_REGISTRY`/`DOCKER_ORG`; Jenkins uses a Secret Text credential named `DOCKER_TOKEN`.
+- Set OCI documentation labels and manifest annotations from optional `DOCS_URL`, defaulting to the provider-appropriate repository `docs/` tree URL.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

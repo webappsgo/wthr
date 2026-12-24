@@ -112,7 +112,7 @@ each configuration load.
 | `PID_FILE` | PID file path; `--pid` takes precedence |
 | `TZ` | Server timezone; default `America/New_York` |
 | `NO_COLOR` | Disables ANSI color when non-empty |
-| `TERM` | `TERM=dumb` selects plain output and disables emoji |
+| `TERM` | `TERM=dumb` disables configured ANSI color and all emoji; `--color=on` may restore ANSI color only when `NO_COLOR` is unset and stdout is a TTY |
 
 For URL host resolution, trusted reverse-proxy headers and a valid request host
 come first, followed by `DOMAIN`, `os.Hostname()`, `HOSTNAME`, and a global IP.
@@ -1183,8 +1183,10 @@ output:
 Terminal output preferences are read from `server.yml` or a drop-in. `output.color`
 defaults to `auto`; `output.emoji` is automatic when unset. The matching
 `WTHR_OUTPUT_COLOR` and `WTHR_OUTPUT_EMOJI` variables apply at startup. A
-non-empty `NO_COLOR`, non-TTY stdout, and `TERM=dumb` keep output plain according
-to the terminal rules in AI.md PART 8.
+non-empty `NO_COLOR` disables ANSI color and emoji with no override. Non-TTY
+stdout also disables both. `TERM=dumb` disables configured color and all emoji;
+`--color=on` restores ANSI color only when `NO_COLOR` is unset and stdout is a
+TTY. Bold, underline, and italic text may remain under `NO_COLOR`.
 
 ### Request limits
 

@@ -29,6 +29,7 @@
 - Run both required phases for full alignment: the `make test` toolchain gate and the route-complete binary/browser tiers required by the current task; exercise every project endpoint and admin route.
 - Keep `tests/run_tests.sh` as the Docker-only basic tier; the Incus, VM, and Chromium E2E suites are separate tiers with isolated networks and exact cleanup.
 - Keep browser E2E deterministic and offline: seed fresh fixtures, stub external dependencies, start one server per suite, and retain failure artifacts only in the exact project-scoped run directory.
+- Build docs locally even without a configured host; use a responding Read the Docs URL, then GitHub Pages, then the public repository `docs/` URL for badges and links, and report `docs host not configured` as an owner follow-up when no hosted docs URL answers.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

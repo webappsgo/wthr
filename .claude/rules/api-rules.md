@@ -20,6 +20,7 @@
 - Pair user-facing pages and APIs; machine-only and privileged exceptions follow PART 1/PART 14.
 - Implement Let's Encrypt HTTP-01, TLS-ALPN-01, and DNS-01 through the prescribed listeners/provider flow; validate TLS.
 - Keep API schemas, GraphQL, Swagger, docs, examples, and routes in IDEA.md synchronized.
+- Construct API paths through `src/common/urlutil.BuildAPIURL`; interpolate and encode every path placeholder, including the configured `server.api_version`, and encode query values through the same helper.
 - Give operations unique IDs and explicit request/response/error contracts; disabled conditional routes are absent from both mounting and served schemas.
 - Preserve method, path, auth class, media type, status, and required cache/security headers across route metadata and handlers.
 - Derive CORS preflight methods from the methods registered for that exact path plus `OPTIONS`; `HEAD` follows registered `GET`, and unmatched paths return `404` without CORS headers.
@@ -27,6 +28,7 @@
 - Rate-limit both passkey route pairs, require CSRF on browser routes only, and verify the same single-use challenge in both transports.
 - Apply the route's typed response allow-list recursively at the API output boundary; preserve only declared response fields and fail closed on malformed JSON.
 - Implement the log settings, export, Fail2ban generation and format-test contracts, including their validation, filter, size, cache, and audit requirements; generation must never modify Fail2ban or firewall state.
+- Never obtain or generate public or self-signed certificates for `.onion`, `.i2p`, or `.exit` overlay hosts.
 - Log CSP reports as `security.csp_violation` and other sanitized browser reports as `security.browser_report` in the report scope's configured log; never log a raw request body.
 - Validate `Sec-Fetch-Dest` on frontend documents and reject framed requests only when the effective CSP forbids framing; absent browser headers pass through.
 

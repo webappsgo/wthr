@@ -144,8 +144,10 @@ wthr --status
 wthr-cli --help
 ```
 
-The CLI honors the project color/plain-output rules, including `NO_COLOR` and
-`TERM=dumb`. Inaccessible or non-interactive terminals use plain CLI mode. Every
+The CLI honors the project color/plain-output rules. A non-empty `NO_COLOR` and
+non-TTY stdout disable ANSI color and emoji. `TERM=dumb` disables configured
+color and emoji; `--color=on` can restore ANSI color when `NO_COLOR` is unset and
+stdout is a TTY. Inaccessible or non-interactive terminals use plain CLI mode. Every
 TUI action has a corresponding command for screen-reader use. Shell completion
 scripts are built in for bash, zsh, fish, powershell, and pwsh; `--shell init`
 prints the appropriate initialization command.
@@ -184,8 +186,10 @@ saves it to `auth.token` in the active `cli.yml` with mode `0600`. It reports
 the save location once and sends the token on later requests. Explicit tokens
 from `--token`, `--token-file`, or `WTHR_TOKEN` are never replaced.
 `WTHR_OUTPUT_COLOR` accepts `auto` or a boolean value; `WTHR_OUTPUT_EMOJI`
-accepts a boolean. A non-empty `NO_COLOR`, non-TTY stdout, and `TERM=dumb`
-follow the shared output gates; preferences cannot override those gates.
+accepts a boolean. A non-empty `NO_COLOR` always disables color and emoji, and
+non-TTY stdout always disables both. `TERM=dumb` disables configured color and
+emoji, while `--color=on` restores ANSI color only on a TTY without `NO_COLOR`.
+Output preferences cannot override these gates.
 
 Client update behavior can also be set in `cli.yml`:
 

@@ -48,6 +48,34 @@ func TestIsValidHost(t *testing.T) {
 	}
 }
 
+func TestIsValidSSLHost(t *testing.T) {
+	tests := []struct {
+		name string
+		host string
+		want bool
+	}{
+		{name: "public host", host: "weather.example.com", want: true},
+		{name: "public wildcard", host: "*.weather.example.com", want: true},
+		{name: "URL is not a certificate hostname", host: "https://weather.example.com", want: false},
+		{name: "port is not a certificate hostname", host: "weather.example.com:443", want: false},
+		{name: "path is not a certificate hostname", host: "weather.example.com/path", want: false},
+		{name: "surrounding whitespace is rejected", host: " weather.example.com ", want: false},
+		{name: "development host", host: "weather.test", want: false},
+		{name: "onion host", host: "weather.onion", want: false},
+		{name: "onion URL", host: "https://weather.onion:443", want: false},
+		{name: "i2p host", host: "weather.b32.i2p", want: false},
+		{name: "exit host", host: "weather.exit", want: false},
+		{name: "wildcard overlay host", host: "*.weather.i2p", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := IsValidSSLHost(test.host); got != test.want {
+				t.Fatalf("IsValidSSLHost(%q) = %t, want %t", test.host, got, test.want)
+			}
+		})
+	}
+}
+
 // TestValidateFQDN verifies the backward-compatibility wrapper always uses
 // production mode with no project name.
 func TestValidateFQDN(t *testing.T) {

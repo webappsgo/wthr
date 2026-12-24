@@ -32,6 +32,8 @@
 - Resolve WebAuthn RP ID and origin from the resolved URL; when it resolves to an IP address, explain that passkeys need a hostname and keep TOTP available.
 - Validate present `Sec-Fetch-Dest` values for frontend documents against the effective CSP `frame-ancestors`; absent headers remain a supported-browser fallback.
 - The language selector exists only on `/server/preferences`; supported locales come from the single checked registry and enabled-language list, with no duplicate hardcoded locale lists.
+- Link the admin footer Docs entry to the canonical documentation URL: Read the Docs, then GitHub Pages, then the accessible repository `docs/` tree; omit it only when none answers without login.
+- Include the same canonical Docs link in the public footer, including projects without an admin UI.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

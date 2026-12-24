@@ -42,6 +42,23 @@ func TestAdminHeaderShowsCurrentUsernameWithoutOpeningProfileMenu(t *testing.T) 
 	}
 }
 
+func TestDocumentationLinksUseRepositoryFallback(t *testing.T) {
+	root := server.GetTemplatesFS()
+	for _, name := range []string{
+		"template/page/api_docs.tmpl",
+		"template/partial/footer.tmpl",
+		"template/partial/admin/footer.tmpl",
+	} {
+		source, err := fs.ReadFile(root, name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if !strings.Contains(string(source), "https://github.com/webappsgo/wthr/tree/main/docs") {
+			t.Errorf("%s does not link to the accessible repository documentation", name)
+		}
+	}
+}
+
 func TestAdminDashboardUsesSharedResponsivePanelGrid(t *testing.T) {
 	root := server.GetTemplatesFS()
 	dashboard, err := fs.ReadFile(root, "template/admin/admin.tmpl")

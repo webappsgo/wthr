@@ -31,6 +31,9 @@
 - The Fail2ban settings and download APIs only generate text; never install, edit, reload or configure Fail2ban or the firewall.
 - Degrade optional features safely and expose only public-safe health information.
 - Include Tor and I2P support as specified; runtime enablement and provider absence follow their separate rules.
+- For I2P SAM, keep `SESSION CREATE` on the control socket and `STREAM FORWARD ... SILENT=true` on a second socket; keep both open for the eepsite lifetime.
+- Drive both I2P provider models through SAM. Model A starts an app-owned i2pd with only its private SAM bridge enabled and empty `tunnels.conf`/`tunnels.d`; the app owns the destination key and forwarding session.
+- Build API URLs through `src/common/urlutil.BuildAPIURL`; encode every path parameter, including the configured `server.api_version`, and all query values.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

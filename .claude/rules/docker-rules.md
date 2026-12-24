@@ -21,6 +21,8 @@
 - Exclude `.ci-tmp/` from container build contexts; never create it as a CI staging directory.
 - Keep raw TCP/UDP services on their standard ports outside HTTP proxies and HTTP middleware.
 - Run builds and tests in named, resource-limited, bounded containers with the required cache mounts and an isolated test network; remove task-created containers and networks afterward.
+- When `DOCKER_USERNAME` is configured, mirror each standard, devel, and AIO image to the optional third-party registry using `DOCKER_TOKEN`; keep GHCR publication independent.
+- Set `org.opencontainers.image.documentation` on the image and manifest to `DOCS_URL` when configured, otherwise the current provider's repository `docs/` tree URL; never use the repository root.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

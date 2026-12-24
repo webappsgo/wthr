@@ -36,6 +36,28 @@ func TestParseMethodedRouteTablesUsesHeadersAndConditionalRows(t *testing.T) {
 	}
 }
 
+func TestParseMethodedRouteTablesPairsMultiplePathsAndMethods(t *testing.T) {
+	input := "| Path | Methods | Purpose |\n|---|---|---|\n" +
+		"| `{base}/tasks/claim`, `{base}/tasks/{id}[/logs]` | POST, PATCH | Claim, update and log tasks |\n"
+	routes, err := parseMethodedRouteTables("AI.md", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"POST {base}/tasks/claim",
+		"PATCH {base}/tasks/{id}",
+		"PATCH {base}/tasks/{id}/logs",
+	}
+	if len(routes) != len(want) {
+		t.Fatalf("routes = %#v, want %v", routes, want)
+	}
+	for index, route := range routes {
+		if got := route.Method + " " + route.Path; got != want[index] {
+			t.Errorf("route %d = %q, want %q", index, got, want[index])
+		}
+	}
+}
+
 func TestParseMethodedRouteTablesKeepsPipesInsideCodeSpans(t *testing.T) {
 	input := "| Method | Path | Purpose |\n|---|---|---|\n| GET | `/api/example` | `value | null` response |\n"
 	routes, err := parseMethodedRouteTables("AI.md", input)

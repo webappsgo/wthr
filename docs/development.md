@@ -39,7 +39,7 @@ src/
 ├── svcmgr/         # OS service installation and control
 └── util/           # Shared utilities
 docker/             # Container definitions and compose files
-docs/               # MkDocs/ReadTheDocs source only
+docs/               # MkDocs source for Read the Docs and GitHub Pages
 scripts/            # Project scripts
 tests/              # Test runners and test support
 ```
@@ -58,6 +58,18 @@ make clean
 `make docker` builds the image locally. CI publishes release images.
 
 CI creates published releases and container images from the configured version tags. Local Makefile targets only build artifacts; they never create or push tags or publish releases.
+
+GitHub Actions and Jenkins can mirror each published container tag to another
+registry. Set `DOCKER_USERNAME` to enable mirroring. GitHub Actions also needs
+the `DOCKER_TOKEN` secret; its `DOCKER_REGISTRY` and `DOCKER_ORG` values are
+optional and default to Docker Hub and `DOCKER_USERNAME`. In Jenkins, add a
+Secret text credential with the ID `DOCKER_TOKEN`; `DOCKER_REGISTRY` and
+`DOCKER_ORG` are optional environment values with the same defaults. When
+`DOCKER_USERNAME` is unset, the mirror steps are skipped.
+
+Container image documentation labels and manifest annotations use the optional
+`DOCS_URL` CI variable. When it is unset, each provider uses the repository's
+`docs/` tree URL.
 
 ## Tests
 
@@ -117,7 +129,7 @@ Keep changes focused, update the relevant documentation, and run the project tes
 
 ## Documentation
 
-`docs/` contains only MkDocs documentation source. When user-visible behavior, API routes, configuration, CLI flags, or integrations change, update the corresponding pages and README in the same change. `IDEA.md` describes product behavior; `AI.md` is the read-only implementation specification.
+`docs/` contains only MkDocs documentation source. When user-visible behavior, API routes, configuration, CLI flags, or integrations change, update the corresponding pages and README in the same change. The canonical documentation URL is the responding Read the Docs host, then responding GitHub Pages, then the public repository's `docs/` directory. `IDEA.md` describes product behavior; `AI.md` is the read-only implementation specification.
 
 Build or preview the documentation in an isolated documentation environment with the dependencies from `docs/requirements.txt` and `mkdocs.yml`.
 

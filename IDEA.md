@@ -369,9 +369,11 @@ All external API responses are validated before use. Network calls have 30-secon
 
 5. **Tor hidden service** — auto-enabled when `tor` binary is found. The .onion address is shown in admin panel. This is a privacy feature, not a security exception.
 
-6. **SAML assertion parser** — login responses are validated by the maintained [`github.com/supatype/saml`](https://github.com/supatype/saml) fork at v0.7.0. The fork binds assertion identity and attribute fields to the SAML namespace and addresses Go advisory GO-2026-6909. The existing `crewjam/saml` dependency remains for SP metadata and SLO operations; its vulnerable response parser is not called. `govulncheck` verifies the reachable call graph.
+6. **I2P eepsite** — the service is enabled by default in application containers and disabled elsewhere. It uses an app-managed i2pd router when available or an operator-configured external SAM bridge, while keeping its destination identity stable across restarts. The address is public only when the operator enables exposure.
 
-7. **Browser data clearing** — logout, session revocation, account deletion requests, and cookie-consent withdrawal clear browser cache and storage by default. Each action has its own administrator switch; disabling it does not disable the account action, cookie expiry, or audit record.
+7. **SAML assertion parser** — login responses are validated by the maintained [`github.com/supatype/saml`](https://github.com/supatype/saml) fork at v0.7.0. The fork binds assertion identity and attribute fields to the SAML namespace and addresses Go advisory GO-2026-6909. The existing `crewjam/saml` dependency remains for SP metadata and SLO operations; its vulnerable response parser is not called. `govulncheck` verifies the reachable call graph.
+
+8. **Browser data clearing** — logout, session revocation, account deletion requests, and cookie-consent withdrawal clear browser cache and storage by default. Each action has its own administrator switch; disabling it does not disable the account action, cookie expiry, or audit record.
 
 ### Weather data rules
 

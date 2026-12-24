@@ -26,6 +26,8 @@
         <span>•</span>
         <a href="{{path "/server/docs/swagger"}}">{{t .lang "footer.api"}}</a>
         <span>•</span>
+        <a href="https://github.com/webappsgo/wthr/tree/main/docs" target="_blank" rel="noopener">{{t .lang "api.docs_project"}}</a>
+        <span>•</span>
         <a href="{{path "/server/preferences"}}">{{t .lang "footer.preferences"}}</a>
         <span>•</span>
         <a href="{{path "/server/preferences#language"}}" lang="{{.lang}}">{{range .available_languages}}{{if eq .Code $.lang}}{{.NativeName}}{{end}}{{end}}</a>

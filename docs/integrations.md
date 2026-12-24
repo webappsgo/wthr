@@ -344,6 +344,24 @@ address. Set `tor.enabled: false` to stop the hidden service; it does not disabl
 
 ---
 
+## I2P Eepsite
+
+With `i2p.enabled` on, wthr publishes its own `.b32.i2p` eepsite through the
+SAMv3 bridge. The default is enabled inside an application container and
+disabled elsewhere. If `i2pd` is available, wthr starts a private managed
+router; otherwise, set `i2p.sam_address` to use an existing router's SAM
+bridge. The external router keeps its own configuration. wthr creates its SAM
+session and forwards streams to a dedicated loopback HTTP listener.
+
+The destination key is stored under the data directory and reused across
+restarts, so the address stays stable. `i2p.expose: true` publishes the address
+in `/api/autodiscover`, the public footer, the Help page, and the health view.
+With exposure disabled, public pages and discovery responses do not reveal it.
+Set `i2p.enabled: false` to stop the eepsite; clearnet service remains
+available.
+
+---
+
 ## Email / SMTP
 
 wthr can send email notifications for:

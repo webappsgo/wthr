@@ -74,7 +74,7 @@ func routeKeySet(routes []inventoryRoute) map[string]bool {
 	return result
 }
 
-var inventoryPathPattern = regexp.MustCompile(`^` + "`" + `(/([^` + "`" + `]+)?|\{base\}(/[^` + "`" + `]+)?)` + "`" + `$`)
+var inventoryPathPattern = regexp.MustCompile("`(/[^`]*|\\{base\\}(/[^`]+)?)`")
 var inventoryMethodPattern = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE)(([/,](GET|POST|PUT|PATCH|DELETE))*)$`)
 
 type inventoryRoute struct {
@@ -662,9 +662,10 @@ func parseMethodedRouteTables(file, contents string) ([]inventoryRoute, error) {
 			return nil, fmt.Errorf("%s:%d: malformed route table row: expected %d cells, got %d in %q", file, index+1, len(headers), len(cells), trimmed)
 		}
 		pathCell := cells[pathIndex]
-		pathMatch := inventoryPathPattern.FindStringSubmatch(pathCell)
-		if pathMatch == nil {
-			return nil, fmt.Errorf("%s:%d: malformed path cell %q; expected exactly one backticked route path", file, index+1, pathCell)
+		pathMatches := inventoryPathPattern.FindAllStringSubmatch(pathCell, -1)
+		unmatchedPathText := inventoryPathPattern.ReplaceAllString(pathCell, "")
+		if len(pathMatches) == 0 || strings.Trim(unmatchedPathText, " ,\t") != "" {
+			return nil, fmt.Errorf("%s:%d: malformed path cell %q; expected comma-separated backticked route paths", file, index+1, pathCell)
 		}
 		methodCell := "GET"
 		nonPage := false
@@ -678,8 +679,8 @@ func parseMethodedRouteTables(file, contents string) ([]inventoryRoute, error) {
 			}
 			nonPage = strings.Contains(description, "not a page") || strings.Contains(description, "protocol endpoint")
 		}
-		if pathMatch[1] != "" && strings.HasSuffix(pathMatch[1], "/*") && strings.EqualFold(methodCell, "ALL") {
-			row := inventoryRoute{Method: "ALL", Path: pathMatch[1], Condition: condition, Class: routeInventoryClass(pathMatch[1]), Prefix: true, File: file, Line: index + 1, Table: tableID}
+		if len(pathMatches) == 1 && pathMatches[0][1] != "" && strings.HasSuffix(pathMatches[0][1], "/*") && strings.EqualFold(methodCell, "ALL") {
+			row := inventoryRoute{Method: "ALL", Path: pathMatches[0][1], Condition: condition, Class: routeInventoryClass(pathMatches[0][1]), Prefix: true, File: file, Line: index + 1, Table: tableID}
 			if err := addInventoryRoute(seen, &routes, row); err != nil {
 				return nil, err
 			}
@@ -691,58 +692,69 @@ func parseMethodedRouteTables(file, contents string) ([]inventoryRoute, error) {
 		if !inventoryMethodPattern.MatchString(methodCell) {
 			return nil, fmt.Errorf("%s:%d: malformed method cell %q; expected GET, POST, PUT, PATCH, DELETE separated by / or ,", file, index+1, methodCell)
 		}
-		for _, method := range strings.FieldsFunc(methodCell, func(r rune) bool { return r == '/' || r == ',' }) {
-			for _, optionalPath := range expandOptionalPaths(pathMatch[1]) {
-				for _, path := range expandEnumeratedPath(optionalPath, method) {
-					class := routeInventoryClass(path)
-					rowCondition := condition
-					description := strings.ToLower(strings.Join(cells, " "))
-					if strings.Contains(description, "only when") || strings.Contains(description, "when billing is enabled") {
-						rowCondition = strings.Join(cells, " ")
-					}
-					if mountedIndex := inventoryHeaderIndex(headers, "x-mounted-when", "mounted-when"); mountedIndex >= 0 {
-						rowCondition = strings.TrimSpace(cells[mountedIndex])
-					}
-					required := routeInventoryMountedWhen(path)
-					optionalFeature := strings.Contains(strings.ToUpper(condition), "OPTIONAL") && !strings.Contains(strings.ToUpper(condition), "PART 34") || strings.Contains(strings.ToLower(condition), "is declared")
-					if required != "" && (required != "users.enabled" || !optionalFeature) && !strings.Contains(strings.ToUpper(rowCondition), "PART ") {
-						rowCondition = required
-					}
-					if apiInventorySection && class != "internal" {
-						class = "api"
-					}
-					if pageInventorySection {
-						class = "page"
-					}
-					if webRoutesSection {
-						class = routeInventoryClass(path)
-					}
-					pathClass := routeInventoryClass(path)
-					if actionIndex := inventoryHeaderIndex(headers, "page or action"); actionIndex >= 0 {
-						switch strings.ToLower(strings.TrimSpace(cells[actionIndex])) {
-						case "page":
+		methods := strings.FieldsFunc(methodCell, func(r rune) bool { return r == '/' || r == ',' })
+		if len(pathMatches) > 1 && len(methods) > 1 && len(methods) != len(pathMatches) {
+			return nil, fmt.Errorf("%s:%d: method and path counts do not match in route row", file, index+1)
+		}
+		for pathIndex, pathMatch := range pathMatches {
+			path := pathMatch[1]
+			rowMethods := methods
+			if len(pathMatches) > 1 && len(methods) == len(pathMatches) {
+				rowMethods = methods[pathIndex : pathIndex+1]
+			}
+			for _, method := range rowMethods {
+				for _, optionalPath := range expandOptionalPaths(path) {
+					for _, path := range expandEnumeratedPath(optionalPath, method) {
+						class := routeInventoryClass(path)
+						rowCondition := condition
+						description := strings.ToLower(strings.Join(cells, " "))
+						if strings.Contains(description, "only when") || strings.Contains(description, "when billing is enabled") {
+							rowCondition = strings.Join(cells, " ")
+						}
+						if mountedIndex := inventoryHeaderIndex(headers, "x-mounted-when", "mounted-when"); mountedIndex >= 0 {
+							rowCondition = strings.TrimSpace(cells[mountedIndex])
+						}
+						required := routeInventoryMountedWhen(path)
+						optionalFeature := strings.Contains(strings.ToUpper(condition), "OPTIONAL") && !strings.Contains(strings.ToUpper(condition), "PART 34") || strings.Contains(strings.ToLower(condition), "is declared")
+						if required != "" && (required != "users.enabled" || !optionalFeature) && !strings.Contains(strings.ToUpper(rowCondition), "PART ") {
+							rowCondition = required
+						}
+						if apiInventorySection && class != "internal" {
+							class = "api"
+						}
+						if pageInventorySection {
 							class = "page"
-						case "action", "form action":
+						}
+						if webRoutesSection {
+							class = routeInventoryClass(path)
+						}
+						pathClass := routeInventoryClass(path)
+						if actionIndex := inventoryHeaderIndex(headers, "page or action"); actionIndex >= 0 {
+							switch strings.ToLower(strings.TrimSpace(cells[actionIndex])) {
+							case "page":
+								class = "page"
+							case "action", "form action":
+								class = "action"
+							case "download", "static", "static resource":
+								class = "static"
+							}
+						}
+						if strings.Contains(description, "not a page") || strings.Contains(description, "protocol endpoint") || strings.Contains(description, "redirect →") || strings.Contains(description, "redirect to ") || pathClass == "action" {
 							class = "action"
-						case "download", "static", "static resource":
-							class = "static"
+						} else if strings.Contains(description, "download") || strings.Contains(description, "attachment") {
+							if actionIndex := inventoryHeaderIndex(headers, "page or action"); actionIndex < 0 || !strings.EqualFold(strings.TrimSpace(cells[actionIndex]), "page") {
+								class = "static"
+							}
+						} else if pathClass == "static" || pathClass == "api" || pathClass == "internal" {
+							class = pathClass
 						}
-					}
-					if strings.Contains(description, "not a page") || strings.Contains(description, "protocol endpoint") || strings.Contains(description, "redirect →") || strings.Contains(description, "redirect to ") || pathClass == "action" {
-						class = "action"
-					} else if strings.Contains(description, "download") || strings.Contains(description, "attachment") {
-						if actionIndex := inventoryHeaderIndex(headers, "page or action"); actionIndex < 0 || !strings.EqualFold(strings.TrimSpace(cells[actionIndex]), "page") {
-							class = "static"
+						if nonPage {
+							class = "action"
 						}
-					} else if pathClass == "static" || pathClass == "api" || pathClass == "internal" {
-						class = pathClass
-					}
-					if nonPage {
-						class = "action"
-					}
-					row := inventoryRoute{Method: method, Path: path, Condition: rowCondition, Class: class, File: file, Line: index + 1, Table: tableID}
-					if err := addInventoryRoute(seen, &routes, row); err != nil {
-						return nil, err
+						row := inventoryRoute{Method: method, Path: path, Condition: rowCondition, Class: class, File: file, Line: index + 1, Table: tableID}
+						if err := addInventoryRoute(seen, &routes, row); err != nil {
+							return nil, err
+						}
 					}
 				}
 			}

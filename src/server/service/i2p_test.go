@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -97,41 +98,58 @@ func TestI2P_B32Address(t *testing.T) {
 	})
 }
 
-// TestI2P_GetI2PTunnelsConf covers the i2pd tunnel rendering, asserting that
-// every configurable field reaches the generated file.
-func TestI2P_GetI2PTunnelsConf(t *testing.T) {
-	cfg := testI2PConfig()
-	cfg.InboundLength = 2
-	cfg.OutboundLength = 4
-	cfg.InboundQuantity = 6
-	cfg.OutboundQuantity = 8
-	cfg.SignatureType = 0
-
-	keysPath := filepath.Join("/data", "i2p", "site", "site-keys.dat")
-	got := getI2PTunnelsConf(cfg, keysPath, 64123)
-
-	wantLines := []string{
-		"[site]",
-		"type = server",
-		"host = 127.0.0.1",
-		"port = 64123",
-		"keys = " + keysPath,
-		"inbound.length = 2",
-		"outbound.length = 4",
-		"inbound.quantity = 6",
-		"outbound.quantity = 8",
-		"signaturetype = 0",
-	}
-	for _, line := range wantLines {
-		if !strings.Contains(got, line) {
-			t.Errorf("tunnels.conf missing %q, got:\n%s", line, got)
+func TestI2PManagedRouterConfigDisablesUnneededServices(t *testing.T) {
+	conf := getI2PDConf(17654, "/logs/i2pd.log", "/usr/share/i2pd/certificates")
+	for _, expected := range []string{
+		"notransit = true", "floodfill = false", "logfile = /logs/i2pd.log",
+		"certsdir = /usr/share/i2pd/certificates",
+		"address = 127.0.0.1", "port = 17654", "[sam]\nenabled = true",
+		"[http]\nenabled = false", "[httpproxy]\nenabled = false",
+		"[socksproxy]\nenabled = false", "[bob]\nenabled = false",
+		"[i2cp]\nenabled = false", "[i2pcontrol]\nenabled = false", "[upnp]\nenabled = false",
+	} {
+		if !strings.Contains(conf, expected) {
+			t.Errorf("managed i2pd config missing %q", expected)
 		}
 	}
-	if !strings.HasSuffix(got, "\n") {
-		t.Error("tunnels.conf must end with a newline")
+}
+
+func TestI2PWriteManagedRouterConfigKeepsTunnelInputsEmpty(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "i2pd.conf")
+	tunnelsPath := filepath.Join(root, "tunnels.conf")
+	tunnelsDir := filepath.Join(root, "tunnels.d")
+	if err := writeI2PDConfig(configPath, tunnelsPath, tunnelsDir, 17654, filepath.Join(root, "i2pd.log"), root); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.HasPrefix(got, "[site]\n") {
-		t.Error("tunnels.conf must start with the [site] section header")
+	contents, err := os.ReadFile(tunnelsPath)
+	if err != nil || len(contents) != 0 {
+		t.Fatalf("tunnels.conf = %q, err %v; want empty", contents, err)
+	}
+	info, err := os.Stat(configPath)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("i2pd.conf mode/info = %v, err %v; want mode 0600", info, err)
+	}
+	entries, err := os.ReadDir(tunnelsDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("tunnels.d entries = %v, err %v; want empty", entries, err)
+	}
+}
+
+func TestFindI2PCertificatesDir(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(root, "missing")
+	first := filepath.Join(root, "first")
+	second := filepath.Join(root, "second")
+	if err := os.Mkdir(second, 0700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := findI2PCertificatesDir([]string{missing, first, second})
+	if err != nil || got != second {
+		t.Fatalf("findI2PCertificatesDir() = %q, %v; want %q", got, err, second)
+	}
+	if _, err := findI2PCertificatesDir([]string{missing, first}); err == nil {
+		t.Fatal("expected missing certificate directories to fail")
 	}
 }
 
@@ -199,18 +217,31 @@ func TestI2P_ResolveI2PDBinary(t *testing.T) {
 	})
 }
 
-// TestI2P_SamReachable covers the SAM bridge probe against a live listener, a
+// TestI2P_SamReachable covers the SAM bridge probe against a live bridge, a
 // closed port, and an empty address.
 func TestI2P_SamReachable(t *testing.T) {
-	t.Run("reachable against a live listener", func(t *testing.T) {
+	t.Run("reachable against a live SAM bridge", func(t *testing.T) {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatalf("failed to listen: %v", err)
 		}
 		defer func() { _ = ln.Close() }()
+		go func() {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			r := bufio.NewReader(conn)
+			if _, readErr := r.ReadString('\n'); readErr != nil {
+				return
+			}
+			_, _ = io.WriteString(conn, "HELLO REPLY RESULT=OK VERSION=3.3\n")
+			_, _ = r.ReadString('\n')
+		}()
 
 		if !samReachable(ln.Addr().String()) {
-			t.Errorf("samReachable(%q) = false, want true", ln.Addr().String())
+			t.Errorf("samReachable(%q) = false, want true for SAMv3", ln.Addr().String())
 		}
 	})
 
@@ -380,50 +411,6 @@ func TestI2P_DestinationPrefix(t *testing.T) {
 	})
 }
 
-// TestI2P_UpdateI2PTunnels covers the atomic tunnels.conf write: content,
-// 0600 permissions, directory creation, and clobbering an existing file.
-func TestI2P_UpdateI2PTunnels(t *testing.T) {
-	dir := t.TempDir()
-	tunnelsPath := filepath.Join(dir, "i2p", "tunnels.conf")
-
-	if err := updateI2PTunnels(tunnelsPath, []byte("first\n")); err != nil {
-		t.Fatalf("updateI2PTunnels() = %v, want nil error", err)
-	}
-	data, err := os.ReadFile(tunnelsPath)
-	if err != nil {
-		t.Fatalf("failed to read tunnels.conf: %v", err)
-	}
-	if string(data) != "first\n" {
-		t.Errorf("content = %q, want %q", string(data), "first\n")
-	}
-	info, err := os.Stat(tunnelsPath)
-	if err != nil {
-		t.Fatalf("failed to stat tunnels.conf: %v", err)
-	}
-	if perm := info.Mode().Perm(); perm != 0600 {
-		t.Errorf("permissions = %o, want 600", perm)
-	}
-
-	// A regenerated config must replace the previous one, leaving no temp files.
-	if err := updateI2PTunnels(tunnelsPath, []byte("second\n")); err != nil {
-		t.Fatalf("second updateI2PTunnels() = %v, want nil error", err)
-	}
-	data, err = os.ReadFile(tunnelsPath)
-	if err != nil {
-		t.Fatalf("failed to re-read tunnels.conf: %v", err)
-	}
-	if string(data) != "second\n" {
-		t.Errorf("content = %q, want %q", string(data), "second\n")
-	}
-	entries, err := os.ReadDir(filepath.Dir(tunnelsPath))
-	if err != nil {
-		t.Fatalf("failed to list tunnels dir: %v", err)
-	}
-	if len(entries) != 1 {
-		t.Errorf("tunnels dir has %d entries, want exactly 1 (no temp leftovers)", len(entries))
-	}
-}
-
 // TestI2P_EnsureI2PDirsAt covers directory creation with 0700 permissions for
 // the config, data, and site paths, and that a re-run is idempotent.
 func TestI2P_EnsureI2PDirsAt(t *testing.T) {
@@ -454,52 +441,6 @@ func TestI2P_EnsureI2PDirsAt(t *testing.T) {
 	}
 }
 
-// TestI2P_WaitForI2PDAddress covers the bootstrap wait: an already-written
-// keyfile resolves immediately, a missing one times out, and a non-positive
-// timeout is rejected outright.
-func TestI2P_WaitForI2PDAddress(t *testing.T) {
-	t.Run("resolves an existing keyfile", func(t *testing.T) {
-		keysPath := filepath.Join(t.TempDir(), "site-keys.dat")
-		dest := make([]byte, i2pMinDestinationLen)
-		for i := range dest {
-			dest[i] = byte(i % 251)
-		}
-		// A null certificate (type 0, zero-length payload) keeps the Destination
-		// at exactly i2pMinDestinationLen bytes.
-		dest[i2pCertHeaderOffset] = 0
-		dest[i2pCertHeaderOffset+1] = 0
-		dest[i2pCertHeaderOffset+2] = 0
-		if err := os.WriteFile(keysPath, dest, 0600); err != nil {
-			t.Fatalf("failed to write keyfile: %v", err)
-		}
-
-		got, err := waitForI2PDAddress(context.Background(), keysPath, 5*time.Second)
-		if err != nil {
-			t.Fatalf("waitForI2PDAddress() = %v, want nil error", err)
-		}
-		if want := b32Address(dest); got != want {
-			t.Errorf("address = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("times out when the keyfile never appears", func(t *testing.T) {
-		keysPath := filepath.Join(t.TempDir(), "missing-keys.dat")
-		_, err := waitForI2PDAddress(context.Background(), keysPath, 50*time.Millisecond)
-		if err == nil {
-			t.Fatal("expected a timeout error")
-		}
-		if !strings.Contains(err.Error(), "timed out") {
-			t.Errorf("error = %v, want a timeout error", err)
-		}
-	})
-
-	t.Run("rejects a non-positive timeout", func(t *testing.T) {
-		if _, err := waitForI2PDAddress(context.Background(), "unused", 0); err == nil {
-			t.Error("expected an error for a zero timeout")
-		}
-	})
-}
-
 // TestI2P_LoadSAMDestinationFromDisk covers reuse of a persisted SAM
 // destination, so the .b32.i2p address survives a restart, plus the
 // malformed-file guard.
@@ -516,7 +457,7 @@ func TestI2P_LoadSAMDestinationFromDisk(t *testing.T) {
 		raw[i2pCertHeaderOffset+2] = 0
 		priv := i2pBase64.EncodeToString(raw)
 		keysPath := filepath.Join(t.TempDir(), "site-keys.dat")
-		if err := os.WriteFile(keysPath, []byte(priv+"\n"), 0600); err != nil {
+		if err := os.WriteFile(keysPath, []byte(priv), 0600); err != nil {
 			t.Fatalf("failed to write keyfile: %v", err)
 		}
 
@@ -534,7 +475,7 @@ func TestI2P_LoadSAMDestinationFromDisk(t *testing.T) {
 
 	t.Run("malformed persisted destination is an error", func(t *testing.T) {
 		keysPath := filepath.Join(t.TempDir(), "site-keys.dat")
-		if err := os.WriteFile(keysPath, []byte("not*valid*base64\n"), 0600); err != nil {
+		if err := os.WriteFile(keysPath, []byte("not*valid*base64"), 0600); err != nil {
 			t.Fatalf("failed to write keyfile: %v", err)
 		}
 		if _, err := loadOrCreateSAMDestination(nil, nil, keysPath, 7); err == nil {
@@ -570,43 +511,95 @@ func TestI2P_ProviderHealthy(t *testing.T) {
 		}
 	})
 
-	t.Run("sam with an idle open connection is healthy", func(t *testing.T) {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("failed to listen: %v", err)
-		}
-		defer func() { _ = ln.Close() }()
-
-		accepted := make(chan net.Conn, 1)
-		go func() {
-			c, aerr := ln.Accept()
-			if aerr == nil {
-				accepted <- c
+	t.Run("sam requires both idle open sockets", func(t *testing.T) {
+		openPair := func() (net.Conn, net.Conn, func()) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("failed to listen: %v", err)
 			}
-		}()
 
-		conn, err := net.Dial("tcp", ln.Addr().String())
-		if err != nil {
-			t.Fatalf("failed to dial: %v", err)
+			accepted := make(chan net.Conn, 1)
+			go func() {
+				c, aerr := ln.Accept()
+				if aerr == nil {
+					accepted <- c
+				}
+			}()
+
+			conn, err := net.Dial("tcp", ln.Addr().String())
+			if err != nil {
+				t.Fatalf("failed to dial: %v", err)
+			}
+
+			server := <-accepted
+			return conn, server, func() { _ = conn.Close(); _ = server.Close(); _ = ln.Close() }
 		}
-		defer func() { _ = conn.Close() }()
-
-		server := <-accepted
-		svc := &I2PService{provider: I2PProviderSAM, samConn: conn}
+		control, controlPeer, closeControl := openPair()
+		defer closeControl()
+		forward, forwardPeer, closeForward := openPair()
+		defer closeForward()
+		svc := &I2PService{provider: I2PProviderSAM, samConn: control, samForwardConn: forward}
 		if !i2pProviderHealthy(svc) {
-			t.Error("an idle open SAM connection must be healthy")
+			t.Fatal("two idle open SAM sockets must be healthy")
 		}
 
-		// Once the router side hangs up, the probe must report unhealthy.
-		_ = server.Close()
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if !i2pProviderHealthy(svc) {
-				return
-			}
-			time.Sleep(20 * time.Millisecond)
+		_ = forwardPeer.Close()
+		if !waitI2PUnhealthy(svc) {
+			t.Fatal("a closed forward socket must be reported unhealthy")
 		}
-		t.Error("a closed SAM connection must be reported unhealthy")
+		_ = controlPeer.Close()
+		if !waitI2PUnhealthy(svc) {
+			t.Fatal("a closed control socket must be reported unhealthy")
+		}
+	})
+}
+
+func waitI2PUnhealthy(service *I2PService) bool {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !i2pProviderHealthy(service) {
+			return true
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return !i2pProviderHealthy(service)
+}
+
+func TestStartI2PWithBackoff(t *testing.T) {
+	t.Run("retries managed SAM startup three times", func(t *testing.T) {
+		attempts := 0
+		wantService := &I2PService{provider: I2PProviderI2PD}
+		got, err := startI2PWithBackoff(context.Background(), I2PProviderI2PD, []time.Duration{0, 0, 0}, func() (*I2PService, error) {
+			attempts++
+			if attempts < 4 {
+				return nil, errI2PManagedSAMStartup
+			}
+			return wantService, nil
+		})
+		if err != nil || got != wantService || attempts != 4 {
+			t.Fatalf("startI2PWithBackoff() = %p, %v after %d attempts", got, err, attempts)
+		}
+	})
+	t.Run("does not retry unrelated errors", func(t *testing.T) {
+		attempts := 0
+		wantErr := errors.New("invalid key")
+		_, err := startI2PWithBackoff(context.Background(), I2PProviderI2PD, []time.Duration{0, 0}, func() (*I2PService, error) {
+			attempts++
+			return nil, wantErr
+		})
+		if !errors.Is(err, wantErr) || attempts != 1 {
+			t.Fatalf("startI2PWithBackoff() error=%v attempts=%d", err, attempts)
+		}
+	})
+	t.Run("does not retry when the child exits", func(t *testing.T) {
+		attempts := 0
+		_, err := startI2PWithBackoff(context.Background(), I2PProviderI2PD, []time.Duration{0, 0, 0}, func() (*I2PService, error) {
+			attempts++
+			return nil, errI2PManagedChildExited
+		})
+		if !errors.Is(err, errI2PManagedChildExited) || attempts != 1 {
+			t.Fatalf("startI2PWithBackoff() error=%v attempts=%d", err, attempts)
+		}
 	})
 }
 
@@ -842,30 +835,6 @@ func TestI2P_CLIStatusDisabled(t *testing.T) {
 	})
 }
 
-// TestI2P_TunnelsConfContent verifies the generated i2pd server-tunnel carries
-// the backend port, keyfile path, and every tunnel setting from config.
-func TestI2P_TunnelsConfContent(t *testing.T) {
-	cfg := testI2PConfig()
-	conf := getI2PTunnelsConf(cfg, "/data/i2p/site/site-keys.dat", 41234)
-
-	for _, want := range []string{
-		"[site]",
-		"type = server",
-		"host = 127.0.0.1",
-		"port = 41234",
-		"keys = /data/i2p/site/site-keys.dat",
-		"inbound.length = 3",
-		"outbound.length = 3",
-		"inbound.quantity = 5",
-		"outbound.quantity = 5",
-		"signaturetype = 7",
-	} {
-		if !strings.Contains(conf, want) {
-			t.Errorf("tunnels.conf missing %q\ngot:\n%s", want, conf)
-		}
-	}
-}
-
 // i2pTestDestination builds a syntactically valid Destination blob with a null
 // certificate, optionally followed by private-key material.
 func i2pTestDestination(seed byte, extra int) []byte {
@@ -893,31 +862,18 @@ func withTestPaths(t *testing.T) string {
 	return root
 }
 
-// TestI2P_AddressFromKeysFileEncodings covers both persisted encodings: the raw
-// binary keyfile i2pd writes and the I2P base64 text the SAM path persists.
-func TestI2P_AddressFromKeysFileEncodings(t *testing.T) {
+// TestI2P_AddressFromKeysFileUsesPersistedSAMDestination covers the shared
+// private destination format used by both managed and external routers.
+func TestI2P_AddressFromKeysFileUsesPersistedSAMDestination(t *testing.T) {
 	dir := t.TempDir()
 	dest := i2pTestDestination(3, 0)
 	want := b32Address(dest)
-
-	binaryPath := filepath.Join(dir, "binary.dat")
-	if err := os.WriteFile(binaryPath, dest, 0600); err != nil {
-		t.Fatalf("write binary keyfile: %v", err)
-	}
-	got, err := i2pAddressFromKeysFile(binaryPath)
-	if err != nil {
-		t.Fatalf("i2pAddressFromKeysFile(binary) = %v", err)
-	}
-	if got != want {
-		t.Errorf("binary keyfile address = %q, want %q", got, want)
-	}
-
 	textPath := filepath.Join(dir, "text.dat")
 	priv := i2pBase64.EncodeToString(append(append([]byte{}, dest...), make([]byte, 32)...))
-	if err := os.WriteFile(textPath, []byte(priv+"\n"), 0600); err != nil {
+	if err := os.WriteFile(textPath, []byte(priv), 0600); err != nil {
 		t.Fatalf("write text keyfile: %v", err)
 	}
-	got, err = i2pAddressFromKeysFile(textPath)
+	got, err := i2pAddressFromKeysFile(textPath)
 	if err != nil {
 		t.Fatalf("i2pAddressFromKeysFile(base64) = %v", err)
 	}
@@ -987,7 +943,8 @@ func TestI2P_CLIStatusRunning(t *testing.T) {
 		t.Fatalf("create site dir: %v", err)
 	}
 	dest := i2pTestDestination(11, 0)
-	if err := os.WriteFile(keysPath, dest, 0600); err != nil {
+	priv := i2pBase64.EncodeToString(dest)
+	if err := os.WriteFile(keysPath, []byte(priv), 0600); err != nil {
 		t.Fatalf("write keyfile: %v", err)
 	}
 
@@ -1076,23 +1033,6 @@ func TestI2P_ManagerRegenerateAddress(t *testing.T) {
 	}
 }
 
-// TestI2P_UpdateTunnelsRejectsBadDir covers the tunnels.conf write failure path
-// when the parent directory cannot be created.
-func TestI2P_UpdateTunnelsRejectsBadDir(t *testing.T) {
-	dir := t.TempDir()
-	blocker := filepath.Join(dir, "i2p")
-	if err := os.WriteFile(blocker, []byte("not a directory"), 0600); err != nil {
-		t.Fatalf("write blocker file: %v", err)
-	}
-	err := updateI2PTunnels(filepath.Join(blocker, "tunnels.conf"), []byte("[site]\n"))
-	if err == nil {
-		t.Fatal("updateI2PTunnels() = nil error, want a directory-creation failure")
-	}
-	if !strings.Contains(err.Error(), "create tunnels dir") {
-		t.Errorf("error = %v, want a create-tunnels-dir failure", err)
-	}
-}
-
 // TestI2P_EnsureI2PDirsUsesResolvedPaths covers the wrapper that derives the
 // non-configurable I2P directories from the global path resolver.
 func TestI2P_EnsureI2PDirsUsesResolvedPaths(t *testing.T) {
@@ -1156,8 +1096,107 @@ func TestI2P_LoadOrCreateSAMDestinationGenerates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read persisted destination: %v", err)
 	}
-	if strings.TrimSpace(string(stored)) != priv {
-		t.Error("persisted destination does not match the SAM reply")
+	if string(stored) != priv {
+		t.Error("persisted destination must match the SAM reply without a trailing newline")
+	}
+}
+
+func TestI2P_SAMUsesSeparateSilentForwardSocket(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	priv := i2pBase64.EncodeToString(i2pTestDestination(7, 32))
+	commands := make(chan string, 8)
+	serverErr := make(chan error, 1)
+	go func() {
+		for socket := 0; socket < 2; socket++ {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				serverErr <- acceptErr
+				return
+			}
+			go func(conn net.Conn, socket int) {
+				defer func() { _ = conn.Close() }()
+				r := bufio.NewReader(conn)
+				sessionCreates := 0
+				for {
+					line, readErr := r.ReadString('\n')
+					if readErr != nil {
+						return
+					}
+					commands <- line
+					switch {
+					case strings.HasPrefix(line, "HELLO "):
+						_, _ = io.WriteString(conn, "HELLO REPLY RESULT=OK VERSION=3.3\n")
+					case strings.HasPrefix(line, "DEST GENERATE "):
+						_, _ = fmt.Fprintf(conn, "DEST REPLY RESULT=OK PUB=x PRIV=%s\n", priv)
+					case strings.HasPrefix(line, "SESSION CREATE "):
+						if sessionCreates == 0 {
+							_, _ = io.WriteString(conn, "SESSION STATUS RESULT=DUPLICATED_ID\n")
+						} else {
+							_, _ = io.WriteString(conn, "SESSION STATUS RESULT=OK\n")
+						}
+						sessionCreates++
+					case strings.HasPrefix(line, "STREAM FORWARD "):
+						if socket == 0 {
+							serverErr <- fmt.Errorf("STREAM FORWARD used the control socket")
+							return
+						}
+						_, _ = io.WriteString(conn, "STREAM STATUS RESULT=OK\n")
+						return
+					}
+				}
+			}(conn, socket)
+		}
+	}()
+
+	keysPath := filepath.Join(t.TempDir(), "site-keys.dat")
+	svc := &I2PService{}
+	address, err := startSAMEepsite(context.Background(), &config.I2PConfig{SAMAddress: listener.Addr().String(), SignatureType: 7}, keysPath, 41234, svc)
+	if err != nil {
+		t.Fatalf("startSAMEepsite() error = %v", err)
+	}
+	if !strings.HasSuffix(address, ".b32.i2p") {
+		t.Fatalf("address = %q, want .b32.i2p", address)
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	var received []string
+	for len(commands) > 0 {
+		received = append(received, <-commands)
+	}
+	joined := strings.Join(received, "")
+	if !strings.Contains(joined, "STREAM FORWARD ") {
+		t.Fatal("SAM did not receive STREAM FORWARD")
+	}
+	if strings.Count(joined, "SESSION CREATE ") != 2 {
+		t.Errorf("SESSION CREATE count = %d, want one DUPLICATED_ID retry", strings.Count(joined, "SESSION CREATE "))
+	}
+	var sessionID, forwardID string
+	for _, command := range received {
+		fields := parseSAMFields(strings.TrimPrefix(strings.TrimSpace(command), "SESSION CREATE "))
+		if strings.HasPrefix(command, "SESSION CREATE ") {
+			sessionID = fields["ID"]
+		}
+		if strings.HasPrefix(command, "STREAM FORWARD ") {
+			forwardID = parseSAMFields(strings.TrimPrefix(strings.TrimSpace(command), "STREAM FORWARD "))["ID"]
+		}
+	}
+	if sessionID == "" || sessionID != forwardID {
+		t.Errorf("forward session ID = %q, last created session ID = %q", forwardID, sessionID)
+	}
+	for _, command := range []string{"HELLO VERSION MIN=3.1", "SILENT=true"} {
+		if !strings.Contains(joined, command) {
+			t.Errorf("SAM command stream did not contain %q", command)
+		}
+	}
+	select {
+	case err := <-serverErr:
+		t.Fatal(err)
+	default:
 	}
 }
 
@@ -1170,6 +1209,8 @@ func TestI2P_LoadOrCreateSAMDestinationRejectsCorruptFile(t *testing.T) {
 		want    string
 	}{
 		{"invalid base64", "not valid base64 +++", "not valid I2P base64"},
+		{"empty file", "", "not valid I2P base64"},
+		{"trailing newline", "YQ==\n", "not valid I2P base64"},
 		{"truncated destination", i2pBase64.EncodeToString([]byte("short")), "malformed"},
 	}
 	for _, tt := range tests {

@@ -1,6 +1,6 @@
 [Unit]
 Description=wthr service
-Documentation=https://webappsgo.github.io/wthr
+Documentation=https://github.com/webappsgo/wthr/tree/main/docs
 After=network-online.target
 Wants=network-online.target
 

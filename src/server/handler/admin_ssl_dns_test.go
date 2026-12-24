@@ -126,6 +126,26 @@ func TestDNSCredentialVariablesIncludeOnlyNamesAndCommonPrefill(t *testing.T) {
 	}
 }
 
+func TestValidSSLDomainsRejectsOverlayHosts(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		domains []string
+		valid   bool
+	}{
+		{name: "public", domains: []string{"weather.example.com"}, valid: true},
+		{name: "wildcard public", domains: []string{"*.example.com"}, valid: true},
+		{name: "onion", domains: []string{"weather.onion"}},
+		{name: "i2p", domains: []string{"weather.i2p"}},
+		{name: "exit", domains: []string{"weather.exit"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := validSSLDomains(test.domains); got != test.valid {
+				t.Fatalf("validSSLDomains(%v) = %v, want %v", test.domains, got, test.valid)
+			}
+		})
+	}
+}
+
 func TestSSLSettingsPatchPersistsMergedSettingsAndRestartStatus(t *testing.T) {
 	cfg := withDNSConfig(t)
 	h := NewSSLHandler(t.TempDir(), storeForDB(newTestServerDB(t)), "")

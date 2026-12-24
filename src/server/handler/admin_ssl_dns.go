@@ -215,8 +215,7 @@ func hasDuplicateSSLDomains(domains []string) bool {
 
 func validSSLDomains(domains []string) bool {
 	for _, domain := range domains {
-		domain = strings.TrimPrefix(domain, "*.")
-		if !util.IsValidHost(domain, false, "") {
+		if !util.IsValidSSLHost(domain) {
 			return false
 		}
 	}

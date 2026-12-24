@@ -340,6 +340,23 @@ func TestGenerateSelfSignedCertForAnIPAddress(t *testing.T) {
 	}
 }
 
+func TestOverlayHostsCannotReceiveSelfSignedCertificates(t *testing.T) {
+	for _, host := range []string{"hidden.onion", "weather.i2p", "service.exit"} {
+		t.Run(host, func(t *testing.T) {
+			mgr := NewSSLManager(t.TempDir())
+			if err := mgr.GenerateSelfSignedCert(host); err == nil {
+				t.Fatal("GenerateSelfSignedCert accepted an overlay host")
+			}
+			if err := mgr.GenerateTemporarySelfSignedCert(host); err == nil {
+				t.Fatal("GenerateTemporarySelfSignedCert accepted an overlay host")
+			}
+			if mgr.IsHTTPSEnabled() {
+				t.Fatal("overlay host rejection installed a certificate")
+			}
+		})
+	}
+}
+
 func TestGetTLSConfigServesTheCertificateAndHonorsMinVersion(t *testing.T) {
 	useSystemDir(t)
 	mgr := NewSSLManager(t.TempDir())
