@@ -46,3 +46,6 @@ CVE-2026-86143 # Reviewed 2026-12-19: Debian 13.8 has no fixed libxml2 version; 
 CVE-2026-86144 # Reviewed 2026-12-19: Debian 13.8 has no fixed libxml2 version; libxml2 is not linked by the static Go server and no XML service is exposed.
 CVE-2026-91094 # Reviewed 2026-12-19: Debian 13.8 has no fixed package version; dpkg is used for image setup, not invoked by the running server.
 CVE-2026-9538 # Reviewed 2026-12-19: Debian deferred the Perl fix; Perl is not used by the statically linked Go server or exposed as a service.
+CVE-2026-144713 # Reviewed 2026-12-24: Debian 13.8 has no fixed krb5 version; the AIO image does not configure Kerberos realms or expose Kerberos services.
+CVE-2026-144715 # Reviewed 2026-12-24: Debian 13.8 has no fixed krb5 version; the AIO image does not configure Kerberos realms or expose Kerberos services.
+CVE-2026-146838 # Reviewed 2026-12-24: Debian 13.8 has no fixed glibc version; the overflow requires yi_US CP1255 locale use, which the AIO image does not generate or activate.
