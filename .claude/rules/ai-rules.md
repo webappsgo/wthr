@@ -17,6 +17,8 @@
 - Read files before editing and search for existing implementations before adding new ones.
 - Keep AI.md, IDEA.md, SPEC.md, TODO files and PLAN files current; use the newest on-disk versions and check their fingerprints before work and before commit.
 - For an explicit project audit, enumerate every AI.md PART and verify each normative requirement against the real implementation; do not claim compliance from a partial scan.
+- Before changing a rule, inventory its terminology, paths, names, limits, and normative wording across the complete topic; read every match, update each place that states the rule, then search again and account for remaining matches.
+- Check every filesystem path's actual type. Treat symlinks as links, distinguish missing paths from permission/I/O errors, and never replace a wrong-type path except for the explicitly scoped regular-file-at-app-directory case in PART 4.
 - Use `TODO.AI.md` for unfinished project implementation work. A committed task list must not claim completed work remains open.
 - If an explicit audit has more than five findings, use temporary `AUDIT.AI.md`; remove it after all findings are resolved.
 - Report AI.md defects under the project heading in the parent template inbox through `TODO.SERVER.md` for SERVER projects; preserve its symlink and do not edit AI.md.

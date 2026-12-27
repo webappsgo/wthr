@@ -21,6 +21,9 @@
 - Resolve a credential's WebAuthn RP ID and expected origin from the resolved request URL; reject IP-address RP IDs and use `BuildStartupURL` for request-free startup migration.
 - A required MFA policy does not lock an unenrolled account out: allow sign-in, then restrict the account to security enrollment, acknowledgement, reauthentication, CSRF refresh, and logout until a verified TOTP or active passkey exists.
 - Hash credentials with the prescribed algorithms, compare secrets safely, and enforce auth, authorization, CSRF, rate limits, and path validation at the required boundaries.
+- Normalize every client IP to a canonical `netip.Addr` before trust checks or use; unmap IPv4-mapped IPv6, strip ports/brackets/zones, and never group IPv6 addresses by prefix. Bound and expire per-IP limiter state.
+- Walk trusted proxy chains right-to-left, stop safely on invalid/obfuscated hops, and ignore every proxy header when the TCP peer is not trusted.
+- Apply private-path checks to resolved symlink targets; recursive repair must not follow nested symlinks. Apply service ownership/modes to resolved app-path targets and do not overwrite links.
 - Log structured, privacy-safe events; redact credentials and sensitive data.
 - Return translated safe errors to callers; log operation/request context without credentials when an internal cause cannot safely be logged.
 - Keep cache TTL, invalidation, and atomic one-time operations aligned with their declared local or cluster-shared scope.

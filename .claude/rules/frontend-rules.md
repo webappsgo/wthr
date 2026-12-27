@@ -34,6 +34,8 @@
 - The language selector exists only on `/server/preferences`; supported locales come from the single checked registry and enabled-language list, with no duplicate hardcoded locale lists.
 - Link the admin footer Docs entry to the canonical documentation URL: Read the Docs, then GitHub Pages, then the accessible repository `docs/` tree; omit it only when none answers without login.
 - Include the same canonical Docs link in the public footer, including projects without an admin UI.
+- Render all user-facing timestamps through `FormatTimeInZone` using the locale's `format.datetime` and the prescribed request/CLI time-zone resolution; a live clock may use the visitor device's locale-specific short form.
+- On a fresh page, untouched controls must not show validation errors, and a button or button row below a form control must have at least `--space-4` separation.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

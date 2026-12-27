@@ -22,6 +22,7 @@
 - Read only the first line of `site.txt` for `OFFICIAL_SITE`; fall back to the environment variable only when the file is absent.
 - Before build, release, and test work, clear the Go compile cache when it is at or above the 20 GB (`20480 MB`) cap.
 - Collect Go coverage through `-test.gocoverdir` and `go tool covdata textfmt` under an exact project-scoped run directory; never use `-coverprofile` or leave coverage in the checkout.
+- Use the rolling `casjaysdev/go:latest` toolchain without pinning a Go toolchain version; clear the shared compile cache at its configured size cap before build, release, or test work.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

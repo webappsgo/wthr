@@ -5277,7 +5277,7 @@ IDEA.md (project spec - update as needed)
 5. **Production** - Production deployment instructions (Docker, binary, systemd)
 6. **Client** - Client installation and usage (if applicable)
 7. **Configuration** - Key configuration options
-8. **API** - API endpoints summary with full URLs if `{official_site}` is set
+8. **API** - API endpoints summary with relative paths; a runnable example uses `https://YOUR_SERVER`, never one built from `{official_site}` ("URL Standards")
 9. **Other** - Additional info (troubleshooting, FAQ, etc.)
 10. **Development** - Development setup (last content section, for contributors only; the closing Disclaimer and License sections follow it)
 11. **Disclaimer** - Clear, readable disclaimer (see template below)
@@ -8530,6 +8530,12 @@ CREATE TABLE IF NOT EXISTS srv_cluster_state (
 | `user_sessions` / `usr_user_sessions` | User web sessions |
 | `custom_domains` / `usr_custom_domains` | User/org custom domains with SSL (optional) |
 | `custom_domain_audit` / `usr_custom_domain_audit` | Custom domain audit log (optional) |
+| `login_failures` / `usr_login_failures` | Failed logins of users and admins, for the lockout windows |
+| `account_locks` / `usr_account_locks` | Permanent account locks of users and admins |
+| `push_subscriptions` / `usr_push_subscriptions` | Browser push subscriptions (optional) |
+| `admin_notifications` / `usr_admin_notifications` | Server Admin WebUI notifications |
+| `user_notifications` / `usr_user_notifications` | Regular User WebUI notifications |
+| `user_api_daily_counts` / `usr_user_api_daily_counts` | Daily API request count per user |
 
 **Other persistent tables (the rest of the registry).** Every persistent table of this template is registered here, in the list of its owner's store, and has exactly the two names of "Table names" (the SQLite name, and the prefix plus that name in a remote database): a table defined by a later part takes the store of its owner and nothing else decides the prefix. A project table not listed follows "Project-owned tables".
 
@@ -11456,6 +11462,7 @@ func FromEnv() {
 | Dependencies | None at runtime |
 | Build | **CGO_ENABLED=0** |
 | Libraries | Pure Go only (no CGO) |
+| One exception | The optional `gui` build of the client ("GUI build separation"): an extra artifact that depends on the system loader, never one of the required binaries |
 
 ## Default Behavior
 
@@ -14639,7 +14646,7 @@ CREATE TABLE IF NOT EXISTS org_preferences (
     -- Visibility Settings
     -- Show member list publicly
     show_members    INTEGER NOT NULL DEFAULT 1,
-    -- Show org activity publicly
+    -- Show org activity publicly (only when IDEA.md defines organization activity)
     show_activity   INTEGER NOT NULL DEFAULT 1,
 
     -- Notification Settings
@@ -14810,6 +14817,95 @@ CREATE INDEX IF NOT EXISTS idx_user_activity_user ON user_activity(user_id, even
 
 -- Retention (the daily security_cleanup task): login rows older than 90 days
 -- DELETE FROM user_activity WHERE event_type = 'login' AND created_at < strftime('%s', 'now', '-90 days');
+
+-- ----------------------------------------------------------------------------
+-- Account Lockout (Regular Users and Server Admins, "Account Lockout")
+-- ----------------------------------------------------------------------------
+-- One row per failed login of an existing account; the rows give the rolling windows
+-- Older same-purpose tables under other names are copied into these once (a user_id row is account_kind user) and left unused
+CREATE TABLE IF NOT EXISTS login_failures (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- user or admin
+    account_kind TEXT NOT NULL,
+    -- users.id or admins.id
+    account_id   INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_login_failures_account ON login_failures(account_kind, account_id, created_at);
+
+-- Permanent locks only; a timed lock is the account row's locked_until
+CREATE TABLE IF NOT EXISTS account_locks (
+    account_kind TEXT NOT NULL,
+    account_id   INTEGER NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    PRIMARY KEY (account_kind, account_id)
+);
+
+-- Retention (security_cleanup): failures older than the longest lockout window are deleted;
+-- a successful login, a password reset or an admin unlock deletes the account's rows in both tables
+
+-- ----------------------------------------------------------------------------
+-- Browser Push Subscriptions (ONLY if IDEA.md requires closed-app notifications)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    endpoint     TEXT NOT NULL UNIQUE,
+    p256dh       TEXT NOT NULL,
+    auth         TEXT NOT NULL,
+    created_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+    last_used_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id);
+
+-- ----------------------------------------------------------------------------
+-- WebUI Notifications ("Notification Storage")
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS admin_notifications (
+    -- "notif_" plus a ULID
+    id         TEXT PRIMARY KEY,
+    admin_id   INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+    type       TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    message    TEXT NOT NULL,
+    link       TEXT,
+    read       INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_notifications_admin ON admin_notifications(admin_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS user_notifications (
+    -- "notif_" plus a ULID
+    id         TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    type       TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    message    TEXT NOT NULL,
+    link       TEXT,
+    read       INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_notifications_user ON user_notifications(user_id, created_at DESC);
+
+-- Retention (security_cleanup): rows older than notify.retention_days, and beyond the newest 100 of an account
+
+-- ----------------------------------------------------------------------------
+-- Daily API Request Counts (read by the moderation detail)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_api_daily_counts (
+    user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    -- UTC date, YYYY-MM-DD
+    day      TEXT NOT NULL,
+    -- authenticated API requests of this user on that day; buffered writes are allowed
+    requests INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day)
+);
+
+-- Retention (security_cleanup): rows older than 13 months
 
 -- ----------------------------------------------------------------------------
 -- Passkeys (WebAuthn/FIDO2 credentials)
@@ -17089,7 +17185,7 @@ func runScheduledBackup(ctx context.Context) error {
 | Schema changes | Idempotent `ALTER TABLE` on startup |
 | No migrations table | Keep it simple |
 
-See **Database Schema for Configuration** section in PART 5 for full table definitions.
+Table names and their stores are listed in **Full Database Schema Summary** (PART 5); each table is defined in the PART that owns it.
 
 ### Schema Updates (Idempotent Approach)
 
@@ -17960,7 +18056,7 @@ When `DEBUG=true` is active and an error occurs, the canonical error body (PART 
 
 **Rule:** when implementing a feature, walk every layer. Don't assume "the input validator caught it" or "the output template will escape it" — write the code as if every other layer is broken.
 
-**Response-time floor.** Covered endpoints: login (every method that checks a password, token or code), password forgot and reset, username forgot, account activation and invite-token checks, email verification, registration, and any other endpoint whose answer would differ by whether an account or resource exists. A covered response is measured from the moment the request was read, on a monotonic clock, and delayed (a sleep, never a busy wait) until at least 100 ms have elapsed; a response already slower than 100 ms is never delayed further, and the floor is a constant, not a setting. Parity is judged between the outcomes of ONE endpoint (a client chooses the endpoint, so no outcome of another endpoint is a comparison): an endpoint whose natural work exceeds the floor, such as a login that always runs the Argon2id verification, stays equal across its outcomes because every outcome performs that same work, and an endpoint that does no slow work (a bearer or invite-token check) is lifted to the floor by the padding. The expensive work is NOT skipped for a missing account: a login for an unknown identifier verifies the submitted password against a fixed dummy Argon2id hash with the same parameters, so the slow path runs either way and the floor only absorbs the remainder. The work after the credential check is part of that same natural work: it is a fixed, short set of writes with no other I/O. A success inserts its token or session row, sets the account row's `last_login`, resets `failed_attempts` and, for a regular account, inserts one `user_activity` row (`login`, `success`); a failure updates the account row's `failed_attempts` and `locked_until` and, for a regular account that exists, inserts one `user_activity` row (`login`, `failure`). The writes to one database file are ONE transaction (one commit). A regular account's rows are all in `users.db`, so its outcome is one commit. An admin's session row is in `server.db` and its account row in `users.db` (PART 10), and SQLite cannot commit two files as one transaction, so an admin success is two commits in this order: the `users.db` account update first, then the `server.db` session insert, and the login is complete only after the second (when the second fails the answer is `500`, no session exists and only the reset counter remains); an admin failure writes only `users.db`; in one shared remote database every outcome is one transaction. Each outcome then appends ONE audit event to `audit.log` (`admin.login`, `admin.login_failed`, `user.login` or `user.login_failed`). An identifier that matches no account has no row to write: it only counts the failure in the `limit.auth_failures` counters and appends its audit event. The outcomes therefore differ by a few short single-row writes, and the 25 ms bound below is the test that this difference stays hidden. A rate-limited request (`429`) is not padded. Testable bound: against an idle server, 200 alternating requests of each outcome (known and unknown account, correct and wrong credential, valid and invalid token) must each have a median latency of at least 100 ms, and the medians of any two outcomes OF THE SAME ENDPOINT must differ by at most 25 ms (outcomes of different endpoints are not compared); this test belongs to the security test suite.
+**Response-time floor.** Covered endpoints: login (every method that checks a password, token or code), password forgot and reset, username forgot, account activation and invite-token checks, email verification, registration, and any other endpoint whose answer would differ by whether an account or resource exists. A covered response is measured from the moment the request was read, on a monotonic clock, and delayed (a sleep, never a busy wait) until at least 100 ms have elapsed; a response already slower than 100 ms is never delayed further, and the floor is a constant, not a setting. Parity is judged between the outcomes of ONE endpoint (a client chooses the endpoint, so no outcome of another endpoint is a comparison): an endpoint whose natural work exceeds the floor, such as a login that always runs the Argon2id verification, stays equal across its outcomes because every outcome performs that same work, and an endpoint that does no slow work (a bearer or invite-token check) is lifted to the floor by the padding. The expensive work is NOT skipped for a missing account: a login for an unknown identifier verifies the submitted password against a fixed dummy Argon2id hash with the same parameters, so the slow path runs either way and the floor only absorbs the remainder. The work after the credential check is part of that same natural work: it is a fixed, short set of writes with no other I/O. A success inserts its token or session row, sets the account row's `last_login`, resets `failed_attempts` and, for a regular account, inserts one `user_activity` row (`login`, `success`); a failure updates the account row's `failed_attempts` and `locked_until`, inserts one `login_failures` row (and a `account_locks` row at the permanent threshold) and, for a regular account that exists, inserts one `user_activity` row (`login`, `failure`). The writes to one database file are ONE transaction (one commit). A regular account's rows are all in `users.db`, so its outcome is one commit. An admin's session row is in `server.db` and its account row in `users.db` (PART 10), and SQLite cannot commit two files as one transaction, so an admin success is two commits in this order: the `users.db` account update first, then the `server.db` session insert, and the login is complete only after the second (when the second fails the answer is `500`, no session exists and only the reset counter remains); an admin failure writes only `users.db`; in one shared remote database every outcome is one transaction. Each outcome then appends ONE audit event to `audit.log` (`admin.login`, `admin.login_failed`, `user.login` or `user.login_failed`). An identifier that matches no account has no row to write: it only counts the failure in the `limit.auth_failures` counters and appends its audit event. The outcomes therefore differ by a few short single-row writes, and the 25 ms bound below is the test that this difference stays hidden. A rate-limited request (`429`) is not padded. Testable bound: against an idle server, 200 alternating requests of each outcome (known and unknown account, correct and wrong credential, valid and invalid token) must each have a median latency of at least 100 ms, and the medians of any two outcomes OF THE SAME ENDPOINT must differ by at most 25 ms (outcomes of different endpoints are not compared); this test belongs to the security test suite.
 
 ### Output Sanitization Pipeline
 
@@ -20885,7 +20981,7 @@ security:
 **Unlock Methods:**
 | Method | Who Can Do | When |
 |--------|------------|------|
-| Wait | System | Soft/hard lock expiry |
+| Wait | System | Soft/hard lock expiry (`locked_until` on the account row); a permanent lock is its `account_locks` row and never expires |
 | Password reset | User | Any lockout |
 | Admin unlock | Server admin | Any lockout |
 | Allowlisted IP | System | Never locked from trusted IPs |
@@ -22329,7 +22425,7 @@ func TrackingNoscript() template.HTML {
 <!-- In base template <head> section -->
 {{ trackingScript }}
 
-<!-- In <body>, after the toast region and the dialogs and before the one closing <script> (the simple provider's <noscript> pixel is invalid in <head>; it is not focusable, so the two skip links stay first; "Body and Page-Chrome Conformance" rule 1) -->
+<!-- In <body>, after the toast region and the dialogs and before the closing scripts (the simple provider's <noscript> pixel is invalid in <head>; it is not focusable, so the two skip links stay first; "Body and Page-Chrome Conformance" rule 1) -->
 {{ trackingNoscript }}
 ```
 
@@ -23731,7 +23827,7 @@ type StatsInfo struct {
 
 **Refresh contract (accessible, and the one definition of the countdown).** WCAG 2.2.1 and 2.2.2 fail a timed refresh the visitor cannot stop, so the page NEVER uses `<meta http-equiv="refresh">`.
 - **Always (no JavaScript):** a plain `Refresh` link to the same URL, beside the `Last checked` line. That is the working baseline.
-- **With JavaScript (an `app.js` enhancement, never required):** the page refreshes in place every 30 seconds and shows the `p.auto-refresh` line (`Auto-refreshing in {n}s`) with a `Pause` button (`aria-pressed`, label switching to `Resume`); a paused or reduced-motion visitor (`prefers-reduced-motion: reduce`) starts paused, and the countdown text is not a live region (it is not announced every second).
+- **With JavaScript (an `app.js` enhancement, never required; the one page-specific feature that lives in `app.js`, and the one timed refresh that is allowed):** the page refreshes in place every 30 seconds and shows the `p.auto-refresh` line (`Auto-refreshing in {n}s`) with a `Pause` button (`aria-pressed`, label switching to `Resume`); a paused or reduced-motion visitor (`prefers-reduced-motion: reduce`) starts paused, and the countdown text is not a live region (it is not announced every second).
 - **Without JavaScript** the `p.auto-refresh` line is not rendered, so the conformance assertion for the line applies only to the JavaScript run of the test.
 
 #### JSON (Accept: application/json)
@@ -27050,7 +27146,7 @@ formatURL(host, 8443, true)
 - HTTPS adds overhead without additional security benefit
 - The `.onion`/`.i2p` address is itself the cryptographic identity — an `https://` upgrade would only break the hidden service (no redirect, no HSTS, no upgrade-insecure-requests; see "Tor HTTP Semantics")
 
-**Footer timestamp format:** `%B %d, %Y at %H:%M:%S %Z` → `December 04, 2025 at 13:05:13 EST` is the ENGLISH form of the one user-facing timestamp contract, not a fixed layout: every user-facing timestamp (pages, footer, emails, TUI and CLI output) is rendered by `FormatTimeInZone` with the locale's `format.datetime` (the `en` locale file sets it to the Go layout `January 02, 2006 at 15:04:05 MST`; another language uses its own layout, month names and digits, "Time zone for formatting" and the locale-format table in PART 31), in the zone resolved per request (Tor `UTC`, then the user's timezone, then the server timezone; the user step exists only when the project has an account or preference timezone, and otherwise the chain is Tor `UTC`, then the server timezone; the health pages follow the same chain and have no timezone source of their own); the CLI and TUI use the CLI's language and the zone of the machine they run on (`TZ` when set, else the operating-system zone). Every `%B %d, %Y at %H:%M:%S %Z` written elsewhere in this document means this `en` rendering. The one exception is a live clock (a clock widget): it shows the time on the visitor's own device and may use that locale's short form. Use `%Y-%m-%dT%H:%M:%S%:z` (RFC 3339) only where machine-readability matters (API responses, logs, health endpoints)
+**Footer timestamp format:** `%B %d, %Y at %H:%M:%S %Z` → `December 04, 2025 at 13:05:13 EST` is the ENGLISH form of the one user-facing timestamp contract, not a fixed layout: every user-facing timestamp (pages, footer, emails, TUI and CLI output) is rendered by `FormatTimeInZone` with the locale's `format.datetime` (the `en` locale file sets it to the Go layout `January 02, 2006 at 15:04:05 MST`; another language uses its own layout, month names and digits, "Time zone for formatting" and the locale-format table in PART 31), in the zone resolved per request (Tor `UTC`, then the user's timezone, then the server timezone; the user step exists only when the project has an account or preference timezone, and otherwise the chain is Tor `UTC`, then the server timezone; the health pages follow the same chain and have no timezone source of their own); the CLI and TUI use the CLI's language and the zone of the machine they run on (`TZ` when set, else the operating-system zone). Every `%B %d, %Y at %H:%M:%S %Z` written elsewhere in this document means this `en` rendering. The one exception is a live clock (a clock widget): it shows the time on the visitor's own device and may use that locale's short form. Use `%Y-%m-%dT%H:%M:%S%:z` (RFC 3339) only where machine-readability matters (API responses, logs, health endpoints) For a signed-in account whose `date_format` or `time_format` is not `auto`, that preference replaces the date or time part of the layout (PART 31); it is part of this contract, not an exception to it.
 
 **"Last update" MUST use build date, NEVER hardcoded.** Use `{build_datetime}` template variable, which derives from `BuildEpoch` (embedded via `-ldflags` at compile time) through the `init()`-computed `BuildDate`. This ensures the footer always shows when the binary was built, not a static date in the source code.
 
@@ -28880,7 +28976,7 @@ The viewport matrix of "Layout Integrity & Polish Contract (REQUIRED)" gains the
 - every filter field and every control has an accessible name from a visible label (a visually hidden label only on a search field);
 - on a freshly loaded page no control that nobody has touched shows invalid styling (error border or message);
 - every button or button row below a form control is at least `--space-4` from it;
-- every visible timestamp matches the locale's `format.datetime` (a live clock excepted).
+- every visible timestamp matches the locale's `format.datetime`, or the signed-in account's date and time preference (a live clock excepted).
 
 ## Panels, Toggles, Button Use and Text Checks
 
@@ -35611,7 +35707,7 @@ These rules tighten the document skeleton of the public pages. The admin tree ke
 
 | No. | Rule |
 |-----|------|
-| 1 | **`<body>` children, in this order, and nothing else:** (1) the two skip links; (2) the site-wide announcement banner, when rendered, then `.banner-dock` (always rendered; the consent banner and the update banner live in it, "Banner dock"); (3) the `nav-checkbox`, when a drawer exists; (4) `<header class="site-header">`; (5) ONE `<main id="main-content" class="site-main">`; (6) ONE `<footer class="site-footer">`; (7) `.nav-panel` and `.nav-overlay`, when a drawer exists, as later siblings of `<main>`, AFTER the footer and never between `<main>` and the footer (the general-sibling combinator `~` from the `nav-checkbox` reaches them; "Drawer containment"); (8) the toast region, every `<dialog>` and, when the tracking provider has one, its `<noscript>` pixel; (9) ONE `<script>` element, the last. No wrapper `<div>` around header, main and footer: the sibling selectors of the drawer and the flex column of rule 3 need them to be direct children of `<body>` |
+| 1 | **`<body>` children, in this order, and nothing else:** (1) the two skip links; (2) the site-wide announcement banner, when rendered, then `.banner-dock` (always rendered; the consent banner and the update banner live in it, "Banner dock"); (3) the `nav-checkbox`, when a drawer exists; (4) `<header class="site-header">`; (5) ONE `<main id="main-content" class="site-main">`; (6) ONE `<footer class="site-footer">`; (7) `.nav-panel` and `.nav-overlay`, when a drawer exists, as later siblings of `<main>`, AFTER the footer and never between `<main>` and the footer (the general-sibling combinator `~` from the `nav-checkbox` reaches them; "Drawer containment"); (8) the toast region, every `<dialog>` and, when the tracking provider has one, its `<noscript>` pixel; (9) the `<script>` elements, last: `app.js`, then one for each scoped file the page requests ("Scoped JavaScript files"), and no other. No wrapper `<div>` around header, main and footer: the sibling selectors of the drawer and the flex column of rule 3 need them to be direct children of `<body>` |
 | 2 | **`<body>` attributes:** `class` only, holding at most one page hook (`page-{name}`, no rule of its own). Page data never sits in a `body` attribute (no `data-json`, no `data-widget`, no toast durations): configuration that `app.js` or a scoped file needs sits on the element it configures (the toast region), and data the visitor sees is rendered as content |
 | 3 | **`<body>` layout:** `body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; }`, `.site-main { flex: 1 0 auto; }` (the class every `<main id="main-content">` carries: never by element name, rule 14 of the header table, and never by ID, which the CSS lint forbids; the `id` exists only as the skip-link target) and the footer follows the content without a spacer element. At a 320 px viewport, with the drawer closed, the document is never wider than the viewport on any page (`scrollWidth <= clientWidth`): a wider page is a defect found by the test, not tuned away with `overflow-x: hidden` on `body` |
 | 4 | **Headings and brand:** the brand is a link, never a heading. The first heading is the one `<h1 class="page-title">`; the `<h1>`, the brand text and the first card `<h2>` never repeat the same word or phrase (a home page whose brand, `<h1>` and first card are all "Search" is a defect): the `<h1>` names the page and each `<h2>` names what its card does |
@@ -37191,7 +37287,7 @@ On first run, a one-time setup token is generated and displayed once only to an 
 
 During setup, the no-JavaScript TOTP enrollment forms post to `/server/{admin_path}/setup/totp/setup`, `/server/{admin_path}/setup/totp/verify`, and `/server/{admin_path}/setup/totp/recovery-keys/ack`. Each is CSRF-protected, carries the setup token in its hidden field, and validates that token on every request. These setup-scoped handlers call the same enrollment, verification, and acknowledgement services as the profile security handlers, but do not require a current password because the account is being enrolled before setup completes. Their API counterparts are the `/api/{api_version}/server/{admin_path}/setup/totp/...` routes and require the setup Bearer token.
 
-**The setup page works without JavaScript and calls ONLY the routes listed for it.** Each step is a plain server-rendered, CSRF-protected form that posts to a web route which calls the same service functions, token check and validation as the API step route of the same name, in the same order; JavaScript only enhances it. When it runs, its JavaScript verifies the token with `POST /api/{api_version}/server/{admin_path}/setup/verify`, sending `Authorization: Bearer <setup-token>`, and uses no other path: a `404` on a route such as `/server/admin/verify-token` means the page and the router disagree on the route or on `{admin_path}`. A test loads the setup page and asserts that every request target it makes exists in the router.
+**The setup page works without JavaScript and calls ONLY the routes listed for it.** Each step is a plain server-rendered form, CSRF-protected except the token entry form (it carries only `setup_token`: the token is the credential and no cookie exists yet), that posts to a web route which calls the same service functions, token check and validation as the API step route of the same name, in the same order; JavaScript only enhances it. When it runs, its JavaScript verifies the token with `POST /api/{api_version}/server/{admin_path}/setup/verify`, sending `Authorization: Bearer <setup-token>`, and uses no other path: a `404` on a route such as `/server/admin/verify-token` means the page and the router disagree on the route or on `{admin_path}`. A test loads the setup page and asserts that every request target it makes exists in the router.
 
 **Setup Wizard Steps (`/server/{admin_path}/setup`):**
 
@@ -41322,7 +41418,7 @@ Every project MUST include these scheduled tasks; a task marked "PART 34 only" e
 | `ssl_renewal` | Daily at 03:00 | Renew `{config_dir}/ssl/letsencrypt/{fqdn}/` certs when 30 days or fewer remain (the 30-day window is fixed; the run time is `scheduler.ssl_renewal.schedule`) | No |
 | `geoip_update` | Weekly (Sunday, random 03:00-05:59) | Download/update ip-location-db GeoIP databases | Yes |
 | `blocklist_update` | Daily, random 03:00-05:59 | Download/update IP/domain blocklists | Yes |
-| `security_cleanup` | Daily at 03:30 | Delete closed security reports per `security.reports.retention_days` (default `365`), remove released/expired IP-block history older than `security.ip_block.history_retention_days` (default `90`), delete the retired PGP private key (`pgp.priv.old.asc.enc`) 30 days after rotation, delete pre-migration database snapshots older than 7 days, delete `audit_log` mirror rows older than the mirror-retention horizon ("Audit Logging" → Mirror retention), and delete `user_activity` login rows older than 90 days | No |
+| `security_cleanup` | Daily at 03:30 | Delete expired rows of `login_failures`, `admin_notifications`, `user_notifications`, `user_api_daily_counts` and `user_activity` ("Full Database Schema Summary"); Delete closed security reports per `security.reports.retention_days` (default `365`), remove released/expired IP-block history older than `security.ip_block.history_retention_days` (default `90`), delete the retired PGP private key (`pgp.priv.old.asc.enc`) 30 days after rotation, delete pre-migration database snapshots older than 7 days, delete `audit_log` mirror rows older than the mirror-retention horizon ("Audit Logging" → Mirror retention), and delete `user_activity` login rows older than 90 days | No |
 | `keyserver_retry` | Every 15 minutes | Retry only persisted pending submissions whose `next_attempt` has passed (PGP publishing, PART 11); skip without a public key or pending publish state, and do nothing when no attempt is due | No |
 | `cve_update` | Daily, random 03:00-05:59 | Download/update CVE (NVD) and Trivy vulnerability databases — trivy has no separate scheduled task despite its own directory/config; this task owns it too | Yes |
 | `cookie_key_rotation` | Daily at 03:20 (`scheduler.cookie_key_rotation.schedule`) | Rotate `cookie_signing_key` once it is 90 days old ("Scheduled rotation of `cookie_signing_key`") | No |
@@ -42265,7 +42361,7 @@ metrics:
 
 | Label | Values | Notes |
 |-------|--------|-------|
-| `method` | `password`, `api_token`, `oidc`, `ldap`, `2fa` | Auth method used |
+| `method` | `password`, `passkey`, `api_token`, `oidc`, `ldap`, `saml`, `2fa` | Auth method used |
 | `status` | `success`, `failed`, `blocked` | Attempt result |
 
 ### Business Metrics (if using PART 34 multi-user)
@@ -70141,7 +70237,7 @@ Organizations - only for projects with multi-user collaboration.
 | `POST /orgs/{slug}/transfer` | `member_id`, `password`, `confirm` (the slug typed; owner only, CSRF) | `POST /api/{api_version}/orgs/{slug}/transfer` |
 | `POST /orgs/{slug}/tokens/{token_id}/rotate` | none (CSRF only; owner or `admin`) | `POST /api/{api_version}/orgs/{slug}/tokens/{token_id}/rotate` |
 | `POST /orgs/new` | `name`, `slug`, optional `description`, optional `visibility` (`public` or `private`) | `POST /api/{api_version}/orgs`; `303` to the new organization |
-| `POST /orgs/{slug}/settings` | the writable fields `name`, `description`, `visibility` and the `org_preferences` keys `default_member_role`, `require_2fa`, `allow_invites`, `show_members` and `show_activity` (owner or `admin`, CSRF; an unchecked box is absent and means false) | `PATCH /api/{api_version}/orgs/{slug}` for the first three and `PATCH /api/{api_version}/orgs/{slug}/settings` for the rest; `303` back |
+| `POST /orgs/{slug}/settings` | the writable fields `name`, `description`, `visibility` and the `org_preferences` keys `default_member_role`, `require_2fa`, `allow_invites`, `show_members` and, only when IDEA.md defines organization activity, `show_activity` (owner or `admin`, CSRF; an unchecked box is absent and means false) | `PATCH /api/{api_version}/orgs/{slug}` for the first three and `PATCH /api/{api_version}/orgs/{slug}/settings` for the rest; `303` back |
 | `POST /orgs/{slug}/delete` | `confirm` (the slug, typed; owner only, CSRF) | `DELETE /api/{api_version}/orgs/{slug}` |
 | `POST /orgs/{slug}/members` | `user_id`, optional `role` (the rules of the paired API row) | `POST /api/{api_version}/orgs/{slug}/members` |
 | `POST /orgs/{slug}/members/{member_id}/role` | `role` (`member` or `admin`) | `PATCH /api/{api_version}/orgs/{slug}/members/{member_id}` |
@@ -72448,6 +72544,8 @@ Organization Email Settings (/orgs/acme-corp/email)
 | **Members** (default_role, require_2fa, allow_invites) | `org_preferences` table |
 | **Visibility** (show_members, show_activity) | `org_preferences` table |
 | **Notifications** (`notify_*`, `use_owner_email`; see "Organization notification preferences") | `org_preferences` table |
+
+`show_activity` is an organization setting only when IDEA.md defines organization activity (which public, organization-owned resources count); otherwise no form or API response carries it and the column stays unused. It exposes only the organization's own recent, explicitly public resources of those kinds, never private, unlisted, deleted, draft or test resources, member activity, audit events, IP addresses or inferred behavior.
 
 **Preferences are created on first access (lazy initialization):**
 ```go

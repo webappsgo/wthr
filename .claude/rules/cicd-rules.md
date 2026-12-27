@@ -25,6 +25,8 @@
 - Expand release names, descriptions, links, and artifact paths before publishing; generate checksums/SBOM/provenance from the verified staged asset set.
 - Mirror standard, devel, and AIO Docker tags when `DOCKER_USERNAME` is set, using `DOCKER_TOKEN` and optional `DOCKER_REGISTRY`/`DOCKER_ORG`; Jenkins uses a Secret Text credential named `DOCKER_TOKEN`.
 - Set OCI documentation labels and manifest annotations from optional `DOCS_URL`, defaulting to the provider-appropriate repository `docs/` tree URL.
+- Treat license scanning as recommended rather than a required project workflow; keep the required build, test, vulnerability, and secret-scan gates blocking.
+- Never pin the Go compiler version in CI; use the rolling `casjaysdev/go:latest` toolchain image specified for Go projects.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

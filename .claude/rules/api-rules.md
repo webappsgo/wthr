@@ -13,6 +13,8 @@
 - Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Use versioned, lowercase, plural-noun API routes and documented unversioned aliases only; aliases mount the same handler.
 - Propagate request IDs, validate input, negotiate HTML/JSON/text exactly as specified, and use the canonical success/error response formats.
+- Accept a request ID only as a valid UUID, checking `X-Request-ID`, then `X-Correlation-ID`, then `X-Trace-ID`; otherwise generate a UUID v4, warn on invalid input, return `X-Request-ID`, and propagate it to downstream calls and request logs.
+- Native API, MCP, and bearer-protected management actions accept credentials only as `Authorization: Bearer`; ignore alternate credential headers and `?token=`, while one-shot action links remain separate single-use hashed tokens.
 - Keep health/version endpoints public-safe and at their prescribed paths.
 - Every list route accepts `page` (starting at 1) and `limit`; return `pagination` with exactly `page`, `limit`, `total`, and `pages`. Default `limit` is 250 and maximum 250 unless the route specifies a lower value; `per_page` and `total_pages` are forbidden.
 - Render `/server/healthz` from registered checks: translate finite keys and dynamic kinds with emoji labels; never display `health.check.unknown`.

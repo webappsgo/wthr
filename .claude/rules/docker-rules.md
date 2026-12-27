@@ -23,6 +23,7 @@
 - Run builds and tests in named, resource-limited, bounded containers with the required cache mounts and an isolated test network; remove task-created containers and networks afterward.
 - When `DOCKER_USERNAME` is configured, mirror each standard, devel, and AIO image to the optional third-party registry using `DOCKER_TOKEN`; keep GHCR publication independent.
 - Set `org.opencontainers.image.documentation` on the image and manifest to `DOCS_URL` when configured, otherwise the current provider's repository `docs/` tree URL; never use the repository root.
+- Set `org.opencontainers.image.licenses` on each image and manifest to `{distribution_license}` (default `GPL-3.0-or-later`), not the source-file license.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

@@ -16,6 +16,7 @@
 - Keep scheduler execution bounded, idempotent, and visible to operators.
 - Download external security data to its prescribed data directory; keep it out of the binary.
 - Validate backup integrity before restore and use the specified safe/atomic replacement flow.
+- Keep the selected backup directory as the primary location; if it becomes unavailable, write to `{data_dir}/backup/` and synchronize back when it returns. Apply the specified ownership, permission, retention, and warning behavior to archives and fallback state.
 - Keep update checks, downloads, signature/integrity validation, and installation separate and verifiable.
 - Ensure optional failures degrade only the relevant feature and preserve server availability.
 - Keep metric labels bounded and non-sensitive; health exposes stable dependency status rather than detailed provider errors.
@@ -28,6 +29,8 @@
 - Keep security-data licensing/provenance recorded before embedding any dataset; GeoIP data remains downloaded runtime data and is updated by the scheduler.
 - Implement compliance breach records as retained, forward-only state transitions with compare-and-set updates; preserve immutable events and enforce the specified evidence, notification, audit, and access controls.
 - Keep public security report PGP metadata, key files, encrypted reports, and keyserver publication state consistent across backup/restore; remote databases remain outside local archives and cluster keyserver state is shared in the database.
+- Resolve and record the default primary backup path on its first successful backup, including when that run used `{data_dir}/backup/`; later runs keep that primary. Track marker-backed mounted storage, sync verified copies back before backup work and during disk checks, and retain the fallback copy until a verified copy is in the primary.
+- A backup run creates a missing primary directory on demand. If both primary and fallback are unavailable, report the backup as failed; one unavailable destination alone must not fail the run.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

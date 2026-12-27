@@ -25,6 +25,8 @@
 - Render the non-TTY startup banner as plain text; never emit terminal-only formatting to a pipe or file.
 - Follow the responsive startup-banner layouts exactly: small layout omits the version; line 4 uses the resolved global address and line 8 uses only a resolved FQDN, never the raw bind address.
 - Keep terminal text width based on display cells, not UTF-8 byte length; Unicode symbols and ANSI color must not shift table columns or borders.
+- Use the client pager only under the PART 33 rules: never for non-TTY stdout, streaming output, prompts, or TUI; under `auto`, never page JSON. Run `PAGER` without a shell, fall back to direct output if unavailable, and preserve the command exit code when the user quits early.
+- Treat the client response cache as a private RFC 9111 cache: only cache eligible successful GETs, key by token hash and representation headers, never serve stale on revalidation failure, and invalidate that server/token's entries after successful mutation.
 
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |

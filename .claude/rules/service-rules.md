@@ -11,6 +11,7 @@
 ## CRITICAL - ALWAYS DO
 - Re-read the live AI.md PART before each task; this summary never supersedes it.
 - Use the prescribed least-privilege service account and bind privileged ports before dropping privileges.
+- On every start, create the service identity and required paths, repair ownership/modes, resolve app symlink targets, bind privileged listeners, then drop privileges as the final root step.
 - Detect the active service manager on the target host; do not infer it from the OS name alone.
 - Keep service files, account/group, paths, permissions, signals, logs, and restart behavior aligned across supported platforms.
 - Make support and lifecycle commands explicit, scoped, reversible where possible, and actionable on failure.

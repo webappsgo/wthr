@@ -3,7 +3,7 @@
 [![Build](https://github.com/webappsgo/wthr/actions/workflows/ci.yml/badge.svg)](https://github.com/webappsgo/wthr/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/webappsgo/wthr)](https://github.com/webappsgo/wthr/releases)
 [![Docs](https://img.shields.io/badge/docs-repository-blue)](https://github.com/webappsgo/wthr/tree/main/docs)
-[![License](https://img.shields.io/github/license/webappsgo/wthr)](LICENSE.md)
+[![License](https://img.shields.io/badge/license-MIT%20source%20%7C%20GPL--3.0%20binaries-blue.svg)](LICENSE.md)
 
 ## About
 
@@ -363,4 +363,4 @@ By using this software, you acknowledge that you have read and understood this d
 
 ## License
 
-MIT - See [LICENSE.md](LICENSE.md)
+Source: MIT. Binaries: GPL-3.0-or-later. See [LICENSE.md](LICENSE.md).

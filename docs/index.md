@@ -82,4 +82,4 @@ Weather Service is a production-grade weather API providing global weather forec
 
 ## License
 
-MIT - see [LICENSE.md](https://github.com/webappsgo/wthr/blob/main/LICENSE.md).
+Source: MIT. Binaries: GPL-3.0-or-later. See [LICENSE.md](https://github.com/webappsgo/wthr/blob/main/LICENSE.md).

@@ -19,6 +19,7 @@
 - User invites are single-use, expiring, hash-only tokens; invitees supply their own unique email/password, and invalid tokens disclose no state or token.
 - For PART 34 external identities, first-login account creation honors `auto_register` and always uses the username-confirmation flow; a role or external group never grants Server Admin access by itself.
 - Store Regular User reauthentication proofs separately from Server Admin reauthentication; use one shared single-use partial-session record for password-to-second-factor flows across browser and API transports.
+- Keep PART 34 privacy-request functions and routes within the enabled Regular User feature contract; account deletion must end the requesting session and apply its required `Clear-Site-Data` behavior when configured.
 - Every project feature that proves domain ownership uses the `_verify.{domain}` TXT token and DNS lookup contract; do not add HTTP-file or email proof alternatives.
 
 ## KEY DECISIONS
