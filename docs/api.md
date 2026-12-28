@@ -2,6 +2,11 @@
 
 Weather Service provides a RESTful JSON API for accessing weather data, managing locations, and more.
 
+The route examples below include project endpoints whose IDEA.md contracts are
+incomplete and which are not currently mounted. Only operations present in the
+generated OpenAPI document are available; an endpoint absent from that document
+must not be treated as supported.
+
 ## Base URL
 
 `/api/v1`

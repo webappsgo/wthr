@@ -452,9 +452,9 @@ real content derived from this document.
 
 ### API routes
 
-The versioned JSON API and public API aliases are part of the shipped product contract.
-This inventory is checked against the generated OpenAPI document and router registrations.
-Route-specific request fields and response examples are documented in `docs/api.md`.
+Template-defined versioned JSON API routes are governed by `AI.md`. No additional
+project-defined API routes currently have complete contracts. This inventory is
+checked against the generated OpenAPI document and router registrations.
 
 No project-defined routes.
 
