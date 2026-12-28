@@ -13,7 +13,7 @@ package swagger
 // @contact.url https://github.com/webappsgo/wthr
 // @contact.email support@example.com
 
-// @license.name MIT
+// @license.name GPL-3.0-or-later
 // @license.url https://github.com/webappsgo/wthr/blob/main/LICENSE.md
 
 // @host localhost

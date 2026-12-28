@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +55,65 @@ func newAuthAPITestRequest(t *testing.T, method, target string, body interface{}
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json")
 	return r, w
+}
+
+func TestAPILoginResponseLatencyParity(t *testing.T) {
+	h := newAuthAPITestHandler(t)
+	seedAuthUser(t, h.DB, "latency-good", "latency-good@example.test", "correct-password-123")
+	seedAuthUser(t, h.DB, "latency-wrong", "latency-wrong@example.test", "correct-password-123")
+
+	const requestsPerOutcome = 200
+	samples := map[string][]time.Duration{
+		"known-correct": make([]time.Duration, 0, requestsPerOutcome),
+		"known-wrong":   make([]time.Duration, 0, requestsPerOutcome),
+		"unknown":       make([]time.Duration, 0, requestsPerOutcome),
+	}
+
+	for i := 0; i < requestsPerOutcome; i++ {
+		cases := []struct {
+			name       string
+			identifier string
+			password   string
+			wantStatus int
+		}{
+			{"known-correct", "latency-good", "correct-password-123", http.StatusOK},
+			{"known-wrong", "latency-wrong", "wrong-password-123", http.StatusUnauthorized},
+			{"unknown", fmt.Sprintf("missing-%03d@example.test", i), "wrong-password-123", http.StatusUnauthorized},
+		}
+		for _, tc := range cases {
+			r, w := newAuthAPITestRequest(t, http.MethodPost, "/api/v1/server/auth/login", APILoginRequest{
+				Identifier: tc.identifier,
+				Password:   tc.password,
+			})
+			started := time.Now()
+			h.HandleAPILogin(w, r)
+			samples[tc.name] = append(samples[tc.name], time.Since(started))
+			if w.Code != tc.wantStatus {
+				t.Fatalf("%s request %d returned %d, want %d: %s", tc.name, i, w.Code, tc.wantStatus, w.Body.String())
+			}
+		}
+	}
+
+	medians := make(map[string]time.Duration, len(samples))
+	for name, durations := range samples {
+		sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
+		medians[name] = durations[len(durations)/2]
+		if medians[name] < authResponseFloor {
+			t.Errorf("%s median latency = %s, want at least %s", name, medians[name], authResponseFloor)
+		}
+	}
+	var minimum, maximum time.Duration
+	for _, median := range medians {
+		if minimum == 0 || median < minimum {
+			minimum = median
+		}
+		if median > maximum {
+			maximum = median
+		}
+	}
+	if difference := maximum - minimum; difference > 25*time.Millisecond {
+		t.Errorf("login outcome median latency difference = %s, want <= 25ms; medians=%v", difference, medians)
+	}
 }
 
 // withAuthAPISession attaches an authenticated session to the request
@@ -345,28 +406,21 @@ func TestHandleAPILogin(t *testing.T) {
 func TestPersistLoginStatePropagatesStorageFailures(t *testing.T) {
 	originalFailureRecorder := accountLoginFailureRecorder
 	originalFailureClearer := accountLoginFailureClearer
-	originalEventRecorder := accountLoginEventRecorder
 	t.Cleanup(func() {
 		accountLoginFailureRecorder = originalFailureRecorder
 		accountLoginFailureClearer = originalFailureClearer
-		accountLoginEventRecorder = originalEventRecorder
 	})
 	wantErr := errors.New("storage unavailable")
 
 	t.Run("failed login lockout write is returned", func(t *testing.T) {
 		accountLoginFailureRecorder = func(*database.Store, string, int64, time.Time) error { return wantErr }
-		accountLoginEventRecorder = func(*database.Store, int64, string, time.Time) error {
-			t.Fatal("event write ran after lockout write failed")
-			return nil
-		}
 		if err := persistLoginFailure(nil, 1); !errors.Is(err, wantErr) {
 			t.Fatalf("persistLoginFailure() error = %v, want %v", err, wantErr)
 		}
 	})
 
-	t.Run("successful login audit write is returned", func(t *testing.T) {
-		accountLoginFailureClearer = func(*database.Store, string, int64, time.Time) error { return nil }
-		accountLoginEventRecorder = func(*database.Store, int64, string, time.Time) error { return wantErr }
+	t.Run("successful login state write is returned", func(t *testing.T) {
+		accountLoginFailureClearer = func(*database.Store, string, int64, time.Time) error { return wantErr }
 		if err := persistLoginSuccess(nil, 1); !errors.Is(err, wantErr) {
 			t.Fatalf("persistLoginSuccess() error = %v, want %v", err, wantErr)
 		}

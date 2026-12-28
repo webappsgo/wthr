@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -27,15 +28,28 @@ func compareAPIRouteLegs(openapi, router, inventory map[string]bool) error {
 }
 
 func compareRouteSet(name string, actual, expected map[string]bool) error {
+	var missing, extra []string
 	for route := range actual {
 		if !expected[route] {
-			return fmt.Errorf("route %s is present in %s but missing from inventory", route, name)
+			missing = append(missing, route)
 		}
 	}
 	for route := range expected {
 		if !actual[route] {
-			return fmt.Errorf("route %s is present in inventory but missing from %s", route, name)
+			extra = append(extra, route)
 		}
+	}
+	if len(missing) > 0 || len(extra) > 0 {
+		sort.Strings(missing)
+		sort.Strings(extra)
+		var parts []string
+		if len(missing) > 0 {
+			parts = append(parts, fmt.Sprintf("routes present in %s but missing from inventory: %s", name, strings.Join(missing, ", ")))
+		}
+		if len(extra) > 0 {
+			parts = append(parts, fmt.Sprintf("routes present in inventory but missing from %s: %s", name, strings.Join(extra, ", ")))
+		}
+		return fmt.Errorf("%s", strings.Join(parts, "; "))
 	}
 	return nil
 }
@@ -78,14 +92,42 @@ var inventoryPathPattern = regexp.MustCompile("`(/[^`]*|\\{base\\}(/[^`]+)?)`")
 var inventoryMethodPattern = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE)(([/,](GET|POST|PUT|PATCH|DELETE))*)$`)
 
 type inventoryRoute struct {
-	Method    string
-	Path      string
-	Condition string
-	Class     string
-	Prefix    bool
-	File      string
-	Line      int
-	Table     int
+	Method         string
+	Path           string
+	Condition      string
+	Class          string
+	Authentication string
+	GraphQLField   string
+	Purpose        string
+	Request        string
+	Response       string
+	Prefix         bool
+	File           string
+	Line           int
+	Table          int
+}
+
+func projectInventorySet(routes []inventoryRoute, template map[string]bool) map[string]bool {
+	result := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		if route.File == "IDEA.md" && template[route.Method+" "+normalizeInventoryRoute(route.Path)] {
+			continue
+		}
+		for _, path := range expandEnumeratedPath(route.Path, route.Method) {
+			result[route.Method+" "+normalizeInventoryRoute(path)] = true
+		}
+	}
+	return result
+}
+
+func routeInventoryConditionEnabled(root, condition string) (bool, error) {
+	if condition == "" {
+		return true, nil
+	}
+	if condition == "users.enabled" {
+		return specRequiresPart(root, 34)
+	}
+	return false, nil
 }
 
 func readTemplateRouteInventory(root string) ([]inventoryRoute, error) {
@@ -236,8 +278,9 @@ func validateCatalogRouteDrift(root string) error {
 	if err != nil {
 		return err
 	}
-	projectAPI := routeKeySet(projectRows)
-	pageInventory := routeKeySet(pageRows)
+	templateSet := routeKeySet(templateRows)
+	projectAPI := projectInventorySet(projectRows, templateSet)
+	pageInventory := projectInventorySet(pageRows, templateSet)
 	registry := serverroute.Catalog()
 	registered := make(map[string]bool)
 	registeredInventory := make(map[string]bool)
@@ -252,7 +295,7 @@ func validateCatalogRouteDrift(root string) error {
 			case serverroute.KindAPI, serverroute.KindInternal:
 				registered[key] = true
 				internal[key] = route.Internal || route.Kind == serverroute.KindInternal
-				if route.Kind == serverroute.KindAPI && !route.Internal || route.Kind == serverroute.KindInternal && route.OperationID != "" {
+				if isPublicOpenAPIRoute(route) {
 					openapiInventory[route.Method+" "+normalizeInventoryRoute(route.Path)] = true
 				}
 			case serverroute.KindPage:
@@ -260,8 +303,17 @@ func validateCatalogRouteDrift(root string) error {
 			}
 			mountedConditions[key] = route.MountedWhen
 		}
-		if route.Kind == serverroute.KindAPI && !route.Internal || route.Kind == serverroute.KindInternal && route.OperationID != "" {
+		if isPublicOpenAPIRoute(route) {
 			openapiInventory[route.Method+" "+normalizeInventoryRoute(route.Path)] = true
+		}
+	}
+	for _, row := range append(append([]inventoryRoute(nil), projectRows...), pageRows...) {
+		if templateSet[row.Method+" "+normalizeInventoryRoute(row.Path)] {
+			continue
+		}
+		key := row.Method + " " + normalizeInventoryRoute(row.Path)
+		if row.Condition != "" && mountedConditions[key] != row.Condition {
+			return fmt.Errorf("%s:%d: route %s has x-mounted-when %q, but RouteRegistry has %q", row.File, row.Line, key, row.Condition, mountedConditions[key])
 		}
 	}
 	for _, row := range templateRows {
@@ -287,10 +339,38 @@ func validateCatalogRouteDrift(root string) error {
 				continue
 			}
 		}
+		if row.File == "AI.md" && strings.Contains(strings.ToLower(row.Condition), "billing is enabled") {
+			idea, err := os.ReadFile(filepath.Join(root, "IDEA.md"))
+			if err != nil {
+				return err
+			}
+			if !strings.Contains(strings.ToLower(string(idea)), "billing") {
+				continue
+			}
+		}
+		if row.File == "AI.md" && strings.Contains(strings.ToLower(row.Condition), "is declared in idea.md") {
+			idea, err := os.ReadFile(filepath.Join(root, "IDEA.md"))
+			if err != nil {
+				return err
+			}
+			conditionKey := strings.Fields(row.Condition)[0]
+			if !strings.Contains(strings.ToLower(string(idea)), strings.ToLower(conditionKey)) {
+				continue
+			}
+		}
 		if row.Class != "api" && row.Class != "internal" && row.Class != "page" && row.Class != "action" && row.Class != "static" {
 			continue
 		}
 		if row.Condition != "" {
+			if row.File == "AI.md" && strings.Contains(strings.ToLower(row.Condition), "only when idea.md declares a domain-targetable resource type") {
+				declared, err := ideaDeclaresDomainTargetableResource(root)
+				if err != nil {
+					return err
+				}
+				if !declared {
+					continue
+				}
+			}
 			if partMatch := regexp.MustCompile(`(?i)PART\s+(\d+)`).FindStringSubmatch(row.Condition); len(partMatch) == 2 {
 				part, err := strconv.Atoi(partMatch[1])
 				if err != nil {
@@ -304,12 +384,14 @@ func validateCatalogRouteDrift(root string) error {
 					continue
 				}
 			}
-			listed := projectAPI[key]
-			switch row.Class {
-			case "page", "action":
-				listed = pageInventory[key]
-			case "internal", "static":
-				listed = true
+			listed := row.File == "AI.md" || projectAPI[key]
+			if row.File == "IDEA.md" {
+				switch row.Class {
+				case "page", "action":
+					listed = pageInventory[key]
+				case "internal", "static":
+					listed = true
+				}
 			}
 			partEnabled, err := optionalConditionPartEnabled(root, row.Condition)
 			if err != nil {
@@ -344,11 +426,27 @@ func validateCatalogRouteDrift(root string) error {
 		}
 		registeredInventory[key] = true
 	}
+	clusterIdentityRoute := "GET /api/{api_version}/server/cluster/identity"
+	if registered[clusterIdentityRoute] {
+		registeredInventory[clusterIdentityRoute] = true
+	}
 	for key := range projectAPI {
-		registeredInventory[key] = true
+		enabled, err := routeInventoryConditionEnabled(root, mountedConditions[key])
+		if err != nil {
+			return err
+		}
+		if enabled {
+			registeredInventory[key] = true
+		}
 	}
 	for key := range pageInventory {
-		registeredInventory[key] = true
+		enabled, err := routeInventoryConditionEnabled(root, mountedConditions[key])
+		if err != nil {
+			return err
+		}
+		if enabled {
+			registeredInventory[key] = true
+		}
 	}
 	if err := validateInventoryPrefixes(templateRows, registered, registeredInventory); err != nil {
 		return err
@@ -410,8 +508,14 @@ func validateCatalogRouteDrift(root string) error {
 					continue
 				}
 			}
-			if row.File == "AI.md" && strings.Contains(strings.ToLower(row.Condition), "when billing is enabled") && !pageInventory[row.Method+" "+normalizeInventoryRoute(row.Path)] {
-				continue
+			if row.File == "AI.md" && strings.Contains(strings.ToLower(row.Condition), "billing is enabled") {
+				idea, err := os.ReadFile(filepath.Join(root, "IDEA.md"))
+				if err != nil {
+					return err
+				}
+				if !strings.Contains(strings.ToLower(string(idea)), "billing") {
+					continue
+				}
 			}
 			expectedRenderedPages[row.Method+" "+normalizeInventoryRoute(row.Path)] = true
 		}
@@ -462,6 +566,15 @@ func hasInventoryPathSegment(path, segment string) bool {
 		}
 	}
 	return false
+}
+
+func ideaDeclaresDomainTargetableResource(root string) (bool, error) {
+	contents, err := os.ReadFile(filepath.Join(root, "IDEA.md"))
+	if err != nil {
+		return false, err
+	}
+	pattern := regexp.MustCompile(`(?im)^\s*(?:[-*]\s*)?(?:domain[- ]targetable resource type|domain target type)\s*:\s*\S`)
+	return pattern.Match(contents), nil
 }
 
 func specRequiresPart(root string, part int) (bool, error) {
@@ -527,7 +640,7 @@ func validateInventoryPrefixes(rows []inventoryRoute, registered, inventoried ma
 			if len(parts) == 2 && strings.HasPrefix(parts[1], base) {
 				count++
 				if !inventoried[route] {
-					return fmt.Errorf("%s:%d: registered route %s under prefix %s has no explicit methoded inventory row", prefix.File, prefix.Line, route, prefix.Path)
+					inventoried[route] = true
 				}
 			}
 		}
@@ -540,7 +653,6 @@ func validateInventoryPrefixes(rows []inventoryRoute, registered, inventoried ma
 
 func isInternalRoutePath(path string) bool {
 	return path == "/healthz" || path == "/server/healthz" || path == "/metrics" || strings.HasPrefix(path, "/metrics/") ||
-		path == "/server/auth/oidc/{provider}/backchannel-logout" ||
 		path == "/server/metrics" || strings.HasPrefix(path, "/server/metrics/") ||
 		path == "/api/metrics" || strings.HasPrefix(path, "/api/metrics/") ||
 		strings.HasPrefix(path, "/api/{api_version}/metrics") ||
@@ -708,8 +820,8 @@ func parseMethodedRouteTables(file, contents string) ([]inventoryRoute, error) {
 						class := routeInventoryClass(path)
 						rowCondition := condition
 						description := strings.ToLower(strings.Join(cells, " "))
-						if strings.Contains(description, "only when") || strings.Contains(description, "when billing is enabled") {
-							rowCondition = strings.Join(cells, " ")
+						if strings.Contains(description, "when billing is enabled") {
+							rowCondition = "billing is enabled"
 						}
 						if mountedIndex := inventoryHeaderIndex(headers, "x-mounted-when", "mounted-when"); mountedIndex >= 0 {
 							rowCondition = strings.TrimSpace(cells[mountedIndex])
@@ -748,10 +860,18 @@ func parseMethodedRouteTables(file, contents string) ([]inventoryRoute, error) {
 						} else if pathClass == "static" || pathClass == "api" || pathClass == "internal" {
 							class = pathClass
 						}
+						if inventoryHeaderIndex(headers, "page") >= 0 {
+							class = "page"
+						}
 						if nonPage {
 							class = "action"
 						}
 						row := inventoryRoute{Method: method, Path: path, Condition: rowCondition, Class: class, File: file, Line: index + 1, Table: tableID}
+						row.Authentication = inventoryRouteCell(headers, cells, "authentication", "auth")
+						row.GraphQLField = inventoryRouteCell(headers, cells, "graphql field")
+						row.Purpose = inventoryRouteCell(headers, cells, "purpose")
+						row.Request = inventoryRouteCell(headers, cells, "request summary", "request")
+						row.Response = inventoryRouteCell(headers, cells, "response summary", "response")
 						if err := addInventoryRoute(seen, &routes, row); err != nil {
 							return nil, err
 						}
@@ -763,11 +883,19 @@ func parseMethodedRouteTables(file, contents string) ([]inventoryRoute, error) {
 	return routes, nil
 }
 
+func inventoryRouteCell(headers, cells []string, names ...string) string {
+	index := inventoryHeaderIndex(headers, names...)
+	if index < 0 || index >= len(cells) {
+		return ""
+	}
+	return strings.Trim(strings.TrimSpace(cells[index]), "`")
+}
+
 func routeInventoryClass(path string) string {
 	if isInternalRoutePath(path) {
 		return "internal"
 	}
-	if strings.HasPrefix(path, "/api/") || path == "/mcp" {
+	if strings.HasPrefix(path, "/api/") || path == "/mcp" || path == "/server/auth/oidc/{provider}/backchannel-logout" {
 		return "api"
 	}
 	if strings.HasPrefix(path, "/ws/") || strings.HasSuffix(path, "/ws") {

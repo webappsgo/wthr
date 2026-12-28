@@ -149,7 +149,7 @@ jobs:
             org.opencontainers.image.url=${{ gitea.server_url }}/${{ gitea.repository }}
             org.opencontainers.image.source=${{ gitea.server_url }}/${{ gitea.repository }}
             org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository) }}
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.licenses=GPL-3.0-or-later
           annotations: |
             manifest:org.opencontainers.image.vendor=webappsgo
             manifest:org.opencontainers.image.authors=webappsgo
@@ -162,7 +162,7 @@ jobs:
             manifest:org.opencontainers.image.url=${{ gitea.server_url }}/${{ gitea.repository }}
             manifest:org.opencontainers.image.source=${{ gitea.server_url }}/${{ gitea.repository }}
             manifest:org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository) }}
-            manifest:org.opencontainers.image.licenses=MIT
+            manifest:org.opencontainers.image.licenses=GPL-3.0-or-later
 
   build-devel:
     runs-on: ubuntu-26.04
@@ -245,7 +245,7 @@ jobs:
             org.opencontainers.image.url=${{ gitea.server_url }}/${{ gitea.repository }}
             org.opencontainers.image.source=${{ gitea.server_url }}/${{ gitea.repository }}
             org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository) }}
-            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.licenses=GPL-3.0-or-later
           annotations: |
             manifest:org.opencontainers.image.vendor=webappsgo
             manifest:org.opencontainers.image.authors=webappsgo
@@ -258,4 +258,4 @@ jobs:
             manifest:org.opencontainers.image.url=${{ gitea.server_url }}/${{ gitea.repository }}
             manifest:org.opencontainers.image.source=${{ gitea.server_url }}/${{ gitea.repository }}
             manifest:org.opencontainers.image.documentation=${{ vars.DOCS_URL || format('{0}/{1}/src/branch/main/docs', github.server_url, github.repository) }}
-            manifest:org.opencontainers.image.licenses=MIT
+            manifest:org.opencontainers.image.licenses=GPL-3.0-or-later

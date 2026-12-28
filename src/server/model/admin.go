@@ -194,6 +194,15 @@ func VerifyPassword(password, hash string) (bool, error) {
 	return false, nil
 }
 
+const dummyLoginPasswordHash = "$argon2id$v=19$m=65536,t=3,p=4$d3Roci1sb2dpbi1kdW1teQ$290e5iuSBIOyKbSUcC9TEpYOHzwJhjCD0cdN7OanUhs"
+
+// VerifyDummyPassword performs the normal Argon2id work when an account has no
+// usable password hash or is locked, without allowing the dummy result to log in.
+func VerifyDummyPassword(password string) bool {
+	valid, err := VerifyPassword(password, dummyLoginPasswordHash)
+	return err == nil && valid
+}
+
 // GenerateSecureToken generates a cryptographically secure random token
 func GenerateSecureToken(length int) (string, error) {
 	bytes := make([]byte, length)
@@ -896,6 +905,7 @@ func (m *AdminModel) VerifyCredentials(username, password string) (*Admin, error
 			admin.LastLoginAt = &parsed
 		}
 		if err == sql.ErrNoRows {
+			VerifyDummyPassword(password)
 			return nil, fmt.Errorf("invalid credentials")
 		}
 		if err != nil {

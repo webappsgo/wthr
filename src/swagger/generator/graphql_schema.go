@@ -21,6 +21,26 @@ type routeInventoryEntry struct {
 	Response       string
 }
 
+// GraphQLRouteContract exposes the route metadata needed by GraphQL drift tests.
+type GraphQLRouteContract struct {
+	Authentication string
+	GraphQLField   string
+}
+
+// ReadGraphQLRouteInventory returns the merged template and complete IDEA API
+// route contracts keyed by normalized method and path.
+func ReadGraphQLRouteInventory(root string) (map[string]GraphQLRouteContract, error) {
+	entries, err := readRouteInventory(root)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]GraphQLRouteContract, len(entries))
+	for key, entry := range entries {
+		result[key] = GraphQLRouteContract{Authentication: entry.Authentication, GraphQLField: entry.GraphQLField}
+	}
+	return result, nil
+}
+
 func loadGraphQLSchema(root string, routes []Route, inventory map[string]routeInventoryEntry) ([]byte, *gqlast.Schema, error) {
 	path := filepath.Join(root, "src", "graphql", "schema.graphqls")
 	contents, err := os.ReadFile(path)
@@ -33,6 +53,9 @@ func loadGraphQLSchema(root string, routes []Route, inventory map[string]routeIn
 	}
 	if schema.Query == nil {
 		return nil, nil, fmt.Errorf("GraphQL schema source has no Query type")
+	}
+	if unreachable := unreachableGraphQLTypes(schema); len(unreachable) > 0 {
+		return nil, nil, fmt.Errorf("schema.graphqls contains types not reachable from its root operations: %s", strings.Join(unreachable, ", "))
 	}
 	query := schema.Types[schema.Query.Name]
 	fieldNames := graphqlFieldNamesForRoutes(routes, inventory)
@@ -76,6 +99,64 @@ func loadGraphQLSchema(root string, routes []Route, inventory map[string]routeIn
 		}
 	}
 	return contents, schema, nil
+}
+
+func unreachableGraphQLTypes(schema *gqlast.Schema) []string {
+	if schema == nil {
+		return nil
+	}
+	reachable := make(map[string]bool)
+	queue := make([]string, 0)
+	if schema.Query != nil {
+		queue = append(queue, schema.Query.Name)
+	}
+	if schema.Mutation != nil {
+		queue = append(queue, schema.Mutation.Name)
+	}
+	if schema.Subscription != nil {
+		queue = append(queue, schema.Subscription.Name)
+	}
+	for len(queue) > 0 {
+		name := queue[0]
+		queue = queue[1:]
+		if reachable[name] {
+			continue
+		}
+		definition := schema.Types[name]
+		if definition == nil {
+			continue
+		}
+		reachable[name] = true
+		queue = append(queue, definition.Interfaces...)
+		queue = append(queue, definition.Types...)
+		for _, field := range definition.Fields {
+			queue = append(queue, field.Type.Name())
+			for _, argument := range field.Arguments {
+				queue = append(queue, argument.Type.Name())
+			}
+		}
+		if definition.Kind == gqlast.Interface {
+			for _, candidate := range schema.Types {
+				if candidate.Kind != gqlast.Object {
+					continue
+				}
+				for _, implemented := range candidate.Interfaces {
+					if implemented == name {
+						queue = append(queue, candidate.Name)
+						break
+					}
+				}
+			}
+		}
+	}
+	var unreachable []string
+	for name, definition := range schema.Types {
+		if !definition.BuiltIn && !reachable[name] {
+			unreachable = append(unreachable, name)
+		}
+	}
+	sort.Strings(unreachable)
+	return unreachable
 }
 
 func validateGraphQLRouteArguments(route Route, _ routeInventoryEntry, field *gqlast.FieldDefinition) error {
@@ -220,7 +301,7 @@ func readRouteInventory(root string) (map[string]routeInventoryEntry, error) {
 			rows[strings.ToUpper(method)+" "+normalizeInventoryRoute(route)] = entry
 		}
 	}
-	if len(headers) == 0 {
+	if len(headers) == 0 && !strings.Contains(strings.ToLower(section[1]), "no project-defined routes") {
 		return nil, fmt.Errorf("IDEA.md ### API routes has no table")
 	}
 	fieldColumn := false
@@ -229,7 +310,7 @@ func readRouteInventory(root string) (map[string]routeInventoryEntry, error) {
 			fieldColumn = true
 		}
 	}
-	if !fieldColumn {
+	if len(headers) > 0 && !fieldColumn {
 		return nil, fmt.Errorf("IDEA.md ### API routes is missing the GraphQL field column")
 	}
 	for _, row := range parsedRows {
@@ -261,6 +342,8 @@ func routeInventoryAuthentication(auth string) string {
 
 func templateGraphQLField(route serverroute.Route) string {
 	switch route.Path {
+	case "/api/healthz":
+		return "health"
 	case "/api/autodiscover":
 		return "- (Document)"
 	case "/api/{api_version}/server/graphql", "/api/graphql":
@@ -273,6 +356,8 @@ func templateGraphQLField(route serverroute.Route) string {
 		return "- (Personalized)"
 	case "/api/{api_version}/server/preferences/sync/import":
 		return "- (Cookie write)"
+	case "/api/{api_version}/server/auth/ldap", "/api/{api_version}/server/auth/saml":
+		return operationIDGraphQLField(route.OperationID)
 	}
 	if strings.Contains(route.Path, "/server/auth/") {
 		return "- (Stateful)"

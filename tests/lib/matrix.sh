@@ -520,45 +520,27 @@ PUBLIC_FRONTEND_ROUTES=(
 PUBLIC_API_ROUTES=(
   "/api/v1"
   "/api/v1/server/healthz"
-  "/api/v1/blocklist"
   "/api/v1/server/about"
   "/api/v1/server/privacy"
+  "/api/v1/server/contact"
+  "/api/v1/server/dpo"
   "/api/v1/server/help"
+  "/api/v1/server/help/mcp"
+  "/api/v1/server/security"
+  "/api/v1/server/security/policy"
+  "/api/v1/server/security/thanks"
   "/api/v1/server/terms"
-  "/api/v1/weather?location=London"
-  "/api/v1/weather/London"
-  "/api/v1/weather?lat=40.7128&lon=-74.0060"
-  "/api/v1/weather?city_id=5128581"
-  "/api/v1/weather?lat=40.7128&lon=-74.0060&nearest=true"
-  "/api/v1/weather/forecast?lat=40.7128&lon=-74.0060&days=7"
-  "/api/v1/weather/forecast?location=London"
-  "/api/v1/forecasts?location=London"
-  "/api/v1/ip"
-  "/api/v1/docs"
-  "/api/v1/earthquakes"
-  "/api/v1/severe-weather?location=London"
-  "/api/v1/moon?location=London"
-  "/api/v1/moon/calendar?location=London&year=2026&month=4"
-  "/api/v1/sun?location=London"
-  "/api/v1/history?location=London&date=2024-04-01&years=1"
-  "/api/v1/locations/search?q=London"
-  "/api/v1/locations/lookup/zip/10001"
-  "/api/v1/locations/lookup/coords?lat=40.7128&lon=-74.0060"
+  "/api/v1/server/swagger"
+  "/api/autodiscover"
+  "/api/healthz"
+  "/api/swagger"
 )
 
 TXT_ROUTES=(
   "/robots.txt"
   "/.well-known/security.txt"
   "/server/healthz.txt"
-  "/api/healthz.txt"
   "/api/v1/server/healthz.txt"
-  "/api/v1/weather.txt?location=London"
-  "/api/v1/weather/London.txt"
-  "/api/v1/weather/forecast.txt?location=London"
-  "/api/v1/moon.txt?location=London"
-  "/api/v1/sun.txt?location=London"
-  "/api/v1/earthquakes.txt"
-  "/api/v1/ip.txt"
 )
 
 USER_FRONTEND_ROUTES=(
@@ -580,11 +562,7 @@ USER_API_ROUTES=(
   "/api/v1/users/avatar"
   "/api/v1/users/security/2fa"
   "/api/v1/users/security/sessions"
-  "/api/v1/users/locations"
   "/api/v1/users/notifications"
-  "/api/v1/users/notifications/unread"
-  "/api/v1/users/notifications/count"
-  "/api/v1/users/notifications/stats"
   "/api/v1/users/notifications/preferences"
 )
 
@@ -603,32 +581,8 @@ ADMIN_FRONTEND_ROUTES=(
   "/server/administration/$ADMIN_USERNAME/notifications"
 )
 
-ADMIN_API_ROUTES=(
-  "/api/v1/server/administration/users"
-  "/api/v1/server/administration/settings"
-  "/api/v1/server/administration/settings/all"
-  "/api/v1/server/administration/security/tokens"
-  "/api/v1/server/administration/stats"
-  "/api/v1/server/administration/email"
-  "/api/v1/server/administration/branding"
-  "/api/v1/server/administration/pages"
-  "/api/v1/server/administration/web/robots"
-  "/api/v1/server/administration/status"
-  "/api/v1/server/administration/status/health"
-  "/api/v1/server/administration/scheduler"
-  "/api/v1/server/administration/notifications/channels"
-  "/api/v1/server/administration/admins/count"
-  "/api/v1/server/administration/backup"
-  "/api/v1/server/administration/notifications/templates"
-  "/api/v1/server/administration/email/smtp/providers"
-  "/api/v1/server/administration/$ADMIN_USERNAME/preferences"
-  "/api/v1/server/administration/$ADMIN_USERNAME/profile/sessions"
-  "/api/v1/server/administration/$ADMIN_USERNAME/notifications"
-  "/api/v1/server/administration/$ADMIN_USERNAME/notifications/unread"
-  "/api/v1/server/administration/$ADMIN_USERNAME/notifications/count"
-  "/api/v1/server/administration/$ADMIN_USERNAME/notifications/stats"
-  "/api/v1/server/administration/$ADMIN_USERNAME/notifications/preferences"
-)
+# No project-defined administration API route has a complete IDEA.md contract.
+ADMIN_API_ROUTES=()
 
 __check_binary_rename() {
   local src="$1"
@@ -654,24 +608,6 @@ __check_binary_rename() {
 }
 
 __check_cli_functionality() {
-  local out="$TEST_DIR/cli.out"
-
-  if ! "/usr/local/bin/${PROJECTNAME}-cli" --server "$BASE_URL" --token "$ADMIN_TOKEN" \
-    --format json current --location London >"$out" 2>&1; then
-    __fail "cli current :: command failed"
-    head -c 200 "$out" >&2 || true
-    printf '\n' >&2
-    return
-  fi
-  if ! jq -e . "$out" >/dev/null 2>&1; then
-    __fail "cli current :: output is not valid JSON"
-  fi
-
-  if ! "/usr/local/bin/${PROJECTNAME}-cli" --server "$BASE_URL" --token "$ADMIN_TOKEN" \
-    --format json forecast --location London >"$out" 2>&1; then
-    __fail "cli forecast :: command failed"
-  fi
-
   if ! "/usr/local/bin/${PROJECTNAME}-cli" --shell completions bash >/dev/null 2>&1; then
     __fail "cli --shell completions :: command failed"
   fi

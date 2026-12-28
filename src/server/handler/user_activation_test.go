@@ -74,8 +74,8 @@ func TestUserActivationPagesAndAPI(t *testing.T) {
 		t.Fatalf("activation completion status=%d body=%s", completeResponse.Code, completeResponse.Body.String())
 	}
 	var verified bool
-	if err := api.DB.QueryRow(`SELECT email_verified FROM users WHERE username = ?`, "activation-api").Scan(&verified); err != nil || !verified {
-		t.Fatalf("API activation must verify the activation email: verified=%v err=%v", verified, err)
+	if err := api.DB.QueryRow(`SELECT email_verified FROM users WHERE username = ?`, "activation-api").Scan(&verified); err != nil || verified {
+		t.Fatalf("API activation changed email verification state: verified=%v err=%v", verified, err)
 	}
 	replayRequest := withAuthAPIURLParam(httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/activate/token", strings.NewReader(`{"password":"new-password-123"}`)), "token", apiToken)
 	replayRequest.Header.Set("Content-Type", "application/json")
@@ -87,6 +87,9 @@ func TestUserActivationPagesAndAPI(t *testing.T) {
 	}
 
 	formToken := seedPending("activation-form")
+	if _, err := api.DB.Exec(`UPDATE users SET email_verified=1 WHERE username=?`, "activation-form"); err != nil {
+		t.Fatalf("set pre-existing email verification state: %v", err)
+	}
 	formRequest := withAuthAPIURLParam(httptest.NewRequest(http.MethodPost, "/server/auth/activate/token", strings.NewReader(url.Values{"password": {"new-password-123"}, "confirm_password": {"new-password-123"}}.Encode())), "token", formToken)
 	formRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	formResponse := httptest.NewRecorder()
@@ -95,7 +98,7 @@ func TestUserActivationPagesAndAPI(t *testing.T) {
 		t.Fatalf("form activation status=%d location=%q", formResponse.Code, formResponse.Header().Get("Location"))
 	}
 	if err := api.DB.QueryRow(`SELECT email_verified FROM users WHERE username = ?`, "activation-form").Scan(&verified); err != nil || !verified {
-		t.Fatalf("web activation must verify the activation email: verified=%v err=%v", verified, err)
+		t.Fatalf("web activation changed pre-existing email verification state: verified=%v err=%v", verified, err)
 	}
 
 	for _, tt := range []struct {

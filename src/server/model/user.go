@@ -870,10 +870,12 @@ func (m *UserModel) VerifyCredentials(username, password string) (*User, error) 
 		// Try email
 		user, err = m.GetByEmail(username)
 		if err != nil {
+			VerifyDummyPassword(password)
 			return nil, fmt.Errorf("invalid credentials")
 		}
 	}
 	if user.AccountStatus == "pending_activation" || user.PasswordHash == "" {
+		VerifyDummyPassword(password)
 		return nil, fmt.Errorf("invalid credentials")
 	}
 

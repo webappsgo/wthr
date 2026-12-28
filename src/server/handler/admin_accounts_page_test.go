@@ -39,6 +39,39 @@ func TestShowServerAdminsPageRendersOnlyCurrentAdmin(t *testing.T) {
 	}
 }
 
+func TestRenderServerAdminInviteResultReturnsOneTimeURLWithoutCache(t *testing.T) {
+	_, _, usersDB := newAdminTestHandler(t)
+	result, err := usersDB.Exec(`INSERT INTO admins (username, email, password_hash, is_super_admin) VALUES ('alice', 'alice@example.test', 'hash', 1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inviteURL = "https://weather.example/server/auth/invite/server/one-time-code"
+	previous := middleware.RenderHTML
+	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, page string, data map[string]interface{}) {
+		w.WriteHeader(status)
+		if page != "admin/admin_admins.tmpl" || data["invite_url"] != inviteURL {
+			t.Errorf("invite result data = %#v, page=%q", data["invite_url"], page)
+		}
+	}
+	t.Cleanup(func() { middleware.RenderHTML = previous })
+	r := httptest.NewRequest(http.MethodPost, "/server/administration/admins/invite", nil)
+	r = r.WithContext(reqctx.SetValue(r.Context(), "admin_id", id))
+	w := httptest.NewRecorder()
+	if !RenderServerAdminInviteResult(w, r, inviteURL) {
+		t.Fatal("RenderServerAdminInviteResult() returned false")
+	}
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("sensitive invite response headers = %v", w.Header())
+	}
+}
+
 func TestRenderServerAdminsFormErrorPreservesStatusAndHidesInviteSecret(t *testing.T) {
 	_, _, usersDB := newAdminTestHandler(t)
 	result, err := usersDB.Exec(`INSERT INTO admins (username, email, password_hash, is_super_admin) VALUES ('alice', 'alice@example.test', 'hash', 1)`)

@@ -672,8 +672,8 @@ func TestNotificationAPIHandlers_Aliases(t *testing.T) {
 }
 
 // TestCanonicalUserNotificationRouteUsesRouteRegistry verifies that the
-// notification handler is mounted at its canonical path through a Route.
-func TestCanonicalUserNotificationRouteUsesRouteRegistry(t *testing.T) {
+// incomplete notification contracts are not mounted by the RouteRegistry.
+func TestCanonicalUserNotificationRouteIsNotMountedWithoutContract(t *testing.T) {
 	h := newNotificationAPIHandlers(t)
 	router := chi.NewRouter()
 	registry := serverroute.NewRegistry(router, serverroute.Conditions{"users.enabled": true})
@@ -685,7 +685,7 @@ func TestCanonicalUserNotificationRouteUsesRouteRegistry(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/users/notifications/unread", nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0 Chrome/120")
 	router.ServeHTTP(w, req)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401; body=%s", w.Code, w.Body.String())
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404; body=%s", w.Code, w.Body.String())
 	}
 }

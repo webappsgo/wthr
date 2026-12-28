@@ -188,7 +188,7 @@ func TestPublicOutputSanitizerAllowsDeclaredOperatorRouteInventory(t *testing.T)
 func TestPublicJSONCatalogRoutesDeclareResponseShapes(t *testing.T) {
 	for _, definition := range serverroute.Catalog() {
 		route := definition.Route
-		if route.Kind != serverroute.KindAPI || route.Internal || route.ResponseStatus == http.StatusNoContent || route.Binary != "" || route.Stream != "" {
+		if route.Kind != serverroute.KindAPI || route.Internal || route.ResponseStatus == http.StatusNoContent || route.Binary != "" || route.Stream != "" || route.RequestMediaType != "" && route.RequestMediaType != "application/json" {
 			continue
 		}
 		if route.Response == nil {

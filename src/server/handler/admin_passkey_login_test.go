@@ -193,13 +193,13 @@ func TestFinishAdminPasskeyLoginToken(t *testing.T) {
 	env := PasskeyEnvelope{Host: "example.com", HTTPS: true}
 
 	t.Run("empty body errors", func(t *testing.T) {
-		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, "some-token", nil); err == nil {
+		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, "some-token", nil, "192.0.2.10"); err == nil {
 			t.Fatalf("expected error for empty body")
 		}
 	})
 
 	t.Run("unknown ceremony token errors", func(t *testing.T) {
-		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, "no-such-token", []byte(`{}`)); err == nil {
+		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, "no-such-token", []byte(`{}`), "192.0.2.10"); err == nil {
 			t.Fatalf("expected error for unknown ceremony token")
 		}
 	})
@@ -211,7 +211,7 @@ func TestFinishAdminPasskeyLoginToken(t *testing.T) {
 		}
 		defer passkeyCeremonyCache.Delete(token)
 
-		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, token, []byte(`{}`)); err == nil {
+		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, token, []byte(`{}`), "192.0.2.10"); err == nil {
 			t.Fatalf("expected error for mismatched ceremony kind")
 		}
 	})
@@ -227,7 +227,7 @@ func TestFinishAdminPasskeyLoginToken(t *testing.T) {
 		}
 		defer passkeyCeremonyCache.Delete(token)
 
-		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, token, []byte(`{}`)); err == nil {
+		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, token, []byte(`{}`), "192.0.2.10"); err == nil {
 			t.Fatalf("expected error for stale pending session")
 		}
 	})
@@ -249,7 +249,7 @@ func TestFinishAdminPasskeyLoginToken(t *testing.T) {
 		}
 		defer passkeyCeremonyCache.Delete(ceremonyToken)
 
-		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, ceremonyToken, []byte(`{}`)); err == nil {
+		if _, err := FinishAdminPasskeyLoginToken(storeForDB(serverDB), env, ceremonyToken, []byte(`{}`), "192.0.2.10"); err == nil {
 			t.Fatalf("expected error for pending session/admin id mismatch")
 		}
 	})

@@ -148,7 +148,7 @@ func moderationStatusTranslationKey(status string) string {
 
 func moderationUserActivity(r *http.Request, userID int64) ([]map[string]interface{}, []map[string]interface{}, error) {
 	rows, err := database.QueryContext(context.Background(), database.GetUsersStore(), database.TimeoutComplexSelect,
-		"SELECT event_type, result, occurred_at FROM user_activity WHERE user_id = ? AND event_type = 'login' ORDER BY occurred_at DESC LIMIT 20", userID)
+		"SELECT event_type, result, created_at FROM user_activity WHERE user_id = ? AND event_type = 'login' ORDER BY created_at DESC LIMIT 20", userID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -178,7 +178,7 @@ func moderationUserActivity(r *http.Request, userID int64) ([]map[string]interfa
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -29)
 	dailyRows, err := database.QueryContext(context.Background(), database.GetUsersStore(), database.TimeoutSimpleSelect,
-		"SELECT activity_date, api_request_count FROM user_activity_daily WHERE user_id = ? AND activity_date >= ?", userID, cutoff.Format("2006-01-02"))
+		"SELECT day, requests FROM user_api_daily_counts WHERE user_id = ? AND day >= ?", userID, cutoff.Format("2006-01-02"))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -448,7 +448,7 @@ func GetModerationUserAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	db := database.GetUsersStore()
-	rows, err := database.QueryContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT event_type,result,occurred_at FROM user_activity WHERE user_id=? AND event_type='login' ORDER BY occurred_at DESC LIMIT 20`, id)
+	rows, err := database.QueryContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT event_type,result,created_at FROM user_activity WHERE user_id=? AND event_type='login' ORDER BY created_at DESC LIMIT 20`, id)
 	if err != nil {
 		InternalErrorCause(w, r, "process admin moderation request", err)
 		return
@@ -477,7 +477,7 @@ func GetModerationUserAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = rows.Close()
 	cutoff := time.Now().UTC().AddDate(0, 0, -29)
-	activityRows, err := database.QueryContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT activity_date,api_request_count FROM user_activity_daily WHERE user_id=? AND activity_date>=?`, id, cutoff.Format("2006-01-02"))
+	activityRows, err := database.QueryContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT day,requests FROM user_api_daily_counts WHERE user_id=? AND day>=?`, id, cutoff.Format("2006-01-02"))
 	if err != nil {
 		InternalErrorCause(w, r, "process admin moderation request", err)
 		return

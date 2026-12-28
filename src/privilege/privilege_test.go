@@ -123,6 +123,7 @@ func TestLookupAccountRoot(t *testing.T) {
 
 func TestChownTreeChangesEverythingBelow(t *testing.T) {
 	root := t.TempDir()
+	outside := t.TempDir()
 	nested := filepath.Join(root, "a", "b")
 	if err := os.MkdirAll(nested, 0o755); err != nil {
 		t.Fatal(err)
@@ -132,7 +133,11 @@ func TestChownTreeChangesEverythingBelow(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, "link")
-	if err := os.Symlink("/etc/hostname", link); err != nil {
+	linkTarget := filepath.Join(outside, "target")
+	if err := os.WriteFile(linkTarget, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linkTarget, link); err != nil {
 		t.Fatal(err)
 	}
 

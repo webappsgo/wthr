@@ -14,6 +14,15 @@ import (
 // testAdminPassword is a fake fixture password, not a real credential.
 const testAdminPassword = "test-password-123"
 
+func TestVerifyDummyPasswordUsesFixedArgon2idHash(t *testing.T) {
+	if !VerifyDummyPassword("wthr-fixed-dummy-password") {
+		t.Fatal("fixed dummy password did not verify against the dummy hash")
+	}
+	if VerifyDummyPassword("user-submitted-password") {
+		t.Fatal("submitted password unexpectedly matched the dummy hash")
+	}
+}
+
 // TestHashPasswordAndVerifyPassword covers the real Argon2id round trip:
 // happy path, wrong password, and malformed-hash error paths.
 func TestHashPasswordAndVerifyPassword(t *testing.T) {

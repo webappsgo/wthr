@@ -5,7 +5,12 @@ package svcmgr
 import (
 	"fmt"
 	"os"
+	"runtime"
+	"strconv"
 	"strings"
+
+	"github.com/webappsgo/wthr/src/paths"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 // KnownSystemManagers returns each supported system manager implementation for status display
@@ -71,12 +76,20 @@ func detectLinuxInit() (linuxInit, error) {
 // serviceTemplate fills the {placeholders} of a service file template with the system
 // binary path of AI.md requirements.
 func serviceTemplate(text string) string {
-	return serviceTemplateFor(text, serviceBinary)
+	dataDir := ""
+	if strings.Contains(text, "{data_dir") || strings.Contains(text, "{home_") {
+		dataDir = serviceDataDirectory()
+	}
+	return serviceTemplateForData(text, serviceBinary, dataDir)
 }
 
 // serviceTemplateFor fills the {placeholders} of a service file template for a binary at
 // the given path, which a user-level service takes from the running executable.
 func serviceTemplateFor(text, binary string) string {
+	return serviceTemplateForData(text, binary, "")
+}
+
+func serviceTemplateForData(text, binary, dataDir string) string {
 	return strings.NewReplacer(
 		"{internal_name}", serviceName,
 		"{internal_org}", serviceOrg,
@@ -85,7 +98,48 @@ func serviceTemplateFor(text, binary string) string {
 		"{docs}", serviceDocs,
 		"{plist_name}", plistName,
 		"{binary}", binary,
+		"{data_dir}", dataDir,
+		"{home_environment}", strconv.Quote("HOME="+dataDir),
+		"{home_shell}", shellQuote(dataDir),
+		"{data_environment}", strconv.Quote("DATA_DIR="+dataDir),
+		"{data_shell}", shellQuote(dataDir),
+		"{data_dir_install_arg}", systemdPathArgument(dataDir),
+		"{data_dir_read_write}", systemdPathArgument("-"+dataDir),
 	).Replace(text)
+}
+
+func serviceDataDirectory() string {
+	var dataDir string
+	if override := os.Getenv("DATA_DIR"); override != "" {
+		dataDir = override
+	} else if dirs, err := ServiceDataDirs(true); err == nil && len(dirs) > 1 && dirs[1] != "" {
+		dataDir = dirs[1]
+	} else {
+		home, _ := os.UserHomeDir()
+		dataDir = util.DefaultDirectories(runtime.GOOS, true, home, os.Getenv, serviceOrg, serviceName).Data
+	}
+	if resolved, _, err := paths.ResolveAppPath(dataDir, true); err == nil {
+		return resolved
+	}
+	return dataDir
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+func systemdPathArgument(value string) string {
+	if strings.ContainsAny(value, " \t\n\"\\") {
+		return strconv.Quote(value)
+	}
+	return value
+}
+
+func serviceHomeDir(dirs []string) (string, error) {
+	if len(dirs) < 2 || dirs[1] == "" {
+		return "", fmt.Errorf("service data directory is unavailable")
+	}
+	return dirs[1], nil
 }
 
 const systemdUnitTemplate = `[Unit]
@@ -101,6 +155,7 @@ Restart=on-failure
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
+Environment={home_environment} {data_environment}
 
 # true keeps /etc writable for service-account creation while protecting /usr and /boot
 ProtectSystem=true
@@ -108,9 +163,10 @@ ProtectHome=yes
 PrivateTmp=yes
 # The + prefix runs the command with full privileges outside the sandbox, creating directories before the sandbox applies
 ExecStartPre=+/usr/bin/install -d -m 0755 /etc/{internal_org}/{internal_name} /var/lib/{internal_org}/{internal_name} /var/cache/{internal_org}/{internal_name} /var/log/{internal_org}/{internal_name} /var/run/{internal_org}/{internal_name}
+ExecStartPre=+/usr/bin/install -d -m 0755 {data_dir_install_arg}
 # A leading - makes a path optional, so a path that does not exist yet never fails the namespace setup
 ReadWritePaths=-/etc/{internal_org}/{internal_name}
-ReadWritePaths=-/var/lib/{internal_org}/{internal_name}
+ReadWritePaths={data_dir_read_write}
 ReadWritePaths=-/var/cache/{internal_org}/{internal_name}
 ReadWritePaths=-/var/log/{internal_org}/{internal_name}
 ReadWritePaths=-/var/run/{internal_org}/{internal_name}
@@ -126,6 +182,8 @@ name="{internal_name}"
 description="{app_name}"
 command="{binary}"
 command_args=""
+export HOME={home_shell}
+export DATA_DIR={data_shell}
 # OpenRC's supervisor PID file differs from the server PID file.
 pidfile="/var/run/{internal_org}-{internal_name}.pid"
 command_background=true

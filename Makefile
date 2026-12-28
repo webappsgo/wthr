@@ -192,7 +192,7 @@ test:
 		go mod download; go vet ./...; staticcheck ./...; GOMEMLIMIT=4GiB govulncheck ./...; \
 		if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh; shfmt -d -i 2 -ci tests/*.sh; fi; \
 		echo "Running unit tests, including the pure-Go embedded CSS architecture lint gate..."; \
-		TMPDIR="$$COVDIR" go test -p $(GO_TEST_PARALLELISM) -timeout 30m -cover ./... -args -test.gocoverdir="$$COVDIR/data"; \
+		env -u PROJECT_TMP_DIR TMPDIR="$$COVDIR" go test -p $(GO_TEST_PARALLELISM) -timeout 30m -cover ./... -args -test.gocoverdir="$$COVDIR/data"; \
 		go tool covdata textfmt -i="$$COVDIR/data" -o="$$COVDIR/coverage.out"; \
 		COVERAGE=$$(go tool cover -func="$$COVDIR/coverage.out" | awk "/^total:/ {print \$$3}" | sed "s/%//"); \
 		echo "Coverage: $$COVERAGE%"; \

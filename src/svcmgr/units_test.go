@@ -16,7 +16,11 @@ func TestServiceTemplatesHaveNoUnresolvedPlaceholders(t *testing.T) {
 	}
 	for name, text := range templates {
 		out := serviceTemplate(text)
-		for _, marker := range []string{"{internal_name}", "{internal_org}", "{project_name}", "{app_name}", "{binary}", "{docs}"} {
+		for _, marker := range []string{
+			"{internal_name}", "{internal_org}", "{project_name}", "{app_name}", "{binary}", "{docs}",
+			"{data_dir}", "{home_environment}", "{home_shell}", "{data_environment}", "{data_shell}",
+			"{data_dir_install_arg}", "{data_dir_read_write}",
+		} {
 			if strings.Contains(out, marker) {
 				t.Errorf("%s: placeholder %s left unresolved", name, marker)
 			}
@@ -72,6 +76,41 @@ func TestSystemdUnitHardening(t *testing.T) {
 	}
 	if strings.Contains(out, "ProtectSystem=strict") || strings.Contains(out, "ProtectSystem=full") {
 		t.Error("systemd unit must keep /etc writable for startup account creation")
+	}
+}
+
+func TestSystemServiceTemplatesUseResolvedDataDirectory(t *testing.T) {
+	dataDir := "/srv/weather data/owner's files"
+	systemd := serviceTemplateForData(systemdUnitTemplate, serviceBinary, dataDir)
+	if !strings.Contains(systemd, `Environment="HOME=/srv/weather data/owner's files" "DATA_DIR=/srv/weather data/owner's files"`) {
+		t.Errorf("systemd unit HOME does not use the resolved data directory:\n%s", systemd)
+	}
+	if !strings.Contains(systemd, `ReadWritePaths="-/srv/weather data/owner's files"`) {
+		t.Errorf("systemd unit does not allow writes to the resolved data directory:\n%s", systemd)
+	}
+	if !strings.Contains(systemd, `ExecStartPre=+/usr/bin/install -d -m 0755 "/srv/weather data/owner's files"`) {
+		t.Errorf("systemd unit does not create the resolved data directory:\n%s", systemd)
+	}
+
+	openRC := serviceTemplateForData(openRCScriptTemplate, serviceBinary, dataDir)
+	if !strings.Contains(openRC, `export HOME='/srv/weather data/owner'\''s files'`) {
+		t.Errorf("OpenRC script HOME does not safely quote the resolved data directory:\n%s", openRC)
+	}
+	if !strings.Contains(openRC, `export DATA_DIR='/srv/weather data/owner'\''s files'`) {
+		t.Errorf("OpenRC script does not retain the resolved data directory:\n%s", openRC)
+	}
+}
+
+func TestServiceHomeDirUsesResolvedDataDirectory(t *testing.T) {
+	home, err := serviceHomeDir([]string{"/etc/webappsgo/wthr", "/srv/wthr-data", "/var/cache/webappsgo/wthr"})
+	if err != nil {
+		t.Fatalf("serviceHomeDir(): %v", err)
+	}
+	if home != "/srv/wthr-data" {
+		t.Fatalf("serviceHomeDir() = %q, want resolved data directory", home)
+	}
+	if _, err := serviceHomeDir([]string{"/etc/webappsgo/wthr"}); err == nil {
+		t.Fatal("serviceHomeDir() succeeded without a data directory")
 	}
 }
 

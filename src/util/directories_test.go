@@ -70,15 +70,38 @@ func TestCreateDirectoriesAndCleanup(t *testing.T) {
 		paths.Data,
 		paths.Log,
 		paths.Cache,
+		filepath.Join(paths.Config, "ssl"),
 		GetCertsPath(paths),
 		GetConfigDatabasesPath(paths),
+		filepath.Join(paths.Config, "tor"),
+		filepath.Join(paths.Config, "i2p"),
 		GetDatabaseDir(paths),
+		filepath.Join(paths.Data, "security"),
+		filepath.Join(paths.Data, "security", "geoip"),
+		filepath.Join(paths.Data, "security", "blocklists"),
+		filepath.Join(paths.Data, "security", "cve"),
+		filepath.Join(paths.Data, "security", "trivy"),
+		filepath.Join(paths.Data, "tor"),
+		filepath.Join(paths.Data, "tor", "site"),
 		GetBackupPath(paths),
 		GetWeatherCachePath(paths),
 	}
 	wantPerm := os.FileMode(0700)
 	if privilege.IsRoot() {
 		wantPerm = 0755
+	}
+	privateDirs := map[string]struct{}{
+		filepath.Join(paths.Config, "ssl"):                  {},
+		GetCertsPath(paths):                                 {},
+		filepath.Join(paths.Config, "tor"):                  {},
+		filepath.Join(paths.Config, "i2p"):                  {},
+		filepath.Join(paths.Data, "security"):               {},
+		filepath.Join(paths.Data, "security", "geoip"):      {},
+		filepath.Join(paths.Data, "security", "blocklists"): {},
+		filepath.Join(paths.Data, "security", "cve"):        {},
+		filepath.Join(paths.Data, "security", "trivy"):      {},
+		filepath.Join(paths.Data, "tor"):                    {},
+		filepath.Join(paths.Data, "tor", "site"):            {},
 	}
 	for _, dir := range dirs {
 		info, err := os.Stat(dir)
@@ -88,8 +111,12 @@ func TestCreateDirectoriesAndCleanup(t *testing.T) {
 		if !info.IsDir() {
 			t.Errorf("%s is not a directory", dir)
 		}
-		if info.Mode().Perm() != wantPerm {
-			t.Errorf("%s perm = %v, want %v", dir, info.Mode().Perm(), wantPerm)
+		wantDirPerm := wantPerm
+		if _, ok := privateDirs[dir]; ok {
+			wantDirPerm = 0700
+		}
+		if info.Mode().Perm() != wantDirPerm {
+			t.Errorf("%s perm = %v, want %v", dir, info.Mode().Perm(), wantDirPerm)
 		}
 	}
 

@@ -215,7 +215,7 @@ func (m *UserNotificationModel) CreateUserNotification(userID int, notifType Not
 	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
 		INSERT INTO user_notifications (id, user_id, type, display, title, message, action_json, read, dismissed, created_at, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, userID, notifType, display, title, message, actionJSON, false, false, sqlTimestamp(time.Now()), sqlTimestamp(expiresAt))
+	`, id, userID, notifType, display, title, message, actionJSON, false, false, time.Now().Unix(), sqlTimestamp(expiresAt))
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create user notification: %w", err)
@@ -408,7 +408,21 @@ func (m *UserNotificationModel) DeleteAllForUser(userID int) error {
 // comparing those lexicographically deleted notifications that had not expired.
 // Rows whose expires_at is NULL or unparseable are left alone.
 func (m *UserNotificationModel) CleanupExpired() (int64, error) {
-	return deleteRowsWithTimestampBefore(m.getDB(), "user_notifications", "id", "expires_at", time.Now().UTC(), true)
+	return cleanupNotificationRows(m.getDB(), "user_notifications")
+}
+
+func cleanupNotificationRows(store *database.Store, table string) (int64, error) {
+	days := (&SettingsModel{Store: database.GetServerStore()}).GetInt("notify.retention_days", 30)
+	if days < 1 || days > 3650 {
+		days = 30
+	}
+	now := time.Now().UTC()
+	retained, err := deleteRowsWithTimestampBefore(store, table, "id", "created_at", now.AddDate(0, 0, -days), false)
+	if err != nil {
+		return 0, err
+	}
+	expired, err := deleteRowsWithTimestampBefore(store, table, "id", "expires_at", now, true)
+	return retained + expired, err
 }
 
 // EnforceLimit enforces the 100 notification limit per user
@@ -563,7 +577,7 @@ func (m *AdminNotificationModel) CreateAdminNotification(adminID int, notifType 
 	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
 		INSERT INTO admin_notifications (id, admin_id, type, display, title, message, action_json, read, dismissed, created_at, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, adminID, notifType, display, title, message, actionJSON, false, false, sqlTimestamp(time.Now()), sqlTimestamp(expiresAt))
+	`, id, adminID, notifType, display, title, message, actionJSON, false, false, time.Now().Unix(), sqlTimestamp(expiresAt))
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create admin notification: %w", err)
@@ -745,7 +759,7 @@ func (m *AdminNotificationModel) DeleteAllForAdmin(adminID int) error {
 // writer's local zone, so a lexicographic SQL comparison deleted rows that had
 // not expired. Rows whose expires_at is NULL or unparseable are left alone.
 func (m *AdminNotificationModel) CleanupExpired() (int64, error) {
-	return deleteRowsWithTimestampBefore(m.getDB(), "admin_notifications", "id", "expires_at", time.Now().UTC(), true)
+	return cleanupNotificationRows(m.getDB(), "admin_notifications")
 }
 
 // EnforceLimit enforces the 100 notification limit per admin

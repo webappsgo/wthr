@@ -342,7 +342,7 @@ func (h *OIDCAuthHandler) handleOIDCAdminIdentity(w http.ResponseWriter, r *http
 			http.Error(w, Translate(r, "errors.admin.account_unavailable"), http.StatusForbidden)
 			return true
 		}
-		locked, lockErr := models.AccountLocked(usersDB, models.OwnerTypeAdmin, adminID, time.Now())
+		locked, lockErr := accountLockedForIP(usersDB, models.OwnerTypeAdmin, adminID, util.TrustedGetClientIP(r), time.Now())
 		if lockErr != nil || locked {
 			h.failOIDCAPIRequest(apiRequest)
 			http.Error(w, Translate(r, "errors.admin.account_unavailable"), http.StatusForbidden)
@@ -426,7 +426,7 @@ func (h *OIDCAuthHandler) handleLDAPAdminIdentity(w http.ResponseWriter, r *http
 			return true
 		}
 		admin, loadErr := (&models.AdminModel{Store: usersDB}).GetByID(adminID)
-		locked, lockErr := models.AccountLocked(usersDB, models.OwnerTypeAdmin, adminID, time.Now())
+		locked, lockErr := accountLockedForIP(usersDB, models.OwnerTypeAdmin, adminID, util.TrustedGetClientIP(r), time.Now())
 		if loadErr != nil || !admin.IsActive || lockErr != nil || locked {
 			http.Error(w, Translate(r, "errors.admin.account_unavailable"), http.StatusForbidden)
 			return true
@@ -536,7 +536,7 @@ func (h *OIDCAuthHandler) createOIDCAdminSession(w http.ResponseWriter, r *http.
 		return
 	}
 	duration := middleware.SessionSettingsFor(middleware.SessionAccountAdmin).MaxAge
-	session, err := (&models.AdminSessionModel{Store: database.GetServerStore()}).CreateSessionWithSource(admin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration, providerType+":"+provider)
+	session, err := createFullAdminSession(database.GetUsersStore(), database.GetServerStore(), admin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration, providerType+":"+provider, "password")
 	if err != nil {
 		h.failOIDCAPIRequest(apiRequest)
 		http.Error(w, Translate(r, "errors.admin.session_create_failed"), http.StatusInternalServerError)
@@ -548,13 +548,6 @@ func (h *OIDCAuthHandler) createOIDCAdminSession(w http.ResponseWriter, r *http.
 			http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
 			return
 		}
-	}
-	_ = (&models.AdminModel{Store: database.GetUsersStore()}).UpdateLastLogin(admin.ID)
-	if err := accountLoginFailureClearer(database.GetUsersStore(), models.OwnerTypeAdmin, admin.ID, time.Now()); err != nil {
-		_ = (&models.AdminSessionModel{Store: database.GetServerStore()}).DeleteSession(session.SessionID)
-		logLoginPersistenceFailure("clear_admin_failures", err)
-		http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusInternalServerError)
-		return
 	}
 	if apiRequest != nil {
 		code, ok := h.completeOIDCAPIRequest(apiRequest.requestID, session.SessionID, false)
@@ -592,18 +585,18 @@ func createOIDCAPIAuthSession(usersDB *database.Store, userID int64, clientIP, u
 		}
 		return pending.ID, true, nil
 	}
-	sessionModel := &models.UserSessionModel{Store: usersDB}
-	session, err := sessionModel.CreateSessionWithSource(userID, clientIP, userAgent, middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge, source)
+	sessionModel := &models.SessionModel{Store: usersDB}
+	session, err := sessionModel.CreateUserLoginSessionWithMetadata(userID, int(middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge.Seconds()), source, clientIP, userAgent)
 	if err != nil {
 		return "", false, err
 	}
 	if provider != "" && claims != nil {
-		if err := storeOIDCSessionState(usersDB, session.SessionID, provider, claims, false); err != nil {
-			_ = sessionModel.DeleteSession(session.SessionID)
+		if err := storeOIDCSessionState(usersDB, session.ID, provider, claims, false); err != nil {
+			_ = sessionModel.DeleteSession(session.ID)
 			return "", false, err
 		}
 	}
-	return session.SessionID, false, nil
+	return session.ID, false, nil
 }
 
 func storeOIDCSessionState(store *database.Store, sessionToken, provider string, claims *service.OIDCClaims, admin bool) error {
@@ -807,6 +800,8 @@ func (h *OIDCAuthHandler) writeBackchannelLogoutError(w http.ResponseWriter, r *
 // @Failure 400 {object} map[string]interface{}
 // @Router /api/{api_version}/server/auth/oidc/{provider}/callback [post]
 func (h *OIDCAuthHandler) ExchangeAPILogin(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
 	var requestBody route.OIDCLoginExchangeRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
@@ -878,6 +873,8 @@ func (h *OIDCAuthHandler) ExchangeAPILogin(w http.ResponseWriter, r *http.Reques
 // @Failure 400 {object} map[string]string
 // @Router /server/auth/oidc/{provider}/callback [get]
 func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
 	provider := chi.URLParam(r, "provider")
 
 	if !h.OIDCService.Enabled() {
@@ -1171,7 +1168,7 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 			}))
 			return
 		}
-		locked, lockErr := models.AccountLocked(usersDB, models.OwnerTypeUser, userID, time.Now())
+		locked, lockErr := accountLockedForIP(usersDB, models.OwnerTypeUser, userID, util.TrustedGetClientIP(r), time.Now())
 		if lockErr != nil || locked {
 			h.failOIDCAPIRequest(apiRequest)
 			middleware.RenderHTML(w, r, http.StatusForbidden, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.account_is_not_available_please_contact_your_adminis")}))
@@ -1191,19 +1188,12 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 			middleware.RenderHTML(w, r, http.StatusGone, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.the_sign_in_request_expired_start_again_in_your_app")}))
 			return
 		}
-		if !twoFactor {
-			if err := persistLoginSuccess(usersDB, userID); err != nil {
-				logLoginPersistenceFailure("record_success", err)
-				middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.authentication_is_unavailable")}))
-				return
-			}
-		}
 		renderOIDCAPIReturn(w, r, provider, apiRequest.requestID, code)
 		return
 	}
 	// Create session
-	sessionModel := &models.UserSessionModel{Store: usersDB}
-	session, err := sessionModel.CreateSessionWithSource(userID, util.TrustedGetClientIP(r), r.UserAgent(), middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge, "oidc:"+provider)
+	sessionModel := &models.SessionModel{Store: usersDB}
+	session, err := sessionModel.CreateUserLoginSessionWithMetadata(userID, int(middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge.Seconds()), "oidc:"+provider, util.TrustedGetClientIP(r), r.UserAgent())
 	if err != nil {
 		h.failOIDCAPIRequest(apiRequest)
 		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{
@@ -1213,19 +1203,13 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		}))
 		return
 	}
-	if err := storeOIDCSessionState(usersDB, session.SessionID, provider, claims, false); err != nil {
-		_ = sessionModel.DeleteSession(session.SessionID)
+	if err := storeOIDCSessionState(usersDB, session.ID, provider, claims, false); err != nil {
+		_ = sessionModel.DeleteSession(session.ID)
 		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.authentication_is_unavailable")}))
 		return
 	}
 
-	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, session.SessionID, middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge))
-	if err := persistLoginSuccess(usersDB, userID); err != nil {
-		_ = sessionModel.DeleteSession(session.SessionID)
-		logLoginPersistenceFailure("record_success", err)
-		middleware.RenderHTML(w, r, http.StatusInternalServerError, "page/oidc_callback.tmpl", PublicTemplateData(r, map[string]interface{}{"title": Translate(r, "admin.pages.oidc_callback"), "provider": provider, "error": Translate(r, "errors.server.authentication_is_unavailable")}))
-		return
-	}
+	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, session.ID, middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge))
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
@@ -1468,42 +1452,29 @@ func (h *OIDCAuthHandler) CompleteExternalUsername(w http.ResponseWriter, r *htt
 			h.renderExternalUsername(w, r, pending, username, "The sign-in request expired. Start again in your app.", http.StatusGone)
 			return
 		}
-		if !twoFactor {
-			if err := persistLoginSuccess(usersDB, userID); err != nil {
-				logLoginPersistenceFailure("record_success", err)
-				h.renderExternalUsername(w, r, pending, username, "Authentication is unavailable.", http.StatusInternalServerError)
-				return
-			}
-		}
 		h.consumePendingIdentity(r)
 		http.SetCookie(w, &http.Cookie{Name: oidcPendingCookie, Value: "", Path: "/server/auth/external/username", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
 		renderOIDCAPIReturn(w, r, pending.provider, pending.apiRequestID, code)
 		return
 	}
-	sessionModel := &models.UserSessionModel{Store: usersDB}
+	sessionModel := &models.SessionModel{Store: usersDB}
 	source := "oidc:"
 	if pending.identityKind == "ldap" {
 		source = "ldap:"
 	}
-	session, err := sessionModel.CreateSessionWithSource(userID, util.TrustedGetClientIP(r), r.UserAgent(), middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge, source+pending.provider)
+	session, err := sessionModel.CreateUserLoginSessionWithMetadata(userID, int(middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge.Seconds()), source+pending.provider, util.TrustedGetClientIP(r), r.UserAgent())
 	if err != nil {
 		h.renderExternalUsername(w, r, pending, username, Translate(r, "errors.auth.external_username_session_failed"), http.StatusInternalServerError)
 		return
 	}
 	if source == "oidc:" {
-		if err := storeOIDCSessionState(usersDB, session.SessionID, pending.provider, &pending.claims, false); err != nil {
-			_ = sessionModel.DeleteSession(session.SessionID)
+		if err := storeOIDCSessionState(usersDB, session.ID, pending.provider, &pending.claims, false); err != nil {
+			_ = sessionModel.DeleteSession(session.ID)
 			h.renderExternalUsername(w, r, pending, username, "Authentication is unavailable.", http.StatusInternalServerError)
 			return
 		}
 	}
-	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, session.SessionID, middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge))
-	if err := persistLoginSuccess(usersDB, userID); err != nil {
-		_ = sessionModel.DeleteSession(session.SessionID)
-		logLoginPersistenceFailure("record_success", err)
-		h.renderExternalUsername(w, r, pending, username, "Authentication is unavailable.", http.StatusInternalServerError)
-		return
-	}
+	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, session.ID, middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge))
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 

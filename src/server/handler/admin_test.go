@@ -159,7 +159,7 @@ func TestAdminHandler_CreateUser(t *testing.T) {
 			t.Fatalf("activation status=%d body=%s", activationResponse.Code, activationResponse.Body.String())
 		}
 		var emailVerified bool
-		if err := h.DB.QueryRow(`SELECT email_verified FROM users WHERE id = ?`, response.ID).Scan(&emailVerified); err != nil || !emailVerified {
+		if err := h.DB.QueryRow(`SELECT email_verified FROM users WHERE id = ?`, response.ID).Scan(&emailVerified); err != nil || emailVerified {
 			t.Fatalf("activated account email_verified=%v err=%v", emailVerified, err)
 		}
 	})

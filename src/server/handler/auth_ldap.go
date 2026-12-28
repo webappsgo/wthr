@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/webappsgo/wthr/src/common/dbtime"
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
@@ -42,6 +43,8 @@ type LDAPLoginRequest = route.LDAPLoginRequest
 // @Failure 503 {object} map[string]string
 // @Router /auth/ldap [post]
 func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
 	var req LDAPLoginRequest
 	if !DecodeAndValidate(w, r, &req) {
 		return
@@ -52,7 +55,7 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	var candidateUserID int64
 	var demotedUserID int64
 	if err := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT id FROM users WHERE username=?`, req.Username).Scan(&candidateUserID); err == nil {
-		locked, lockErr := models.AccountLocked(usersDB, models.OwnerTypeUser, candidateUserID, time.Now())
+		locked, lockErr := accountLockedForIP(usersDB, models.OwnerTypeUser, candidateUserID, util.TrustedGetClientIP(r), time.Now())
 		if lockErr != nil {
 			InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
 			return
@@ -126,14 +129,9 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if err.Error() == "invalid credentials" {
-			if candidateUserID > 0 {
+			if candidateUserID > 0 && !config.IsIPAllowlisted(util.TrustedGetClientIP(r)) {
 				if persistErr := accountLoginFailureRecorder(usersDB, models.OwnerTypeUser, candidateUserID, time.Now()); persistErr != nil {
 					logLoginPersistenceFailure("record_failure", persistErr)
-					InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
-					return
-				}
-				if persistErr := accountLoginEventRecorder(usersDB, candidateUserID, "failed", time.Now()); persistErr != nil {
-					logLoginPersistenceFailure("record_failure_event", persistErr)
 					InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
 					return
 				}
@@ -290,7 +288,7 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	locked, lockErr := models.AccountLocked(usersDB, models.OwnerTypeUser, userID, time.Now())
+	locked, lockErr := accountLockedForIP(usersDB, models.OwnerTypeUser, userID, util.TrustedGetClientIP(r), time.Now())
 	if lockErr != nil {
 		InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
 		return
@@ -309,33 +307,21 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusAccepted, route.LDAPLoginResponse{RequiresTwoFA: true, PartialToken: sessionToken, ExpiresIn: authPendingSessionTTLSeconds})
 			return
 		}
-		if persistErr := persistLoginSuccess(usersDB, userID); persistErr != nil {
-			logLoginPersistenceFailure("record_success", persistErr)
-			InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
-			return
-		}
 		writeJSON(w, http.StatusOK, route.LDAPLoginResponse{TokenType: "Bearer", SessionToken: sessionToken, ExpiresIn: authSessionTTLSeconds})
 		return
 	}
 
-	sessionModel := &models.UserSessionModel{Store: usersDB}
+	sessionModel := &models.SessionModel{Store: usersDB}
 	sessionSource := "local"
 	if provider != "" {
 		sessionSource = "ldap:" + provider
 	}
-	session, sessionErr := sessionModel.CreateSessionWithSource(userID, util.TrustedGetClientIP(r), r.UserAgent(), middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge, sessionSource)
+	session, sessionErr := sessionModel.CreateUserLoginSessionWithMetadata(userID, int(middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge.Seconds()), sessionSource, util.TrustedGetClientIP(r), r.UserAgent())
 	if sessionErr != nil {
 		InternalError(w, r, Translate(r, "errors.auth.ldap.failed_to_create_session"))
 		return
 	}
-	if persistErr := persistLoginSuccess(usersDB, userID); persistErr != nil {
-		_ = (&models.UserSessionModel{Store: usersDB}).DeleteSession(session.SessionID)
-		logLoginPersistenceFailure("record_success", persistErr)
-		InternalError(w, r, Translate(r, "errors.auth.ldap.database_error"))
-		return
-	}
-
-	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, session.SessionID, middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge))
+	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, session.ID, middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge))
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
 }
 
@@ -360,7 +346,7 @@ func createLDAPAPIAuthSession(db *database.Store, userID int64, clientIP, userAg
 		return pending.ID, true, nil
 	}
 	model := &models.SessionModel{Store: db}
-	session, err := model.CreateSessionWithSource(userID, authSessionTTLSeconds, source)
+	session, err := model.CreateUserLoginSessionWithMetadata(userID, authSessionTTLSeconds, source, clientIP, userAgent)
 	if err != nil {
 		return "", false, err
 	}

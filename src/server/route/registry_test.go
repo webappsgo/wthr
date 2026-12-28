@@ -42,6 +42,26 @@ func TestRegistryAddsCanonicalRouteAndAppliesMountCondition(t *testing.T) {
 	}
 }
 
+func TestIncompleteProjectContractRouteIsNotCataloguedOrMounted(t *testing.T) {
+	handler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	definition := MustBind("weather.current", handler)
+	if !definition.ContractIncomplete {
+		t.Fatal("weather route with an incomplete IDEA contract was not marked incomplete")
+	}
+	for _, candidate := range Catalog() {
+		if candidate.Key == "weather.current" {
+			t.Fatal("weather route with an incomplete IDEA contract remains in the canonical catalog")
+		}
+	}
+	registry := NewRegistry(chi.NewRouter(), nil)
+	if err := registry.Add(definition); err != nil {
+		t.Fatalf("Add incomplete route: %v", err)
+	}
+	if len(registry.Routes()) != 0 {
+		t.Fatalf("incomplete route was registered: %#v", registry.Routes())
+	}
+}
+
 func TestRegistryHeadUsesGetHandlerHeadersWithoutBody(t *testing.T) {
 	router := chi.NewRouter()
 	registry := NewRegistry(router, nil)

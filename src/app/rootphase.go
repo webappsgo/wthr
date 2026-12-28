@@ -20,19 +20,35 @@ import (
 	"github.com/webappsgo/wthr/src/util"
 )
 
-// serviceDirectories lists every directory the service account owns after the drop:
-// config, data (which holds the database and the backups), cache, log and the
-// per-service PID directory (AI.md requirements step 8b).
+// serviceDirectories lists the trees recursively owned by the service account.
+// The remote-capable backup directory is handled separately and never recursively.
 func serviceDirectories(dirPaths *util.DirectoryPaths) []string {
-	return []string{
+	dirs := []string{
 		dirPaths.Config,
 		dirPaths.Data,
 		dirPaths.Cache,
 		dirPaths.Log,
 		util.GetDatabaseDir(dirPaths),
-		util.GetBackupPath(dirPaths),
 		filepath.Dir(util.SystemPIDFilePath()),
 	}
+	dirs = append(dirs, dirPaths.ResolvedPaths...)
+	return uniqueServiceDirectories(dirs)
+}
+
+func uniqueServiceDirectories(dirs []string) []string {
+	seen := make(map[string]struct{}, len(dirs))
+	unique := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		if _, ok := seen[dir]; ok {
+			continue
+		}
+		seen[dir] = struct{}{}
+		unique = append(unique, dir)
+	}
+	return unique
 }
 
 // startupListenHost returns the host the server binds, resolved the same way the HTTP
@@ -65,6 +81,7 @@ var rootPhaseIsRoot = privilege.IsRoot
 var rootPhaseEnsureAccount = privilege.EnsureAccount
 var rootPhaseMakeDirAll = os.MkdirAll
 var rootPhaseChownTree = privilege.ChownTree
+var rootPhaseChownPath = privilege.ChownPath
 var rootPhaseBindPorts = privilege.BindPrivilegedPorts
 var rootPhaseDropPrivileges = privilege.DropPrivileges
 var rootPhaseExit = os.Exit
@@ -94,13 +111,14 @@ func runRootPhaseImpl(dirPaths *util.DirectoryPaths, ports util.StartupPorts, co
 		}
 	}
 
-	account, err := rootPhaseEnsureAccount(privilege.InternalName, dirPaths.Config)
+	account, err := rootPhaseEnsureAccount(privilege.InternalName, dirPaths.Data)
 	if err != nil {
 		// General startup failure (AI.md requirements: exit code 1).
 		log.Printf("Failed to create the service account: %v", err)
 		fmt.Fprintf(os.Stderr, "Failed to create the service account: %v\n", err)
 		rootPhaseExit(1)
 	}
+	account.Home = dirPaths.Data
 
 	pidDir := filepath.Dir(util.SystemPIDFilePath())
 	if err := rootPhaseMakeDirAll(pidDir, 0o755); err != nil {
@@ -117,6 +135,13 @@ func runRootPhaseImpl(dirPaths *util.DirectoryPaths, ports util.StartupPorts, co
 			log.Printf("Failed to give the service account ownership of %s: %v", dir, err)
 			rootPhaseExit(2)
 		}
+	}
+	backupDir := dirPaths.ResolvedBackupPath
+	if backupDir == "" {
+		backupDir = util.GetBackupPath(dirPaths)
+	}
+	if err := rootPhaseChownPath(backupDir, account); err != nil {
+		log.Printf("WARNING: failed to set backup directory ownership on %s: %v", backupDir, err)
 	}
 	if err := rootPhaseConfigureAudit(dirPaths.Log, account, config.LoadAuditStartupSettings(dirPaths.Config)); err != nil {
 		log.Printf("Failed to set audit log permissions: %v", err)

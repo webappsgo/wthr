@@ -80,6 +80,21 @@ func buildUserInviteURL(req *http.Request, token string) string {
 	return util.BuildURL(req, "/server/auth/invite/user/"+token)
 }
 
+func userInviteExpirationOption() string {
+	switch config.GetUserInviteExpiration() {
+	case time.Hour:
+		return "1h"
+	case 6 * time.Hour:
+		return "6h"
+	case 24 * time.Hour:
+		return "24h"
+	case 48 * time.Hour:
+		return "48h"
+	default:
+		return "7d"
+	}
+}
+
 const adminUserInviteViewCookie = "admin_user_invite_view"
 
 // getDefaultListenAddress auto-detects IPv6 support and returns dual-stack (::) or IPv4-only (0.0.0.0)
@@ -1063,50 +1078,14 @@ func runServerWithHooks(hooks serverRunHooks) {
 		hooks.exitProcess(2)
 	}
 
-	// Apply environment variable overrides (set by CLI or directly)
-	// AI.md requirements: Permissions - root: 0755, user: 0700
-	dirPerm := os.FileMode(0700)
-	if os.Geteuid() == 0 {
-		dirPerm = 0755
-	}
-
+	// Apply environment variable overrides before validating and creating paths.
 	envDataDir := os.Getenv("DATA_DIR")
 	if envDataDir != "" {
-		// CLI override for data directory
-		if info, err := os.Stat(envDataDir); err == nil {
-			if !info.IsDir() {
-				if err := os.Remove(envDataDir); err != nil {
-					// Config-directed path (DATA_DIR) unusable (AI.md requirements: exit code 2).
-					log.Printf("Failed to remove file at %s: %v", envDataDir, err)
-					hooks.exitProcess(2)
-				}
-			}
-		}
-		if err := os.MkdirAll(envDataDir, dirPerm); err != nil {
-			// Config-directed path (DATA_DIR) unusable (AI.md requirements: exit code 2).
-			log.Printf("Failed to create data directory %s: %v", envDataDir, err)
-			hooks.exitProcess(2)
-		}
 		dirPaths.Data = envDataDir
 	}
 
 	envConfigDir := os.Getenv("CONFIG_DIR")
 	if envConfigDir != "" {
-		// CLI override for config directory
-		if info, err := os.Stat(envConfigDir); err == nil {
-			if !info.IsDir() {
-				if err := os.Remove(envConfigDir); err != nil {
-					// Config-directed path (CONFIG_DIR) unusable (AI.md requirements: exit code 2).
-					log.Printf("Failed to remove file at %s: %v", envConfigDir, err)
-					hooks.exitProcess(2)
-				}
-			}
-		}
-		if err := os.MkdirAll(envConfigDir, dirPerm); err != nil {
-			// Config-directed path (CONFIG_DIR) unusable (AI.md requirements: exit code 2).
-			log.Printf("Failed to create config directory %s: %v", envConfigDir, err)
-			hooks.exitProcess(2)
-		}
 		dirPaths.Config = envConfigDir
 	}
 
@@ -1124,11 +1103,22 @@ func runServerWithHooks(hooks serverRunHooks) {
 
 	// AI.md requirements step 8d: every private path is owner-only before server.yml is read
 	// and before any child process is spawned; a wrong mode is fixed, not reported
-	if err := util.EnforcePrivatePaths(dirPaths.Config, dirPaths.Data); err != nil {
+	privateTargets, resolvedPrivateTargets, err := util.ResolvePrivatePathTargets(dirPaths.Config, dirPaths.Data, dirPaths.ResolvedPathMap)
+	if err != nil {
+		log.Printf("Failed to resolve private paths: %v", err)
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		hooks.exitProcess(78)
+	}
+	dirPaths.ResolvedPaths = append(dirPaths.ResolvedPaths, resolvedPrivateTargets...)
+	if err := util.EnforcePrivatePathTargets(dirPaths.Config, privateTargets); err != nil {
 		// A private path that cannot be repaired is a configuration failure (AI.md: exit 78).
 		log.Printf("Failed to make the private paths private: %v", err)
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		hooks.exitProcess(78)
+	}
+	if err := paths.EnforceAppDirectoryPermissions(dirPaths, privateTargets); err != nil {
+		log.Printf("Failed to repair app directory permissions: %v", err)
+		hooks.exitProcess(2)
 	}
 	if err := config.MigrateBrandingAssets(dirPaths.Config, dirPaths.Data); err != nil {
 		log.Printf("Failed to migrate branding assets to the data directory: %v", err)
@@ -2608,6 +2598,22 @@ func runServerWithHooks(hooks serverRunHooks) {
 		}
 		if err := database.PrunePreMigrationSnapshots(paths.GetBackupDir(), time.Now().UTC()); err != nil {
 			return err
+		}
+		if usersDB := database.GetUsersStore(); usersDB != nil {
+			if err := model.CleanupUserActivity(usersDB, time.Now().UTC()); err != nil {
+				return fmt.Errorf("cleanup user security activity: %w", err)
+			}
+		}
+		if notificationService != nil && notificationService.UserNotif != nil && notificationService.AdminNotif != nil {
+			if _, err := notificationService.UserNotif.CleanupExpired(); err != nil {
+				return fmt.Errorf("cleanup user notifications: %w", err)
+			}
+			if _, err := notificationService.AdminNotif.CleanupExpired(); err != nil {
+				return fmt.Errorf("cleanup admin notifications: %w", err)
+			}
+			if err := scheduler.NewNotificationCleaner(notificationService).EnforceLimits(); err != nil {
+				return fmt.Errorf("enforce notification retention limits: %w", err)
+			}
 		}
 		manager := service.NewPGPKeyManager(serverDB, filepath.Join(paths.GetConfigDir(), "security"))
 		return manager.CleanupOldPrivateKey(time.Now().UTC())
@@ -4619,25 +4625,14 @@ func runServerWithHooks(hooks serverRunHooks) {
 				failInvite(http.StatusInternalServerError)
 				return
 			}
-			viewID, err := handler.NewAdminSecretViewID()
-			if err != nil {
-				failInvite(http.StatusInternalServerError)
-				return
-			}
-			adminPage := "/server/" + cfg.GetAdminPath() + "/admins"
-			cookiePath := util.OriginRelativePathForRequest(r, adminPage)
-			if !handler.StoreAdminSecretViewAtPath(w, r, handler.AdminID(r), "admin_invite_view", viewID, util.BuildURL(r, "/server/auth/invite/server/"+invite.Token), cookiePath) {
+			inviteURL := util.BuildURL(r, "/server/auth/invite/server/"+invite.Token)
+			if !handler.RenderServerAdminInviteResult(w, r, inviteURL) {
 				if _, revokeErr := (&model.AdminInviteModel{Store: database.GetUsersStore()}).RevokeOwnedInvite(handler.AdminID(r), invite.ID); revokeErr != nil {
-					log.Printf("WARNING: could not revoke administrator invite after its one-time secret could not be stored")
+					log.Printf("WARNING: could not revoke administrator invite after its result page could not be rendered")
 				}
-				failInvite(http.StatusInternalServerError)
 				return
 			}
 			logAdminInviteAudit(r, "admin.invite.created", map[string]interface{}{"invite_id": invite.ID, "max_uses": invite.MaxUses, "expires_at": invite.ExpiresAt})
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Referrer-Policy", "no-referrer")
-			handler.SetFlash(w, r, "success", "flash.admin_invite_created")
-			http.Redirect(w, r, cookiePath, http.StatusSeeOther)
 		}))
 		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.admins.invite.revoke", func(w http.ResponseWriter, r *http.Request) {
 			revokeFailed := func(status int) {
@@ -4719,8 +4714,8 @@ func runServerWithHooks(hooks serverRunHooks) {
 				"page":              "users-invites",
 				"invites":           inviteRows,
 				"roles":             roles,
-				"invite_expiration": config.GetUserInviteExpiration().String(),
-				"form":              map[string]string{"Username": "", "Role": "user", "ExpiresAt": ""},
+				"invite_expiration": userInviteExpirationOption(),
+				"form":              map[string]string{"Username": "", "Role": "user", "ExpiresIn": userInviteExpirationOption(), "ExpiresAt": ""},
 			}
 			for key, value := range data {
 				payload[key] = value
@@ -4748,37 +4743,58 @@ func runServerWithHooks(hooks serverRunHooks) {
 			var req struct {
 				Username  string
 				Role      string
+				ExpiresIn string
 				ExpiresAt string
 			}
+			req.Role = "user"
+			req.ExpiresIn = userInviteExpirationOption()
+			formValues := func() map[string]string {
+				return map[string]string{
+					"Username":  req.Username,
+					"Role":      req.Role,
+					"ExpiresIn": req.ExpiresIn,
+					"ExpiresAt": req.ExpiresAt,
+				}
+			}
 			if mediaType := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0])); mediaType != "application/x-www-form-urlencoded" {
-				failInvite(http.StatusBadRequest, map[string]string{"Username": "", "Role": "user", "ExpiresAt": ""})
+				failInvite(http.StatusBadRequest, formValues())
 				return
 			}
 			if parseErr := r.ParseForm(); parseErr != nil {
-				failInvite(http.StatusBadRequest, map[string]string{"Username": "", "Role": "user", "ExpiresAt": ""})
+				failInvite(http.StatusBadRequest, formValues())
 				return
 			}
 			if !middleware.ValidateCSRFRequest(r) {
-				failInvite(http.StatusForbidden, map[string]string{"Username": "", "Role": "user", "ExpiresAt": ""})
+				failInvite(http.StatusForbidden, formValues())
 				return
 			}
 			req.Username = strings.TrimSpace(r.PostForm.Get("username"))
-			req.Role = strings.TrimSpace(r.PostForm.Get("role"))
+			if _, ok := r.PostForm["role"]; ok {
+				req.Role = strings.TrimSpace(r.PostForm.Get("role"))
+			}
+			req.ExpiresIn = strings.TrimSpace(r.PostForm.Get("expires_in"))
 			req.ExpiresAt = strings.TrimSpace(r.PostForm.Get("expires_at"))
+			if req.ExpiresIn == "" && req.ExpiresAt == "" {
+				req.ExpiresIn = userInviteExpirationOption()
+			}
 			for name := range r.PostForm {
-				if name != "csrf_token" && name != "username" && name != "role" && name != "expires_at" {
-					failInvite(http.StatusBadRequest, map[string]string{"Username": req.Username, "Role": req.Role, "ExpiresAt": req.ExpiresAt})
+				if name != "csrf_token" && name != "username" && name != "role" && name != "expires_in" && name != "expires_at" {
+					failInvite(http.StatusBadRequest, formValues())
 					return
 				}
 			}
+			if req.ExpiresIn != "" && req.ExpiresAt != "" {
+				failInvite(http.StatusUnprocessableEntity, formValues())
+				return
+			}
 			if req.Username == "" || len(req.Username) < 3 {
-				failInvite(http.StatusUnprocessableEntity, map[string]string{"Username": req.Username, "Role": req.Role, "ExpiresAt": req.ExpiresAt})
+				failInvite(http.StatusUnprocessableEntity, formValues())
 				return
 			}
 
 			username := util.NormalizeUsername(req.Username)
 			if err := util.ValidateUsername(username); err != nil {
-				failInvite(http.StatusUnprocessableEntity, map[string]string{"Username": req.Username, "Role": req.Role, "ExpiresAt": req.ExpiresAt})
+				failInvite(http.StatusUnprocessableEntity, formValues())
 				return
 			}
 
@@ -4786,11 +4802,11 @@ func runServerWithHooks(hooks serverRunHooks) {
 			lookupErr := database.QueryRowContext(r.Context(), db, database.TimeoutSimpleSelect,
 				"SELECT id FROM users WHERE username = ?", username).Scan(&existingUserID)
 			if lookupErr == nil {
-				failInvite(http.StatusConflict, map[string]string{"Username": req.Username, "Role": req.Role, "ExpiresAt": req.ExpiresAt})
+				failInvite(http.StatusConflict, formValues())
 				return
 			}
 			if lookupErr != sql.ErrNoRows {
-				failInvite(http.StatusInternalServerError, map[string]string{"Username": req.Username, "Role": req.Role, "ExpiresAt": req.ExpiresAt})
+				failInvite(http.StatusInternalServerError, formValues())
 				return
 			}
 
@@ -4799,24 +4815,37 @@ func runServerWithHooks(hooks serverRunHooks) {
 				role = "user"
 			}
 
-			expiresAt := time.Now().UTC().Add(config.GetUserInviteExpiration())
+			now := time.Now().UTC()
+			expiresAt := now.Add(config.GetUserInviteExpiration())
+			if req.ExpiresIn != "" {
+				duration, ok := handler.UserInviteExpirationDuration(req.ExpiresIn)
+				if !ok {
+					failInvite(http.StatusUnprocessableEntity, formValues())
+					return
+				}
+				expiresAt = now.Add(duration)
+			}
 			if req.ExpiresAt != "" {
 				parsed, parseErr := time.Parse(time.RFC3339, req.ExpiresAt)
-				if parseErr != nil || !parsed.After(time.Now()) {
-					failInvite(http.StatusUnprocessableEntity, map[string]string{"Username": req.Username, "Role": role, "ExpiresAt": req.ExpiresAt})
+				if parseErr != nil {
+					failInvite(http.StatusUnprocessableEntity, formValues())
 					return
 				}
 				expiresAt = parsed.UTC()
 			}
+			if !handler.IsValidUserInviteExpiration(expiresAt, now) {
+				failInvite(http.StatusUnprocessableEntity, formValues())
+				return
+			}
 			viewID, viewErr := handler.NewAdminSecretViewID()
 			if viewErr != nil {
-				failInvite(http.StatusInternalServerError, map[string]string{"Username": req.Username, "Role": role, "ExpiresAt": req.ExpiresAt})
+				failInvite(http.StatusInternalServerError, formValues())
 				return
 			}
 
 			invite, err := userInviteModel.CreateAdminInviteUntil(username, role, expiresAt, handler.AdminID(r))
 			if err != nil {
-				failInvite(http.StatusUnprocessableEntity, map[string]string{"Username": req.Username, "Role": role, "ExpiresAt": req.ExpiresAt})
+				failInvite(http.StatusUnprocessableEntity, formValues())
 				return
 			}
 

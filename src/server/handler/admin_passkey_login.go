@@ -240,7 +240,7 @@ type AdminPasskeyLoginResult struct {
 // FinishAdminPasskeyLoginToken completes the admin login challenge.
 // Verifies the WebAuthn credential, mints a revocable Bearer token, and
 // invalidates the pending partial session.
-func FinishAdminPasskeyLoginToken(store *database.Store, env PasskeyEnvelope, ceremonyToken string, body []byte) (*AdminPasskeyLoginResult, error) {
+func FinishAdminPasskeyLoginToken(store *database.Store, env PasskeyEnvelope, ceremonyToken string, body []byte, clientIP string) (*AdminPasskeyLoginResult, error) {
 	if len(body) == 0 {
 		return nil, fmt.Errorf("invalid request body")
 	}
@@ -304,7 +304,7 @@ func FinishAdminPasskeyLoginToken(store *database.Store, env PasskeyEnvelope, ce
 		return nil, fmt.Errorf("failed to update passkey: %w", err)
 	}
 
-	apiToken, err := createFullAPIAdminToken(store, admin)
+	apiToken, err := createFullAPIAdminToken(store, admin, clientIP)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create login token: %w", err)
 	}

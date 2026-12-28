@@ -486,7 +486,7 @@ var definitions = map[string]Route{
 	"page.auth.post.server.auth.invite.user.token":          {Method: http.MethodPost, Kind: KindPage, Path: "/server/auth/invite/user/{token}", Auth: "none", MountedWhen: "users.enabled"},
 	"page.auth.get.server.auth.oidc.provider":               {Method: http.MethodGet, Kind: KindPage, Path: "/server/auth/oidc/{provider}", Auth: "none"},
 	"page.auth.get.server.auth.oidc.provider.callback":      {Method: http.MethodGet, Kind: KindPage, Path: "/server/auth/oidc/{provider}/callback", Auth: "none"},
-	"auth.oidc.backchannel.logout":                          {Method: http.MethodPost, Kind: KindInternal, Path: "/server/auth/oidc/{provider}/backchannel-logout", OperationID: "postOIDCBackchannelLogout", Summary: "Validate an OIDC back-channel logout token and revoke matching sessions", Auth: "none", Internal: true, MountedWhen: "oidc.backchannel.enabled", Request: OIDCBackchannelLogoutRequest{}, RequestMediaType: "application/x-www-form-urlencoded", ErrorResponse: OIDCBackchannelLogoutError{}, ResponseStatus: http.StatusOK},
+	"auth.oidc.backchannel.logout":                          {Method: http.MethodPost, Kind: KindAPI, Path: "/server/auth/oidc/{provider}/backchannel-logout", OperationID: "postOIDCBackchannelLogout", Summary: "Validate an OIDC back-channel logout token and revoke matching sessions", Auth: "signed", Listed: true, MountedWhen: "oidc.backchannel.enabled", Request: OIDCBackchannelLogoutRequest{}, RequestMediaType: "application/x-www-form-urlencoded", ErrorResponse: OIDCBackchannelLogoutError{}, ResponseStatus: http.StatusOK},
 	"page.auth.get.server.auth.saml.provider":               {Method: http.MethodGet, Kind: KindPage, Path: "/server/auth/saml/{provider}", Auth: "none"},
 	"page.auth.get.server.auth.saml":                        {Method: http.MethodGet, Kind: KindPage, Path: "/server/auth/saml", Auth: "none"},
 	"page.auth.get.server.auth.saml.provider.metadata":      {Method: http.MethodGet, Kind: KindPage, Path: "/server/auth/saml/{provider}/metadata", Auth: "none"},
@@ -572,7 +572,7 @@ var definitions = map[string]Route{
 	"auto.auth.get.api.api.version.server.auth.saml.provider":             {Method: http.MethodGet, Kind: KindAPI, Path: "/api/{api_version}/server/auth/saml/{provider}", OperationID: "getServerAuthSamlProvider", Summary: "Start SAML API login", Auth: "none", Listed: true, Response: SAMLAPILoginResponse{}},
 	"auto.auth.get.api.api.version.server.auth.saml.provider.metadata":    {Method: http.MethodGet, Kind: KindAPI, Path: "/api/{api_version}/server/auth/saml/{provider}/metadata", OperationID: "getServerAuthSamlProviderMetadata", Summary: "Get SAML service provider metadata", Auth: "none", Listed: true, Binary: "application/samlmetadata+xml"},
 	"auto.auth.post.api.api.version.server.auth.2fa":                      {Method: http.MethodPost, Kind: KindAPI, Path: "/api/{api_version}/server/auth/2fa", OperationID: "postServerAuth2fa", Summary: "Submit or execute 2fa", Auth: "none", Listed: true, Request: API2FARequest{}, Response: AuthLoginResponse{}},
-	"auto.auth.post.api.api.version.server.auth.activate.token":           {Method: http.MethodPost, Kind: KindAPI, Path: "/api/{api_version}/server/auth/activate/{token}", OperationID: "postServerAuthActivateToken", Summary: "Atomically consume the token, set the user's own password, activate the account, and verify the delivered account email", Auth: "none", Listed: true, MountedWhen: "users.enabled", Request: UserActivationRequest{}, Response: UserActivationResponse{}},
+	"auto.auth.post.api.api.version.server.auth.activate.token":           {Method: http.MethodPost, Kind: KindAPI, Path: "/api/{api_version}/server/auth/activate/{token}", OperationID: "postServerAuthActivateToken", Summary: "Atomically consume the token, set the user's own password, activate the account, and preserve email verification state", Auth: "none", Listed: true, MountedWhen: "users.enabled", Request: UserActivationRequest{}, Response: UserActivationResponse{}},
 	"auto.auth.post.api.api.version.server.auth.invite.server.token":      {Method: http.MethodPost, Kind: KindAPI, Path: "/api/{api_version}/server/auth/invite/server/{token}", OperationID: "postServerAuthInviteServerToken", Summary: "Complete a server-admin invite", Auth: "none", Listed: true, Request: ServerInviteCompletionRequest{}, Response: ServerInviteCompletionResponse{}},
 	"auto.auth.post.api.api.version.server.auth.invite.user.token":        {Method: http.MethodPost, Kind: KindAPI, Path: "/api/{api_version}/server/auth/invite/user/{token}", OperationID: "postServerAuthInviteUserToken", Summary: "Complete a user invite", Auth: "none", Listed: true, MountedWhen: "users.enabled", Request: UserInviteCompletionRequest{}, Response: UserInviteCompletionResponse{}},
 	"auto.auth.post.api.api.version.server.auth.login":                    {Method: http.MethodPost, Kind: KindAPI, Path: "/api/{api_version}/server/auth/login", OperationID: "postServerAuthLogin", Summary: "Sign in", Auth: "none", Listed: true, Request: APILoginRequest{}, Response: AuthLoginResponse{}},
@@ -1043,7 +1043,11 @@ func Catalog() []Definition {
 	sort.Strings(keys)
 	out := make([]Definition, 0, len(keys))
 	for _, key := range keys {
-		out = append(out, Definition{Key: key, Route: withDefaultMountCondition(definitions[key])})
+		route := withDefaultMountCondition(definitions[key])
+		if hasIncompleteProjectContract(route.Method, route.Path) {
+			continue
+		}
+		out = append(out, Definition{Key: key, Route: route})
 	}
 	return out
 }
@@ -1055,6 +1059,10 @@ func Bind(key string, handler http.HandlerFunc) (Route, error) {
 		return Route{}, fmt.Errorf("unknown route definition %q", key)
 	}
 	definition = withDefaultMountCondition(definition)
+	if hasIncompleteProjectContract(definition.Method, definition.Path) {
+		definition.ContractIncomplete = true
+		return definition, nil
+	}
 	definition.Handler = handler
 	return definition, nil
 }

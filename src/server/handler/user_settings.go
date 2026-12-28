@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -34,8 +33,6 @@ type UserSettingsHandler struct {
 	DB *database.Store
 }
 
-const userTokenViewCookie = "user_token_view"
-
 func currentUserConfig() config.UsersConfig {
 	if cfg := config.GetGlobalConfig(); cfg != nil {
 		return cfg.Users
@@ -53,16 +50,6 @@ func currentSecurityTokenConfig() config.SecurityTokensConfig {
 func currentUserTwoFactorAllowed() bool {
 	allow := currentUserConfig().Auth.Allow2FA
 	return allow == nil || *allow
-}
-
-var userTokenViewCache = struct {
-	sync.Mutex
-	values map[string]userTokenViewValue
-}{values: make(map[string]userTokenViewValue)}
-
-type userTokenViewValue struct {
-	token     string
-	expiresAt time.Time
 }
 
 // NewUserSettingsHandler creates a new UserSettingsHandler
@@ -193,17 +180,6 @@ func (h *UserSettingsHandler) ShowTokensSettings(w http.ResponseWriter, r *http.
 
 	// Get user's API tokens
 	tokens, _ := h.getUserTokens(user.ID)
-	var revealedToken string
-	if cookie, err := r.Cookie(userTokenViewCookie); err == nil {
-		tokenID := strings.TrimSpace(cookie.Value)
-		cacheKey := fmt.Sprintf("%d:%s", user.ID, tokenID)
-		revealedToken = takeUserTokenView(cacheKey)
-		clearUserTokenViewCookie(w, r)
-	}
-	if revealedToken != "" {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-	}
 
 	NegotiateResponse(w, r, "page/user/settings_tokens.tmpl", map[string]interface{}{
 		"title":       Translate(r, "user.settings.api_tokens"),
@@ -211,37 +187,9 @@ func (h *UserSettingsHandler) ShowTokensSettings(w http.ResponseWriter, r *http.
 		"settingsTab": "tokens",
 		"user":        user,
 		"tokens":      tokens,
-		"token":       revealedToken,
+		"token":       "",
 		"flash":       TakeFlash(w, r),
 	})
-}
-
-func clearUserTokenViewCookie(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: userTokenViewCookie, Value: "", Path: "/users/tokens", MaxAge: -1, Secure: requestUsesHTTPS(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
-}
-
-func storeUserTokenForOneTimeView(w http.ResponseWriter, r *http.Request, userID int64, tokenID, token string) {
-	userTokenViewCache.Lock()
-	now := time.Now()
-	for key, value := range userTokenViewCache.values {
-		if now.After(value.expiresAt) {
-			delete(userTokenViewCache.values, key)
-		}
-	}
-	userTokenViewCache.values[fmt.Sprintf("%d:%s", userID, tokenID)] = userTokenViewValue{token: token, expiresAt: now.Add(5 * time.Minute)}
-	userTokenViewCache.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: userTokenViewCookie, Value: tokenID, Path: "/users/tokens", MaxAge: 300, Secure: requestUsesHTTPS(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
-}
-
-func takeUserTokenView(cacheKey string) string {
-	userTokenViewCache.Lock()
-	defer userTokenViewCache.Unlock()
-	value, found := userTokenViewCache.values[cacheKey]
-	delete(userTokenViewCache.values, cacheKey)
-	if !found || time.Now().After(value.expiresAt) {
-		return ""
-	}
-	return value.token
 }
 
 // flashResult stores the outcome of a settings write as a one-shot flash and
@@ -1173,10 +1121,18 @@ func (h *UserSettingsHandler) RotateToken(w http.ResponseWriter, r *http.Request
 	}
 	logSecurityAudit(r, "token.rotated", strconv.FormatInt(numericID, 10), "")
 	if formSubmit {
-		storeUserTokenForOneTimeView(w, r, user.ID, tokenID, token)
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
+		tokens, _ := h.getUserTokens(user.ID)
+		NegotiateResponse(w, r, "page/user/settings_tokens.tmpl", map[string]interface{}{
+			"title":       Translate(r, "user.settings.api_tokens"),
+			"page":        "settings",
+			"settingsTab": "tokens",
+			"user":        user,
+			"tokens":      tokens,
+			"token":       token,
+			"flash":       TakeFlash(w, r),
+		})
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

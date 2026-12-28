@@ -115,6 +115,22 @@ func TestRequireAdminAuth_NoCookieShowsLoginPage(t *testing.T) {
 	}
 }
 
+func TestAdminLoginHandlerPadsFastCredentialFailure(t *testing.T) {
+	setAdminTestRenderer(t)
+	handler := AdminLoginHandler(nil)
+	request := httptest.NewRequest(http.MethodPost, "/server/administration/login", strings.NewReader("username=missing"))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	started := time.Now()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusUnauthorized)
+	}
+	if elapsed := time.Since(started); elapsed < adminLoginResponseFloor {
+		t.Fatalf("credential failure took %s, want at least %s", elapsed, adminLoginResponseFloor)
+	}
+}
+
 // TestRequireAdminAuth_NoDBReturns503 verifies that when GetDB(r) can't find
 // a db in context and database.GetGlobalDualDB hasn't been set either, the
 // middleware fails closed with 503 instead of panicking or silently passing

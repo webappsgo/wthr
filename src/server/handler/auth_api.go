@@ -81,22 +81,36 @@ const (
 var (
 	accountLoginFailureRecorder = models.RecordAccountLoginFailure
 	accountLoginFailureClearer  = models.ClearAccountLoginFailures
-	accountLoginEventRecorder   = models.RecordAccountLoginEvent
 	partialSessionTTLWarning    sync.Once
 )
 
 func persistLoginFailure(db *database.Store, userID int64) error {
-	if err := accountLoginFailureRecorder(db, models.OwnerTypeUser, userID, time.Now()); err != nil {
-		return err
-	}
-	return accountLoginEventRecorder(db, userID, "failed", time.Now())
+	return accountLoginFailureRecorder(db, models.OwnerTypeUser, userID, time.Now())
 }
 
 func persistLoginSuccess(db *database.Store, userID int64) error {
-	if err := accountLoginFailureClearer(db, models.OwnerTypeUser, userID, time.Now()); err != nil {
+	return accountLoginFailureClearer(db, models.OwnerTypeUser, userID, time.Now())
+}
+
+func persistAdminLoginFailure(db *database.Store, identifier string) error {
+	var adminID int64
+	err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
+		`SELECT id FROM admins WHERE username = ? OR email = ? LIMIT 1`, identifier, identifier,
+	).Scan(&adminID)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	return accountLoginEventRecorder(db, userID, "success", time.Now())
+	return models.RecordAccountLoginFailure(db, models.OwnerTypeAdmin, adminID, time.Now())
+}
+
+func accountLockedForIP(db *database.Store, ownerType string, ownerID int64, clientIP string, now time.Time) (bool, error) {
+	if config.IsIPAllowlisted(clientIP) {
+		return false, nil
+	}
+	return models.AccountLocked(db, ownerType, ownerID, now)
 }
 
 func logLoginPersistenceFailure(action string, err error) {
@@ -127,20 +141,17 @@ func validateAuthUser(user *models.User) error {
 	return nil
 }
 
-func createFullAuthSession(db *database.Store, user *models.User, source ...string) (*AuthLoginResponse, error) {
+func createFullAuthSession(db *database.Store, user *models.User, clientIP string, source ...string) (*AuthLoginResponse, error) {
 	passwordChangeRequired, err := models.PasswordChangeRequired(db, "user", user.ID, time.Now().UTC())
 	if err != nil {
 		return nil, fmt.Errorf("check password lifecycle: %w", err)
-	}
-	if err := persistLoginSuccess(db, user.ID); err != nil {
-		return nil, fmt.Errorf("persist successful login state: %w", err)
 	}
 	sessionModel := &models.SessionModel{Store: db}
 	loginSource := "local"
 	if len(source) > 0 && source[0] != "" {
 		loginSource = source[0]
 	}
-	session, err := sessionModel.CreateSessionWithSource(user.ID, authSessionTTLSeconds, loginSource)
+	session, err := sessionModel.CreateUserLoginSession(user.ID, authSessionTTLSeconds, loginSource, clientIP)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
@@ -156,15 +167,12 @@ func createFullAuthSession(db *database.Store, user *models.User, source ...stri
 	return response, nil
 }
 
-func createFullAPIAuthToken(db *database.Store, user *models.User) (*AuthLoginResponse, error) {
+func createFullAPIAuthToken(db *database.Store, user *models.User, clientIP string) (*AuthLoginResponse, error) {
 	passwordChangeRequired, err := models.PasswordChangeRequired(db, "user", user.ID, time.Now().UTC())
 	if err != nil {
 		return nil, fmt.Errorf("check password lifecycle: %w", err)
 	}
-	if err := persistLoginSuccess(db, user.ID); err != nil {
-		return nil, fmt.Errorf("persist successful login state: %w", err)
-	}
-	token, err := (&models.TokenModelV2{Store: db}).CreateToken(models.OwnerTypeUser, user.ID, "login", models.ScopeGlobal, 24*time.Hour)
+	token, err := (&models.TokenModelV2{Store: db}).CreateUserLoginToken(user.ID, clientIP, 24*time.Hour)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create login token: %w", err)
 	}
@@ -176,17 +184,14 @@ func createFullAPIAuthToken(db *database.Store, user *models.User) (*AuthLoginRe
 	return response, nil
 }
 
-func createFullAPIAdminToken(db *database.Store, admin *models.Admin) (*AuthLoginResponse, error) {
+func createFullAPIAdminToken(db *database.Store, admin *models.Admin, clientIP string) (*AuthLoginResponse, error) {
 	passwordChangeRequired, err := models.PasswordChangeRequired(db, models.OwnerTypeAdmin, admin.ID, time.Now().UTC())
 	if err != nil {
 		return nil, fmt.Errorf("check password lifecycle: %w", err)
 	}
-	token, err := (&models.TokenModelV2{Store: db}).CreateToken(models.OwnerTypeAdmin, admin.ID, "login", models.ScopeGlobal, 24*time.Hour)
+	token, err := (&models.TokenModelV2{Store: db}).CreateAdminLoginToken(admin.ID, clientIP, 24*time.Hour)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create login token: %w", err)
-	}
-	if err := (&models.AdminModel{Store: db}).UpdateLastLogin(admin.ID); err != nil {
-		logLoginPersistenceFailure("update_admin_last_login", err)
 	}
 	response := &AuthLoginResponse{
 		Token: token.Token, LoginTokenID: token.ID, ExpiresAt: token.ExpiresAt,
@@ -199,6 +204,14 @@ func createFullAPIAdminToken(db *database.Store, admin *models.Admin) (*AuthLogi
 	return response, nil
 }
 
+func createFullAdminSession(usersDB, sessionsDB *database.Store, adminID int64, clientIP, userAgent string, duration time.Duration, source, authMethod string) (*models.AdminSession, error) {
+	if err := models.PrepareAdminLogin(usersDB, adminID, time.Now().UTC()); err != nil {
+		return nil, fmt.Errorf("failed to commit admin login state: %w", err)
+	}
+	sessions := &models.AdminSessionModel{Store: sessionsDB}
+	return sessions.CreateSessionWithAuthMethod(adminID, clientIP, userAgent, duration, source, authMethod)
+}
+
 func loginAPIAdmin(db *database.Store, admin *models.Admin, clientIP string) (*AuthLoginResponse, error) {
 	recoveryPending, recoveryErr := middleware.PrimaryAdminRecoveryPending(db, admin.ID)
 	if recoveryErr != nil {
@@ -207,10 +220,12 @@ func loginAPIAdmin(db *database.Store, admin *models.Admin, clientIP string) (*A
 	if recoveryPending {
 		return nil, fmt.Errorf("invalid credentials")
 	}
-	if locked, err := models.AccountLocked(db, models.OwnerTypeAdmin, admin.ID, time.Now()); err != nil {
-		return nil, fmt.Errorf("failed to check account lockout: %w", err)
-	} else if locked {
-		return nil, fmt.Errorf("invalid credentials")
+	if !config.IsIPAllowlisted(clientIP) {
+		if locked, err := models.AccountLocked(db, models.OwnerTypeAdmin, admin.ID, time.Now()); err != nil {
+			return nil, fmt.Errorf("failed to check account lockout: %w", err)
+		} else if locked {
+			return nil, fmt.Errorf("invalid credentials")
+		}
 	}
 	hasPasskeys, err := AdminHasPasskeys(db, admin.ID)
 	if err != nil {
@@ -230,7 +245,7 @@ func loginAPIAdmin(db *database.Store, admin *models.Admin, clientIP string) (*A
 		}
 		return &AuthLoginResponse{RequiresTwoFactor: true, PartialToken: partial.Token}, nil
 	}
-	return createFullAPIAdminToken(db, admin)
+	return createFullAPIAdminToken(db, admin, clientIP)
 }
 
 // requestUsesHTTPS reports whether the request reached the server over TLS.
@@ -367,29 +382,41 @@ func LoginAPIUser(db *database.Store, req *APILoginRequest, clientIP string) (*A
 
 	admin, adminErr := (&models.AdminModel{Store: db}).VerifyCredentials(req.Identifier, req.Password)
 	if adminErr == nil && admin != nil {
+		models.VerifyDummyPassword(req.Password)
 		return loginAPIAdmin(db, admin, clientIP)
 	}
 	if adminErr != nil && adminErr.Error() != "invalid credentials" {
 		return nil, adminErr
 	}
+	if adminErr != nil && !config.IsIPAllowlisted(clientIP) {
+		if err := persistAdminLoginFailure(db, req.Identifier); err != nil {
+			return nil, fmt.Errorf("failed to record authentication failure")
+		}
+	}
 
 	userModel := &models.UserModel{Store: db}
 	user, err := userModel.GetByIdentifier(req.Identifier)
 	if err != nil {
+		models.VerifyDummyPassword(req.Password)
 		return nil, fmt.Errorf("invalid credentials")
 	}
-	locked, lockErr := models.AccountLocked(db, models.OwnerTypeUser, user.ID, time.Now())
-	if lockErr != nil {
-		return nil, fmt.Errorf("failed to check account lockout")
-	}
-	if locked {
-		return nil, fmt.Errorf("invalid credentials")
+	if !config.IsIPAllowlisted(clientIP) {
+		locked, lockErr := models.AccountLocked(db, models.OwnerTypeUser, user.ID, time.Now())
+		if lockErr != nil {
+			return nil, fmt.Errorf("failed to check account lockout")
+		}
+		if locked {
+			models.VerifyDummyPassword(req.Password)
+			return nil, fmt.Errorf("invalid credentials")
+		}
 	}
 
 	if !userModel.CheckPassword(user, req.Password) {
-		if lockErr := persistLoginFailure(db, user.ID); lockErr != nil {
-			logLoginPersistenceFailure("record_failure", lockErr)
-			return nil, fmt.Errorf("failed to record authentication failure")
+		if !config.IsIPAllowlisted(clientIP) {
+			if lockErr := persistLoginFailure(db, user.ID); lockErr != nil {
+				logLoginPersistenceFailure("record_failure", lockErr)
+				return nil, fmt.Errorf("failed to record authentication failure")
+			}
 		}
 		return nil, fmt.Errorf("invalid credentials")
 	}
@@ -421,12 +448,9 @@ func LoginAPIUser(db *database.Store, req *APILoginRequest, clientIP string) (*A
 		return &AuthLoginResponse{RequiresTwoFactor: true, PartialToken: pendingSession.Token}, nil
 	}
 
-	response, err := createFullAPIAuthToken(db, user)
+	response, err := createFullAPIAuthToken(db, user, clientIP)
 	if err != nil {
 		return nil, err
-	}
-	if err := userModel.UpdateLastLogin(user.ID, clientIP); err != nil {
-		logLoginPersistenceFailure("update_user_last_login", err)
 	}
 	return response, nil
 }
@@ -439,22 +463,20 @@ func loginWithTwoFactorCode(db *database.Store, user *models.User, code string, 
 
 	verified, err := util.VerifyTOTP(secret, code)
 	if err != nil || !verified {
-		if persistErr := persistLoginFailure(db, user.ID); persistErr != nil {
-			logLoginPersistenceFailure("record_failure", persistErr)
-			return nil, fmt.Errorf("failed to record authentication failure")
+		if !config.IsIPAllowlisted(clientIP) {
+			if persistErr := persistLoginFailure(db, user.ID); persistErr != nil {
+				logLoginPersistenceFailure("record_failure", persistErr)
+				return nil, fmt.Errorf("failed to record authentication failure")
+			}
 		}
 		return nil, fmt.Errorf("invalid two-factor code")
 	}
 
-	response, err := createFullAPIAuthToken(db, user)
+	response, err := createFullAPIAuthToken(db, user, clientIP)
 	if err != nil {
 		return nil, err
 	}
 
-	userModel := &models.UserModel{Store: db}
-	if err := userModel.UpdateLastLogin(user.ID, clientIP); err != nil {
-		logLoginPersistenceFailure("update_user_last_login", err)
-	}
 	return response, nil
 }
 
@@ -462,14 +484,16 @@ func loginWithRecoveryKey(db *database.Store, user *models.User, recoveryKey str
 	recoveryKeyModel := &models.RecoveryKeyModel{Store: db}
 	verified, err := recoveryKeyModel.VerifyAndUseRecoveryKey(int(user.ID), recoveryKey)
 	if err != nil || !verified {
-		if persistErr := persistLoginFailure(db, user.ID); persistErr != nil {
-			logLoginPersistenceFailure("record_failure", persistErr)
-			return nil, fmt.Errorf("failed to record authentication failure")
+		if !config.IsIPAllowlisted(clientIP) {
+			if persistErr := persistLoginFailure(db, user.ID); persistErr != nil {
+				logLoginPersistenceFailure("record_failure", persistErr)
+				return nil, fmt.Errorf("failed to record authentication failure")
+			}
 		}
 		return nil, fmt.Errorf("invalid recovery key")
 	}
 
-	response, err := createFullAPIAuthToken(db, user)
+	response, err := createFullAPIAuthToken(db, user, clientIP)
 	if err != nil {
 		return nil, err
 	}
@@ -483,10 +507,6 @@ func loginWithRecoveryKey(db *database.Store, user *models.User, recoveryKey str
 	}
 	response.RemainingKeys = &remainingKeys
 
-	userModel := &models.UserModel{Store: db}
-	if err := userModel.UpdateLastLogin(user.ID, clientIP); err != nil {
-		logLoginPersistenceFailure("update_user_last_login", err)
-	}
 	return response, nil
 }
 
@@ -498,13 +518,19 @@ func CompleteAPIUserTwoFactor(db *database.Store, req *API2FARequest, clientIP s
 		}
 		verified, verifyErr := models.VerifyAdminTOTP(db, pendingAdmin.AdminID, req.TwoFactorCode, false)
 		if verifyErr != nil || !verified {
+			if !config.IsIPAllowlisted(clientIP) {
+				if persistErr := models.RecordAccountLoginFailure(db, models.OwnerTypeAdmin, pendingAdmin.AdminID, time.Now().UTC()); persistErr != nil {
+					logLoginPersistenceFailure("record_admin_two_factor_failure", persistErr)
+					return nil, fmt.Errorf("failed to record authentication failure")
+				}
+			}
 			return nil, fmt.Errorf("invalid two-factor code")
 		}
 		admin, err := (&models.AdminModel{Store: db}).GetByID(pendingAdmin.AdminID)
 		if err != nil || admin == nil || !admin.IsActive {
 			return nil, fmt.Errorf("invalid session token")
 		}
-		response, err := createFullAPIAdminToken(db, admin)
+		response, err := createFullAPIAdminToken(db, admin, clientIP)
 		if err != nil {
 			return nil, err
 		}
@@ -523,13 +549,19 @@ func CompleteAPIUserTwoFactor(db *database.Store, req *API2FARequest, clientIP s
 		}
 		verified, verifyErr := models.VerifyAdminTOTP(db, partial.OwnerID, req.TwoFactorCode, false)
 		if verifyErr != nil || !verified {
+			if !config.IsIPAllowlisted(clientIP) {
+				if persistErr := models.RecordAccountLoginFailure(db, models.OwnerTypeAdmin, partial.OwnerID, time.Now().UTC()); persistErr != nil {
+					logLoginPersistenceFailure("record_admin_two_factor_failure", persistErr)
+					return nil, fmt.Errorf("failed to record authentication failure")
+				}
+			}
 			return nil, fmt.Errorf("invalid two-factor code")
 		}
 		admin, err := (&models.AdminModel{Store: db}).GetByID(partial.OwnerID)
 		if err != nil || admin == nil || !admin.IsActive {
 			return nil, fmt.Errorf("invalid session token")
 		}
-		response, err := createFullAPIAdminToken(db, admin)
+		response, err := createFullAPIAdminToken(db, admin, clientIP)
 		if err != nil {
 			return nil, err
 		}
@@ -582,13 +614,19 @@ func UseAPIUserRecoveryKey(db *database.Store, req *APIRecoveryUseRequest, clien
 	if pendingAdmin, err := LoadAdminPendingSession(req.PartialToken); err == nil {
 		verified, verifyErr := models.VerifyAdminTOTP(db, pendingAdmin.AdminID, req.RecoveryKey, true)
 		if verifyErr != nil || !verified {
+			if !config.IsIPAllowlisted(clientIP) {
+				if persistErr := models.RecordAccountLoginFailure(db, models.OwnerTypeAdmin, pendingAdmin.AdminID, time.Now().UTC()); persistErr != nil {
+					logLoginPersistenceFailure("record_admin_recovery_failure", persistErr)
+					return nil, fmt.Errorf("failed to record authentication failure")
+				}
+			}
 			return nil, fmt.Errorf("invalid recovery key")
 		}
 		admin, err := (&models.AdminModel{Store: db}).GetByID(pendingAdmin.AdminID)
 		if err != nil || admin == nil || !admin.IsActive {
 			return nil, fmt.Errorf("invalid session token")
 		}
-		response, err := createFullAPIAdminToken(db, admin)
+		response, err := createFullAPIAdminToken(db, admin, clientIP)
 		if err != nil {
 			return nil, err
 		}
@@ -611,13 +649,19 @@ func UseAPIUserRecoveryKey(db *database.Store, req *APIRecoveryUseRequest, clien
 	if partial, err := (&models.PartialSessionModel{Store: db}).Get(req.PartialToken); err == nil && partial.OwnerType == models.OwnerTypeAdmin {
 		verified, verifyErr := models.VerifyAdminTOTP(db, partial.OwnerID, req.RecoveryKey, true)
 		if verifyErr != nil || !verified {
+			if !config.IsIPAllowlisted(clientIP) {
+				if persistErr := models.RecordAccountLoginFailure(db, models.OwnerTypeAdmin, partial.OwnerID, time.Now().UTC()); persistErr != nil {
+					logLoginPersistenceFailure("record_admin_recovery_failure", persistErr)
+					return nil, fmt.Errorf("failed to record authentication failure")
+				}
+			}
 			return nil, fmt.Errorf("invalid recovery key")
 		}
 		admin, err := (&models.AdminModel{Store: db}).GetByID(partial.OwnerID)
 		if err != nil || admin == nil || !admin.IsActive {
 			return nil, fmt.Errorf("invalid session token")
 		}
-		response, err := createFullAPIAdminToken(db, admin)
+		response, err := createFullAPIAdminToken(db, admin, clientIP)
 		if err != nil {
 			return nil, err
 		}
@@ -774,12 +818,11 @@ func RefreshCurrentUserSession(db *database.Store, session *models.Session, user
 		return nil, fmt.Errorf("failed to refresh session")
 	}
 
-	response, err := createFullAuthSession(db, user)
+	session, err := sessionModel.CreateSessionWithSource(user.ID, authSessionTTLSeconds, "local")
 	if err != nil {
 		return nil, fmt.Errorf("failed to refresh session")
 	}
-
-	return response, nil
+	return &AuthLoginResponse{Token: session.ID, User: buildAuthUserSummary(user), ExpiresAt: &session.ExpiresAt}, nil
 }
 
 func VerifyAPIUserEmail(db *database.Store, req *APIVerifyEmailRequest) error {
@@ -1097,9 +1140,18 @@ func ResetAPIUserPassword(db *database.Store, req *APIPasswordResetRequest) erro
 		now := time.Now().UTC()
 		if _, err := tx.ExecContext(context.Background(), `
 			UPDATE users
-			SET password_hash = ?, password_changed_at = ?, updated_at = ?
+			SET password_hash = ?, password_changed_at = ?, updated_at = ?, failed_attempts = 0, locked_until = NULL, lockout_until = NULL
 			WHERE id = ?
 		`, hashedPassword, dbtime.FormatSQLTimestamp(now), dbtime.FormatSQLTimestamp(now), reset.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(context.Background(), `DELETE FROM login_failures WHERE account_kind='user' AND account_id=?`, reset.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(context.Background(), `DELETE FROM account_locks WHERE account_kind='user' AND account_id=?`, reset.UserID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(context.Background(), `DELETE FROM account_login_attempts WHERE account_kind='user' AND account_id=?`, reset.UserID); err != nil {
 			return err
 		}
 		if err := models.RecordPasswordHistory(tx, "user", reset.UserID, hashedPassword, now); err != nil {
@@ -1365,6 +1417,8 @@ func (h *AuthAPIHandler) HandleAPILogout(w http.ResponseWriter, r *http.Request)
 // @Failure 401 {object} map[string]interface{} "Invalid code or expired session"
 // @Router /api/v1/server/auth/2fa [post]
 func (h *AuthAPIHandler) HandleAPI2FA(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
 	var req API2FARequest
 
 	if !DecodeAndValidate(w, r, &req) {
@@ -1376,7 +1430,7 @@ func (h *AuthAPIHandler) HandleAPI2FA(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusUnauthorized
 		if err.Error() == "Invalid request format" {
 			status = http.StatusBadRequest
-		} else if strings.Contains(err.Error(), "failed to create") {
+		} else if strings.Contains(err.Error(), "failed to create") || strings.Contains(err.Error(), "failed to record authentication failure") {
 			status = http.StatusInternalServerError
 		}
 
@@ -1409,6 +1463,8 @@ func (h *AuthAPIHandler) HandleAPI2FA(w http.ResponseWriter, r *http.Request) {
 // @Failure 401 {object} map[string]interface{} "Invalid key or expired session"
 // @Router /api/v1/server/auth/recovery/use [post]
 func (h *AuthAPIHandler) HandleAPIRecoveryUse(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
 	var req APIRecoveryUseRequest
 
 	if !DecodeAndValidate(w, r, &req) {
@@ -1418,7 +1474,7 @@ func (h *AuthAPIHandler) HandleAPIRecoveryUse(w http.ResponseWriter, r *http.Req
 	response, err := UseAPIUserRecoveryKey(h.DB, &req, util.TrustedGetClientIP(r))
 	if err != nil {
 		status := http.StatusUnauthorized
-		if strings.Contains(err.Error(), "failed to create") || strings.Contains(err.Error(), "failed to load remaining recovery keys") {
+		if strings.Contains(err.Error(), "failed to create") || strings.Contains(err.Error(), "failed to load remaining recovery keys") || strings.Contains(err.Error(), "failed to record authentication failure") {
 			status = http.StatusInternalServerError
 		}
 

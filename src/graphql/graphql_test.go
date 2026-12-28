@@ -25,14 +25,14 @@ func TestLocalizedSchemaTranslatesTypeAndFieldDescriptions(t *testing.T) {
 		t.Errorf("Query description = %q", query.Description)
 	}
 	for _, field := range query.Fields {
-		if field.Name == "weather" {
-			if field.Description != "Campo de GraphQL weather" {
-				t.Errorf("Query.weather description = %q", field.Description)
+		if field.Name == "health" {
+			if field.Description != "Campo de GraphQL health" {
+				t.Errorf("Query.health description = %q", field.Description)
 			}
 			return
 		}
 	}
-	t.Fatal("localized schema has no Query.weather field")
+	t.Fatal("localized schema has no Query.health field")
 }
 
 func TestLocalizedSchemaHasDescriptionsForEveryTypeAndField(t *testing.T) {
@@ -344,21 +344,8 @@ func TestGraphQLRejectsQueriesOverComplexityLimit(t *testing.T) {
 	}
 }
 
-func TestGraphQLSevereWeatherDetailDispatchesToPublicAPI(t *testing.T) {
-	publicRouter := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Errorf("public API method = %q, want GET", r.Method)
-		}
-		if got, want := r.URL.Path, "/api/v1/severe-weather/alert-1"; got != want {
-			t.Errorf("public API path = %q, want %q", got, want)
-		}
-		if got := r.Header.Get("Accept"); got != "application/json" {
-			t.Errorf("public API Accept = %q, want application/json", got)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":{"ok":true,"alert":{"id":"alert-1","headline":"Severe weather"}}}`))
-	})
-	handler := GraphQLHandler(NewServer(NewResolver(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, publicRouter)))
+func TestGraphQLRejectsUndeclaredSevereWeatherDetail(t *testing.T) {
+	handler := GraphQLHandler(NewServer(NewResolver(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)))
 	body, err := json.Marshal(map[string]string{"query": `{ severeWeatherId(apiVersion: "v1", id: "alert-1") { ok alert { id headline } } }`})
 	if err != nil {
 		t.Fatal(err)
@@ -367,8 +354,8 @@ func TestGraphQLSevereWeatherDetailDispatchesToPublicAPI(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("GraphQL status = %d, body = %s", response.Code, response.Body.String())
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("GraphQL status = %d, want %d; body = %s", response.Code, http.StatusUnprocessableEntity, response.Body.String())
 	}
 	var result struct {
 		Data   map[string]json.RawMessage `json:"data"`
@@ -377,21 +364,8 @@ func TestGraphQLSevereWeatherDetailDispatchesToPublicAPI(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatalf("decode GraphQL response: %v; body = %s", err, response.Body.String())
 	}
-	if len(result.Errors) != 0 {
-		t.Fatalf("GraphQL errors = %s", response.Body.String())
-	}
-	var detail struct {
-		OK    bool `json:"ok"`
-		Alert struct {
-			ID       string `json:"id"`
-			Headline string `json:"headline"`
-		} `json:"alert"`
-	}
-	if err := json.Unmarshal(result.Data["severeWeatherId"], &detail); err != nil {
-		t.Fatalf("decode severe-weather detail: %v", err)
-	}
-	if !detail.OK || detail.Alert.ID != "alert-1" || detail.Alert.Headline != "Severe weather" {
-		t.Fatalf("unexpected severe-weather detail: %+v", detail)
+	if len(result.Errors) != 1 || !strings.Contains(string(result.Errors[0]), "Cannot query field") {
+		t.Fatalf("GraphQL errors = %s; want undeclared-field validation error", response.Body.String())
 	}
 }
 

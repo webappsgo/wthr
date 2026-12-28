@@ -77,9 +77,9 @@ func (h *AuthAPIHandler) ValidateUserActivation(w http.ResponseWriter, r *http.R
 }
 
 // CompleteUserActivation atomically consumes an activation token and sets the
-// account password, enabling the account after its activation email is proven.
+// account password without changing the account email verification state.
 // @Summary Complete direct user activation
-// @Description Atomically consumes the one-time activation token, sets the user's Argon2id password, activates the account, and verifies the account email.
+// @Description Atomically consumes the one-time activation token, sets the user's Argon2id password, activates the account, and preserves the account email verification state.
 // @Tags Auth
 // @Accept json
 // @Produce json

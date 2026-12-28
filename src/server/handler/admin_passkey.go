@@ -315,6 +315,7 @@ func (h *AdminPasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Reque
 		adminPasskeyEnvelope(r),
 		req.CeremonyToken,
 		body,
+		util.TrustedGetClientIP(r),
 	)
 	if err != nil {
 		writePasskeyError(w, r, http.StatusUnauthorized, err)

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/privilege"
 	"github.com/webappsgo/wthr/src/util"
 )
@@ -297,11 +298,21 @@ func prepareServiceHost() error {
 	if len(dirs) == 0 {
 		return errors.New(translate("cli.service.no_directories"))
 	}
+	home, err := serviceHomeDir(dirs)
+	if err != nil {
+		return err
+	}
+	home, _, err = paths.ResolveAppPath(home, true)
+	if err != nil {
+		return err
+	}
+	dirs[1] = home
 
-	account, err := privilege.EnsureAccount(serviceName, dirs[0])
+	account, err := privilege.EnsureAccount(serviceName, home)
 	if err != nil {
 		return fmt.Errorf(translate("cli.service.account_failed"), err)
 	}
+	account.Home = home
 
 	pidDir := filepath.Dir(util.SystemPIDFilePath())
 	for _, dir := range append(dirs, pidDir) {

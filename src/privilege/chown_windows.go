@@ -7,3 +7,8 @@ package privilege
 func ChownTree(root string, account *Account) error {
 	return errUnsupportedPlatform
 }
+
+// ChownPath is never used on Windows: directory access is granted through ACLs.
+func ChownPath(path string, account *Account) error {
+	return errUnsupportedPlatform
+}

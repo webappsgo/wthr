@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS users (
 	password_hash TEXT,
 	account_status TEXT NOT NULL DEFAULT 'active',
 	lockout_until DATETIME,
+	locked_until DATETIME,
+	failed_attempts INTEGER NOT NULL DEFAULT 0,
 	purge_after DATETIME,
 	password_changed_at DATETIME,
 	must_change_password BOOLEAN NOT NULL DEFAULT 0,
@@ -110,7 +112,7 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 	ip_address TEXT,
 	user_agent TEXT,
 	data TEXT,
-	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+	created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
 	expires_at DATETIME NOT NULL,
 	last_used_at DATETIME,
 	source TEXT NOT NULL DEFAULT 'local',
@@ -207,10 +209,11 @@ CREATE TABLE IF NOT EXISTS user_notifications (
 	display TEXT NOT NULL CHECK(display IN ('toast', 'banner', 'center')) DEFAULT 'toast',
 	title TEXT NOT NULL,
 	message TEXT NOT NULL,
+	link TEXT,
 	action_json TEXT,
 	read BOOLEAN DEFAULT 0,
 	dismissed BOOLEAN DEFAULT 0,
-	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+	created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
 	expires_at DATETIME,
 	FOREIGN KEY (user_id) REFERENCES users(id)
 );
@@ -347,6 +350,8 @@ CREATE TABLE IF NOT EXISTS admins (
 	is_super_admin BOOLEAN DEFAULT 0,
 	is_active BOOLEAN DEFAULT 1,
 	lockout_until DATETIME,
+	locked_until DATETIME,
+	failed_attempts INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	last_login_at DATETIME,
@@ -383,6 +388,21 @@ CREATE TABLE IF NOT EXISTS account_login_attempts (
 	failed_at DATETIME NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_account_login_attempts_window ON account_login_attempts(account_kind, account_id, failed_at);
+
+CREATE TABLE IF NOT EXISTS login_failures (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	account_kind TEXT NOT NULL CHECK(account_kind IN ('user','admin')),
+	account_id INTEGER NOT NULL,
+	created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_login_failures_window ON login_failures(account_kind, account_id, created_at);
+
+CREATE TABLE IF NOT EXISTS account_locks (
+	account_kind TEXT NOT NULL CHECK(account_kind IN ('user','admin')),
+	account_id INTEGER NOT NULL,
+	created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+	PRIMARY KEY(account_kind, account_id)
+);
 
 CREATE TABLE IF NOT EXISTS admin_saml_mappings (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -481,10 +501,11 @@ CREATE TABLE IF NOT EXISTS admin_notifications (
 	display TEXT NOT NULL CHECK(display IN ('toast', 'banner', 'center')) DEFAULT 'toast',
 	title TEXT NOT NULL,
 	message TEXT NOT NULL,
+	link TEXT,
 	action_json TEXT,
 	read BOOLEAN DEFAULT 0,
 	dismissed BOOLEAN DEFAULT 0,
-	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+	created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
 	expires_at DATETIME,
 	FOREIGN KEY (admin_id) REFERENCES admins(id)
 );
@@ -704,10 +725,12 @@ CREATE TABLE IF NOT EXISTS user_activity (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	user_id INTEGER NOT NULL,
 	event_type TEXT NOT NULL,
-	occurred_at DATETIME NOT NULL,
+	created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
+	-- Legacy timestamp retained for pre-canonical user_activity databases.
+	occurred_at DATETIME,
 	result TEXT NOT NULL CHECK(result IN ('success','failure'))
 );
-CREATE INDEX IF NOT EXISTS idx_user_activity_user_time ON user_activity(user_id,occurred_at);
+CREATE INDEX IF NOT EXISTS idx_user_activity_user_created ON user_activity(user_id,event_type,created_at DESC);
 
 CREATE TABLE IF NOT EXISTS user_activity_daily (
 	user_id INTEGER NOT NULL,
@@ -716,6 +739,14 @@ CREATE TABLE IF NOT EXISTS user_activity_daily (
 	PRIMARY KEY(user_id,activity_date)
 );
 CREATE INDEX IF NOT EXISTS idx_user_activity_daily_date ON user_activity_daily(activity_date);
+
+CREATE TABLE IF NOT EXISTS user_api_daily_counts (
+	user_id INTEGER NOT NULL,
+	day TEXT NOT NULL,
+	requests INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY(user_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_user_api_daily_counts_day ON user_api_daily_counts(day);
 
 -- Mixed Mode writes are captured transactionally before the outbox relay sends them through Valkey.
 CREATE TABLE IF NOT EXISTS replication_outbox (

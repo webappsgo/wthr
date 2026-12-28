@@ -425,6 +425,13 @@ func TestApplySchemaUpdates_AddsMissingColumns(t *testing.T) {
 		);
 		CREATE TABLE user_activity (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, event_type TEXT NOT NULL, occurred_at DATETIME NOT NULL, result TEXT NOT NULL DEFAULT 'success');
 		CREATE TABLE user_activity_log (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, activity_type TEXT NOT NULL, created_at DATETIME, status TEXT);
+		CREATE TABLE user_activity_daily (user_id INTEGER NOT NULL, activity_date DATE NOT NULL, api_request_count INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,activity_date));
+		CREATE TABLE user_api_daily_counts (user_id INTEGER NOT NULL, day TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,day));
+		CREATE TABLE account_login_attempts (id INTEGER PRIMARY KEY, account_kind TEXT NOT NULL, account_id INTEGER NOT NULL, failed_at DATETIME NOT NULL);
+		CREATE TABLE login_failures (id INTEGER PRIMARY KEY, account_kind TEXT NOT NULL, account_id INTEGER NOT NULL, created_at INTEGER NOT NULL);
+		CREATE TABLE account_locks (account_kind TEXT NOT NULL, account_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(account_kind,account_id));
+		CREATE TABLE user_notifications (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at DATETIME);
+		CREATE TABLE admin_notifications (id TEXT PRIMARY KEY, admin_id INTEGER NOT NULL, created_at DATETIME);
 		CREATE TABLE admin_invites (token TEXT PRIMARY KEY, invited_by INTEGER NOT NULL, created_at DATETIME, expires_at DATETIME, used_by INTEGER, used_at DATETIME);
 	`); err != nil {
 		t.Fatalf("create legacy users schema: %v", err)

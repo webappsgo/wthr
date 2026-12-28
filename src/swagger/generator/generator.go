@@ -97,12 +97,16 @@ func catalogAPIRoutes() []Route {
 func catalogOpenAPIRoutes() []Route {
 	var routes []Route
 	for _, candidate := range catalogAPIRouteInventory() {
-		if candidate.Internal && candidate.OperationID == "" {
+		if !isPublicOpenAPIRoute(candidate) {
 			continue
 		}
 		routes = append(routes, candidate)
 	}
 	return routes
+}
+
+func isPublicOpenAPIRoute(route Route) bool {
+	return route.Kind == serverroute.KindAPI && !route.Internal && route.Listed
 }
 
 func catalogAPIRouteInventory() []Route {
@@ -274,6 +278,9 @@ func marshalOpenAPIWithMetadata(routes []Route, graphSchema *gqlast.Schema, inve
 			authentication := strings.ToLower(entry.Authentication)
 			oneShotToken = strings.Contains(authentication, "one-time") || strings.Contains(authentication, "one-shot") || strings.Contains(authentication, "single-use")
 		}
+		if strings.HasPrefix(route.Path, "/api/") && strings.Contains(route.Path, "/server/auth/") && strings.Contains(route.Path, "{token}") {
+			oneShotToken = true
+		}
 		if route.Auth != "none" {
 			security = []map[string][]string{{"BearerAuth": {}}}
 		}
@@ -344,6 +351,9 @@ func marshalOpenAPIWithMetadata(routes []Route, graphSchema *gqlast.Schema, inve
 			"security": security,
 		}
 		if oneShotToken {
+			delete(operation, "security")
+		}
+		if route.Auth == "signed" {
 			delete(operation, "security")
 		}
 		if route.Binary != "" {

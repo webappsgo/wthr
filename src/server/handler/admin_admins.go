@@ -40,7 +40,7 @@ func (h *AdminsHandler) GetAdminCount(w http.ResponseWriter, r *http.Request) {
 func (h *AdminsHandler) ManageAdminForm(w http.ResponseWriter, r *http.Request) {
 	redirect := util.OriginRelativePathForRequest(r, adminPagePath(r, "/admins"))
 	fail := func(status int, key string) {
-		renderServerAdminsPage(w, r, status, key, false)
+		renderServerAdminsPage(w, r, status, key, "")
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0])) != "application/x-www-form-urlencoded" {

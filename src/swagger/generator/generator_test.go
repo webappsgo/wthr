@@ -35,38 +35,34 @@ func TestExtractRegisteredAPIRoutesUsesCanonicalCatalog(t *testing.T) {
 	}
 }
 
-func TestOpenAPIDocumentsOIDCBackchannelLogoutFormEncoding(t *testing.T) {
-	var backchannel Route
+func TestUnreachableGraphQLTypesAreRejected(t *testing.T) {
+	schema, err := gqlparser.LoadSchema(&gqlast.Source{
+		Name:  "schema.graphqls",
+		Input: "type Query { health: String }\ntype Orphan { value: String }\n",
+	})
+	if err != nil {
+		t.Fatalf("parse GraphQL schema fixture: %v", err)
+	}
+	if got := unreachableGraphQLTypes(schema); !reflect.DeepEqual(got, []string{"Orphan"}) {
+		t.Fatalf("unreachableGraphQLTypes() = %#v, want [Orphan]", got)
+	}
+}
+
+func TestCatalogOpenAPIRoutesExcludesInternalAndUnlistedOperations(t *testing.T) {
 	for _, route := range catalogOpenAPIRoutes() {
-		if route.OperationID == "postOIDCBackchannelLogout" {
-			backchannel = route
-			break
+		if route.Internal || route.Kind == serverroute.KindInternal || !route.Listed {
+			t.Errorf("public OpenAPI route includes internal or unlisted operation: %s %s", route.Method, route.Path)
 		}
 	}
-	if backchannel.OperationID == "" {
-		t.Fatal("OIDC back-channel logout route is missing from OpenAPI routes")
-	}
-	if backchannel.RequestMediaType != "application/x-www-form-urlencoded" {
-		t.Fatalf("OIDC back-channel request media type = %q", backchannel.RequestMediaType)
-	}
-	data, err := marshalOpenAPIWithMetadata([]Route{backchannel}, nil, map[string]routeInventoryEntry{
-		"POST " + normalizeInventoryRoute(backchannel.Path): {GraphQLField: "-"},
-	}, nil)
-	if err != nil {
-		t.Fatalf("marshal OpenAPI: %v", err)
-	}
-	var document struct {
-		Paths map[string]map[string]struct {
-			RequestBody struct {
-				Content map[string]json.RawMessage `json:"content"`
-			} `json:"requestBody"`
-		} `json:"paths"`
-	}
-	if err := json.Unmarshal(data, &document); err != nil {
-		t.Fatalf("decode OpenAPI: %v", err)
-	}
-	if _, exists := document.Paths[backchannel.Path]["post"].RequestBody.Content["application/x-www-form-urlencoded"]; !exists {
-		t.Fatalf("OpenAPI request body uses content types %v", document.Paths[backchannel.Path]["post"].RequestBody.Content)
+	for _, route := range catalogAPIRouteInventory() {
+		if route.Kind != serverroute.KindInternal && !route.Internal && route.Listed {
+			continue
+		}
+		for _, listed := range catalogOpenAPIRoutes() {
+			if route.Method == listed.Method && route.Path == listed.Path {
+				t.Errorf("non-public catalog route %s %s appears in OpenAPI inventory", route.Method, route.Path)
+			}
+		}
 	}
 }
 
@@ -581,6 +577,29 @@ func TestOperationIDExcludesAPIPathVersionAndKeepsMethodVerb(t *testing.T) {
 	}
 }
 
+func TestTemplateGraphQLFieldUsesCanonicalHealthAlias(t *testing.T) {
+	if got := templateGraphQLField(Route{Path: "/api/healthz", OperationID: "getHealthAlias"}); got != "health" {
+		t.Fatalf("health alias GraphQL field = %q, want health", got)
+	}
+}
+
+func TestTemplateGraphQLFieldIncludesPublicAuthProviderLists(t *testing.T) {
+	tests := []struct {
+		path        string
+		operationID string
+		want        string
+	}{
+		{path: "/api/{api_version}/server/auth/ldap", operationID: "listLDAPProviders", want: "lDAPProviders"},
+		{path: "/api/{api_version}/server/auth/saml", operationID: "getServerAuthSaml", want: "serverAuthSaml"},
+		{path: "/api/{api_version}/server/auth/oidc/{provider}", operationID: "startOIDCLogin", want: "- (Stateful)"},
+	}
+	for _, test := range tests {
+		if got := templateGraphQLField(Route{Path: test.path, OperationID: test.operationID}); got != test.want {
+			t.Errorf("templateGraphQLField(%s) = %q, want %q", test.path, got, test.want)
+		}
+	}
+}
+
 func TestMarshalOpenAPIRejectsDuplicateOperationIDs(t *testing.T) {
 	if _, err := marshalOpenAPI([]Route{{Method: "GET", Path: "/api/v1/items", Summary: "List items"}, {Method: "GET", Path: "/api/v1/items", Summary: "List items"}}); err == nil || !strings.Contains(err.Error(), "duplicate OpenAPI operationId") {
 		t.Fatalf("duplicate operation ID error = %v", err)
@@ -703,6 +722,27 @@ func TestOpenAPIOmitsBearerSecurityForOneShotLinkRoutes(t *testing.T) {
 	operation := document.Paths[path]["post"]
 	if _, exists := operation["security"]; exists {
 		t.Fatalf("one-time token operation has bearer security: %#v", operation["security"])
+	}
+}
+
+func TestOpenAPIOmitsBearerSecurityForSignedProtocolRoutes(t *testing.T) {
+	path := "/server/auth/oidc/{provider}/backchannel-logout"
+	data, err := marshalOpenAPI([]Route{{
+		Method: "POST", Kind: serverroute.KindAPI, Path: path,
+		OperationID: "postOIDCBackchannelLogout", Summary: "Process OIDC logout", Auth: "signed", Listed: true,
+	}})
+	if err != nil {
+		t.Fatalf("marshalOpenAPI: %v", err)
+	}
+	var document struct {
+		Paths map[string]map[string]map[string]interface{} `json:"paths"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatalf("decode OpenAPI document: %v", err)
+	}
+	operation := document.Paths[path]["post"]
+	if _, exists := operation["security"]; exists {
+		t.Fatalf("signed protocol operation has bearer security: %#v", operation["security"])
 	}
 }
 

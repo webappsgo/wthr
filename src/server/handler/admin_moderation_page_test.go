@@ -171,12 +171,12 @@ func TestModerationAccountStatusUsesLifecyclePrecedence(t *testing.T) {
 func TestModerationAPIUsesMaskedEmailAndSafeActivity(t *testing.T) {
 	_, _, usersDB := newAdminTestHandler(t)
 	seedModerationUsers(t, usersDB)
-	_, err := usersDB.Exec(`INSERT INTO user_activity (user_id,event_type,occurred_at,result) VALUES (1,'login',CURRENT_TIMESTAMP,'failure')`)
+	_, err := usersDB.Exec(`INSERT INTO user_activity (user_id,event_type,created_at,result) VALUES (1,'login',?,'failure')`, time.Now().Unix())
 	if err != nil {
 		t.Fatal(err)
 	}
 	today := time.Now().UTC().Format("2006-01-02")
-	_, err = usersDB.Exec(`INSERT INTO user_activity_daily (user_id,activity_date,api_request_count) VALUES (1,?,17)`, today)
+	_, err = usersDB.Exec(`INSERT INTO user_api_daily_counts (user_id,day,requests) VALUES (1,?,17)`, today)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestModerationAPIUsesMaskedEmailAndSafeActivity(t *testing.T) {
 func TestModerationAPIRejectsMalformedLoginTimestamp(t *testing.T) {
 	_, _, usersDB := newAdminTestHandler(t)
 	seedModerationUsers(t, usersDB)
-	if _, err := usersDB.Exec(`INSERT INTO user_activity (user_id,event_type,occurred_at,result) VALUES (1,'login','not-a-timestamp','success')`); err != nil {
+	if _, err := usersDB.Exec(`INSERT INTO user_activity (user_id,event_type,created_at,result) VALUES (1,'login','not-a-timestamp','success')`); err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()

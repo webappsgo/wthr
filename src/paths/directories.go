@@ -2,9 +2,11 @@ package paths
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/webappsgo/wthr/src/privilege"
 )
@@ -23,6 +25,17 @@ type AppDirectories struct {
 	Backup string
 	// SQLite database directory; {data_dir}/db when empty
 	Database string
+	// ResolvedPaths contains app-owned directory targets that were symlinks.
+	// Root startup uses these targets to repair ownership without following links
+	// found inside an app tree.
+	ResolvedPaths []string
+	// ResolvedBackupPath is the target of a symlinked backup directory. It is
+	// repaired non-recursively because backup targets may be remote mounts.
+	ResolvedBackupPath string
+	// ResolvedDatabasePath is the real SQLite file path when it is symlinked.
+	ResolvedDatabasePath string
+	// ResolvedPathMap records source paths and targets resolved during startup.
+	ResolvedPathMap map[string]string
 }
 
 // DefaultDirectories returns the platform directories of AI.md requirements for one organization
@@ -133,24 +146,114 @@ func userBackupDir(goos, home string, env func(string) string, org, name string)
 	}
 }
 
-// IsDirWritable reports whether a directory can be written or created: its parent must
-// exist and accept a new file.
+// IsDirWritable reports whether a directory accepts a temporary file or its
+// existing parent accepts one so the directory can be created later.
 func IsDirWritable(dir string) bool {
-	parent := filepath.Dir(dir)
-	info, err := os.Stat(parent)
-	if err != nil || !info.IsDir() {
+	if strings.TrimSpace(dir) == "" {
 		return false
 	}
+	probeDir := filepath.Clean(dir)
+	info, err := os.Stat(probeDir)
+	if err == nil {
+		if !info.IsDir() {
+			return false
+		}
+	} else {
+		if !os.IsNotExist(err) {
+			return false
+		}
+		probeDir = filepath.Dir(probeDir)
+		info, err = os.Stat(probeDir)
+		if err != nil || !info.IsDir() {
+			return false
+		}
+	}
 
-	probe, err := os.CreateTemp(parent, ".write_test_")
+	probe, err := os.CreateTemp(probeDir, ".write_test_")
 	if err != nil {
 		return false
 	}
 	name := probe.Name()
-	_ = probe.Close()
-	_ = os.Remove(name)
+	closeErr := probe.Close()
+	removeErr := os.Remove(name)
+	if closeErr != nil {
+		log.Printf("WARNING: close directory writability probe %s: %v", name, closeErr)
+	}
+	if removeErr != nil {
+		log.Printf("WARNING: remove directory writability probe %s: %v", name, removeErr)
+	}
 
-	return true
+	return closeErr == nil && removeErr == nil
+}
+
+// RemoveAppOwnedFileBlocker removes only regular files that occupy a directory
+// path inside one of this application's default data trees.
+func RemoveAppOwnedFileBlocker(path string) error {
+	return removeAppOwnedFileBlocker(path, defaultAppDirectoryRoots())
+}
+
+func removeAppOwnedFileBlocker(path string, appRoots []string) error {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("resolve app directory path %q: %w", path, err)
+	}
+	for _, root := range appRoots {
+		absRoot, err := filepath.Abs(root)
+		if err != nil {
+			continue
+		}
+		relative, err := filepath.Rel(absRoot, absPath)
+		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
+			continue
+		}
+		current := absRoot
+		components := []string{}
+		if relative != "." {
+			components = strings.Split(relative, string(os.PathSeparator))
+		}
+		for _, component := range append([]string{"."}, components...) {
+			if component != "." {
+				current = filepath.Join(current, component)
+			}
+			info, statErr := os.Lstat(current)
+			if statErr != nil {
+				if os.IsNotExist(statErr) {
+					return nil
+				}
+				return fmt.Errorf("inspect app directory path %s: %w", current, statErr)
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return nil
+			}
+			if info.Mode().IsRegular() {
+				if err := os.Remove(current); err != nil {
+					return fmt.Errorf("remove regular file where app directory belongs %s: %w", current, err)
+				}
+				log.Printf("WARNING: removed regular file where app directory belongs: %s", current)
+				return nil
+			}
+			if !info.IsDir() {
+				return fmt.Errorf("app directory path %s expects a directory, found %s", current, pathType(info.Mode()))
+			}
+		}
+		return nil
+	}
+	return nil
+}
+
+func defaultAppDirectoryRoots() []string {
+	home, _ := os.UserHomeDir()
+	defaults := DefaultDirectories(runtime.GOOS, systemModeAtStart, home, os.Getenv, privilege.InternalOrg, privilege.InternalName)
+	return []string{
+		defaults.Config,
+		defaults.Data,
+		defaults.Cache,
+		defaults.Log,
+		SystemBackupDir(runtime.GOOS, os.Getenv, privilege.InternalOrg, privilege.InternalName),
+		userBackupDir(runtime.GOOS, home, os.Getenv, privilege.InternalOrg, privilege.InternalName),
+		filepath.Join("/config", privilege.InternalName),
+		filepath.Join("/data", privilege.InternalName),
+	}
 }
 
 // ResolveBackupDir picks the backup directory (AI.md requirements GetBackupDir): BACKUP_DIR, then
@@ -219,18 +322,65 @@ func GetAppDirectories() (*AppDirectories, error) {
 // CreateDirectories creates all required directories with appropriate permissions
 // AI.md requirements: Permissions - root: 0755, user: 0700
 func CreateDirectories(paths *AppDirectories) error {
+	if paths == nil {
+		return fmt.Errorf("application directories are nil")
+	}
+
+	if paths.Database == "" {
+		paths.Database = GetDatabaseDir(paths)
+	}
+	if paths.Backup == "" {
+		paths.Backup = GetBackupPath(paths)
+	}
+	pathFields := []*string{&paths.Config, &paths.Data, &paths.Log, &paths.Cache, &paths.Database}
+	paths.ResolvedPaths = nil
+	paths.ResolvedBackupPath = ""
+	paths.ResolvedDatabasePath = ""
+	paths.ResolvedPathMap = make(map[string]string)
+	for _, pathField := range pathFields {
+		original := *pathField
+		if err := RemoveAppOwnedFileBlocker(original); err != nil {
+			return err
+		}
+		_, statErr := os.Lstat(original)
+		resolved, followedLink, err := ResolveAppPath(*pathField, true)
+		if err != nil {
+			return err
+		}
+		if os.IsNotExist(statErr) {
+			log.Printf("INFO: created app directory %s", resolved)
+		}
+		if followedLink {
+			log.Printf("INFO: resolved app path %s -> %s", original, resolved)
+			paths.ResolvedPaths = append(paths.ResolvedPaths, resolved)
+			paths.ResolvedPathMap[filepath.Clean(original)] = resolved
+		}
+		*pathField = resolved
+	}
+
 	dirs := []string{
 		paths.Config,
 		paths.Data,
 		paths.Log,
 		paths.Cache,
 		// Config subdirectories
+		filepath.Join(paths.Config, "ssl"),
 		GetCertsPath(paths),
 		GetConfigDatabasesPath(paths),
+		filepath.Join(paths.Config, "tor"),
+		filepath.Join(paths.Config, "i2p"),
 		// Data subdirectories
 		GetDatabaseDir(paths),
-		GetBackupPath(paths),
+		filepath.Join(paths.Data, "security"),
+		filepath.Join(paths.Data, "security", "geoip"),
+		filepath.Join(paths.Data, "security", "blocklists"),
+		filepath.Join(paths.Data, "security", "cve"),
+		filepath.Join(paths.Data, "security", "trivy"),
+		filepath.Join(paths.Data, "update"),
+		filepath.Join(paths.Data, "tor"),
+		filepath.Join(paths.Data, "tor", "site"),
 		// Cache subdirectories
+		filepath.Join(paths.Cache, "tmp"),
 		GetWeatherCachePath(paths),
 	}
 
@@ -242,16 +392,230 @@ func CreateDirectories(paths *AppDirectories) error {
 	}
 
 	for _, dir := range dirs {
-		if err := os.MkdirAll(dir, perm); err != nil {
-			return fmt.Errorf("failed to create directory %s: %w", dir, err)
+		if err := RemoveAppOwnedFileBlocker(dir); err != nil {
+			return err
+		}
+		_, statErr := os.Lstat(dir)
+		resolved, followedLink, err := ResolveAppPath(dir, true)
+		if err != nil {
+			return err
+		}
+		if os.IsNotExist(statErr) {
+			log.Printf("INFO: created app directory %s", resolved)
+		}
+		if followedLink {
+			log.Printf("INFO: resolved app path %s -> %s", dir, resolved)
+			paths.ResolvedPathMap[filepath.Clean(dir)] = resolved
+			if filepath.Clean(dir) == filepath.Clean(paths.Backup) {
+				paths.ResolvedBackupPath = resolved
+				paths.Backup = resolved
+			} else {
+				paths.ResolvedPaths = append(paths.ResolvedPaths, resolved)
+			}
 		}
 		// Enforce permissions even if directory already existed
-		if err := os.Chmod(dir, perm); err != nil {
-			return fmt.Errorf("failed to set permissions on %s: %w", dir, err)
+		dirPerm := perm
+		if isPrivateDirectoryPath(paths.Config, paths.Data, dir) {
+			dirPerm = 0o700
+		}
+		if runtime.GOOS != "windows" {
+			if err := setDirectoryMode(resolved, dirPerm); err != nil {
+				return fmt.Errorf("failed to set permissions on %s: %w", resolved, err)
+			}
+		}
+	}
+	databaseFile := GetDatabasePath(paths)
+	resolvedDatabaseFile, followedDatabaseLink, err := ResolveAppPath(databaseFile, false)
+	if err != nil {
+		return err
+	}
+	if followedDatabaseLink {
+		log.Printf("INFO: resolved app path %s -> %s", databaseFile, resolvedDatabaseFile)
+		paths.ResolvedDatabasePath = resolvedDatabaseFile
+		paths.ResolvedPathMap[filepath.Clean(databaseFile)] = resolvedDatabaseFile
+		if _, err := os.Lstat(resolvedDatabaseFile); os.IsNotExist(err) {
+			databaseTargetDir := filepath.Dir(resolvedDatabaseFile)
+			if err := os.MkdirAll(databaseTargetDir, perm); err != nil {
+				return fmt.Errorf("create SQLite target directory %s: %w", databaseTargetDir, err)
+			}
+			if err := setDirectoryMode(databaseTargetDir, perm); err != nil {
+				return fmt.Errorf("set SQLite target directory permissions %s: %w", databaseTargetDir, err)
+			}
+			paths.ResolvedPaths = append(paths.ResolvedPaths, databaseTargetDir)
+		} else if err != nil {
+			return fmt.Errorf("inspect SQLite target %s: %w", resolvedDatabaseFile, err)
+		} else {
+			paths.ResolvedPaths = append(paths.ResolvedPaths, resolvedDatabaseFile)
 		}
 	}
 
+	backupDir := paths.Backup
+	if err := RemoveAppOwnedFileBlocker(backupDir); err != nil {
+		log.Printf("WARNING: cannot prepare backup directory %s: %v", backupDir, err)
+		backupDir = filepath.Join(paths.Data, "backup")
+	}
+	_, backupStatErr := os.Lstat(backupDir)
+	resolvedBackup, followedBackupLink, backupErr := ResolveAppPath(backupDir, true)
+	if backupErr != nil {
+		log.Printf("WARNING: cannot create backup directory %s: %v", backupDir, backupErr)
+		backupDir = filepath.Join(paths.Data, "backup")
+		backupStatErr = nil
+		if _, err := os.Lstat(backupDir); err != nil {
+			backupStatErr = err
+		}
+		resolvedBackup, followedBackupLink, backupErr = ResolveAppPath(backupDir, true)
+	}
+	if backupErr == nil {
+		paths.Backup = resolvedBackup
+		if os.IsNotExist(backupStatErr) {
+			log.Printf("INFO: created app directory %s", resolvedBackup)
+		}
+		if followedBackupLink {
+			paths.ResolvedBackupPath = resolvedBackup
+			paths.ResolvedPathMap[filepath.Clean(backupDir)] = resolvedBackup
+			log.Printf("INFO: resolved app path %s -> %s", backupDir, resolvedBackup)
+		}
+		if runtime.GOOS != "windows" {
+			if err := setDirectoryMode(resolvedBackup, perm); err != nil {
+				log.Printf("WARNING: cannot set backup directory permissions on %s: %v", resolvedBackup, err)
+			}
+		}
+	} else {
+		log.Printf("WARNING: backup directory fallback %s is unavailable: %v", backupDir, backupErr)
+		paths.Backup = ""
+	}
+	paths.ResolvedPaths = uniquePaths(paths.ResolvedPaths)
+
 	return nil
+}
+
+// EnforceAppDirectoryPermissions repairs directory and file modes recursively.
+// Backup targets are handled at the directory itself and are never traversed.
+func EnforceAppDirectoryPermissions(appDirs *AppDirectories, privateRoots []string) error {
+	if appDirs == nil {
+		return fmt.Errorf("application directories are nil")
+	}
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dirMode := os.FileMode(0o700)
+	fileMode := os.FileMode(0o600)
+	if systemModeAtStart {
+		dirMode = 0o755
+		fileMode = 0o644
+	}
+	roots := []string{appDirs.Config, appDirs.Data, appDirs.Cache, appDirs.Log, appDirs.Database}
+	roots = append(roots, appDirs.ResolvedPaths...)
+	for _, root := range uniquePaths(roots) {
+		if root == "" {
+			continue
+		}
+		if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			mode := fileMode
+			if info.IsDir() {
+				mode = dirMode
+			}
+			if pathIsWithinAny(path, privateRoots) {
+				mode = privateFileModeFor(info.IsDir())
+			}
+			return setPathMode(path, info.Mode(), mode)
+		}); err != nil {
+			return fmt.Errorf("repair app path permissions under %s: %w", root, err)
+		}
+	}
+	backup := appDirs.Backup
+	if backup != "" {
+		info, err := os.Stat(backup)
+		if err != nil {
+			return fmt.Errorf("check backup directory %s: %w", backup, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("backup path %s expects a directory, found %s", backup, pathType(info.Mode()))
+		}
+		if err := setPathMode(backup, info.Mode(), dirMode); err != nil {
+			return fmt.Errorf("repair backup directory permissions %s: %w", backup, err)
+		}
+	}
+	return nil
+}
+
+func privateFileModeFor(directory bool) os.FileMode {
+	if directory {
+		return 0o700
+	}
+	return 0o600
+}
+
+func pathIsWithinAny(path string, roots []string) bool {
+	for _, root := range roots {
+		relative, err := filepath.Rel(root, path)
+		if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func setDirectoryMode(path string, mode os.FileMode) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	return setPathMode(path, info.Mode(), mode)
+}
+
+func setPathMode(path string, oldMode, newMode os.FileMode) error {
+	special := oldMode & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+	if oldMode.Perm() == newMode.Perm() && special == 0 {
+		return nil
+	}
+	if err := os.Chmod(path, newMode); err != nil {
+		return err
+	}
+	log.Printf("INFO: repaired app path mode %s: %04o -> %04o", path, oldMode.Perm(), newMode.Perm())
+	return nil
+}
+
+func isPrivateDirectoryPath(configDir, dataDir, path string) bool {
+	for _, root := range []string{
+		filepath.Join(configDir, "server.d"),
+		filepath.Join(configDir, "ssl"),
+		filepath.Join(configDir, "tor"),
+		filepath.Join(configDir, "i2p"),
+		filepath.Join(configDir, "assets"),
+		filepath.Join(dataDir, "security"),
+		filepath.Join(dataDir, "tor"),
+		filepath.Join(dataDir, "assets"),
+	} {
+		relative, err := filepath.Rel(root, path)
+		if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func uniquePaths(paths []string) []string {
+	seen := make(map[string]struct{}, len(paths))
+	unique := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if _, ok := seen[path]; ok {
+			continue
+		}
+		seen[path] = struct{}{}
+		unique = append(unique, path)
+	}
+	return unique
 }
 
 // isRoot reports whether the directory mode decided at process start is the system mode.
@@ -261,6 +625,9 @@ func isRoot() bool {
 
 // GetDatabasePath returns the full path to the SQLite database file
 func GetDatabasePath(paths *AppDirectories) string {
+	if paths.ResolvedDatabasePath != "" {
+		return paths.ResolvedDatabasePath
+	}
 	return filepath.Join(GetDatabaseDir(paths), "server.db")
 }
 

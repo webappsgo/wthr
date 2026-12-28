@@ -10,21 +10,27 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
-	"github.com/webappsgo/wthr/src/util"
 )
 
 // ShowServerAdminsPage renders only the signed-in admin's details and the
 // aggregate account count, matching the admin privacy rules in AI.md requirements.
 func ShowServerAdminsPage(w http.ResponseWriter, r *http.Request) {
-	renderServerAdminsPage(w, r, http.StatusOK, "", true)
+	renderServerAdminsPage(w, r, http.StatusOK, "", "")
+}
+
+// RenderServerAdminInviteResult renders the one-use invite URL in the POST response.
+func RenderServerAdminInviteResult(w http.ResponseWriter, r *http.Request, inviteURL string) bool {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	return renderServerAdminsPage(w, r, http.StatusOK, "", inviteURL)
 }
 
 // RenderServerAdminsFormError renders the current admin page after a refused form action.
 func RenderServerAdminsFormError(w http.ResponseWriter, r *http.Request, status int, errorKey string) {
-	renderServerAdminsPage(w, r, status, errorKey, false)
+	renderServerAdminsPage(w, r, status, errorKey, "")
 }
 
-func renderServerAdminsPage(w http.ResponseWriter, r *http.Request, status int, errorKey string, showInviteSecret bool) {
+func renderServerAdminsPage(w http.ResponseWriter, r *http.Request, status int, errorKey, inviteURL string) bool {
 	admins := &model.AdminModel{Store: database.GetUsersStore()}
 	admin, err := admins.GetByID(AdminID(r))
 	if err != nil {
@@ -32,7 +38,7 @@ func renderServerAdminsPage(w http.ResponseWriter, r *http.Request, status int, 
 			"title":   Translate(r, "admin.admins.title"),
 			"message": Translate(r, "errors.admin.admins.failed_to_fetch_admins"),
 		}))
-		return
+		return false
 	}
 
 	count, err := admins.GetCount()
@@ -41,7 +47,7 @@ func renderServerAdminsPage(w http.ResponseWriter, r *http.Request, status int, 
 			"title":   Translate(r, "admin.admins.title"),
 			"message": Translate(r, "errors.admin.admins.failed_to_count_admins"),
 		}))
-		return
+		return false
 	}
 
 	invites, err := (&model.AdminInviteModel{Store: database.GetUsersStore()}).ListOwnedInvites(AdminID(r))
@@ -50,7 +56,7 @@ func renderServerAdminsPage(w http.ResponseWriter, r *http.Request, status int, 
 			"title":   Translate(r, "admin.admins.title"),
 			"message": Translate(r, "errors.admin.admins.failed_to_fetch_invites"),
 		}))
-		return
+		return false
 	}
 	inviteRows := make([]map[string]interface{}, 0, len(invites))
 	for _, invite := range invites {
@@ -71,12 +77,6 @@ func renderServerAdminsPage(w http.ResponseWriter, r *http.Request, status int, 
 			"created_at": invite.CreatedAt,
 		})
 	}
-	inviteCookiePath := util.OriginRelativePathForRequest(r, adminPagePath(r, "/admins"))
-	var inviteURL string
-	if showInviteSecret {
-		inviteURL = TakeAdminSecretViewAtPath(w, r, AdminID(r), "admin_invite_view", inviteCookiePath)
-	}
-
 	middleware.RenderHTML(w, r, status, "admin/admin_admins.tmpl", AdminTemplateData(r, map[string]interface{}{
 		"title":       Translate(r, "admin.admins.title"),
 		"page":        "server-admins",
@@ -95,6 +95,7 @@ func renderServerAdminsPage(w http.ResponseWriter, r *http.Request, status int, 
 			return ""
 		}(),
 	}))
+	return true
 }
 
 // ShowAdminDetailPage prevents the legacy numeric route from exposing or

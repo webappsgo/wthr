@@ -14,6 +14,7 @@ import (
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/middleware"
+	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/route"
 )
 
@@ -175,7 +176,11 @@ func loadLockedAccounts(r *http.Request) ([]route.LockedAccount, error) {
 		return nil, fmt.Errorf("users database is unavailable")
 	}
 	rows, err := database.QueryContext(r.Context(), db, database.TimeoutSimpleSelect,
-		`SELECT kind,id,locked_until FROM (SELECT 'user' AS kind,id,lockout_until AS locked_until FROM users WHERE lockout_until IS NOT NULL UNION ALL SELECT 'admin' AS kind,id,lockout_until AS locked_until FROM admins WHERE lockout_until IS NOT NULL) ORDER BY locked_until`)
+		`SELECT kind,id,locked_until FROM (
+		 SELECT 'user' AS kind,id,COALESCE(locked_until,lockout_until) AS locked_until FROM users WHERE COALESCE(locked_until,lockout_until) IS NOT NULL
+		 UNION ALL SELECT 'admin' AS kind,id,COALESCE(locked_until,lockout_until) FROM admins WHERE COALESCE(locked_until,lockout_until) IS NOT NULL
+		 UNION ALL SELECT account_kind,account_id,'permanent' FROM account_locks
+		) ORDER BY locked_until`)
 	if err != nil {
 		return nil, err
 	}
@@ -187,6 +192,11 @@ func loadLockedAccounts(r *http.Request) ([]route.LockedAccount, error) {
 		var until sql.NullString
 		if err := rows.Scan(&item.Kind, &item.ID, &until); err != nil {
 			return nil, err
+		}
+		if until.String == "permanent" {
+			item.LockedUntil = "permanent"
+			items = append(items, item)
+			continue
 		}
 		parsed, ok := dbtime.ParseStoredTimestamp(until.String)
 		if ok && parsed.After(now) {
@@ -216,18 +226,13 @@ func UnlockAccountForm(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, adminPagePath(r, "/security/locked-accounts"), http.StatusSeeOther)
 		return
 	}
-	table := "users"
-	if kind == "admin" {
-		table = "admins"
+	var exists bool
+	err = database.QueryRowContext(r.Context(), database.GetUsersStore(), database.TimeoutSimpleSelect, `SELECT EXISTS(SELECT 1 FROM `+map[bool]string{true: "admins", false: "users"}[kind == "admin"]+` WHERE id=?)`, id).Scan(&exists)
+	if err == nil && !exists {
+		err = fmt.Errorf("locked account not found")
 	}
-	result, err := database.ExecContext(r.Context(), database.GetUsersStore(), database.TimeoutWrite,
-		`UPDATE `+table+` SET lockout_until = NULL WHERE id = ? AND lockout_until IS NOT NULL`, id)
 	if err == nil {
-		var count int64
-		count, err = result.RowsAffected()
-		if err == nil && count == 0 {
-			err = fmt.Errorf("locked account not found")
-		}
+		err = model.ClearAccountLoginFailures(database.GetUsersStore(), kind, id, time.Now())
 	}
 	if err != nil {
 		SetFlash(w, r, "error", "flash.account_unlock_failed")

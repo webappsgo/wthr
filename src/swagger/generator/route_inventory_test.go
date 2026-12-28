@@ -3,8 +3,11 @@ package generator
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
 
 func TestParseMethodedRouteTablesUsesHeadersAndConditionalRows(t *testing.T) {
@@ -172,25 +175,50 @@ func TestCurrentProjectRouteInventoryMatchesCanonicalCatalog(t *testing.T) {
 	}
 }
 
-func TestProjectAPIInventoryIncludesAdminNotificationTemplateAndAuditRoutes(t *testing.T) {
-	rows, err := readProjectAPIRouteInventory(filepath.Join("..", "..", ".."))
+func TestTemplateInventoryIncludesClusterAndOIDCProtocolRoutes(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	routes, err := readTemplateRouteInventory(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]bool{
-		"GET /api/{api_version}/server/{admin_path}/notifications/templates": true,
-		"POST /api/{api_version}/server/{admin_path}/logs/audit/search":      true,
+		"GET /api/{api_version}/server/cluster/identity":       true,
+		"POST /server/auth/oidc/{provider}/backchannel-logout": true,
 	}
-	var matching []string
-	for _, row := range rows {
-		key := row.Method + " " + normalizeInventoryRoute(row.Path)
-		if strings.Contains(key, "notifications/templates") || strings.Contains(key, "logs/audit/search") {
-			matching = append(matching, key)
-		}
-		delete(want, key)
+	for _, route := range routes {
+		delete(want, route.Method+" "+normalizeInventoryRoute(route.Path))
 	}
 	if len(want) != 0 {
-		t.Fatalf("project API inventory is missing routes: %#v; nearby parsed entries: %#v", want, matching)
+		t.Fatalf("AI.md template inventory is missing routes: %#v", want)
+	}
+}
+
+func TestIdeaDeclaresDomainTargetableResource(t *testing.T) {
+	root := t.TempDir()
+	ideaPath := filepath.Join(root, "IDEA.md")
+	if err := os.WriteFile(ideaPath, []byte("## Non-goals\n\n- Custom domain features\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	declared, err := ideaDeclaresDomainTargetableResource(root)
+	if err != nil || declared {
+		t.Fatalf("non-goal declaration = (%t, %v), want (false, nil)", declared, err)
+	}
+	if err := os.WriteFile(ideaPath, []byte("Domain-targetable resource type: user locations\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	declared, err = ideaDeclaresDomainTargetableResource(root)
+	if err != nil || !declared {
+		t.Fatalf("explicit resource declaration = (%t, %v), want (true, nil)", declared, err)
+	}
+}
+
+func TestProjectAPIInventoryHasNoIncompleteContracts(t *testing.T) {
+	rows, err := readProjectAPIRouteInventory(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("project API inventory contains routes without complete contracts: %#v", rows)
 	}
 }
 
@@ -199,11 +227,15 @@ func TestParseMethodedRouteTablesRejectsMalformedAndDuplicateRows(t *testing.T) 
 		{"bad path", "| GET | `/a` and `/b` | x |", "path cell"},
 		{"bad method", "| HEAD | `/a` | x |", "method cell"},
 		{"missing method", "| | `/a` | x |", "method cell"},
-		{"duplicate", "| GET | `/a` | x |\n| GET | `/a` | only when users.enabled |", "duplicate route"},
+		{"duplicate", "| GET | `/a` | users.enabled |\n| GET | `/a` | billing.enabled |", "duplicate route"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			input := "| Method | Path | Purpose |\n|---|---|---|\n" + test.rows + "\n"
+			header := "| Method | Path | Purpose |\n|---|---|---|\n"
+			if test.name == "duplicate" {
+				header = "| Method | Path | x-mounted-when |\n|---|---|---|\n"
+			}
+			input := header + test.rows + "\n"
 			_, err := parseMethodedRouteTables("IDEA.md", input)
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("error = %v, want containing %q", err, test.want)
@@ -261,6 +293,61 @@ func TestCompareAPIRouteLegsReportsMissingLegs(t *testing.T) {
 				t.Fatalf("error = %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestProjectInventoryRowsAreIncludedUnlessDuplicatedByTemplate(t *testing.T) {
+	rows := []inventoryRoute{
+		{Method: "GET", Path: "/api/v1/complete", File: "IDEA.md"},
+		{Method: "POST", Path: "/api/v1/incomplete", File: "IDEA.md"},
+		{Method: "GET", Path: "/api/v1/template", File: "AI.md"},
+	}
+	got := projectInventorySet(rows, map[string]bool{"GET /api/{api_version}/template": true})
+	want := map[string]bool{
+		"GET /api/{api_version}/complete":    true,
+		"POST /api/{api_version}/incomplete": true,
+		"GET /api/{api_version}/template":    true,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("complete inventory = %#v, want %#v", got, want)
+	}
+}
+
+func TestIDEAInventoryIncludesSyntacticallyValidIncompleteRows(t *testing.T) {
+	input := "### API routes\n| Method | Route | Authentication | Purpose | Request summary | Response summary | GraphQL field |\n|---|---|---|---|---|---|---|\n| GET | `/api/v1/weather` | Public | Read weather | JSON body (application/json) | Successful response; application/json | weather |\n"
+	routes, err := parseMethodedRouteTables("IDEA.md", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) != 1 || routes[0].Method != "GET" || routes[0].Path != "/api/v1/weather" {
+		t.Fatalf("parsed IDEA routes = %#v, want the syntactically valid weather row", routes)
+	}
+}
+
+func TestRouteInventoryConditionalMountAndPublicListingLayers(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "SPEC.md"), []byte("- PART 34: REQUIRED\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	enabled, err := routeInventoryConditionEnabled(root, "users.enabled")
+	if err != nil || !enabled {
+		t.Fatal("users.enabled should be mounted when PART 34 is required")
+	}
+	enabled, err = routeInventoryConditionEnabled(root, "feature.disabled")
+	if err != nil || enabled {
+		t.Fatal("unknown conditional route should not be treated as mounted")
+	}
+	if !isPublicOpenAPIRoute(Route{Kind: serverroute.KindAPI, Listed: true}) {
+		t.Fatal("listed public API route should be included in OpenAPI")
+	}
+	for _, route := range []Route{
+		{Kind: serverroute.KindInternal, Listed: false},
+		{Kind: serverroute.KindAPI, Internal: true, Listed: false},
+		{Kind: serverroute.KindAPI, Listed: false},
+	} {
+		if isPublicOpenAPIRoute(route) {
+			t.Errorf("internal or unlisted route is public: %+v", route)
+		}
 	}
 }
 

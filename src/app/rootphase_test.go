@@ -23,7 +23,7 @@ func installRootPhaseTestOps(t *testing.T) *rootPhaseTestOps {
 	t.Helper()
 	previous := rootPhaseTestHooks{
 		isRoot: rootPhaseIsRoot, ensure: rootPhaseEnsureAccount, mkdirAll: rootPhaseMakeDirAll,
-		chown: rootPhaseChownTree, bind: rootPhaseBindPorts, drop: rootPhaseDropPrivileges, refresh: rootPhaseRefreshService,
+		chown: rootPhaseChownTree, chownPath: rootPhaseChownPath, bind: rootPhaseBindPorts, drop: rootPhaseDropPrivileges, refresh: rootPhaseRefreshService,
 		exit: rootPhaseExit, needsBind: rootPhaseNeedsPortBinding, listenHost: rootPhaseListenHost, configureAudit: rootPhaseConfigureAudit,
 	}
 	ops := &rootPhaseTestOps{account: &privilege.Account{Name: "wthr-test", UID: 1001, GID: 1001}}
@@ -55,6 +55,11 @@ func installRootPhaseTestOps(t *testing.T) *rootPhaseTestOps {
 		}
 		return nil
 	}
+	rootPhaseChownPath = func(path string, account *privilege.Account) error {
+		ops.backupChownPath = path
+		ops.backupChownUID, ops.backupChownGID = account.UID, account.GID
+		return nil
+	}
 	rootPhaseBindPorts = func(host string, ports []int) error {
 		ops.boundHost = host
 		ops.boundPorts = append([]int(nil), ports...)
@@ -76,7 +81,8 @@ func installRootPhaseTestOps(t *testing.T) *rootPhaseTestOps {
 	}
 	t.Cleanup(func() {
 		rootPhaseIsRoot, rootPhaseEnsureAccount, rootPhaseMakeDirAll = previous.isRoot, previous.ensure, previous.mkdirAll
-		rootPhaseChownTree, rootPhaseBindPorts, rootPhaseDropPrivileges = previous.chown, previous.bind, previous.drop
+		rootPhaseChownTree, rootPhaseChownPath = previous.chown, previous.chownPath
+		rootPhaseBindPorts, rootPhaseDropPrivileges = previous.bind, previous.drop
 		rootPhaseExit, rootPhaseRefreshService = previous.exit, previous.refresh
 		rootPhaseNeedsPortBinding, rootPhaseListenHost = previous.needsBind, previous.listenHost
 		rootPhaseConfigureAudit = previous.configureAudit
@@ -89,6 +95,7 @@ type rootPhaseTestHooks struct {
 	ensure         func(string, string) (*privilege.Account, error)
 	mkdirAll       func(string, os.FileMode) error
 	chown          func(string, *privilege.Account) error
+	chownPath      func(string, *privilege.Account) error
 	bind           func(string, []int) error
 	drop           func(*privilege.Account) error
 	exit           func(int)
@@ -99,38 +106,44 @@ type rootPhaseTestHooks struct {
 }
 
 type rootPhaseTestOps struct {
-	account       *privilege.Account
-	accountName   string
-	accountHome   string
-	pidDir        string
-	pidMode       os.FileMode
-	chowned       []string
-	boundHost     string
-	boundPorts    []int
-	listenAddress []string
-	dropped       bool
-	needsBind     bool
-	refreshed     bool
-	events        []string
-	ensureErr     error
-	mkdirErr      error
-	refreshErr    error
-	chownErrAt    string
-	chownErr      error
-	bindErr       error
-	dropErr       error
+	account         *privilege.Account
+	accountName     string
+	accountHome     string
+	pidDir          string
+	pidMode         os.FileMode
+	chowned         []string
+	backupChownPath string
+	backupChownUID  int
+	backupChownGID  int
+	boundHost       string
+	boundPorts      []int
+	listenAddress   []string
+	dropped         bool
+	needsBind       bool
+	refreshed       bool
+	events          []string
+	ensureErr       error
+	mkdirErr        error
+	refreshErr      error
+	chownErrAt      string
+	chownErr        error
+	bindErr         error
+	dropErr         error
 }
 
 func TestRunRootPhaseBindsPortsAndDropsPrivileges(t *testing.T) {
 	ops := installRootPhaseTestOps(t)
 	ops.needsBind = true
-	paths := &util.DirectoryPaths{Config: "/config", Data: "/data", Cache: "/cache", Log: "/log"}
+	paths := &util.DirectoryPaths{Config: "/config", Data: "/resolved/data", Cache: "/cache", Log: "/log", Backup: "/backup", ResolvedBackupPath: "/backup-target", ResolvedPaths: []string{"/external/config"}}
 	ports := util.StartupPorts{HTTP: 80, HTTPS: 443}
 
 	runRootPhase(paths, ports, "[::1]:8080")
 
-	if ops.accountName != privilege.InternalName || ops.accountHome != paths.Config {
-		t.Fatalf("EnsureAccount(%q, %q), want service account at %q", ops.accountName, ops.accountHome, paths.Config)
+	if ops.accountName != privilege.InternalName || ops.accountHome != paths.Data {
+		t.Fatalf("EnsureAccount(%q, %q), want service account HOME at resolved data directory %q", ops.accountName, ops.accountHome, paths.Data)
+	}
+	if ops.account.Home != paths.Data {
+		t.Fatalf("service account HOME after creation = %q, want resolved data directory %q", ops.account.Home, paths.Data)
 	}
 	if ops.pidDir == "" || ops.pidMode != 0o755 {
 		t.Fatalf("PID directory setup = %q mode %#o", ops.pidDir, ops.pidMode)
@@ -144,6 +157,9 @@ func TestRunRootPhaseBindsPortsAndDropsPrivileges(t *testing.T) {
 	wantDirectories := serviceDirectories(paths)
 	if !reflect.DeepEqual(ops.chowned, wantDirectories) {
 		t.Fatalf("owned directories = %#v, want %#v", ops.chowned, wantDirectories)
+	}
+	if ops.backupChownPath != paths.ResolvedBackupPath || ops.backupChownUID != ops.account.UID || ops.backupChownGID != ops.account.GID {
+		t.Fatalf("backup ownership = (%q, %d, %d), want (%q, %d, %d)", ops.backupChownPath, ops.backupChownUID, ops.backupChownGID, paths.ResolvedBackupPath, ops.account.UID, ops.account.GID)
 	}
 	if ops.boundHost != "127.0.0.1" || !reflect.DeepEqual(ops.boundPorts, []int{80, 443}) {
 		t.Fatalf("bound listener = %q %#v, want loopback ports 80 and 443", ops.boundHost, ops.boundPorts)

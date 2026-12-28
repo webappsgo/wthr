@@ -37,6 +37,13 @@ const (
 	passkeyKindRegistration   = "registration"
 )
 
+func recordPasskeyLoginFailure(db *database.Store, ownerType string, ownerID int64, clientIP string) error {
+	if ownerID <= 0 || config.IsIPAllowlisted(clientIP) {
+		return nil
+	}
+	return models.RecordAccountLoginFailure(db, ownerType, ownerID, time.Now().UTC())
+}
+
 var passkeyCeremonyCache = cache.New(passkeyCeremonyTTL, 30*time.Minute)
 
 type PasskeyHandler struct {
@@ -62,11 +69,11 @@ func isPasskeyWebSessionRequest(r *http.Request) bool {
 	return webSession
 }
 
-func createPasskeyUserLoginResponse(db *database.Store, user *models.User, webSession bool) (*AuthLoginResponse, error) {
+func createPasskeyUserLoginResponse(db *database.Store, user *models.User, webSession bool, clientIP string) (*AuthLoginResponse, error) {
 	if webSession {
-		return createFullAuthSession(db, user)
+		return createFullAuthSession(db, user, clientIP)
 	}
-	return createFullAPIAuthToken(db, user)
+	return createFullAPIAuthToken(db, user, clientIP)
 }
 
 type passkeyRegistrationStartRequest = route.PasskeyRegistrationStartRequest
@@ -710,6 +717,8 @@ func (h *PasskeyHandler) BeginPasskeyChallenge(w http.ResponseWriter, r *http.Re
 // @Failure 401 {object} map[string]interface{} "Verification failed"
 // @Router /api/v1/server/auth/passkey/verify [post]
 func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -772,14 +781,24 @@ func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 		switch resolvedOwner := waResolvedUser.(type) {
 		case *passkeyUser:
 			user = resolvedOwner.user
-			response, err = createPasskeyUserLoginResponse(h.DB, user, isPasskeyWebSessionRequest(r))
+			locked, lockErr := accountLockedForIP(h.DB, models.OwnerTypeUser, user.ID, util.TrustedGetClientIP(r), time.Now())
+			if lockErr != nil || locked {
+				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.server.authentication_failed_please_try_again")
+				return
+			}
+			response, err = createPasskeyUserLoginResponse(h.DB, user, isPasskeyWebSessionRequest(r), util.TrustedGetClientIP(r))
 		case *adminPasskeyUser:
 			admin = resolvedOwner.admin
+			locked, lockErr := accountLockedForIP(h.DB, models.OwnerTypeAdmin, admin.ID, util.TrustedGetClientIP(r), time.Now())
+			if lockErr != nil || locked {
+				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.server.authentication_failed_please_try_again")
+				return
+			}
 			if required, _ := adminMFASettings(); required {
 				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.server.reauthentication_required")
 				return
 			}
-			response, err = createFullAPIAdminToken(h.DB, admin)
+			response, err = createFullAPIAdminToken(h.DB, admin, util.TrustedGetClientIP(r))
 		default:
 			writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_resolve_user")
 			return
@@ -810,6 +829,11 @@ func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.invalid_session_token")
 				return
 			}
+			locked, lockErr := accountLockedForIP(h.DB, models.OwnerTypeAdmin, admin.ID, util.TrustedGetClientIP(r), time.Now())
+			if lockErr != nil || locked {
+				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.invalid_session_token")
+				return
+			}
 			waAdmin, loadErr := loadWebAuthnAdminUser(h.DB, admin, rpID)
 			if loadErr != nil {
 				writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_load_passkeys")
@@ -817,10 +841,15 @@ func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 			}
 			credential, err = wa.FinishLogin(waAdmin, state.SessionData, cloneRequestWithBody(r, body))
 			if err != nil {
+				if persistErr := recordPasskeyLoginFailure(h.DB, models.OwnerTypeAdmin, admin.ID, util.TrustedGetClientIP(r)); persistErr != nil {
+					logLoginPersistenceFailure("record_admin_passkey_failure", persistErr)
+					writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.server.authentication_is_unavailable")
+					return
+				}
 				writePasskeyError(w, r, http.StatusUnauthorized, err)
 				return
 			}
-			response, err = completePasskeyTwoFactorAdminAPILogin(h.DB, partial, admin)
+			response, err = completePasskeyTwoFactorAdminAPILogin(h.DB, partial, admin, util.TrustedGetClientIP(r))
 			if err != nil {
 				writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.invalid_session_token")
 				return
@@ -842,6 +871,11 @@ func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 			writePasskeyError(w, r, http.StatusUnauthorized, err)
 			return
 		}
+		locked, lockErr := accountLockedForIP(h.DB, models.OwnerTypeUser, user.ID, util.TrustedGetClientIP(r), time.Now())
+		if lockErr != nil || locked {
+			writeTranslatedAPIError(w, r, http.StatusUnauthorized, "errors.passkey.invalid_session_token")
+			return
+		}
 
 		waUser, loadErr := h.loadWebAuthnUser(user, rpID)
 		if loadErr != nil {
@@ -851,6 +885,11 @@ func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 
 		credential, err = wa.FinishLogin(waUser, state.SessionData, cloneRequestWithBody(r, body))
 		if err != nil {
+			if persistErr := recordPasskeyLoginFailure(h.DB, models.OwnerTypeUser, user.ID, util.TrustedGetClientIP(r)); persistErr != nil {
+				logLoginPersistenceFailure("record_user_passkey_failure", persistErr)
+				writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.server.authentication_is_unavailable")
+				return
+			}
 			writePasskeyError(w, r, http.StatusUnauthorized, err)
 			return
 		}
@@ -860,9 +899,9 @@ func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if isPasskeyWebSessionRequest(r) {
-			response, err = completePasskeyTwoFactorSession(h.DB, pendingSession, user, attachSAMLMappingAfterTwoFactor)
+			response, err = completePasskeyTwoFactorSession(h.DB, pendingSession, user, util.TrustedGetClientIP(r), attachSAMLMappingAfterTwoFactor)
 		} else {
-			response, err = completePasskeyTwoFactorAPILogin(h.DB, pendingSession, user)
+			response, err = completePasskeyTwoFactorAPILogin(h.DB, pendingSession, user, util.TrustedGetClientIP(r))
 		}
 		if err != nil {
 			writeTranslatedAPIError(w, r, http.StatusInternalServerError, "errors.passkey.failed_to_create_session")
@@ -885,10 +924,7 @@ func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if user != nil {
-		_ = userModel.UpdateLastLogin(user.ID, util.TrustedGetClientIP(r))
-	} else if admin != nil {
-		_ = (&models.AdminModel{Store: h.DB}).UpdateLastLogin(admin.ID)
+	if admin != nil {
 		if err := (&models.AdminPasskeyModel{Store: h.DB}).UpdateCredentialForRPID(admin.ID, rpID, credential); err != nil {
 			if response.LoginTokenID > 0 {
 				_ = (&models.TokenModelV2{Store: h.DB}).DeleteToken(response.LoginTokenID, models.OwnerTypeAdmin, admin.ID)
@@ -902,6 +938,8 @@ func (h *PasskeyHandler) VerifyPasskey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *PasskeyHandler) VerifyPasskeyWeb(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
 	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
 		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": Translate(r, "errors.server.passkey_sign_in_failed")})
 		return
@@ -986,9 +1024,9 @@ func (h *PasskeyHandler) VerifyPasskeyWeb(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]string{"redirect": redirect})
 }
 
-func completePasskeyTwoFactorSession(db *database.Store, pending *models.Session, user *models.User, attachMapping func(*database.Store, *models.Session, string) error) (*AuthLoginResponse, error) {
+func completePasskeyTwoFactorSession(db *database.Store, pending *models.Session, user *models.User, clientIP string, attachMapping func(*database.Store, *models.Session, string) error) (*AuthLoginResponse, error) {
 	source, _ := pending.Data["session_source"].(string)
-	response, err := createFullAuthSession(db, user, source)
+	response, err := createFullAuthSession(db, user, clientIP, source)
 	if err != nil {
 		return nil, err
 	}
@@ -1008,8 +1046,8 @@ func completePasskeyTwoFactorSession(db *database.Store, pending *models.Session
 	return response, nil
 }
 
-func completePasskeyTwoFactorAPILogin(db *database.Store, pending *models.Session, user *models.User) (*AuthLoginResponse, error) {
-	response, err := createFullAPIAuthToken(db, user)
+func completePasskeyTwoFactorAPILogin(db *database.Store, pending *models.Session, user *models.User, clientIP string) (*AuthLoginResponse, error) {
+	response, err := createFullAPIAuthToken(db, user, clientIP)
 	if err != nil {
 		return nil, err
 	}
@@ -1022,8 +1060,8 @@ func completePasskeyTwoFactorAPILogin(db *database.Store, pending *models.Sessio
 	return response, nil
 }
 
-func completePasskeyTwoFactorAdminAPILogin(db *database.Store, partial *models.PartialSession, admin *models.Admin) (*AuthLoginResponse, error) {
-	response, err := createFullAPIAdminToken(db, admin)
+func completePasskeyTwoFactorAdminAPILogin(db *database.Store, partial *models.PartialSession, admin *models.Admin, clientIP string) (*AuthLoginResponse, error) {
+	response, err := createFullAPIAdminToken(db, admin, clientIP)
 	if err != nil {
 		return nil, err
 	}

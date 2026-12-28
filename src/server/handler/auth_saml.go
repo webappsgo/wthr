@@ -209,6 +209,8 @@ func (h *SAMLAuthHandler) ListAPIProviders(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *SAMLAuthHandler) ExchangeAPILogin(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
 	provider := chi.URLParam(r, "provider")
 	var request serverroute.SAMLAPIExchangeRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&request); err != nil || request.RequestID == "" {
@@ -407,6 +409,8 @@ func (h *SAMLAuthHandler) Metadata(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *SAMLAuthHandler) ACS(w http.ResponseWriter, r *http.Request) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
 	provider := chi.URLParam(r, "provider")
 	if !h.Service.Enabled() {
 		http.Error(w, Translate(r, "errors.saml.authentication_disabled"), http.StatusServiceUnavailable)
@@ -994,6 +998,15 @@ func (h *SAMLAuthHandler) syncMapping(ctx context.Context, db *database.Store, u
 	return err
 }
 func (h *SAMLAuthHandler) createSAMLUserSession(w http.ResponseWriter, r *http.Request, db *database.Store, userID int64, identity pendingSAMLIdentity) {
+	locked, lockErr := accountLockedForIP(db, models.OwnerTypeUser, userID, util.TrustedGetClientIP(r), time.Now())
+	if lockErr != nil {
+		http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusServiceUnavailable)
+		return
+	}
+	if locked {
+		h.failed(w, r, identity.Provider)
+		return
+	}
 	if identity.APIRelayState != "" {
 		user, err := (&models.UserModel{Store: db}).GetByID(userID)
 		if err != nil {
@@ -1031,16 +1044,17 @@ func (h *SAMLAuthHandler) createSAMLUserSession(w http.ResponseWriter, r *http.R
 		}
 	}
 	duration := middleware.SessionSettingsFor(middleware.SessionAccountUser).MaxAge
-	session, err := (&models.UserSessionModel{Store: db}).CreateSessionWithSource(userID, util.TrustedGetClientIP(r), r.UserAgent(), duration, "saml:"+identity.Provider)
+	sessionModel := &models.SessionModel{Store: db}
+	session, err := sessionModel.CreateUserLoginSessionWithMetadata(userID, int(duration.Seconds()), "saml:"+identity.Provider, util.TrustedGetClientIP(r), r.UserAgent())
 	if err != nil {
 		http.Error(w, Translate(r, "errors.auth.session_create_failed"), http.StatusInternalServerError)
 		return
 	}
-	tokenHash := sha256.Sum256([]byte(session.SessionID))
+	tokenHash := sha256.Sum256([]byte(session.ID))
 	var sessionRowID int64
 	err = database.QueryRowContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT id FROM user_sessions WHERE token_hash=?`, hex.EncodeToString(tokenHash[:])).Scan(&sessionRowID)
 	if err != nil {
-		_ = (&models.UserSessionModel{Store: db}).DeleteSession(session.SessionID)
+		_ = sessionModel.DeleteSession(session.ID)
 		http.Error(w, Translate(r, "errors.auth.session_create_failed"), http.StatusInternalServerError)
 		return
 	}
@@ -1050,17 +1064,17 @@ func (h *SAMLAuthHandler) createSAMLUserSession(w http.ResponseWriter, r *http.R
 	}
 	_, err = database.ExecContext(r.Context(), db, database.TimeoutWrite, `INSERT INTO user_saml_sessions(session_id,provider_name,external_id,name_id,session_index) VALUES(?,?,?,?,?)`, sessionRowID, identity.Provider, identity.ExternalID, nameID, identity.SessionIndex)
 	if err != nil {
-		_ = (&models.UserSessionModel{Store: db}).DeleteSession(session.SessionID)
+		_ = sessionModel.DeleteSession(session.ID)
 		http.Error(w, Translate(r, "errors.auth.session_create_failed"), http.StatusInternalServerError)
 		return
 	}
-	code, err := markSAMLAPIRequest(r.Context(), identity.APIRelayState, session.SessionID)
+	code, err := markSAMLAPIRequest(r.Context(), identity.APIRelayState, session.ID)
 	if err != nil {
-		_ = (&models.UserSessionModel{Store: db}).DeleteSession(session.SessionID)
+		_ = sessionModel.DeleteSession(session.ID)
 		http.Error(w, Translate(r, "errors.auth.session_create_failed"), http.StatusInternalServerError)
 		return
 	}
-	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, session.SessionID, duration))
+	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, session.ID, duration))
 	if identity.APIRelayState != "" {
 		h.renderSAMLAPIComplete(w, r, identity.APIRelayState, code)
 		return
@@ -1092,6 +1106,15 @@ func attachSAMLMappingAfterTwoFactor(db *database.Store, pending *models.Session
 }
 
 func (h *SAMLAuthHandler) createAdminSession(w http.ResponseWriter, r *http.Request, db *database.Store, admin *models.Admin, identity pendingSAMLIdentity) {
+	locked, lockErr := accountLockedForIP(db, models.OwnerTypeAdmin, admin.ID, util.TrustedGetClientIP(r), time.Now())
+	if lockErr != nil {
+		http.Error(w, Translate(r, "errors.auth.unavailable"), http.StatusServiceUnavailable)
+		return
+	}
+	if locked {
+		h.failed(w, r, identity.Provider)
+		return
+	}
 	duration := middleware.SessionSettingsFor(middleware.SessionAccountAdmin).MaxAge
 	providerType := identity.ProviderType
 	if providerType == "" {
@@ -1103,7 +1126,7 @@ func (h *SAMLAuthHandler) createAdminSession(w http.ResponseWriter, r *http.Requ
 		http.Error(w, Translate(r, "errors.admin.identity_sync_failed"), http.StatusInternalServerError)
 		return
 	}
-	session, err := (&models.AdminSessionModel{Store: database.GetServerStore()}).CreateSessionWithSource(admin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration, providerType+":"+identity.Provider)
+	session, err := createFullAdminSession(db, database.GetServerStore(), admin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration, providerType+":"+identity.Provider, "password")
 	if err != nil {
 		http.Error(w, Translate(r, "errors.admin.session_create_failed"), http.StatusInternalServerError)
 		return
@@ -1134,7 +1157,6 @@ func (h *SAMLAuthHandler) createAdminSession(w http.ResponseWriter, r *http.Requ
 		http.Error(w, Translate(r, "errors.admin.session_create_failed"), http.StatusInternalServerError)
 		return
 	}
-	_ = (&models.AdminModel{Store: db}).UpdateLastLogin(admin.ID)
 	http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountAdmin, session.SessionID, duration))
 	if identity.OIDCAPIRequestID != "" && h.OIDC != nil {
 		h.OIDC.pendingMu.Lock()

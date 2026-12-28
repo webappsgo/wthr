@@ -662,20 +662,52 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 		}
 	})
 
-	t.Run("one-time token view cookie carries only the token ID and consumes once", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "/users/tokens", nil)
-		w := httptest.NewRecorder()
-		storeUserTokenForOneTimeView(w, r, 42, "123", "usr_sensitive_value")
-		cookies := w.Result().Cookies()
-		if len(cookies) != 1 || cookies[0].Name != userTokenViewCookie || cookies[0].Value != "123" {
-			t.Fatalf("unexpected view cookie: %+v", cookies)
+	t.Run("web token rotation renders the one-time token without redirecting", func(t *testing.T) {
+		db := newTestUsersDB(t)
+		h := NewUserSettingsHandler(storeForDB(db))
+		seedUserAccountRow(t, db, 1, "web-rotate@example.test", "web-rotate")
+		oldToken := "usr_old_web_secret"
+		_, err := db.Exec(`INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4, scope, created_at) VALUES ('user', 1, 'browser', ?, 'usr_old_w', 'cret', 'read', ?)`, models.HashToken(oldToken), dbtime.FormatSQLTimestamp(time.Now()))
+		if err != nil {
+			t.Fatalf("seed token: %v", err)
 		}
-		key := "42:123"
-		if got := takeUserTokenView(key); got != "usr_sensitive_value" {
-			t.Fatalf("first reveal = %q, want token", got)
+		var tokenID int64
+		if err := db.QueryRow(`SELECT id FROM tokens WHERE owner_type = 'user' AND owner_id = 1 AND name = 'browser'`).Scan(&tokenID); err != nil {
+			t.Fatalf("load token id: %v", err)
 		}
-		if got := takeUserTokenView(key); got != "" {
-			t.Fatalf("replayed reveal = %q, want empty", got)
+		previousRenderer := middleware.RenderHTML
+		var rendered map[string]interface{}
+		middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
+			if name != "page/user/settings_tokens.tmpl" {
+				t.Errorf("rendered template = %q", name)
+			}
+			rendered = data
+			w.WriteHeader(status)
+		}
+		t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
+		form := url.Values{"csrf_token": {"test-token"}}
+		r, w := newUSTestRequest(t, http.MethodPost, "/users/tokens/rotate", form.Encode())
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Accept", "text/html")
+		r = withUSURLParam(r, "token_id", strconv.FormatInt(tokenID, 10))
+		r = withUSCurrentUser(r, 1)
+		h.RotateToken(w, r)
+		if w.Code != http.StatusOK || w.Header().Get("Location") != "" {
+			t.Fatalf("web token rotate = %d, Location %q; want direct 200", w.Code, w.Header().Get("Location"))
+		}
+		if len(w.Header().Values("Set-Cookie")) != 0 {
+			t.Fatalf("web token rotate created a delivery cookie: %v", w.Header().Values("Set-Cookie"))
+		}
+		token, ok := rendered["token"].(string)
+		if !ok || !strings.HasPrefix(token, "usr_") || token == oldToken {
+			t.Fatalf("one-time rotated token was not rendered: %#v", rendered["token"])
+		}
+		var storedHash string
+		if err := db.QueryRow(`SELECT token_hash FROM tokens WHERE id = ?`, tokenID).Scan(&storedHash); err != nil {
+			t.Fatalf("load rotated row: %v", err)
+		}
+		if storedHash != models.HashToken(token) {
+			t.Fatal("rotation response did not match the stored token hash")
 		}
 	})
 

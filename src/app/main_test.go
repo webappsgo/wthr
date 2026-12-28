@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -480,10 +481,11 @@ func TestStartupAndMetricsRouteHelpers(t *testing.T) {
 		}
 	})
 
-	t.Run("service directories include all data paths", func(t *testing.T) {
-		paths := &util.DirectoryPaths{Config: "/config", Data: "/data", Cache: "/cache", Log: "/log"}
+	t.Run("service directories include resolved app paths and exclude backup traversal", func(t *testing.T) {
+		paths := &util.DirectoryPaths{Config: "/config", Data: "/data", Cache: "/cache", Log: "/log", ResolvedPaths: []string{"/external/data"}}
 		got := serviceDirectories(paths)
-		if len(got) != 7 || got[0] != "/config" || got[1] != "/data" || got[2] != "/cache" || got[3] != "/log" {
+		want := []string{"/config", "/data", "/cache", "/log", "/data/db", filepath.Dir(util.SystemPIDFilePath()), "/external/data"}
+		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("serviceDirectories() = %#v", got)
 		}
 		for _, path := range got {

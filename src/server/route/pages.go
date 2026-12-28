@@ -44,6 +44,9 @@ func (r *PageRegistry) Add(route Route, metadata PageMetadata) error {
 	if r == nil {
 		return fmt.Errorf("page registry is nil")
 	}
+	if route.ContractIncomplete {
+		return nil
+	}
 	if route.Kind != KindPage || route.Method != http.MethodGet {
 		return fmt.Errorf("%s %s is not a rendered PAGE route", route.Method, route.Path)
 	}

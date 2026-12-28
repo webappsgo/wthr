@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/service"
 	"github.com/webappsgo/wthr/src/util"
@@ -11,6 +12,9 @@ import (
 
 func recordLoginFailure(r *http.Request, identifier string) {
 	if r == nil {
+		return
+	}
+	if config.IsIPAllowlisted(util.TrustedGetClientIP(r)) {
 		return
 	}
 	if err := service.RecordLoginFailure(

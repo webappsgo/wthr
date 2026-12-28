@@ -124,6 +124,46 @@ func (m *SessionModel) CreateSession(userID interface{}, sessionTimeout int) (*S
 	return m.CreateSessionWithSource(userID, sessionTimeout, "local")
 }
 
+// CreateUserLoginSession commits a regular user's session and login state together.
+func (m *SessionModel) CreateUserLoginSession(userID int64, sessionTimeout int, source, ipAddress string) (*Session, error) {
+	return m.CreateUserLoginSessionWithMetadata(userID, sessionTimeout, source, ipAddress, "")
+}
+
+func (m *SessionModel) CreateUserLoginSessionWithMetadata(userID int64, sessionTimeout int, source, ipAddress, userAgent string) (*Session, error) {
+	if userID <= 0 || sessionTimeout <= 0 {
+		return nil, fmt.Errorf("a positive user ID and session lifetime are required")
+	}
+	rawToken, err := GenerateSessionID()
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate session ID: %w", err)
+	}
+	if source == "" {
+		source = "local"
+	}
+	now := time.Now().UTC()
+	expiresAt := now.Add(time.Duration(sessionTimeout) * time.Second)
+	err = m.getDB().Write(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(context.Background(), `INSERT INTO user_sessions(user_id,token_hash,ip_address,user_agent,expires_at,created_at,last_used_at,source) VALUES(?,?,?,?,?,?,?,?)`, userID, hashToken(rawToken), ipAddress, userAgent, sqlTimestamp(expiresAt), sqlTimestamp(now), sqlTimestamp(now), source); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(context.Background(), `UPDATE users SET last_login_at=?,last_login_ip=?,failed_attempts=0,locked_until=NULL,lockout_until=NULL WHERE id=?`, sqlTimestamp(now), ipAddress, userID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(context.Background(), `DELETE FROM login_failures WHERE account_kind='user' AND account_id=?`, userID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(context.Background(), `DELETE FROM account_locks WHERE account_kind='user' AND account_id=?`, userID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(context.Background(), `INSERT INTO user_activity(user_id,event_type,created_at,occurred_at,result) VALUES(?,?,?,?,?)`, userID, "login", now.Unix(), sqlTimestamp(now), "success")
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to commit user login session: %w", err)
+	}
+	return &Session{ID: rawToken, UserID: int(userID), ExpiresAt: expiresAt, CreatedAt: now, Source: source}, nil
+}
+
 func (m *SessionModel) CreateSessionWithSource(userID interface{}, sessionTimeout int, source string) (*Session, error) {
 	var uid int64
 	switch v := userID.(type) {

@@ -24,6 +24,32 @@ type AdminUserInvitesAPIHandler struct {
 	DB *database.Store
 }
 
+const maxUserInviteLifetime = 7 * 24 * time.Hour
+
+// IsValidUserInviteExpiration accepts only future expirations at most seven
+// days after the supplied current time.
+func IsValidUserInviteExpiration(expiresAt, now time.Time) bool {
+	return expiresAt.After(now) && !expiresAt.After(now.Add(maxUserInviteLifetime))
+}
+
+// UserInviteExpirationDuration parses the supported user-invite lifetime.
+func UserInviteExpirationDuration(value string) (time.Duration, bool) {
+	switch strings.TrimSpace(value) {
+	case "1h":
+		return time.Hour, true
+	case "6h":
+		return 6 * time.Hour, true
+	case "24h":
+		return 24 * time.Hour, true
+	case "48h":
+		return 48 * time.Hour, true
+	case "7d":
+		return maxUserInviteLifetime, true
+	default:
+		return 0, false
+	}
+}
+
 // NewAdminUserInvitesAPIHandler binds the handler to the users database.
 func NewAdminUserInvitesAPIHandler() *AdminUserInvitesAPIHandler {
 	return &AdminUserInvitesAPIHandler{DB: database.GetUsersStore()}
@@ -141,11 +167,12 @@ func (h *AdminUserInvitesAPIHandler) Create(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	expiresAt := time.Now().UTC().Add(config.GetUserInviteExpiration())
+	now := time.Now().UTC()
+	expiresAt := now.Add(config.GetUserInviteExpiration())
 	if request.ExpiresAt != nil {
 		expiresAt = request.ExpiresAt.UTC()
 	}
-	if !expiresAt.After(time.Now().UTC()) {
+	if !IsValidUserInviteExpiration(expiresAt, now) {
 		RespondError(w, r, http.StatusUnprocessableEntity, "INVALID_EXPIRATION", Translate(r, "errors.invalid_request"))
 		return
 	}

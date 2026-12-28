@@ -273,6 +273,100 @@ func (m *TokenModelV2) CreateToken(ownerType string, ownerID int64, name, scope 
 	}, nil
 }
 
+// CreateUserLoginToken commits a regular user's token and login state together.
+func (m *TokenModelV2) CreateUserLoginToken(userID int64, ipAddress string, expiration time.Duration) (*Token, error) {
+	if userID <= 0 || expiration <= 0 {
+		return nil, fmt.Errorf("a positive user ID and token lifetime are required")
+	}
+	fullToken, err := GenerateTokenWithPrefix(PrefixUser)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate token: %w", err)
+	}
+	now := time.Now().UTC()
+	expiresAt := now.Add(expiration)
+	tokenHash := HashToken(fullToken)
+	tokenPrefix := GetTokenPrefix(fullToken)
+	tokenLast4 := GetTokenLast4(fullToken)
+	var tokenID int64
+	err = m.getDB().Write(context.Background(), func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(context.Background(), `
+			INSERT INTO tokens (owner_type,owner_id,name,token_hash,token_prefix,token_last4,scope,expires_at,created_at)
+			VALUES (?,?,?,?,?,?,?,?,?)
+		`, OwnerTypeUser, userID, loginTokenStoragePrefix+tokenHash, tokenHash, tokenPrefix, tokenLast4, ScopeGlobal, sqlTimestamp(expiresAt), sqlTimestamp(now))
+		if err != nil {
+			return err
+		}
+		tokenID, err = result.LastInsertId()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(context.Background(), `UPDATE users SET last_login_at=?,last_login_ip=?,failed_attempts=0,locked_until=NULL,lockout_until=NULL WHERE id=?`, sqlTimestamp(now), ipAddress, userID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(context.Background(), `DELETE FROM login_failures WHERE account_kind='user' AND account_id=?`, userID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(context.Background(), `DELETE FROM account_locks WHERE account_kind='user' AND account_id=?`, userID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(context.Background(), `INSERT INTO user_activity(user_id,event_type,created_at,occurred_at,result) VALUES(?,?,?,?,?)`, userID, "login", now.Unix(), sqlTimestamp(now), "success")
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to commit user login: %w", err)
+	}
+	return &Token{ID: tokenID, OwnerType: OwnerTypeUser, OwnerID: userID, Name: "login", IsLoginToken: true, TokenHash: tokenHash, TokenPrefix: tokenPrefix, TokenLast4: tokenLast4, TokenMasked: MaskToken(tokenPrefix, tokenLast4), Scope: ScopeGlobal, ExpiresAt: &expiresAt, CreatedAt: now, Token: fullToken}, nil
+}
+
+func (m *TokenModelV2) CreateAdminLoginToken(adminID int64, ipAddress string, expiration time.Duration) (*Token, error) {
+	if adminID <= 0 || expiration <= 0 {
+		return nil, fmt.Errorf("a positive admin ID and token lifetime are required")
+	}
+	fullToken, err := GenerateTokenWithPrefix(PrefixAdmin)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate token: %w", err)
+	}
+	now := time.Now().UTC()
+	expiresAt := now.Add(expiration)
+	tokenHash := HashToken(fullToken)
+	tokenPrefix := GetTokenPrefix(fullToken)
+	tokenLast4 := GetTokenLast4(fullToken)
+	var tokenID int64
+	err = m.getDB().Write(context.Background(), func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(context.Background(), `
+			INSERT INTO tokens (owner_type,owner_id,name,token_hash,token_prefix,token_last4,scope,expires_at,created_at)
+			VALUES (?,?,?,?,?,?,?,?,?)
+		`, OwnerTypeAdmin, adminID, loginTokenStoragePrefix+tokenHash, tokenHash, tokenPrefix, tokenLast4, ScopeGlobal, sqlTimestamp(expiresAt), sqlTimestamp(now))
+		if err != nil {
+			return err
+		}
+		tokenID, err = result.LastInsertId()
+		if err != nil {
+			return err
+		}
+		result, err = tx.ExecContext(context.Background(), `UPDATE admins SET last_login_at=?,failed_attempts=0,locked_until=NULL,lockout_until=NULL WHERE id=?`, sqlTimestamp(now), adminID)
+		if err != nil {
+			return err
+		}
+		rows, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rows != 1 {
+			return fmt.Errorf("admin account no longer exists")
+		}
+		if _, err := tx.ExecContext(context.Background(), `DELETE FROM login_failures WHERE account_kind='admin' AND account_id=?`, adminID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(context.Background(), `DELETE FROM account_locks WHERE account_kind='admin' AND account_id=?`, adminID)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to commit admin login: %w", err)
+	}
+	return &Token{ID: tokenID, OwnerType: OwnerTypeAdmin, OwnerID: adminID, Name: "login", IsLoginToken: true, TokenHash: tokenHash, TokenPrefix: tokenPrefix, TokenLast4: tokenLast4, TokenMasked: MaskToken(tokenPrefix, tokenLast4), Scope: ScopeGlobal, ExpiresAt: &expiresAt, CreatedAt: now, Token: fullToken}, nil
+}
+
 // ValidateToken validates a token and returns token info per AI.md requirements
 func (m *TokenModelV2) ValidateToken(token string) (*Token, error) {
 	// Validate format

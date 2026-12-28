@@ -235,19 +235,41 @@ var usersSchemaUpdates = []string{
 	`ALTER TABLE users ADD COLUMN role_id INTEGER REFERENCES server_roles(id)`,
 	`ALTER TABLE users ADD COLUMN account_status TEXT NOT NULL DEFAULT 'active'`,
 	`ALTER TABLE users ADD COLUMN lockout_until DATETIME`,
+	`ALTER TABLE users ADD COLUMN locked_until DATETIME`,
+	`ALTER TABLE users ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE users ADD COLUMN purge_after DATETIME`,
 	`ALTER TABLE admins ADD COLUMN lockout_until DATETIME`,
+	`ALTER TABLE admins ADD COLUMN locked_until DATETIME`,
+	`ALTER TABLE admins ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE admins ADD COLUMN password_changed_at DATETIME`,
 	`ALTER TABLE admins ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT 0`,
 	`ALTER TABLE users ADD COLUMN password_changed_at DATETIME`,
 	`ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT 0`,
 	`ALTER TABLE users ADD COLUMN notification_email_verified BOOLEAN NOT NULL DEFAULT 0`,
-	`INSERT INTO user_activity(user_id,event_type,occurred_at,result)
-	 SELECT old.user_id,'login',old.created_at,
+	`ALTER TABLE user_notifications ADD COLUMN link TEXT`,
+	`ALTER TABLE admin_notifications ADD COLUMN link TEXT`,
+	`ALTER TABLE user_activity ADD COLUMN created_at INTEGER`,
+	`INSERT INTO login_failures(account_kind,account_id,created_at)
+	 SELECT old.account_kind,old.account_id,CAST(strftime('%s',old.failed_at) AS INTEGER)
+	 FROM account_login_attempts AS old
+	 WHERE NOT EXISTS (
+		SELECT 1 FROM login_failures AS current
+		WHERE current.account_kind=old.account_kind AND current.account_id=old.account_id
+		AND current.created_at=CAST(strftime('%s',old.failed_at) AS INTEGER)
+	 )`,
+	`INSERT INTO user_api_daily_counts(user_id,day,requests)
+	 SELECT old.user_id,old.activity_date,old.api_request_count
+	 FROM user_activity_daily AS old
+	 WHERE NOT EXISTS (
+		SELECT 1 FROM user_api_daily_counts AS current
+		WHERE current.user_id=old.user_id AND current.day=old.activity_date
+	 )`,
+	`INSERT INTO user_activity(user_id,event_type,created_at,occurred_at,result)
+	 SELECT old.user_id,'login',CAST(strftime('%s',old.created_at) AS INTEGER),old.created_at,
 	 CASE WHEN LOWER(COALESCE(old.status,'')) IN ('failed','failure','error') THEN 'failure' ELSE 'success' END
 	 FROM user_activity_log AS old
 	 WHERE LOWER(old.activity_type) LIKE '%login%'
-	 AND NOT EXISTS (SELECT 1 FROM user_activity AS current WHERE current.user_id=old.user_id AND current.event_type='login' AND current.occurred_at=old.created_at)`,
+	 AND NOT EXISTS (SELECT 1 FROM user_activity AS current WHERE current.user_id=old.user_id AND current.event_type='login' AND current.created_at=CAST(strftime('%s',old.created_at) AS INTEGER))`,
 	`ALTER TABLE email_verifications ADD COLUMN purpose TEXT NOT NULL DEFAULT 'account'`,
 	`ALTER TABLE email_verifications ADD COLUMN token_hash TEXT`,
 	`ALTER TABLE email_verifications ADD COLUMN user_type TEXT NOT NULL DEFAULT 'user'`,
@@ -507,12 +529,52 @@ func applySchemaUpdates(db *sql.DB, updates []string) error {
 		}
 	}
 
-	return applySchemaUpdatePhases(db, phases, 0, len(phases))
+	if err := applySchemaUpdatePhases(db, phases, 0, len(phases)); err != nil {
+		return err
+	}
+	return migrateLegacyUserActivityTimestamp(db)
 }
 
 func applySchemaUpdatesBeforeIndexes(db *sql.DB, updates []string) error {
 	phases := schemaUpdatePhases(updates)
-	return applySchemaUpdatePhases(db, phases, 0, 3)
+	if err := applySchemaUpdatePhases(db, phases, 0, 3); err != nil {
+		return err
+	}
+	return migrateLegacyUserActivityTimestamp(db)
+}
+
+func migrateLegacyUserActivityTimestamp(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(user_activity)`)
+	if err != nil {
+		return err
+	}
+	columns := make(map[string]struct{})
+	for rows.Next() {
+		var cid int
+		var name, dataType string
+		var notNull, primaryKey int
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		columns[name] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	_, hasCreatedAt := columns["created_at"]
+	_, hasOccurredAt := columns["occurred_at"]
+	if hasCreatedAt && hasOccurredAt {
+		if _, err := ExecContext(context.Background(), db, TimeoutMigration, `UPDATE user_activity SET created_at=CAST(strftime('%s',occurred_at) AS INTEGER) WHERE created_at IS NULL`); err != nil {
+			return fmt.Errorf("migrate legacy user activity timestamps: %w", err)
+		}
+	}
+	return nil
 }
 
 func applySchemaIndexes(db *sql.DB, updates []string) error {

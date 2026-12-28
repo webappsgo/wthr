@@ -2,7 +2,6 @@ package handler
 
 import (
 	"crypto/subtle"
-	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -103,6 +102,8 @@ func (h *AuthHandler) HandleWebRecoveryUse(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *AuthHandler) handleWebPartialCredential(w http.ResponseWriter, r *http.Request, useRecovery bool) {
+	w, finish := NewAuthResponseFloor(w)
+	defer finish()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if err := r.ParseForm(); err != nil {
@@ -144,6 +145,13 @@ func (h *AuthHandler) handleWebPartialCredential(w http.ResponseWriter, r *http.
 		}
 		verified, err := model.VerifyAdminTOTP(h.DB, admin.ID, credential, useRecovery)
 		if err != nil || !verified {
+			if !config.IsIPAllowlisted(util.TrustedGetClientIP(r)) {
+				if persistErr := model.RecordAccountLoginFailure(h.DB, model.OwnerTypeAdmin, admin.ID, time.Now().UTC()); persistErr != nil {
+					logLoginPersistenceFailure("record_admin_two_factor_failure", persistErr)
+					h.renderWebPartialFailure(w, r, partial.Token, http.StatusServiceUnavailable, Translate(r, "errors.server.authentication_is_unavailable"))
+					return
+				}
+			}
 			recordLoginFailure(r, admin.Username)
 			h.renderWebPartialFailure(w, r, partial.Token, http.StatusUnauthorized, Translate(r, "errors.user.public.invalid_two_factor_code"))
 			return
@@ -154,23 +162,19 @@ func (h *AuthHandler) handleWebPartialCredential(w http.ResponseWriter, r *http.
 			return
 		}
 		duration := middleware.SessionSettingsFor(middleware.SessionAccountAdmin).MaxAge
-		sessions := &model.AdminSessionModel{Store: database.GetServerStore()}
 		authMethod := "password"
 		if partial.Source == "server_token" {
 			authMethod = "server_token"
 		}
-		session, err := sessions.CreateSessionWithAuthMethod(admin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration, "local", authMethod)
+		session, err := createFullAdminSession(database.GetUsersStore(), database.GetServerStore(), admin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration, "local", authMethod)
 		if err != nil {
 			h.renderWebPartialFailure(w, r, partial.Token, http.StatusInternalServerError, Translate(r, "errors.server.authentication_is_unavailable"))
 			return
 		}
 		if _, err := (&model.PartialSessionModel{Store: h.DB}).Consume(partial.Token); err != nil {
-			_ = sessions.DeleteSession(session.SessionID)
+			_ = (&model.AdminSessionModel{Store: database.GetServerStore()}).DeleteSession(session.SessionID)
 			h.renderWebPartialFailure(w, r, partial.Token, http.StatusUnauthorized, Translate(r, "errors.server.authentication_failed_please_try_again"))
 			return
-		}
-		if err := (&model.AdminModel{Store: h.DB}).UpdateLastLogin(admin.ID); err != nil {
-			log.Printf("WARN: web login last-login update failed account_type=admin")
 		}
 		http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountAdmin, session.SessionID, duration))
 		redirect = "/server/" + cfg.GetAdminPath()
@@ -191,11 +195,18 @@ func (h *AuthHandler) handleWebPartialCredential(w http.ResponseWriter, r *http.
 			}
 		}
 		if err != nil || !verified {
+			if !config.IsIPAllowlisted(util.TrustedGetClientIP(r)) {
+				if persistErr := model.RecordAccountLoginFailure(h.DB, model.OwnerTypeUser, user.ID, time.Now().UTC()); persistErr != nil {
+					logLoginPersistenceFailure("record_user_two_factor_failure", persistErr)
+					h.renderWebPartialFailure(w, r, partial.Token, http.StatusServiceUnavailable, Translate(r, "errors.server.authentication_is_unavailable"))
+					return
+				}
+			}
 			recordLoginFailure(r, user.Username)
 			h.renderWebPartialFailure(w, r, partial.Token, http.StatusUnauthorized, Translate(r, "errors.user.public.invalid_two_factor_code"))
 			return
 		}
-		response, err := createFullAuthSession(h.DB, user, partial.Source)
+		response, err := createFullAuthSession(h.DB, user, util.TrustedGetClientIP(r), partial.Source)
 		if err != nil {
 			h.renderWebPartialFailure(w, r, partial.Token, http.StatusInternalServerError, Translate(r, "errors.server.authentication_is_unavailable"))
 			return
@@ -209,9 +220,6 @@ func (h *AuthHandler) handleWebPartialCredential(w http.ResponseWriter, r *http.
 			_ = (&model.SessionModel{Store: h.DB}).DeleteSession(response.Token)
 			h.renderWebPartialFailure(w, r, partial.Token, http.StatusUnauthorized, Translate(r, "errors.server.authentication_failed_please_try_again"))
 			return
-		}
-		if err := (&model.UserModel{Store: h.DB}).UpdateLastLogin(user.ID, util.TrustedGetClientIP(r)); err != nil {
-			log.Printf("WARN: web login last-login update failed account_type=user")
 		}
 		http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountUser, response.Token, time.Until(*response.ExpiresAt)))
 		redirect = response.Redirect

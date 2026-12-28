@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/ast"
+	"github.com/webappsgo/wthr/src/swagger/generator"
 )
 
 type openAPIDocument struct {
@@ -242,68 +244,26 @@ func validGraphQLExclusionReason(value string) bool {
 }
 
 func readGraphQLRouteInventory() (map[string]graphQLRouteInventory, bool, error) {
-	contents, err := os.ReadFile("../../IDEA.md")
+	root, err := filepath.Abs("../..")
 	if err != nil {
 		return nil, false, err
 	}
-	section := strings.SplitN(string(contents), "### API routes", 2)
-	if len(section) != 2 {
-		return nil, false, fmt.Errorf("IDEA.md has no ### API routes section")
+	contracts, err := generator.ReadGraphQLRouteInventory(root)
+	if err != nil {
+		return nil, false, err
 	}
-	section[1] = strings.SplitN(section[1], "\n### ", 2)[0]
-	var headers []string
 	rows := make(map[string]graphQLRouteInventory)
-	hasFieldColumn := false
-	for _, line := range strings.Split(section[1], "\n") {
-		if !strings.HasPrefix(strings.TrimSpace(line), "|") {
+	for key, contract := range contracts {
+		if !strings.HasPrefix(key, "GET /api/") {
 			continue
 		}
-		cells := splitMarkdownTableRow(line)
-		if len(cells) == 0 {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(cells[0]), "Method") {
-			headers = cells
-			for _, header := range headers {
-				if strings.EqualFold(strings.TrimSpace(header), "GraphQL field") {
-					hasFieldColumn = true
-				}
-			}
-			continue
-		}
-		if len(headers) == 0 || len(cells) != len(headers) || !strings.HasPrefix(strings.TrimSpace(cells[0]), "GET") {
-			continue
-		}
-		values := make(map[string]string, len(headers))
-		for i, header := range headers {
-			values[strings.ToLower(strings.TrimSpace(header))] = strings.TrimSpace(cells[i])
-		}
-		route := strings.Trim(strings.TrimSpace(values["route"]), "`")
-		if !strings.HasPrefix(route, "/api/") {
-			continue
-		}
-		auth := strings.ToLower(values["authentication"])
-		field := strings.Trim(strings.TrimSpace(values["graphql field"]), "`")
-		rows["GET "+normalizeInventoryPath(route)] = graphQLRouteInventory{
+		auth := strings.ToLower(contract.Authentication)
+		rows[key] = graphQLRouteInventory{
 			Public: (strings.HasPrefix(auth, "public") || strings.HasPrefix(auth, "guest preference")) && !strings.Contains(auth, "service"),
-			Field:  field,
+			Field:  contract.GraphQLField,
 		}
 	}
-	return rows, hasFieldColumn, nil
-}
-
-func splitMarkdownTableRow(line string) []string {
-	trimmed := strings.TrimSpace(line)
-	trimmed = strings.TrimPrefix(trimmed, "|")
-	trimmed = strings.TrimSuffix(trimmed, "|")
-	parts := strings.Split(trimmed, "|")
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
-	}
-	if len(parts) > 0 && strings.Trim(parts[0], "-:") == "" {
-		return nil
-	}
-	return parts
+	return rows, true, nil
 }
 
 func normalizeInventoryPath(path string) string {

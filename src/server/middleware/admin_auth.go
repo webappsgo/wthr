@@ -240,6 +240,8 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 		store = database.GetUsersStore()
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		w, finish := newAdminLoginResponseFloor(w)
+		defer finish()
 		// Load config for branding and HTTPS detection
 		cfg, _ := config.CurrentConfig()
 		title := "Weather"
@@ -268,6 +270,7 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 		// successful authentication cannot race a credential change.
 		var adminID int
 		accountLocked := false
+		allowlisted := config.IsIPAllowlisted(util.TrustedGetClientIP(r))
 		credentialsInvalid := errors.New("invalid admin credentials")
 		if store == nil {
 			RenderHTML(w, r, http.StatusServiceUnavailable, "admin/login.tmpl", map[string]interface{}{
@@ -280,28 +283,48 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 		err := store.Write(r.Context(), func(tx *sql.Tx) error {
 			var passwordHash string
 			var lockedUntil sql.NullString
+			var permanentlyLocked bool
 			if err := tx.QueryRowContext(r.Context(), `
-				SELECT id, password_hash, lockout_until
+				SELECT id, password_hash, COALESCE(locked_until,lockout_until)
 				FROM admins
 				WHERE username = ? AND is_active = 1
 			`, username).Scan(&adminID, &passwordHash, &lockedUntil); err != nil {
 				return err
 			}
-			if lockedUntil.Valid {
+			if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM account_locks WHERE account_kind='admin' AND account_id=?)`, adminID).Scan(&permanentlyLocked); err != nil {
+				return err
+			}
+			if permanentlyLocked && !allowlisted {
+				accountLocked = true
+				model.VerifyDummyPassword(password)
+				return credentialsInvalid
+			}
+			if lockedUntil.Valid && !allowlisted {
 				if until, ok := dbtime.ParseStoredTimestamp(lockedUntil.String); ok && until.After(time.Now()) {
 					accountLocked = true
+					model.VerifyDummyPassword(password)
 					return credentialsInvalid
 				}
 			}
 			if !verifyPasswordHash(password, passwordHash) {
 				return credentialsInvalid
 			}
-			_, err := tx.ExecContext(r.Context(), "UPDATE admins SET last_login_at = ? WHERE id = ?", dbtime.FormatSQLTimestamp(time.Now()), adminID)
+			now := time.Now().UTC()
+			if _, err := tx.ExecContext(r.Context(), `UPDATE admins SET last_login_at=?,failed_attempts=0,locked_until=NULL,lockout_until=NULL WHERE id=?`, dbtime.FormatSQLTimestamp(now), adminID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(r.Context(), `DELETE FROM login_failures WHERE account_kind='admin' AND account_id=?`, adminID); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(r.Context(), `DELETE FROM account_locks WHERE account_kind='admin' AND account_id=?`, adminID)
 			return err
 		})
 
 		if err == sql.ErrNoRows || errors.Is(err, credentialsInvalid) {
-			if adminID > 0 && !accountLocked {
+			if err == sql.ErrNoRows {
+				model.VerifyDummyPassword(password)
+			}
+			if adminID > 0 && !accountLocked && !allowlisted {
 				if lockErr := model.RecordAccountLoginFailure(store, model.OwnerTypeAdmin, int64(adminID), time.Now()); lockErr != nil {
 					log.Printf("WARNING: failed to record administrator lockout attempt: %v", lockErr)
 				}
@@ -328,10 +351,6 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 			})
 			return
 		}
-		if clearErr := model.ClearAccountLoginFailures(store, model.OwnerTypeAdmin, int64(adminID), time.Now()); clearErr != nil {
-			log.Printf("WARNING: failed to clear administrator lockout attempts: %v", clearErr)
-		}
-
 		// Calculate expiry time
 		// Remember me: 90 days, normal: 30 days per AI.md requirements
 		// 30 days in seconds

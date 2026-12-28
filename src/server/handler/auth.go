@@ -352,8 +352,7 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		duration := middleware.SessionSettingsFor(middleware.SessionAccountAdmin).MaxAge
-		sessions := &model.AdminSessionModel{Store: database.GetServerStore()}
-		session, err := sessions.CreateSessionWithAuthMethod(primaryAdmin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration, "local", "server_token")
+		session, err := createFullAdminSession(database.GetUsersStore(), database.GetServerStore(), primaryAdmin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration, "local", "server_token")
 		if err != nil {
 			respondWithError(w, r, http.StatusInternalServerError, "Failed to create session")
 			return
@@ -386,8 +385,16 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	// Step 1: Check admins FIRST
 	adminModel := &model.AdminModel{Store: database.GetUsersStore()}
 	admin, adminErr := adminModel.VerifyCredentials(req.Identifier, req.Password)
+	allowlisted := config.IsIPAllowlisted(util.TrustedGetClientIP(r))
+	if adminErr != nil && adminErr.Error() == "invalid credentials" && !allowlisted {
+		if err := persistAdminLoginFailure(database.GetUsersStore(), req.Identifier); err != nil {
+			respondWithError(w, r, http.StatusServiceUnavailable, "Invalid credentials")
+			return
+		}
+	}
 
 	if adminErr == nil && admin != nil {
+		model.VerifyDummyPassword(req.Password)
 		recoveryPending, recoveryErr := middleware.PrimaryAdminRecoveryPending(database.GetUsersStore(), admin.ID)
 		if recoveryErr != nil {
 			respondWithError(w, r, http.StatusServiceUnavailable, "Invalid credentials")
@@ -395,6 +402,13 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		if recoveryPending {
 			recordLoginFailure(r, req.Identifier)
+			respondWithError(w, r, http.StatusUnauthorized, "Invalid credentials")
+			return
+		}
+		if locked, err := model.AccountLocked(database.GetUsersStore(), model.OwnerTypeAdmin, admin.ID, time.Now()); err != nil && !allowlisted {
+			respondWithError(w, r, http.StatusServiceUnavailable, Translate(r, "errors.server.authentication_is_unavailable"))
+			return
+		} else if err == nil && locked && !allowlisted {
 			respondWithError(w, r, http.StatusUnauthorized, "Invalid credentials")
 			return
 		}
@@ -461,16 +475,11 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		cfg := config.GetGlobalConfig()
 		adminPath := "/server/" + cfg.GetAdminPath()
 
-		adminSessionModel := &model.AdminSessionModel{Store: database.GetServerStore()}
 		duration := middleware.SessionSettingsFor(middleware.SessionAccountAdmin).MaxAge
-		adminSession, err := adminSessionModel.CreateSession(admin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration)
+		adminSession, err := createFullAdminSession(database.GetUsersStore(), database.GetServerStore(), admin.ID, util.TrustedGetClientIP(r), r.UserAgent(), duration, "local", "password")
 		if err != nil {
 			respondWithError(w, r, http.StatusInternalServerError, "Failed to create session")
 			return
-		}
-
-		if err := adminModel.UpdateLastLogin(admin.ID); err != nil {
-			log.Printf("WARNING: failed to update last login for admin %d: %v", admin.ID, err)
 		}
 
 		http.SetCookie(w, middleware.NewSessionCookie(r, middleware.SessionAccountAdmin, adminSession.SessionID, time.Duration(int(duration.Seconds()))*time.Second))
@@ -496,12 +505,31 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	userModel := &model.UserModel{Store: h.DB}
 	user, err := userModel.GetByIdentifier(req.Identifier)
 	if err != nil {
+		model.VerifyDummyPassword(req.Password)
 		recordLoginFailure(r, req.Identifier)
 		respondWithError(w, r, http.StatusUnauthorized, "Invalid credentials")
 		return
 	}
+	if !allowlisted {
+		locked, lockErr := model.AccountLocked(h.DB, model.OwnerTypeUser, user.ID, time.Now())
+		if lockErr != nil {
+			respondWithError(w, r, http.StatusServiceUnavailable, Translate(r, "errors.server.authentication_is_unavailable"))
+			return
+		}
+		if locked {
+			model.VerifyDummyPassword(req.Password)
+			respondWithError(w, r, http.StatusUnauthorized, "Invalid credentials")
+			return
+		}
+	}
 
 	if !userModel.CheckPassword(user, req.Password) {
+		if !allowlisted {
+			if err := persistLoginFailure(h.DB, user.ID); err != nil {
+				respondWithError(w, r, http.StatusServiceUnavailable, Translate(r, "errors.server.authentication_is_unavailable"))
+				return
+			}
+		}
 		recordLoginFailure(r, req.Identifier)
 		respondWithError(w, r, http.StatusUnauthorized, "Invalid credentials")
 		return
@@ -543,7 +571,7 @@ func (h *AuthHandler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 	// Create user session
 	sessionModel := &model.SessionModel{Store: h.DB}
-	session, err := sessionModel.CreateSession(user.ID, sessionTimeout)
+	session, err := sessionModel.CreateUserLoginSession(user.ID, sessionTimeout, "local", util.TrustedGetClientIP(r))
 	if err != nil {
 		respondWithError(w, r, http.StatusInternalServerError, "Failed to create session")
 		return

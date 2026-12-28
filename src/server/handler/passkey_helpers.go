@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/util"
@@ -397,7 +398,6 @@ func BeginPasskeyChallengeToken(db *database.Store, env PasskeyEnvelope, pending
 		if err := validateAuthUser(user); err != nil {
 			return nil, err
 		}
-
 		waUser, err := loadWebAuthnUserForPasskey(db, user, rpID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to load passkeys: %w", err)
@@ -516,8 +516,15 @@ func FinishPasskeyChallengeToken(db *database.Store, env PasskeyEnvelope, ceremo
 		}
 		user = resolvedUser.user
 		credential = resolvedCredential
+		locked, lockErr := accountLockedForIP(db, models.OwnerTypeUser, user.ID, clientIP, time.Now())
+		if lockErr != nil {
+			return nil, fmt.Errorf("failed to check account lockout: %w", lockErr)
+		}
+		if locked {
+			return nil, ErrPasskeyInvalidSessionToken
+		}
 
-		response, err = createFullAuthSession(db, user)
+		response, err = createFullAuthSession(db, user, clientIP)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create session")
 		}
@@ -535,6 +542,13 @@ func FinishPasskeyChallengeToken(db *database.Store, env PasskeyEnvelope, ceremo
 		if err := validateAuthUser(user); err != nil {
 			return nil, err
 		}
+		locked, lockErr := accountLockedForIP(db, models.OwnerTypeUser, user.ID, clientIP, time.Now())
+		if lockErr != nil {
+			return nil, fmt.Errorf("failed to check account lockout: %w", lockErr)
+		}
+		if locked {
+			return nil, ErrPasskeyInvalidSessionToken
+		}
 
 		waUser, loadErr := loadWebAuthnUserForPasskey(db, user, rpID)
 		if loadErr != nil {
@@ -543,10 +557,14 @@ func FinishPasskeyChallengeToken(db *database.Store, env PasskeyEnvelope, ceremo
 
 		credential, err = wa.FinishLogin(waUser, state.SessionData, req)
 		if err != nil {
+			if persistErr := recordPasskeyLoginFailure(db, models.OwnerTypeUser, user.ID, clientIP); persistErr != nil {
+				logLoginPersistenceFailure("record_user_passkey_failure", persistErr)
+				return nil, fmt.Errorf("failed to record authentication failure")
+			}
 			return nil, err
 		}
 
-		response, err = createFullAuthSession(db, user)
+		response, err = createFullAuthSession(db, user, clientIP)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create session")
 		}
@@ -561,7 +579,6 @@ func FinishPasskeyChallengeToken(db *database.Store, env PasskeyEnvelope, ceremo
 		return nil, fmt.Errorf("failed to update passkey: %w", err)
 	}
 
-	_ = userModel.UpdateLastLogin(user.ID, clientIP)
 	passkeyCeremonyCache.Delete(ceremonyToken)
 
 	return response, nil

@@ -29,6 +29,7 @@ type Route struct {
 	Method             string
 	Kind               string
 	Path               string
+	ContractIncomplete bool
 	OperationID        string
 	Summary            string
 	Auth               string
@@ -137,6 +138,9 @@ func (r *Registry) SetCondition(name string, enabled bool) error {
 func (r *Registry) Add(route Route) error {
 	if r == nil {
 		return fmt.Errorf("route registry is nil")
+	}
+	if route.ContractIncomplete {
+		return nil
 	}
 	if err := validate(route, r.conditions); err != nil {
 		return err
@@ -312,7 +316,7 @@ func validate(route Route, conditions Conditions) error {
 	if len(route.ResponseMediaTypes) > 0 && (route.Kind != KindAPI || route.Response == nil || route.Binary != "") {
 		return fmt.Errorf("route %s %s response media types require a non-binary API response model", route.Method, route.Path)
 	}
-	if route.Auth != "none" && route.Auth != "owner" && route.Auth != "operator" && route.Auth != "token" && route.Auth != "service" {
+	if route.Auth != "none" && route.Auth != "owner" && route.Auth != "operator" && route.Auth != "token" && route.Auth != "service" && route.Auth != "signed" {
 		return fmt.Errorf("route %s %s has invalid auth %q", route.Method, route.Path, route.Auth)
 	}
 	if route.Internal && route.Listed {
@@ -326,7 +330,7 @@ func validate(route Route, conditions Conditions) error {
 
 func expectedKind(path, declaredKind string) string {
 	if path == "/server/auth/oidc/{provider}/backchannel-logout" {
-		return KindInternal
+		return KindAPI
 	}
 	if strings.HasPrefix(path, "/metrics") || strings.HasPrefix(path, "/server/metrics") ||
 		strings.HasPrefix(path, "/api/metrics") || strings.Contains(path, "/server/metrics") ||

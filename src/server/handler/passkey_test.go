@@ -367,7 +367,7 @@ func TestCompletePasskeyTwoFactorSessionPersistsSAMLMappingAndRollsBack(t *testi
 			t.Fatalf("persist pending metadata: %v", err)
 		}
 
-		response, err := completePasskeyTwoFactorSession(h.DB, pending, user, func(*database.Store, *models.Session, string) error {
+		response, err := completePasskeyTwoFactorSession(h.DB, pending, user, "192.0.2.20", func(*database.Store, *models.Session, string) error {
 			return errors.New("mapping unavailable")
 		})
 		if err == nil || response != nil {
@@ -397,7 +397,7 @@ func TestCompletePasskeyTwoFactorSessionPersistsSAMLMappingAndRollsBack(t *testi
 			t.Fatalf("persist pending metadata: %v", err)
 		}
 
-		response, err := completePasskeyTwoFactorSession(h.DB, pending, user, attachSAMLMappingAfterTwoFactor)
+		response, err := completePasskeyTwoFactorSession(h.DB, pending, user, "192.0.2.20", attachSAMLMappingAfterTwoFactor)
 		if err != nil {
 			t.Fatalf("completePasskeyTwoFactorSession() error = %v", err)
 		}
@@ -420,7 +420,7 @@ func TestCompletePasskeyTwoFactorSessionPersistsSAMLMappingAndRollsBack(t *testi
 func TestPasskeyLoginCredentialMatchesTransport(t *testing.T) {
 	t.Run("API login issues a named 24-hour Bearer token", func(t *testing.T) {
 		h, user := newPasskeyHandlerTestSetup(t)
-		response, err := createPasskeyUserLoginResponse(h.DB, user, false)
+		response, err := createPasskeyUserLoginResponse(h.DB, user, false, "192.0.2.1")
 		if err != nil {
 			t.Fatalf("create API passkey login response: %v", err)
 		}
@@ -441,7 +441,7 @@ func TestPasskeyLoginCredentialMatchesTransport(t *testing.T) {
 
 	t.Run("browser login issues a user session", func(t *testing.T) {
 		h, user := newPasskeyHandlerTestSetup(t)
-		response, err := createPasskeyUserLoginResponse(h.DB, user, true)
+		response, err := createPasskeyUserLoginResponse(h.DB, user, true, "192.0.2.1")
 		if err != nil {
 			t.Fatalf("create browser passkey login response: %v", err)
 		}
@@ -486,7 +486,7 @@ func TestCompletePasskeyTwoFactorAPILoginIssuesBearerTokenAndConsumesPartialSess
 		UserID: int(user.ID),
 		Data:   map[string]interface{}{"partial_session": true},
 	}
-	response, err := completePasskeyTwoFactorAPILogin(h.DB, pending, user)
+	response, err := completePasskeyTwoFactorAPILogin(h.DB, pending, user, "192.0.2.1")
 	if err != nil {
 		t.Fatalf("complete API passkey second factor: %v", err)
 	}
@@ -516,7 +516,7 @@ func TestCompleteAdminPasskeySecondFactorIssuesBearerTokenAndConsumesPartialSess
 		t.Fatalf("create partial session: %v", err)
 	}
 
-	response, err := completePasskeyTwoFactorAdminAPILogin(h.DB, partial, admin)
+	response, err := completePasskeyTwoFactorAdminAPILogin(h.DB, partial, admin, "192.0.2.10")
 	if err != nil {
 		t.Fatalf("complete admin API passkey second factor: %v", err)
 	}

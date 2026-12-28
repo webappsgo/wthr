@@ -16,6 +16,7 @@ import (
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
+	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/route"
 )
 
@@ -25,7 +26,11 @@ func ListLockedAccountsAPI(w http.ResponseWriter, r *http.Request) {
 		InternalError(w, r, Translate(r, "errors.common.internal_error"))
 		return
 	}
-	rows, err := database.QueryContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT kind,id,locked_until FROM (SELECT 'user' AS kind,id,lockout_until AS locked_until FROM users WHERE lockout_until IS NOT NULL UNION ALL SELECT 'admin' AS kind,id,lockout_until AS locked_until FROM admins WHERE lockout_until IS NOT NULL) ORDER BY locked_until`)
+	rows, err := database.QueryContext(r.Context(), db, database.TimeoutSimpleSelect, `SELECT kind,id,locked_until FROM (
+		SELECT 'user' AS kind,id,COALESCE(locked_until,lockout_until) AS locked_until FROM users WHERE COALESCE(locked_until,lockout_until) IS NOT NULL
+		UNION ALL SELECT 'admin' AS kind,id,COALESCE(locked_until,lockout_until) FROM admins WHERE COALESCE(locked_until,lockout_until) IS NOT NULL
+		UNION ALL SELECT account_kind,account_id,'permanent' FROM account_locks
+	) ORDER BY locked_until`)
 	if err != nil {
 		InternalErrorCause(w, r, "list locked accounts", err)
 		return
@@ -40,6 +45,10 @@ func ListLockedAccountsAPI(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&kind, &id, &until); err != nil {
 			InternalErrorCause(w, r, "process admin security request", err)
 			return
+		}
+		if until.String == "permanent" {
+			items = append(items, route.LockedAccount{Kind: kind, ID: id, LockedUntil: "permanent"})
+			continue
 		}
 		parsed, ok := dbtime.ParseStoredTimestamp(until.String)
 		if ok && parsed.After(now) {
@@ -67,14 +76,18 @@ func UnlockAccountAPI(w http.ResponseWriter, r *http.Request) {
 	if kind == "admin" {
 		table = "admins"
 	}
-	result, err := database.ExecContext(r.Context(), database.GetUsersStore(), database.TimeoutWrite, `UPDATE `+table+` SET lockout_until = NULL WHERE id = ? AND lockout_until IS NOT NULL`, id)
+	var exists bool
+	err = database.QueryRowContext(r.Context(), database.GetUsersStore(), database.TimeoutSimpleSelect, `SELECT EXISTS(SELECT 1 FROM `+table+` WHERE id=?)`, id).Scan(&exists)
 	if err != nil {
 		InternalErrorCause(w, r, "process admin security request", err)
 		return
 	}
-	count, _ := result.RowsAffected()
-	if count == 0 {
+	if !exists {
 		RespondError(w, r, http.StatusNotFound, ErrNotFound, Translate(r, "errors.not_found"))
+		return
+	}
+	if err := model.ClearAccountLoginFailures(database.GetUsersStore(), kind, id, time.Now()); err != nil {
+		InternalErrorCause(w, r, "unlock account", err)
 		return
 	}
 	logSecurityAudit(r, "security.account_unlocked", strconv.FormatInt(id, 10), "kind="+kind)

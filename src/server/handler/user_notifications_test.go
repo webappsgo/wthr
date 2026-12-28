@@ -19,18 +19,14 @@ func TestNewUserNotificationHandlers(t *testing.T) {
 	}
 }
 
-// TestUserNotificationRouteCatalogUsesCanonicalPath preserves the route
-// coverage after the legacy direct-registration helper was removed.
-func TestUserNotificationRouteCatalogUsesCanonicalPath(t *testing.T) {
+// TestUserNotificationRouteCatalogExcludesIncompleteContract keeps the
+// incomplete notification route out of the mounted route catalog.
+func TestUserNotificationRouteCatalogExcludesIncompleteContract(t *testing.T) {
 	for _, definition := range serverroute.Catalog() {
 		if definition.Key == "users.notifications.unread" {
-			if definition.Route.Method != http.MethodGet || definition.Route.Path != "/api/{api_version}/users/notifications/unread" {
-				t.Fatalf("notification route = %s %s, want GET /api/{api_version}/users/notifications/unread", definition.Route.Method, definition.Route.Path)
-			}
-			return
+			t.Fatalf("incomplete notification route is still catalogued: %s %s", definition.Route.Method, definition.Route.Path)
 		}
 	}
-	t.Fatal("canonical user notification route is missing from RouteRegistry catalog")
 }
 
 // TestUserNotificationHandlers_GetNotifications_Unauthorized verifies the

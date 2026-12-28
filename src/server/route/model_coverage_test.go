@@ -283,6 +283,9 @@ func TestRegistrySetConditionValidationAndExpectedKinds(t *testing.T) {
 	if got := expectedKind("/mcp", KindPage); got != KindAPI {
 		t.Errorf("expectedKind(/mcp) = %q, want api", got)
 	}
+	if got := expectedKind("/server/auth/oidc/{provider}/backchannel-logout", KindPage); got != KindAPI {
+		t.Errorf("expectedKind(OIDC back-channel logout) = %q, want api", got)
+	}
 	if got := expectedKind("/unusual", KindAPI); got != KindAPI {
 		t.Errorf("expectedKind explicit API = %q, want api", got)
 	}
