@@ -69,6 +69,7 @@ REGISTRY ?= ghcr.io/$(PROJECT_ORG)/$(PROJECT_NAME)
 # Resource caps keep one build from starving concurrent builds on the same host
 DOCKER_MEM  ?= 8g
 DOCKER_CPUS ?= 2
+DOCKER_CPUSET ?=
 DOCKER_TIMEOUT ?= 3600
 GO_TEST_PARALLELISM ?= 2
 
@@ -76,6 +77,7 @@ GO_TEST_PARALLELISM ?= 2
 GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(tr -dc 'a-z0-9' </dev/urandom | head -c8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) \
+	$(if $(strip $(DOCKER_CPUSET)),--cpuset-cpus=$(DOCKER_CPUSET)) \
 	-v $(PWD):/app \
 	-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) \
 	-v $(GO_CACHE):/usr/local/share/go/pkg/mod \

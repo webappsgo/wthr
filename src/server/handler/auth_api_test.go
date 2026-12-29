@@ -80,7 +80,8 @@ func TestAPILoginResponseLatencyParity(t *testing.T) {
 			{"known-wrong", "latency-wrong", "wrong-password-123", http.StatusUnauthorized},
 			{"unknown", fmt.Sprintf("missing-%03d@example.test", i), "wrong-password-123", http.StatusUnauthorized},
 		}
-		for _, tc := range cases {
+		for position := range cases {
+			tc := cases[(position+i)%len(cases)]
 			r, w := newAuthAPITestRequest(t, http.MethodPost, "/api/v1/server/auth/login", APILoginRequest{
 				Identifier: tc.identifier,
 				Password:   tc.password,

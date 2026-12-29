@@ -365,10 +365,8 @@ func ShowPrivacyPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc
 			contact = cfg.Server.Contact
 			brandTitle = cfg.Server.Branding.Title
 		}
-		dataUsage := privacy.Content.DataUsage
-		if privacy.Data.Sold {
-			dataUsage = privacy.Content.DataUsageIfSold
-		}
+		content := config.BuiltinPrivacyContent()
+		dataUsage := privacy.GetDataUsageContent()
 		analyticsDescription := privacy.Cookies.Analytics.Description + privacy.Cookies.Analytics.DescriptionSuffixNotSold
 		if privacy.Data.Sold {
 			analyticsDescription = privacy.Cookies.Analytics.Description + privacy.Cookies.Analytics.DescriptionSuffixSold
@@ -387,9 +385,9 @@ func ShowPrivacyPage(db *database.Store, cfg *config.AppConfig) http.HandlerFunc
 			"HostInfo":             util.GetHostInfo(r),
 			"Privacy":              privacy,
 			"DataUsage":            dataUsage,
-			"DataCollectionHTML":   renderPrivacyMarkdown(privacy.Content.DataCollection),
+			"DataCollectionHTML":   renderPrivacyMarkdown(content.DataCollection),
 			"DataUsageHTML":        renderPrivacyMarkdown(dataUsage),
-			"DataSecurityHTML":     renderPrivacyMarkdown(privacy.Content.DataSecurity),
+			"DataSecurityHTML":     renderPrivacyMarkdown(content.DataSecurity),
 			"AnalyticsDescription": analyticsDescription,
 			"Tracking":             tracking,
 			"TrackingEnabled":      tracking.Type != "",
@@ -677,10 +675,8 @@ func GetPrivacyAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 		if privacy.Data.Sold {
 			analyticsDescription = privacy.Cookies.Analytics.Description + privacy.Cookies.Analytics.DescriptionSuffixSold
 		}
-		dataUsage := privacy.Content.DataUsage
-		if privacy.Data.Sold {
-			dataUsage = privacy.Content.DataUsageIfSold
-		}
+		content := config.BuiltinPrivacyContent()
+		dataUsage := privacy.GetDataUsageContent()
 		consentMessage := privacy.Consent.Message
 		if privacy.Data.Sold && strings.TrimSpace(privacy.Consent.MessageIfSold) != "" {
 			consentMessage = privacy.Consent.MessageIfSold
@@ -725,7 +721,7 @@ func GetPrivacyAPI(db *database.Store, cfg *config.AppConfig) http.HandlerFunc {
 			Tracking:        route.PrivacyTracking{Enabled: tracking.Type != "", Type: tracking.Type, TypeName: tracking.Type},
 			Retention:       route.PrivacyRetention{Period: privacy.Retention.Period, ExportAvailable: privacy.Retention.ExportAvailable, DeletionAvailable: privacy.Retention.DeletionAvailable},
 			ThirdParty:      route.PrivacyThirdParty{Services: services},
-			Content:         route.PrivacyContent{DataCollection: privacy.Content.DataCollection, DataUsage: dataUsage, DataSecurity: privacy.Content.DataSecurity, ConsentMessage: consentMessage},
+			Content:         route.PrivacyContent{DataCollection: content.DataCollection, DataUsage: dataUsage, DataSecurity: content.DataSecurity, ConsentMessage: consentMessage},
 			Contact:         util.BuildURL(r, "/server/security"),
 			OperatorContent: operatorSource(cfg.Server.Branding.Content.Privacy.Body, r),
 			OperatorFormat:  pageContentFormat(cfg.Server.Branding.Content.Privacy.Format),

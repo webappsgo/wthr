@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oklog/ulid/v2"
+
 	"github.com/webappsgo/wthr/src/common/dbtime"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
@@ -593,8 +595,10 @@ func TestNotificationHandler_CreateNotification(t *testing.T) {
 			t.Fatalf("read back inserted row: %v", err)
 		}
 
-		if len(id) != 26 {
-			t.Errorf("id = %q, want a 26-character ULID", id)
+		if !strings.HasPrefix(id, "notif_") {
+			t.Errorf("id = %q, want notif_ prefix", id)
+		} else if _, err := ulid.Parse(strings.TrimPrefix(id, "notif_")); err != nil {
+			t.Errorf("id = %q, suffix is not a ULID: %v", id, err)
 		}
 		if notifType != "security" {
 			t.Errorf("type = %q, want security", notifType)

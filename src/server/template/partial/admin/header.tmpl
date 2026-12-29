@@ -10,8 +10,6 @@
 {{- if .lang}}{{$lang = .lang}}{{end -}}
 {{- $page := "" -}}
 {{- if .page}}{{$page = .page}}{{end -}}
-{{- $crumb := "" -}}
-{{- if .title}}{{$crumb = .title}}{{else if .Title}}{{$crumb = .Title}}{{end -}}
 {{- $status := "ok" -}}
 {{- if .server_status}}{{$status = .server_status}}{{end -}}
 <input class="admin-drawer-state" type="checkbox" id="admin-drawer" aria-label="{{t $lang "admin.menu.toggle"}}">
@@ -122,11 +120,13 @@
     <div class="admin-main-col">
       <main class="site-main{{if $page}} page-{{$page}}{{end}}" id="main-content" role="main">
         <div class="admin-content container">
+        {{if .admin_breadcrumb_visible}}
         <nav class="admin-breadcrumb" aria-label="{{t $lang "admin.breadcrumb.label"}}">
           <ol class="admin-breadcrumb-list">
             <li class="admin-breadcrumb-item"><a class="admin-breadcrumb-link" href="{{path $ap}}">{{t $lang "admin.breadcrumb.home"}}</a></li>
-            {{if $crumb}}<li class="admin-breadcrumb-item" aria-current="page">{{$crumb}}</li>{{end}}
+            <li class="admin-breadcrumb-item">{{if .admin_breadcrumb_section_url}}<a class="admin-breadcrumb-link" href="{{path .admin_breadcrumb_section_url}}">{{.admin_breadcrumb_section}}</a>{{else}}{{.admin_breadcrumb_section}}{{end}}</li>
+            {{if .admin_breadcrumb_page}}<li class="admin-breadcrumb-item" aria-current="page">{{.admin_breadcrumb_page}}</li>{{end}}
           </ol>
         </nav>
+        {{end}}
 {{end}}
-

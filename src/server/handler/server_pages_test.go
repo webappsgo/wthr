@@ -172,7 +172,6 @@ func TestGetPrivacyAPIUsesConfiguredPolicy(t *testing.T) {
 	cfg := newServerPagesTestConfig()
 	cfg.Server.Privacy = config.DefaultPrivacyConfig()
 	cfg.Server.Privacy.Data.Sold = true
-	cfg.Server.Privacy.Content.DataUsageIfSold = "Configured sold-data policy"
 	cfg.Server.Privacy.ThirdParty.Services = []config.PrivacyThirdPartyService{{Name: "Example", Purpose: "weather", Data: "city query", URL: "https://example.test/privacy"}}
 	cfg.Server.Tracking.Type = "plausible"
 	r, w := newJSONNegotiatedContext("/api/v1/server/privacy")
@@ -182,7 +181,11 @@ func TestGetPrivacyAPIUsesConfiguredPolicy(t *testing.T) {
 		t.Fatalf("status = %d, want %d; body=%s", w.Code, http.StatusOK, w.Body.String())
 	}
 	body := w.Body.String()
-	for _, expected := range []string{`"data_sold": true`, `"type": "plausible"`, `"data_usage": "Configured sold-data policy"`, `"name": "Example"`, `"user_opted_out": true`} {
+	usageJSON, err := json.Marshal(config.BuiltinPrivacyContent().DataUsageIfSold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{`"data_sold": true`, `"type": "plausible"`, `"data_usage": ` + string(usageJSON), `"name": "Example"`, `"user_opted_out": true`} {
 		if !strings.Contains(body, expected) {
 			t.Errorf("privacy response is missing %s: %s", expected, body)
 		}

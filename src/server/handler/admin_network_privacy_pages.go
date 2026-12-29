@@ -236,7 +236,6 @@ func SaveAdminPrivacyForm(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusUnprocessableEntity, "errors.validation_failed")
 		return
 	}
-	updated.Content = current.Server.Privacy.Content
 	if err := validatePrivacyConfig(updated); err != nil {
 		fail(http.StatusUnprocessableEntity, "errors.validation_failed")
 		return

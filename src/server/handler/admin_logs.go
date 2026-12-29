@@ -499,9 +499,6 @@ func (h *LogsHandler) renderLogsPage(w http.ResponseWriter, r *http.Request, sta
 		}
 	}
 	pageData := AdminTemplateData(r, data)
-	if refreshURL, ok := pageData["refresh_url"].(string); ok && refreshURL != "" {
-		w.Header().Set("Refresh", "30; url="+refreshURL)
-	}
 	middleware.RenderHTML(w, r, status, "admin/admin_logs.tmpl", pageData)
 }
 

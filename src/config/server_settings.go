@@ -488,7 +488,35 @@ type PrivacyConfig struct {
 	Consent    PrivacyConsentConfig    `yaml:"consent" json:"consent"`
 	Cookies    PrivacyCookiesConfig    `yaml:"cookies" json:"cookies"`
 	ThirdParty PrivacyThirdPartyConfig `yaml:"third_party" json:"third_party"`
-	Content    PrivacyContentConfig    `yaml:"content" json:"-"`
+}
+
+// PrivacyContent contains the project-owned privacy policy text.
+type PrivacyContent struct {
+	DataCollection  string
+	DataUsage       string
+	DataUsageIfSold string
+	DataSecurity    string
+}
+
+var builtinPrivacy = PrivacyContent{
+	DataCollection:  textDataCollection,
+	DataUsage:       textDataUsage,
+	DataUsageIfSold: textDataUsageIfSold,
+	DataSecurity:    textDataSecurity,
+}
+
+// BuiltinPrivacyContent returns the project-owned privacy policy text.
+func BuiltinPrivacyContent() PrivacyContent {
+	return builtinPrivacy
+}
+
+// GetDataUsageContent returns the project-owned usage text for the current
+// data-sale policy.
+func (p *PrivacyConfig) GetDataUsageContent() string {
+	if p.Data.Sold {
+		return builtinPrivacy.DataUsageIfSold
+	}
+	return builtinPrivacy.DataUsage
 }
 
 // ComplianceConfig exposes the individual server.compliance standards
@@ -595,16 +623,6 @@ type PrivacyThirdPartyService struct {
 	URL     string `yaml:"policy_url" json:"policy_url"`
 }
 
-// PrivacyContentConfig holds the privacy page prose (Markdown supported)
-type PrivacyContentConfig struct {
-	DataCollection string `yaml:"data_collection" json:"data_collection"`
-	// Used when data.sold is false
-	DataUsage string `yaml:"data_usage" json:"data_usage"`
-	// Used when data.sold is true
-	DataUsageIfSold string `yaml:"data_usage_if_sold" json:"data_usage_if_sold"`
-	DataSecurity    string `yaml:"data_security" json:"data_security"`
-}
-
 // DefaultPrivacyConfig returns the AI.md requirements privacy defaults
 func DefaultPrivacyConfig() PrivacyConfig {
 	return PrivacyConfig{
@@ -670,18 +688,12 @@ func DefaultPrivacyConfig() PrivacyConfig {
 		ThirdParty: PrivacyThirdPartyConfig{
 			Services: []PrivacyThirdPartyService{},
 		},
-		Content: PrivacyContentConfig{
-			DataCollection:  defaultPrivacyDataCollection,
-			DataUsage:       defaultPrivacyDataUsage,
-			DataUsageIfSold: defaultPrivacyDataUsageIfSold,
-			DataSecurity:    defaultPrivacyDataSecurity,
-		},
 	}
 }
 
-// Privacy page prose defaults per AI.md requirements
+// Built-in privacy policy text. Projects may replace these values in source.
 const (
-	defaultPrivacyDataCollection = `**We collect only what is necessary to provide our service:**
+	textDataCollection = `**We collect only what is necessary to provide our service:**
 
 **Account Information:**
 - Email address (for account recovery and notifications)
@@ -703,7 +715,7 @@ const (
 - Data from other websites or apps
 `
 
-	defaultPrivacyDataUsage = `**Your data is used solely to:**
+	textDataUsage = `**Your data is used solely to:**
 
 - **Provide the service:** Account management, authentication, core functionality
 - **Improve the experience:** Performance optimization, bug fixes, feature improvements
@@ -716,7 +728,7 @@ const (
 - Shared without your explicit consent (except as required by law)
 `
 
-	defaultPrivacyDataUsageIfSold = `**Your data may be used to:**
+	textDataUsageIfSold = `**Your data may be used to:**
 
 - **Provide the service:** Account management, authentication, core functionality
 - **Improve the experience:** Performance optimization, bug fixes, feature improvements
@@ -730,7 +742,7 @@ const (
 - See "Your Rights" section below for details
 `
 
-	defaultPrivacyDataSecurity = `**How we protect your data:**
+	textDataSecurity = `**How we protect your data:**
 
 - All data is stored on our servers (not third-party cloud services unless specified)
 - Passwords are hashed using Argon2id (industry-standard, memory-hard algorithm)

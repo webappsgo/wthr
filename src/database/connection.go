@@ -124,6 +124,11 @@ func initializeRemoteSchema(db *sql.DB, driver string) error {
 		if err := applyRemoteSchemaUpdates(db, driver, schema.name); err != nil {
 			return err
 		}
+		if schema.name == "users" {
+			if err := MigrateNotificationPublicIDs(db, driver, "usr_"); err != nil {
+				return fmt.Errorf("migrate remote notification public IDs: %w", err)
+			}
+		}
 		if driver == "mssql" && schema.name == "users" {
 			if err := migrateMSSQLNullablePhoneUniqueness(db); err != nil {
 				return err

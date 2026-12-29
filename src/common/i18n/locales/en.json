@@ -811,7 +811,7 @@
   "admin.compliance.assessment.evidence.data-export-and-owner-controlled-updates": "data export and owner-controlled updates",
   "admin.compliance.assessment.evidence.granular-consent-banner-and-user-consent-history": "granular consent banner and user consent history",
   "admin.compliance.assessment.evidence.localized-server-privacy-page": "localized /server/privacy page",
-  "admin.compliance.assessment.evidence.localized-server-privacy-page-and-server-privacy-content": "localized /server/privacy page and server.privacy.content",
+  "admin.compliance.assessment.evidence.localized-server-privacy-page-and-server-privacy-content": "localized /server/privacy page and branding.content.privacy",
   "admin.compliance.assessment.evidence.n-a-for-this-cloud-native-product": "N/A for this cloud-native product",
   "admin.compliance.assessment.evidence.operator-access-review-process": "Operator access review process",
   "admin.compliance.assessment.evidence.operator-accuracy-process": "Operator accuracy process",

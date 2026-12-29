@@ -835,10 +835,9 @@ func TestCheckAndCreateAlerts_RowShape(t *testing.T) {
 		}
 		seen++
 
-		// ULIDs are 26 characters of Crockford base32; an INTEGER autoincrement
-		// key would scan as "1", "2", ...
-		if len(id) != 26 {
-			t.Errorf("notification id = %q (len %d), want a 26-character ULID", id, len(id))
+		// Public notification IDs use the notif_ prefix followed by a ULID.
+		if !strings.HasPrefix(id, "notif_") || len(strings.TrimPrefix(id, "notif_")) != 26 {
+			t.Errorf("notification id = %q, want notif_ plus a 26-character ULID", id)
 		}
 		if !allowedTypes[notifType] {
 			t.Errorf("notification type = %q, want one of the CHECK-permitted values", notifType)

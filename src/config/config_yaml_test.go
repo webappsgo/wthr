@@ -305,6 +305,53 @@ notify:
 	}
 }
 
+func TestLegacyPageContentMigratesToBrandingContent(t *testing.T) {
+	var doc yaml.Node
+	data := []byte(`server:
+  pages:
+    about:
+      content: Legacy about text
+    privacy:
+      content: Legacy privacy text
+    terms:
+      content: Legacy terms text
+branding:
+  content:
+    about:
+      body: Canonical about text
+      format: html
+`)
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	root, err := rootMapping(&doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !migrateLegacyServerSections(root) {
+		t.Fatal("legacy page content was not migrated")
+	}
+	for page, want := range map[string]string{
+		"about":   "Canonical about text",
+		"privacy": "Legacy privacy text",
+		"terms":   "Legacy terms text",
+	} {
+		body := nodeAtPath(root, []string{"branding", "content", page, "body"})
+		if body == nil || body.Value != want {
+			t.Errorf("%s body = %#v, want %q", page, body, want)
+		}
+		format := nodeAtPath(root, []string{"branding", "content", page, "format"})
+		if format == nil || (page == "about" && format.Value != "html") || (page != "about" && format.Value != "md") {
+			t.Errorf("%s format = %#v", page, format)
+		}
+	}
+	for _, page := range []string{"about", "privacy", "terms"} {
+		if nodeAtPath(root, []string{"server", "pages", page, "content"}) != nil {
+			t.Errorf("legacy server.pages.%s.content remains", page)
+		}
+	}
+}
+
 func TestConflictingLegacyLimitAliasesArePreserved(t *testing.T) {
 	var doc yaml.Node
 	data := []byte(`server:

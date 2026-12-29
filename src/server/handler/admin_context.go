@@ -15,6 +15,7 @@ import (
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 	"github.com/webappsgo/wthr/src/util"
 )
 
@@ -156,6 +157,11 @@ func AdminTemplateData(r *http.Request, data map[string]interface{}) map[string]
 		}
 	}
 	enriched["admin_self_path"] = selfPath
+	adminPath, _ := enriched["admin_path"].(string)
+	if adminPath == "" {
+		adminPath = "/server/administration"
+	}
+	setAdminBreadcrumbData(r, enriched, adminPath, username)
 
 	selfAPIPath := ""
 	if username != "" {
@@ -215,6 +221,65 @@ func AdminTemplateData(r *http.Request, data map[string]interface{}) map[string]
 	enriched["admin_nav_open"] = AdminNavOpenSections(r)
 
 	return enriched
+}
+
+func setAdminBreadcrumbData(r *http.Request, data map[string]interface{}, adminPath, username string) {
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	if path == adminPath {
+		return
+	}
+	remainder := strings.TrimPrefix(path, adminPath+"/")
+	if remainder == path || remainder == "" {
+		return
+	}
+	parts := strings.Split(remainder, "/")
+	if username != "" && parts[0] == username {
+		data["admin_breadcrumb_section"] = username
+		data["admin_breadcrumb_page"] = currentAdminBreadcrumbPage(data)
+		data["admin_breadcrumb_visible"] = len(parts) > 1
+		return
+	}
+	section := parts[0]
+	if !util.IsAdminSectionName(section) {
+		return
+	}
+	data["admin_breadcrumb_section"] = Translate(r, adminBreadcrumbSectionKey(section))
+	data["admin_breadcrumb_page"] = currentAdminBreadcrumbPage(data)
+	data["admin_breadcrumb_visible"] = true
+	sectionPath := adminPath + "/" + section
+	for _, page := range serverroute.PageCatalog() {
+		if page.Route.Method == http.MethodGet && page.Route.Path == "/server/{admin_path}/"+section {
+			data["admin_breadcrumb_section_url"] = sectionPath
+			break
+		}
+	}
+}
+
+func adminBreadcrumbSectionKey(section string) string {
+	switch section {
+	case "security", "compliance", "privacy", "breaches":
+		return "admin.nav.security"
+	case "network":
+		return "admin.nav.network"
+	case "users", "admins", "moderation", "roles", "orgs":
+		return "admin.nav.users"
+	case "nodes", "cluster", "agents":
+		return "admin.nav.cluster"
+	case "pages":
+		return "admin.nav.help"
+	default:
+		return "admin.nav.server"
+	}
+}
+
+func currentAdminBreadcrumbPage(data map[string]interface{}) string {
+	if title, ok := data["title"].(string); ok && title != "" {
+		return title
+	}
+	if title, ok := data["Title"].(string); ok {
+		return title
+	}
+	return ""
 }
 
 type adminOnlineIdentity struct {

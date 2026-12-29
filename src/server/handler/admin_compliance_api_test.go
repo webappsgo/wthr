@@ -175,9 +175,6 @@ func TestEvaluateComplianceAcrossEnabledStandards(t *testing.T) {
 	cfg.Server.Privacy.Consent.ShowUntilAcknowledged = true
 	cfg.Server.Privacy.Retention.ExportAvailable = true
 	cfg.Server.Privacy.Retention.DeletionAvailable = true
-	cfg.Server.Privacy.Content.DataCollection = "Account and service data."
-	cfg.Server.Privacy.Content.DataSecurity = "Encrypted and access controlled."
-	cfg.Server.Privacy.Content.DataUsage = "Service delivery."
 	cfg.Server.Contact.DPO.Email = "privacy@example.test"
 	cfg.Server.Security.EncryptionKey = strings.Repeat("a", 32)
 	cfg.Server.SSL.Enabled = true

@@ -426,6 +426,8 @@ View and manage server logs, formats, exports, and generated Fail2ban text.
 - **Error Logs** - Error-only logs
 
 **Features:**
+- Refresh the current log view manually; the refresh keeps the selected file and
+  filters and does not poll automatically.
 - Real-time log streaming
 - Filter by log level (debug, info, warn, error)
 - Search logs by keyword
@@ -582,6 +584,9 @@ in the compliance audit trail.
 ### Notifications
 
 Manage admin panel notifications.
+
+Each notification uses an external ID of `notif_` followed by a ULID. Browser actions
+and WebSocket frames use that same ID; database compatibility keys are never exposed.
 
 The **Notify** page (`/server/{admin_path}/notify`) configures Admin, Security, Abuse,
 and General contact email and webhook transports. Its test action sends a sample through

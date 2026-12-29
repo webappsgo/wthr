@@ -3,6 +3,7 @@ package model
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -120,6 +121,8 @@ func TestUserNotificationModel_Create(t *testing.T) {
 				}
 				if notif.ID == "" {
 					t.Error("Create() notification ID is empty")
+				} else if !strings.HasPrefix(notif.ID, "notif_") {
+					t.Errorf("Create() notification ID = %q, want notif_ prefix", notif.ID)
 				}
 				if notif.UserID == nil || *notif.UserID != tt.userID {
 					t.Errorf("Create() userID = %v, want %v", notif.UserID, tt.userID)
@@ -459,6 +462,8 @@ func TestAdminNotificationModel_Create(t *testing.T) {
 	}
 	if notif.ID == "" {
 		t.Error("Create() notification ID is empty")
+	} else if !strings.HasPrefix(notif.ID, "notif_") {
+		t.Errorf("Create() notification ID = %q, want notif_ prefix", notif.ID)
 	}
 	if notif.AdminID == nil || *notif.AdminID != 1 {
 		t.Errorf("Create() adminID = %v, want 1", notif.AdminID)

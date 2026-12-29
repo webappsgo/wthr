@@ -696,9 +696,12 @@ func TestLogsPageFilteringAndLogTypeDeletion(t *testing.T) {
 	if response.Code != http.StatusOK || !ok || len(entries) != 1 || entries[0].Message != "failed request" {
 		t.Fatalf("page status=%d data=%#v", response.Code, rendered)
 	}
-	refresh := response.Header().Get("Refresh")
-	if !strings.Contains(refresh, "q=failed") || strings.Contains(refresh, "cursor=") {
-		t.Fatalf("refresh header does not preserve filters on the first page: %q", refresh)
+	if refresh := response.Header().Get("Refresh"); refresh != "" {
+		t.Fatalf("log page unexpectedly sets an automatic refresh header: %q", refresh)
+	}
+	refreshURL, ok := rendered["refresh_url"].(string)
+	if !ok || !strings.Contains(refreshURL, "q=failed") || strings.Contains(refreshURL, "cursor=") {
+		t.Fatalf("manual refresh URL does not preserve filters on the first page: %q", refreshURL)
 	}
 
 	writeLogFile(t, dir, "application.log", "preserve this line\n")

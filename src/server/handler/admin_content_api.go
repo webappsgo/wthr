@@ -271,7 +271,6 @@ func (AdminContentAPI) PatchPrivacy(w http.ResponseWriter, r *http.Request) {
 		RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return
 	}
-	updated.Content = current.Server.Privacy.Content
 	if err := validatePrivacyConfig(updated); err != nil {
 		RespondError(w, r, http.StatusBadRequest, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"))
 		return

@@ -364,6 +364,14 @@ func TestRespondNegotiatedDataUsesSuccessEnvelope(t *testing.T) {
 		if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
 			t.Errorf("204 response = %d %q, want empty body", w.Code, w.Body.String())
 		}
+		for _, path := range []string{"/api/v1/thing", "/api/v1/thing.txt"} {
+			r, w = newTestRequest(http.MethodGet, path)
+			r.Header.Set("Accept", "text/plain")
+			RespondNegotiatedData(w, r, http.StatusNoContent, map[string]string{"state": "ready"})
+			if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+				t.Errorf("204 text response for %s = %d %q, want empty body", path, w.Code, w.Body.String())
+			}
+		}
 	})
 }
 

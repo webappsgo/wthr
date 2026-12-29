@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/pem"
 	"math/big"
 	"net/url"
@@ -15,6 +16,55 @@ import (
 	"testing"
 	"time"
 )
+
+func TestMigrateNotificationPublicIDsPreservesLegacyKeysAndIsIdempotent(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("open SQLite: %v", err)
+	}
+	defer db.Close()
+	for _, table := range []string{"admin_notifications", "user_notifications"} {
+		if _, err := db.Exec("CREATE TABLE " + table + " (id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL)"); err != nil {
+			t.Fatalf("create %s: %v", table, err)
+		}
+		if _, err := db.Exec("INSERT INTO " + table + " (id, owner_id) VALUES (7, 1), (8, 2)"); err != nil {
+			t.Fatalf("seed %s: %v", table, err)
+		}
+	}
+	if err := MigrateNotificationPublicIDs(db, "sqlite", ""); err != nil {
+		t.Fatalf("first migration: %v", err)
+	}
+	if err := MigrateNotificationPublicIDs(db, "sqlite", ""); err != nil {
+		t.Fatalf("repeat migration: %v", err)
+	}
+	for _, table := range []string{"admin_notifications", "user_notifications"} {
+		rows, err := db.Query("SELECT id, public_id FROM " + table + " ORDER BY id")
+		if err != nil {
+			t.Fatalf("query %s: %v", table, err)
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			var publicID string
+			if err := rows.Scan(&id, &publicID); err != nil {
+				_ = rows.Close()
+				t.Fatalf("scan %s: %v", table, err)
+			}
+			if !strings.HasPrefix(publicID, "notif_") {
+				t.Errorf("%s public ID = %q, want notif_ prefix", table, publicID)
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			t.Fatalf("iterate %s: %v", table, err)
+		}
+		_ = rows.Close()
+		if len(ids) != 2 || ids[0] != 7 || ids[1] != 8 {
+			t.Errorf("%s internal IDs = %v, want [7 8]", table, ids)
+		}
+	}
+}
 
 func TestRewriteRemoteSQLiteExpressions(t *testing.T) {
 	schema := `window_start INTEGER DEFAULT (strftime('%s', 'now')), updated_at INTEGER DEFAULT (strftime('%s', 'now'))`

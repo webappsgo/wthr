@@ -930,7 +930,7 @@ func evaluateCompliance(cfg *config.AppConfig) []model.ComplianceStandardStatus 
 		return []model.ComplianceStandardStatus{}
 	}
 	definitions := map[string][]model.ComplianceControl{
-		"gdpr":     {cc("Cookie consent", "server", "server.privacy.consent and consent middleware", "Enable consent before non-essential processing."), cc("Data export", "server", "privacy request export endpoint and worker", "Enable multi-user data export."), cc("Data deletion", "server", "privacy deletion endpoint and worker", "Enable multi-user data deletion."), cc("Consent tracking", "server", "user_consents append-only table and compliance.consent_updated audit event", "Keep consent history and audit writes available."), cc("Data residency", "operator", "Operator-configured hosting regions", "Document approved processing regions outside the product."), cc("Privacy policy", "server", "localized /server/privacy page and server.privacy.content", "Publish current privacy policy content."), cc("DPO contact", "server", "server.contact.dpo and public /server/dpo fallback", "Configure a DPO or general contact address."), cc("Breach notification", "server", "breach lifecycle, admin alert, queued user notifications and audit log", "Enable the breach notification worker and verified email delivery.")},
+		"gdpr":     {cc("Cookie consent", "server", "server.privacy.consent and consent middleware", "Enable consent before non-essential processing."), cc("Data export", "server", "privacy request export endpoint and worker", "Enable multi-user data export."), cc("Data deletion", "server", "privacy deletion endpoint and worker", "Enable multi-user data deletion."), cc("Consent tracking", "server", "user_consents append-only table and compliance.consent_updated audit event", "Keep consent history and audit writes available."), cc("Data residency", "operator", "Operator-configured hosting regions", "Document approved processing regions outside the product."), cc("Privacy policy", "server", "built-in /server/privacy page, extended by branding.content.privacy", "Publish the current privacy policy and operator extension."), cc("DPO contact", "server", "server.contact.dpo and public /server/dpo fallback", "Configure a DPO or general contact address."), cc("Breach notification", "server", "breach lifecycle, admin alert, queued user notifications and audit log", "Enable the breach notification worker and verified email delivery.")},
 		"hipaa":    {cc("PHI encryption", "server", "server.security.encryption_key and AES-256-GCM field encryption", "Configure the AES-256-GCM encryption key."), cc("Audit trail", "server", "tamper-evident audit log and server.logs.audit retention", "Enable audit logging and keep records for at least six years."), cc("Access controls", "server", "admin/user role authorization middleware", "Maintain minimum-necessary role assignments."), cc("Session timeout", "server", "server.session.user.idle_timeout", "Set the maximum idle timeout to 15 minutes."), cc("MFA", "server", "TOTP and WebAuthn enrollment and authentication", "Require MFA for all applicable user accounts."), cc("BAA tracking", "operator", "Operator-maintained BAA records", "Maintain required business associate agreements outside the product."), cc("Breach notification", "server", "breach lifecycle, admin alert, queued user notifications and audit log", "Enable the breach notification worker and verified email delivery.")},
 		"soc2":     {cc("Change management", "operator", "Operator approval workflow", "Document and operate a configuration approval workflow."), cc("Access reviews", "operator", "Operator access review process", "Review administrator and user access quarterly."), cc("Vulnerability management", "server", "cve_update scheduler task", "Enable cve_update and review its findings."), cc("Incident response", "operator", "Operator escalation procedures", "Document incident roles and escalation paths."), cc("Vendor management", "operator", "Operator vendor risk records", "Maintain third-party risk records."), cc("Availability monitoring", "server", "/server/healthz and /server/metrics", "Enable health and metrics endpoints and monitor service-level objectives.")},
 		"pci_dss":  {cc("Cardholder data", "server", "application data inventory (the product handles no card data)", "Continue to avoid storing or logging cardholder data."), cc("Network segmentation", "operator", "Operator network boundary", "Isolate any cardholder environment outside this product."), cc("Password policy", "server", "server-admin and user password validation", "Enforce the required length, complexity and rotation policy."), cc("Session timeout", "server", "server.session.user.idle_timeout", "Set the maximum idle timeout to 15 minutes."), cc("Audit logging", "server", "tamper-evident audit log and server.logs.audit", "Enable audit logging and retain records for at least one year."), cc("Vulnerability scanning", "operator", "Operator quarterly scans", "Run and document quarterly vulnerability scans."), cc("Penetration testing", "operator", "Operator annual testing", "Run and document annual penetration testing.")},
@@ -1078,7 +1078,8 @@ func assessComplianceControl(cfg *config.AppConfig, c model.ComplianceControl) s
 		}
 		return "fail"
 	case "Privacy policy", "Openness":
-		if strings.TrimSpace(privacy.Content.DataCollection) != "" && strings.TrimSpace(privacy.Content.DataSecurity) != "" {
+		content := config.BuiltinPrivacyContent()
+		if strings.TrimSpace(content.DataCollection) != "" && strings.TrimSpace(content.DataSecurity) != "" {
 			return "pass"
 		}
 		return "partial"
@@ -1146,7 +1147,7 @@ func assessComplianceControl(cfg *config.AppConfig, c model.ComplianceControl) s
 		if strings.HasPrefix(c.ID, "ccpa/") && privacy.Data.Sold {
 			return "partial"
 		}
-		if strings.TrimSpace(privacy.Content.DataCollection) != "" {
+		if strings.TrimSpace(config.BuiltinPrivacyContent().DataCollection) != "" {
 			return "pass"
 		}
 		return "partial"
@@ -1183,7 +1184,8 @@ func assessComplianceControl(cfg *config.AppConfig, c model.ComplianceControl) s
 	case "Cardholder data":
 		return "pass"
 	case "Notification":
-		if strings.TrimSpace(privacy.Content.DataCollection) != "" && strings.TrimSpace(privacy.Content.DataUsage) != "" {
+		content := config.BuiltinPrivacyContent()
+		if strings.TrimSpace(content.DataCollection) != "" && strings.TrimSpace(privacy.GetDataUsageContent()) != "" {
 			return "pass"
 		}
 		return "fail"

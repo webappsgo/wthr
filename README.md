@@ -179,8 +179,9 @@ settings in Cluster Mode come from the database and are written to the generated
 are reloaded when changed.
 
 The administrator's Logs pages configure log formats and optional remote sinks.
-They also provide filtered exports and generate Fail2ban filter and jail files;
-the server does not install or modify Fail2ban or firewall settings.
+They also provide filtered exports, a manual refresh that preserves the selected
+file and filters without automatic polling, and generated Fail2ban filter and jail
+files; the server does not install or modify Fail2ban or firewall settings.
 
 ```yaml
 server:

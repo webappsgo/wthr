@@ -811,7 +811,7 @@
   "admin.compliance.assessment.evidence.data-export-and-owner-controlled-updates": "データ エクスポートと所有者制御の更新",
   "admin.compliance.assessment.evidence.granular-consent-banner-and-user-consent-history": "詳細な同意バナーとユーザー同意履歴",
   "admin.compliance.assessment.evidence.localized-server-privacy-page": "ローカライズされた /server/privacy ページ",
-  "admin.compliance.assessment.evidence.localized-server-privacy-page-and-server-privacy-content": "ローカライズされた /server/privacy ページと server.privacy.content",
+  "admin.compliance.assessment.evidence.localized-server-privacy-page-and-server-privacy-content": "ローカライズされた /server/privacy ページと branding.content.privacy",
   "admin.compliance.assessment.evidence.n-a-for-this-cloud-native-product": "このクラウドネイティブ製品には該当なし",
   "admin.compliance.assessment.evidence.operator-access-review-process": "オペレーターのアクセスレビュープロセス",
   "admin.compliance.assessment.evidence.operator-accuracy-process": "オペレーターの精度プロセス",

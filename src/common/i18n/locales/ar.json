@@ -811,7 +811,7 @@
   "admin.compliance.assessment.evidence.data-export-and-owner-controlled-updates": "تصدير البيانات والتحديثات التي يتحكم فيها المالك",
   "admin.compliance.assessment.evidence.granular-consent-banner-and-user-consent-history": "لافتة الموافقة الدقيقة وسجل موافقة المستخدم",
   "admin.compliance.assessment.evidence.localized-server-privacy-page": "صفحة /server/privacy المترجمة",
-  "admin.compliance.assessment.evidence.localized-server-privacy-page-and-server-privacy-content": "صفحة /server/privacy المترجمة وserver.privacy.content",
+  "admin.compliance.assessment.evidence.localized-server-privacy-page-and-server-privacy-content": "صفحة /server/privacy المترجمة وbranding.content.privacy",
   "admin.compliance.assessment.evidence.n-a-for-this-cloud-native-product": "غير متاح لهذا المنتج السحابي الأصلي",
   "admin.compliance.assessment.evidence.operator-access-review-process": "عملية مراجعة وصول المشغل",
   "admin.compliance.assessment.evidence.operator-accuracy-process": "عملية دقة المشغل",

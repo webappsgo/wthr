@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -55,6 +56,49 @@ func TestAdminTemplateDataMarksTrustedAdminSession(t *testing.T) {
 	publicData := PublicTemplateData(request, map[string]interface{}{})
 	if publicData["AdminSignedIn"] != true || publicData["SignedInRegularUser"] != false {
 		t.Fatalf("public template flags for admin = (%v, %v), want (true, false)", publicData["AdminSignedIn"], publicData["SignedInRegularUser"])
+	}
+}
+
+func TestAdminBreadcrumbDataUsesRouteSectionAndCanonicalPage(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/server/backoffice/network/i2p", nil)
+	data := map[string]interface{}{"title": "I2P"}
+	setAdminBreadcrumbData(request, data, "/server/backoffice", "operator")
+	if data["admin_breadcrumb_visible"] != true || data["admin_breadcrumb_section"] != Translate(request, "admin.nav.network") || data["admin_breadcrumb_section_url"] != "/server/backoffice/network" || data["admin_breadcrumb_page"] != "I2P" {
+		t.Fatalf("network breadcrumb data = %#v", data)
+	}
+}
+
+func TestAdminBreadcrumbDataUsesSidebarGroupTranslations(t *testing.T) {
+	tests := []struct {
+		path string
+		key  string
+	}{
+		{path: "/server/backoffice/notifications/channels", key: "admin.nav.server"},
+		{path: "/server/backoffice/notify", key: "admin.nav.server"},
+		{path: "/server/backoffice/pages/help", key: "admin.nav.help"},
+		{path: "/server/backoffice/settings", key: "admin.nav.server"},
+		{path: "/server/backoffice/network/i2p", key: "admin.nav.network"},
+		{path: "/server/backoffice/users/invites", key: "admin.nav.users"},
+		{path: "/server/backoffice/security/firewall", key: "admin.nav.security"},
+	}
+	for _, test := range tests {
+		t.Run(test.path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			data := map[string]interface{}{}
+			setAdminBreadcrumbData(request, data, "/server/backoffice", "operator")
+			if got, want := data["admin_breadcrumb_section"], Translate(request, test.key); got != want {
+				t.Fatalf("breadcrumb section = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestAdminBreadcrumbDataUsesPlainAdminUsername(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/server/backoffice/operator/notifications", nil)
+	data := map[string]interface{}{"title": "Notifications"}
+	setAdminBreadcrumbData(request, data, "/server/backoffice", "operator")
+	if data["admin_breadcrumb_visible"] != true || data["admin_breadcrumb_section"] != "operator" || data["admin_breadcrumb_section_url"] != nil || data["admin_breadcrumb_page"] != "Notifications" {
+		t.Fatalf("admin account breadcrumb data = %#v", data)
 	}
 }
 

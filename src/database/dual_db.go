@@ -1011,6 +1011,10 @@ func initUsersDB(path string) (*Store, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to create users schema: %w", err)
 	}
+	if err := MigrateNotificationPublicIDs(db, "sqlite", ""); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate notification public IDs: %w", err)
+	}
 	adminPreferenceColumns, err := tableColumns(context.Background(), db, "admin_preferences")
 	if err != nil {
 		_ = store.Close()

@@ -670,4 +670,4 @@ No project-defined routes.
 - **History** — recent weather history for a location
 - **Real-time** — WebSocket stream of notifications for subscribed alerts
 - **Accounts** — saved locations (up to 10), per-location alert subscriptions, email notifications, self-service profile and session management
-- **Administration** — dashboard, settings, admins and users, security, logs, backup, SSL, scheduler, notifications, updates; reachable only by typing the admin URL, never linked from a public page
+- **Administration** — dashboard, settings, admins and users, security, logs, backup, SSL, scheduler, notifications, updates; log views refresh manually while preserving filters and do not poll automatically; reachable only by typing the admin URL, never linked from a public page

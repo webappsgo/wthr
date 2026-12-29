@@ -811,7 +811,7 @@
   "admin.compliance.assessment.evidence.data-export-and-owner-controlled-updates": "数据导出和所有者控制的更新",
   "admin.compliance.assessment.evidence.granular-consent-banner-and-user-consent-history": "精细同意横幅和用户同意历史记录",
   "admin.compliance.assessment.evidence.localized-server-privacy-page": "本地化 /server/privacy 页面",
-  "admin.compliance.assessment.evidence.localized-server-privacy-page-and-server-privacy-content": "本地化 /server/privacy 页面和 server.privacy.content",
+  "admin.compliance.assessment.evidence.localized-server-privacy-page-and-server-privacy-content": "本地化 /server/privacy 页面和 branding.content.privacy",
   "admin.compliance.assessment.evidence.n-a-for-this-cloud-native-product": "此云原生产品不适用",
   "admin.compliance.assessment.evidence.operator-access-review-process": "运营商访问审查流程",
   "admin.compliance.assessment.evidence.operator-accuracy-process": "运营商准确性流程",

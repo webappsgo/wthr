@@ -4,14 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/webappsgo/wthr/src/common/httputil"
+	"github.com/webappsgo/wthr/src/common/i18n"
+	"github.com/webappsgo/wthr/src/config"
 	"mime"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"github.com/webappsgo/wthr/src/common/httputil"
-	"github.com/webappsgo/wthr/src/common/i18n"
-	"github.com/webappsgo/wthr/src/config"
 
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/reqctx"
@@ -317,15 +317,15 @@ func RespondData(w http.ResponseWriter, r *http.Request, data interface{}) {
 // RespondNegotiatedData writes negotiated text or JSON, wrapping non-exempt
 // JSON success payloads in the canonical API envelope.
 func RespondNegotiatedData(w http.ResponseWriter, r *http.Request, status int, data interface{}) {
+	if status == http.StatusNoContent {
+		w.WriteHeader(status)
+		return
+	}
 	if shouldRespondText(r) {
 		writeTextData(w, r, status, data)
 		return
 	}
 
-	if status == http.StatusNoContent {
-		w.WriteHeader(status)
-		return
-	}
 	if status >= http.StatusOK && status < http.StatusMultipleChoices && !isSuccessEnvelope(data) {
 		data = APIResponse{OK: true, Data: data}
 	}

@@ -348,7 +348,8 @@ func TestDefaultPrivacyConfig(t *testing.T) {
 	if len(got.Data.Sharing) == 0 {
 		t.Error("privacy.data.sharing must document the disclosure rows")
 	}
-	if got.Content.DataCollection == "" || got.Content.DataSecurity == "" {
+	content := BuiltinPrivacyContent()
+	if content.DataCollection == "" || content.DataSecurity == "" {
 		t.Error("privacy content prose must have working defaults")
 	}
 }

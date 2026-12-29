@@ -57,7 +57,7 @@ type Notification struct {
 // notificationColumns is the explicit column list every read in this file
 // selects, in scan order. Naming the columns keeps the scan stable if the
 // table gains columns later.
-const notificationColumns = "id, user_id, type, display, title, message, action_json, read, dismissed, created_at"
+const notificationRecordColumns = "user_id, type, display, title, message, action_json, read, dismissed, created_at"
 
 // unreadNotificationPredicate narrows a user-scoped query to notifications
 // that still need the user's attention. A dismissed notification is no longer
@@ -112,6 +112,7 @@ func scanNotification(scan func(dest ...interface{}) error) (Notification, error
 	if err != nil {
 		return Notification{}, err
 	}
+	n.ID = database.CanonicalNotificationID(n.ID)
 
 	n.Link = notificationLinkFromAction(actionJSON)
 	if parsed, ok := dbtime.ParseStoredTimestamp(storedCreatedAt); ok {
@@ -158,7 +159,12 @@ func (h *NotificationHandler) ListNotifications(w http.ResponseWriter, r *http.R
 	unreadOnly := unreadParam == "true"
 
 	// Build query
-	query := "SELECT " + notificationColumns + " FROM user_notifications WHERE user_id = ?"
+	idColumn, _, err := database.NotificationIDColumn(h.DB, "user_notifications")
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_fetch_notifications"))
+		return
+	}
+	query := "SELECT " + idColumn + ", " + notificationRecordColumns + " FROM user_notifications WHERE user_id = ?"
 	args := []interface{}{userID}
 
 	if unreadOnly {
@@ -245,9 +251,15 @@ func (h *NotificationHandler) MarkAsRead(w http.ResponseWriter, r *http.Request)
 	notificationID := chi.URLParam(r, "id")
 
 	// Verify ownership
+	idColumn, usesPublicID, err := database.NotificationIDColumn(h.DB, "user_notifications")
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_mark_notification_as_read"))
+		return
+	}
+	primaryID, legacyID := database.NotificationStorageIDs(notificationID, usesPublicID)
 	var ownerID int
-	err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect,
-		"SELECT user_id FROM user_notifications WHERE id = ?", notificationID).Scan(&ownerID)
+	err = database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect,
+		"SELECT user_id FROM user_notifications WHERE "+idColumn+" IN (?, ?)", primaryID, legacyID).Scan(&ownerID)
 	if err != nil {
 		NotFound(w, r, Translate(r, "errors.notifications.core.notification_not_found"))
 		return
@@ -262,7 +274,7 @@ func (h *NotificationHandler) MarkAsRead(w http.ResponseWriter, r *http.Request)
 	// scoped to the owner even if the row changed between the check above and
 	// this statement.
 	_, err = database.ExecContext(context.Background(), h.DB, database.TimeoutWrite,
-		"UPDATE user_notifications SET read = 1 WHERE id = ? AND user_id = ?", notificationID, userID)
+		"UPDATE user_notifications SET read = 1 WHERE "+idColumn+" IN (?, ?) AND user_id = ?", primaryID, legacyID, userID)
 	if err != nil {
 		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_mark_notification_as_read"))
 		return
@@ -299,9 +311,15 @@ func (h *NotificationHandler) DeleteNotification(w http.ResponseWriter, r *http.
 	notificationID := chi.URLParam(r, "id")
 
 	// Verify ownership
+	idColumn, usesPublicID, err := database.NotificationIDColumn(h.DB, "user_notifications")
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_delete_notification"))
+		return
+	}
+	primaryID, legacyID := database.NotificationStorageIDs(notificationID, usesPublicID)
 	var ownerID int
-	err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect,
-		"SELECT user_id FROM user_notifications WHERE id = ?", notificationID).Scan(&ownerID)
+	err = database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect,
+		"SELECT user_id FROM user_notifications WHERE "+idColumn+" IN (?, ?)", primaryID, legacyID).Scan(&ownerID)
 	if err != nil {
 		NotFound(w, r, Translate(r, "errors.notifications.core.notification_not_found"))
 		return
@@ -314,7 +332,7 @@ func (h *NotificationHandler) DeleteNotification(w http.ResponseWriter, r *http.
 
 	// Delete, scoped to the owner for the same reason as MarkAsRead.
 	_, err = database.ExecContext(context.Background(), h.DB, database.TimeoutWrite,
-		"DELETE FROM user_notifications WHERE id = ? AND user_id = ?", notificationID, userID)
+		"DELETE FROM user_notifications WHERE "+idColumn+" IN (?, ?) AND user_id = ?", primaryID, legacyID, userID)
 	if err != nil {
 		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_delete_notification"))
 		return
@@ -343,8 +361,14 @@ func (h *NotificationHandler) MarkAsReadForm(w http.ResponseWriter, r *http.Requ
 		BadRequest(w, r, Translate(r, "errors.user.notifications.notification_id_required"))
 		return
 	}
+	idColumn, usesPublicID, err := database.NotificationIDColumn(h.DB, "user_notifications")
+	if err != nil {
+		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_mark_notification_as_read"))
+		return
+	}
+	primaryID, legacyID := database.NotificationStorageIDs(notificationID, usesPublicID)
 	result, err := database.ExecContext(r.Context(), h.DB, database.TimeoutWrite,
-		"UPDATE user_notifications SET read = 1 WHERE id = ? AND user_id = ?", notificationID, userID)
+		"UPDATE user_notifications SET read = 1 WHERE "+idColumn+" IN (?, ?) AND user_id = ?", primaryID, legacyID, userID)
 	if err != nil {
 		InternalError(w, r, Translate(r, "errors.notifications.core.failed_to_mark_notification_as_read"))
 		return

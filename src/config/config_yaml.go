@@ -117,6 +117,7 @@ func splitCanonicalLimitSection(server *yaml.Node) {
 
 func migrateLegacyServerSections(root *yaml.Node) bool {
 	changed := migrateLegacyClusterFields(root)
+	changed = migrateLegacyPageContent(root) || changed
 	changed = migrateLegacyLimitAliases(root) || changed
 	changed = migrateLegacySMTPPaths(root) || changed
 	server, ok := mappingValue(root, "server")
@@ -171,6 +172,32 @@ func migrateLegacyServerSections(root *yaml.Node) bool {
 	changed = migrateLegacyDNSProviderAliases(root) || changed
 	changed = migrateAuditFilenameKey(root) || changed
 	changed = migrateLegacySchedulerLogRotation(root) || changed
+	return changed
+}
+
+func migrateLegacyPageContent(root *yaml.Node) bool {
+	changed := false
+	for _, page := range []string{"about", "privacy", "terms"} {
+		legacyPath := []string{"server", "pages", page, "content"}
+		legacy := nodeAtPath(root, legacyPath)
+		if legacy == nil {
+			continue
+		}
+		bodyPath := []string{"branding", "content", page, "body"}
+		if nodeAtPath(root, bodyPath) == nil {
+			if err := setNodePath(root, bodyPath, cloneYAMLNode(legacy)); err != nil {
+				continue
+			}
+		}
+		formatPath := []string{"branding", "content", page, "format"}
+		if nodeAtPath(root, formatPath) == nil {
+			if err := setNodePath(root, formatPath, scalarNode("md")); err != nil {
+				continue
+			}
+		}
+		removeNodePath(root, legacyPath)
+		changed = true
+	}
 	return changed
 }
 
