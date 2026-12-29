@@ -28,6 +28,45 @@ func TestResolveAppPathCreatesMissingDirectory(t *testing.T) {
 	}
 }
 
+func TestResolveAppPathWithModeCreatesGeneralParentsAndPrivateLeaf(t *testing.T) {
+	want := filepath.Join(t.TempDir(), "log", "wthr")
+	got, followed, err := ResolveAppPathWithMode(want, true, 0o700)
+	if err != nil {
+		t.Fatalf("ResolveAppPathWithMode(): %v", err)
+	}
+	if got != want || followed {
+		t.Fatalf("ResolveAppPathWithMode() = (%q, %v), want (%q, false)", got, followed, want)
+	}
+	for path, wantMode := range map[string]os.FileMode{
+		filepath.Dir(want): defaultAppDirectoryMode(),
+		want:               0o700,
+	} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("Stat(%q): %v", path, err)
+		}
+		if gotMode := info.Mode().Perm(); gotMode != wantMode {
+			t.Errorf("mode for %q = %04o, want %04o", path, gotMode, wantMode)
+		}
+	}
+
+	privateParent := filepath.Join(t.TempDir(), "existing-private-parent")
+	if err := os.Mkdir(privateParent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	privateLeaf := filepath.Join(privateParent, "leaf")
+	if _, _, err := ResolveAppPathWithMode(privateLeaf, true, 0o700); err != nil {
+		t.Fatalf("ResolveAppPathWithMode() with an existing private parent: %v", err)
+	}
+	parentInfo, err := os.Stat(privateParent)
+	if err != nil {
+		t.Fatalf("Stat(%q): %v", privateParent, err)
+	}
+	if gotMode := parentInfo.Mode().Perm(); gotMode != 0o700 {
+		t.Errorf("existing parent mode = %04o, want 0700", gotMode)
+	}
+}
+
 func TestResolveAppPathFollowsLinkChainWithoutReplacingLinks(t *testing.T) {
 	base := t.TempDir()
 	target := filepath.Join(base, "target")

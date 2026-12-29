@@ -98,30 +98,7 @@ func initializeRemoteSchema(db *sql.DB, driver string) error {
 		{"server", "srv_", ServerSchema},
 		{"users", "usr_", UsersSchema},
 	} {
-		tables := regexp.MustCompile(`(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindAllStringSubmatch(schema.ddl, -1)
-		rewritten := schema.ddl
-		for _, match := range tables {
-			name := match[1]
-			prefixed := schema.prefix + name
-			identifier := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`)
-			rewritten = identifier.ReplaceAllString(rewritten, prefixed)
-		}
-		if driver != "libsql" {
-			rewritten = strings.ReplaceAll(rewritten, "INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
-			rewritten = strings.ReplaceAll(rewritten, "DATETIME", "TIMESTAMP")
-			rewritten = rewriteRemoteSQLiteExpressions(rewritten, driver)
-			rewritten = regexp.MustCompile(`(?i)BOOLEAN(\s+NOT NULL)?\s+DEFAULT\s+1\b`).ReplaceAllString(rewritten, "BOOLEAN${1} DEFAULT TRUE")
-			rewritten = regexp.MustCompile(`(?i)BOOLEAN(\s+NOT NULL)?\s+DEFAULT\s+0\b`).ReplaceAllString(rewritten, "BOOLEAN${1} DEFAULT FALSE")
-		}
-		switch driver {
-		case "mssql":
-			rewritten = rewriteMSSQLSchema(rewritten)
-		case "mysql", "mariadb":
-			rewritten = strings.ReplaceAll(rewritten, "BIGSERIAL PRIMARY KEY", "BIGINT PRIMARY KEY AUTO_INCREMENT")
-			rewritten = rewriteMySQLSchemaTextTypes(rewritten)
-		default:
-			rewritten = regexp.MustCompile(`(?i)CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).ReplaceAllString(rewritten, "CREATE ${1}INDEX IF NOT EXISTS "+schema.prefix+"$2")
-		}
+		rewritten := rewriteRemoteSchemaDDL(schema.ddl, driver, schema.prefix)
 		var deferredIndexes []string
 		for _, statement := range strings.Split(stripSQLLineComments(rewritten), ";") {
 			statement = strings.TrimSpace(statement)
@@ -196,6 +173,36 @@ func initializeRemoteSchema(db *sql.DB, driver string) error {
 		}
 	}
 	return nil
+}
+
+func rewriteRemoteSchemaDDL(ddl, driver, prefix string) string {
+	driver = normalizeRemoteDriver(driver)
+	tables := regexp.MustCompile(`(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindAllStringSubmatch(ddl, -1)
+	for _, match := range tables {
+		name := match[1]
+		identifier := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`)
+		ddl = identifier.ReplaceAllString(ddl, prefix+name)
+	}
+	if driver != "libsql" {
+		ddl = strings.ReplaceAll(ddl, "INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY")
+		ddl = regexp.MustCompile(`(?i)\bINTEGER\b`).ReplaceAllString(ddl, "BIGINT")
+		ddl = strings.ReplaceAll(ddl, "DATETIME", "TIMESTAMP")
+		ddl = rewriteRemoteSQLiteExpressions(ddl, driver)
+		ddl = regexp.MustCompile(`(?i)BOOLEAN(\s+NOT NULL)?\s+DEFAULT\s+1\b`).ReplaceAllString(ddl, "BOOLEAN${1} DEFAULT TRUE")
+		ddl = regexp.MustCompile(`(?i)BOOLEAN(\s+NOT NULL)?\s+DEFAULT\s+0\b`).ReplaceAllString(ddl, "BOOLEAN${1} DEFAULT FALSE")
+	}
+	switch driver {
+	case "postgres":
+		ddl = regexp.MustCompile(`(?i)\bTIMESTAMP\b`).ReplaceAllString(ddl, "TIMESTAMPTZ")
+	case "mssql":
+		ddl = rewriteMSSQLSchema(ddl)
+	case "mysql":
+		ddl = strings.ReplaceAll(ddl, "BIGSERIAL PRIMARY KEY", "BIGINT PRIMARY KEY AUTO_INCREMENT")
+		ddl = rewriteMySQLSchemaTextTypes(ddl)
+	default:
+		ddl = regexp.MustCompile(`(?i)CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).ReplaceAllString(ddl, "CREATE ${1}INDEX IF NOT EXISTS "+prefix+"$2")
+	}
+	return ddl
 }
 
 func migrateRemoteNullablePasswordHash(db *sql.DB, driver string) error {
@@ -402,6 +409,7 @@ func rewriteRemoteSQLiteExpressions(schema, driver string) string {
 }
 
 func rewriteMySQLSchemaTextTypes(ddl string) string {
+	ddl = regexp.MustCompile(`(?i)\bTIMESTAMP\b`).ReplaceAllString(ddl, "DATETIME")
 	indexed := make(map[string]map[string]struct{})
 	for _, match := range regexp.MustCompile(`(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+[a-zA-Z_][a-zA-Z0-9_]*\s+ON\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)`).FindAllStringSubmatch(ddl, -1) {
 		columns := indexed[strings.ToLower(match[1])]

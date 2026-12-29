@@ -191,7 +191,7 @@ var remoteAutoIDTables map[string]struct{}
 
 func openRemoteSQLDriverScoped(driverName, dsn, tablePrefix string) (*sql.DB, error) {
 	registerRemoteDrivers.Do(func() {
-		sql.Register("wthr-pgx", &rewritingDriver{base: pgxstdlib.GetDefaultDriver(), dialect: "postgres"})
+		sql.Register("wthr-postgres", &rewritingDriver{base: pgxstdlib.GetDefaultDriver(), dialect: "postgres"})
 		sql.Register("wthr-mysql", &rewritingDriver{base: &mysql.MySQLDriver{}, dialect: "mysql"})
 		sql.Register("wthr-mssql", &rewritingDriver{base: &mssqldb.Driver{}, dialect: "mssql"})
 	})

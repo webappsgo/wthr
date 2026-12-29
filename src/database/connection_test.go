@@ -36,6 +36,53 @@ func TestRewriteRemoteSQLiteExpressions(t *testing.T) {
 	}
 }
 
+func TestMySQLSchemaUsesDateTimeForTimestampColumns(t *testing.T) {
+	tests := []struct {
+		driver string
+		want   string
+	}{
+		{driver: "mysql", want: "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP"},
+		{driver: "mariadb", want: "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.driver, func(t *testing.T) {
+			schema := "CREATE TABLE IF NOT EXISTS config (updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);"
+			rewritten := rewriteRemoteSchemaDDL(schema, tt.driver, "srv_")
+			if strings.Contains(rewritten, "updated_at TIMESTAMP") {
+				t.Fatalf("schema retains TIMESTAMP type: %s", rewritten)
+			}
+			if !strings.Contains(rewritten, tt.want) {
+				t.Fatalf("schema does not map the timestamp column to DATETIME: %s", rewritten)
+			}
+		})
+	}
+}
+
+func TestRemoteSchemaTimestampTypeMappings(t *testing.T) {
+	tests := []struct {
+		driver string
+		want   string
+	}{
+		{driver: "postgres", want: "event_at TIMESTAMPTZ NOT NULL"},
+		{driver: "mysql", want: "event_at DATETIME NOT NULL"},
+		{driver: "mariadb", want: "event_at DATETIME NOT NULL"},
+		{driver: "mssql", want: "event_at DATETIME2 NOT NULL"},
+		{driver: "libsql", want: "event_at DATETIME NOT NULL"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.driver, func(t *testing.T) {
+			schema := "CREATE TABLE IF NOT EXISTS sample (\n epoch_seconds INTEGER NOT NULL,\n event_at DATETIME NOT NULL\n);"
+			rewritten := rewriteRemoteSchemaDDL(schema, tt.driver, "srv_")
+			if !strings.Contains(rewritten, tt.want) {
+				t.Fatalf("schema mapping %q missing from %s", tt.want, rewritten)
+			}
+			if tt.driver != "libsql" && !strings.Contains(rewritten, "epoch_seconds BIGINT NOT NULL") {
+				t.Fatalf("schema mapping for signed 64-bit epochs missing from %s", rewritten)
+			}
+		})
+	}
+}
+
 func TestResolveSQLiteDatabaseURL(t *testing.T) {
 	databaseDir := t.TempDir()
 	t.Setenv("DATABASE_DIR", databaseDir)

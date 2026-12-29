@@ -71,7 +71,7 @@ func ResolvePrivatePathTargets(configDir, dataDir string, resolvedPathMap map[st
 		resolved, followedLink := resolvedPathMap[filepath.Clean(root)]
 		if resolved == "" {
 			var err error
-			resolved, followedLink, err = paths.ResolveAppPath(root, privatePathIsDirectory(root))
+			resolved, followedLink, err = paths.ResolveAppPathWithMode(root, privatePathIsDirectory(root), privateDirMode)
 			if err != nil {
 				return nil, nil, fmt.Errorf("private path %s: %w", root, err)
 			}

@@ -98,6 +98,94 @@ jobs:
             exit 1
           fi
 
+  database-compatibility:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-26.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: wthr
+          POSTGRES_PASSWORD: wthrCompat12345
+          POSTGRES_DB: wthr
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U wthr -d wthr"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: wthrCompat12345
+          MYSQL_DATABASE: wthr
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pwthrCompat12345"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      mariadb:
+        image: mariadb:11.5
+        env:
+          MARIADB_ROOT_PASSWORD: wthrCompat12345
+          MARIADB_DATABASE: wthr
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: WthrCompat12345!
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'WthrCompat12345!' -C -Q 'SELECT 1'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 20
+      libsql:
+        image: ghcr.io/tursodatabase/libsql-server:latest
+        env:
+          SQLD_NODE: primary
+        ports:
+          - 8080:8080
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Configure project-scoped compatibility-test paths
+        run: |
+          PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/$PROJECT_ORG/$INTERNAL_NAME"
+          mkdir -p "$PROJECT_TMP_DIR/go/mod" "$PROJECT_TMP_DIR/go/build" "$PROJECT_TMP_DIR/runs"
+          chmod 0700 "$PROJECT_TMP_DIR" "$PROJECT_TMP_DIR/runs"
+          echo "PROJECT_TMP_DIR=$PROJECT_TMP_DIR" >> "$GITHUB_ENV"
+          echo "GOMODCACHE=$PROJECT_TMP_DIR/go/mod" >> "$GITHUB_ENV"
+          echo "GOCACHE=$PROJECT_TMP_DIR/go/build" >> "$GITHUB_ENV"
+      - name: Wait for libSQL
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/health >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::libSQL did not become healthy"
+          exit 1
+      - name: Run quarterly SQL compatibility suite
+        env:
+          WTHR_COMPAT_POSTGRES_URL: postgres://wthr:wthrCompat12345@127.0.0.1:5432/wthr?sslmode=disable
+          WTHR_COMPAT_MYSQL_URL: mysql://root:wthrCompat12345@127.0.0.1:3306/wthr?parseTime=true
+          WTHR_COMPAT_MARIADB_URL: mariadb://root:wthrCompat12345@127.0.0.1:3307/wthr?parseTime=true
+          WTHR_COMPAT_MSSQL_URL: sqlserver://sa:WthrCompat12345%21@127.0.0.1:1433?database=master&encrypt=disable
+          WTHR_COMPAT_LIBSQL_URL: http://127.0.0.1:8080
+        run: ./tests/database_compatibility.sh
+
   build:
     if: github.event_name != 'schedule'
     needs: [lint, test]

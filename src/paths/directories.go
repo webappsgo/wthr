@@ -396,7 +396,11 @@ func CreateDirectories(paths *AppDirectories) error {
 			return err
 		}
 		_, statErr := os.Lstat(dir)
-		resolved, followedLink, err := ResolveAppPath(dir, true)
+		dirPerm := perm
+		if isPrivateDirectoryPath(paths.Config, paths.Data, dir) {
+			dirPerm = 0o700
+		}
+		resolved, followedLink, err := ResolveAppPathWithMode(dir, true, dirPerm)
 		if err != nil {
 			return err
 		}
@@ -413,11 +417,7 @@ func CreateDirectories(paths *AppDirectories) error {
 				paths.ResolvedPaths = append(paths.ResolvedPaths, resolved)
 			}
 		}
-		// Enforce permissions even if directory already existed
-		dirPerm := perm
-		if isPrivateDirectoryPath(paths.Config, paths.Data, dir) {
-			dirPerm = 0o700
-		}
+		// Enforce permissions even if directory already existed.
 		if runtime.GOOS != "windows" {
 			if err := setDirectoryMode(resolved, dirPerm); err != nil {
 				return fmt.Errorf("failed to set permissions on %s: %w", resolved, err)

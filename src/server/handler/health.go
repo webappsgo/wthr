@@ -74,7 +74,7 @@ type cachedCoreHealthChecks struct {
 	refreshedAt    time.Time
 }
 
-const coreHealthRefreshInterval = 30 * time.Second
+const coreHealthRefreshInterval = 90 * time.Second
 
 // RefreshCoreHealthChecks runs the probes that are exposed through the public
 // health endpoint. It is called at startup and by the 30-second health_probe

@@ -179,6 +179,25 @@ func TestParseStoredTimestamp(t *testing.T) {
 	}
 }
 
+func TestSignedEpochRangeAndTextTimestampRoundTrip(t *testing.T) {
+	epochs := []int64{2147483647, 2147483648, 2208988800, 253402300799}
+	for _, epoch := range epochs {
+		t.Run(time.Unix(epoch, 0).UTC().Format(time.RFC3339), func(t *testing.T) {
+			want := time.Unix(epoch, 0).UTC()
+			got, ok := ParseStoredTimestamp(epoch)
+			if !ok || !got.Equal(want) {
+				t.Fatalf("ParseStoredTimestamp(%d) = (%s, %v), want (%s, true)", epoch, got, ok, want)
+			}
+
+			text := FormatSQLTimestamp(want)
+			got, ok = ParseStoredTimestampText(text)
+			if !ok || !got.Equal(want.Truncate(time.Second)) {
+				t.Fatalf("text timestamp round trip for %d = (%s, %v), want (%s, true)", epoch, got, ok, want)
+			}
+		})
+	}
+}
+
 func TestNormalizeScannedRowID(t *testing.T) {
 	tests := []struct {
 		name  string

@@ -5,12 +5,21 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/webappsgo/wthr/src/privilege"
 )
 
 // ResolveAppPath resolves every symlink in an app-owned path and checks its
-// final type. Missing directory targets are created with private permissions.
+// final type. Missing directories use the startup mode for the current user.
 // A missing file path is returned without creating the file.
 func ResolveAppPath(path string, wantDirectory bool) (string, bool, error) {
+	return ResolveAppPathWithMode(path, wantDirectory, defaultAppDirectoryMode())
+}
+
+// ResolveAppPathWithMode resolves every symlink in an app-owned path and checks
+// its final type. Missing directory targets use directoryMode; newly created
+// parent directories use the startup mode for the current user.
+func ResolveAppPathWithMode(path string, wantDirectory bool, directoryMode os.FileMode) (string, bool, error) {
 	if strings.TrimSpace(path) == "" {
 		return "", false, fmt.Errorf("resolve app path %q: path is empty", path)
 	}
@@ -20,14 +29,21 @@ func ResolveAppPath(path string, wantDirectory bool) (string, bool, error) {
 		return "", false, fmt.Errorf("resolve app path %q: %w", path, err)
 	}
 
-	resolved, followedLink, err := resolveAppPath(filepath.Clean(absPath), path, wantDirectory, make(map[string]struct{}))
+	resolved, followedLink, err := resolveAppPath(filepath.Clean(absPath), path, wantDirectory, directoryMode.Perm(), make(map[string]struct{}))
 	if err != nil {
 		return "", followedLink, err
 	}
 	return resolved, followedLink, nil
 }
 
-func resolveAppPath(path, original string, wantDirectory bool, links map[string]struct{}) (string, bool, error) {
+func defaultAppDirectoryMode() os.FileMode {
+	if privilege.IsRoot() {
+		return 0o755
+	}
+	return 0o700
+}
+
+func resolveAppPath(path, original string, wantDirectory bool, directoryMode os.FileMode, links map[string]struct{}) (string, bool, error) {
 	volume := filepath.VolumeName(path)
 	root := volume + string(os.PathSeparator)
 	remainder := strings.TrimPrefix(path, root)
@@ -52,7 +68,7 @@ func resolveAppPath(path, original string, wantDirectory bool, links map[string]
 
 			missing := filepath.Join(append([]string{candidate}, components[index+1:]...)...)
 			if wantDirectory {
-				if err := os.MkdirAll(missing, 0o700); err != nil {
+				if err := createAppDirectoryPath(missing, directoryMode); err != nil {
 					return "", followedLink, fmt.Errorf("create app directory target for %q at %q: %w", original, missing, err)
 				}
 				info, err = os.Stat(missing)
@@ -86,7 +102,7 @@ func resolveAppPath(path, original string, wantDirectory bool, links map[string]
 				target = filepath.Join(append([]string{target}, components[index+1:]...)...)
 			}
 
-			resolved, _, err := resolveAppPath(filepath.Clean(target), original, wantDirectory, links)
+			resolved, _, err := resolveAppPath(filepath.Clean(target), original, wantDirectory, directoryMode, links)
 			return resolved, true, err
 		}
 
@@ -114,6 +130,50 @@ func resolveAppPath(path, original string, wantDirectory bool, links map[string]
 		return "", followedLink, fmt.Errorf("app path %q expects a regular file, found %s", original, pathType(info.Mode()))
 	}
 	return filepath.Clean(current), followedLink, nil
+}
+
+func createAppDirectoryPath(path string, directoryMode os.FileMode) error {
+	parentMode := defaultAppDirectoryMode()
+	if err := createMissingAppDirectory(filepath.Dir(path), parentMode, parentMode); err != nil {
+		return err
+	}
+	return createMissingAppDirectory(path, directoryMode, parentMode)
+}
+
+func createMissingAppDirectory(path string, directoryMode, parentMode os.FileMode) error {
+	info, err := os.Stat(path)
+	if err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("expected directory, found %s", pathType(info.Mode()))
+		}
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	parent := filepath.Dir(path)
+	if parent != path {
+		if err := createMissingAppDirectory(parent, parentMode, parentMode); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(path, directoryMode); err != nil {
+		if os.IsExist(err) {
+			info, statErr := os.Stat(path)
+			if statErr == nil && info.IsDir() {
+				return nil
+			}
+			if statErr != nil {
+				return statErr
+			}
+			return fmt.Errorf("expected directory, found %s", pathType(info.Mode()))
+		}
+		return err
+	}
+	if err := os.Chmod(path, directoryMode.Perm()); err != nil {
+		return err
+	}
+	return nil
 }
 
 func pathType(mode os.FileMode) string {

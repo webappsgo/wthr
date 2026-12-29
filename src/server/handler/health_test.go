@@ -425,6 +425,29 @@ func TestNewPublicHealthMaintenanceIncludesRequiredFields(t *testing.T) {
 	}
 }
 
+func TestCurrentCoreHealthChecksAllowsOneDelayedProbe(t *testing.T) {
+	coreHealthMu.Lock()
+	previous := coreHealthCache
+	coreHealthCache = cachedCoreHealthChecks{
+		database:    "ok",
+		cache:       "ok",
+		disk:        "ok",
+		scheduler:   "ok",
+		refreshedAt: time.Now().Add(-45 * time.Second),
+	}
+	coreHealthMu.Unlock()
+	t.Cleanup(func() {
+		coreHealthMu.Lock()
+		coreHealthCache = previous
+		coreHealthMu.Unlock()
+	})
+
+	checks := currentCoreHealthChecks()
+	if checks.database != "ok" || checks.cache != "ok" || checks.disk != "ok" || checks.scheduler != "ok" {
+		t.Fatalf("checks = %+v, want last successful probe values after one delayed refresh", checks)
+	}
+}
+
 func TestBuildPublicHealthResponseUsesCachedCoreChecks(t *testing.T) {
 	coreHealthMu.Lock()
 	previous := coreHealthCache
