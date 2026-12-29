@@ -452,17 +452,11 @@ real content derived from this document.
 
 ### API routes
 
-Template-defined versioned JSON API routes are governed by `AI.md`. The following
-project-defined routes have matching method, path, auth, request, and response
-details in the route catalog and `docs/api.md`. Public read routes do not select
-or mutate an account. Earthquake detail is selected by its event ID.
+Template-defined versioned JSON API routes are governed by `AI.md`. No additional
+project-defined API routes currently have complete contracts. This inventory is
+checked against the generated OpenAPI document and router registrations.
 
-| Method | Path | Auth | Purpose | Request | Response | GraphQL field |
-|--------|------|------|---------|---------|----------|---------------|
-| GET | `/api/{api_version}/weather` | Public | Get current weather for the caller's detected location or a requested location. | Optional `location` query parameter; the catalog also declares `lat`, `lon`, `city_id`, `nearest`, and `units`. | Weather location and current conditions; includes `airQuality` when available and omits it when the provider is unavailable. | `weather` |
-| GET | `/api/{api_version}/weather/{location}` | Public | Get current weather for the path location. | `location` path parameter; optional `units` query parameter in the catalog. | Weather location and current conditions; includes `airQuality` when available and omits it when the provider is unavailable. | `weatherLocation` |
-| GET | `/api/{api_version}/earthquakes` | Public | List recent USGS earthquake events. | Optional `feed` query parameter; documented default is `all_day`. | `{ok:true,data:{earthquakes,metadata}}`; each event includes its ID and event fields, and `alert` is omitted when USGS has no PAGER level. If all feeds fail, returns `503 EXTERNAL_SERVICE_ERROR` with `Retry-After: 60`. | `earthquakes` |
-| GET | `/api/{api_version}/earthquakes/{id}` | Public | Read one USGS earthquake event. | `id` path parameter. | One event selected by ID, with optional PAGER alert level when supplied by USGS; upstream-unavailable behavior is `503 EXTERNAL_SERVICE_ERROR` with `Retry-After: 60`. | `earthquakesId` |
+No project-defined routes.
 
 ### Page routes
 
