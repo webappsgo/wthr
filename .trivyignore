@@ -49,3 +49,4 @@ CVE-2026-9538 # Reviewed 2026-12-19: Debian deferred the Perl fix; Perl is not u
 CVE-2026-144713 # Reviewed 2026-12-24: Debian 13.8 has no fixed krb5 version; the AIO image does not configure Kerberos realms or expose Kerberos services.
 CVE-2026-144715 # Reviewed 2026-12-24: Debian 13.8 has no fixed krb5 version; the AIO image does not configure Kerberos realms or expose Kerberos services.
 CVE-2026-146838 # Reviewed 2026-12-24: Debian 13.8 has no fixed glibc version; the overflow requires yi_US CP1255 locale use, which the AIO image does not generate or activate.
+CVE-2026-159452 # Reviewed 2026-12-30: Debian marks Trixie no-DSA (minor); the CGO-disabled app uses pure-Go SQLite and does not link system libsqlite3.
