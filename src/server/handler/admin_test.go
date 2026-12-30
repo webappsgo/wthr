@@ -159,7 +159,7 @@ func TestAdminHandler_CreateUser(t *testing.T) {
 			t.Fatalf("activation status=%d body=%s", activationResponse.Code, activationResponse.Body.String())
 		}
 		var emailVerified bool
-		if err := h.DB.QueryRow(`SELECT email_verified FROM users WHERE id = ?`, response.ID).Scan(&emailVerified); err != nil || emailVerified {
+		if err := h.DB.QueryRow(`SELECT verified FROM users WHERE id = ?`, response.ID).Scan(&emailVerified); err != nil || emailVerified {
 			t.Fatalf("activated account email_verified=%v err=%v", emailVerified, err)
 		}
 	})
@@ -258,7 +258,7 @@ func TestAdminHandler_CreateUserFormUsesTheActivationFlow(t *testing.T) {
 	activationToken := strings.TrimPrefix(activationURL, "https://configured.example.org/server/auth/activate/")
 	var status string
 	var passwordHash sql.NullString
-	if err := usersDB.QueryRow("SELECT account_status, password_hash FROM users WHERE username = ?", "formuser").Scan(&status, &passwordHash); err != nil {
+	if err := usersDB.QueryRow("SELECT account_status, password FROM users WHERE username = ?", "formuser").Scan(&status, &passwordHash); err != nil {
 		t.Fatalf("load newly created user: %v", err)
 	}
 	if status != "pending_activation" || passwordHash.Valid {

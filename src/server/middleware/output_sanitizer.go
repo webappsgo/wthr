@@ -157,7 +157,7 @@ func sanitizePublicJSON(input []byte, debug bool, routes ...*serverroute.Route) 
 		route = routes[0]
 	}
 	value = allowListPublicResponse(value, route, debug)
-	value = sanitizePublicValue(value, "", debug)
+	value = sanitizePublicValue(value, "", debug, routeHasSAMLRedirectResponse(route))
 	output, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return nil, err
@@ -308,7 +308,20 @@ func jsonFieldType(schema reflect.Type, jsonName string) reflect.Type {
 	return nil
 }
 
-func sanitizePublicValue(value any, field string, debug bool) any {
+func routeHasSAMLRedirectResponse(route *serverroute.Route) bool {
+	if route == nil {
+		return false
+	}
+	switch route.Response.(type) {
+	case serverroute.SAMLAPILoginResponse, *serverroute.SAMLAPILoginResponse,
+		serverroute.SAMLAPILogoutResponse, *serverroute.SAMLAPILogoutResponse:
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizePublicValue(value any, field string, debug, preserveSAMLRedirect bool) any {
 	switch typed := value.(type) {
 	case map[string]any:
 		clean := make(map[string]any, len(typed))
@@ -317,16 +330,19 @@ func sanitizePublicValue(value any, field string, debug bool) any {
 			if !debug && (strings.HasPrefix(lower, "_debug") || lower == "_internal_id" || lower == "internal_id") {
 				continue
 			}
-			clean[key] = sanitizePublicValue(item, lower, debug)
+			clean[key] = sanitizePublicValue(item, lower, debug, preserveSAMLRedirect)
 		}
 		return clean
 	case []any:
 		clean := make([]any, len(typed))
 		for index, item := range typed {
-			clean[index] = sanitizePublicValue(item, field, debug)
+			clean[index] = sanitizePublicValue(item, field, debug, preserveSAMLRedirect)
 		}
 		return clean
 	case string:
+		if preserveSAMLRedirect && field == "redirect_url" {
+			return typed
+		}
 		return sanitizePublicString(typed, field)
 	default:
 		return value

@@ -141,7 +141,19 @@ func TestIPBlockListLookupExportUpdateAndPurge(t *testing.T) {
 		t.Fatalf("bulk unblock status=%d body=%s", bulkResponse.Code, bulkResponse.Body.String())
 	}
 
+	unconfirmedRequest, unconfirmedResponse := newTestContext(http.MethodPost, "/api/v1/server/administration/security/blocked-ips/purge-expired")
+	if unconfirmedResponse == nil {
+		t.Fatal("missing response recorder for unconfirmed purge")
+	}
+	PurgeExpiredIPBlocks(unconfirmedResponse, unconfirmedRequest)
+	if unconfirmedResponse.Code != http.StatusSeeOther {
+		t.Fatalf("unconfirmed purge status=%d, want redirect", unconfirmedResponse.Code)
+	}
+
 	purgeRequest, purgeResponse := newTestContext(http.MethodPost, "/api/v1/server/administration/security/blocked-ips/purge-expired")
+	purgeRequest.Body = io.NopCloser(strings.NewReader("confirm=true"))
+	purgeRequest.ContentLength = int64(len("confirm=true"))
+	purgeRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	purgeRequest.Header.Set("Accept", "application/json")
 	PurgeExpiredIPBlocks(purgeResponse, purgeRequest)
 	if purgeResponse.Code != http.StatusOK {

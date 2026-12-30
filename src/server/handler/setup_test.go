@@ -298,7 +298,7 @@ func TestProcessServicesPersistsTLSSettingsOnly(t *testing.T) {
 func TestSetupTOTPUsesSetupTokenWithoutCurrentPassword(t *testing.T) {
 	h, _ := newSetupTestHandler(t)
 	if _, err := database.GetUsersDB().Exec(`
-		INSERT INTO admins (username, email, password_hash, is_super_admin, is_active)
+		INSERT INTO admins (username, email, password, is_super_admin, is_active)
 			VALUES ('setup-admin', 'setup-admin@example.test', 'not-used', 1, 0)
 	`); err != nil {
 		t.Fatalf("seed setup admin: %v", err)
@@ -490,7 +490,7 @@ func TestProcessServerConfigMissingTokenAckRotatesPendingTokenAtomically(t *test
 	h, _ := newSetupTestHandler(t)
 	writeRealSetupToken(t, "correct-setup-token")
 	if _, err := database.GetUsersDB().Exec(`
-		INSERT INTO admins (username, email, password_hash, is_super_admin, is_active)
+		INSERT INTO admins (username, email, password, is_super_admin, is_active)
 		VALUES ('steward', 'steward@example.com', 'hash', 1, 0)
 	`); err != nil {
 		t.Fatalf("seed pending primary admin: %v", err)
@@ -572,7 +572,7 @@ func TestGetSetupStatus(t *testing.T) {
 	t.Run("setup marked completed reports completed", func(t *testing.T) {
 		h, _ := newSetupTestHandler(t)
 		if _, err := database.GetUsersDB().Exec(`
-			INSERT INTO admins (username, email, password_hash, is_super_admin, is_active, created_at, updated_at)
+			INSERT INTO admins (username, email, password, is_super_admin, is_active, created_at, updated_at)
 			VALUES ('steward', 'admin@example.com', 'hash', 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 		`); err != nil {
 			t.Fatalf("seed admin: %v", err)

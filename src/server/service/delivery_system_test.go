@@ -53,12 +53,12 @@ func setupDeliverySystemTestDB(t *testing.T) (serverDB, usersDB *sql.DB) {
 // seedDeliveryUser inserts the owning users row for a user id. Every
 // users.db row this file seeds (user_notification_channel_preferences) carries
 // FOREIGN KEY (user_id) REFERENCES users(id), and username/email/
-// password_hash are NOT NULL in the real UsersSchema, so the parent row must
+// password are NOT NULL in the real UsersSchema, so the parent row must
 // exist and be fully populated before any dependent insert.
 func seedDeliveryUser(t *testing.T, usersDB *sql.DB, id int, email string) {
 	t.Helper()
 	if _, err := usersDB.Exec(
-		`INSERT INTO users (id, username, email, password_hash) VALUES (?, ?, ?, 'x')`,
+		`INSERT INTO users (id, username, email, password) VALUES (?, ?, ?, 'x')`,
 		id, "user"+strconv.Itoa(id), email,
 	); err != nil {
 		t.Fatalf("seed users(%d): %v", id, err)

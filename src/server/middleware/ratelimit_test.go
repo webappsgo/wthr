@@ -569,6 +569,40 @@ func TestWriteRateLimitMiddleware_BlocksAfterLimit(t *testing.T) {
 	}
 }
 
+func TestAPIAbuseThrottleIsPerTokenAndLastsFifteenMinutes(t *testing.T) {
+	previous := config.GetGlobalConfig()
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Security.BreachDetection.APIAbuse.Multiplier = 2
+	config.SetGlobalConfig(cfg)
+	t.Cleanup(func() { config.SetGlobalConfig(previous) })
+
+	key := "token:api-abuse-throttle-test"
+	keyHash := rateLimitIdentifierHash(key)
+	clearRateLimitTestCounter(t, rateLimitAPIAbuse, keyHash)
+	apiAbuseThrottles.Lock()
+	delete(apiAbuseThrottles.items, keyHash)
+	apiAbuseThrottles.Unlock()
+	t.Cleanup(func() {
+		apiAbuseThrottles.Lock()
+		delete(apiAbuseThrottles.items, keyHash)
+		apiAbuseThrottles.Unlock()
+	})
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/data", nil)
+	request.RemoteAddr = "203.0.113.40:1234"
+	now := time.Now()
+	triggerAPIAbuseThrottle(request, key, 20, 10, now)
+	if remaining := apiAbuseThrottleRemaining(key, now.Add(time.Minute)); remaining < 14*time.Minute {
+		t.Fatalf("token throttle remaining = %s, want about 14 minutes", remaining)
+	}
+	if remaining := apiAbuseThrottleRemaining("token:another-token", now.Add(time.Minute)); remaining != 0 {
+		t.Fatalf("another token throttle remaining = %s, want 0", remaining)
+	}
+	if remaining := apiAbuseThrottleRemaining(key, now.Add(16*time.Minute)); remaining != 0 {
+		t.Fatalf("expired token throttle remaining = %s, want 0", remaining)
+	}
+}
+
 // TestRateLimitResponse_RetryAfterHeader verifies the 429 carries the
 // canonical RATE_LIMITED body plus the Retry-After header, per AI.md requirements.
 func TestRateLimitResponse_RetryAfterHeader(t *testing.T) {

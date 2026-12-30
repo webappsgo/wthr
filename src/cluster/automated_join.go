@@ -86,11 +86,18 @@ func ClusterAPIKeyMatches(ctx context.Context, store *database.Store, key string
 	}
 	var stored string
 	err := store.QueryRowContext(ctx, `SELECT value FROM cluster_state WHERE key = ? AND node_id = ''`, ClusterAPIKeyState).Scan(&stored)
-	if err != nil || len(stored) != sha256.Size*2 {
+	if err != nil {
+		return false
+	}
+	var storedHash string
+	if json.Unmarshal([]byte(stored), &storedHash) != nil {
+		storedHash = stored
+	}
+	if len(storedHash) != sha256.Size*2 {
 		return false
 	}
 	want := clusterAPIKeyHash(key)
-	return subtle.ConstantTimeCompare([]byte(stored), []byte(want)) == 1
+	return subtle.ConstantTimeCompare([]byte(storedHash), []byte(want)) == 1
 }
 
 func StoreClusterAPIKey(ctx context.Context, store *database.Store, key string) error {
@@ -100,7 +107,11 @@ func StoreClusterAPIKey(ctx context.Context, store *database.Store, key string) 
 	if store == nil || store.IsSQLite() {
 		return errors.New("cluster API key requires a shared database")
 	}
-	_, err := database.ExecContext(ctx, store, database.TimeoutWrite, `INSERT INTO cluster_state (key, node_id, value, updated_at) VALUES (?, '', ?, ?) ON CONFLICT(key, node_id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, ClusterAPIKeyState, clusterAPIKeyHash(key), time.Now().UTC())
+	encodedHash, err := json.Marshal(clusterAPIKeyHash(key))
+	if err != nil {
+		return fmt.Errorf("encode cluster API key hash: %w", err)
+	}
+	_, err = database.ExecContext(ctx, store, database.TimeoutWrite, `INSERT INTO cluster_state (key, node_id, value, updated_at) VALUES (?, '', ?, ?) ON CONFLICT(key, node_id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, ClusterAPIKeyState, string(encodedHash), time.Now().UTC())
 	if err != nil {
 		return err
 	}

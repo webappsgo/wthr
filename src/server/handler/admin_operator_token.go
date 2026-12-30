@@ -85,7 +85,7 @@ func confirmAdminPassword(w http.ResponseWriter, r *http.Request, password strin
 
 	var hash string
 	err := database.QueryRowContext(context.Background(), database.GetUsersStore(), database.TimeoutSimpleSelect,
-		"SELECT password_hash FROM admins WHERE id = ?", adminID).Scan(&hash)
+		"SELECT password FROM admins WHERE id = ?", adminID).Scan(&hash)
 	if err != nil {
 		InternalError(w, r, Translate(r, "errors.admin.admins.failed_to_verify_password"))
 		return 0, false

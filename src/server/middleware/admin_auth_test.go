@@ -79,7 +79,7 @@ func seedAdminCredential(t *testing.T, db *sql.DB, username, password string) in
 	// Bound through dbtime rather than left to CURRENT_TIMESTAMP so the fixture
 	// uses the same writer convention as production code.
 	res, err := db.Exec(`
-		INSERT INTO admins (username, email, password_hash, created_at)
+		INSERT INTO admins (username, email, password, created_at)
 		VALUES (?, ?, ?, ?)
 	`, username, username+"@example.com", hash, dbtime.FormatSQLTimestamp(time.Now()))
 	if err != nil {

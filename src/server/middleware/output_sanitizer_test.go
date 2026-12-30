@@ -54,6 +54,28 @@ func TestSanitizeLoggedURLRedactsSensitiveQueryValues(t *testing.T) {
 	}
 }
 
+func TestPublicOutputSanitizerPreservesServerBuiltSAMLRedirectURL(t *testing.T) {
+	route := &serverroute.Route{Response: serverroute.SAMLAPILogoutResponse{}}
+	redirect := "https://idp.example.test/slo?SAMLRequest=" + strings.Repeat("A", 280) + "&RelayState=state-value"
+	input, err := json.Marshal(map[string]any{"ok": true, "data": map[string]string{"redirect_url": redirect}})
+	if err != nil {
+		t.Fatalf("encode response: %v", err)
+	}
+	output, err := sanitizePublicJSON(input, false, route)
+	if err != nil {
+		t.Fatalf("sanitize response: %v", err)
+	}
+	var envelope struct {
+		Data serverroute.SAMLAPILogoutResponse `json:"data"`
+	}
+	if err := json.Unmarshal(output, &envelope); err != nil {
+		t.Fatalf("decode sanitized response: %v", err)
+	}
+	if envelope.Data.RedirectURL != redirect {
+		t.Fatalf("SAML redirect URL was changed: got %q, want original URL", envelope.Data.RedirectURL)
+	}
+}
+
 func TestPublicOutputSanitizerAllowListsDeclaredResponseShape(t *testing.T) {
 	type nestedResponse struct {
 		Name string `json:"name"`

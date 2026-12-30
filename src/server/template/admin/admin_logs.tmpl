@@ -33,7 +33,7 @@
       <h2 id="log-view-heading" class="section-card-title">{{.selected_file}}</h2>
       <p class="text-muted">{{t $lang "admin.logs.newest_first"}}</p>
     </div>
-    <a class="btn btn-secondary" href="{{path .refresh_url}}" aria-label="{{t $lang "admin.logs.refresh_aria"}}">{{t $lang "admin.logs.refresh_aria"}}</a>
+    <a class="btn btn-secondary" href="{{path .refresh_url}}" aria-label="{{if .auto_refresh_enabled}}{{t $lang "admin.logs.auto_refresh_disable"}}{{else}}{{t $lang "admin.logs.auto_refresh_aria"}}{{end}}">{{t $lang "admin.logs.auto_refresh_label"}}: {{if .auto_refresh_enabled}}{{t $lang "admin.logs.auto_refresh_on"}}{{else}}{{t $lang "admin.logs.auto_refresh_off"}}{{end}}</a>
     <a class="btn btn-secondary" href="{{path (printf "%s/logs/%s/download" $ap (urlquery .selected_file))}}">{{t $lang "admin.logs.download_file"}}</a>
     <a class="btn btn-secondary" href="{{path .export_url}}">{{t $lang "admin.logs.export_filtered"}}</a>
   </header>
@@ -49,6 +49,7 @@
   {{end}}
 
   <form class="filter-bar" method="get" action="{{path (printf "%s/logs/%s" $ap (urlquery .selected_file))}}">
+    {{if .auto_refresh_enabled}}<input type="hidden" name="refresh" value="30">{{end}}
     <div class="form-grid">
       <div class="form-group filter-bar-field">
         <label class="form-group-label" for="logs-limit">{{t $lang "admin.logs.limit_label"}}</label>

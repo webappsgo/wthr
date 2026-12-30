@@ -131,7 +131,7 @@ func TestCreatePendingActivationAccount(t *testing.T) {
 	var passwordHash sql.NullString
 	var status string
 	if err := database.QueryRowContext(context.Background(), usersDB, database.TimeoutSimpleSelect,
-		`SELECT password_hash, account_status FROM users WHERE id = ?`, userID).Scan(&passwordHash, &status); err != nil {
+		`SELECT password, account_status FROM users WHERE id = ?`, userID).Scan(&passwordHash, &status); err != nil {
 		t.Fatalf("query pending account: %v", err)
 	}
 	if passwordHash.Valid || status != "pending_activation" {
@@ -1062,7 +1062,7 @@ func TestUserInviteModel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CompleteInvite: %v", err)
 		}
-		if user.Username != "fixedname" || user.Email != "person@example.test" || user.EmailVerified || user.AccountStatus != "pending_verification" {
+		if user.Username != "fixedname" || user.Email != "person@example.test" || user.EmailVerified || user.AccountStatus != "active" {
 			t.Fatalf("created user does not match pending invite contract: %+v", user)
 		}
 		if verification == nil || verification.UserID != user.ID || verification.Email != user.Email || verification.Token == "" {

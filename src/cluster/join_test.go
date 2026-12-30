@@ -361,8 +361,9 @@ func TestValidateJoinTokenStates(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			db := newTestDB(t)
 			store := database.NewStore(db)
+			createJoinTestSchema(t, db)
 			if test.insertRow {
-				if _, err := db.Exec(`INSERT INTO cluster_join_tokens (id, token, token_hash, hostname, expires_at, used_at, lockout_until) VALUES (?, ?, ?, ?, ?, ?, ?)`, "row-"+test.name, hashJoinToken(token), hashJoinToken(token), "node.example.test", test.expires, test.usedAt, test.lockout); err != nil {
+				if _, err := db.Exec(`INSERT INTO cluster_join_tokens (id, token_hash, hostname, created_by, created_on, created_at, expires_at, used_at, lockout_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, "row-"+test.name, hashJoinToken(token), "node.example.test", "admin", "primary", time.Now().UTC(), test.expires, test.usedAt, test.lockout); err != nil {
 					t.Fatalf("insert join token: %v", err)
 				}
 			}
@@ -376,8 +377,9 @@ func TestValidateJoinTokenStates(t *testing.T) {
 
 func TestRegisterJoinedNodeAndConsumeToken(t *testing.T) {
 	db := newTestDB(t)
+	createJoinTestSchema(t, db)
 	token := "node_0123456789abcdefghijklmnopqrstuv"
-	if _, err := db.Exec(`INSERT INTO cluster_join_tokens (id, token, token_hash, hostname, expires_at) VALUES (?, ?, ?, ?, ?)`, "join-row", hashJoinToken(token), hashJoinToken(token), "node.example.test", time.Now().UTC().Add(time.Hour).Format("2006-01-02 15:04:05")); err != nil {
+	if _, err := db.Exec(`INSERT INTO cluster_join_tokens (id, token_hash, hostname, created_by, created_on, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, "join-row", hashJoinToken(token), "node.example.test", "admin", "primary", time.Now().UTC(), time.Now().UTC().Add(time.Hour)); err != nil {
 		t.Fatalf("insert join token: %v", err)
 	}
 	tx, err := db.Begin()
@@ -414,7 +416,7 @@ func TestRegisterJoinedNodeAndConsumeToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	var displayName, publicURL string
-	if err := db.QueryRow(`SELECT display_name, public_url FROM server_nodes WHERE id = ?`, identity.ID).Scan(&displayName, &publicURL); err != nil {
+	if err := db.QueryRow(`SELECT display_name, public_url FROM nodes WHERE id = ?`, identity.ID).Scan(&displayName, &publicURL); err != nil {
 		t.Fatal(err)
 	}
 	if displayName != identity.DisplayName || publicURL != identity.PublicURL {
@@ -428,6 +430,19 @@ func TestRegisterJoinedNodeAndConsumeToken(t *testing.T) {
 	}
 	if _, err := consumeJoinTokenTx(ctx, mustBeginTx(t, db), token, "node.example.test"); !errors.Is(err, ErrJoinTokenLocked) {
 		t.Fatalf("reused token error = %v, want locked", err)
+	}
+}
+
+func createJoinTestSchema(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for _, statement := range strings.Split(database.ClusterSchema, ";") {
+		statement = strings.TrimSpace(statement)
+		if statement == "" {
+			continue
+		}
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("create cluster join test schema: %v", err)
+		}
 	}
 }
 

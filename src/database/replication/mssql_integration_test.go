@@ -109,7 +109,7 @@ func TestMSSQLReplicaSchemaCaptureAndUpsertIntegration(t *testing.T) {
 	if event.CommitSequence != baselineSequence+1 {
 		t.Fatalf("first captured SQL Server commit sequence = %d, want %d", event.CommitSequence, baselineSequence+1)
 	}
-	if _, err := usersStore.DB().ExecContext(ctx, `INSERT INTO [usr_users] ([username], [email], [password_hash]) VALUES (?, ?, ?)`, username, username+"@example.invalid", "test-hash"); err != nil {
+	if _, err := usersStore.DB().ExecContext(ctx, `INSERT INTO [usr_users] ([username], [email], [password]) VALUES (?, ?, ?)`, username, username+"@example.invalid", "test-hash"); err != nil {
 		t.Fatalf("insert SQL Server users source row: %v", err)
 	}
 	var userSequence int64
@@ -253,7 +253,7 @@ func TestMixedModeRuntimeReplicatesServerAndUsersInCommitOrder(t *testing.T) {
 	if _, err := primaryServer.DB().Exec(`INSERT INTO cluster_state ([key], value, node_id) VALUES (?, ?, ?)`, key, "ordered", "runtime-primary"); err != nil {
 		t.Fatalf("write server primary row: %v", err)
 	}
-	if _, err := primaryUsers.DB().Exec(`INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)`, username, username+"@example.invalid", "test-hash"); err != nil {
+	if _, err := primaryUsers.DB().Exec(`INSERT INTO users (username, email, password) VALUES (?, ?, ?)`, username, username+"@example.invalid", "test-hash"); err != nil {
 		t.Fatalf("write users primary row: %v", err)
 	}
 	deadline = time.Now().Add(20 * time.Second)

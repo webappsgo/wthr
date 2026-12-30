@@ -246,12 +246,12 @@ func InjectServerContext(store *database.Store, version string, buildDate ...str
 				privacy = cfg.Server.Privacy
 			}
 			consentMessage := privacy.Consent.Message
-			consentMessageKey := "privacy.consent.message"
+			consentMessageKey := "cookie_consent.message"
+			if privacy.Data.Sold {
+				consentMessageKey = "cookie_consent.message_sold"
+			}
 			if privacy.Data.Sold && privacy.Consent.MessageIfSold != "" {
 				consentMessage = privacy.Consent.MessageIfSold
-				consentMessageKey = "privacy.consent.message_sold"
-			} else if privacy.Data.Sold {
-				consentMessageKey = "privacy.consent.message_sold"
 			}
 			langCode, _ := lang.(string)
 			defaultConsent := config.DefaultPrivacyConfig().Consent
@@ -259,10 +259,10 @@ func InjectServerContext(store *database.Store, version string, buildDate ...str
 			if privacy.Data.Sold {
 				consentMessage = consentText(langCode, consentMessage, consentMessageKey, defaultConsent.MessageIfSold)
 			}
-			consentPolicyText := consentText(langCode, privacy.Consent.Policy.Text, "privacy.consent.policy", defaultConsent.Policy.Text)
-			consentDeclineText := consentText(langCode, privacy.Consent.Buttons.Decline, "privacy.consent.decline", defaultConsent.Buttons.Decline)
-			consentAcceptText := consentText(langCode, privacy.Consent.Buttons.Accept, "privacy.consent.accept", defaultConsent.Buttons.Accept)
-			consentPreferencesText := consentText(langCode, privacy.Consent.PreferencesText, "privacy.consent.preferences", defaultConsent.PreferencesText)
+			consentPolicyText := consentText(langCode, privacy.Consent.Policy.Text, "privacy.title", defaultConsent.Policy.Text)
+			consentDeclineText := consentText(langCode, privacy.Consent.Buttons.Decline, "cookie_consent.decline", defaultConsent.Buttons.Decline)
+			consentAcceptText := consentText(langCode, privacy.Consent.Buttons.Accept, "cookie_consent.accept", defaultConsent.Buttons.Accept)
+			consentPreferencesText := consentText(langCode, privacy.Consent.PreferencesText, "cookie_consent.manage_preferences", defaultConsent.PreferencesText)
 			consentPolicyURL := strings.TrimSpace(privacy.Consent.Policy.URL)
 			if consentPolicyURL == "" {
 				consentPolicyURL = "/server/privacy"

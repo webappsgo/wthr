@@ -3,6 +3,7 @@
 {{if .lang}}{{$lang = .lang}}{{else if .server.Lang}}{{$lang = .server.Lang}}{{end}}
 <head>
     <meta charset="UTF-8">
+    {{if .meta_refresh}}<meta http-equiv="refresh" content="30">{{end}}
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="wthr-boot-error" content="{{t $lang "boot.error"}}">
     <meta name="wthr-offline-title" content="{{t $lang "offline.title"}}">

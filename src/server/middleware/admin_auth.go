@@ -285,7 +285,7 @@ func AdminLoginHandler(store *database.Store) http.HandlerFunc {
 			var lockedUntil sql.NullString
 			var permanentlyLocked bool
 			if err := tx.QueryRowContext(r.Context(), `
-				SELECT id, password_hash, COALESCE(locked_until,lockout_until)
+				SELECT id, password, COALESCE(locked_until,lockout_until)
 				FROM admins
 				WHERE username = ? AND is_active = 1
 			`, username).Scan(&adminID, &passwordHash, &lockedUntil); err != nil {

@@ -20,8 +20,8 @@ func TestDeleteUserAccountRemovesDependentRowsInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, statement := range []string{
-		`INSERT INTO users (id, username, email, password_hash) VALUES (7, 'u', 'u@example.com', 'hash')`,
-		`INSERT INTO admins (id, username, email, password_hash) VALUES (7, 'a', 'a@example.com', 'hash')`,
+		`INSERT INTO users (id, username, email, password) VALUES (7, 'u', 'u@example.com', 'hash')`,
+		`INSERT INTO admins (id, username, email, password) VALUES (7, 'a', 'a@example.com', 'hash')`,
 		`INSERT INTO user_sessions (id, user_id, token_hash, expires_at) VALUES (11, 7, 'session-hash', '2099-01-01')`,
 		`INSERT INTO user_saml_sessions (session_id, provider_name, external_id, name_id) VALUES (11, 'idp', 'ext', 'name')`,
 		`INSERT INTO user_saved_locations (id, user_id, name, latitude, longitude) VALUES (13, 7, 'home', 1, 2)`,
@@ -107,7 +107,7 @@ func TestDeleteAdminRowsRemovesDependentRowsInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, statement := range []string{
-		`INSERT INTO admins (id, username, email, password_hash) VALUES (3, 'admin', 'a@example.com', 'hash')`,
+		`INSERT INTO admins (id, username, email, password) VALUES (3, 'admin', 'a@example.com', 'hash')`,
 		`INSERT INTO email_verifications (user_type, user_id, email, token_hash, token, expires_at) VALUES ('admin', 3, 'a@example.com', 'admin-verify-hash', 'admin-verify', '2099-01-01')`,
 		`INSERT INTO admin_saml_mappings (admin_id, provider_name, external_id) VALUES (3, 'saml', 'ext')`,
 		`INSERT INTO recovery_keys (user_type, user_id, set_id, key_hash, state) VALUES ('admin', 3, 'set', 'recovery', 'active')`,
@@ -163,7 +163,7 @@ func TestSessionDeletesRequireExplicitSAMLChildCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, statement := range []string{
-		`INSERT INTO users (id, username, email, password_hash) VALUES (1, 'u', 'u@example.com', 'hash')`,
+		`INSERT INTO users (id, username, email, password) VALUES (1, 'u', 'u@example.com', 'hash')`,
 		`INSERT INTO user_sessions (id, user_id, token_hash, expires_at) VALUES (2, 1, 'user-hash', '2099-01-01')`,
 		`INSERT INTO user_saml_sessions (session_id, provider_name, external_id, name_id) VALUES (2, 'idp', 'ext', 'name')`,
 	} {

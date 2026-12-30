@@ -12,3 +12,11 @@
   - Location lookup: `GET /api/{api_version}/locations/search`, `GET /api/{api_version}/locations/lookup/zip/{code}`, and `GET /api/{api_version}/locations/lookup/coords`. The docs do not fully specify response schemas and statuses; the search docs also advertise `limit`, which is absent from the catalog.
   - Saved locations: `GET /api/{api_version}/users/locations`, `GET /api/{api_version}/users/locations/{id}`, `POST /api/{api_version}/users/locations`, `PUT /api/{api_version}/users/locations/{id}`, `DELETE /api/{api_version}/users/locations/{id}`, and `PUT /api/{api_version}/users/locations/{id}/alerts`. The docs only sketch list/create/update/delete and do not establish full request/response/status, alert-update, persistence, audit, or per-user ownership contracts. The registered handlers require an authenticated user and select that user's records; verify exact behavior before inventorying.
   - `/api/{api_version}/ssl/status` and `/api/{api_version}/ssl/dns-records` remain listed in `docs/api.md` without response contracts. Other broad API families in the previous TODO wording are template routes and are not part of this project-defined-route inventory; review them separately only if project-specific catalog definitions are identified.
+
+## OIDC callback HEAD parity
+
+- `AI.md` PART 21 → Route Compliance → Mandatory Route Rules requires HEAD on GET callbacks to match the GET status and representation headers without consuming state or changing sessions. `GET /server/auth/oidc/{provider}/callback` exchanges a one-use authorization code at the identity provider before it can determine whether the GET redirects to the home page, 2FA, external username confirmation, or an error. A HEAD request cannot know the GET result without consuming that external code. Preserve no-consumption behavior for HEAD; resolve the conflicting parity requirement by changing the callback contract or the HEAD rule before claiming full parity.
+
+## Configure documentation hosting
+
+- The configured Read the Docs URL `https://webappsgo-wthr.readthedocs.io` returned HTTP 404 during the local docs check. Create/configure the Read the Docs project and webhook, or configure GitHub Pages as described in `AI.md` PART 30. The strict local MkDocs build passes without a hosted docs site.

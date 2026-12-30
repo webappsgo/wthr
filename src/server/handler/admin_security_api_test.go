@@ -124,7 +124,7 @@ func TestLockedAccountListAndUnlockAPI(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO users (username, email, lockout_until) VALUES ('locked-user', 'locked@example.com', ?), ('expired-user', 'expired@example.com', ?)`, future, past); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO admins (username, email, password_hash, lockout_until) VALUES ('locked-admin', 'locked-admin@example.com', 'hash', ?)`, future); err != nil {
+	if _, err := db.Exec(`INSERT INTO admins (username, email, password, lockout_until) VALUES ('locked-admin', 'locked-admin@example.com', 'hash', ?)`, future); err != nil {
 		t.Fatal(err)
 	}
 

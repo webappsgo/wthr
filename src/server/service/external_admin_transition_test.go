@@ -15,7 +15,7 @@ func TestExternalAdminDemotionRevokesAccessAndResolvesUser(t *testing.T) {
 	if _, err := usersStore.DB().Exec(`INSERT INTO server_roles (id,name) VALUES (1,'user')`); err != nil {
 		t.Fatalf("create user role: %v", err)
 	}
-	if _, err := usersStore.DB().Exec(`INSERT INTO admins (id,username,email,password_hash,source,external_id,groups_json) VALUES (7,'weather-admin','admin@example.test','argon-hash','oidc:weather','sub-7','["operators"]')`); err != nil {
+	if _, err := usersStore.DB().Exec(`INSERT INTO admins (id,username,email,password,source,external_id,groups_json) VALUES (7,'weather-admin','admin@example.test','argon-hash','oidc:weather','sub-7','["operators"]')`); err != nil {
 		t.Fatalf("create external admin: %v", err)
 	}
 	if _, err := usersStore.DB().Exec(`INSERT INTO users (id,username,email,source,external_id,role_id) VALUES (11,'weather-user','user@example.test','oidc:weather','sub-7',1)`); err != nil {
@@ -82,7 +82,7 @@ func TestExternalAdminDemotionRevokesAccessAndResolvesUser(t *testing.T) {
 
 func TestExternalAdminDemotionCommitsWithoutRegularUser(t *testing.T) {
 	usersStore, serverStore := newExternalAdminTransitionStores(t)
-	if _, err := usersStore.DB().Exec(`INSERT INTO admins (id,username,email,password_hash,source,external_id,groups_json) VALUES (8,'no-user-admin','admin@example.test','argon-hash','ldap:weather','entry-8','["operators"]')`); err != nil {
+	if _, err := usersStore.DB().Exec(`INSERT INTO admins (id,username,email,password,source,external_id,groups_json) VALUES (8,'no-user-admin','admin@example.test','argon-hash','ldap:weather','entry-8','["operators"]')`); err != nil {
 		t.Fatalf("create external admin: %v", err)
 	}
 	result, err := DemoteExternalAdmin(context.Background(), usersStore, serverStore, "ldap:weather", "entry-8", "weather", "192.0.2.8", "test-agent")
@@ -103,7 +103,7 @@ func TestExternalAdminDemotionDoesNotSelectAmbiguousRegularUser(t *testing.T) {
 	if _, err := usersStore.DB().Exec(`INSERT INTO server_roles (id,name) VALUES (1,'user')`); err != nil {
 		t.Fatalf("create user role: %v", err)
 	}
-	if _, err := usersStore.DB().Exec(`INSERT INTO admins (id,username,email,password_hash,source,external_id,groups_json) VALUES (10,'ambiguous-admin','admin@example.test','hash','oidc:weather','duplicate-sub','[]')`); err != nil {
+	if _, err := usersStore.DB().Exec(`INSERT INTO admins (id,username,email,password,source,external_id,groups_json) VALUES (10,'ambiguous-admin','admin@example.test','hash','oidc:weather','duplicate-sub','[]')`); err != nil {
 		t.Fatalf("create external admin: %v", err)
 	}
 	for _, row := range []struct {
@@ -132,7 +132,7 @@ func TestExternalAdminDemotionDoesNotSelectAmbiguousRegularUser(t *testing.T) {
 
 func TestExternalAdminTransitionHandlesMissingAndAlreadyDisabledAdmins(t *testing.T) {
 	usersStore, serverStore := newExternalAdminTransitionStores(t)
-	if _, err := usersStore.DB().Exec(`INSERT INTO admins (id,username,email,password_hash,source,external_id,is_active,groups_json) VALUES (9,'disabled-admin','disabled@example.test','hash','oidc:weather','sub-9',0,'[]')`); err != nil {
+	if _, err := usersStore.DB().Exec(`INSERT INTO admins (id,username,email,password,source,external_id,is_active,groups_json) VALUES (9,'disabled-admin','disabled@example.test','hash','oidc:weather','sub-9',0,'[]')`); err != nil {
 		t.Fatalf("create disabled external admin: %v", err)
 	}
 	if _, err := serverStore.DB().Exec(`INSERT INTO admin_sessions (id,token_hash,admin_id,ip_address,expires_at) VALUES ('session-9','session-hash-9',9,'127.0.0.1',?)`, time.Now().Add(time.Hour).Unix()); err != nil {

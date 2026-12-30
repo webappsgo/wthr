@@ -48,43 +48,6 @@ func sqliteTableExists(db *sql.DB, name string) (bool, error) {
 	return count > 0, nil
 }
 
-// migrateLegacyClusterState copies rows from the pre-PART-12 table while
-// retaining the source table for rollback and external readers.
-func migrateLegacyClusterState(db *sql.DB) error {
-	exists, err := sqliteTableExists(db, "server_cluster_state")
-	if err != nil || !exists {
-		return err
-	}
-	columns, err := sqliteColumns(db, "server_cluster_state")
-	if err != nil {
-		return err
-	}
-	hasColumn := func(name string) bool {
-		for _, column := range columns {
-			if strings.EqualFold(column, name) {
-				return true
-			}
-		}
-		return false
-	}
-	if !hasColumn("key") || !hasColumn("value") {
-		return fmt.Errorf("legacy server_cluster_state is missing key or value columns")
-	}
-	nodeID, updatedAt := "''", "CURRENT_TIMESTAMP"
-	if hasColumn("node_id") {
-		nodeID = "COALESCE(node_id, '')"
-	}
-	if hasColumn("updated_at") {
-		updatedAt = "COALESCE(updated_at, CURRENT_TIMESTAMP)"
-	}
-	_, err = ExecContext(context.Background(), db, TimeoutMigration,
-		"INSERT OR IGNORE INTO cluster_state (key, node_id, value, updated_at) SELECT key, "+nodeID+", COALESCE(value, 'null'), "+updatedAt+" FROM server_cluster_state")
-	if err != nil {
-		return fmt.Errorf("copy legacy server_cluster_state rows: %w", err)
-	}
-	return nil
-}
-
 // renameLegacyTables renames every legacy table that still exists while its
 // canonical name is free. It runs before the base schema so the schema's
 // CREATE TABLE IF NOT EXISTS finds the renamed table and leaves it alone. It is
@@ -266,7 +229,7 @@ func migrateLegacyAdminTables(serverDB, usersDB *sql.DB) error {
 	}
 
 	if credentialsExist {
-		copied, err := copyLegacyRows(serverDB, usersDB, legacyCredentials, "admins", nil, nil, nil, "password_hash != ''", true)
+		copied, err := copyLegacyRows(serverDB, usersDB, legacyCredentials, "admins", map[string]string{"password_hash": "password"}, nil, nil, "password_hash != ''", true)
 		if err != nil {
 			return err
 		}

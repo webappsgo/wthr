@@ -396,6 +396,37 @@ func TestGenerateOpenAPIOmitsRequestBodyWhenInventoryDeclaresNone(t *testing.T) 
 	}
 }
 
+func TestGenerateOpenAPIDoesNotNestSuccessEnvelopeResponse(t *testing.T) {
+	path := "/api/v1/users/security/sessions"
+	contents, err := marshalOpenAPI([]Route{{
+		Method: "GET", Kind: serverroute.KindAPI, Path: path,
+		OperationID: "getUserSessions", Summary: "List user sessions", Auth: "owner",
+		Response: serverroute.UserSessionsResponse{},
+	}})
+	if err != nil {
+		t.Fatalf("marshalOpenAPI: %v", err)
+	}
+	var document map[string]interface{}
+	if err := json.Unmarshal(contents, &document); err != nil {
+		t.Fatalf("decode generated OpenAPI: %v", err)
+	}
+	paths := document["paths"].(map[string]interface{})
+	operation := paths[path].(map[string]interface{})["get"].(map[string]interface{})
+	responses := operation["responses"].(map[string]interface{})
+	schema := responses["200"].(map[string]interface{})["content"].(map[string]interface{})["application/json"].(map[string]interface{})["schema"].(map[string]interface{})
+	if schema["$ref"] != "#/components/schemas/UserSessionsResponse" {
+		t.Fatalf("success envelope response schema = %#v, want a direct component reference", schema)
+	}
+	components := document["components"].(map[string]interface{})["schemas"].(map[string]interface{})
+	properties := components["UserSessionsResponse"].(map[string]interface{})["properties"].(map[string]interface{})
+	if data := properties["data"].(map[string]interface{}); data["type"] != "array" {
+		t.Fatalf("success envelope data schema = %#v, want an array", data)
+	}
+	if _, exists := properties["pagination"]; !exists {
+		t.Fatal("success envelope schema is missing pagination")
+	}
+}
+
 func TestGenerateOpenAPIUsesGraphQLReadMappingAndResponseSchema(t *testing.T) {
 	schema, err := gqlparser.LoadSchema(&gqlast.Source{Name: "test.graphql", Input: "type Query { itemsId(apiVersion: String!, id: String!, limit: Int): Item! }\ntype Item { id: String! name: String! }"})
 	if err != nil {

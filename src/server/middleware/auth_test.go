@@ -297,7 +297,7 @@ func TestAuthMiddlewareHeadAndOptionsDoNotMutateSessionState(t *testing.T) {
 
 func TestAuthMiddlewareInvalidatesLegacyImpersonationSession(t *testing.T) {
 	usersDB := openAuthTestUsersDB(t)
-	if _, err := usersDB.Exec(`INSERT INTO users (username, email, password_hash, display_name, is_active, is_banned) VALUES (?, ?, ?, ?, 1, 0)`, "legacy-user", "legacy@example.com", "hash", "Legacy User"); err != nil {
+	if _, err := usersDB.Exec(`INSERT INTO users (username, email, password, display_name, enabled, is_banned) VALUES (?, ?, ?, ?, 1, 0)`, "legacy-user", "legacy@example.com", "hash", "Legacy User"); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
 	sessions := &models.SessionModel{Store: storeForDB(usersDB)}

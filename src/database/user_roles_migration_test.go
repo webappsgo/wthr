@@ -26,7 +26,10 @@ func TestMigrateUserRolesStopsWithoutBackfillOnUnknownLegacySlug(t *testing.T) {
 	if err := migrateUserRoles(db, "", false); err != nil {
 		t.Fatalf("seed configured roles: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO users (username,email,password_hash,role,role_id) VALUES ('alice','alice@example.test','hash','reviewer',3),('bob','bob@example.test','hash','missing',3)`); err != nil {
+	if _, err := db.Exec(`ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'user'`); err != nil {
+		t.Fatalf("add legacy role column: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO users (username,email,password,role,role_id) VALUES ('alice','alice@example.test','hash','reviewer',3),('bob','bob@example.test','hash','missing',3)`); err != nil {
 		t.Fatalf("insert legacy role rows: %v", err)
 	}
 	err = migrateUserRoles(db, "", true)

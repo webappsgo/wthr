@@ -72,6 +72,14 @@ func setupWeatherNotificationsTestDB(t *testing.T) (usersDB, serverDB *sql.DB) {
 	if _, err := usersDB.Exec(database.UsersSchema); err != nil {
 		t.Fatalf("apply UsersSchema: %v", err)
 	}
+	if _, err := usersDB.Exec(`
+		INSERT INTO server_roles (id, name, permissions_json, builtin) VALUES
+		(1, 'admin', '["read","write","delete","moderate"]', 1),
+		(2, 'moderator', '["read","write","moderate"]', 1),
+		(3, 'user', '["read"]', 1)
+	`); err != nil {
+		t.Fatalf("seed built-in roles: %v", err)
+	}
 	if _, err := serverDB.Exec(database.ServerSchema); err != nil {
 		t.Fatalf("apply ServerSchema: %v", err)
 	}
@@ -83,14 +91,18 @@ func setupWeatherNotificationsTestDB(t *testing.T) (usersDB, serverDB *sql.DB) {
 // user_saved_locations, user_weather_alert_history,
 // user_notification_channel_preferences and notification_subscriptions all
 // declare FOREIGN KEY (user_id) REFERENCES users(id) in the real
-// UsersSchema, and username/email/password_hash are NOT NULL, so the parent
+// UsersSchema, and username/email/password are NOT NULL, so the parent
 // row must exist and be fully populated before any dependent insert.
 // OR IGNORE keeps it safe to call once per dependent row.
 func seedWeatherUser(t *testing.T, usersDB *sql.DB, id int, role string) {
 	t.Helper()
+	var roleID int64
+	if err := usersDB.QueryRow(`SELECT id FROM server_roles WHERE name = ?`, role).Scan(&roleID); err != nil {
+		t.Fatalf("resolve weather user role %q: %v", role, err)
+	}
 	if _, err := usersDB.Exec(
-		`INSERT OR IGNORE INTO users (id, username, email, password_hash, role) VALUES (?, ?, ?, 'x', ?)`,
-		id, fmt.Sprintf("user%d", id), fmt.Sprintf("user%d@example.com", id), role,
+		`INSERT OR IGNORE INTO users (id, username, email, password, role_id) VALUES (?, ?, ?, 'x', ?)`,
+		id, fmt.Sprintf("user%d", id), fmt.Sprintf("user%d@example.com", id), roleID,
 	); err != nil {
 		t.Fatalf("seed users(%d): %v", id, err)
 	}

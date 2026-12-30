@@ -24,8 +24,8 @@ import (
 	"github.com/webappsgo/wthr/src/server"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
-	"github.com/webappsgo/wthr/src/server/reqctx"
 	serverroute "github.com/webappsgo/wthr/src/server/route"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 // UserSettingsHandler handles user settings pages and API
@@ -180,6 +180,20 @@ func (h *UserSettingsHandler) ShowTokensSettings(w http.ResponseWriter, r *http.
 
 	// Get user's API tokens
 	tokens, _ := h.getUserTokens(user.ID)
+	var deliveredToken string
+	if r.Method == http.MethodGet {
+		if cookie, err := r.Cookie(userTokenDeliveryCookie); err == nil {
+			userID, token, found := strings.Cut(cookie.Value, ":")
+			if found && userID == strconv.FormatInt(user.ID, 10) {
+				deliveredToken = token
+			}
+			clearUserTokenDeliveryCookie(w, r)
+			if deliveredToken != "" {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Referrer-Policy", "no-referrer")
+			}
+		}
+	}
 
 	NegotiateResponse(w, r, "page/user/settings_tokens.tmpl", map[string]interface{}{
 		"title":       Translate(r, "user.settings.api_tokens"),
@@ -187,8 +201,24 @@ func (h *UserSettingsHandler) ShowTokensSettings(w http.ResponseWriter, r *http.
 		"settingsTab": "tokens",
 		"user":        user,
 		"tokens":      tokens,
-		"token":       "",
+		"token":       deliveredToken,
 		"flash":       TakeFlash(w, r),
+	})
+}
+
+const userTokenDeliveryCookie = "wthr_user_token_delivery"
+
+func setUserTokenDeliveryCookie(w http.ResponseWriter, r *http.Request, userID int64, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name: userTokenDeliveryCookie, Value: strconv.FormatInt(userID, 10) + ":" + token, Path: "/users/tokens", MaxAge: 60,
+		HttpOnly: true, Secure: util.TrustedIsHTTPS(r), SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func clearUserTokenDeliveryCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name: userTokenDeliveryCookie, Value: "", Path: "/users/tokens", MaxAge: -1,
+		HttpOnly: true, Secure: util.TrustedIsHTTPS(r), SameSite: http.SameSiteStrictMode,
 	})
 }
 
@@ -447,7 +477,7 @@ func (h *UserSettingsHandler) loadSettings(userID int64) (*UserSettingsResponse,
 	err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect, `
 		SELECT id, email, username, display_name, bio, location, website, timezone,
 		       COALESCE((SELECT name FROM server_roles WHERE id = users.role_id), 'user'), visibility,
-		       is_active, email_verified, created_at, updated_at
+		       enabled, verified, created_at, updated_at
 		FROM users
 		WHERE id = ?
 	`, userID).Scan(
@@ -1121,18 +1151,10 @@ func (h *UserSettingsHandler) RotateToken(w http.ResponseWriter, r *http.Request
 	}
 	logSecurityAudit(r, "token.rotated", strconv.FormatInt(numericID, 10), "")
 	if formSubmit {
+		setUserTokenDeliveryCookie(w, r, user.ID, token)
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		tokens, _ := h.getUserTokens(user.ID)
-		NegotiateResponse(w, r, "page/user/settings_tokens.tmpl", map[string]interface{}{
-			"title":       Translate(r, "user.settings.api_tokens"),
-			"page":        "settings",
-			"settingsTab": "tokens",
-			"user":        user,
-			"tokens":      tokens,
-			"token":       token,
-			"flash":       TakeFlash(w, r),
-		})
+		http.Redirect(w, r, "/users/tokens", http.StatusSeeOther)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -1292,35 +1314,53 @@ func (h *UserSettingsHandler) ListSessions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Determine the hash of the current request's session so we can mark it.
-	// The middleware stores the Session struct under SessionContextKey ("session").
-	// Session.ID is the raw bearer token; we hash it to compare against stored hashes.
+	// A Bearer API token is not a browser session and never marks a session current.
 	var currentTokenHash string
-	if sessionVal, ok := reqctx.GetValue(r.Context(), middleware.SessionContextKey); ok {
-		if sess, ok := sessionVal.(*models.Session); ok && sess != nil {
-			h := sha256.Sum256([]byte(sess.ID))
-			currentTokenHash = hex.EncodeToString(h[:])
-		}
+	if sess, ok := middleware.GetCurrentSession(r); ok && sess != nil {
+		hash := sha256.Sum256([]byte(sess.ID))
+		currentTokenHash = hex.EncodeToString(hash[:])
 	}
 
 	items := make([]serverroute.UserSessionItem, 0, len(sessions))
 	for _, s := range sessions {
 		item := serverroute.UserSessionItem{
-			ID:         s.ID,
-			IPAddress:  s.IPAddress,
+			SessionID:  strconv.FormatInt(s.ID, 10),
+			IP:         s.IPAddress,
 			UserAgent:  s.UserAgent,
-			CreatedAt:  s.CreatedAt,
-			ExpiresAt:  s.ExpiresAt,
-			LastUsedAt: s.LastUsedAt,
+			Source:     s.Source,
+			CreatedAt:  s.CreatedAt.UTC(),
+			LastSeenAt: s.LastUsedAt.UTC(),
 		}
-		// s.SessionID holds the stored token_hash; compare with the hash of the current token.
-		if currentTokenHash != "" {
-			item.IsCurrent = s.SessionID == currentTokenHash
-		}
+		item.Current = currentTokenHash != "" && s.SessionID == currentTokenHash
 		items = append(items, item)
 	}
-
-	writeJSON(w, http.StatusOK, serverroute.UserSessionsResponse{Sessions: items})
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit < 1 {
+		limit = 250
+	} else if limit > 250 {
+		limit = 250
+	}
+	total := len(items)
+	start := total
+	if page == 1 {
+		start = 0
+	} else if page-1 <= total/limit {
+		start = (page - 1) * limit
+	}
+	if start >= total {
+		items = []serverroute.UserSessionItem{}
+	} else {
+		end := start + limit
+		if end > total {
+			end = total
+		}
+		items = items[start:end]
+	}
+	RespondPaginated(w, r, items, page, limit, total)
 }
 
 // RevokeSession deletes a specific session by its integer row ID.

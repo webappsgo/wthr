@@ -115,6 +115,10 @@ func CSRFProtection(cfg CSRFConfig) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
+			if r.Method == http.MethodHead {
+				next.ServeHTTP(w, r)
+				return
+			}
 
 			// AI.md requirements: the token is regenerated on login, logout and privilege change, so a
 			// response that sets or clears a session cookie also issues a fresh token

@@ -118,7 +118,7 @@ func TestAdminEmailProfileUpdateAPIAndForm(t *testing.T) {
 			Status  string `json:"status"`
 			Profile struct {
 				Username       string `json:"username"`
-				PasswordHash   string `json:"password_hash"`
+				PasswordHash   string `json:"password"`
 				APITokenPrefix string `json:"api_token_prefix"`
 			} `json:"profile"`
 		} `json:"data"`

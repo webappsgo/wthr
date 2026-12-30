@@ -748,11 +748,19 @@ func remoteDatabaseHasApplicationData(serverDB *sql.DB, otherUsersDB ...*sql.DB)
 	if serverDB == nil || usersDB == nil {
 		return false, fmt.Errorf("remote database is unavailable")
 	}
-	for _, source := range []struct {
+	sources := []struct {
 		prefix string
 		schema string
 		db     *sql.DB
-	}{{"srv_", ServerSchema, serverDB}, {"usr_", UsersSchema, usersDB}} {
+	}{{"srv_", ServerSchema, serverDB}, {"usr_", UsersSchema, usersDB}}
+	if RemoteDatabaseDialect(serverDB) != "libsql" {
+		sources = append(sources, struct {
+			prefix string
+			schema string
+			db     *sql.DB
+		}{"srv_", ClusterSchema, serverDB})
+	}
+	for _, source := range sources {
 		for _, match := range regexp.MustCompile(`(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindAllStringSubmatch(source.schema, -1) {
 			var count int64
 			table := source.prefix + match[1]
@@ -954,10 +962,6 @@ func initServerDB(path string) (*Store, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to migrate scheduler schema: %w", err)
 	}
-	if err := migrateLegacyClusterState(db); err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("failed to carry legacy cluster state forward: %w", err)
-	}
 	if err := migrateRateLimitSchema(db); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to migrate rate-limit schema: %w", err)
@@ -1045,6 +1049,10 @@ func initUsersDB(path string) (*Store, error) {
 	if err := applySchemaUpdatesBeforeIndexes(db, usersSchemaUpdates); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("failed to apply users schema updates: %w", err)
+	}
+	if err := migrateCanonicalAccountColumns(db, "sqlite", ""); err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("failed to migrate canonical account columns: %w", err)
 	}
 	if err := migrateLegacyInvites(db); err != nil {
 		_ = store.Close()

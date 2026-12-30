@@ -13,7 +13,7 @@ import (
 
 func TestShowServerAdminsPageRendersOnlyCurrentAdmin(t *testing.T) {
 	_, _, usersDB := newAdminTestHandler(t)
-	result, err := usersDB.Exec(`INSERT INTO admins (username, email, password_hash, is_super_admin) VALUES ('alice', 'alice@example.test', 'hash', 1)`)
+	result, err := usersDB.Exec(`INSERT INTO admins (username, email, password, is_super_admin) VALUES ('alice', 'alice@example.test', 'hash', 1)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestShowServerAdminsPageRendersOnlyCurrentAdmin(t *testing.T) {
 
 func TestRenderServerAdminInviteResultReturnsOneTimeURLWithoutCache(t *testing.T) {
 	_, _, usersDB := newAdminTestHandler(t)
-	result, err := usersDB.Exec(`INSERT INTO admins (username, email, password_hash, is_super_admin) VALUES ('alice', 'alice@example.test', 'hash', 1)`)
+	result, err := usersDB.Exec(`INSERT INTO admins (username, email, password, is_super_admin) VALUES ('alice', 'alice@example.test', 'hash', 1)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestRenderServerAdminInviteResultReturnsOneTimeURLWithoutCache(t *testing.T
 
 func TestRenderServerAdminsFormErrorPreservesStatusAndHidesInviteSecret(t *testing.T) {
 	_, _, usersDB := newAdminTestHandler(t)
-	result, err := usersDB.Exec(`INSERT INTO admins (username, email, password_hash, is_super_admin) VALUES ('alice', 'alice@example.test', 'hash', 1)`)
+	result, err := usersDB.Exec(`INSERT INTO admins (username, email, password, is_super_admin) VALUES ('alice', 'alice@example.test', 'hash', 1)`)
 	if err != nil {
 		t.Fatal(err)
 	}

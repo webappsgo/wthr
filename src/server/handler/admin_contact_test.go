@@ -19,7 +19,7 @@ func TestSaveAdminContactNotificationsStoresAndRemovesWebhookSecrets(t *testing.
 	config.SetGlobalConfig(cfg)
 
 	post := func(values url.Values) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/server/administration/notify", strings.NewReader(values.Encode()))
+		req := httptest.NewRequest(http.MethodPost, "/server/administration/contact", strings.NewReader(values.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec := httptest.NewRecorder()
 		SaveAdminContactNotifications(rec, req)
@@ -50,6 +50,61 @@ func TestSaveAdminContactNotificationsStoresAndRemovesWebhookSecrets(t *testing.
 	}
 }
 
+func TestAdminContactAPIReadsOnlyCanonicalSettingsAndPatchesDPO(t *testing.T) {
+	withTestGlobalConfig(t)
+	cfg := config.DefaultAppConfig()
+	cfg.Server.Contact.General.Email = "general@example.test"
+	cfg.Server.Contact.DPO = config.ContactDPOConfig{Name: "Privacy Lead", Email: "privacy@example.test"}
+	cfg.Server.Contact.General.Webhooks = map[string]string{"generic": "https://hooks.example.test/contact?token=hidden"}
+	config.SetGlobalConfig(cfg)
+	if err := config.WriteSecret("contact.general.webhooks_generic_secret", "signing-secret-value"); err != nil {
+		t.Fatal(err)
+	}
+
+	get := httptest.NewRecorder()
+	GetAdminContactSettings(get, httptest.NewRequest(http.MethodGet, "/api/v1/server/administration/contact", nil))
+	if get.Code != http.StatusOK || !strings.Contains(get.Body.String(), "contact.general.email") || !strings.Contains(get.Body.String(), "privacy@example.test") {
+		t.Fatalf("GET contact response = %d %s", get.Code, get.Body.String())
+	}
+	if strings.Contains(get.Body.String(), "signing-secret-value") {
+		t.Fatal("GET contact exposed a webhook signing secret")
+	}
+
+	patch := httptest.NewRequest(http.MethodPatch, "/api/v1/server/administration/contact", strings.NewReader(`{"contact.dpo.name":"Privacy Officer","contact.dpo.email":"dpo@example.test"}`))
+	patch.Header.Set("Content-Type", "application/json")
+	updated := httptest.NewRecorder()
+	PatchAdminContactSettings(updated, patch)
+	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), "dpo@example.test") {
+		t.Fatalf("PATCH contact response = %d %s", updated.Code, updated.Body.String())
+	}
+	if got := config.GetGlobalConfig().Server.Contact.DPO.Name; got != "Privacy Officer" {
+		t.Fatalf("saved DPO name = %q", got)
+	}
+}
+
+func TestPatchAdminContactSettingsRejectsUnknownKeys(t *testing.T) {
+	withTestGlobalConfig(t)
+	config.SetGlobalConfig(config.DefaultAppConfig())
+	request := httptest.NewRequest(http.MethodPatch, "/api/v1/server/administration/contact", strings.NewReader(`{"contact.alias.email":"x@example.test"}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	PatchAdminContactSettings(response, request)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown contact key status = %d, want 422: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestTestAdminContactWebhooksAPIRejectsInvalidRole(t *testing.T) {
+	withTestGlobalConfig(t)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/server/administration/contact/test", strings.NewReader(`{"role":"unknown"}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	TestAdminContactWebhooksAPI(response, request)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid role status = %d, want 422: %s", response.Code, response.Body.String())
+	}
+}
+
 func TestShowAdminContactNotificationsDoesNotExposeSigningSecrets(t *testing.T) {
 	withTestGlobalConfig(t)
 	config.SetGlobalConfig(config.DefaultAppConfig())
@@ -69,7 +124,7 @@ func TestShowAdminContactNotificationsDoesNotExposeSigningSecrets(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodGet, "/server/administration/notify", nil)
+	req := httptest.NewRequest(http.MethodGet, "/server/administration/contact", nil)
 	rec := httptest.NewRecorder()
 	ShowAdminContactNotifications(rec, req)
 	if rec.Code != http.StatusOK {
@@ -93,7 +148,7 @@ func TestAdminContactWebhooksHandlesMissingConfigurationAndRole(t *testing.T) {
 	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
 	config.SetGlobalConfig(nil)
 	for _, role := range []string{"unknown", "general"} {
-		req := httptest.NewRequest(http.MethodPost, "/server/administration/notify/test", strings.NewReader("role="+role))
+		req := httptest.NewRequest(http.MethodPost, "/server/administration/contact/test", strings.NewReader("role="+role))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		rec := httptest.NewRecorder()
 		TestAdminContactWebhooks(rec, req)
@@ -102,7 +157,7 @@ func TestAdminContactWebhooksHandlesMissingConfigurationAndRole(t *testing.T) {
 		}
 	}
 	config.SetGlobalConfig(config.DefaultAppConfig())
-	req := httptest.NewRequest(http.MethodPost, "/server/administration/notify/test", strings.NewReader("role=general"))
+	req := httptest.NewRequest(http.MethodPost, "/server/administration/contact/test", strings.NewReader("role=general"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	TestAdminContactWebhooks(rec, req)

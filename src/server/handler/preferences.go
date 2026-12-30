@@ -431,7 +431,9 @@ func applyGuestPreferences(w http.ResponseWriter, r *http.Request, values url.Va
 		}
 		if name == "lang" {
 			if value == "" {
-				http.SetCookie(w, &http.Cookie{Name: "lang", Value: "", Path: "/", MaxAge: -1, Secure: util.TrustedIsHTTPS(r), SameSite: http.SameSiteLaxMode})
+				if r.Method != http.MethodHead {
+					http.SetCookie(w, &http.Cookie{Name: "lang", Value: "", Path: "/", MaxAge: -1, Secure: util.TrustedIsHTTPS(r), SameSite: http.SameSiteLaxMode})
+				}
 				state.Lang = "en"
 				if lang, ok := reqctx.GetValue(r.Context(), "lang"); ok {
 					if value, ok := lang.(string); ok && value != "" {
@@ -555,6 +557,9 @@ func canonicalPreferenceLanguage(value string) (string, bool) {
 }
 
 func setGuestPreferenceCookie(w http.ResponseWriter, r *http.Request, name, value string) {
+	if r.Method == http.MethodHead {
+		return
+	}
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: 31536000, Secure: util.TrustedIsHTTPS(r), HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }
 

@@ -218,11 +218,19 @@ func enabledComplianceStandards(cfg *config.AppConfig, standard string) []model.
 func marshalComplianceReportSnapshot(id string, generated time.Time, standards []model.ComplianceStandardStatus) ([]byte, error) {
 	scores := map[string]*int{}
 	findings := []model.ComplianceFinding{}
+	controls := []serverroute.ComplianceReportControl{}
 	for _, standard := range standards {
 		scores[standard.Standard] = standard.Score
 		findings = append(findings, standard.Findings...)
+		for _, control := range standard.Controls {
+			switch control.Status {
+			case "pass", "partial", "fail":
+				controls = append(controls, serverroute.ComplianceReportControl{ControlID: control.ID, Standard: standard.Standard, Status: control.Status})
+			}
+		}
 	}
-	return json.Marshal(serverroute.ComplianceReportSnapshot{ID: id, GeneratedAt: generated.UTC(), Standards: standards, Scores: scores, Findings: findings})
+	sort.Slice(controls, func(i, j int) bool { return controls[i].ControlID < controls[j].ControlID })
+	return json.Marshal(serverroute.ComplianceReportSnapshot{ID: id, GeneratedAt: generated.UTC(), Controls: controls, Standards: standards, Scores: scores, Findings: findings})
 }
 
 // ProcessComplianceReports evaluates queued requests and commits each immutable

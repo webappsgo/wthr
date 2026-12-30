@@ -266,7 +266,7 @@ func TestUserPasskeyModel_LegacyIntegerIDsUseStablePublicUUID(t *testing.T) {
 		_ = legacyStore.Close()
 		t.Fatalf("seed user role: %v", err)
 	}
-	if _, err := legacyStore.DB().Exec(`INSERT INTO users (id, username, email, password_hash) VALUES (7, 'legacy-pk-user', 'legacy-pk-user@example.com', 'hash')`); err != nil {
+	if _, err := legacyStore.DB().Exec(`INSERT INTO users (id, username, email, password) VALUES (7, 'legacy-pk-user', 'legacy-pk-user@example.com', 'hash')`); err != nil {
 		_ = legacyStore.Close()
 		t.Fatalf("seed user: %v", err)
 	}

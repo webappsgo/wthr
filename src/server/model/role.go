@@ -331,7 +331,7 @@ func (m *RoleModel) Delete(id, replacementID int64) error {
 		} else if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE users SET role_id = ?, role = ?, updated_at = ? WHERE role_id = ?`, replacementID, replacementName, time.Now().UTC(), id); err != nil {
+		if _, err := tx.Exec(`UPDATE users SET role_id = ?, updated_at = ? WHERE role_id = ?`, replacementID, time.Now().UTC(), id); err != nil {
 			return err
 		}
 		result, err := tx.Exec(`DELETE FROM server_roles WHERE id = ? AND builtin = 0`, id)

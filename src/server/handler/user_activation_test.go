@@ -26,7 +26,7 @@ func TestUserActivationPagesAndAPI(t *testing.T) {
 	seedPending := func(username string) string {
 		t.Helper()
 		userID := seedAuthUser(t, api.DB, username, username+"@example.test", "initial-password")
-		if _, err := api.DB.Exec(`UPDATE users SET account_status='pending_activation', email_verified=0 WHERE id=?`, userID); err != nil {
+		if _, err := api.DB.Exec(`UPDATE users SET password=NULL, account_status='pending_activation', verified=0 WHERE id=?`, userID); err != nil {
 			t.Fatalf("mark user pending activation: %v", err)
 		}
 		token, err := (&models.UserActivationModel{Store: api.DB}).CreateActivation(userID)
@@ -74,7 +74,7 @@ func TestUserActivationPagesAndAPI(t *testing.T) {
 		t.Fatalf("activation completion status=%d body=%s", completeResponse.Code, completeResponse.Body.String())
 	}
 	var verified bool
-	if err := api.DB.QueryRow(`SELECT email_verified FROM users WHERE username = ?`, "activation-api").Scan(&verified); err != nil || verified {
+	if err := api.DB.QueryRow(`SELECT verified FROM users WHERE username = ?`, "activation-api").Scan(&verified); err != nil || verified {
 		t.Fatalf("API activation changed email verification state: verified=%v err=%v", verified, err)
 	}
 	replayRequest := withAuthAPIURLParam(httptest.NewRequest(http.MethodPost, "/api/v1/server/auth/activate/token", strings.NewReader(`{"password":"new-password-123"}`)), "token", apiToken)
@@ -87,7 +87,7 @@ func TestUserActivationPagesAndAPI(t *testing.T) {
 	}
 
 	formToken := seedPending("activation-form")
-	if _, err := api.DB.Exec(`UPDATE users SET email_verified=1 WHERE username=?`, "activation-form"); err != nil {
+	if _, err := api.DB.Exec(`UPDATE users SET verified=1 WHERE username=?`, "activation-form"); err != nil {
 		t.Fatalf("set pre-existing email verification state: %v", err)
 	}
 	formRequest := withAuthAPIURLParam(httptest.NewRequest(http.MethodPost, "/server/auth/activate/token", strings.NewReader(url.Values{"password": {"new-password-123"}, "confirm_password": {"new-password-123"}}.Encode())), "token", formToken)
@@ -97,7 +97,7 @@ func TestUserActivationPagesAndAPI(t *testing.T) {
 	if formResponse.Code != http.StatusSeeOther || formResponse.Header().Get("Location") != "/server/auth/login" {
 		t.Fatalf("form activation status=%d location=%q", formResponse.Code, formResponse.Header().Get("Location"))
 	}
-	if err := api.DB.QueryRow(`SELECT email_verified FROM users WHERE username = ?`, "activation-form").Scan(&verified); err != nil || !verified {
+	if err := api.DB.QueryRow(`SELECT verified FROM users WHERE username = ?`, "activation-form").Scan(&verified); err != nil || !verified {
 		t.Fatalf("web activation changed pre-existing email verification state: verified=%v err=%v", verified, err)
 	}
 

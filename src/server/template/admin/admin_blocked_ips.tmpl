@@ -79,6 +79,11 @@
   {{if .History}}
   <section class="section-card" aria-labelledby="blocked-ips-history-heading">
     <h2 id="blocked-ips-history-heading">{{t $lang "admin.firewall.history_heading"}}</h2>
+    <form method="post" action="{{path (printf "%s/security/blocked-ips/expired/delete" $ap)}}">
+      <input type="hidden" name="csrf_token" value="{{.csrf_token}}">
+      <label><input type="checkbox" name="confirm" value="true" required> {{t $lang "admin.firewall.purge_expired_confirm"}}</label>
+      <button class="btn btn-danger" type="submit">{{t $lang "admin.firewall.purge_expired"}}</button>
+    </form>
     <div class="table-wrapper"><table>
       <thead><tr><th scope="col">{{t $lang "admin.firewall.cidr_label"}}</th><th scope="col">{{t $lang "admin.firewall.block_type_label"}}</th><th scope="col">{{t $lang "admin.firewall.block_reason_label"}}</th><th scope="col">{{t $lang "admin.firewall.blocked_at_label"}}</th><th scope="col">{{t $lang "admin.firewall.offense_count_label"}}</th><th scope="col">{{t $lang "admin.firewall.expires_label"}}</th></tr></thead>
       <tbody>{{range .History}}<tr><td><a href="{{path (printf "%s/security/blocked-ips/%s" $ap .Path)}}">{{if .Block.IP}}{{.Block.IP}}{{else}}{{.Block.CIDR}}{{end}}</a></td><td>{{.Block.Type}}</td><td>{{.Block.Reason}}</td><td><time datetime="{{.Block.BlockedAt}}">{{formatTimestamp .Block.BlockedAt "datetime-zone"}}</time></td><td>{{formatCount .Block.OffenseCount $lang}}</td><td>{{if .Block.ExpiresAt}}<time datetime="{{.Block.ExpiresAt}}">{{formatTimestamp .Block.ExpiresAt "datetime-zone"}}</time>{{else}}—{{end}}</td></tr>{{end}}</tbody>

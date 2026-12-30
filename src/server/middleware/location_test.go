@@ -53,6 +53,24 @@ func TestSaveLocationCookiesSkipsGPCRequest(t *testing.T) {
 	}
 }
 
+func TestLocationCookieHelpersDoNotMutateOnHead(t *testing.T) {
+	for _, operation := range []struct {
+		name string
+		call func(http.ResponseWriter, *http.Request)
+	}{
+		{name: "save", call: func(w http.ResponseWriter, r *http.Request) { SaveLocationCookies(w, r, 51.5074, -0.1278, "London") }},
+		{name: "clear", call: ClearLocationCookies},
+	} {
+		t.Run(operation.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			operation.call(w, httptest.NewRequest(http.MethodHead, "/location", nil))
+			if cookies := w.Result().Cookies(); len(cookies) != 0 {
+				t.Fatalf("HEAD changed location cookies: %+v", cookies)
+			}
+		})
+	}
+}
+
 func TestSaveLocationCookiesRejectsInvalidCoordinates(t *testing.T) {
 	tests := []struct {
 		name      string

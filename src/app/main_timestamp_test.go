@@ -75,7 +75,7 @@ func insertVerificationUser(t *testing.T, db *sql.DB) int64 {
 	t.Helper()
 
 	result, err := db.Exec(`
-		INSERT INTO users (username, email, password_hash)
+		INSERT INTO users (username, email, password)
 		VALUES (?, ?, ?)
 	`, "verifyuser", "verify@example.com", "argon2id$placeholder")
 	if err != nil {
@@ -198,7 +198,7 @@ func insertPreferencesAdmin(t *testing.T, db *sql.DB) int64 {
 	t.Helper()
 
 	result, err := db.Exec(`
-		INSERT INTO admins (username, email, password_hash, is_super_admin, is_active)
+		INSERT INTO admins (username, email, password, is_super_admin, is_active)
 		VALUES (?, ?, ?, 1, 1)
 	`, "prefsadmin", "prefsadmin@example.com", "argon2id$placeholder")
 	if err != nil {

@@ -80,7 +80,7 @@ func setModelGlobalDualDB(t *testing.T, serverDB, usersDB *sql.DB) {
 func insertTestUser(t *testing.T, db *sql.DB, username, email string) int64 {
 	t.Helper()
 	res, err := db.Exec(`
-		INSERT INTO users (username, email, password_hash)
+		INSERT INTO users (username, email, password)
 		VALUES (?, ?, 'x')
 	`, username, email)
 	if err != nil {

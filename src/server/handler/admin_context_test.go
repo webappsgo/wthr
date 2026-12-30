@@ -74,7 +74,7 @@ func TestAdminBreadcrumbDataUsesSidebarGroupTranslations(t *testing.T) {
 		key  string
 	}{
 		{path: "/server/backoffice/notifications/channels", key: "admin.nav.server"},
-		{path: "/server/backoffice/notify", key: "admin.nav.server"},
+		{path: "/server/backoffice/contact", key: "admin.nav.server"},
 		{path: "/server/backoffice/pages/help", key: "admin.nav.help"},
 		{path: "/server/backoffice/settings", key: "admin.nav.server"},
 		{path: "/server/backoffice/network/i2p", key: "admin.nav.network"},

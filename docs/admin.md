@@ -426,8 +426,9 @@ View and manage server logs, formats, exports, and generated Fail2ban text.
 - **Error Logs** - Error-only logs
 
 **Features:**
-- Refresh the current log view manually; the refresh keeps the selected file and
-  filters and does not poll automatically.
+- Enable the page's 30-second auto-refresh or turn it off with a link. It keeps
+  the selected file and filters and reloads the newest first page without
+  JavaScript or API polling.
 - Real-time log streaming
 - Filter by log level (debug, info, warn, error)
 - Search logs by keyword
@@ -588,8 +589,8 @@ Manage admin panel notifications.
 Each notification uses an external ID of `notif_` followed by a ULID. Browser actions
 and WebSocket frames use that same ID; database compatibility keys are never exposed.
 
-The **Notify** page (`/server/{admin_path}/notify`) configures Admin, Security, Abuse,
-and General contact email and webhook transports. Its test action sends a sample through
+The **Contact** page (`/server/{admin_path}/contact`) configures Admin, Security, Abuse,
+and General contact email and webhook transports, plus the DPO name and email. Its test action sends a sample through
 the configured transports. Every webhook request carries an HMAC signature, timestamp,
 UUID v7 delivery ID, event type, and project User-Agent. If delivery fails, it retries at
 1 minute, 5 minutes, 15 minutes, 1 hour, 6 hours, and 24 hours using the same delivery

@@ -244,7 +244,7 @@ func TestInitDualDB_UpgradesLegacyLayout(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ddb.Close() })
 
-	if got := countRows(t, ddb, "users", "SELECT COUNT(*) FROM admins WHERE id = 7 AND username = 'legacyroot' AND password_hash = 'argon-hash'"); got != 1 {
+	if got := countRows(t, ddb, "users", "SELECT COUNT(*) FROM admins WHERE id = 7 AND username = 'legacyroot' AND password = 'argon-hash'"); got != 1 {
 		t.Errorf("admin legacyroot rows in users.db admins = %d, want 1 (same id, hashes intact)", got)
 	}
 	if got := countRows(t, ddb, "server", "SELECT COUNT(*) FROM admin_sessions WHERE admin_id = 7 AND token_hash = 'hash-1'"); got != 1 {

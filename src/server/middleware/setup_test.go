@@ -82,7 +82,7 @@ func seedSetupAdmin(t *testing.T, db *sql.DB) {
 	// Bound through dbtime rather than left to CURRENT_TIMESTAMP so the fixture
 	// uses the same writer convention as production code.
 	if _, err := db.Exec(`
-		INSERT INTO admins (username, email, password_hash, is_super_admin, is_active, created_at)
+		INSERT INTO admins (username, email, password, is_super_admin, is_active, created_at)
 		VALUES (?, ?, ?, 1, 1, ?)
 	`, "root", "root@example.com", "x", dbtime.FormatSQLTimestamp(time.Now())); err != nil {
 		t.Fatalf("seed admin credential: %v", err)

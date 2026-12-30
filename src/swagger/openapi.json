@@ -4092,48 +4092,78 @@
           "created_at": {
             "$ref": "#/components/schemas/Time"
           },
-          "expires_at": {
-            "$ref": "#/components/schemas/Time"
-          },
-          "id": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "ip_address": {
-            "type": "string"
-          },
-          "is_current": {
+          "current": {
             "type": "boolean"
           },
-          "last_used_at": {
+          "ip": {
+            "type": "string"
+          },
+          "last_seen_at": {
             "$ref": "#/components/schemas/Time"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
           },
           "user_agent": {
             "type": "string"
           }
         },
         "required": [
-          "id",
-          "ip_address",
-          "user_agent",
+          "session_id",
           "created_at",
-          "expires_at",
-          "last_used_at",
-          "is_current"
+          "last_seen_at",
+          "ip",
+          "user_agent",
+          "source",
+          "current"
+        ],
+        "type": "object"
+      },
+      "UserSessionsPagination": {
+        "properties": {
+          "limit": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "pages": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "page",
+          "limit",
+          "total",
+          "pages"
         ],
         "type": "object"
       },
       "UserSessionsResponse": {
         "properties": {
-          "sessions": {
+          "data": {
             "items": {
               "$ref": "#/components/schemas/UserSessionItem"
             },
             "type": "array"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "pagination": {
+            "$ref": "#/components/schemas/UserSessionsPagination"
           }
         },
         "required": [
-          "sessions"
+          "ok",
+          "data",
+          "pagination"
         ],
         "type": "object"
       },
@@ -5954,22 +5984,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/OIDCLoginExchangeResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/OIDCLoginExchangeResponse"
                 }
               }
             },
@@ -10011,22 +10026,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/SetupStatusResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/SetupStatusResponse"
                 }
               }
             },
@@ -10108,22 +10108,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/SetupAccountResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/SetupAccountResponse"
                 }
               }
             },
@@ -10195,22 +10180,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/SetupCompleteResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/SetupCompleteResponse"
                 }
               }
             },
@@ -10292,22 +10262,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/SetupStepResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/SetupStepResponse"
                 }
               }
             },
@@ -10486,22 +10441,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/SetupSecurityResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/SetupSecurityResponse"
                 }
               }
             },
@@ -10583,22 +10523,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/SetupStepResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/SetupStepResponse"
                 }
               }
             },
@@ -10670,22 +10595,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/SetupTokenResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/SetupTokenResponse"
                 }
               }
             },
@@ -10767,22 +10677,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/SetupTOTPRecoveryAckResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/SetupTOTPRecoveryAckResponse"
                 }
               }
             },
@@ -10854,22 +10749,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/SetupTOTPSetupResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/SetupTOTPSetupResponse"
                 }
               }
             },
@@ -10951,22 +10831,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/SetupTOTPVerifyResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/SetupTOTPVerifyResponse"
                 }
               }
             },
@@ -11038,22 +10903,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/SetupVerifyResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/SetupVerifyResponse"
                 }
               }
             },
@@ -14159,7 +14009,7 @@
     },
     "/api/{api_version}/users/security/sessions": {
       "get": {
-        "description": "List the caller’s active sessions only",
+        "description": "List the caller's active sessions with pagination",
         "operationId": "getUsersSecuritySessions",
         "parameters": [
           {
@@ -14169,6 +14019,29 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Page number (default 1)",
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Page size (default 250, maximum 250)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 250,
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -14176,22 +14049,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/UserSessionsResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/UserSessionsResponse"
                 }
               }
             },
@@ -14233,7 +14091,7 @@
             "BearerAuth": []
           }
         ],
-        "summary": "List the caller’s active sessions only",
+        "summary": "List the caller's active sessions with pagination",
         "x-mounted-when": "users.enabled"
       }
     },
@@ -15283,22 +15141,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/TokenRotatedResponse"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "data"
-                  ],
-                  "type": "object"
+                  "$ref": "#/components/schemas/TokenRotatedResponse"
                 }
               }
             },

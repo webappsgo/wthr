@@ -130,6 +130,28 @@ func modelSchema(model any, components map[string]interface{}) map[string]interf
 	return reflectModelSchema(reflect.TypeOf(model), components, make(map[reflect.Type]bool))
 }
 
+func isSuccessEnvelopeModel(model any) bool {
+	typ := reflect.TypeOf(model)
+	for typ != nil && typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if typ == nil || typ.Kind() != reflect.Struct {
+		return false
+	}
+	hasOK := false
+	hasData := false
+	for index := 0; index < typ.NumField(); index++ {
+		field := typ.Field(index)
+		if field.PkgPath != "" {
+			continue
+		}
+		name := strings.Split(field.Tag.Get("json"), ",")[0]
+		hasOK = hasOK || name == "ok" && field.Type.Kind() == reflect.Bool
+		hasData = hasData || name == "data"
+	}
+	return hasOK && hasData
+}
+
 func isBareResponseRoute(path string) bool {
 	if path == "/api/{api_version}/server/healthz" || path == "/api/healthz" || path == "/api/{api_version}/server/healthz.txt" {
 		return true
@@ -383,7 +405,7 @@ func marshalOpenAPIWithMetadata(routes []Route, graphSchema *gqlast.Schema, inve
 					mediaType = "text/plain"
 					delete(content, "application/json")
 				}
-				if isBareResponseRoute(route.Path) || strings.HasSuffix(route.Path, ".txt") {
+				if isBareResponseRoute(route.Path) || isSuccessEnvelopeModel(route.Response) || strings.HasSuffix(route.Path, ".txt") {
 					schema := modelSchema(route.Response, components)
 					if strings.HasSuffix(route.Path, ".txt") {
 						schema = map[string]interface{}{"type": "string"}

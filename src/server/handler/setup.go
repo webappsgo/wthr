@@ -477,7 +477,7 @@ func (h *SetupHandler) CreateAdmin(w http.ResponseWriter, r *http.Request) {
 	var adminID int64
 	err = database.WithTransaction(context.Background(), database.GetUsersStore(), func(tx *sql.Tx) error {
 		result, err := tx.Exec(`
-			INSERT INTO admins (username, email, email_verified, password_hash, password_changed_at, is_super_admin, is_active, created_at, updated_at)
+			INSERT INTO admins (username, email, email_verified, password, password_changed_at, is_super_admin, is_active, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?)
 		`, username, email, emailVerified, hashedPassword, createdAt, createdAt, createdAt)
 		if err != nil {

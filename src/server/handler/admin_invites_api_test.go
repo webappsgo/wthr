@@ -33,7 +33,7 @@ func TestAdminInvitesAPIListsAndRevokesOnlyCallerInvites(t *testing.T) {
 		username string
 		email    string
 	}{{1, "owner", "owner@example.test"}, {2, "other", "other@example.test"}} {
-		if _, err := store.DB().Exec(`INSERT INTO admins (id,username,email,password_hash) VALUES (?,?,?,?)`, admin.id, admin.username, admin.email, "hash"); err != nil {
+		if _, err := store.DB().Exec(`INSERT INTO admins (id,username,email,password) VALUES (?,?,?,?)`, admin.id, admin.username, admin.email, "hash"); err != nil {
 			t.Fatal(err)
 		}
 	}

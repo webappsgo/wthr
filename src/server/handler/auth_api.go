@@ -893,9 +893,10 @@ func VerifyAndConsumeUserEmailVerification(db *database.Store, token string, now
 		}
 		switch verification.Purpose {
 		case "account":
-			update = `UPDATE ` + ownerTable + ` SET email = ?, email_verified = 1, updated_at = ? WHERE id = ?`
 			if verification.UserType == "user" {
-				update = `UPDATE users SET email = ?, email_verified = 1, account_status = 'active', updated_at = ? WHERE id = ?`
+				update = `UPDATE users SET email = ?, verified = 1, account_status = 'active', updated_at = ? WHERE id = ?`
+			} else {
+				update = `UPDATE admins SET email = ?, email_verified = 1, updated_at = ? WHERE id = ?`
 			}
 		case "notification":
 			update = `UPDATE ` + ownerTable + ` SET notification_email = ?, notification_email_verified = 1, updated_at = ? WHERE id = ?`
@@ -964,7 +965,7 @@ func resolvePasswordResetEmail(db *database.Store, email, username string) (stri
 	}
 	var resolved string
 	err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
-		`SELECT email FROM users WHERE username = ? AND is_active = 1 AND email_verified = 1`, util.NormalizeUsername(username)).Scan(&resolved)
+		`SELECT email FROM users WHERE username = ? AND enabled = 1 AND verified = 1`, util.NormalizeUsername(username)).Scan(&resolved)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
@@ -1008,7 +1009,7 @@ func RequestAPIUserPasswordReset(db *database.Store, req *APIPasswordForgotReque
 		}
 
 		err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect, `
-			SELECT id, email FROM users WHERE email = ? AND is_active = 1 AND email_verified = 1
+			SELECT id, email FROM users WHERE email = ? AND enabled = 1 AND verified = 1
 		`, emailAddress).Scan(&user.ID, &user.Email)
 		if err != nil {
 			return
@@ -1123,7 +1124,7 @@ func ResetAPIUserPassword(db *database.Store, req *APIPasswordResetRequest) erro
 		}
 		lookupStage = false
 		var currentHash sql.NullString
-		if err := tx.QueryRowContext(context.Background(), `SELECT password_hash FROM users WHERE id = ?`, reset.UserID).Scan(&currentHash); err != nil {
+		if err := tx.QueryRowContext(context.Background(), `SELECT password FROM users WHERE id = ?`, reset.UserID).Scan(&currentHash); err != nil {
 			return err
 		}
 		oldHash := ""
@@ -1140,7 +1141,7 @@ func ResetAPIUserPassword(db *database.Store, req *APIPasswordResetRequest) erro
 		now := time.Now().UTC()
 		if _, err := tx.ExecContext(context.Background(), `
 			UPDATE users
-			SET password_hash = ?, password_changed_at = ?, updated_at = ?, failed_attempts = 0, locked_until = NULL, lockout_until = NULL
+			SET password = ?, password_changed_at = ?, updated_at = ?, failed_attempts = 0, locked_until = NULL, lockout_until = NULL
 			WHERE id = ?
 		`, hashedPassword, dbtime.FormatSQLTimestamp(now), dbtime.FormatSQLTimestamp(now), reset.UserID); err != nil {
 			return err
@@ -1705,7 +1706,7 @@ func (h *AuthAPIHandler) HandleAPIUsernameForgot(w http.ResponseWriter, r *http.
 	if h.DB != nil {
 		var username, emailAddress string
 		err := database.QueryRowContext(r.Context(), h.DB, database.TimeoutSimpleSelect, `
-			SELECT username, email FROM users WHERE lower(email)=lower(?) AND is_active=1 AND is_banned=0 AND email_verified=1 AND account_status='active'
+			SELECT username, email FROM users WHERE lower(email)=lower(?) AND enabled=1 AND is_banned=0 AND verified=1 AND account_status='active'
 		`, strings.TrimSpace(req.Email)).Scan(&username, &emailAddress)
 		if err == nil {
 			go func() {

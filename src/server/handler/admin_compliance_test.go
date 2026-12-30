@@ -304,7 +304,9 @@ func TestListComplianceAuditFiltersPaginatesAndRejectsInvalidCursor(t *testing.T
 func TestMarshalComplianceReportSnapshotContainsImmutableAssessment(t *testing.T) {
 	score := 82
 	generated := time.Date(2026, 12, 4, 15, 0, 0, 0, time.FixedZone("offset", -5*60*60))
-	standards := []model.ComplianceStandardStatus{{Standard: "gdpr", Enabled: true, Score: &score, Findings: []model.ComplianceFinding{{ControlID: "gdpr/consent", Status: "partial", Severity: "medium", Evidence: "server.privacy.consent", Remediation: "Enable consent"}}}}
+	standards := []model.ComplianceStandardStatus{{Standard: "gdpr", Enabled: true, Score: &score,
+		Controls: []model.ComplianceControl{{ID: "gdpr/z-control", Status: "partial"}, {ID: "gdpr/a-control", Status: "pass"}, {ID: "gdpr/operator-control", Status: "operator"}},
+		Findings: []model.ComplianceFinding{{ControlID: "gdpr/consent", Status: "partial", Severity: "medium", Evidence: "server.privacy.consent", Remediation: "Enable consent"}}}}
 	payload, err := marshalComplianceReportSnapshot("report-1", generated, standards)
 	if err != nil {
 		t.Fatalf("marshal snapshot: %v", err)
@@ -321,6 +323,9 @@ func TestMarshalComplianceReportSnapshotContainsImmutableAssessment(t *testing.T
 	}
 	if len(snapshot.Findings) != 1 || snapshot.Findings[0].ControlID != "gdpr/consent" {
 		t.Fatalf("snapshot omitted findings: %+v", snapshot.Findings)
+	}
+	if len(snapshot.Controls) != 2 || snapshot.Controls[0].ControlID != "gdpr/a-control" || snapshot.Controls[0].Status != "pass" || snapshot.Controls[1].ControlID != "gdpr/z-control" || snapshot.Controls[1].Status != "partial" {
+		t.Fatalf("snapshot controls were omitted, unsorted, or included an unassessed control: %+v", snapshot.Controls)
 	}
 }
 

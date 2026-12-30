@@ -77,14 +77,16 @@ func (h *SAMLAuthHandler) StartSAMLLogout(w http.ResponseWriter, r *http.Request
 		http.Error(w, Translate(r, "errors.saml.logout_redirect_failed"), http.StatusInternalServerError)
 		return
 	}
-	now := dbtime.FormatSQLTimestamp(time.Now().Add(5 * time.Minute))
-	if _, err := database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `INSERT INTO saml_logout_requests(request_id, provider_name, relay_state, expires_at) VALUES(?,?,?,?)`, request.ID, provider, state, now); err != nil {
-		http.Error(w, Translate(r, "errors.saml.logout_state_store_failed"), http.StatusInternalServerError)
-		return
+	if r.Method != http.MethodHead {
+		now := dbtime.FormatSQLTimestamp(time.Now().Add(5 * time.Minute))
+		if _, err := database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `INSERT INTO saml_logout_requests(request_id, provider_name, relay_state, expires_at) VALUES(?,?,?,?)`, request.ID, provider, state, now); err != nil {
+			http.Error(w, Translate(r, "errors.saml.logout_state_store_failed"), http.StatusInternalServerError)
+			return
+		}
+		deleteSession()
+		http.SetCookie(w, middleware.ClearSessionCookie(r, middleware.SessionAccountUser))
+		http.SetCookie(w, middleware.ClearSessionCookie(r, middleware.SessionAccountAdmin))
 	}
-	deleteSession()
-	http.SetCookie(w, middleware.ClearSessionCookie(r, middleware.SessionAccountUser))
-	http.SetCookie(w, middleware.ClearSessionCookie(r, middleware.SessionAccountAdmin))
 	http.Redirect(w, r, redirect.String(), http.StatusFound)
 }
 
@@ -141,12 +143,14 @@ func (h *SAMLAuthHandler) SAMLLogout(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, Translate(r, "errors.saml.invalid_signed_logout_request"), http.StatusBadRequest)
 			return
 		}
-		if err := h.endSAMLNameIDSessions(r, provider, identity.NameID, samlSessionIndexStrings(logout.AllSessionIndexes())); err != nil {
-			http.Error(w, Translate(r, "errors.saml.end_sessions_failed"), http.StatusInternalServerError)
-			return
+		if r.Method != http.MethodHead {
+			if err := h.endSAMLNameIDSessions(r, provider, identity.NameID, samlSessionIndexStrings(logout.AllSessionIndexes())); err != nil {
+				http.Error(w, Translate(r, "errors.saml.end_sessions_failed"), http.StatusInternalServerError)
+				return
+			}
+			http.SetCookie(w, middleware.ClearSessionCookie(r, middleware.SessionAccountUser))
+			http.SetCookie(w, middleware.ClearSessionCookie(r, middleware.SessionAccountAdmin))
 		}
-		http.SetCookie(w, middleware.ClearSessionCookie(r, middleware.SessionAccountUser))
-		http.SetCookie(w, middleware.ClearSessionCookie(r, middleware.SessionAccountAdmin))
 		if r.Method == http.MethodPost {
 			destination := cfg.IDPSLOURL
 			if destination == "" {
@@ -170,9 +174,11 @@ func (h *SAMLAuthHandler) SAMLLogout(w http.ResponseWriter, r *http.Request) {
 		h.StartSAMLLogout(w, r)
 		return
 	}
-	if _, err := database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `DELETE FROM saml_logout_requests WHERE expires_at <= ?`, dbtime.FormatSQLTimestamp(time.Now())); err != nil {
-		http.Error(w, Translate(r, "errors.saml.logout_state_unavailable"), http.StatusInternalServerError)
-		return
+	if r.Method != http.MethodHead {
+		if _, err := database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `DELETE FROM saml_logout_requests WHERE expires_at <= ?`, dbtime.FormatSQLTimestamp(time.Now())); err != nil {
+			http.Error(w, Translate(r, "errors.saml.logout_state_unavailable"), http.StatusInternalServerError)
+			return
+		}
 	}
 	rows, err := database.QueryContext(r.Context(), database.GetServerStore(), database.TimeoutSimpleSelect, `SELECT request_id, relay_state FROM saml_logout_requests WHERE provider_name=? AND expires_at>?`, provider, dbtime.FormatSQLTimestamp(time.Now()))
 	if err != nil {
@@ -211,9 +217,11 @@ func (h *SAMLAuthHandler) SAMLLogout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, Translate(r, "errors.saml.invalid_signed_logout_response"), http.StatusBadRequest)
 		return
 	}
-	if _, err := database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `DELETE FROM saml_logout_requests WHERE request_id=? AND provider_name=?`, response.InResponseTo, provider); err != nil {
-		http.Error(w, Translate(r, "errors.saml.logout_state_consume_failed"), http.StatusInternalServerError)
-		return
+	if r.Method != http.MethodHead {
+		if _, err := database.ExecContext(r.Context(), database.GetServerStore(), database.TimeoutWrite, `DELETE FROM saml_logout_requests WHERE request_id=? AND provider_name=?`, response.InResponseTo, provider); err != nil {
+			http.Error(w, Translate(r, "errors.saml.logout_state_consume_failed"), http.StatusInternalServerError)
+			return
+		}
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

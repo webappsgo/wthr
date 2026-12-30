@@ -164,7 +164,7 @@ func TestShowServerStatus_CountsReflectRows(t *testing.T) {
 	wireStatusTestDualDB(t, serverDB, usersDB)
 
 	if _, err := usersDB.Exec(
-		`INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)`,
+		`INSERT INTO users (username, email, password) VALUES (?, ?, ?)`,
 		"statususer", "status@example.test", "argon2id$fakehash",
 	); err != nil {
 		t.Fatalf("insert users row: %v", err)

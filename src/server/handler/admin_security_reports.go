@@ -543,7 +543,7 @@ func verifyAdminPassword(r *http.Request, password string) bool {
 	}
 	var hash string
 	err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
-		"SELECT password_hash FROM admins WHERE username = ?", username).Scan(&hash)
+		"SELECT password FROM admins WHERE username = ?", username).Scan(&hash)
 	if err != nil {
 		return false
 	}

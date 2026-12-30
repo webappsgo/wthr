@@ -156,6 +156,24 @@ func TestPrivacyCookieDescriptionsExistInEveryShippedLocale(t *testing.T) {
 	}
 }
 
+func TestConsentBannerFallbacksExistInEveryShippedLocale(t *testing.T) {
+	locales := loadRealLocales(t)
+	keys := []string{
+		"cookie_consent.message",
+		"privacy.title",
+		"cookie_consent.accept",
+		"cookie_consent.decline",
+		"cookie_consent.manage_preferences",
+	}
+	for language, locale := range locales {
+		for _, key := range keys {
+			if strings.TrimSpace(locale.Messages[key]) == "" {
+				t.Errorf("locale %s is missing %s", language, key)
+			}
+		}
+	}
+}
+
 func TestT(t *testing.T) {
 	i := newRealI18n(t, "en")
 

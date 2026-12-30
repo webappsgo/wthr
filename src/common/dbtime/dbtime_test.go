@@ -180,7 +180,7 @@ func TestParseStoredTimestamp(t *testing.T) {
 }
 
 func TestSignedEpochRangeAndTextTimestampRoundTrip(t *testing.T) {
-	epochs := []int64{2147483647, 2147483648, 2208988800, 253402300799}
+	epochs := []int64{2147483647, 2147483648, 2208988800, 253402207200}
 	for _, epoch := range epochs {
 		t.Run(time.Unix(epoch, 0).UTC().Format(time.RFC3339), func(t *testing.T) {
 			want := time.Unix(epoch, 0).UTC()

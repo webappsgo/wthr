@@ -20,7 +20,7 @@ func TestSetupProgressAndCompletion(t *testing.T) {
 		t.Fatal("token step passed before account completion")
 	}
 
-	if _, err := db.Exec(`INSERT INTO admins (username, email, password_hash, is_super_admin, is_active) VALUES ('primary', 'primary@example.com', 'hash', 1, 0)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO admins (username, email, password, is_super_admin, is_active) VALUES ('primary', 'primary@example.com', 'hash', 1, 0)`); err != nil {
 		t.Fatalf("insert pending admin: %v", err)
 	}
 	if err := setup.MarkStepDone("account"); err != nil {

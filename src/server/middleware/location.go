@@ -10,7 +10,7 @@ import (
 
 // SaveLocationCookies saves user location to persistent cookies
 func SaveLocationCookies(w http.ResponseWriter, r *http.Request, latitude, longitude float64, locationName string) {
-	if GPCOptOut(r) || !validCoordinates(latitude, longitude) {
+	if r.Method == http.MethodHead || GPCOptOut(r) || !validCoordinates(latitude, longitude) {
 		return
 	}
 	// Cookie settings: 30 days expiration, accessible to all paths
@@ -53,6 +53,9 @@ func validCoordinates(latitude, longitude float64) bool {
 
 // ClearLocationCookies removes location cookies
 func ClearLocationCookies(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodHead {
+		return
+	}
 	http.SetCookie(w, &http.Cookie{Name: "user_lat", Value: "", MaxAge: -1, Path: "/"})
 	http.SetCookie(w, &http.Cookie{Name: "user_lon", Value: "", MaxAge: -1, Path: "/"})
 	http.SetCookie(w, &http.Cookie{Name: "user_location_name", Value: "", MaxAge: -1, Path: "/"})

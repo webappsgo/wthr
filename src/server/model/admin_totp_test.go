@@ -17,7 +17,7 @@ import (
 func TestAdminTOTPEnrollmentRecoveryAndDisable(t *testing.T) {
 	db := newModelUsersDB(t)
 	store := database.NewStore(db)
-	if _, err := db.Exec(`INSERT INTO admins (username,email,password_hash) VALUES ('totp-admin','totp@example.test','hash')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO admins (username,email,password) VALUES ('totp-admin','totp@example.test','hash')`); err != nil {
 		t.Fatalf("insert admin: %v", err)
 	}
 	old := config.GetGlobalConfig()
@@ -104,10 +104,10 @@ func TestResetPrimaryAdminMFAClearsOnlyPrimaryFactors(t *testing.T) {
 		{"5", "user-mfa", "user"},
 	} {
 		if account.accountType == "admin" {
-			if _, err := db.Exec(`INSERT INTO admins (id, username, email, password_hash, is_super_admin, is_active) VALUES (?, ?, ?, 'hash', ?, 1)`, account.id, account.username, account.username+"@example.test", account.id == "1"); err != nil {
+			if _, err := db.Exec(`INSERT INTO admins (id, username, email, password, is_super_admin, is_active) VALUES (?, ?, ?, 'hash', ?, 1)`, account.id, account.username, account.username+"@example.test", account.id == "1"); err != nil {
 				t.Fatalf("insert admin %q: %v", account.username, err)
 			}
-		} else if _, err := db.Exec(`INSERT INTO users (id, username, email, password_hash) VALUES (?, ?, ?, 'hash')`, account.id, account.username, account.username+"@example.test"); err != nil {
+		} else if _, err := db.Exec(`INSERT INTO users (id, username, email, password) VALUES (?, ?, ?, 'hash')`, account.id, account.username, account.username+"@example.test"); err != nil {
 			t.Fatalf("insert user %q: %v", account.username, err)
 		}
 		if _, err := db.Exec(`INSERT INTO totp_secrets (user_type, user_id, secret, state) VALUES (?, ?, 'sealed-secret', 'active')`, account.accountType, account.id); err != nil {
@@ -147,7 +147,7 @@ func TestAdminTOTPReadsPreviousEncryptionKeyDuringGrace(t *testing.T) {
 	db := newModelUsersDB(t)
 	store := database.NewStore(db)
 	for _, admin := range []struct{ username, email string }{{"pending-grace", "pending-grace@example.test"}, {"active-grace", "active-grace@example.test"}} {
-		if _, err := db.Exec(`INSERT INTO admins (username,email,password_hash) VALUES (?,?, 'hash')`, admin.username, admin.email); err != nil {
+		if _, err := db.Exec(`INSERT INTO admins (username,email,password) VALUES (?,?, 'hash')`, admin.username, admin.email); err != nil {
 			t.Fatalf("insert admin %q: %v", admin.username, err)
 		}
 	}
@@ -199,7 +199,7 @@ func TestAdminTOTPReadsPreviousEncryptionKeyDuringGrace(t *testing.T) {
 func TestAdminTOTPDecryptFailureIsLogged(t *testing.T) {
 	db := newModelUsersDB(t)
 	store := database.NewStore(db)
-	if _, err := db.Exec(`INSERT INTO admins (username,email,password_hash) VALUES ('broken-totp','broken@example.test','hash')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO admins (username,email,password) VALUES ('broken-totp','broken@example.test','hash')`); err != nil {
 		t.Fatal(err)
 	}
 	var adminID int64

@@ -57,6 +57,7 @@ var (
 	ErrJoinTokenExpired = errors.New("join token has expired")
 	ErrJoinTokenUsed    = errors.New("join token has already been used")
 	ErrJoinTokenLocked  = errors.New("join token is locked")
+	ErrJoinHostnameUsed = errors.New("cluster hostname is already registered")
 	ErrNodeRemoved      = errors.New("cluster node was removed")
 )
 
@@ -76,6 +77,10 @@ func CreateJoinToken(ctx context.Context, db *database.Store, createdBy, hostnam
 	if err := requireSharedCache(); err != nil {
 		return "", time.Time{}, err
 	}
+	createdOn := localClusterNodeID()
+	if createdOn == "" {
+		return "", time.Time{}, errors.New("cluster node identity is unavailable")
+	}
 	token, err := newJoinToken()
 	if err != nil {
 		return "", time.Time{}, err
@@ -83,11 +88,25 @@ func CreateJoinToken(ctx context.Context, db *database.Store, createdBy, hostnam
 	hash := hashJoinToken(token)
 	now := time.Now().UTC()
 	expires := now.Add(joinTokenLifetime)
-	_, err = database.ExecContext(ctx, db, database.TimeoutWrite, `INSERT INTO cluster_join_tokens (id, token, token_hash, hostname, label, created_by, created_at, expires_at, lockout_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`, uuid.NewString(), hash, hash, hostname, label, createdBy, dbtime.FormatSQLTimestamp(now), dbtime.FormatSQLTimestamp(expires))
+	_, err = database.ExecContext(ctx, db, database.TimeoutWrite, `INSERT INTO cluster_join_tokens (id, token_hash, hostname, label, created_by, created_on, created_at, expires_at, used_at, used_by, lockout_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`, uuid.NewString(), hash, hostname, label, createdBy, createdOn, dbtime.FormatSQLTimestamp(now), dbtime.FormatSQLTimestamp(expires))
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("store cluster join token: %w", err)
 	}
 	return token, expires, nil
+}
+
+func localClusterNodeID() string {
+	cfg := config.GetGlobalConfig()
+	if cfg == nil {
+		return ""
+	}
+	if nodeID := strings.TrimSpace(cfg.Server.Cluster.NodeID); joinNodeIDPattern.MatchString(nodeID) {
+		return nodeID
+	}
+	if hostname := strings.TrimSpace(cfg.Server.FQDN); hostname != "" {
+		return DefaultNodeID(hostname)
+	}
+	return ""
 }
 
 // SetJoinClientVersion supplies the application build version used in enrollment requests.
@@ -334,15 +353,6 @@ func buildJoinBootstrap(ctx context.Context, db *database.Store, token string) (
 		if err := database.QueryRowContext(ctx, db, database.TimeoutSimpleSelect, `SELECT id FROM cluster_join_tokens WHERE token_hash = ?`, hashJoinToken(token)).Scan(&bootstrap.TokenID); err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(bootstrap.TokenID) == "" {
-			candidate := uuid.NewString()
-			if _, err := database.ExecContext(ctx, db, database.TimeoutWrite, `UPDATE cluster_join_tokens SET id = ? WHERE token_hash = ? AND (id IS NULL OR id = '')`, candidate, hashJoinToken(token)); err != nil {
-				return nil, err
-			}
-			if err := database.QueryRowContext(ctx, db, database.TimeoutSimpleSelect, `SELECT id FROM cluster_join_tokens WHERE token_hash = ?`, hashJoinToken(token)).Scan(&bootstrap.TokenID); err != nil {
-				return nil, err
-			}
-		}
 	} else if ValidateClusterAPIKey(token) == nil {
 		bootstrap.TokenID = automatedJoinTokenID
 	} else {
@@ -583,6 +593,16 @@ func validateJoinTokenHostname(ctx context.Context, db *database.Store, token, h
 	if err != nil || !strings.EqualFold(bound, normalized) {
 		return ErrJoinTokenInvalid
 	}
+	return validateJoinHostnameUnused(ctx, db, normalized)
+}
+
+func validateJoinHostnameUnused(ctx context.Context, db *database.Store, hostname string) error {
+	var existing int
+	if err := database.QueryRowContext(ctx, db, database.TimeoutSimpleSelect, `SELECT 1 FROM nodes WHERE lower(hostname) = ?`, strings.ToLower(hostname)).Scan(&existing); err == nil {
+		return ErrJoinHostnameUsed
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	return nil
 }
 
@@ -618,7 +638,12 @@ func JoinHandler(db *database.Store) http.HandlerFunc {
 		request.Hostname = hostname
 		apiKey := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		automated := request.Token == "" && ClusterAPIKeyMatches(r.Context(), db, apiKey)
-		if !automated {
+		if automated {
+			if err := validateJoinHostnameUnused(r.Context(), db, request.Hostname); err != nil {
+				writeTokenFailure(w, err)
+				return
+			}
+		} else {
 			if err := validateJoinTokenHostname(r.Context(), db, request.Token, request.Hostname); err != nil {
 				writeTokenFailure(w, err)
 				return
@@ -755,10 +780,7 @@ func LeaveCluster(ctx context.Context, db *database.Store, dataDir, configDir, n
 		if _, err := tx.ExecContext(ctx, `INSERT INTO audit_log (ulid, timestamp, actor_type, actor_id, action, resource_type, resource_id, details, source, status) VALUES (?, ?, 'node', ?, 'cluster.node_removed', 'node', ?, ?, 'cluster', 'success')`, uuid.NewString(), dbtime.FormatSQLTimestamp(time.Now()), nodeID, nodeID, string(details)); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM cluster_nodes WHERE node_id = ?`, nodeID); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM server_nodes WHERE node_id = ?`, nodeID)
+		_, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, nodeID)
 		return err
 	}); err != nil {
 		return err
@@ -1005,6 +1027,8 @@ func writeTokenFailure(w http.ResponseWriter, err error) {
 		code, message = "TOKEN_USED", "join token has already been used"
 	case ErrJoinTokenLocked:
 		code, message = "TOKEN_LOCKED", "join token is locked"
+	case ErrJoinHostnameUsed:
+		status, code, message = http.StatusConflict, "HOSTNAME_EXISTS", "hostname is already registered in this cluster"
 	case ErrJoinTokenInvalid: // Keep the generic invalid response.
 	default:
 		status, code, message = http.StatusInternalServerError, "DATABASE_ERROR", "cluster bootstrap is unavailable"
@@ -1289,17 +1313,51 @@ var ErrJoinNodeIDConflict = errors.New("cluster node ID already exists")
 
 func registerJoinedNodeTx(ctx context.Context, tx *sql.Tx, identity joinNodeIdentity, hostname, version string) error {
 	var existing string
-	if err := tx.QueryRowContext(ctx, `SELECT node_id FROM server_nodes WHERE id = ?`, identity.ID).Scan(&existing); err == nil {
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM nodes WHERE id = ?`, identity.ID).Scan(&existing); err == nil {
 		return ErrJoinNodeIDConflict
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM nodes WHERE lower(hostname) = ?`, strings.ToLower(hostname)).Scan(&existing); err == nil {
+		return ErrJoinHostnameUsed
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	joined := dbtime.FormatSQLTimestamp(time.Now().UTC())
-	_, err := tx.ExecContext(ctx, `INSERT INTO server_nodes (id, node_id, hostname, display_name, public_url, status, last_heartbeat, created_at, joined_at, version) VALUES (?, ?, ?, ?, ?, 'healthy', ?, ?, ?, ?)`, identity.ID, identity.ID, hostname, identity.DisplayName, identity.PublicURL, joined, joined, joined, version)
+	_, err := tx.ExecContext(ctx, `INSERT INTO nodes (id, hostname, ip_address, public_url, version, commit_hash, status, last_heartbeat, joined_at, display_name, uptime_seconds, system_info, installation_secret_version, server_security_encryption_key_version, cookie_signing_key_version, csrf_token_secret_version, learned_origins_version) VALUES (?, ?, ?, ?, ?, ?, 'healthy', ?, ?, ?, 0, '{}', 0, 0, 0, 0, NULL)`, identity.ID, hostname, localNodeIP(), identity.PublicURL, version, "", joined, joined, identity.DisplayName)
 	if err != nil && (strings.Contains(strings.ToLower(err.Error()), "unique") || strings.Contains(strings.ToLower(err.Error()), "duplicate")) {
 		return ErrJoinNodeIDConflict
 	}
 	return err
+}
+
+func localNodeIP() string {
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	var fallback string
+	for _, address := range addresses {
+		var ip net.IP
+		switch value := address.(type) {
+		case *net.IPNet:
+			ip = value.IP
+		case *net.IPAddr:
+			ip = value.IP
+		default:
+			continue
+		}
+		if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || !ip.IsGlobalUnicast() {
+			continue
+		}
+		if ip.IsPrivate() {
+			return ip.String()
+		}
+		if fallback == "" {
+			fallback = ip.String()
+		}
+	}
+	return fallback
 }
 
 func finalizeJoinedNodeTx(ctx context.Context, tx *sql.Tx, tokenID string, identity joinNodeIdentity, hostname, version string) error {

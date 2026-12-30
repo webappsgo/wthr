@@ -379,6 +379,8 @@ func rewriteRemoteTableNamesForPrefix(query, tablePrefix string) string {
 	schema := ServerSchema
 	if tablePrefix == "usr_" {
 		schema = UsersSchema
+	} else if tablePrefix == "srv_" {
+		schema += "\n" + ClusterSchema
 	}
 	for _, match := range regexp.MustCompile(`(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindAllStringSubmatch(schema, -1) {
 		if len(match) != 2 {
@@ -445,7 +447,7 @@ func rewriteRemoteTableNames(query string) string {
 	remoteTablesOnce.Do(func() {
 		remoteTablePrefixes = make(map[string]string)
 		remoteAutoIDTables = make(map[string]struct{})
-		for _, schema := range []struct{ prefix, ddl string }{{"srv_", ServerSchema}, {"usr_", UsersSchema}} {
+		for _, schema := range []struct{ prefix, ddl string }{{"srv_", ServerSchema + "\n" + ClusterSchema}, {"usr_", UsersSchema}} {
 			for _, match := range regexp.MustCompile(`(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindAllStringSubmatch(schema.ddl, -1) {
 				remoteTablePrefixes[strings.ToLower(match[1])] = schema.prefix + match[1]
 				body := regexp.MustCompile(`(?is)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+` + regexp.QuoteMeta(match[1]) + `\s*\((.*?)\n\)`).FindStringSubmatch(schema.ddl)
@@ -482,6 +484,8 @@ func remoteTableNameForPrefix(name, prefix string) string {
 	schema := ServerSchema
 	if prefix == "usr_" {
 		schema = UsersSchema
+	} else if prefix == "srv_" {
+		schema += "\n" + ClusterSchema
 	}
 	for _, match := range regexp.MustCompile(`(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindAllStringSubmatch(schema, -1) {
 		if len(match) == 2 && strings.EqualFold(match[1], name) {

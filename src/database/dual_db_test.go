@@ -330,17 +330,17 @@ func TestInitUsersDBEnforcesUniqueExternalAdminIdentity(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	db := store.DB()
-	if _, err := db.Exec(`INSERT INTO admins (username,email,password_hash,source,external_id) VALUES ('linked-one','one@example.test','hash','oidc:example','subject-1')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO admins (username,email,password,source,external_id) VALUES ('linked-one','one@example.test','hash','oidc:example','subject-1')`); err != nil {
 		t.Fatalf("insert first linked admin: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO admins (username,email,password_hash,source,external_id) VALUES ('linked-two','two@example.test','hash','oidc:example','subject-1')`); err == nil {
+	if _, err := db.Exec(`INSERT INTO admins (username,email,password,source,external_id) VALUES ('linked-two','two@example.test','hash','oidc:example','subject-1')`); err == nil {
 		t.Fatal("duplicate external identity was accepted")
 	}
 	for _, admin := range []struct{ username, email string }{
 		{"local-one", "local-one@example.test"},
 		{"local-two", "local-two@example.test"},
 	} {
-		if _, err := db.Exec(`INSERT INTO admins (username,email,password_hash,source) VALUES (?,?,?,'local')`, admin.username, admin.email, "hash"); err != nil {
+		if _, err := db.Exec(`INSERT INTO admins (username,email,password,source) VALUES (?,?,?,'local')`, admin.username, admin.email, "hash"); err != nil {
 			t.Fatalf("insert local admin %s with NULL external ID: %v", admin.username, err)
 		}
 	}
@@ -545,7 +545,7 @@ func TestMigrateLegacyInvitesMovesAndHashesBothKinds(t *testing.T) {
 	if _, err := store.DB().Exec(UsersSchema); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB().Exec(`INSERT INTO admins (id, username, email, password_hash) VALUES (1, 'operator', 'operator@example.test', 'hash')`); err != nil {
+	if _, err := store.DB().Exec(`INSERT INTO admins (id, username, email, password) VALUES (1, 'operator', 'operator@example.test', 'hash')`); err != nil {
 		t.Fatal(err)
 	}
 	userRaw := "one-time-user-raw-code"
@@ -776,7 +776,7 @@ func mustOpenMem(t *testing.T, name string) *sql.DB {
 
 func TestRemoteDatabaseHasApplicationData(t *testing.T) {
 	db := mustOpenMem(t, "remote-data-detection")
-	for _, item := range []struct{ schema, prefix string }{{ServerSchema, "srv_"}, {UsersSchema, "usr_"}} {
+	for _, item := range []struct{ schema, prefix string }{{ServerSchema, "srv_"}, {UsersSchema, "usr_"}, {ClusterSchema, "srv_"}} {
 		schema := item.schema
 		if _, err := db.Exec(schema); err != nil {
 			t.Fatalf("create schema: %v", err)

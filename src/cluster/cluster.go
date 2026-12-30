@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,17 +40,15 @@ func SetLearnedCORSHostsLoader(loader func(context.Context, *database.Store) err
 // sqlTimestampLayout is the canonical "YYYY-MM-DD HH:MM:SS" layout SQLite's
 // CURRENT_TIMESTAMP emits and that PostgreSQL/MySQL accept as a timestamp
 // literal. Heartbeats are computed in Go, converted to UTC and formatted with
-// this layout so every producer of cluster_nodes.last_heartbeat agrees on one
+// this layout so every producer of nodes.last_heartbeat agrees on one
 // zone and one layout.
 const sqlTimestampLayout = dbtime.SQLTimestampLayout
 
 // heartbeatDegradedThreshold is AI.md requirements's 90-second (3 missed heartbeats)
 // window after which a node stops counting as healthy.
 const heartbeatDegradedThreshold = 90 * time.Second
+const heartbeatOfflineThreshold = 5 * time.Minute
 
-// updateChunkSize caps how many node IDs one UPDATE statement binds, keeping the
-// statement well inside every driver's bind-parameter limit.
-const updateChunkSize = 500
 const deletedConfigSentinel = `"__wthr_config_deleted__"`
 const clusterAssetPrefix = "__wthr_asset_v1__:"
 
@@ -69,14 +68,18 @@ func PruneStaleNodes(ctx context.Context, nodeID string) error {
 	if store == nil || !store.IsClusterPrimary() {
 		return nil
 	}
-	var primaryID string
-	if err := database.QueryRowContext(ctx, store, database.TimeoutSimpleSelect, `SELECT node_id FROM cluster_nodes WHERE state = 'primary'`).Scan(&primaryID); err != nil {
+	var primaryValue string
+	if err := database.QueryRowContext(ctx, store, database.TimeoutSimpleSelect, `SELECT value FROM cluster_state WHERE key = 'cluster.primary' AND node_id = ''`).Scan(&primaryValue); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		return err
 	}
-	if primaryID != nodeID {
+	var primary recordedPrimary
+	if err := json.Unmarshal([]byte(primaryValue), &primary); err != nil {
+		return fmt.Errorf("decode recorded cluster primary: %w", err)
+	}
+	if primary.NodeID != nodeID {
 		return nil
 	}
 	threshold := config.ClusterPruneAfter()
@@ -84,7 +87,7 @@ func PruneStaleNodes(ctx context.Context, nodeID string) error {
 		return nil
 	}
 	cutoff := time.Now().UTC().Add(-threshold)
-	rows, err := database.QueryContext(ctx, store, database.TimeoutSimpleSelect, `SELECT node_id, last_heartbeat FROM cluster_nodes WHERE node_id <> ?`, nodeID)
+	rows, err := database.QueryContext(ctx, store, database.TimeoutSimpleSelect, `SELECT id, last_heartbeat FROM nodes WHERE id <> ?`, nodeID)
 	if err != nil {
 		return err
 	}
@@ -137,14 +140,21 @@ func pruneNode(ctx context.Context, store *database.Store, node staleClusterNode
 	removed := false
 	err := store.Write(ctx, func(tx *sql.Tx) error {
 		var heartbeat string
-		var state string
-		if err := tx.QueryRowContext(ctx, `SELECT last_heartbeat, state FROM cluster_nodes WHERE node_id = ?`, node.id).Scan(&heartbeat, &state); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT last_heartbeat FROM nodes WHERE id = ?`, node.id).Scan(&heartbeat); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
 			return err
 		}
-		if state == string(NodeStatePrimary) {
+		var primaryValue string
+		if err := tx.QueryRowContext(ctx, `SELECT value FROM cluster_state WHERE key = 'cluster.primary' AND node_id = ''`).Scan(&primaryValue); err != nil {
+			return err
+		}
+		var primary recordedPrimary
+		if err := json.Unmarshal([]byte(primaryValue), &primary); err != nil {
+			return err
+		}
+		if primary.NodeID == node.id {
 			return nil
 		}
 		stamp, ok := parseStoredTimestamp(heartbeat)
@@ -152,12 +162,12 @@ func pruneNode(ctx context.Context, store *database.Store, node staleClusterNode
 			return nil
 		}
 		var held [3]int64
-		rowErr := tx.QueryRowContext(ctx, `SELECT installation_secret_version, cookie_signing_key_version, csrf_token_secret_version FROM server_nodes WHERE node_id = ?`, node.id).Scan(&held[0], &held[1], &held[2])
+		rowErr := tx.QueryRowContext(ctx, `SELECT installation_secret_version, cookie_signing_key_version, csrf_token_secret_version FROM nodes WHERE id = ?`, node.id).Scan(&held[0], &held[1], &held[2])
 		if rowErr != nil && !errors.Is(rowErr, sql.ErrNoRows) {
 			return rowErr
 		}
 		names := []string{secret.InstallationSecret, secret.CookieSigningKey, secret.CSRFTokenSecret}
-		now := dbtime.FormatSQLTimestamp(time.Now())
+		now := dbtime.FormatSQLTimestamp(time.Now().UTC())
 		for i, name := range names {
 			versions := map[int64]struct{}{}
 			if rowErr == nil {
@@ -186,7 +196,7 @@ func pruneNode(ctx context.Context, store *database.Store, node staleClusterNode
 		if _, err := tx.ExecContext(ctx, `INSERT INTO audit_log (ulid, timestamp, actor_type, actor_id, action, resource_type, resource_id, details, source, status) VALUES (?, ?, 'system', 'cluster_prune', 'cluster.node_pruned', 'node', ?, ?, 'cluster', 'success')`, ulid.Make().String(), now, node.id, string(details)); err != nil {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `DELETE FROM cluster_nodes WHERE node_id = ? AND state <> 'primary' AND last_heartbeat < ?`, node.id, dbtime.FormatSQLTimestamp(cutoff))
+		result, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id = ? AND last_heartbeat < ?`, node.id, dbtime.FormatSQLTimestamp(cutoff.UTC()))
 		if err != nil {
 			return err
 		}
@@ -196,9 +206,6 @@ func pruneNode(ctx context.Context, store *database.Store, node staleClusterNode
 		}
 		if deleted != 1 {
 			return sql.ErrNoRows
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM server_nodes WHERE node_id = ?`, node.id); err != nil {
-			return err
 		}
 		removed = true
 		return nil
@@ -283,7 +290,7 @@ func (cm *ClusterManager) SetNodeDetails(displayName, version, commit string) {
 // StartClusterManager initializes and starts the cluster manager
 // AI.md requirements: Starts heartbeat, election, and config sync processes
 func (cm *ClusterManager) StartClusterManager() error {
-	if !cm.enabled {
+	if !cm.enabled || cm.db == nil || !cm.db.IsClusterPrimary() {
 		util.LogInfo("Cluster mode disabled - running in standalone mode")
 		cm.currentState = NodeStatePrimary
 		return nil
@@ -291,27 +298,13 @@ func (cm *ClusterManager) StartClusterManager() error {
 
 	util.LogInfo("Starting cluster manager...")
 
-	// Initialize cluster tables
-	if err := cm.initializeClusterTables(); err != nil {
-		return fmt.Errorf("failed to initialize cluster tables: %w", err)
-	}
 	if err := cm.initializeConfigSyncTables(); err != nil {
 		return fmt.Errorf("failed to initialize cluster config tables: %w", err)
 	}
-	if _, err := getOrCreateClusterID(context.Background(), cm.db); err != nil {
-		return fmt.Errorf("initialize cluster identity in the primary database: %w", err)
+	if err := cm.initializeClusterState(); err != nil {
+		return fmt.Errorf("initialize cluster membership and primary state: %w", err)
 	}
 	config.SetSharedConfigSyncHooks(cm.writeSharedSetting, cm.deleteSharedSetting, cm.writeConfigToSharedDatabase)
-	var registered int
-	if err := database.QueryRowContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `SELECT COUNT(*) FROM cluster_nodes WHERE node_id = ?`, cm.nodeID).Scan(&registered); err != nil {
-		return fmt.Errorf("check prior cluster registration: %w", err)
-	}
-	cm.newNode = registered == 0
-
-	// Register this node
-	if err := cm.registerNode(); err != nil {
-		return fmt.Errorf("failed to register node: %w", err)
-	}
 
 	// Start heartbeat (30 second interval per AI.md)
 	cm.heartbeatTick = time.NewTicker(30 * time.Second)
@@ -402,189 +395,218 @@ func (cm *ClusterManager) heartbeatLoop() {
 // String() form, which no longer compares correctly against timestamps written
 // by CURRENT_TIMESTAMP or by another node in a different zone.
 func (cm *ClusterManager) sendHeartbeat() error {
-	now := dbtime.FormatSQLTimestamp(time.Now())
-	_, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `
-		UPDATE cluster_nodes
-		SET last_heartbeat = ?, state = ?
-		WHERE node_id = ?
-	`, now, cm.currentState, cm.nodeID)
-	if err == nil {
-		var heartbeat nodeHeartbeatMetadata
-		var metadata string
-		heartbeat, metadata, err = cm.serverNodeMetadata()
-		if err == nil {
-			err = updateServerNodeHeartbeat(context.Background(), cm.db, cm.nodeID, now, metadata, heartbeat)
-		}
+	now := dbtime.FormatSQLTimestamp(time.Now().UTC())
+	heartbeat, _, err := cm.serverNodeMetadata()
+	if err != nil {
+		return err
 	}
-
-	return err
+	updated, err := cm.updateNodeHeartbeat(context.Background(), heartbeat, now)
+	if err != nil {
+		return err
+	}
+	if !updated {
+		return ErrNodeRemoved
+	}
+	return nil
 }
 
 // checkClusterHealth checks if nodes are healthy and triggers election if primary is dead
 func (cm *ClusterManager) checkClusterHealth() error {
-	// AI.md requirements: a node whose last heartbeat is older than 90 seconds (3x the
-	// heartbeat interval) stops counting as healthy. The freshness test runs in Go
-	// against a UTC cutoff rather than as an SQL text comparison, because
-	// last_heartbeat has more than one producer and a lexicographic comparison
-	// across mixed zones and layouts marked live nodes dead.
-	threshold := time.Now().UTC().Add(-heartbeatDegradedThreshold)
-
-	staleIDs, err := cm.staleNodeIDs(threshold)
-	if err != nil {
-		return err
-	}
-
-	if err := cm.markNodesUnhealthy(staleIDs); err != nil {
+	if err := cm.refreshNodeStatuses(time.Now().UTC()); err != nil {
 		return err
 	}
 	if err := cm.checkSecretVersionDrift(); err != nil {
 		return err
 	}
-
-	// Check if primary is unhealthy
-	var primaryHealthy bool
-	err = database.QueryRowContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `
-		SELECT is_healthy
-		FROM cluster_nodes
-		WHERE state = 'primary'
-		LIMIT 1
-	`).Scan(&primaryHealthy)
-
-	if err == sql.ErrNoRows || !primaryHealthy {
-		// No primary or primary is dead - trigger election
-		util.LogInfo("Primary node unavailable - triggering election")
-		return cm.electPrimary()
+	if err := cm.refreshNodeStatuses(time.Now().UTC()); err != nil {
+		return err
 	}
-
-	return err
+	return cm.electPrimary()
 }
 
-// staleNodeIDs returns the IDs of currently-healthy nodes whose last heartbeat
-// is older than cutoff. Nodes whose last_heartbeat is NULL or stored in a layout
-// this package does not recognise are left alone rather than assumed dead.
-func (cm *ClusterManager) staleNodeIDs(cutoff time.Time) ([]string, error) {
-	rows, err := database.QueryContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `
-		SELECT node_id, last_heartbeat
-		FROM cluster_nodes
-		WHERE is_healthy = 1 AND last_heartbeat IS NOT NULL
-	`)
+func (cm *ClusterManager) refreshNodeStatuses(now time.Time) error {
+	rows, err := database.QueryContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `SELECT id, last_heartbeat, status FROM nodes`)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer func() { _ = rows.Close() }()
-
-	var staleIDs []string
+	type statusRow struct {
+		id, status string
+		heartbeat  any
+	}
+	var nodes []statusRow
 	for rows.Next() {
-		var nodeID string
-		var stored interface{}
-		if scanErr := rows.Scan(&nodeID, &stored); scanErr != nil {
-			return nil, scanErr
+		var node statusRow
+		if err := rows.Scan(&node.id, &node.heartbeat, &node.status); err != nil {
+			_ = rows.Close()
+			return err
 		}
-
-		parsed, ok := parseStoredTimestamp(stored)
+		nodes = append(nodes, node)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, node := range nodes {
+		stamp, ok := parseStoredTimestamp(node.heartbeat)
 		if !ok {
 			continue
 		}
-
-		if parsed.Before(cutoff.UTC()) {
-			staleIDs = append(staleIDs, nodeID)
+		age := now.Sub(stamp)
+		status := "healthy"
+		if age >= heartbeatOfflineThreshold {
+			status = "offline"
+		} else if age >= heartbeatDegradedThreshold {
+			status = "degraded"
+		}
+		if status != node.status {
+			if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE nodes SET status = ? WHERE id = ?`, status, node.id); err != nil {
+				return err
+			}
 		}
 	}
-
-	return staleIDs, rows.Err()
-}
-
-// markNodesUnhealthy clears the healthy flag for the given node IDs in chunks.
-// Only the node IDs are bound values, so no untrusted data reaches the
-// statement text.
-func (cm *ClusterManager) markNodesUnhealthy(nodeIDs []string) error {
-	for start := 0; start < len(nodeIDs); start += updateChunkSize {
-		end := start + updateChunkSize
-		if end > len(nodeIDs) {
-			end = len(nodeIDs)
-		}
-
-		chunk := nodeIDs[start:end]
-		args := make([]interface{}, len(chunk))
-		for i, nodeID := range chunk {
-			args[i] = nodeID
-		}
-
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-		query := "UPDATE cluster_nodes SET is_healthy = 0 WHERE node_id IN (" + placeholders + ")"
-
-		if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutBulk, query, args...); err != nil {
-			return err
-		}
-	}
-
 	return nil
 }
 
 // electPrimary performs primary node election
 // AI.md requirements: Simple primary election (first healthy node wins)
 func (cm *ClusterManager) electPrimary() error {
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
-
-	// NOTE: This is a simplified election algorithm
-	// Production would use Raft or similar consensus algorithm
-
-	// Get all healthy nodes ordered by node_id
-	rows, err := database.QueryContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `
-		SELECT node_id
-		FROM cluster_nodes
-		WHERE is_healthy = 1
-		ORDER BY node_id ASC
-	`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-
-	var candidates []string
-	for rows.Next() {
-		var nodeID string
-		if err := rows.Scan(&nodeID); err != nil {
-			continue
+	for attempt := 0; attempt < 5; attempt++ {
+		var current recordedPrimary
+		var raw string
+		if err := database.QueryRowContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `SELECT value FROM cluster_state WHERE key = 'cluster.primary' AND node_id = ''`).Scan(&raw); err != nil {
+			return fmt.Errorf("read recorded cluster primary: %w", err)
 		}
-		candidates = append(candidates, nodeID)
+		if err := json.Unmarshal([]byte(raw), &current); err != nil || current.NodeID == "" || current.Epoch < 1 {
+			return errors.New("recorded cluster primary is invalid")
+		}
+		primaryHealthy, err := nodeIsHealthy(context.Background(), cm.db, current.NodeID, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		if primaryHealthy {
+			cm.setCurrentPrimary(current.NodeID)
+			return nil
+		}
+		candidate, err := lowestHealthyNode(context.Background(), cm.db, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		if candidate == "" {
+			cm.mu.Lock()
+			cm.currentState = NodeStateUnknown
+			cm.mu.Unlock()
+			return errors.New("no healthy nodes available for election")
+		}
+		if candidate != cm.nodeID {
+			cm.setCurrentPrimary(current.NodeID)
+			return nil
+		}
+		newValue, err := json.Marshal(recordedPrimary{NodeID: cm.nodeID, Epoch: current.Epoch + 1})
+		if err != nil {
+			return err
+		}
+		var changed bool
+		err = cm.db.Write(context.Background(), func(tx *sql.Tx) error {
+			var err error
+			changed, err = compareAndSetRecordedPrimaryTx(tx, raw, string(newValue), time.Now().UTC())
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if changed {
+			cm.setCurrentPrimary(cm.nodeID)
+			util.LogInfo("Elected as PRIMARY node (epoch %d)", current.Epoch+1)
+			return nil
+		}
 	}
+	return errors.New("recorded primary changed repeatedly during election")
+}
 
-	if len(candidates) == 0 {
-		return fmt.Errorf("no healthy nodes available for election")
+func compareAndSetRecordedPrimaryTx(tx *sql.Tx, observedValue, newValue string, now time.Time) (bool, error) {
+	var currentValue string
+	if err := tx.QueryRowContext(context.Background(), `SELECT value FROM cluster_state WHERE key = 'cluster.primary' AND node_id = ''`).Scan(&currentValue); err != nil {
+		return false, err
 	}
-
-	// Elect first node (deterministic)
-	newPrimary := candidates[0]
-
-	// Update all nodes to secondary
-	_, err = database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE cluster_nodes SET state = 'secondary'`)
+	if currentValue != observedValue {
+		return false, nil
+	}
+	result, err := tx.ExecContext(context.Background(), `UPDATE cluster_state SET value = ?, updated_at = ? WHERE key = 'cluster.primary' AND node_id = '' AND value = ?`, newValue, dbtime.FormatSQLTimestamp(now), observedValue)
 	if err != nil {
-		return err
+		return false, err
 	}
+	count, err := result.RowsAffected()
+	return count == 1, err
+}
 
-	// Set the elected node as primary
-	_, err = database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `
-		UPDATE cluster_nodes
-		SET state = 'primary'
-		WHERE node_id = ?
-	`, newPrimary)
+func nodeIsHealthy(ctx context.Context, store *database.Store, nodeID string, now time.Time) (bool, error) {
+	var status string
+	var stored any
+	if err := database.QueryRowContext(ctx, store, database.TimeoutSimpleSelect, `SELECT status, last_heartbeat FROM nodes WHERE id = ?`, nodeID).Scan(&status, &stored); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	stamp, ok := parseStoredTimestamp(stored)
+	if !ok || status != "healthy" || now.Sub(stamp) >= heartbeatDegradedThreshold {
+		return false, nil
+	}
+	_, drifting, err := readNodeSecretDrift(ctx, store, nodeID)
+	return !drifting, err
+}
 
+func lowestHealthyNode(ctx context.Context, store *database.Store, now time.Time) (string, error) {
+	rows, err := database.QueryContext(ctx, store, database.TimeoutSimpleSelect, `SELECT id, last_heartbeat FROM nodes WHERE status = 'healthy' ORDER BY id ASC`)
 	if err != nil {
-		return err
+		return "", err
 	}
+	type candidateRow struct {
+		id        string
+		heartbeat any
+	}
+	var candidates []candidateRow
+	for rows.Next() {
+		var candidate candidateRow
+		if err := rows.Scan(&candidate.id, &candidate.heartbeat); err != nil {
+			_ = rows.Close()
+			return "", err
+		}
+		candidates = append(candidates, candidate)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return "", err
+	}
+	if err := rows.Close(); err != nil {
+		return "", err
+	}
+	for _, candidate := range candidates {
+		stamp, ok := parseStoredTimestamp(candidate.heartbeat)
+		if ok && now.Sub(stamp) < heartbeatDegradedThreshold {
+			_, drifting, err := readNodeSecretDrift(ctx, store, candidate.id)
+			if err != nil {
+				return "", err
+			}
+			if !drifting {
+				return candidate.id, nil
+			}
+		}
+	}
+	return "", nil
+}
 
-	// Update local state
-	if newPrimary == cm.nodeID {
+func (cm *ClusterManager) setCurrentPrimary(nodeID string) {
+	cm.mu.Lock()
+	if nodeID == cm.nodeID {
 		cm.currentState = NodeStatePrimary
-		util.LogInfo("Elected as PRIMARY node")
 	} else {
 		cm.currentState = NodeStateSecondary
-		util.LogInfo("Running as SECONDARY node (Primary: %s)", newPrimary)
 	}
-
-	return nil
+	cm.mu.Unlock()
 }
 
 // SyncConfig synchronizes configuration from primary to secondaries
@@ -1192,58 +1214,291 @@ func sortedSharedConfigKeys(settings map[string]any) []string {
 	return keys
 }
 
-// initializeClusterTables creates cluster-related database tables
+// initializeClusterTables verifies the topology is backed by a shared remote
+// database. ClusterSchema is installed by database initialization for remote
+// PostgreSQL, MySQL/MariaDB, and MSSQL databases; SQLite never gets these tables.
 func (cm *ClusterManager) initializeClusterTables() error {
-	_, err := database.ExecContext(context.Background(), cm.db, database.TimeoutMigration, `
-		CREATE TABLE IF NOT EXISTS cluster_nodes (
-			node_id TEXT PRIMARY KEY,
-			address TEXT NOT NULL,
-			state TEXT NOT NULL DEFAULT 'secondary',
-			last_heartbeat TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			is_healthy INTEGER NOT NULL DEFAULT 1,
-			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)
-	`)
+	if cm.db == nil || !cm.db.IsClusterPrimary() {
+		return errors.New("cluster state requires a shared PostgreSQL, MySQL, MariaDB, or MSSQL database")
+	}
+	return nil
+}
+
+// initializeClusterState is retry-safe: the row, identity, primary record, and
+// initial shared settings either commit together or remain absent together.
+func (cm *ClusterManager) initializeClusterState() error {
+	if err := cm.initializeClusterTables(); err != nil {
+		return err
+	}
+	settings, err := config.ReadAllSettings()
+	if err != nil {
+		return fmt.Errorf("read merged configuration for cluster initialization: %w", err)
+	}
+	assets, err := config.ReadBrandingAssets()
+	if err != nil {
+		return fmt.Errorf("read branding assets for cluster initialization: %w", err)
+	}
+	for name, data := range assets {
+		settings["assets."+name] = clusterAssetPrefix + base64.StdEncoding.EncodeToString(data)
+	}
+	keys := sortedSharedConfigKeys(settings)
+	heartbeat, _, err := cm.serverNodeMetadata()
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	conn, release, err := cm.acquireConfigSyncLock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	tx, err := conn.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	newNode, err := initializeClusterStateTx(tx, cm, settings, keys, heartbeat, now, os.Getenv("CLUSTER_API_KEY"))
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	cm.newNode = newNode
+	return nil
+}
+
+// initializeClusterStateTx performs the complete first-node write inside the
+// caller's transaction. Keeping this boundary explicit lets tests exercise the
+// atomic unit with a SQLite ClusterSchema fixture while production stays remote-only.
+func initializeClusterStateTx(tx *sql.Tx, cm *ClusterManager, settings map[string]any, keys []string, heartbeat nodeHeartbeatMetadata, now time.Time, apiKey string) (bool, error) {
+	var nodeCount int
+	if err := tx.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM nodes`).Scan(&nodeCount); err != nil {
+		return false, fmt.Errorf("count cluster nodes: %w", err)
+	}
+	var nodeExists int
+	if err := tx.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM nodes WHERE id = ?`, cm.nodeID).Scan(&nodeExists); err != nil {
+		return false, fmt.Errorf("check cluster node membership: %w", err)
+	}
+	var primaryValue string
+	primaryErr := tx.QueryRowContext(context.Background(), `SELECT value FROM cluster_state WHERE key = 'cluster.primary' AND node_id = ''`).Scan(&primaryValue)
+	if primaryErr != nil && !errors.Is(primaryErr, sql.ErrNoRows) {
+		return false, fmt.Errorf("read recorded cluster primary: %w", primaryErr)
+	}
+	if nodeCount > 0 || primaryErr == nil {
+		if nodeExists == 0 {
+			return false, ErrNodeRemoved
+		}
+		if primaryErr != nil {
+			return false, errors.New("cluster nodes exist without a recorded primary")
+		}
+		return false, nil
+	}
+	if err := cm.writeNodeRowTx(tx, heartbeat, now, true); err != nil {
+		return false, fmt.Errorf("insert first cluster node: %w", err)
+	}
+	clusterID, err := initializeClusterIdentityTx(tx, now)
+	if err != nil {
+		return false, err
+	}
+	primary, err := json.Marshal(recordedPrimary{NodeID: cm.nodeID, Epoch: 1})
+	if err != nil {
+		return false, err
+	}
+	clusterIDValue, err := json.Marshal(clusterID)
+	if err != nil {
+		return false, err
+	}
+	updatedAt := dbtime.FormatSQLTimestamp(now)
+	for _, state := range []struct{ key, value string }{
+		{key: "cluster.id", value: string(clusterIDValue)},
+		{key: "cluster.primary", value: string(primary)},
+	} {
+		if err := ensureClusterStateTx(tx, state.key, state.value, updatedAt); err != nil {
+			return false, fmt.Errorf("insert initial cluster state %s: %w", state.key, err)
+		}
+	}
+	if err := initializeClusterAPIKeyTx(tx, apiKey, updatedAt); err != nil {
+		return false, err
+	}
+	var configCount int
+	if err := tx.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM srv_config`).Scan(&configCount); err != nil {
+		return false, fmt.Errorf("count shared settings: %w", err)
+	}
+	if configCount == 0 {
+		for _, key := range keys {
+			value, err := json.Marshal(settings[key])
+			if err != nil {
+				return false, fmt.Errorf("encode initial shared setting %s: %w", key, err)
+			}
+			if _, err := tx.ExecContext(context.Background(), `INSERT INTO srv_config (key, value, revision, updated_at, updated_by) VALUES (?, ?, 1, ?, ?)`, key, string(value), updatedAt, "node:"+cm.nodeID); err != nil {
+				return false, fmt.Errorf("insert initial shared setting %s: %w", key, err)
+			}
+		}
+		if len(keys) > 0 {
+			if _, err := tx.ExecContext(context.Background(), `UPDATE srv_config_meta SET version = version + 1, updated_at = ? WHERE id = 1`, updatedAt); err != nil {
+				return false, fmt.Errorf("publish initial shared settings: %w", err)
+			}
+		}
+	}
+	return true, nil
+}
+
+func ensureClusterStateTx(tx *sql.Tx, key, value, updatedAt string) error {
+	var existing string
+	err := tx.QueryRowContext(context.Background(), `SELECT value FROM cluster_state WHERE key = ? AND node_id = ''`, key).Scan(&existing)
+	if err == nil {
+		if existing != value {
+			return fmt.Errorf("cluster state %s already has a different value", key)
+		}
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	_, err = tx.ExecContext(context.Background(), `INSERT INTO cluster_state (key, node_id, value, updated_at) VALUES (?, '', ?, ?)`, key, value, updatedAt)
 	return err
 }
 
-// registerNode registers this node in the cluster
-// created_at and updated_at are supplied explicitly rather than left to the
-// column's CURRENT_TIMESTAMP default, which produces a different type and zone
-// on PostgreSQL, MySQL and SQL Server than the canonical UTC text every reader
-// in this package parses.
+type recordedPrimary struct {
+	NodeID string `json:"node_id"`
+	Epoch  int64  `json:"epoch"`
+}
+
+func initializeClusterIdentityTx(tx *sql.Tx, now time.Time) (string, error) {
+	var clusterID string
+	if err := tx.QueryRowContext(context.Background(), `SELECT cluster_id FROM srv_config_meta WHERE id = 1`).Scan(&clusterID); err != nil {
+		return "", fmt.Errorf("read cluster identity: %w", err)
+	}
+	if strings.TrimSpace(clusterID) == "" {
+		clusterID = "cluster_" + strings.ToLower(ulid.Make().String())
+		if _, err := tx.ExecContext(context.Background(), `UPDATE srv_config_meta SET cluster_id = ? WHERE id = 1 AND cluster_id = ''`, clusterID); err != nil {
+			return "", fmt.Errorf("store cluster identity: %w", err)
+		}
+	}
+	return clusterID, nil
+}
+
+func initializeClusterAPIKeyTx(tx *sql.Tx, key, updatedAt string) error {
+	if strings.TrimSpace(key) == "" {
+		return nil
+	}
+	if err := ValidateClusterAPIKey(key); err != nil {
+		return fmt.Errorf("CLUSTER_API_KEY %w", err)
+	}
+	var initialized int
+	err := tx.QueryRowContext(context.Background(), `SELECT 1 FROM cluster_state WHERE key = ? AND node_id = ''`, clusterAPIKeyInitializedState).Scan(&initialized)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	hash, err := json.Marshal(clusterAPIKeyHash(key))
+	if err != nil {
+		return err
+	}
+	for _, state := range []struct{ key, value string }{
+		{key: ClusterAPIKeyState, value: string(hash)},
+		{key: clusterAPIKeyInitializedState, value: `"1"`},
+	} {
+		if err := ensureClusterStateTx(tx, state.key, state.value, updatedAt); err != nil {
+			return fmt.Errorf("initialize cluster API-key state: %w", err)
+		}
+	}
+	return nil
+}
+
 func (cm *ClusterManager) registerNode() error {
-	now := dbtime.FormatSQLTimestamp(time.Now())
+	heartbeat, _, err := cm.serverNodeMetadata()
+	if err != nil {
+		return err
+	}
+	return cm.db.Write(context.Background(), func(tx *sql.Tx) error {
+		return cm.writeNodeRowTx(tx, heartbeat, time.Now().UTC(), true)
+	})
+}
 
-	_, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `
-		INSERT INTO cluster_nodes (node_id, address, state, last_heartbeat, is_healthy, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 1, ?, ?)
-		ON CONFLICT(node_id) DO UPDATE SET address = excluded.address, state = excluded.state,
-		last_heartbeat = excluded.last_heartbeat, is_healthy = excluded.is_healthy, updated_at = excluded.updated_at
-	`, cm.nodeID, cm.nodeAddress, NodeStateSecondary, now, now, now)
+func (cm *ClusterManager) updateNodeHeartbeat(ctx context.Context, heartbeat nodeHeartbeatMetadata, at string) (bool, error) {
+	hostname := "localhost"
+	publicURL := ""
+	if cfg := config.GetGlobalConfig(); cfg != nil {
+		if value := strings.TrimSpace(cfg.Server.FQDN); value != "" {
+			hostname = value
+		}
+		publicURL = strings.TrimSpace(cfg.Server.Cluster.PublicURL)
+	}
+	addressHost := hostname
+	if host, _, err := net.SplitHostPort(cm.nodeAddress); err == nil && host != "" {
+		addressHost = strings.Trim(host, "[]")
+		if hostname == "localhost" {
+			hostname = addressHost
+		}
+	}
+	if publicURL == "" {
+		publicURL = DefaultNodePublicURL(hostname)
+	}
+	ipAddress := ""
+	if parsedAddress := net.ParseIP(addressHost); parsedAddress != nil {
+		ipAddress = canonicalIP(parsedAddress)
+	}
+	systemInfo, err := json.Marshal(map[string]any{"cpu": heartbeat.SystemInfo, "database": heartbeat.Database, "tor": heartbeat.Tor})
+	if err != nil {
+		return false, fmt.Errorf("encode node system info: %w", err)
+	}
+	var updated bool
+	err = cm.db.Write(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE nodes SET hostname = ?, ip_address = ?, public_url = ?, version = ?, commit_hash = ?, status = 'healthy', last_heartbeat = ?, display_name = ?, uptime_seconds = ?, system_info = ?, installation_secret_version = ?, server_security_encryption_key_version = ?, cookie_signing_key_version = ?, csrf_token_secret_version = ?, learned_origins_version = ? WHERE id = ?`, hostname, ipAddress, publicURL, heartbeat.Version, heartbeat.CommitHash, at, cm.nodeDisplayName, int64(time.Since(cm.startedAt).Seconds()), string(systemInfo), heartbeat.InstallationSecretVersion, heartbeat.ServerSecurityEncryptionKeyVersion, heartbeat.CookieSigningKeyVersion, heartbeat.CSRFTokenSecretVersion, nullableTimestamp(heartbeat.LearnedOriginsVersion), cm.nodeID)
+		if err != nil {
+			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		updated = count == 1
+		return nil
+	})
+	return updated, err
+}
 
+func (cm *ClusterManager) writeNodeRowTx(tx *sql.Tx, heartbeat nodeHeartbeatMetadata, now time.Time, insert bool) error {
+	hostname := "localhost"
+	publicURL := ""
+	if cfg := config.GetGlobalConfig(); cfg != nil {
+		if value := strings.TrimSpace(cfg.Server.FQDN); value != "" {
+			hostname = value
+		}
+		publicURL = strings.TrimSpace(cfg.Server.Cluster.PublicURL)
+	}
+	addressHost := hostname
+	if host, _, err := net.SplitHostPort(cm.nodeAddress); err == nil && host != "" {
+		addressHost = strings.Trim(host, "[]")
+		if hostname == "localhost" {
+			hostname = addressHost
+		}
+	}
+	if publicURL == "" {
+		publicURL = DefaultNodePublicURL(hostname)
+	}
+	ipAddress := ""
+	if parsed := net.ParseIP(addressHost); parsed != nil {
+		ipAddress = canonicalIP(parsed)
+	}
+	systemInfo, err := json.Marshal(map[string]any{
+		"cpu": heartbeat.SystemInfo, "database": heartbeat.Database, "tor": heartbeat.Tor,
+	})
 	if err != nil {
-		return err
+		return fmt.Errorf("encode node system info: %w", err)
 	}
-	host, portText, splitErr := net.SplitHostPort(cm.nodeAddress)
-	if splitErr != nil {
-		host = cm.nodeID
-		portText = ""
+	joinedAt := dbtime.FormatSQLTimestamp(now)
+	if !insert {
+		if err := tx.QueryRowContext(context.Background(), `SELECT joined_at FROM nodes WHERE id = ?`, cm.nodeID).Scan(&joinedAt); err != nil {
+			return err
+		}
 	}
-	port, _ := strconv.Atoi(portText)
-	if address := net.ParseIP(host); address != nil {
-		host = canonicalIP(address)
-	}
-	heartbeat, metadata, err := cm.serverNodeMetadata()
-	if err != nil {
-		return err
-	}
-	systemInfo, err := marshalSystemInfo(heartbeat.SystemInfo)
-	if err != nil {
-		return err
-	}
-	_, err = database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `INSERT INTO server_nodes (id, node_id, hostname, ip_address, port, status, last_heartbeat, created_at, joined_at, metadata, version, commit_hash, system_info, installation_secret_version, server_security_encryption_key_version, cookie_signing_key_version, csrf_token_secret_version, learned_origins_version) VALUES (?, ?, ?, ?, ?, 'healthy', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(node_id) DO UPDATE SET id = excluded.id, hostname = excluded.hostname, ip_address = excluded.ip_address, port = excluded.port, status = 'healthy', last_heartbeat = excluded.last_heartbeat, metadata = excluded.metadata, version = excluded.version, commit_hash = excluded.commit_hash, system_info = excluded.system_info, installation_secret_version = excluded.installation_secret_version, server_security_encryption_key_version = excluded.server_security_encryption_key_version, cookie_signing_key_version = excluded.cookie_signing_key_version, csrf_token_secret_version = excluded.csrf_token_secret_version, learned_origins_version = excluded.learned_origins_version`, cm.nodeID, cm.nodeID, cm.nodeID, host, port, now, now, now, metadata, heartbeat.Version, heartbeat.CommitHash, systemInfo, heartbeat.InstallationSecretVersion, heartbeat.ServerSecurityEncryptionKeyVersion, heartbeat.CookieSigningKeyVersion, heartbeat.CSRFTokenSecretVersion, nullableTimestamp(heartbeat.LearnedOriginsVersion))
+	query := `INSERT INTO nodes (id, hostname, ip_address, public_url, version, commit_hash, status, last_heartbeat, joined_at, display_name, uptime_seconds, system_info, installation_secret_version, server_security_encryption_key_version, cookie_signing_key_version, csrf_token_secret_version, learned_origins_version) VALUES (?, ?, ?, ?, ?, ?, 'healthy', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET hostname = excluded.hostname, ip_address = excluded.ip_address, public_url = excluded.public_url, version = excluded.version, commit_hash = excluded.commit_hash, status = excluded.status, last_heartbeat = excluded.last_heartbeat, display_name = excluded.display_name, uptime_seconds = excluded.uptime_seconds, system_info = excluded.system_info, installation_secret_version = excluded.installation_secret_version, server_security_encryption_key_version = excluded.server_security_encryption_key_version, cookie_signing_key_version = excluded.cookie_signing_key_version, csrf_token_secret_version = excluded.csrf_token_secret_version, learned_origins_version = excluded.learned_origins_version`
+	_, err = tx.ExecContext(context.Background(), query, cm.nodeID, hostname, ipAddress, publicURL, heartbeat.Version, heartbeat.CommitHash, dbtime.FormatSQLTimestamp(now), joinedAt, cm.nodeDisplayName, int64(time.Since(cm.startedAt).Seconds()), string(systemInfo), heartbeat.InstallationSecretVersion, heartbeat.ServerSecurityEncryptionKeyVersion, heartbeat.CookieSigningKeyVersion, heartbeat.CSRFTokenSecretVersion, nullableTimestamp(heartbeat.LearnedOriginsVersion))
 	return err
 }
 
@@ -1344,14 +1599,6 @@ func (cm *ClusterManager) serverNodeMetadata() (nodeHeartbeatMetadata, string, e
 	return metadata, string(encoded), nil
 }
 
-func marshalSystemInfo(info metric.NodeSystemInfo) (string, error) {
-	encoded, err := json.Marshal(info)
-	if err != nil {
-		return "", err
-	}
-	return string(encoded), nil
-}
-
 func nullableTimestamp(value string) any {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -1361,26 +1608,6 @@ func nullableTimestamp(value string) any {
 		return dbtime.FormatSQLTimestamp(time.Unix(epoch, 0).UTC())
 	}
 	return value
-}
-
-func updateServerNodeHeartbeat(ctx context.Context, db *database.Store, nodeID, heartbeatAt, metadata string, heartbeat nodeHeartbeatMetadata) error {
-	systemInfo, err := marshalSystemInfo(heartbeat.SystemInfo)
-	if err != nil {
-		return err
-	}
-	result, err := database.ExecContext(ctx, db, database.TimeoutWrite, `UPDATE server_nodes SET id = ?, last_heartbeat = ?, status = 'healthy', metadata = ?, version = ?, commit_hash = ?, system_info = ?, installation_secret_version = ?, server_security_encryption_key_version = ?, cookie_signing_key_version = ?, csrf_token_secret_version = ?, learned_origins_version = ? WHERE node_id = ?`,
-		nodeID, heartbeatAt, metadata, heartbeat.Version, heartbeat.CommitHash, systemInfo, heartbeat.InstallationSecretVersion, heartbeat.ServerSecurityEncryptionKeyVersion, heartbeat.CookieSigningKeyVersion, heartbeat.CSRFTokenSecretVersion, nullableTimestamp(heartbeat.LearnedOriginsVersion), nodeID)
-	if err != nil {
-		return err
-	}
-	updated, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if updated == 0 {
-		return fmt.Errorf("%w: %s", ErrNodeRemoved, nodeID)
-	}
-	return nil
 }
 
 type nodeSecretVersionState struct {
@@ -1410,14 +1637,14 @@ func (cm *ClusterManager) checkSecretVersionDrift() error {
 	if err != nil {
 		return err
 	}
-	rows, err := database.QueryContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `SELECT node_id, installation_secret_version, server_security_encryption_key_version, cookie_signing_key_version, csrf_token_secret_version, learned_origins_version, secret_drift_since FROM server_nodes ORDER BY node_id`)
+	rows, err := database.QueryContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `SELECT id, installation_secret_version, server_security_encryption_key_version, cookie_signing_key_version, csrf_token_secret_version, learned_origins_version FROM nodes ORDER BY id`)
 	if err != nil {
 		return err
 	}
 	var states []nodeSecretVersionState
 	for rows.Next() {
 		var state nodeSecretVersionState
-		if err := rows.Scan(&state.nodeID, &state.installation, &state.encryption, &state.cookie, &state.csrf, &state.origins, &state.driftSince); err != nil {
+		if err := rows.Scan(&state.nodeID, &state.installation, &state.encryption, &state.cookie, &state.csrf, &state.origins); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -1442,6 +1669,13 @@ func (cm *ClusterManager) checkSecretVersionDrift() error {
 	}
 	now := time.Now().UTC()
 	for _, state := range states {
+		driftSince, drift, err := readNodeSecretDrift(context.Background(), cm.db, state.nodeID)
+		if err != nil {
+			return err
+		}
+		if drift {
+			state.driftSince = sql.NullString{String: dbtime.FormatSQLTimestamp(driftSince), Valid: true}
+		}
 		var mismatches []struct {
 			name  string
 			local int64
@@ -1479,25 +1713,21 @@ func (cm *ClusterManager) checkSecretVersionDrift() error {
 		}
 		if len(mismatches) == 0 {
 			if state.driftSince.Valid {
-				if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE server_nodes SET secret_drift_since = NULL WHERE node_id = ?`, state.nodeID); err != nil {
-					return err
-				}
-				if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE cluster_nodes SET is_healthy = 1 WHERE node_id = ?`, state.nodeID); err != nil {
+				if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `DELETE FROM cluster_state WHERE key = 'cluster.secret_version_drift_since' AND node_id = ?`, state.nodeID); err != nil {
 					return err
 				}
 			}
 			continue
 		}
-		// Any version lag makes the node stale for quorum purposes. Keep the
-		// stored heartbeat status healthy; stale is a derived condition.
-		if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE cluster_nodes SET is_healthy = 0 WHERE node_id = ?`, state.nodeID); err != nil {
-			return err
-		}
 		if !state.driftSince.Valid {
 			for _, mismatch := range mismatches {
 				util.LogWarn("cluster.secret_version_drift node=%s secret=%s version_delta=%d", state.nodeID, mismatch.name, mismatch.max-mismatch.local)
 			}
-			if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE server_nodes SET secret_drift_since = ? WHERE node_id = ?`, dbtime.FormatSQLTimestamp(now), state.nodeID); err != nil {
+			encoded, err := json.Marshal(dbtime.FormatSQLTimestamp(now))
+			if err != nil {
+				return err
+			}
+			if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `INSERT INTO cluster_state (key, node_id, value, updated_at) VALUES ('cluster.secret_version_drift_since', ?, ?, ?)`, state.nodeID, string(encoded), dbtime.FormatSQLTimestamp(now)); err != nil {
 				return err
 			}
 			continue
@@ -1505,9 +1735,29 @@ func (cm *ClusterManager) checkSecretVersionDrift() error {
 		driftStarted, ok := dbtime.ParseStoredTimestamp(state.driftSince.String)
 		if ok && now.Sub(driftStarted) > secret.InstallationGrace {
 			util.LogWarn("cluster.secret_version_drift_degraded node=%s", state.nodeID)
+			if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE nodes SET status = 'degraded' WHERE id = ? AND status = 'healthy'`, state.nodeID); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+func readNodeSecretDrift(ctx context.Context, store *database.Store, nodeID string) (time.Time, bool, error) {
+	var raw string
+	err := database.QueryRowContext(ctx, store, database.TimeoutSimpleSelect, `SELECT value FROM cluster_state WHERE key = 'cluster.secret_version_drift_since' AND node_id = ?`, nodeID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	var value string
+	if err := json.Unmarshal([]byte(raw), &value); err != nil {
+		return time.Time{}, false, err
+	}
+	parsed, ok := dbtime.ParseStoredTimestamp(value)
+	return parsed, ok, nil
 }
 
 func parseLearnedOriginsVersion(value string) (time.Time, bool) {
@@ -1522,7 +1772,7 @@ func parseLearnedOriginsVersion(value string) (time.Time, bool) {
 func RevokeNodeSecretVersions(ctx context.Context, db *database.Store, nodeID string) error {
 	return db.Write(ctx, func(tx *sql.Tx) error {
 		var installation, cookie, csrf int64
-		if err := tx.QueryRowContext(ctx, `SELECT installation_secret_version, cookie_signing_key_version, csrf_token_secret_version FROM server_nodes WHERE node_id = ?`, nodeID).Scan(&installation, &cookie, &csrf); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT installation_secret_version, cookie_signing_key_version, csrf_token_secret_version FROM nodes WHERE id = ?`, nodeID).Scan(&installation, &cookie, &csrf); err != nil {
 			return err
 		}
 		versions := []struct {
@@ -1562,24 +1812,24 @@ func canonicalIP(address net.IP) string {
 
 // unregisterNode marks this node as offline
 func (cm *ClusterManager) unregisterNode() error {
-	_, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `
-		UPDATE cluster_nodes
-		SET is_healthy = 0, state = 'unknown'
-		WHERE node_id = ?
-	`, cm.nodeID)
-	if err == nil {
-		_, err = database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE server_nodes SET status = 'offline' WHERE node_id = ?`, cm.nodeID)
-	}
-
+	_, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `UPDATE nodes SET status = 'offline' WHERE id = ?`, cm.nodeID)
 	return err
 }
 
 // GetClusterInfo returns information about all cluster nodes
 func (cm *ClusterManager) GetClusterInfo() ([]Node, error) {
+	var primaryValue string
+	if err := database.QueryRowContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `SELECT value FROM cluster_state WHERE key = 'cluster.primary' AND node_id = ''`).Scan(&primaryValue); err != nil {
+		return nil, err
+	}
+	var primary recordedPrimary
+	if err := json.Unmarshal([]byte(primaryValue), &primary); err != nil {
+		return nil, err
+	}
 	rows, err := database.QueryContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `
-		SELECT node_id, address, state, last_heartbeat, is_healthy
-		FROM cluster_nodes
-		ORDER BY state DESC, node_id ASC
+		SELECT id, public_url, status, last_heartbeat
+		FROM nodes
+		ORDER BY id ASC
 	`)
 	if err != nil {
 		return nil, err
@@ -1590,17 +1840,19 @@ func (cm *ClusterManager) GetClusterInfo() ([]Node, error) {
 	for rows.Next() {
 		var node Node
 		var stored interface{}
-		if err := rows.Scan(&node.ID, &node.Address, &node.State, &stored, &node.IsHealthy); err != nil {
+		var status string
+		if err := rows.Scan(&node.ID, &node.Address, &status, &stored); err != nil {
 			continue
 		}
-
-		// last_heartbeat is read through the same parser the freshness check
-		// uses, so a row written in any historical layout still reports a usable
-		// instant instead of silently dropping the node on a scan error.
 		if parsed, ok := parseStoredTimestamp(stored); ok {
 			node.LastHeartbeat = parsed
+			node.IsHealthy = status == "healthy" && time.Since(parsed) < heartbeatDegradedThreshold
 		}
-
+		if node.ID == primary.NodeID {
+			node.State = NodeStatePrimary
+		} else {
+			node.State = NodeStateSecondary
+		}
 		nodes = append(nodes, node)
 	}
 

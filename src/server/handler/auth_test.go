@@ -283,7 +283,7 @@ func seedAdmin(t *testing.T, db *sql.DB, username, email, password string) int64
 		t.Fatalf("hash admin password: %v", err)
 	}
 	res, err := db.Exec(`
-		INSERT INTO admins (username, email, password_hash, is_super_admin, is_active, created_at, updated_at)
+		INSERT INTO admins (username, email, password, is_super_admin, is_active, created_at, updated_at)
 		VALUES (?, ?, ?, 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 	`, username, email, hash)
 	if err != nil {
@@ -304,8 +304,8 @@ func seedAuthUser(t *testing.T, db interface {
 		t.Fatalf("hash user password: %v", err)
 	}
 	res, err := db.Exec(`
-		INSERT INTO users (username, email, password_hash, role, email_verified, is_active, is_banned, created_at, updated_at)
-		VALUES (?, ?, ?, 'user', 1, 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+		INSERT INTO users (username, email, password, role_id, verified, enabled, is_banned, created_at, updated_at)
+		VALUES (?, ?, ?, 3, 1, 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 	`, username, email, hash)
 	if err != nil {
 		t.Fatalf("seed user: %v", err)

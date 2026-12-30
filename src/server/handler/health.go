@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,40 +113,61 @@ func RefreshCoreHealthChecks(db *database.Store) {
 
 func refreshPublicClusterSnapshot(db *database.Store, checks *cachedCoreHealthChecks) error {
 	var nodeCount int
-	if err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM server_nodes").Scan(&nodeCount); err != nil {
+	if err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM srv_nodes").Scan(&nodeCount); err != nil {
 		return err
 	}
-	rows, err := db.QueryContext(context.Background(), "SELECT node_id, public_url FROM server_nodes ORDER BY node_id")
+	rows, err := db.QueryContext(context.Background(), "SELECT id, public_url FROM srv_nodes ORDER BY id")
 	if err != nil {
 		return err
 	}
 	seen := make(map[string]bool)
 	nodes := make([]string, 0, nodeCount)
-	primary, role := "", ""
+	urlsByID := make(map[string]string, nodeCount)
 	for rows.Next() {
-		var nodeID, rawURL string
+		var nodeID string
+		var rawURL sql.NullString
 		if err := rows.Scan(&nodeID, &rawURL); err != nil {
 			return errors.Join(err, rows.Close())
 		}
-		publicURL := validPublicClusterURL(rawURL)
+		if !rawURL.Valid {
+			continue
+		}
+		publicURL := validPublicClusterURL(rawURL.String)
 		if publicURL == "" {
 			continue
 		}
+		urlsByID[nodeID] = publicURL
 		if !seen[publicURL] {
 			nodes = append(nodes, publicURL)
 			seen[publicURL] = true
 		}
-		var state string
-		if err := db.QueryRowContext(context.Background(), "SELECT state FROM cluster_nodes WHERE node_id = ?", nodeID).Scan(&state); err == nil && state == "primary" {
-			primary = publicURL
-			role = "member"
-			if cfg := config.GetGlobalConfig(); cfg != nil && cfg.Server.Cluster.NodeID == nodeID {
-				role = "primary"
-			}
-		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
+	}
+	var primaryState string
+	if err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
+		"SELECT value FROM srv_cluster_state WHERE key = ? AND node_id = ''", "cluster.primary").Scan(&primaryState); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		primaryState = ""
+	}
+	var primaryRecord struct {
+		NodeID string `json:"node_id"`
+	}
+	if primaryState != "" {
+		if err := json.Unmarshal([]byte(primaryState), &primaryRecord); err != nil {
+			return fmt.Errorf("decode recorded cluster primary: %w", err)
+		}
+	}
+	primary := urlsByID[primaryRecord.NodeID]
+	role := ""
+	if primary != "" {
+		role = "member"
+		if cfg := config.GetGlobalConfig(); cfg != nil && cfg.Server.Cluster.NodeID == primaryRecord.NodeID {
+			role = "primary"
+		}
 	}
 	checks.nodeCount = nodeCount
 	checks.clusterNodes = nodes

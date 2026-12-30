@@ -34,14 +34,14 @@ func newNotificationsTestDB(t *testing.T) *sql.DB {
 }
 
 // seedNotificationUsers inserts the users parent rows that
-// user_notifications.user_id references. username, email and password_hash are
+// user_notifications.user_id references. username, email and password are
 // all NOT NULL in the real DDL, so every seeded account supplies them.
 func seedNotificationUsers(t *testing.T, db *sql.DB, ids ...int) {
 	t.Helper()
 
 	for _, id := range ids {
 		suffix := strconv.Itoa(id)
-		_, err := db.Exec(`INSERT INTO users (id, username, email, password_hash) VALUES (?, ?, ?, ?)`,
+		_, err := db.Exec(`INSERT INTO users (id, username, email, password) VALUES (?, ?, ?, ?)`,
 			id, "user"+suffix, "user"+suffix+"@example.test", "argon2id$placeholder")
 		if err != nil {
 			t.Fatalf("seed users id=%d: %v", id, err)

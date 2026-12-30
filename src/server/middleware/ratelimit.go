@@ -29,6 +29,15 @@ var slidingCounters = struct {
 	counters map[string]slidingWindowCounter
 }{counters: make(map[string]slidingWindowCounter)}
 
+var apiAbuseThrottles = struct {
+	sync.Mutex
+	items map[string]apiAbuseThrottleState
+}{items: make(map[string]apiAbuseThrottleState)}
+
+type apiAbuseThrottleState struct {
+	alertedAt time.Time
+}
+
 var rateLimitStateStore struct {
 	sync.RWMutex
 	store        *database.Store
@@ -180,6 +189,7 @@ const (
 	rateLimitStrict
 	rateLimitAuthFailures
 	rateLimitLoginIdentifier
+	rateLimitAPIAbuse
 )
 
 // bucket returns the effective limit and window for one limiter class.
@@ -226,12 +236,22 @@ func newRateLimitMiddleware(name rateLimiterName) func(http.Handler) http.Handle
 			}
 			b := resolveRateLimitBuckets()
 			limit, window := b.bucket(name)
-			if serveDistributedRateLimit(w, r, next, name, b, window) {
-				return
-			}
 			key, err := rateLimitKeyFor(name)(r)
 			if err != nil || key == "" {
 				next.ServeHTTP(w, r)
+				return
+			}
+			if (name == rateLimitRead || name == rateLimitWrite) {
+				if retryAfter := apiAbuseThrottleRemaining(key, time.Now()); retryAfter > 0 {
+					writeRateLimitExceeded(w, r, retryAfter)
+					return
+				}
+				if retryAfter := distributedAPIAbuseThrottleRemaining(r, key); retryAfter > 0 {
+					writeRateLimitExceeded(w, r, retryAfter)
+					return
+				}
+			}
+			if serveDistributedRateLimit(w, r, next, name, b, window) {
 				return
 			}
 			serveSlidingRateLimit(w, r, next, name, key, limit, window, time.Now())
@@ -251,17 +271,111 @@ func serveSlidingRateLimit(w http.ResponseWriter, r *http.Request, next http.Han
 	reset := state.windowFrom.Add(window)
 	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
 	if weight > float64(limit) {
-		if (name == rateLimitRead || name == rateLimitWrite) && weight >= float64(limit*apiAbuseMultiplier()) {
-			if ip, err := rateLimitClientIP(r); err == nil {
-				if err := service.RecordAPIAbuse(r.Context(), database.GetUsersStore(), database.GetServerStore(), ip, r.URL.Path, limit, apiAbuseMultiplier()); err != nil {
-					log.Printf("WARNING: API abuse detection failed")
-				}
-			}
+		if name == rateLimitRead || name == rateLimitWrite {
+			triggerAPIAbuseThrottle(r, key, weight, limit, now)
 		}
 		writeRateLimitExceeded(w, r, reset.Sub(now))
 		return
 	}
 	next.ServeHTTP(w, r)
+}
+
+func triggerAPIAbuseThrottle(r *http.Request, key string, weight float64, limit int, now time.Time) {
+	if !strings.HasPrefix(key, "token:") || limit <= 0 || weight < float64(limit*apiAbuseMultiplier()) {
+		return
+	}
+	keyHash := rateLimitIdentifierHash(key)
+	recordAPITokenThrottle(keyHash, now)
+	apiAbuseThrottles.Lock()
+	if len(apiAbuseThrottles.items) >= 100000 {
+		for staleKey, stale := range apiAbuseThrottles.items {
+			if now.Sub(stale.alertedAt) >= 2*time.Hour {
+				delete(apiAbuseThrottles.items, staleKey)
+			}
+		}
+	}
+	state := apiAbuseThrottles.items[keyHash]
+	shouldAlert := state.alertedAt.IsZero() || now.Sub(state.alertedAt) >= time.Hour
+	if shouldAlert {
+		state.alertedAt = now
+	}
+	apiAbuseThrottles.items[keyHash] = state
+	apiAbuseThrottles.Unlock()
+	publishDistributedAPIAbuseThrottle(r, keyHash)
+	if !shouldAlert {
+		return
+	}
+	ip, _ := rateLimitClientIP(r)
+	if err := service.RecordAPIAbuse(r.Context(), database.GetUsersStore(), database.GetServerStore(), keyHash, ip, r.URL.Path, limit, apiAbuseMultiplier()); err != nil {
+		log.Printf("WARNING: API abuse detection failed")
+	}
+}
+
+func distributedAPIAbuseThrottleKey(tokenHash string) string {
+	return "rate-limit:v1:api-abuse-throttle:" + tokenHash
+}
+
+func distributedAPIAbuseThrottleRemaining(r *http.Request, key string) time.Duration {
+	if !strings.HasPrefix(key, "token:") {
+		return 0
+	}
+	value, _ := reqctx.GetValue(r.Context(), "cache")
+	cache, ok := value.(distributedRateCache)
+	if !ok || !cache.IsDistributed() {
+		return 0
+	}
+	count, retryAfter, err := cache.SlidingWindowCount(distributedAPIAbuseThrottleKey(rateLimitIdentifierHash(key)), 15*time.Minute)
+	if err != nil {
+		markDistributedRateLimitDegraded(cache)
+		return 0
+	}
+	cache.MarkCacheHealthy()
+	if count > 0 {
+		return retryAfter
+	}
+	return 0
+}
+
+func publishDistributedAPIAbuseThrottle(r *http.Request, tokenHash string) {
+	value, _ := reqctx.GetValue(r.Context(), "cache")
+	cache, ok := value.(distributedRateCache)
+	if !ok || !cache.IsDistributed() {
+		return
+	}
+	if _, _, err := cache.SlidingWindow(distributedAPIAbuseThrottleKey(tokenHash), 15*time.Minute); err != nil {
+		markDistributedRateLimitDegraded(cache)
+		return
+	}
+	cache.MarkCacheHealthy()
+}
+
+func apiAbuseThrottleRemaining(key string, now time.Time) time.Duration {
+	if !strings.HasPrefix(key, "token:") {
+		return 0
+	}
+	keyHash := rateLimitIdentifierHash(key)
+	mapKey := rateLimitMapKey(rateLimitAPIAbuse, keyHash)
+	slidingCounters.Lock()
+	state, exists := slidingCounters.counters[mapKey]
+	slidingCounters.Unlock()
+	if !exists || !now.Before(state.windowFrom.Add(15*time.Minute)) {
+		return 0
+	}
+	return state.windowFrom.Add(15 * time.Minute).Sub(now)
+}
+
+func recordAPITokenThrottle(tokenHash string, now time.Time) {
+	state := slidingWindowCounter{current: 1, windowFrom: now}
+	mapKey := rateLimitMapKey(rateLimitAPIAbuse, tokenHash)
+	slidingCounters.Lock()
+	current, exists := slidingCounters.counters[mapKey]
+	if exists && now.Before(current.windowFrom.Add(15*time.Minute)) {
+		slidingCounters.Unlock()
+		return
+	}
+	slidingCounters.counters[mapKey] = state
+	slidingCounters.Unlock()
+	queueRateLimitCounterSnapshot(rateLimitAPIAbuse, tokenHash, state, 15*time.Minute)
 }
 
 func apiAbuseMultiplier() int {
@@ -355,6 +469,9 @@ func serveDistributedRateLimit(w http.ResponseWriter, r *http.Request, next http
 	reset := time.Now().Add(retryAfter)
 	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
 	if effectiveCount > int64(limit) {
+		if name == rateLimitRead || name == rateLimitWrite {
+			triggerAPIAbuseThrottle(r, clientIP, float64(effectiveCount), limit, time.Now())
+		}
 		writeRateLimitExceeded(w, r, time.Until(reset))
 		return true
 	}

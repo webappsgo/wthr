@@ -60,9 +60,17 @@ type ComplianceReportStatusResponse struct {
 type ComplianceReportSnapshot struct {
 	ID          string                           `json:"id"`
 	GeneratedAt time.Time                        `json:"generated_at"`
+	Controls    []ComplianceReportControl         `json:"controls"`
 	Standards   []model.ComplianceStandardStatus `json:"standards"`
 	Scores      map[string]*int                  `json:"scores"`
 	Findings    []model.ComplianceFinding        `json:"findings"`
+}
+
+// ComplianceReportControl is the compact per-control status in an immutable report.
+type ComplianceReportControl struct {
+	ControlID string `json:"control_id"`
+	Standard  string `json:"standard"`
+	Status    string `json:"status"`
 }
 
 // ComplianceAuditEvent contains privacy-safe metadata for one compliance

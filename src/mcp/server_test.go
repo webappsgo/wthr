@@ -147,7 +147,7 @@ func TestMCPSharedTokenValidatorRejectsExpiredAndRevokedTokens(t *testing.T) {
 	}
 	database.SetGlobalDualDB(&database.DualDB{Server: serverDB, Users: usersDB})
 	t.Cleanup(func() { database.SetGlobalDualDB(nil) })
-	if _, err := usersDB.Exec(`INSERT INTO users (id, username, email, password_hash) VALUES (19, 'mcpuser', 'mcpuser@example.test', 'argon2id$test')`); err != nil {
+	if _, err := usersDB.Exec(`INSERT INTO users (id, username, email, password) VALUES (19, 'mcpuser', 'mcpuser@example.test', 'argon2id$test')`); err != nil {
 		t.Fatalf("insert token owner: %v", err)
 	}
 	tokenModel := &model.TokenModelV2{Store: database.GetUsersStore()}

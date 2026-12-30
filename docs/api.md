@@ -313,6 +313,16 @@ request language; standard IDs, control IDs, and status codes remain stable.
 | `POST /api/v1/server/{admin_path}/compliance/breaches/{breach_id}/notify` | Queue affected-user notifications |
 | `POST /api/v1/server/{admin_path}/compliance/breaches/{breach_id}/resolve` | Resolve a breach with root-cause and remediation details |
 
+The admin Contact API reads, patches, and tests role-specific recipient settings.
+`GET` omits webhook signing secrets; `PATCH` accepts only canonical `contact.*`
+keys and returns `422` for an unknown key.
+
+| Method and route | Description |
+|------------------|-------------|
+| `GET /api/v1/server/{admin_path}/contact` | Read contact recipient emails, DPO details, and webhook URLs |
+| `PATCH /api/v1/server/{admin_path}/contact` | Update canonical contact recipient, DPO, and webhook URL settings |
+| `POST /api/v1/server/{admin_path}/contact/test` | Send a sample notification through every configured transport for `role` |
+
 ### First-run setup API
 
 Every setup API request requires `Authorization: Bearer <setup-token>`; the
@@ -1016,7 +1026,7 @@ keys with its password. The replacement keys are returned once; all previous key
 
 ### User sessions
 
-`GET /api/v1/users/security/sessions` lists only the signed-in user’s active sessions. `DELETE /api/v1/users/security/sessions/{session_id}` revokes one active session after checking ownership. The browser page at `/users/security/sessions` provides a CSRF-protected POST form for each session; revoking the current session clears its cookie and redirects to login.
+`GET /api/v1/users/security/sessions` lists only the signed-in user’s active sessions in the standard paginated envelope. It accepts `page` and `limit` (default 250, maximum 250) and returns `session_id`, `created_at`, `last_seen_at`, `ip`, `user_agent`, `source`, and `current` for each session, newest activity first. `current` is true only for the browser session cookie making the request; it is false for every item when authenticated by a Bearer token. `DELETE /api/v1/users/security/sessions/{session_id}` revokes one active session after checking ownership. The browser page at `/users/security/sessions` provides a CSRF-protected POST form for each session; revoking the current session clears its cookie and redirects to login.
 
 ### User settings
 

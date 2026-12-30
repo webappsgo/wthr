@@ -103,7 +103,7 @@ func (m *UserActivationModel) ConsumeAndSetPassword(token, password string, now 
 		}
 		result, err = tx.ExecContext(context.Background(), `
 			UPDATE users
-			SET password_hash = ?, account_status = 'active', is_active = 1,
+			SET password = ?, account_status = 'active', enabled = 1,
 			    password_changed_at = ?, updated_at = ?
 			WHERE id = ? AND account_status = 'pending_activation'
 		`, passwordHash, dbtime.FormatSQLTimestamp(now), dbtime.FormatSQLTimestamp(now), userID)

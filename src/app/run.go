@@ -1729,7 +1729,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 			// 1. ?lang= query param (highest priority, also sets cookie)
 			if q := r.URL.Query().Get("lang"); q != "" && i18nService.IsSupported(q) {
 				lang = q
-				if middleware.PreferencesConsentGiven(r) {
+				if middleware.PreferencesConsentGiven(r) && r.Method != http.MethodHead {
 					http.SetCookie(w, &http.Cookie{
 						Name:     "lang",
 						Value:    lang,
@@ -4414,9 +4414,9 @@ func runServerWithHooks(hooks serverRunHooks) {
 		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.settings.weather", adminWeatherHandler.UpdateWeatherSettingsForm))
 		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.notifications", adminNotificationsHandler.ShowNotificationSettings))
 		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.notifications", adminNotificationsHandler.UpdateNotificationSettingsForm))
-		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.notify", handler.ShowAdminContactNotifications))
-		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.notify", handler.SaveAdminContactNotifications))
-		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.notify.test", handler.TestAdminContactWebhooks))
+		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.contact", handler.ShowAdminContactNotifications))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.contact", handler.SaveAdminContactNotifications))
+		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.contact.test", handler.TestAdminContactWebhooks))
 		registerRenderedPage(adminWebRegistry, pageRegistry, serverroute.MustBind("admin.page.network.geoip", adminGeoIPHandler.ShowGeoIPSettings))
 		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.geoip", adminGeoIPHandler.UpdateGeoIPSettings))
 		mustAddRoute(adminWebRegistry, serverroute.MustBind("admin.action.network.geoip.update", adminGeoIPHandler.TriggerGeoIPUpdateForm))
@@ -5563,6 +5563,9 @@ func runServerWithHooks(hooks serverRunHooks) {
 		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.privacy", contentAPI.PatchPrivacy))
 		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.notifications", adminNotificationsHandler.GetNotificationSettings))
 		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.notifications", adminNotificationsHandler.UpdateNotificationSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.contact", handler.GetAdminContactSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.contact", handler.PatchAdminContactSettings))
+		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.contact.test", handler.TestAdminContactWebhooksAPI))
 		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.get.api.api.version.server.admin.path.updates", handler.GetUpdateSettings))
 		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.patch.api.api.version.server.admin.path.updates", handler.PatchUpdateSettings))
 		mustAddRoute(adminAPIRegistry, serverroute.MustBind("auto.admin.post.api.api.version.server.admin.path.updates.check", handler.CheckUpdateSettings))

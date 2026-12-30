@@ -28,17 +28,17 @@ func TestInstallOutboxTriggersCapturesInsertUpdateDelete(t *testing.T) {
 	if err := InstallOutboxTriggers(context.Background(), store, ServerDatabase); err != nil {
 		t.Fatalf("InstallOutboxTriggers: %v", err)
 	}
-	if _, err := store.DB().Exec(`INSERT INTO cluster_state (key, value, node_id) VALUES (?, ?, ?)`, "theme", "light", "node-a"); err != nil {
+	if _, err := store.DB().Exec(`INSERT INTO update_check_state (id, channel, current_version, latest_version, update_available, checked_at) VALUES (?, ?, ?, ?, ?, ?)`, "server", "stable", "1.0.0", "1.0.0", false, 0); err != nil {
 		t.Fatalf("insert source row: %v", err)
 	}
-	if _, err := store.DB().Exec(`UPDATE cluster_state SET value = ? WHERE key = ?`, "dark", "theme"); err != nil {
+	if _, err := store.DB().Exec(`UPDATE update_check_state SET latest_version = ?, update_available = ? WHERE id = ?`, "1.1.0", true, "server"); err != nil {
 		t.Fatalf("update source row: %v", err)
 	}
-	if _, err := store.DB().Exec(`DELETE FROM cluster_state WHERE key = ?`, "theme"); err != nil {
+	if _, err := store.DB().Exec(`DELETE FROM update_check_state WHERE id = ?`, "server"); err != nil {
 		t.Fatalf("delete source row: %v", err)
 	}
 
-	rows, err := store.DB().Query(`SELECT event_id, primary_commit_seq, database_name, origin_node_id, table_name, operation, primary_key, occurred_at, payload FROM replication_outbox WHERE table_name = ? ORDER BY primary_commit_seq`, "cluster_state")
+	rows, err := store.DB().Query(`SELECT event_id, primary_commit_seq, database_name, origin_node_id, table_name, operation, primary_key, occurred_at, payload FROM replication_outbox WHERE table_name = ? ORDER BY primary_commit_seq`, "update_check_state")
 	if err != nil {
 		t.Fatalf("query outbox: %v", err)
 	}
@@ -57,24 +57,24 @@ func TestInstallOutboxTriggersCapturesInsertUpdateDelete(t *testing.T) {
 		if err := rows.Scan(&eventID, &commitSequence, &databaseName, &origin, &table, &operation, &primaryKey, &occurredAt, &payload); err != nil {
 			t.Fatalf("scan outbox row %d: %v", i, err)
 		}
-		if eventID == "" || commitSequence != int64(i+1) || databaseName != "server" || origin != replicationOrigin || table != "cluster_state" || operation != want || occurredAt == "" {
+		if eventID == "" || commitSequence != int64(i+1) || databaseName != "server" || origin != replicationOrigin || table != "update_check_state" || operation != want || occurredAt == "" {
 			t.Errorf("outbox row %d metadata = %q/%d/%q/%q/%q/%q/%q", i, eventID, commitSequence, databaseName, origin, table, operation, occurredAt)
 		}
 		var key, row map[string]any
 		if err := json.Unmarshal([]byte(primaryKey), &key); err != nil {
 			t.Fatalf("decode event primary key: %v", err)
 		}
-		if key["key"] != "theme" {
-			t.Errorf("primary key = %#v, want key=theme", key)
+		if key["id"] != "server" {
+			t.Errorf("primary key = %#v, want id=server", key)
 		}
 		if err := json.Unmarshal([]byte(payload), &row); err != nil {
 			t.Fatalf("decode row payload: %v", err)
 		}
-		if row["key"] != "theme" {
-			t.Errorf("payload key = %#v, want theme", row["key"])
+		if row["id"] != "server" {
+			t.Errorf("payload id = %#v, want server", row["id"])
 		}
-		if want == "delete" && row["value"] != "dark" {
-			t.Errorf("delete payload value = %#v, want last row snapshot", row["value"])
+		if want == "delete" && row["latest_version"] != "1.1.0" {
+			t.Errorf("delete payload latest_version = %#v, want last row snapshot", row["latest_version"])
 		}
 	}
 	if rows.Next() {
@@ -112,7 +112,7 @@ func TestOutboxTriggerWriteRollsBackWithSourceMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(`INSERT INTO cluster_state (key, value, node_id) VALUES (?, ?, ?)`, "rollback", "value", "node-a"); err != nil {
+	if _, err := tx.Exec(`INSERT INTO update_check_state (id, channel, current_version, latest_version, update_available, checked_at) VALUES (?, ?, ?, ?, ?, ?)`, "server", "stable", "1.0.0", "1.0.0", false, 0); err != nil {
 		_ = tx.Rollback()
 		t.Fatalf("insert source row: %v", err)
 	}
@@ -120,10 +120,10 @@ func TestOutboxTriggerWriteRollsBackWithSourceMutation(t *testing.T) {
 		t.Fatalf("rollback source transaction: %v", err)
 	}
 	var sourceRows, outboxRows int
-	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM cluster_state WHERE key = ?`, "rollback").Scan(&sourceRows); err != nil {
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM update_check_state WHERE id = ?`, "server").Scan(&sourceRows); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM replication_outbox WHERE primary_key = ?`, `{"key":"rollback"}`).Scan(&outboxRows); err != nil {
+	if err := store.DB().QueryRow(`SELECT COUNT(*) FROM replication_outbox WHERE primary_key = ?`, `{"id":"server"}`).Scan(&outboxRows); err != nil {
 		t.Fatal(err)
 	}
 	if sourceRows != 0 || outboxRows != 0 {

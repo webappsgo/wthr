@@ -746,7 +746,7 @@ func TestSendInfrastructureAlertFiltersAdminsAndReportsDeliveryErrors(t *testing
 		{username: "disabled-email", email: "disabled@example.com", active: 1},
 	}
 	for _, admin := range admins {
-		if _, err := db.Exec("INSERT INTO admins (username, email, password_hash, is_active) VALUES (?, ?, 'hash', ?)", admin.username, admin.email, admin.active); err != nil {
+		if _, err := db.Exec("INSERT INTO admins (username, email, password, is_active) VALUES (?, ?, 'hash', ?)", admin.username, admin.email, admin.active); err != nil {
 			t.Fatal(err)
 		}
 	}

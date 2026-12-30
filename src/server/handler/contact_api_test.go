@@ -107,6 +107,30 @@ func TestGetContactFormAPIDescribesTheForm(t *testing.T) {
 	}
 }
 
+func TestGetContactFormAPIHeadDoesNotIssueCaptchaChallenge(t *testing.T) {
+	db := newServerPagesTestDB(t)
+	cfg := newServerPagesTestConfig()
+	cfg.Server.Pages = config.DefaultPagesConfig()
+	r := httptest.NewRequest(http.MethodHead, "/api/v1/server/contact", nil)
+	r.Header.Set("Accept", "application/json")
+	w := httptest.NewRecorder()
+	GetContactFormAPI(storeForDB(db), cfg)(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var envelope struct {
+		Data struct {
+			Captcha map[string]interface{} `json:"captcha"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode HEAD response: %v\n%s", err, w.Body.String())
+	}
+	if _, exists := envelope.Data.Captcha["captcha_id"]; exists {
+		t.Fatalf("HEAD issued a CAPTCHA challenge: %#v", envelope.Data.Captcha)
+	}
+}
+
 func TestHandleAuthCheck(t *testing.T) {
 	cfg := &config.AppConfig{}
 	cfg.Server.Token = "operator-secret-value"

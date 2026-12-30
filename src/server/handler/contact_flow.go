@@ -465,12 +465,16 @@ func contactPageData(w http.ResponseWriter, r *http.Request, cfg *config.AppConf
 	provider := cfg.Server.Pages.Contact.EffectiveCaptcha(util.OverlayHostFromRequest(r) != "")
 	captcha := map[string]interface{}{"Provider": provider}
 	if provider == config.CaptchaSimple {
-		id, a, b := contactCaptcha.New()
-		captcha["ID"], captcha["A"], captcha["B"] = id, a, b
+		if r.Method != http.MethodHead {
+			id, a, b := contactCaptcha.New()
+			captcha["ID"], captcha["A"], captcha["B"] = id, a, b
+		}
 	} else {
 		captcha["SiteKey"] = cfg.Server.Pages.Contact.CaptchaSiteKey
-		id, a, b := contactCaptcha.New()
-		captcha["Fallback"] = map[string]interface{}{"Provider": config.CaptchaSimple, "ID": id, "A": a, "B": b}
+		if r.Method != http.MethodHead {
+			id, a, b := contactCaptcha.New()
+			captcha["Fallback"] = map[string]interface{}{"Provider": config.CaptchaSimple, "ID": id, "A": a, "B": b}
+		}
 	}
 	if values == nil {
 		values = ContactAntispamValues{}

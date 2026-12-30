@@ -566,6 +566,13 @@ func archiveIPBlocks(ctx context.Context, db *database.Store, value, idParam, re
 
 // PurgeExpiredIPBlocks removes expired block records from the audit table.
 func PurgeExpiredIPBlocks(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if err := r.ParseForm(); err != nil || r.PostForm.Get("confirm") != "true" {
+			SetFlash(w, r, "error", "flash.settings_save_failed")
+			http.Redirect(w, r, adminPagePath(r, "/security/blocked-ips"), http.StatusSeeOther)
+			return
+		}
+	}
 	db := database.GetServerStore()
 	if db == nil {
 		InternalError(w, r, Translate(r, "errors.common.internal_error"))

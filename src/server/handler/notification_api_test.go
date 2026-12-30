@@ -33,7 +33,7 @@ func newNotificationAPIHandlers(t *testing.T) *NotificationAPIHandlers {
 
 func TestNotificationAPIHandlers_ClearUserNotifications(t *testing.T) {
 	usersDB := newTestUsersDB(t)
-	if _, err := usersDB.Exec(`INSERT INTO users (id, username, email, password_hash) VALUES
+	if _, err := usersDB.Exec(`INSERT INTO users (id, username, email, password) VALUES
 		(1, 'alice', 'alice@example.test', 'hash'),
 		(2, 'bob', 'bob@example.test', 'hash')`); err != nil {
 		t.Fatalf("seed users: %v", err)
@@ -414,7 +414,7 @@ func TestNotificationAPIHandlers_MarkAllAdminNotificationsRead(t *testing.T) {
 func newAdminNotificationFormFixture(t *testing.T) (*NotificationAPIHandlers, *sql.DB) {
 	t.Helper()
 	usersDB := newTestUsersDB(t)
-	if _, err := usersDB.Exec("INSERT INTO admins (id, username, email, password_hash) VALUES (1, 'admin', 'admin@example.test', 'hash')"); err != nil {
+	if _, err := usersDB.Exec("INSERT INTO admins (id, username, email, password) VALUES (1, 'admin', 'admin@example.test', 'hash')"); err != nil {
 		t.Fatalf("seed admin: %v", err)
 	}
 	serverDB := newTestServerDB(t)

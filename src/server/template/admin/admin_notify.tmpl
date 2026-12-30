@@ -10,7 +10,7 @@
   <div class="section-header">
     <h2 id="notify-{{.Key}}-heading" class="section-header-title">{{t $.lang .TitleKey}}</h2>
   </div>
-  <form class="settings-form" method="post" action="{{path (printf "%s/notify" $.admin_path)}}">
+  <form class="settings-form" method="post" action="{{path (printf "%s/contact" $.admin_path)}}">
     <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
     <input type="hidden" name="role" value="{{.Key}}">
     <div class="form-group">
@@ -23,10 +23,20 @@
       <input class="input" id="notify-{{$role.Key}}-{{.Name}}" name="webhook_{{.Name}}" type="url" value="{{.URL}}" autocomplete="url">
     </div>
     {{end}}
+    {{if eq .Key "general"}}
+    <div class="form-group">
+      <label class="form-label form-group-label" for="contact-dpo-email">{{t $.lang "admin.contact.dpo_email"}}</label>
+      <input class="input" id="contact-dpo-email" name="dpo_email" type="email" value="{{$.dpo.Email}}" autocomplete="email">
+    </div>
+    <div class="form-group">
+      <label class="form-label form-group-label" for="contact-dpo-name">{{t $.lang "admin.contact.dpo_name"}}</label>
+      <input class="input" id="contact-dpo-name" name="dpo_name" type="text" value="{{$.dpo.Name}}" autocomplete="name">
+    </div>
+    {{end}}
     <p class="form-hint">{{t $.lang "admin.notify.secret_help"}}</p>
     <button class="btn btn-primary" type="submit">{{t $.lang "admin.common.save_settings"}}</button>
   </form>
-  <form method="post" action="{{path (printf "%s/notify/test" $.admin_path)}}">
+  <form method="post" action="{{path (printf "%s/contact/test" $.admin_path)}}">
     <input type="hidden" name="csrf_token" value="{{$.csrf_token}}">
     <input type="hidden" name="role" value="{{.Key}}">
     <button class="btn btn-secondary" type="submit">{{t $.lang "admin.notify.test_action"}}</button>

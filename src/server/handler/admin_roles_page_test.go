@@ -53,7 +53,7 @@ func TestAdminRoleFormsCreateUpdateAndReassignDelete(t *testing.T) {
 		"name": {"reviewer"}, "permissions": {"read", "moderate"},
 	}, roleIDString(editor.ID)))
 	assertAdminFormRedirect(t, w, "/server/administration/users/roles/"+roleIDString(editor.ID))
-	if _, err := usersDB.Exec(`INSERT INTO users (username,email,password_hash,role,role_id) VALUES ('alice','alice@example.test','hash','reviewer',?)`, editor.ID); err != nil {
+	if _, err := usersDB.Exec(`INSERT INTO users (username,email,password,role_id) VALUES ('alice','alice@example.test','hash',?)`, editor.ID); err != nil {
 		t.Fatalf("insert user for reassignment: %v", err)
 	}
 	w = httptest.NewRecorder()
@@ -62,12 +62,11 @@ func TestAdminRoleFormsCreateUpdateAndReassignDelete(t *testing.T) {
 	}, roleIDString(editor.ID)))
 	assertAdminFormRedirect(t, w, "/server/administration/users/roles")
 	var roleID int64
-	var roleName string
-	if err := usersDB.QueryRow(`SELECT role_id, role FROM users WHERE username = 'alice'`).Scan(&roleID, &roleName); err != nil {
+	if err := usersDB.QueryRow(`SELECT role_id FROM users WHERE username = 'alice'`).Scan(&roleID); err != nil {
 		t.Fatal(err)
 	}
-	if roleID != userRole.ID || roleName != "user" {
-		t.Fatalf("user role after delete = %d/%q, want %d/user", roleID, roleName, userRole.ID)
+	if roleID != userRole.ID {
+		t.Fatalf("user role after delete = %d, want %d", roleID, userRole.ID)
 	}
 }
 

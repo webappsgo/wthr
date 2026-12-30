@@ -11,8 +11,8 @@ variables:
 stages:
   - lint
   - security
-  - build
   - test
+  - build
   - release
   - docker
 
@@ -228,6 +228,7 @@ test:
     - if: $CI_COMMIT_BRANCH == "main"
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_TAG =~ /^(\d{14}|[vV]?\d+\.\d+\.\d+)-beta$/
+    - if: $CI_PIPELINE_SOURCE == "schedule" && ($SCHEDULE_TARGET == "binary" || $SCHEDULE_TARGET == "image")
 
 lint:
   <<: *go-build
@@ -301,7 +302,7 @@ image-build:
     DOCKER_CERT_PATH: "$DOCKER_TLS_CERTDIR/client"
     DOCKER_BUILDKIT: "1"
   script:
-    - docker build -t local/wthr:scan -f docker/Dockerfile .
+    - docker build --pull --no-cache -t local/wthr:scan -f docker/Dockerfile .
     - docker save local/wthr:scan -o image.tar
   artifacts:
     paths:
@@ -647,7 +648,7 @@ build:devel:
       dotenv: release.env
     expire_in: 1 day
   rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET == "binary"
     - if: $CI_COMMIT_BRANCH == "main"
       when: manual
       allow_failure: true
@@ -723,7 +724,7 @@ release:devel:
         - name: "version.txt"
           url: "${CI_PROJECT_URL}/-/jobs/artifacts/${CI_COMMIT_BRANCH}/raw/binaries/version.txt?job=release:devel"
   rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET == "binary"
     - if: $CI_COMMIT_BRANCH == "main"
       when: manual
       allow_failure: true
@@ -801,7 +802,7 @@ docker:build:
     - docker build -f tests/Dockerfile.image -t wthr-image-test .
     - |
       PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr"
-      docker run --rm --network host --name "wthr-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+      docker run --rm --network host --name "wthr-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" --user "$(id -u):$(id -g)" \
         -e DOCKER_HOST=tcp://127.0.0.1:2376 -e DOCKER_TLS_VERIFY -e DOCKER_CERT_PATH \
         -v "$DOCKER_CERT_PATH:$DOCKER_CERT_PATH:ro" -v "$CI_PROJECT_DIR:/app:ro" \
         -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" -w /app -e PROJECT_TMP_DIR \
@@ -882,7 +883,7 @@ docker:build-aio:
     - docker build -f tests/Dockerfile.image -t wthr-image-test .
     - |
       PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr"
-      docker run --rm --network host --name "wthr-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+      docker run --rm --network host --name "wthr-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" --user "$(id -u):$(id -g)" \
         -e DOCKER_HOST=tcp://127.0.0.1:2376 -e DOCKER_TLS_VERIFY -e DOCKER_CERT_PATH \
         -v "$DOCKER_CERT_PATH:$DOCKER_CERT_PATH:ro" -v "$CI_PROJECT_DIR:/app:ro" \
         -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" -w /app -e PROJECT_TMP_DIR \
@@ -898,6 +899,7 @@ docker:build-aio:
 
 docker:build-devel:
   stage: docker
+  needs: [test]
   image: docker:cli@sha256:7033d6e9290fd5ef08d3844decb87257ec87670a62865d5be57f8fa10bbb3a08
   services:
     - docker:dind@sha256:4dda1d83098d4c558ba4699e172b396c85b8c1f93e2f7bd8ad58ab266d902b34
@@ -956,11 +958,11 @@ docker:build-devel:
     - docker build -f tests/Dockerfile.image -t wthr-image-test .
     - |
       PROJECT_TMP_DIR="${TMPDIR:-$HOME/.local/tmp}/webappsgo/wthr"
-      docker run --rm --network host --name "wthr-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+      docker run --rm --network host --name "wthr-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" --user "$(id -u):$(id -g)" \
         -e DOCKER_HOST=tcp://127.0.0.1:2376 -e DOCKER_TLS_VERIFY -e DOCKER_CERT_PATH \
         -v "$DOCKER_CERT_PATH:$DOCKER_CERT_PATH:ro" -v "$CI_PROJECT_DIR:/app:ro" \
         -v "$PROJECT_TMP_DIR:$PROJECT_TMP_DIR" -w /app -e PROJECT_TMP_DIR \
         wthr-image-test bash tests/image.sh "$CI_REGISTRY_IMAGE:devel"
   rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $SCHEDULE_TARGET == "image"
     - if: $CI_COMMIT_BRANCH == "main"

@@ -18,7 +18,7 @@ func TestInitUsersDBMigratesLegacyAdminPreferenceValues(t *testing.T) {
 	if _, err := db.Exec(UsersSchema); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO admins (id, username, email, password_hash) VALUES (17, 'legacy-admin', 'legacy@example.test', 'hash')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO admins (id, username, email, password) VALUES (17, 'legacy-admin', 'legacy@example.test', 'hash')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`DROP TABLE admin_preferences`); err != nil {

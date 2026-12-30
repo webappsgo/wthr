@@ -13,6 +13,7 @@ var validAdminRootPaths = map[string]bool{
 	"breaches":      true,
 	"cluster":       true,
 	"compliance":    true,
+	"contact":       true,
 	"database":      true,
 	"domains":       true,
 	"email":         true,

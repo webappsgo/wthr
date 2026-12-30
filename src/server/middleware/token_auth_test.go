@@ -247,7 +247,7 @@ func TestTokenAuthMiddleware_UserTokenValidatesAgainstRealSchema(t *testing.T) {
 	// The middleware resolves the token owner through UserModel.GetByID, so
 	// the token needs a real owning account row.
 	if _, err := usersDB.Exec(`
-		INSERT INTO users (id, username, email, password_hash)
+		INSERT INTO users (id, username, email, password)
 		VALUES (42, 'tokenuser', 'tokenuser@example.com', 'argon2id$placeholder')
 	`); err != nil {
 		t.Fatalf("insert user account: %v", err)
@@ -284,7 +284,7 @@ func TestTokenAuthMiddlewareHeadAndOptionsDoNotMutateTokenState(t *testing.T) {
 	for _, method := range []string{http.MethodHead, http.MethodOptions} {
 		t.Run(method, func(t *testing.T) {
 			serverDB, usersDB := openTokenAuthTestDBs(t)
-			if _, err := usersDB.Exec(`INSERT INTO users (id, username, email, password_hash) VALUES (71, 'probe-token-user', 'probe-token@example.com', 'argon2id$placeholder')`); err != nil {
+			if _, err := usersDB.Exec(`INSERT INTO users (id, username, email, password) VALUES (71, 'probe-token-user', 'probe-token@example.com', 'argon2id$placeholder')`); err != nil {
 				t.Fatalf("insert user: %v", err)
 			}
 			created, err := (&model.TokenModelV2{Store: storeForDB(usersDB)}).CreateToken(model.OwnerTypeUser, 71, "probe", model.ScopeRead, 0)

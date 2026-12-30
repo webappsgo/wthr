@@ -269,9 +269,9 @@ func (m *UserModel) CreateUserAccount(username, email, password string, role ...
 	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
 		// Insert the account and its default preferences as one short transaction.
 		result, err := tx.Exec(`
-			INSERT INTO users (username, email, password_hash, password_changed_at, role, role_id, email_verified, is_active, is_banned, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, 0, 1, 0, ?, ?)
-		`, username, email, passwordHash, sqlTimestamp(now), userRole, roleID, sqlTimestamp(now), sqlTimestamp(now))
+			INSERT INTO users (username, email, password, password_changed_at, role_id, verified, enabled, is_banned, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, 0, 1, 0, ?, ?)
+		`, username, email, passwordHash, sqlTimestamp(now), roleID, sqlTimestamp(now), sqlTimestamp(now))
 		if err != nil {
 			return fmt.Errorf("failed to create user: %w", err)
 		}
@@ -323,9 +323,9 @@ func (m *UserModel) CreatePendingActivationAccount(username, email, role string)
 	var userID int64
 	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
 		result, err := tx.Exec(`
-			INSERT INTO users (username, email, password_hash, account_status, role, role_id, email_verified, is_active, is_banned, created_at, updated_at)
-			VALUES (?, ?, NULL, 'pending_activation', ?, ?, 0, 0, 0, ?, ?)
-		`, username, email, role, roleID, sqlTimestamp(now), sqlTimestamp(now))
+			INSERT INTO users (username, email, password, account_status, role_id, verified, enabled, is_banned, created_at, updated_at)
+			VALUES (?, ?, NULL, 'pending_activation', ?, 0, 1, 0, ?, ?)
+		`, username, email, roleID, sqlTimestamp(now), sqlTimestamp(now))
 		if err != nil {
 			return fmt.Errorf("failed to create pending account: %w", err)
 		}
@@ -384,8 +384,8 @@ func (m *UserModel) GetByID(id int64) (*User, error) {
 	var lastLoginIP sql.NullString
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, username, display_name, notification_email, email, phone, password_hash,
-		       account_status, email_verified, is_active, is_banned, ban_reason,
+		SELECT id, username, display_name, notification_email, email, phone, password,
+		       account_status, verified, enabled, is_banned, ban_reason,
 		       COALESCE((SELECT name FROM server_roles WHERE id = users.role_id), 'user'), role_id, visibility,
 		       CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active') THEN 1 ELSE 0 END,
 		       (SELECT secret FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active'), avatar_type, avatar_url, bio,
@@ -499,9 +499,9 @@ func (m *UserModel) GetByUsername(username string) (*User, error) {
 	var lastLoginIP, banReason, twoFactorSecret, passwordHash sql.NullString
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, username, email, password_hash, account_status,
+		SELECT id, username, email, password, account_status,
 		       COALESCE((SELECT name FROM server_roles WHERE id = users.role_id), 'user'), role_id,
-		       email_verified, is_active, is_banned, ban_reason,
+		       verified, enabled, is_banned, ban_reason,
 		       CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active') THEN 1 ELSE 0 END,
 		       (SELECT secret FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active'), created_at, updated_at, last_login_at, last_login_ip
 		FROM users
@@ -568,7 +568,7 @@ func (m *UserModel) GetByEmail(email string) (*User, error) {
 	var lastLoginIP, banReason, twoFactorSecret, passwordHash sql.NullString
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, username, email, password_hash, account_status, email_verified, is_active, is_banned, ban_reason,
+		SELECT id, username, email, password, account_status, verified, enabled, is_banned, ban_reason,
 		       CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active') THEN 1 ELSE 0 END,
 		       (SELECT secret FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active'), created_at, updated_at, last_login_at, last_login_ip
 		FROM users
@@ -624,7 +624,7 @@ func (m *UserModel) GetByEmail(email string) (*User, error) {
 // ListUsers retrieves all users with pagination
 func (m *UserModel) ListUsers(offset, limit int) ([]*User, error) {
 	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutComplexSelect, `
-		SELECT id, username, email, display_name, email_verified, is_active, is_banned, ban_reason,
+		SELECT id, username, email, display_name, verified, enabled, is_banned, ban_reason,
 		       CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active') THEN 1 ELSE 0 END,
 		       created_at, updated_at, last_login_at, last_login_ip
 		FROM users
@@ -719,9 +719,9 @@ func (m *UserModel) UpdateUserProfile(id int64, username, email string, role ...
 		}
 		_, err = database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
 			UPDATE users
-			SET username = ?, email = ?, role = ?, role_id = ?, updated_at = ?
+			SET username = ?, email = ?, role_id = ?, updated_at = ?
 			WHERE id = ?
-		`, username, email, roleName, roleID, sqlTimestamp(time.Now()), id)
+		`, username, email, roleID, sqlTimestamp(time.Now()), id)
 
 		if err != nil {
 			return fmt.Errorf("failed to update user: %w", err)
@@ -750,7 +750,7 @@ func (m *UserModel) UpdatePassword(id int64, newPassword string) error {
 	now := time.Now().UTC()
 	return database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
 		var currentHash sql.NullString
-		if err := tx.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, id).Scan(&currentHash); err != nil {
+		if err := tx.QueryRow(`SELECT password FROM users WHERE id = ?`, id).Scan(&currentHash); err != nil {
 			return fmt.Errorf("load user password: %w", err)
 		}
 		oldHash := ""
@@ -764,7 +764,7 @@ func (m *UserModel) UpdatePassword(id int64, newPassword string) error {
 		if err != nil {
 			return fmt.Errorf("failed to hash password: %w", err)
 		}
-		result, err := tx.Exec(`UPDATE users SET password_hash = ?, password_changed_at = ?, must_change_password = 0, updated_at = ? WHERE id = ?`, passwordHash, sqlTimestamp(now), sqlTimestamp(now), id)
+		result, err := tx.Exec(`UPDATE users SET password = ?, password_changed_at = ?, must_change_password = 0, updated_at = ? WHERE id = ?`, passwordHash, sqlTimestamp(now), sqlTimestamp(now), id)
 		if err != nil {
 			return fmt.Errorf("failed to update password: %w", err)
 		}
@@ -797,7 +797,7 @@ func (m *UserModel) UpdateLastLogin(id int64, ipAddress string) error {
 func (m *UserModel) VerifyEmail(id int64) error {
 	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
 		UPDATE users
-		SET email_verified = 1, updated_at = ?
+		SET verified = 1, updated_at = ?
 		WHERE id = ?
 	`, sqlTimestamp(time.Now()), id)
 
@@ -812,7 +812,7 @@ func (m *UserModel) VerifyEmail(id int64) error {
 func (m *UserModel) SetActive(id int64, isActive bool) error {
 	_, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
 		UPDATE users
-		SET is_active = ?, updated_at = ?
+		SET enabled = ?, updated_at = ?
 		WHERE id = ?
 	`, isActive, sqlTimestamp(time.Now()), id)
 
@@ -1315,7 +1315,7 @@ func (m *UserSessionModel) GetActiveSessions(userID int64) ([]UserSession, error
 	// by wall-clock text instead of by real instant. Rows whose expires_at is
 	// NULL or unparseable fail closed and are omitted.
 	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutComplexSelect, `
-		SELECT id, user_id, token_hash, ip_address, user_agent, created_at, expires_at, last_used_at
+		SELECT id, user_id, token_hash, ip_address, user_agent, created_at, expires_at, last_used_at, source
 		FROM user_sessions
 		WHERE user_id = ?
 	`, userID)
@@ -1335,6 +1335,7 @@ func (m *UserSessionModel) GetActiveSessions(userID int64) ([]UserSession, error
 		var storedCreatedAt interface{}
 		var storedExpiresAt interface{}
 		var storedLastUsedAt interface{}
+		var storedSource sql.NullString
 		err := rows.Scan(
 			&session.ID,
 			&session.UserID,
@@ -1344,6 +1345,7 @@ func (m *UserSessionModel) GetActiveSessions(userID int64) ([]UserSession, error
 			&storedCreatedAt,
 			&storedExpiresAt,
 			&storedLastUsedAt,
+			&storedSource,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan session: %w", err)
@@ -1353,6 +1355,9 @@ func (m *UserSessionModel) GetActiveSessions(userID int64) ([]UserSession, error
 		}
 		if storedUserAgent.Valid {
 			session.UserAgent = storedUserAgent.String
+		}
+		if storedSource.Valid {
+			session.Source = storedSource.String
 		}
 
 		expiresAt, ok := parseStoredTimestamp(storedExpiresAt)
@@ -1882,8 +1887,8 @@ func (m *UserInviteModel) CompleteInvite(token, email, password string, requireV
 		if !ok || !now.Before(expires) || usedAt.Valid || revokedAt.Valid || maxUses <= 0 || uses >= maxUses {
 			return fmt.Errorf("invalid invite")
 		}
-		result, err := tx.Exec(`INSERT INTO users (username, email, password_hash, password_changed_at, account_status, role, role_id, email_verified, is_active, is_banned, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
-			username, email, passwordHash, dbtime.FormatSQLTimestamp(now), map[bool]string{true: "pending_verification", false: "active"}[requireVerification], role, roleID, !requireVerification, dbtime.FormatSQLTimestamp(now), dbtime.FormatSQLTimestamp(now))
+		result, err := tx.Exec(`INSERT INTO users (username, email, password, password_changed_at, account_status, role_id, verified, enabled, is_banned, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?, 1, 0, ?, ?)`,
+			username, email, passwordHash, dbtime.FormatSQLTimestamp(now), roleID, !requireVerification, dbtime.FormatSQLTimestamp(now), dbtime.FormatSQLTimestamp(now))
 		if err != nil {
 			return fmt.Errorf("create invited account: %w", err)
 		}

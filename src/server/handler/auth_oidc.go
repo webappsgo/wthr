@@ -1157,7 +1157,7 @@ func (h *OIDCAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		// Verify user is still active and not banned
 		var isActive, isBanned bool
 		err = database.QueryRowContext(context.Background(), usersDB, database.TimeoutSimpleSelect,
-			"SELECT is_active, is_banned FROM users WHERE id = ?", userID,
+			"SELECT enabled, is_banned FROM users WHERE id = ?", userID,
 		).Scan(&isActive, &isBanned)
 		if err != nil || !isActive || isBanned {
 			h.failOIDCAPIRequest(apiRequest)
@@ -1391,9 +1391,9 @@ func (h *OIDCAuthHandler) CompleteExternalUsername(w http.ResponseWriter, r *htt
 	writeStage := "user"
 	err = usersDB.Write(r.Context(), func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(r.Context(), `
-			INSERT INTO users (username,email,display_name,password_hash,role,role_id,is_active,email_verified,created_at,updated_at,source,external_id,groups,last_sync)
-			VALUES (?,?,?,?,?,?,1,?,?,?,?,?,?,?)
-		`, username, email, displayName, pwHash, role, roleID, verified, now, now, identitySource, identityID, string(identityGroupsJSON), now)
+			INSERT INTO users (username,email,display_name,password,role_id,enabled,verified,created_at,updated_at,source,external_id,groups,last_sync)
+			VALUES (?,?,?,?,?,1,?,?,?,?,?,?,?)
+		`, username, email, displayName, pwHash, roleID, verified, now, now, identitySource, identityID, string(identityGroupsJSON), now)
 		if err != nil {
 			return err
 		}
@@ -1689,7 +1689,7 @@ func updateExternalUserRole(ctx context.Context, db *database.Store, userID int6
 	if err != nil {
 		return err
 	}
-	_, err = database.ExecContext(ctx, db, database.TimeoutWrite, `UPDATE users SET role=?,role_id=?,updated_at=? WHERE id=?`, role, roleID, dbtime.FormatSQLTimestamp(time.Now()), userID)
+	_, err = database.ExecContext(ctx, db, database.TimeoutWrite, `UPDATE users SET role_id=?,updated_at=? WHERE id=?`, roleID, dbtime.FormatSQLTimestamp(time.Now()), userID)
 	return err
 }
 

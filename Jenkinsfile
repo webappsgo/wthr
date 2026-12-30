@@ -104,6 +104,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -115,7 +116,7 @@ pipeline {
                                 -e GOOS=linux \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d '${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX'); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-linux-amd64 ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d '${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX'); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; export TMPDIR=\"\$API_RUN\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; if ! cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\" || ! cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; then echo \"API snapshot candidates retained at \$API_RUN/generated-api\"; trap - EXIT; exit 1; fi; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-linux-amd64 ./src"
                         '''
                     }
                 }
@@ -125,6 +126,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -136,7 +138,7 @@ pipeline {
                                 -e GOOS=linux \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-linux-arm64 ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; export TMPDIR=\"\$API_RUN\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; if ! cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\" || ! cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; then echo \"API snapshot candidates retained at \$API_RUN/generated-api\"; trap - EXIT; exit 1; fi; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-linux-arm64 ./src"
                         '''
                     }
                 }
@@ -147,6 +149,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -158,7 +161,7 @@ pipeline {
                                 -e GOOS=darwin \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-darwin-amd64 ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; export TMPDIR=\"\$API_RUN\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; if ! cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\" || ! cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; then echo \"API snapshot candidates retained at \$API_RUN/generated-api\"; trap - EXIT; exit 1; fi; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-darwin-amd64 ./src"
                         '''
                     }
                 }
@@ -168,6 +171,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -179,7 +183,7 @@ pipeline {
                                 -e GOOS=darwin \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-darwin-arm64 ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; export TMPDIR=\"\$API_RUN\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; if ! cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\" || ! cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; then echo \"API snapshot candidates retained at \$API_RUN/generated-api\"; trap - EXIT; exit 1; fi; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-darwin-arm64 ./src"
                         '''
                     }
                 }
@@ -190,6 +194,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -201,7 +206,7 @@ pipeline {
                                 -e GOOS=windows \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-windows-amd64.exe ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; export TMPDIR=\"\$API_RUN\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; if ! cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\" || ! cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; then echo \"API snapshot candidates retained at \$API_RUN/generated-api\"; trap - EXIT; exit 1; fi; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-windows-amd64.exe ./src"
                         '''
                     }
                 }
@@ -211,6 +216,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -222,7 +228,7 @@ pipeline {
                                 -e GOOS=windows \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-windows-arm64.exe ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; export TMPDIR=\"\$API_RUN\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; if ! cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\" || ! cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; then echo \"API snapshot candidates retained at \$API_RUN/generated-api\"; trap - EXIT; exit 1; fi; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-windows-arm64.exe ./src"
                         '''
                     }
                 }
@@ -233,6 +239,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -244,7 +251,7 @@ pipeline {
                                 -e GOOS=freebsd \
                                 -e GOARCH=amd64 \
                                 casjaysdev/go:latest \
-                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-freebsd-amd64 ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; export TMPDIR=\"\$API_RUN\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; if ! cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\" || ! cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; then echo \"API snapshot candidates retained at \$API_RUN/generated-api\"; trap - EXIT; exit 1; fi; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-freebsd-amd64 ./src"
                         '''
                     }
                 }
@@ -254,6 +261,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -265,7 +273,7 @@ pipeline {
                                 -e GOOS=freebsd \
                                 -e GOARCH=arm64 \
                                 casjaysdev/go:latest \
-                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\"; cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-freebsd-arm64 ./src"
+                                sh -c "set -eu; mkdir -p ${PROJECT_TMP_DIR}/runs; API_RUN=\$(mktemp -d ${PROJECT_TMP_DIR}/runs/${INTERNAL_NAME}-XXXXXX); trap 'rm -r -- \"\$API_RUN\"' EXIT; mkdir -m 700 \"\$API_RUN/generated-api\"; export TMPDIR=\"\$API_RUN\"; env -u GOOS -u GOARCH go run ./src/swagger/generate --output-dir \"\$API_RUN/generated-api\"; if ! cmp src/swagger/openapi.json \"\$API_RUN/generated-api/openapi.json\" || ! cmp src/graphql/schema.graphql \"\$API_RUN/generated-api/schema.graphql\"; then echo \"API snapshot candidates retained at \$API_RUN/generated-api\"; trap - EXIT; exit 1; fi; go build -buildvcs=false -trimpath -ldflags \"${LDFLAGS}\" -o ${BINDIR}/${PROJECT_NAME}-freebsd-arm64 ./src"
                         '''
                     }
                 }
@@ -284,6 +292,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -305,6 +314,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -326,6 +336,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -347,6 +358,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -368,6 +380,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -389,6 +402,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -410,6 +424,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -431,6 +446,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -461,6 +477,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -482,6 +499,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -503,6 +521,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -524,6 +543,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -545,6 +565,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -566,6 +587,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -587,6 +609,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -608,6 +631,7 @@ pipeline {
                         sh '''
                             docker run --rm -i \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                     -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
@@ -648,7 +672,8 @@ pipeline {
                 sh '''
                     docker run --rm -i \
                         --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
-                        -v ${WORKSPACE}:/app \
+                        --user "$(id -u):$(id -g)" \
+                                -v ${WORKSPACE}:/app \
                             -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                         -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                         -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -663,12 +688,16 @@ pipeline {
                         set -eu
                         mkdir -p "$PROJECT_TMP_DIR/runs"
                         COVDIR=$(mktemp -d "$PROJECT_TMP_DIR/runs/${INTERNAL_NAME}-XXXXXX")
+                        export TMPDIR="$COVDIR"
                         trap 'rm -r -- "$COVDIR"' EXIT
                         mkdir "$COVDIR/data"
                         mkdir "$COVDIR/generated-api"
                         go run ./src/swagger/generate --output-dir "$COVDIR/generated-api"
-                        cmp src/swagger/openapi.json "$COVDIR/generated-api/openapi.json"
-                        cmp src/graphql/schema.graphql "$COVDIR/generated-api/schema.graphql"
+                        if ! cmp src/swagger/openapi.json "$COVDIR/generated-api/openapi.json" || ! cmp src/graphql/schema.graphql "$COVDIR/generated-api/schema.graphql"; then
+                            echo "API snapshot candidates retained at $COVDIR/generated-api"
+                            trap - EXIT
+                            exit 1
+                        fi
                         go test -timeout 30m -cover ./... -args -test.gocoverdir="$COVDIR/data"
                         go tool covdata textfmt -i="$COVDIR/data" -o="$COVDIR/coverage.out"
                         COVERAGE=$(go tool cover -func="$COVDIR/coverage.out" | awk '/^total:/ {gsub("%","",$3); print int($3)}')
@@ -723,6 +752,7 @@ CONTAINER_SCRIPT
                         sh '''
                             docker run --rm \
                                 --name "${PROJECT_NAME}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
+                                --user "$(id -u):$(id -g)" \
                                 -v ${WORKSPACE}:/app \
                                 -v ${GO_CACHE}:/usr/local/share/go/pkg/mod \
                                 -v ${GO_BUILD}:/usr/local/share/go/cache \
@@ -891,6 +921,7 @@ CONTAINER_SCRIPT
                         docker run --rm --network host \
                             --name "${PROJECT_NAME}-\$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                             -v /var/run/docker.sock:/var/run/docker.sock \
+                            --user "$(id -u):$(id -g)" \
                             -v ${WORKSPACE}:/app:ro \
                             -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                             -w /app -e PROJECT_TMP_DIR=${PROJECT_TMP_DIR} \
@@ -982,6 +1013,7 @@ CONTAINER_SCRIPT
                         docker run --rm --network host \
                             --name "${PROJECT_NAME}-\$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                             -v /var/run/docker.sock:/var/run/docker.sock \
+                            --user "$(id -u):$(id -g)" \
                             -v ${WORKSPACE}:/app:ro \
                             -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                             -w /app -e PROJECT_TMP_DIR=${PROJECT_TMP_DIR} \
@@ -1056,6 +1088,7 @@ CONTAINER_SCRIPT
                         docker run --rm --network host \
                             --name "${PROJECT_NAME}-\$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" \
                             -v /var/run/docker.sock:/var/run/docker.sock \
+                            --user "$(id -u):$(id -g)" \
                             -v ${WORKSPACE}:/app:ro \
                             -v ${PROJECT_TMP_DIR}:${PROJECT_TMP_DIR} \
                             -w /app -e PROJECT_TMP_DIR=${PROJECT_TMP_DIR} \

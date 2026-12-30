@@ -59,14 +59,10 @@ func sendUserEmailVerification(r *http.Request, email string, verification *mode
 }
 
 func setUserRegistrationEmailState(db *database.Store, userID int64, verified bool) error {
-	status := "pending_verification"
-	if verified {
-		status = "active"
-	}
 	_, err := database.ExecContext(context.Background(), db, database.TimeoutWrite, `
-		UPDATE users SET email_verified = ?, account_status = ?, updated_at = ?
+		UPDATE users SET verified = ?, account_status = 'active', updated_at = ?
 		WHERE id = ?
-	`, verified, status, dbtime.FormatSQLTimestamp(time.Now().UTC()), userID)
+	`, verified, dbtime.FormatSQLTimestamp(time.Now().UTC()), userID)
 	return err
 }
 

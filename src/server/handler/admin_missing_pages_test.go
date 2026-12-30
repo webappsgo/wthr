@@ -75,7 +75,7 @@ func TestLockedAccountsPageAndUnlockForm(t *testing.T) {
 	db := newTestServerDB(t)
 	setGlobalTestDualDB(t, db, db)
 	until := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
-	result, err := db.ExecContext(context.Background(), `INSERT INTO users (username,email,password_hash,lockout_until) VALUES (?,?,?,?)`, "locked-user", "locked@example.test", "hash", until)
+	result, err := db.ExecContext(context.Background(), `INSERT INTO users (username,email,password,lockout_until) VALUES (?,?,?,?)`, "locked-user", "locked@example.test", "hash", until)
 	if err != nil {
 		t.Fatal(err)
 	}

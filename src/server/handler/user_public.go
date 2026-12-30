@@ -125,9 +125,9 @@ func (h *UserPublicHandler) loadPublicProfile(username string, viewerUserID int6
 	err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect, `
 		SELECT id, username, display_name, email, bio, location, website, visibility,
 		       COALESCE((SELECT show_email FROM user_preferences WHERE user_id = users.id), 0),
-		       avatar_type, avatar_url, email_verified, created_at
+		       avatar_type, avatar_url, verified, created_at
 		FROM users
-		WHERE LOWER(username) = ? AND is_active = 1 AND is_banned = 0
+		WHERE LOWER(username) = ? AND enabled = 1 AND is_banned = 0
 	`, username).Scan(
 		&user.ID, &user.Username, &user.DisplayName, &user.Email,
 		&user.Bio, &user.Location, &user.Website, &user.Visibility,
@@ -930,7 +930,7 @@ func (h *UserPublicHandler) ServeUserAvatar(w http.ResponseWriter, r *http.Reque
 	var visibility, avatarType string
 	var avatarURL sql.NullString
 	if err := database.QueryRowContext(r.Context(), h.DB, database.TimeoutSimpleSelect,
-		`SELECT visibility,avatar_type,avatar_url FROM users WHERE id=? AND is_active=1 AND is_banned=0`, ownerID).
+		`SELECT visibility,avatar_type,avatar_url FROM users WHERE id=? AND enabled=1 AND is_banned=0`, ownerID).
 		Scan(&visibility, &avatarType, &avatarURL); err != nil || avatarType != "upload" || !avatarURL.Valid || avatarURL.String != fmt.Sprintf("/uploads/avatars/user_%d_original.png", ownerID) {
 		http.NotFound(w, r)
 		return
@@ -1012,7 +1012,7 @@ func (h *UserPublicHandler) changeCurrentUserPassword(userID int64, req *ChangeP
 	}
 
 	var passwordHash string
-	err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect, `SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&passwordHash)
+	err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect, `SELECT password FROM users WHERE id = ?`, userID).Scan(&passwordHash)
 	if err != nil {
 		return fmt.Errorf("failed to verify current password")
 	}
@@ -1133,7 +1133,7 @@ func (h *UserPublicHandler) ChangeEmail(w http.ResponseWriter, r *http.Request) 
 	var twoFactorEnabled bool
 	var twoFactorSecret sql.NullString
 	if err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect,
-		`SELECT password_hash,
+		`SELECT password,
 			CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active') THEN 1 ELSE 0 END,
 			(SELECT secret FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active')
 		 FROM users WHERE id = ?`,
@@ -1204,7 +1204,7 @@ func (h *UserPublicHandler) ChangeEmail(w http.ResponseWriter, r *http.Request) 
 	// CURRENT_TIMESTAMP, which yields a different type and zone on PostgreSQL,
 	// MySQL and SQL Server than it does on SQLite.
 	if _, err := database.ExecContext(context.Background(), h.DB, database.TimeoutWrite,
-		`UPDATE users SET email = ?, email_verified = 1, updated_at = ? WHERE id = ?`,
+		`UPDATE users SET email = ?, verified = 1, updated_at = ? WHERE id = ?`,
 		newEmail, dbtime.FormatSQLTimestamp(time.Now()), user.ID,
 	); err != nil {
 		InternalError(w, r, Translate(r, "errors.user.public.failed_to_update_email"))

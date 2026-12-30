@@ -88,15 +88,24 @@ type UserTokenResponse struct {
 type UserTokenListResponse []UserTokenResponse
 
 type UserSessionItem struct {
-	ID         int64     `json:"id"`
-	IPAddress  string    `json:"ip_address"`
-	UserAgent  string    `json:"user_agent"`
+	SessionID  string    `json:"session_id"`
 	CreatedAt  time.Time `json:"created_at"`
-	ExpiresAt  time.Time `json:"expires_at"`
-	LastUsedAt time.Time `json:"last_used_at"`
-	IsCurrent  bool      `json:"is_current"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	IP         string    `json:"ip"`
+	UserAgent  string    `json:"user_agent"`
+	Source     string    `json:"source"`
+	Current    bool      `json:"current"`
 }
 
 type UserSessionsResponse struct {
-	Sessions []UserSessionItem `json:"sessions"`
+	OK         bool                   `json:"ok"`
+	Data       []UserSessionItem      `json:"data"`
+	Pagination UserSessionsPagination `json:"pagination"`
+}
+
+type UserSessionsPagination struct {
+	Page  int `json:"page"`
+	Limit int `json:"limit"`
+	Total int `json:"total"`
+	Pages int `json:"pages"`
 }

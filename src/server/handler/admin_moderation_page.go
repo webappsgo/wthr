@@ -313,7 +313,7 @@ func SetModerationUserRoleAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := database.ExecContext(r.Context(), database.GetUsersStore(), database.TimeoutWrite,
-		`UPDATE users SET role_id = ?, role = ?, updated_at = ? WHERE id = ?`, roleID, role, dbtime.FormatSQLTimestamp(time.Now()), id)
+		`UPDATE users SET role_id = ?, updated_at = ? WHERE id = ?`, roleID, dbtime.FormatSQLTimestamp(time.Now()), id)
 	if err != nil {
 		InternalErrorCause(w, r, "assign moderated user role", err)
 		return
@@ -590,7 +590,7 @@ func softDeleteModeratedUser(ctx context.Context, db *database.Store, id int64, 
 		return errors.New("users database and valid user id are required")
 	}
 	return database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE users SET account_status='deleted',is_active=0,purge_after=?,updated_at=? WHERE id=?`, purgeAt.UTC().Format(time.RFC3339Nano), dbtime.FormatSQLTimestamp(time.Now()), id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET account_status='deleted',enabled=0,purge_after=?,updated_at=? WHERE id=?`, purgeAt.UTC().Format(time.RFC3339Nano), dbtime.FormatSQLTimestamp(time.Now()), id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_saml_sessions WHERE session_id IN (SELECT id FROM user_sessions WHERE user_id=?)`, id); err != nil {
@@ -662,7 +662,7 @@ func AdminModerationUserAction(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		result, err := database.ExecContext(r.Context(), database.GetUsersStore(), database.TimeoutWrite,
-			`UPDATE users SET role_id=?, role=?, updated_at=? WHERE id=?`, roleID, role, dbtime.FormatSQLTimestamp(time.Now()), id)
+			`UPDATE users SET role_id=?, updated_at=? WHERE id=?`, roleID, dbtime.FormatSQLTimestamp(time.Now()), id)
 		if err != nil {
 			SetFlash(w, r, "error", "flash.settings_save_failed")
 		} else if changed, changedErr := result.RowsAffected(); changedErr != nil || changed == 0 {

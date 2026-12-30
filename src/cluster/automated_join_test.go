@@ -182,6 +182,7 @@ func TestValidateClusterAPIServer(t *testing.T) {
 
 func TestClusterAPIKeyLifecycle(t *testing.T) {
 	db := newTestDB(t)
+	createJoinTestSchema(t, db)
 	store := database.NewStore(db)
 	ctx := context.Background()
 	key := strings.Repeat("k", 64)
@@ -223,6 +224,7 @@ func TestClusterAPIKeyLifecycle(t *testing.T) {
 
 func TestEnsureClusterAPIKeyHonorsInitializationAndEnvironment(t *testing.T) {
 	db := newTestDB(t)
+	createJoinTestSchema(t, db)
 	store := database.NewStore(db)
 	ctx := context.Background()
 	key := strings.Repeat("k", 64)

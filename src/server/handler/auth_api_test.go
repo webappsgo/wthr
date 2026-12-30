@@ -841,7 +841,7 @@ func TestHandleAPIVerifyEmail(t *testing.T) {
 	t.Run("valid token marks the account verified", func(t *testing.T) {
 		h := newAuthAPITestHandler(t)
 		userID := seedAuthUser(t, h.DB, "verifyuser", "verifyuser@example.com", "correcthorse123")
-		if _, err := h.DB.Exec(`UPDATE users SET email_verified = 0 WHERE id = ?`, userID); err != nil {
+		if _, err := h.DB.Exec(`UPDATE users SET verified = 0 WHERE id = ?`, userID); err != nil {
 			t.Fatalf("reset verified flag: %v", err)
 		}
 		// The table comes from database.UsersSchema, applied by
@@ -863,7 +863,7 @@ func TestHandleAPIVerifyEmail(t *testing.T) {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 		}
 		var verified bool
-		if err := h.DB.QueryRow(`SELECT email_verified FROM users WHERE id = ?`, userID).Scan(&verified); err != nil {
+		if err := h.DB.QueryRow(`SELECT verified FROM users WHERE id = ?`, userID).Scan(&verified); err != nil {
 			t.Fatalf("query verified flag: %v", err)
 		}
 		if !verified {
@@ -1109,7 +1109,7 @@ func TestTokenHashingRoundTrip(t *testing.T) {
 	t.Run("model-issued verification token is redeemable through the API", func(t *testing.T) {
 		h := newAuthAPITestHandler(t)
 		userID := seedAuthUser(t, h.DB, "rtverify", "rtverify@example.com", "correcthorse123")
-		if _, err := h.DB.Exec(`UPDATE users SET email_verified = 0 WHERE id = ?`, userID); err != nil {
+		if _, err := h.DB.Exec(`UPDATE users SET verified = 0 WHERE id = ?`, userID); err != nil {
 			t.Fatalf("reset verified flag: %v", err)
 		}
 
@@ -1137,7 +1137,7 @@ func TestTokenHashingRoundTrip(t *testing.T) {
 		}
 
 		var verified bool
-		if err := h.DB.QueryRow(`SELECT email_verified FROM users WHERE id = ?`, userID).Scan(&verified); err != nil {
+		if err := h.DB.QueryRow(`SELECT verified FROM users WHERE id = ?`, userID).Scan(&verified); err != nil {
 			t.Fatalf("query verified flag: %v", err)
 		}
 		if !verified {
@@ -1197,7 +1197,7 @@ func TestTokenHashingRoundTrip(t *testing.T) {
 		}
 
 		var hash string
-		if err := h.DB.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&hash); err != nil {
+		if err := h.DB.QueryRow(`SELECT password FROM users WHERE id = ?`, userID).Scan(&hash); err != nil {
 			t.Fatalf("query password hash: %v", err)
 		}
 		ok, err := util.VerifyPassword("brandnewpassword1", hash)
@@ -1463,7 +1463,7 @@ func TestVerifyAPIUserEmail_ExpiryComparedAsInstant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newAuthAPITestHandler(t)
 			userID := seedAuthUser(t, h.DB, "verifyzone", "verifyzone@example.com", "correcthorse123")
-			if _, err := h.DB.Exec(`UPDATE users SET email_verified = 0 WHERE id = ?`, userID); err != nil {
+			if _, err := h.DB.Exec(`UPDATE users SET verified = 0 WHERE id = ?`, userID); err != nil {
 				t.Fatalf("reset verified flag: %v", err)
 			}
 			// Store only the token hash, matching the production writer.
@@ -1483,7 +1483,7 @@ func TestVerifyAPIUserEmail_ExpiryComparedAsInstant(t *testing.T) {
 			}
 
 			var verified bool
-			if err := h.DB.QueryRow(`SELECT email_verified FROM users WHERE id = ?`, userID).Scan(&verified); err != nil {
+			if err := h.DB.QueryRow(`SELECT verified FROM users WHERE id = ?`, userID).Scan(&verified); err != nil {
 				t.Fatalf("query verified flag: %v", err)
 			}
 			if verified != tc.wantOK {
@@ -1545,7 +1545,7 @@ func TestResetAPIUserPassword_ExpiryComparedAsInstant(t *testing.T) {
 			h := newAuthAPITestHandler(t)
 			userID := seedAuthUser(t, h.DB, "resetzone", "resetzone@example.com", "oldpassword1")
 			var originalHash string
-			if err := h.DB.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&originalHash); err != nil {
+			if err := h.DB.QueryRow(`SELECT password FROM users WHERE id = ?`, userID).Scan(&originalHash); err != nil {
 				t.Fatalf("read original hash: %v", err)
 			}
 			// ResetAPIUserPassword looks the row up by models.HashAPIToken(token),
@@ -1571,7 +1571,7 @@ func TestResetAPIUserPassword_ExpiryComparedAsInstant(t *testing.T) {
 			}
 
 			var currentHash string
-			if err := h.DB.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&currentHash); err != nil {
+			if err := h.DB.QueryRow(`SELECT password FROM users WHERE id = ?`, userID).Scan(&currentHash); err != nil {
 				t.Fatalf("read current hash: %v", err)
 			}
 			changed := currentHash != originalHash

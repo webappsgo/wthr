@@ -481,6 +481,10 @@ func (h *LogsHandler) renderLogsPage(w http.ResponseWriter, r *http.Request, sta
 		"files": files, "limit": 100, "q": r.URL.Query().Get("q"),
 		"since": r.URL.Query().Get("since"), "until": r.URL.Query().Get("until"),
 	}
+	if strings.TrimSpace(chi.URLParam(r, "type")) != "" {
+		data["auto_refresh_enabled"] = r.URL.Query().Get("refresh") == "30"
+		data["meta_refresh"] = r.URL.Query().Get("refresh") == "30"
+	}
 	if errorKey != "" {
 		data["form_error"] = Translate(r, errorKey)
 	}
@@ -557,7 +561,11 @@ func (h *LogsHandler) renderLogPage(w http.ResponseWriter, r *http.Request, path
 		}
 		matched = append(matched, entry)
 	}
-	offset, err := decodeLogCursor(query.Get("cursor"))
+	autoRefresh := query.Get("refresh") == "30"
+	var offset int
+	if !autoRefresh {
+		offset, err = decodeLogCursor(query.Get("cursor"))
+	}
 	if err != nil || offset > len(matched) {
 		return errors.New("invalid cursor")
 	}
@@ -575,11 +583,34 @@ func (h *LogsHandler) renderLogPage(w http.ResponseWriter, r *http.Request, path
 	data["entries"], data["next_cursor"] = entries, cursor
 	data["q"] = query.Get("q")
 	data["since"], data["until"] = query.Get("since"), query.Get("until")
-	data["refresh_url"] = logPageURL(r, typ, "")
+	data["refresh_url"] = logRefreshURL(r, typ, autoRefresh)
 	if cursor != "" {
-		data["next_url"] = logPageURL(r, typ, cursor)
+		nextURL := logPageURL(r, typ, cursor)
+		if autoRefresh {
+			nextQuery := r.URL.Query()
+			nextQuery.Del("refresh")
+			nextQuery.Set("cursor", cursor)
+			nextURL = r.URL.Path + "?" + nextQuery.Encode()
+		}
+		data["next_url"] = nextURL
 	}
 	return nil
+}
+
+func logRefreshURL(r *http.Request, typ string, enabled bool) string {
+	query := r.URL.Query()
+	query.Del("cursor")
+	query.Del("tail")
+	if enabled {
+		query.Del("refresh")
+	} else {
+		query.Set("refresh", "30")
+	}
+	path := r.URL.Path
+	if typ != "" && !strings.HasSuffix(path, "/"+typ) {
+		path = strings.TrimRight(path, "/") + "/" + typ
+	}
+	return path + "?" + query.Encode()
 }
 
 func parseLogFilterTime(value string) (time.Time, error) {

@@ -71,7 +71,7 @@ func newSchedulerTestDBs(t *testing.T) (serverDB, usersDB *sql.DB) {
 	// users requires a unique username, a unique email and a password
 	// hash; every value here is a placeholder, only the id matters to callers.
 	if _, err := usersDB.Exec(`
-		INSERT INTO users (id, username, email, password_hash)
+		INSERT INTO users (id, username, email, password)
 		VALUES (?, 'scheduler-fixture', 'scheduler-fixture@example.invalid', 'x')
 	`, testUserID); err != nil {
 		t.Fatalf("failed to seed users: %v", err)

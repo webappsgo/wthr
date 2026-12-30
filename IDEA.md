@@ -599,9 +599,9 @@ No project-defined routes.
 | `/server/{admin_path}/security/blocked-ips/bulk` | POST | Form action | Administrator session required | CSRF-protected bulk unblock action | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/security/blocked-ips/expired/delete` | POST | Form action | Administrator session required | CSRF-protected purge of expired runtime blocks | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/security/token/regenerate` | POST | Form action | Administrator session required | CSRF-protected rotation reauthenticated with `current_password` for password sessions or `server_token` for operator-token sessions, plus `totp_code` when enabled; shows the replacement once and revokes operator-token sessions | current_password, server_token, totp_code | N/A |
-| `/server/{admin_path}/notify` | GET | Page | Administrator session required | Four-tab administrator, security, abuse, and general contact-notification settings | N/A | N/A |
-| `/server/{admin_path}/notify` | POST | Form action | Administrator session required | CSRF-protected contact email and webhook settings form | CSRF token and action-specific fields | N/A |
-| `/server/{admin_path}/notify/test` | POST | Form action | Administrator session required | Send a sample notification through configured transports for the selected role | CSRF token and action-specific fields | N/A |
+| `/server/{admin_path}/contact` | GET | Page | Administrator session required | Four-tab administrator, security, abuse, and general contact recipients, webhooks, and DPO details | N/A | N/A |
+| `/server/{admin_path}/contact` | POST | Form action | Administrator session required | CSRF-protected contact email, webhook, and DPO settings form | CSRF token and action-specific fields | N/A |
+| `/server/{admin_path}/contact/test` | POST | Form action | Administrator session required | Send a sample notification through configured transports for the selected role | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/web/robots` | POST | Form action | Administrator session required | CSRF-protected robots.txt form with allow and deny rules or reset | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/web/feeds` | POST | Form action | Administrator session required | CSRF-protected feed settings form with title and maximum item count | CSRF token and action-specific fields | N/A |
 | `/server/{admin_path}/web/cors` | POST | Form action | Administrator session required | CSRF-protected CORS form with allow-all toggle and allowed origins | CSRF token and action-specific fields | N/A |
@@ -670,4 +670,4 @@ No project-defined routes.
 - **History** — recent weather history for a location
 - **Real-time** — WebSocket stream of notifications for subscribed alerts
 - **Accounts** — saved locations (up to 10), per-location alert subscriptions, email notifications, self-service profile and session management
-- **Administration** — dashboard, settings, admins and users, security, logs, backup, SSL, scheduler, notifications, updates; log views refresh manually while preserving filters and do not poll automatically; reachable only by typing the admin URL, never linked from a public page
+- **Administration** — dashboard, settings, admins and users, security, logs, backup, SSL, scheduler, notifications, updates; log views can auto-refresh every 30 seconds while preserving filters, and the setting works without JavaScript or API polling; reachable only by typing the admin URL, never linked from a public page

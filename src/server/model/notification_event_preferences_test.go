@@ -64,7 +64,7 @@ func TestAdminNotificationEventPreferencesPreserveOtherSettings(t *testing.T) {
 			t.Errorf("close test database: %v", err)
 		}
 	})
-	if _, err := db.Exec(`INSERT INTO admins (id, username, email, password_hash) VALUES (52, 'admin52', 'admin52@example.test', 'hash')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO admins (id, username, email, password) VALUES (52, 'admin52', 'admin52@example.test', 'hash')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO admin_preferences (admin_id, theme, notifications, preferences) VALUES (52, 'light', '{"webui":{"ssl_renewed":false}}', '{"language":"fr"}')`); err != nil {

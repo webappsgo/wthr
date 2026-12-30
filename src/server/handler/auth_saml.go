@@ -643,7 +643,7 @@ func (h *SAMLAuthHandler) ACS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var active, banned bool
-	if err := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, "SELECT is_active, is_banned FROM users WHERE id = ?", userID).Scan(&active, &banned); err != nil || !active || banned {
+	if err := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, "SELECT enabled, is_banned FROM users WHERE id = ?", userID).Scan(&active, &banned); err != nil || !active || banned {
 		http.Error(w, Translate(r, "errors.auth.account_unavailable"), http.StatusForbidden)
 		return
 	}
@@ -798,7 +798,7 @@ func (h *SAMLAuthHandler) CompleteExternalUsername(w http.ResponseWriter, r *htt
 	writeStage := "user"
 	err = usersDB.Write(ctx, func(tx *sql.Tx) error {
 		groups, _ := json.Marshal(pending.Groups)
-		result, err := tx.ExecContext(ctx, `INSERT INTO users (username,email,display_name,password_hash,role,role_id,is_active,created_at,updated_at,source,external_id,groups,last_sync) VALUES (?,?,?,?,?,?,1,?,?,?,?,?,?)`, username, email, name, hash, role, roleID, now, now, "saml:"+pending.Provider, pending.ExternalID, string(groups), now)
+		result, err := tx.ExecContext(ctx, `INSERT INTO users (username,email,display_name,password,role_id,enabled,created_at,updated_at,source,external_id,groups,last_sync) VALUES (?,?,?,?,?,1,?,?,?,?,?,?)`, username, email, name, hash, roleID, now, now, "saml:"+pending.Provider, pending.ExternalID, string(groups), now)
 		if err != nil {
 			return err
 		}
@@ -993,8 +993,8 @@ func (h *SAMLAuthHandler) syncMapping(ctx context.Context, db *database.Store, u
 		return err
 	}
 	_, err = database.ExecContext(ctx, db, database.TimeoutWrite,
-		`UPDATE users SET role=?,role_id=?,source=?,external_id=?,groups=?,last_sync=?,updated_at=? WHERE id=?`,
-		role, roleID, "saml:"+provider, externalID, string(b), now, now, userID)
+		`UPDATE users SET role_id=?,source=?,external_id=?,groups=?,last_sync=?,updated_at=? WHERE id=?`,
+		roleID, "saml:"+provider, externalID, string(b), now, now, userID)
 	return err
 }
 func (h *SAMLAuthHandler) createSAMLUserSession(w http.ResponseWriter, r *http.Request, db *database.Store, userID int64, identity pendingSAMLIdentity) {

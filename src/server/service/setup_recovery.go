@@ -39,7 +39,7 @@ func (s *SetupRecoveryService) RecoverPrimaryCredentials(ctx context.Context, co
 	adminID := int64(0)
 	err = database.WithTransaction(ctx, s.UsersDB, func(tx *sql.Tx) error {
 		var currentHash string
-		if err := tx.QueryRowContext(ctx, `SELECT id, password_hash FROM admins WHERE is_super_admin = 1 AND is_active = 1 ORDER BY id LIMIT 1`).Scan(&adminID, &currentHash); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT id, password FROM admins WHERE is_super_admin = 1 AND is_active = 1 ORDER BY id LIMIT 1`).Scan(&adminID, &currentHash); err != nil {
 			return fmt.Errorf("load primary administrator: %w", err)
 		}
 		matches, err := model.VerifyPassword(password, currentHash)
@@ -54,7 +54,7 @@ func (s *SetupRecoveryService) RecoverPrimaryCredentials(ctx context.Context, co
 			if err != nil {
 				return fmt.Errorf("hash administrator password: %w", err)
 			}
-			result, err := tx.ExecContext(ctx, `UPDATE admins SET password_hash = ?, password_changed_at = ?, must_change_password = 0, updated_at = ? WHERE id = ? AND is_super_admin = 1 AND is_active = 1`, passwordHash, now, now, adminID)
+			result, err := tx.ExecContext(ctx, `UPDATE admins SET password = ?, password_changed_at = ?, must_change_password = 0, updated_at = ? WHERE id = ? AND is_super_admin = 1 AND is_active = 1`, passwordHash, now, now, adminID)
 			if err != nil {
 				return fmt.Errorf("replace administrator password: %w", err)
 			}

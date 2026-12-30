@@ -17,7 +17,7 @@ func TestMigrateAdminExternalIdentityIndexDefersDuplicatesAndRetries(t *testing.
 		{"linked-one", "one@example.test"},
 		{"linked-two", "two@example.test"},
 	} {
-		if _, err := db.Exec(`INSERT INTO admins (username,email,password_hash,source,external_id) VALUES (?,?,?,'oidc:example','subject-1')`, row.username, row.email, "hash"); err != nil {
+		if _, err := db.Exec(`INSERT INTO admins (username,email,password,source,external_id) VALUES (?,?,?,'oidc:example','subject-1')`, row.username, row.email, "hash"); err != nil {
 			t.Fatalf("seed duplicate identity: %v", err)
 		}
 	}

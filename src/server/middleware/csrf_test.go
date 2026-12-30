@@ -49,6 +49,9 @@ func TestCSRFProtection_SkipsSafeMethods(t *testing.T) {
 			if w.Code != http.StatusOK {
 				t.Errorf("%s: status = %d, want 200", method, w.Code)
 			}
+			if method == http.MethodHead && len(w.Result().Cookies()) != 0 {
+				t.Errorf("HEAD: cookies = %v, want no cookie changes", w.Result().Cookies())
+			}
 		})
 	}
 }

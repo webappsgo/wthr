@@ -164,7 +164,7 @@ func TestPrivacyRequestStatusRoutesRespectOwnershipAndRenderQueuedRequests(t *te
 	if _, err := store.DB().Exec(`INSERT INTO server_roles (id,name) VALUES (3,'user')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password_hash) VALUES (1,'privacy-status','privacy-status@example.test','hash')`); err != nil {
+	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password) VALUES (1,'privacy-status','privacy-status@example.test','hash')`); err != nil {
 		t.Fatal(err)
 	}
 	setGlobalTestDualDB(t, newTestServerDB(t), store.DB())
@@ -231,7 +231,7 @@ func TestPrivacyExportDownloadRequiresOwnedReadyExport(t *testing.T) {
 	if _, err := store.DB().Exec(`INSERT INTO server_roles (id,name) VALUES (3,'user')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password_hash) VALUES (1,'privacy-download','privacy-download@example.test','hash')`); err != nil {
+	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password) VALUES (1,'privacy-download','privacy-download@example.test','hash')`); err != nil {
 		t.Fatal(err)
 	}
 	setGlobalTestDualDB(t, newTestServerDB(t), store.DB())
@@ -347,7 +347,7 @@ func TestPrivacyDeletionCancellationConsumesReauthenticationProof(t *testing.T) 
 	if _, err := store.DB().Exec(`INSERT INTO server_roles (id,name) VALUES (3,'user')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password_hash) VALUES (1,'privacy-cancel','privacy-cancel@example.test','hash')`); err != nil {
+	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password) VALUES (1,'privacy-cancel','privacy-cancel@example.test','hash')`); err != nil {
 		t.Fatal(err)
 	}
 	setGlobalTestDualDB(t, newTestServerDB(t), store.DB())
@@ -404,7 +404,7 @@ func TestCollectPrivacyExportIncludesOnlyAccountOwnedRecords(t *testing.T) {
 	serverDB := newTestServerDB(t)
 	setGlobalTestDualDB(t, serverDB, db)
 	for id, username := range map[int]string{1: "alice", 2: "bob"} {
-		if _, err := db.Exec(`INSERT INTO users (id,username,email,password_hash) VALUES (?,?,?,?)`, id, username, username+"@example.test", "sensitive-password-hash"); err != nil {
+		if _, err := db.Exec(`INSERT INTO users (id,username,email,password) VALUES (?,?,?,?)`, id, username, username+"@example.test", "sensitive-password-hash"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -426,7 +426,7 @@ func TestCollectPrivacyExportIncludesOnlyAccountOwnedRecords(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectPrivacyExport() error = %v", err)
 	}
-	if _, exists := document.Account["password_hash"]; exists {
+	if _, exists := document.Account["password"]; exists {
 		t.Fatal("export contains the password hash")
 	}
 	locations := document.Resources["user_saved_locations"]
@@ -453,7 +453,7 @@ func TestCollectPrivacyExportIncludesUploadedProfileAvatar(t *testing.T) {
 	}
 	serverDB := newTestServerDB(t)
 	setGlobalTestDualDB(t, serverDB, store.DB())
-	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password_hash,avatar_type,avatar_url) VALUES (1,'alice','alice@example.test','hash','upload','/uploads/avatars/user_1_original.png')`); err != nil {
+	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password,avatar_type,avatar_url) VALUES (1,'alice','alice@example.test','hash','upload','/uploads/avatars/user_1_original.png')`); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(t.TempDir(), "avatars")
@@ -638,7 +638,7 @@ func TestPrivacyRequestQueueIsIdempotentPerOwnerAndKind(t *testing.T) {
 	if _, err := store.DB().Exec(`INSERT INTO server_roles (id, name) VALUES (3, 'user')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password_hash) VALUES (1,'alice','alice@example.test','hash')`); err != nil {
+	if _, err := store.DB().Exec(`INSERT INTO users (id,username,email,password) VALUES (1,'alice','alice@example.test','hash')`); err != nil {
 		t.Fatal(err)
 	}
 	handler := NewPrivacyRequestHandler(store)
@@ -797,7 +797,7 @@ func TestPrivacyCleanupExpiresExportAndRemovesOldMetadata(t *testing.T) {
 }
 
 func TestPrivacySafeColumnsExcludesCredentials(t *testing.T) {
-	got := privacySafeColumns([]string{"username", "email", "password_hash", "api_token", "two_factor_secret", "recovery_keys_hash", "avatar_url"})
+	got := privacySafeColumns([]string{"username", "email", "password", "api_token", "two_factor_secret", "recovery_keys_hash", "avatar_url"})
 	want := []string{"avatar_url", "email", "username"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("privacySafeColumns() = %v, want %v", got, want)

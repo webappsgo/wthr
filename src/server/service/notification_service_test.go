@@ -40,15 +40,15 @@ func setupNotificationTestDB(t *testing.T) (*sql.DB, *sql.DB) {
 	// admin_notifications / admin_notification_preferences
 	// declare FOREIGN KEY (admin_id) REFERENCES admins(id),
 	// so both owner rows must exist before the tests write notifications for
-	// user 1 / admin 1. username, email and password_hash are NOT NULL on both
+	// user 1 / admin 1. username, email and password are NOT NULL on both
 	// parent tables.
 	if _, err := userDB.Exec(
-		`INSERT INTO users (id, username, email, password_hash) VALUES (1, 'user1', 'user1@example.com', 'x')`,
+		`INSERT INTO users (id, username, email, password) VALUES (1, 'user1', 'user1@example.com', 'x')`,
 	); err != nil {
 		t.Fatalf("seed users(1): %v", err)
 	}
 	if _, err := userDB.Exec(
-		`INSERT INTO admins (id, username, email, password_hash) VALUES (1, 'admin1', 'admin1@example.com', 'x')`,
+		`INSERT INTO admins (id, username, email, password) VALUES (1, 'admin1', 'admin1@example.com', 'x')`,
 	); err != nil {
 		t.Fatalf("seed admins(1): %v", err)
 	}

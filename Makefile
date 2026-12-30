@@ -71,12 +71,13 @@ DOCKER_MEM  ?= 8g
 DOCKER_CPUS ?= 2
 DOCKER_CPUSET ?=
 DOCKER_TIMEOUT ?= 3600
-GO_TEST_PARALLELISM ?= 2
+GO_TEST_PARALLELISM ?= 1
 
 # Every Go toolchain run shares these bounded resource and lifetime options.
 GO_DOCKER_RUN := timeout -k 30 $(DOCKER_TIMEOUT) docker run --rm --no-healthcheck \
 	--name $(PROJECT_NAME)-$$(tr -dc 'a-z0-9' </dev/urandom | head -c8) \
 	--memory=$(DOCKER_MEM) --cpus=$(DOCKER_CPUS) \
+	--user $$(id -u):$$(id -g) \
 	$(if $(strip $(DOCKER_CPUSET)),--cpuset-cpus=$(DOCKER_CPUSET)) \
 	-v $(PWD):/app \
 	-v $(PROJECT_TMP_DIR):$(PROJECT_TMP_DIR) \
@@ -103,7 +104,7 @@ build: clean
 	@umask 077; mkdir -p $(BINDIR) $(GO_CACHE) $(GO_BUILD)
 	@echo "Building debug binaries, version $(VERSION)..."
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(DEBUG_LDFLAGS)" -e BUILD_GCFLAGS="$(DEBUG_GCFLAGS)" casjaysdev/go:latest sh -c ' \
-		umask 077; set -e; $(TRIM_GO_BUILD); go mod tidy; go mod download; mkdir -p "$$PROJECT_TMP_DIR/runs"; API_RUN=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); cleanup_api() { if [ -n "$$API_RUN" ] && [ -d "$$API_RUN" ]; then rm -r -- "$$API_RUN"; fi; }; trap cleanup_api EXIT; mkdir "$$API_RUN/generated-api"; go run ./src/swagger/generate --output-dir "$$API_RUN/generated-api"; cmp src/swagger/openapi.json "$$API_RUN/generated-api/openapi.json"; cmp src/graphql/schema.graphql "$$API_RUN/generated-api/schema.graphql"; \
+		umask 077; set -e; $(TRIM_GO_BUILD); go mod tidy; go mod download; mkdir -p "$$PROJECT_TMP_DIR/runs"; API_RUN=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); export TMPDIR="$$API_RUN"; cleanup_api() { if [ -n "$$API_RUN" ] && [ -d "$$API_RUN" ]; then rm -r -- "$$API_RUN"; fi; }; trap cleanup_api EXIT; mkdir "$$API_RUN/generated-api"; go run ./src/swagger/generate --output-dir "$$API_RUN/generated-api"; if ! cmp src/swagger/openapi.json "$$API_RUN/generated-api/openapi.json" || ! cmp src/graphql/schema.graphql "$$API_RUN/generated-api/schema.graphql"; then printf "API snapshot candidates retained at %s/generated-api/openapi.json and %s/generated-api/schema.graphql\\n" "$$API_RUN" "$$API_RUN"; trap - EXIT; exit 1; fi; \
 		GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME) ./src; \
 		if [ -d src/client ]; then GOOS=$$(go env GOOS) GOARCH=$$(go env GOARCH) go build -buildvcs=false -gcflags "$$BUILD_GCFLAGS" -ldflags "$$BUILD_LDFLAGS" -o $(BINDIR)/$(PROJECT_NAME)-cli ./src/client; fi; \
 		for platform in $(PLATFORMS); do \
@@ -124,7 +125,7 @@ release:
 	@find $(RELDIR) -mindepth 1 -maxdepth 1 -exec rm -r -- {} +
 	@echo "Building production binaries, version $(VERSION)..."
 	@$(GO_DOCKER_RUN) -e BUILD_LDFLAGS="$(LDFLAGS)" casjaysdev/go:latest sh -c ' \
-		umask 077; set -e; $(TRIM_GO_BUILD); go mod tidy; go mod download; mkdir -p "$$PROJECT_TMP_DIR/runs"; API_RUN=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); cleanup_api() { if [ -n "$$API_RUN" ] && [ -d "$$API_RUN" ]; then rm -r -- "$$API_RUN"; fi; }; trap cleanup_api EXIT; mkdir "$$API_RUN/generated-api"; go run ./src/swagger/generate --output-dir "$$API_RUN/generated-api"; cmp src/swagger/openapi.json "$$API_RUN/generated-api/openapi.json"; cmp src/graphql/schema.graphql "$$API_RUN/generated-api/schema.graphql"; \
+		umask 077; set -e; $(TRIM_GO_BUILD); go mod tidy; go mod download; mkdir -p "$$PROJECT_TMP_DIR/runs"; API_RUN=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); export TMPDIR="$$API_RUN"; cleanup_api() { if [ -n "$$API_RUN" ] && [ -d "$$API_RUN" ]; then rm -r -- "$$API_RUN"; fi; }; trap cleanup_api EXIT; mkdir "$$API_RUN/generated-api"; go run ./src/swagger/generate --output-dir "$$API_RUN/generated-api"; if ! cmp src/swagger/openapi.json "$$API_RUN/generated-api/openapi.json" || ! cmp src/graphql/schema.graphql "$$API_RUN/generated-api/schema.graphql"; then printf "API snapshot candidates retained at %s/generated-api/openapi.json and %s/generated-api/schema.graphql\\n" "$$API_RUN" "$$API_RUN"; trap - EXIT; exit 1; fi; \
 		for platform in $(PLATFORMS); do \
 			OS=$${platform%/*}; ARCH=$${platform#*/}; EXT=""; \
 			if [ "$$OS" = "windows" ]; then EXT=".exe"; fi; \
@@ -182,15 +183,15 @@ test:
 		umask 077; set -e; \
 		$(TRIM_GO_BUILD); \
 		mkdir -p "$$PROJECT_TMP_DIR/runs"; \
-		COVDIR=; \
-		cleanup() { if [ -n "$$COVDIR" ] && [ -d "$$COVDIR" ]; then rm -r -- "$$COVDIR"; fi; }; \
+		COVDIR=; API_SNAPSHOT_MISMATCH=0; \
+		cleanup() { status=$$?; if [ -n "$$COVDIR" ] && [ -d "$$COVDIR" ]; then if [ "$$status" -eq 0 ] || [ "$$API_SNAPSHOT_MISMATCH" -eq 0 ]; then rm -r -- "$$COVDIR"; else printf "API snapshot candidates retained at %s/generated-api/openapi.json and %s/generated-api/schema.graphql\\n" "$$COVDIR" "$$COVDIR"; fi; fi; }; \
 		trap cleanup EXIT; \
 		trap "exit 130" INT; \
 		trap "exit 143" TERM; \
-		COVDIR=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); \
+		COVDIR=$$(mktemp -d "$$PROJECT_TMP_DIR/runs/$(INTERNAL_NAME)-XXXXXX"); export TMPDIR="$$COVDIR"; \
 		chmod 0700 "$$COVDIR"; \
 		mkdir "$$COVDIR/data"; \
-		mkdir "$$COVDIR/generated-api"; go run ./src/swagger/generate --output-dir "$$COVDIR/generated-api"; cmp src/swagger/openapi.json "$$COVDIR/generated-api/openapi.json"; cmp src/graphql/schema.graphql "$$COVDIR/generated-api/schema.graphql"; \
+		mkdir "$$COVDIR/generated-api"; go run ./src/swagger/generate --output-dir "$$COVDIR/generated-api"; if ! cmp src/swagger/openapi.json "$$COVDIR/generated-api/openapi.json" || ! cmp src/graphql/schema.graphql "$$COVDIR/generated-api/schema.graphql"; then API_SNAPSHOT_MISMATCH=1; exit 1; fi; \
 		go mod download; go vet ./...; staticcheck ./...; GOMEMLIMIT=4GiB govulncheck ./...; \
 		if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh; shfmt -d -i 2 -ci tests/*.sh; fi; \
 		echo "Running unit tests, including the pure-Go embedded CSS architecture lint gate..."; \

@@ -120,7 +120,7 @@ func TestRecoverPrimaryCredentialsRecordsReferenceAndCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hash old password: %v", err)
 	}
-	if _, err := usersStore.DB().Exec(`INSERT INTO admins (id,username,email,password_hash,is_super_admin,is_active) VALUES (1,'primary','primary@example.test',?,1,1)`, oldHash); err != nil {
+	if _, err := usersStore.DB().Exec(`INSERT INTO admins (id,username,email,password,is_super_admin,is_active) VALUES (1,'primary','primary@example.test',?,1,1)`, oldHash); err != nil {
 		t.Fatalf("create primary admin: %v", err)
 	}
 	if _, err := serverStore.DB().Exec(`INSERT INTO admin_sessions (id,token_hash,admin_id,ip_address,expires_at) VALUES ('primary-session','session-hash',1,'127.0.0.1',?)`, time.Now().Add(time.Hour).Unix()); err != nil {
@@ -154,7 +154,7 @@ func TestRecoverPrimaryCredentialsRecordsReferenceAndCompletes(t *testing.T) {
 		t.Fatal("successful recovery left the recovery marker")
 	}
 	var newHash string
-	if err := usersStore.DB().QueryRow(`SELECT password_hash FROM admins WHERE id=1`).Scan(&newHash); err != nil {
+	if err := usersStore.DB().QueryRow(`SELECT password FROM admins WHERE id=1`).Scan(&newHash); err != nil {
 		t.Fatalf("read recovered password hash: %v", err)
 	}
 	if valid, err := model.VerifyPassword(newPassword, newHash); err != nil || !valid {
@@ -188,7 +188,7 @@ func TestResetPrimaryMFAIsAuditedAndPreservesAccount(t *testing.T) {
 	if _, err := store.DB().Exec(database.UsersSchema); err != nil {
 		t.Fatalf("create users schema: %v", err)
 	}
-	if _, err := store.DB().Exec(`INSERT INTO admins (id,username,email,password_hash,is_super_admin,is_active) VALUES (1,'primary','primary@example.test','hash',1,1)`); err != nil {
+	if _, err := store.DB().Exec(`INSERT INTO admins (id,username,email,password,is_super_admin,is_active) VALUES (1,'primary','primary@example.test','hash',1,1)`); err != nil {
 		t.Fatalf("create primary admin: %v", err)
 	}
 	if _, err := store.DB().Exec(`INSERT INTO totp_secrets (user_type,user_id,secret,state) VALUES ('admin',1,'secret','active')`); err != nil {

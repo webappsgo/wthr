@@ -269,7 +269,7 @@ func SetFlash(w http.ResponseWriter, r *http.Request, kind, key string) {
 // TakeFlash returns the pending flash message, if any, and clears the cookie so
 // the message is displayed exactly once.
 func TakeFlash(w http.ResponseWriter, r *http.Request) *Flash {
-	if middleware.GPCOptOut(r) {
+	if r.Method == http.MethodHead || middleware.GPCOptOut(r) {
 		return nil
 	}
 	cookie, err := r.Cookie(FlashCookieName)

@@ -74,7 +74,7 @@ func ProcessBreachNotifications(ctx context.Context, usersDB, serverDB *database
 		var notificationEmail, accountEmail sql.NullString
 		var username string
 		var notificationVerified, accountVerified int
-		userErr := usersDB.QueryRowContext(ctx, `SELECT username,notification_email,notification_email_verified,email,email_verified FROM users WHERE id=? AND is_active=1 AND is_banned=0 AND account_status='active'`, item.userID).Scan(&username, &notificationEmail, &notificationVerified, &accountEmail, &accountVerified)
+		userErr := usersDB.QueryRowContext(ctx, `SELECT username,notification_email,notification_email_verified,email,verified FROM users WHERE id=? AND enabled=1 AND is_banned=0 AND account_status='active'`, item.userID).Scan(&username, &notificationEmail, &notificationVerified, &accountEmail, &accountVerified)
 		to := ""
 		if userErr == nil && notificationEmail.Valid && notificationVerified == 1 {
 			to = notificationEmail.String
@@ -321,7 +321,7 @@ func snapshotBreachRecipients(ctx context.Context, usersDB, serverDB *database.S
 			}
 			item.maxID = maxID.Int64
 		}
-		userRows, err := usersDB.QueryContext(ctx, `SELECT id FROM users WHERE id>? AND id<=? AND is_active=1 AND is_banned=0 AND account_status='active' AND ((notification_email<>'' AND notification_email_verified=1) OR (email<>'' AND email_verified=1)) ORDER BY id LIMIT 500`, item.lastID, item.maxID)
+		userRows, err := usersDB.QueryContext(ctx, `SELECT id FROM users WHERE id>? AND id<=? AND enabled=1 AND is_banned=0 AND account_status='active' AND ((notification_email<>'' AND notification_email_verified=1) OR (email<>'' AND verified=1)) ORDER BY id LIMIT 500`, item.lastID, item.maxID)
 		if err != nil {
 			return err
 		}

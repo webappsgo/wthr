@@ -20,7 +20,7 @@ import (
 
 func seedModerationUsers(t *testing.T, db *sql.DB) {
 	t.Helper()
-	_, err := db.Exec(`INSERT INTO users (username, email, password_hash, display_name, is_active, is_banned, email_verified) VALUES
+	_, err := db.Exec(`INSERT INTO users (username, email, password, display_name, enabled, is_banned, verified) VALUES
 		('alice', 'alice@example.test', 'hash', 'Alice Alpha', 1, 0, 1),
 		('bob', 'bob@example.test', 'hash', 'Bob Beta', 0, 0, 1),
 		('carol', 'carol@example.test', 'hash', 'Carol Gamma', 1, 1, 1)`)
@@ -73,7 +73,7 @@ func TestShowAdminModerationPageFiltersUsersServerSide(t *testing.T) {
 func TestEnableModerationUserRejectsDeletedAccounts(t *testing.T) {
 	_, _, usersDB := newAdminTestHandler(t)
 	seedModerationUsers(t, usersDB)
-	if _, err := usersDB.Exec(`UPDATE users SET account_status='deleted',is_active=0 WHERE id=1`); err != nil {
+	if _, err := usersDB.Exec(`UPDATE users SET account_status='deleted',enabled=0 WHERE id=1`); err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
@@ -83,7 +83,7 @@ func TestEnableModerationUserRejectsDeletedAccounts(t *testing.T) {
 	}
 	var active bool
 	var status string
-	if err := usersDB.QueryRow(`SELECT is_active,account_status FROM users WHERE id=1`).Scan(&active, &status); err != nil {
+	if err := usersDB.QueryRow(`SELECT enabled,account_status FROM users WHERE id=1`).Scan(&active, &status); err != nil {
 		t.Fatal(err)
 	}
 	if active || status != "deleted" {
@@ -107,7 +107,7 @@ func TestModerationStateRoleSessionAndDeletionAPIs(t *testing.T) {
 		t.Fatalf("disable user = %d %s", w.Code, w.Body.String())
 	}
 	var active bool
-	if err := usersDB.QueryRow(`SELECT is_active FROM users WHERE id=1`).Scan(&active); err != nil || active {
+	if err := usersDB.QueryRow(`SELECT enabled FROM users WHERE id=1`).Scan(&active); err != nil || active {
 		t.Fatalf("disabled user active=%t err=%v", active, err)
 	}
 	var sessions int
@@ -132,9 +132,9 @@ func TestModerationStateRoleSessionAndDeletionAPIs(t *testing.T) {
 	if w := call("/users/1/role", map[string]string{"role": "admin"}, SetModerationUserRoleAPI); w.Code != http.StatusOK {
 		t.Fatalf("set user role = %d %s", w.Code, w.Body.String())
 	}
-	var role string
-	if err := usersDB.QueryRow(`SELECT role FROM users WHERE id=1`).Scan(&role); err != nil || role != "admin" {
-		t.Fatalf("moderated role=%q err=%v", role, err)
+	var roleID int64
+	if err := usersDB.QueryRow(`SELECT role_id FROM users WHERE id=1`).Scan(&roleID); err != nil || roleID != 1 {
+		t.Fatalf("moderated role id=%d err=%v", roleID, err)
 	}
 	if w := call("/users/1/delete", map[string]any{"confirm": true, "username": "alice", "reason": "documented moderation request"}, DeleteModerationUserAPI); w.Code != http.StatusAccepted {
 		t.Fatalf("soft-delete user = %d %s", w.Code, w.Body.String())

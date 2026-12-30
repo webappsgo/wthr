@@ -101,6 +101,8 @@ func TestDetectDisplayEnv(t *testing.T) {
 		t.Setenv("SSH_TTY", "")
 		t.Setenv("SSH_CONNECTION", "")
 		t.Setenv("MOSH", "")
+		t.Setenv("MOSH_IP", "")
+		t.Setenv("MOSH_KEY", "")
 		t.Setenv("STY", "")
 		t.Setenv("TMUX", "")
 
@@ -137,6 +139,8 @@ func TestDetectDisplayEnv(t *testing.T) {
 		t.Setenv("SSH_TTY", "")
 		t.Setenv("SSH_CONNECTION", "")
 		t.Setenv("MOSH", "")
+		t.Setenv("MOSH_IP", "")
+		t.Setenv("MOSH_KEY", "")
 		t.Setenv("STY", "")
 		t.Setenv("TMUX", "")
 
@@ -158,6 +162,8 @@ func TestDetectDisplayEnv(t *testing.T) {
 		t.Setenv("SSH_TTY", "")
 		t.Setenv("SSH_CONNECTION", "")
 		t.Setenv("MOSH", "")
+		t.Setenv("MOSH_IP", "")
+		t.Setenv("MOSH_KEY", "")
 		t.Setenv("STY", "")
 		t.Setenv("TMUX", "")
 
@@ -176,6 +182,8 @@ func TestDetectDisplayEnv(t *testing.T) {
 		t.Setenv("SSH_TTY", "")
 		t.Setenv("SSH_CONNECTION", "")
 		t.Setenv("MOSH", "")
+		t.Setenv("MOSH_IP", "")
+		t.Setenv("MOSH_KEY", "")
 		t.Setenv("STY", "12345.pts-0.host")
 		t.Setenv("TMUX", "")
 
@@ -194,6 +202,8 @@ func TestDetectDisplayEnv(t *testing.T) {
 		t.Setenv("SSH_TTY", "")
 		t.Setenv("SSH_CONNECTION", "")
 		t.Setenv("MOSH", "")
+		t.Setenv("MOSH_IP", "")
+		t.Setenv("MOSH_KEY", "")
 		t.Setenv("STY", "")
 		t.Setenv("TMUX", "")
 
@@ -225,6 +235,24 @@ func TestDetectDisplayEnv(t *testing.T) {
 		}
 		if env.DisplayType != "wayland" {
 			t.Errorf("DisplayType = %q, want %q (Wayland must take precedence over X11)", env.DisplayType, "wayland")
+		}
+	})
+
+	t.Run("Mosh IP and key are detected", func(t *testing.T) {
+		t.Setenv("MOSH", "")
+		t.Setenv("MOSH_IP", "203.0.113.5")
+		t.Setenv("MOSH_KEY", "")
+		t.Setenv("TERM", "xterm")
+		t.Setenv("DISPLAY", "")
+		t.Setenv("WAYLAND_DISPLAY", "")
+		t.Setenv("SSH_CLIENT", "")
+		t.Setenv("SSH_TTY", "")
+		t.Setenv("SSH_CONNECTION", "")
+		t.Setenv("STY", "")
+		t.Setenv("TMUX", "")
+
+		if env := DetectDisplayEnv(); !env.IsMosh {
+			t.Fatal("IsMosh = false, want true when MOSH_IP is set")
 		}
 	})
 }

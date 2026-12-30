@@ -92,7 +92,7 @@ func TestOIDCAdminIdentityReenablesDemotedAdminWithMatchingGroups(t *testing.T) 
 	serverDB := newTestServerDB(t)
 	usersDB := newTestUsersDB(t)
 	setGlobalTestDualDB(t, serverDB, usersDB)
-	if _, err := usersDB.Exec(`INSERT INTO admins (id,username,email,password_hash,source,external_id,is_active,groups_json) VALUES (7,'weather-admin','admin@example.test','hash','oidc:weather','subject-7',0,'[]')`); err != nil {
+	if _, err := usersDB.Exec(`INSERT INTO admins (id,username,email,password,source,external_id,is_active,groups_json) VALUES (7,'weather-admin','admin@example.test','hash','oidc:weather','subject-7',0,'[]')`); err != nil {
 		t.Fatalf("create demoted admin: %v", err)
 	}
 	if _, err := usersDB.Exec(`INSERT INTO admin_external_mappings (admin_id,provider_type,provider_name,external_id) VALUES (7,'oidc','weather','subject-7')`); err != nil {
@@ -465,7 +465,7 @@ func TestOIDCExternalUsernamePageSuggestsAndBlocksConflictingNames(t *testing.T)
 	if got := show("available"); got.Code != http.StatusOK || got.Header().Get("X-Username") != "aliceexample" || got.Header().Get("X-Username-Blocked") != "false" {
 		t.Fatalf("available username page = %d headers=%v", got.Code, got.Header())
 	}
-	if _, err := store.DB().Exec(`INSERT INTO users (username,email,password_hash) VALUES ('aliceexample','alice@example.test','hash')`); err != nil {
+	if _, err := store.DB().Exec(`INSERT INTO users (username,email,password) VALUES ('aliceexample','alice@example.test','hash')`); err != nil {
 		t.Fatal(err)
 	}
 	handler.pending["conflict"] = pendingOIDCIdentity{provider: "example", usernameMode: "reject_if_conflict", claims: service.OIDCClaims{PreferredUsername: "Alice.Example"}, expires: time.Now().Add(time.Minute)}

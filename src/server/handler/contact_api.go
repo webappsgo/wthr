@@ -77,6 +77,9 @@ func contactCaptchaDescriptor(r *http.Request, cfg *config.AppConfig) map[string
 	}
 	descriptor := map[string]interface{}{"provider": provider}
 	newSimple := func() map[string]interface{} {
+		if r.Method == http.MethodHead {
+			return map[string]interface{}{"provider": config.CaptchaSimple}
+		}
 		id, a, b := contactCaptcha.New()
 		return map[string]interface{}{"provider": config.CaptchaSimple, "captcha_id": id, "question": TranslateFormat(r, "contact.captcha.question", map[string]string{"a": strconv.Itoa(a), "b": strconv.Itoa(b)})}
 	}

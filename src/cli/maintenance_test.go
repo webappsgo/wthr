@@ -386,9 +386,9 @@ func TestVerifyAdminExists(t *testing.T) {
 	t.Run("admin_present_ok", func(t *testing.T) {
 		dbPath := filepath.Join(t.TempDir(), "users.db")
 		applySchema(t, dbPath, database.UsersSchema)
-		// username, email and password_hash are all NOT NULL in the real schema.
+		// username, email and password are all NOT NULL in the real schema.
 		execFixture(t, dbPath,
-			"INSERT INTO admins (id, username, email, password_hash) VALUES (1, ?, ?, ?)",
+			"INSERT INTO admins (id, username, email, password) VALUES (1, ?, ?, ?)",
 			"admin", "admin@example.com", "hash",
 		)
 
@@ -472,9 +472,9 @@ func TestVerifySystem_AllPresent(t *testing.T) {
 	// Server Admin accounts live in users.db (AI.md requirements).
 	usersDBPath := filepath.Join(dbDir, "users.db")
 	applySchema(t, usersDBPath, database.UsersSchema)
-	// username, email and password_hash are all NOT NULL in the real schema.
+	// username, email and password are all NOT NULL in the real schema.
 	execFixture(t, usersDBPath,
-		"INSERT INTO admins (id, username, email, password_hash) VALUES (1, ?, ?, ?)",
+		"INSERT INTO admins (id, username, email, password) VALUES (1, ?, ?, ?)",
 		"admin", "admin@example.com", "hash",
 	)
 
@@ -623,9 +623,9 @@ func TestAdminRecoverySetupCredentialsPreservesAdmin(t *testing.T) {
 	t.Setenv("DATA_DIR", dataDir)
 	t.Setenv("CONFIG_DIR", configDir)
 
-	execFixture(t, usersPath, "INSERT INTO admins (id, username, email, password_hash, is_super_admin, is_active) VALUES (1, 'root', 'root@example.com', 'hash', 1, 1)")
+	execFixture(t, usersPath, "INSERT INTO admins (id, username, email, password, is_super_admin, is_active) VALUES (1, 'root', 'root@example.com', 'hash', 1, 1)")
 	execFixture(t, usersPath, "INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4) VALUES ('admin', 1, 'profile', 'adm-hash', 'adm_1234', '1234')")
-	execFixture(t, usersPath, "INSERT INTO users (id, username, email, password_hash) VALUES (5, 'weather', 'w@example.com', 'hash')")
+	execFixture(t, usersPath, "INSERT INTO users (id, username, email, password) VALUES (5, 'weather', 'w@example.com', 'hash')")
 	execFixture(t, usersPath, "INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4) VALUES ('user', 5, 'cli', 'usr-hash', 'usr_1234', '1234')")
 	execFixture(t, serverPath, "INSERT INTO admin_sessions (id, token_hash, admin_id, expires_at) VALUES ('s1', 'h1', 1, '2099-01-01 00:00:00')")
 	if err := util.SaveRecoverySetupToken(configDir, "previous-restore-token", "restore"); err != nil {
@@ -696,10 +696,10 @@ func TestAdminRecoverySetupMFAResetsPrimaryFactorsAndAudits(t *testing.T) {
 	logDir := t.TempDir()
 	t.Setenv("DATA_DIR", dataDir)
 	t.Setenv("CONFIG_DIR", configDir)
-	execFixture(t, usersPath, "INSERT INTO admins (id, username, email, password_hash, is_super_admin, is_active) VALUES (1, 'root', 'root@example.test', 'hash', 1, 1), (2, 'operator', 'operator@example.test', 'hash', 0, 1)")
+	execFixture(t, usersPath, "INSERT INTO admins (id, username, email, password, is_super_admin, is_active) VALUES (1, 'root', 'root@example.test', 'hash', 1, 1), (2, 'operator', 'operator@example.test', 'hash', 0, 1)")
 	execFixture(t, usersPath, "INSERT INTO tokens (owner_type, owner_id, name, token_hash, token_prefix, token_last4) VALUES ('admin', 1, 'profile', 'profile-hash', 'adm_test', 'test')")
 	execFixture(t, serverPath, "INSERT INTO admin_sessions (id, token_hash, admin_id, expires_at) VALUES ('primary-session', 'session-hash', 1, '2099-01-01 00:00:00')")
-	execFixture(t, usersPath, "INSERT INTO users (id, username, email, password_hash) VALUES (5, 'weather', 'weather@example.test', 'hash')")
+	execFixture(t, usersPath, "INSERT INTO users (id, username, email, password) VALUES (5, 'weather', 'weather@example.test', 'hash')")
 	for _, account := range []struct {
 		id       int
 		typeName string
@@ -744,7 +744,7 @@ func TestAdminRecoverySetupMFAResetsPrimaryFactorsAndAudits(t *testing.T) {
 		}
 	}
 	var passwordHash string
-	if err := verifyDB.QueryRow("SELECT password_hash FROM admins WHERE id = 1").Scan(&passwordHash); err != nil || passwordHash != "hash" {
+	if err := verifyDB.QueryRow("SELECT password FROM admins WHERE id = 1").Scan(&passwordHash); err != nil || passwordHash != "hash" {
 		t.Fatalf("primary password hash after MFA reset = %q, err=%v", passwordHash, err)
 	}
 	var tokenCount, sessionCount int

@@ -94,7 +94,7 @@ var renderedPageMetadata = map[string]PageMetadata{
 	"admin.page.users.settings":          {},
 	"admin.page.settings.weather":        {},
 	"admin.page.notifications":           {},
-	"admin.page.notify":                  {},
+	"admin.page.contact":                 {},
 	"admin.page.network.geoip":           {},
 	"admin.self.profile":                 {},
 	"admin.self.security":                {},

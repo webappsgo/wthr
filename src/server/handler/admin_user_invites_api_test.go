@@ -25,7 +25,7 @@ func TestAdminUserInvitesAPIUsesOneTimeCodeAndRetainsRevokedInvite(t *testing.T)
 	if _, err := store.DB().Exec(database.UsersSchema); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DB().Exec(`INSERT INTO admins (id, username, email, password_hash) VALUES (1, 'operator', 'operator@example.test', 'hash')`); err != nil {
+	if _, err := store.DB().Exec(`INSERT INTO admins (id, username, email, password) VALUES (1, 'operator', 'operator@example.test', 'hash')`); err != nil {
 		t.Fatal(err)
 	}
 	handler := &AdminUserInvitesAPIHandler{DB: store}

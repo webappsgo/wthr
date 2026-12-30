@@ -71,17 +71,6 @@ CREATE TABLE IF NOT EXISTS saml_api_requests (
 );
 CREATE INDEX IF NOT EXISTS idx_saml_api_requests_expiry ON saml_api_requests(expires_at);
 
--- Cluster state has a composite key; the empty node id represents global state.
-CREATE TABLE IF NOT EXISTS cluster_state (
-	key VARCHAR(255) NOT NULL,
-	node_id VARCHAR(255) NOT NULL DEFAULT '',
-	value TEXT NOT NULL,
-	updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-	PRIMARY KEY (key, node_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_cluster_node ON cluster_state(node_id);
-
 CREATE TABLE IF NOT EXISTS srv_secrets (
 	key VARCHAR(512) PRIMARY KEY,
 	value_enc TEXT NOT NULL,
@@ -702,4 +691,54 @@ CREATE TABLE IF NOT EXISTS replication_tombstones (
 	origin_node_id VARCHAR(128) NOT NULL,
 	event_id VARCHAR(128) NOT NULL
 );
+`
+
+// ClusterSchema contains the tables that exist only in shared remote cluster databases.
+// Its logical SQLite-style names are rewritten to srv_* names for remote databases.
+const ClusterSchema = `
+CREATE TABLE IF NOT EXISTS nodes (
+	id VARCHAR(63) NOT NULL PRIMARY KEY,
+	hostname VARCHAR(253) NOT NULL,
+	ip_address VARCHAR(45) NOT NULL,
+	public_url TEXT NOT NULL,
+	version VARCHAR(128) NOT NULL,
+	commit_hash VARCHAR(128) NOT NULL,
+	status VARCHAR(16) NOT NULL,
+	last_heartbeat TIMESTAMP NOT NULL,
+	joined_at TIMESTAMP NOT NULL,
+	display_name VARCHAR(80) NOT NULL,
+	uptime_seconds BIGINT NOT NULL DEFAULT 0,
+	system_info TEXT NOT NULL,
+	installation_secret_version BIGINT NOT NULL DEFAULT 0,
+	server_security_encryption_key_version BIGINT NOT NULL DEFAULT 0,
+	cookie_signing_key_version BIGINT NOT NULL DEFAULT 0,
+	csrf_token_secret_version BIGINT NOT NULL DEFAULT 0,
+	learned_origins_version TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_nodes_heartbeat ON nodes(last_heartbeat);
+
+CREATE TABLE IF NOT EXISTS cluster_join_tokens (
+	id VARCHAR(36) NOT NULL PRIMARY KEY,
+	token_hash CHAR(64) NOT NULL,
+	hostname VARCHAR(253) NOT NULL,
+	label VARCHAR(80) NOT NULL DEFAULT '',
+	created_by VARCHAR(255) NOT NULL,
+	created_on VARCHAR(63) NOT NULL,
+	created_at TIMESTAMP NOT NULL,
+	expires_at TIMESTAMP NOT NULL,
+	used_at TIMESTAMP,
+	used_by VARCHAR(63),
+	lockout_until TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_cluster_join_tokens_hash ON cluster_join_tokens(token_hash);
+CREATE INDEX IF NOT EXISTS idx_cluster_join_tokens_expiry ON cluster_join_tokens(expires_at);
+
+CREATE TABLE IF NOT EXISTS cluster_state (
+	key VARCHAR(255) NOT NULL,
+	node_id VARCHAR(255) NOT NULL DEFAULT '',
+	value TEXT NOT NULL,
+	updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	PRIMARY KEY (key, node_id)
+);
+CREATE INDEX IF NOT EXISTS idx_cluster_state_node ON cluster_state(node_id);
 `

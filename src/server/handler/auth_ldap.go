@@ -146,7 +146,7 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	var userID int64
 	if provider == "" {
 		err = database.QueryRowContext(context.Background(), usersDB, database.TimeoutSimpleSelect,
-			"SELECT id FROM users WHERE username = ? AND is_active = 1 AND is_banned = 0",
+			"SELECT id FROM users WHERE username = ? AND enabled = 1 AND is_banned = 0",
 			req.Username,
 		).Scan(&userID)
 	} else {
@@ -157,7 +157,7 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			err = database.QueryRowContext(context.Background(), usersDB, database.TimeoutSimpleSelect, `
 			SELECT u.id FROM users u
 			JOIN user_ldap_mappings m ON m.user_id = u.id
-			WHERE m.ldap_server = ? AND m.ldap_uid = ? AND u.is_active = 1 AND u.is_banned = 0
+			WHERE m.ldap_server = ? AND m.ldap_uid = ? AND u.enabled = 1 AND u.is_banned = 0
 		`, provider, externalID).Scan(&userID)
 			if err == sql.ErrNoRows {
 				err = database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT id FROM users WHERE source=? AND external_id=?`, "ldap:"+provider, externalID).Scan(&userID)
@@ -253,9 +253,9 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result, insertErr := database.ExecContext(context.Background(), usersDB, database.TimeoutWrite, `
-			INSERT INTO users (username, email, display_name, password_hash, role, role_id, is_active, email_verified, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?)
-		`, req.Username, email, displayName, pwHash, role, roleID, now, now)
+			INSERT INTO users (username, email, display_name, password, role_id, enabled, verified, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?)
+		`, req.Username, email, displayName, pwHash, roleID, now, now)
 		if insertErr != nil {
 			InternalError(w, r, Translate(r, "errors.auth.ldap.failed_to_create_account"))
 			return
@@ -266,7 +266,7 @@ func (h *LDAPAuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var active, banned bool
-	if err := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT is_active,is_banned FROM users WHERE id=?`, userID).Scan(&active, &banned); err != nil || !active || banned {
+	if err := database.QueryRowContext(r.Context(), usersDB, database.TimeoutSimpleSelect, `SELECT enabled,is_banned FROM users WHERE id=?`, userID).Scan(&active, &banned); err != nil || !active || banned {
 		Unauthorized(w, r, Translate(r, "errors.auth.ldap.invalid_credentials"))
 		return
 	}

@@ -94,10 +94,14 @@ type DatabaseConfig struct {
 
 func initializeRemoteSchema(db *sql.DB, driver string) error {
 	driver = normalizeRemoteDriver(driver)
-	for _, schema := range []struct{ name, prefix, ddl string }{
+	schemas := []struct{ name, prefix, ddl string }{
 		{"server", "srv_", ServerSchema},
 		{"users", "usr_", UsersSchema},
-	} {
+	}
+	if driver != "libsql" {
+		schemas = append(schemas, struct{ name, prefix, ddl string }{"cluster", "srv_", ClusterSchema})
+	}
+	for _, schema := range schemas {
 		rewritten := rewriteRemoteSchemaDDL(schema.ddl, driver, schema.prefix)
 		var deferredIndexes []string
 		for _, statement := range strings.Split(stripSQLLineComments(rewritten), ";") {
@@ -121,8 +125,10 @@ func initializeRemoteSchema(db *sql.DB, driver string) error {
 				return fmt.Errorf("migrate remote scheduler schema: %w", err)
 			}
 		}
-		if err := applyRemoteSchemaUpdates(db, driver, schema.name); err != nil {
-			return err
+		if schema.name != "cluster" {
+			if err := applyRemoteSchemaUpdates(db, driver, schema.name); err != nil {
+				return err
+			}
 		}
 		if schema.name == "users" {
 			if err := MigrateNotificationPublicIDs(db, driver, "usr_"); err != nil {
@@ -146,10 +152,8 @@ func initializeRemoteSchema(db *sql.DB, driver string) error {
 			if err := migrateRemoteNullablePasswordHash(db, driver); err != nil {
 				return fmt.Errorf("migrate nullable user password hash: %w", err)
 			}
-		}
-		if schema.name == "server" {
-			if err := migrateRemoteLegacyClusterState(db, driver); err != nil {
-				return fmt.Errorf("migrate remote legacy cluster state: %w", err)
+			if err := migrateCanonicalAccountColumns(db, driver, schema.prefix); err != nil {
+				return fmt.Errorf("migrate canonical remote account columns: %w", err)
 			}
 		}
 		for _, statement := range deferredIndexes {
@@ -175,6 +179,11 @@ func initializeRemoteSchema(db *sql.DB, driver string) error {
 			if _, err := db.Exec(statement); err != nil {
 				return fmt.Errorf("create remote %s schema index %q: %w", schema.name, statement, err)
 			}
+		}
+	}
+	if driver != "libsql" {
+		if err := migrateRemoteLegacyClusterState(db, driver); err != nil {
+			return fmt.Errorf("migrate remote legacy cluster state: %w", err)
 		}
 	}
 	return nil
@@ -212,6 +221,13 @@ func rewriteRemoteSchemaDDL(ddl, driver, prefix string) string {
 
 func migrateRemoteNullablePasswordHash(db *sql.DB, driver string) error {
 	table := "usr_users"
+	hasLegacyPassword, err := remoteColumnExists(db, driver, table, "password_hash")
+	if err != nil {
+		return err
+	}
+	if !hasLegacyPassword {
+		return nil
+	}
 	switch driver {
 	case "libsql":
 		needsRebuild, err := libSQLNullablePasswordHashNeedsRebuild(db, table)

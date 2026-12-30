@@ -465,8 +465,9 @@ func (wns *WeatherNotificationService) SendSystemHealthAlert(component, message 
 	rows, err := database.QueryContext(context.Background(), wns.usersDB(), database.TimeoutComplexSelect, `
 		SELECT u.id
 		FROM users u
+		JOIN server_roles r ON r.id = u.role_id
 		JOIN notification_subscriptions ns ON ns.user_id = u.id
-		WHERE u.role = 'admin'
+		WHERE r.name = 'admin'
 		  AND ns.subscription_type = 'system_notifications'
 		  AND ns.enabled = 1
 	`)

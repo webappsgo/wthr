@@ -61,7 +61,7 @@ func TestAccountLockoutUsesCanonicalTablesAndClearsPermanently(t *testing.T) {
 func TestPrepareAdminLoginResetsAccountStateBeforeSessionWork(t *testing.T) {
 	usersDB := newModelUsersDB(t)
 	store := database.NewStore(usersDB)
-	if _, err := usersDB.Exec(`INSERT INTO admins(username,email,password_hash,failed_attempts,locked_until,lockout_until) VALUES('locked-admin','locked-admin@example.test','hash',8,'2026-12-27 13:00:00','2026-12-27 13:00:00')`); err != nil {
+	if _, err := usersDB.Exec(`INSERT INTO admins(username,email,password,failed_attempts,locked_until,lockout_until) VALUES('locked-admin','locked-admin@example.test','hash',8,'2026-12-27 13:00:00','2026-12-27 13:00:00')`); err != nil {
 		t.Fatal(err)
 	}
 	var adminID int64

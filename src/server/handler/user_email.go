@@ -35,7 +35,7 @@ func (h *UserPublicHandler) ChangeNotificationEmail(w http.ResponseWriter, r *ht
 	}
 	var passwordHash string
 	if err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect,
-		`SELECT password_hash FROM users WHERE id = ?`, user.ID).Scan(&passwordHash); err != nil {
+		`SELECT password FROM users WHERE id = ?`, user.ID).Scan(&passwordHash); err != nil {
 		h.redirectEmailSettings(w, r, "error", "flash.settings_save_failed")
 		return
 	}
@@ -92,7 +92,7 @@ func (h *UserSettingsHandler) ShowEmailSettings(w http.ResponseWriter, r *http.R
 	var accountVerified, notificationVerified bool
 	var notificationEmail sql.NullString
 	if err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect,
-		`SELECT email, email_verified, notification_email, notification_email_verified FROM users WHERE id = ?`, user.ID).
+		`SELECT email, verified, notification_email, notification_email_verified FROM users WHERE id = ?`, user.ID).
 		Scan(&accountEmail, &accountVerified, &notificationEmail, &notificationVerified); err != nil {
 		InternalError(w, r, Translate(r, "errors.user.public.failed_to_load_profile"))
 		return
@@ -149,7 +149,7 @@ func (h *UserPublicHandler) ChangeAccountEmailForm(w http.ResponseWriter, r *htt
 		Secret       sql.NullString
 	}
 	if err := database.QueryRowContext(context.Background(), h.DB, database.TimeoutSimpleSelect,
-		`SELECT password_hash,
+		`SELECT password,
 			CASE WHEN EXISTS (SELECT 1 FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active') THEN 1 ELSE 0 END,
 			(SELECT secret FROM totp_secrets WHERE user_type = 'user' AND user_id = users.id AND state = 'active')
 		 FROM users WHERE id = ?`, user.ID).Scan(&current.PasswordHash, &current.TwoFactor, &current.Secret); err != nil {
@@ -194,7 +194,7 @@ func (h *UserPublicHandler) ChangeAccountEmailForm(w http.ResponseWriter, r *htt
 		return
 	}
 	if _, err := database.ExecContext(context.Background(), h.DB, database.TimeoutWrite,
-		`UPDATE users SET email = ?, email_verified = 1, updated_at = ? WHERE id = ?`,
+		`UPDATE users SET email = ?, verified = 1, updated_at = ? WHERE id = ?`,
 		email, dbtime.FormatSQLTimestamp(time.Now()), user.ID); err != nil {
 		h.redirectEmailSettings(w, r, "error", "flash.settings_save_failed")
 		return

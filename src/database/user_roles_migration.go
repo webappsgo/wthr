@@ -144,6 +144,13 @@ func migrateUserRoles(db *sql.DB, tablePrefix string, backfillLegacy bool) error
 			return fmt.Errorf("seed role %q: %w", name, err)
 		}
 	}
+	hasLegacyRole, err := remoteColumnExists(db, canonicalAccountDriver(db), usersTable, "role")
+	if err != nil {
+		return fmt.Errorf("inspect legacy user role column: %w", err)
+	}
+	if !hasLegacyRole {
+		return enforceUserRoleID(db, tablePrefix)
+	}
 	rows, err := db.Query(`SELECT DISTINCT COALESCE(role, 'user') FROM ` + usersTable)
 	if err != nil {
 		return fmt.Errorf("read legacy user roles: %w", err)

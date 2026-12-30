@@ -70,6 +70,7 @@ func TestRegistryHeadUsesGetHandlerHeadersWithoutBody(t *testing.T) {
 		calls++
 		w.Header().Set("Content-Type", "text/plain")
 		w.Header().Set("X-Representation", "same-as-get")
+		http.SetCookie(w, &http.Cookie{Name: "session", Value: "must-not-be-issued-on-head", Path: "/"})
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = w.Write([]byte("representation"))
 	})
@@ -83,6 +84,9 @@ func TestRegistryHeadUsesGetHandlerHeadersWithoutBody(t *testing.T) {
 	}
 	if response.Body.Len() != 0 || calls != 1 {
 		t.Fatalf("HEAD body/calls = %q/%d, want empty body and one GET handler execution", response.Body.String(), calls)
+	}
+	if cookies := response.Result().Cookies(); len(cookies) != 0 {
+		t.Fatalf("HEAD cookies = %v, want no cookie changes", cookies)
 	}
 }
 

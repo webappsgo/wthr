@@ -304,7 +304,7 @@ func TestDB_IsFirstRun(t *testing.T) {
 		resetGlobalDualDB(t)
 		db := newSchemaDB(t, "isfirstrun_false")
 		usersDB := newUsersSchemaDB(t, "isfirstrun_false_users")
-		if _, err := usersDB.Exec("INSERT INTO admins (username, email, password_hash) VALUES ('admin', 'admin@example.com', 'hash')"); err != nil {
+		if _, err := usersDB.Exec("INSERT INTO admins (username, email, password) VALUES ('admin', 'admin@example.com', 'hash')"); err != nil {
 			t.Fatalf("seed admin: %v", err)
 		}
 		SetGlobalDualDB(&DualDB{Server: db.DB, Users: usersDB})

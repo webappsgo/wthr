@@ -840,13 +840,16 @@ func TestHealthCheckRowsPreserveSpecOrderAndDatasetRegistrationOrder(t *testing.
 
 func TestRefreshPublicClusterSnapshotReplacesCachedState(t *testing.T) {
 	db := newTestServerDB(t)
-	if _, err := db.Exec(`CREATE TABLE cluster_nodes (node_id TEXT PRIMARY KEY, state TEXT NOT NULL)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE srv_nodes (id TEXT PRIMARY KEY, public_url TEXT)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO server_nodes (node_id,hostname,public_url) VALUES ('node-a','node-a','https://a.example.test'),('node-b','node-b','https://b.example.test')`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE srv_cluster_state (key TEXT NOT NULL, node_id TEXT NOT NULL DEFAULT '', value TEXT NOT NULL, PRIMARY KEY (key, node_id))`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO cluster_nodes (node_id,state) VALUES ('node-a','primary')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO srv_nodes (id,public_url) VALUES ('node-a','https://a.example.test'),('node-b','https://b.example.test')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO srv_cluster_state (key,node_id,value) VALUES ('cluster.primary','','{"node_id":"node-a","epoch":1}')`); err != nil {
 		t.Fatal(err)
 	}
 	checks := cachedCoreHealthChecks{clusterNodes: []string{"https://stale.example.test"}, clusterPrimary: "https://stale.example.test", clusterRole: "primary"}
@@ -856,7 +859,7 @@ func TestRefreshPublicClusterSnapshotReplacesCachedState(t *testing.T) {
 	if len(checks.clusterNodes) != 2 || checks.clusterNodes[0] != "https://a.example.test" || checks.clusterPrimary != "https://a.example.test" {
 		t.Fatalf("first snapshot = %#v", checks)
 	}
-	if _, err := db.Exec(`DELETE FROM server_nodes WHERE node_id='node-a'; UPDATE server_nodes SET public_url='https://replacement.example.test' WHERE node_id='node-b'; DELETE FROM cluster_nodes`); err != nil {
+	if _, err := db.Exec(`DELETE FROM srv_nodes WHERE id='node-a'; UPDATE srv_nodes SET public_url='https://replacement.example.test' WHERE id='node-b'; UPDATE srv_cluster_state SET value='{"node_id":"missing","epoch":2}' WHERE key='cluster.primary' AND node_id=''`); err != nil {
 		t.Fatal(err)
 	}
 	if err := refreshPublicClusterSnapshot(storeForDB(db), &checks); err != nil {

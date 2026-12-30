@@ -38,19 +38,18 @@ func TestRoleModelCRUDAndTransactionalUserReassignment(t *testing.T) {
 	if err != nil || updated.Name != "reviewer" {
 		t.Fatalf("update role = %#v, %v", updated, err)
 	}
-	if _, err := db.Exec(`INSERT INTO users (username,email,password_hash,role,role_id) VALUES ('alice','alice@example.test','hash','reviewer',?)`, role.ID); err != nil {
+	if _, err := db.Exec(`INSERT INTO users (username,email,password,role_id) VALUES ('alice','alice@example.test','hash',?)`, role.ID); err != nil {
 		t.Fatalf("insert assigned user: %v", err)
 	}
 	if err := model.Delete(role.ID, 3); err != nil {
 		t.Fatalf("delete role with reassignment: %v", err)
 	}
 	var roleID int64
-	var legacySlug string
-	if err := db.QueryRow(`SELECT role_id, role FROM users WHERE username='alice'`).Scan(&roleID, &legacySlug); err != nil {
+	if err := db.QueryRow(`SELECT role_id FROM users WHERE username='alice'`).Scan(&roleID); err != nil {
 		t.Fatal(err)
 	}
-	if roleID != 3 || legacySlug != "user" {
-		t.Fatalf("reassigned user = %d/%q, want 3/user", roleID, legacySlug)
+	if roleID != 3 {
+		t.Fatalf("reassigned user role id = %d, want 3", roleID)
 	}
 	if _, err := model.Get(role.ID); !errors.Is(err, ErrRoleNotFound) {
 		t.Fatalf("deleted role lookup error = %v, want ErrRoleNotFound", err)

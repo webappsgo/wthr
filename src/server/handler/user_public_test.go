@@ -183,7 +183,7 @@ func TestUserPublicHandler_LoadPublicProfile(t *testing.T) {
 	t.Run("inactive user not found", func(t *testing.T) {
 		h, usersDB := newUserPublicTestHandler(t)
 		u := seedPublicUser(t, usersDB, "inactiveuser", "inactive@example.com", "password123")
-		if _, err := usersDB.Exec(`UPDATE users SET is_active = 0 WHERE id = ?`, u.ID); err != nil {
+		if _, err := usersDB.Exec(`UPDATE users SET enabled = 0 WHERE id = ?`, u.ID); err != nil {
 			t.Fatalf("deactivate: %v", err)
 		}
 		if _, err := h.loadPublicProfile("inactiveuser", 0); err != sql.ErrNoRows {
@@ -848,7 +848,7 @@ func TestUserPublicHandler_ChangeCurrentUserPassword(t *testing.T) {
 		}
 
 		var hash string
-		if err := usersDB.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, u.ID).Scan(&hash); err != nil {
+		if err := usersDB.QueryRow(`SELECT password FROM users WHERE id = ?`, u.ID).Scan(&hash); err != nil {
 			t.Fatalf("query hash: %v", err)
 		}
 		ok, err := utils.VerifyPassword("newpassword456", hash)
@@ -1005,7 +1005,7 @@ func TestUserPublicHandler_ChangeEmail(t *testing.T) {
 
 		var email string
 		var verified bool
-		if err := usersDB.QueryRow(`SELECT email, email_verified FROM users WHERE id = ?`, u.ID).Scan(&email, &verified); err != nil {
+		if err := usersDB.QueryRow(`SELECT email, verified FROM users WHERE id = ?`, u.ID).Scan(&email, &verified); err != nil {
 			t.Fatalf("query updated user: %v", err)
 		}
 		if email != "ce5-new@example.com" {

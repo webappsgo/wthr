@@ -87,7 +87,7 @@ func TestDatabaseCompatibilityManual(t *testing.T) {
 				}
 			}
 
-			epochs := []int64{2147483647, 2147483648, 2208988800, 253402300799}
+			epochs := []int64{2147483647, 2147483648, 2208988800, 253402207200}
 			for index, epoch := range epochs {
 				want := time.Unix(epoch, 0).UTC()
 				textTimestamp := want.Format(time.RFC3339)

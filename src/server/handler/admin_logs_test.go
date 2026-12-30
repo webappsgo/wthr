@@ -700,8 +700,26 @@ func TestLogsPageFilteringAndLogTypeDeletion(t *testing.T) {
 		t.Fatalf("log page unexpectedly sets an automatic refresh header: %q", refresh)
 	}
 	refreshURL, ok := rendered["refresh_url"].(string)
-	if !ok || !strings.Contains(refreshURL, "q=failed") || strings.Contains(refreshURL, "cursor=") {
-		t.Fatalf("manual refresh URL does not preserve filters on the first page: %q", refreshURL)
+	if !ok || !strings.Contains(refreshURL, "q=failed") || !strings.Contains(refreshURL, "refresh=30") || strings.Contains(refreshURL, "cursor=") {
+		t.Fatalf("auto-refresh URL does not preserve filters on the first page: %q", refreshURL)
+	}
+	if rendered["auto_refresh_enabled"] != false || rendered["meta_refresh"] != false {
+		t.Fatalf("auto-refresh should be off by default: %#v", rendered)
+	}
+
+	request, response = newLogsTestRequest(http.MethodGet, "/server/administration/logs/server?limit=50&q=request&since=2025-12-13T10%3A30%3A44Z&until=2025-12-13T10%3A30%3A47Z&refresh=30&cursor=invalid")
+	request = setURLParam(request, "type", "server")
+	h.ShowLogsPage(response, request)
+	entries, ok = rendered["entries"].([]logPageEntry)
+	if response.Code != http.StatusOK || !ok || len(entries) != 2 || entries[0].Message != "retrying request" {
+		t.Fatalf("auto-refresh did not render the newest first page: status=%d data=%#v", response.Code, rendered)
+	}
+	if rendered["auto_refresh_enabled"] != true || rendered["meta_refresh"] != true {
+		t.Fatalf("auto-refresh state was not enabled: %#v", rendered)
+	}
+	refreshURL, ok = rendered["refresh_url"].(string)
+	if !ok || !strings.Contains(refreshURL, "limit=50") || !strings.Contains(refreshURL, "q=request") || !strings.Contains(refreshURL, "since=") || !strings.Contains(refreshURL, "until=") || strings.Contains(refreshURL, "refresh=") || strings.Contains(refreshURL, "cursor=") {
+		t.Fatalf("disable auto-refresh URL did not preserve filters and clear paging/state: %q", refreshURL)
 	}
 
 	writeLogFile(t, dir, "application.log", "preserve this line\n")

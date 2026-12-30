@@ -185,7 +185,9 @@ func (r *Registry) Add(route Route) error {
 			metadataWriter.SetRouteMetadata(route)
 		}
 		if route.Method == http.MethodGet && request.Method == http.MethodHead {
-			route.Handler(headResponseWriter{ResponseWriter: w}, request)
+			headWriter := newHeadResponseWriter(w)
+			route.Handler(headWriter, request)
+			headWriter.commit()
 			return
 		}
 		route.Handler(w, request)
@@ -208,9 +210,25 @@ func (r *Registry) Add(route Route) error {
 
 type headResponseWriter struct {
 	http.ResponseWriter
+	header http.Header
+	status int
 }
 
-func (w headResponseWriter) Write(body []byte) (int, error) {
+func newHeadResponseWriter(w http.ResponseWriter) *headResponseWriter {
+	return &headResponseWriter{ResponseWriter: w, header: w.Header().Clone()}
+}
+
+func (w *headResponseWriter) Header() http.Header {
+	return w.header
+}
+
+func (w *headResponseWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+}
+
+func (w *headResponseWriter) Write(body []byte) (int, error) {
 	if w.Header().Get("Content-Type") == "" && len(body) > 0 {
 		prefix := body
 		if len(prefix) > 512 {
@@ -218,10 +236,13 @@ func (w headResponseWriter) Write(body []byte) (int, error) {
 		}
 		w.Header().Set("Content-Type", http.DetectContentType(prefix))
 	}
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
 	return len(body), nil
 }
 
-func (w headResponseWriter) ReadFrom(reader io.Reader) (int64, error) {
+func (w *headResponseWriter) ReadFrom(reader io.Reader) (int64, error) {
 	prefix := make([]byte, 512)
 	count, err := io.ReadFull(reader, prefix)
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
@@ -236,7 +257,20 @@ func (w headResponseWriter) ReadFrom(reader io.Reader) (int64, error) {
 	return int64(count) + rest, copyErr
 }
 
-func (w headResponseWriter) Unwrap() http.ResponseWriter {
+func (w *headResponseWriter) commit() {
+	for key, values := range w.header {
+		if strings.EqualFold(key, "Set-Cookie") {
+			continue
+		}
+		w.ResponseWriter.Header()[key] = append([]string(nil), values...)
+	}
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	w.ResponseWriter.WriteHeader(w.status)
+}
+
+func (w *headResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 

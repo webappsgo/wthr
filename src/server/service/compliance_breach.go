@@ -194,19 +194,19 @@ func RecordMassExportRequest(ctx context.Context, usersDB, serverDB *database.St
 	return err
 }
 
-func RecordAPIAbuse(ctx context.Context, usersDB, serverDB *database.Store, ip, path string, limit, multiplier int) error {
-	if usersDB == nil || serverDB == nil || limit <= 0 || multiplier <= 0 {
+func RecordAPIAbuse(ctx context.Context, usersDB, serverDB *database.Store, tokenHash, ip, path string, limit, multiplier int) error {
+	if usersDB == nil || serverDB == nil || tokenHash == "" || limit <= 0 || multiplier <= 0 {
 		return nil
 	}
 	var existing int
-	err := serverDB.QueryRowContext(ctx, `SELECT 1 FROM compliance_breaches WHERE type='api_abuse' AND detection_method='automated' AND discovered_at>=? LIMIT 1`, time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)).Scan(&existing)
+	err := serverDB.QueryRowContext(ctx, `SELECT 1 FROM compliance_breaches WHERE type='api_abuse' AND detection_method='automated' AND discovered_at>=? AND affected_data LIKE ? LIMIT 1`, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano), "%api_token_hash:"+tokenHash+"%").Scan(&existing)
 	if err == nil {
 		return nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	_, err = RecordAutomatedBreach(ctx, usersDB, serverDB, AutomatedBreachInput{Trigger: "api_abuse", Severity: "medium", Type: "api_abuse", Summary: "API request rate exceeded the configured abuse threshold", Description: "A client exceeded the configured API abuse rate. The request was throttled by the rate limiter.", SourceIP: ip, AffectedData: []string{}, AffectedScope: "source IP", AutoActions: "API requests were throttled by the configured rate limiter."})
+	_, err = RecordAutomatedBreach(ctx, usersDB, serverDB, AutomatedBreachInput{Trigger: "api_abuse", Severity: "medium", Type: "api_abuse", Summary: "API request rate exceeded the configured abuse threshold", Description: fmt.Sprintf("An API token exceeded %d times its endpoint-class limit within 60 seconds. The token is throttled for 15 minutes.", multiplier), SourceIP: ip, AffectedData: []string{"api_token_hash:" + tokenHash}, AffectedScope: "API token", AutoActions: "Requests using the token were throttled for 15 minutes."})
 	return err
 }
 

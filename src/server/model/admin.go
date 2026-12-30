@@ -365,7 +365,7 @@ func (m *AdminModel) GetByID(id int64) (*Admin, error) {
 	var storedLastLoginAt interface{}
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, username, email, email_verified, COALESCE(notification_email, ''), notification_email_verified, password_hash, (SELECT token_prefix FROM tokens WHERE owner_type = 'admin' AND owner_id = admins.id AND name = 'default'), is_super_admin, is_active, created_at, updated_at, last_login_at, COALESCE(personal_pgp_public_key, '')
+		SELECT id, username, email, email_verified, COALESCE(notification_email, ''), notification_email_verified, password, (SELECT token_prefix FROM tokens WHERE owner_type = 'admin' AND owner_id = admins.id AND name = 'default'), is_super_admin, is_active, created_at, updated_at, last_login_at, COALESCE(personal_pgp_public_key, '')
 		FROM admins
 		WHERE id = ?
 	`, id).Scan(
@@ -419,7 +419,7 @@ func (m *AdminModel) GetByEmail(email string) (*Admin, error) {
 	var storedLastLoginAt interface{}
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT id, username, email, password_hash, (SELECT token_prefix FROM tokens WHERE owner_type = 'admin' AND owner_id = admins.id AND name = 'default'), is_super_admin, is_active, created_at, updated_at, last_login_at
+		SELECT id, username, email, password, (SELECT token_prefix FROM tokens WHERE owner_type = 'admin' AND owner_id = admins.id AND name = 'default'), is_super_admin, is_active, created_at, updated_at, last_login_at
 		FROM admins
 		WHERE email = ?
 	`, email).Scan(
@@ -474,7 +474,7 @@ func (m *AdminModel) GetByAPIToken(token string) (*Admin, error) {
 	var storedTokenLastUsedAt interface{}
 
 	err := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-		SELECT admins.id, admins.username, admins.email, admins.password_hash, tokens.token_prefix, tokens.id, tokens.last_used_at, admins.is_super_admin, admins.is_active,
+		SELECT admins.id, admins.username, admins.email, admins.password, tokens.token_prefix, tokens.id, tokens.last_used_at, admins.is_super_admin, admins.is_active,
 		       admins.created_at, admins.updated_at, admins.last_login_at
 		FROM tokens
 		INNER JOIN admins ON admins.id = tokens.owner_id
@@ -584,7 +584,7 @@ func (m *AdminModel) CreateAdminAccount(username, email, password string, isSupe
 	tokenLast4 := GetTokenLast4(apiToken)
 	err = database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
 		result, err := tx.Exec(`
-			INSERT INTO admins (username, email, password_hash, password_changed_at, is_super_admin, is_active, created_at, updated_at)
+			INSERT INTO admins (username, email, password, password_changed_at, is_super_admin, is_active, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, 1, ?, ?)
 		`, username, email, passwordHash, sqlTimestamp(now), isSuperAdmin, sqlTimestamp(now), sqlTimestamp(now))
 		if err != nil {
@@ -677,7 +677,7 @@ func (m *AdminModel) UpdatePassword(id int64, newPassword string) error {
 	var passwordHash string
 	err := database.WithTransaction(context.Background(), m.getDB(), func(tx *sql.Tx) error {
 		var currentHash string
-		if err := tx.QueryRow(`SELECT password_hash FROM admins WHERE id = ?`, id).Scan(&currentHash); err != nil {
+		if err := tx.QueryRow(`SELECT password FROM admins WHERE id = ?`, id).Scan(&currentHash); err != nil {
 			return fmt.Errorf("load admin password: %w", err)
 		}
 		if err := ValidateNewPasswordTx(tx, "admin", id, newPassword, currentHash); err != nil {
@@ -688,7 +688,7 @@ func (m *AdminModel) UpdatePassword(id int64, newPassword string) error {
 		if err != nil {
 			return fmt.Errorf("failed to hash password: %w", err)
 		}
-		result, err := tx.Exec(`UPDATE admins SET password_hash = ?, password_changed_at = ?, must_change_password = 0, updated_at = ? WHERE id = ?`, passwordHash, sqlTimestamp(now), sqlTimestamp(now), id)
+		result, err := tx.Exec(`UPDATE admins SET password = ?, password_changed_at = ?, must_change_password = 0, updated_at = ? WHERE id = ?`, passwordHash, sqlTimestamp(now), sqlTimestamp(now), id)
 		if err != nil {
 			return fmt.Errorf("failed to update password: %w", err)
 		}
@@ -886,7 +886,7 @@ func (m *AdminModel) VerifyCredentials(username, password string) (*Admin, error
 		var storedLastLoginAt interface{}
 		admin = &Admin{}
 		err = database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
-			SELECT id, username, email, password_hash, (SELECT token_prefix FROM tokens WHERE owner_type = 'admin' AND owner_id = admins.id AND name = 'default'), is_super_admin, is_active, created_at, updated_at, last_login_at
+			SELECT id, username, email, password, (SELECT token_prefix FROM tokens WHERE owner_type = 'admin' AND owner_id = admins.id AND name = 'default'), is_super_admin, is_active, created_at, updated_at, last_login_at
 			FROM admins
 			WHERE username = ? AND is_active = 1
 		`, username).Scan(&admin.ID, &admin.Username, &admin.Email, &admin.PasswordHash,
@@ -1020,7 +1020,7 @@ func (m *AdminInviteModel) CompleteAnonymousInvite(token, username, email, passw
 			return fmt.Errorf("invalid invite")
 		}
 		result, err := tx.Exec(`
-			INSERT INTO admins (username, email, email_verified, password_hash, password_changed_at, is_super_admin, is_active, created_at, updated_at)
+			INSERT INTO admins (username, email, email_verified, password, password_changed_at, is_super_admin, is_active, created_at, updated_at)
 			VALUES (?, ?, 1, ?, ?, 0, 1, ?, ?)
 		`, username, email, passwordHash, sqlTimestamp(now), sqlTimestamp(now), sqlTimestamp(now))
 		if err != nil {

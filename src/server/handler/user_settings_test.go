@@ -23,6 +23,7 @@ import (
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/reqctx"
+	serverroute "github.com/webappsgo/wthr/src/server/route"
 )
 
 // newUSTestRequest builds a request/recorder pair for the user settings
@@ -72,9 +73,9 @@ func withUSURLParam(r *http.Request, key, value string) *http.Request {
 func seedUserAccountRow(t *testing.T, db *sql.DB, id int64, email, username string) {
 	t.Helper()
 	_, err := db.Exec(`
-		INSERT INTO users (id, email, username, display_name, password_hash, bio, location, website, timezone, role, visibility, is_active, email_verified, created_at, updated_at)
+		INSERT INTO users (id, email, username, display_name, password, bio, location, website, timezone, role_id, visibility, enabled, verified, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, id, email, username, username, "argon2id$dummy", "", "", "", "", "user", "public", true, true, time.Now(), time.Now())
+	`, id, email, username, username, "argon2id$dummy", "", "", "", "", 3, "public", true, true, time.Now(), time.Now())
 	if err != nil {
 		t.Fatalf("seed users: %v", err)
 	}
@@ -662,7 +663,7 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 		}
 	})
 
-	t.Run("web token rotation renders the one-time token without redirecting", func(t *testing.T) {
+	t.Run("web token rotation redirects and delivers the one-time token once", func(t *testing.T) {
 		db := newTestUsersDB(t)
 		h := NewUserSettingsHandler(storeForDB(db))
 		seedUserAccountRow(t, db, 1, "web-rotate@example.test", "web-rotate")
@@ -692,15 +693,28 @@ func TestUserSettingsHandler_Tokens(t *testing.T) {
 		r = withUSURLParam(r, "token_id", strconv.FormatInt(tokenID, 10))
 		r = withUSCurrentUser(r, 1)
 		h.RotateToken(w, r)
-		if w.Code != http.StatusOK || w.Header().Get("Location") != "" {
-			t.Fatalf("web token rotate = %d, Location %q; want direct 200", w.Code, w.Header().Get("Location"))
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/users/tokens" {
+			t.Fatalf("web token rotate = %d, Location %q; want 303 to /users/tokens", w.Code, w.Header().Get("Location"))
 		}
-		if len(w.Header().Values("Set-Cookie")) != 0 {
-			t.Fatalf("web token rotate created a delivery cookie: %v", w.Header().Values("Set-Cookie"))
+		cookies := w.Result().Cookies()
+		if len(cookies) != 1 || cookies[0].Name != userTokenDeliveryCookie || cookies[0].Value == "" || !cookies[0].HttpOnly {
+			t.Fatalf("web token rotate delivery cookie = %#v", cookies)
 		}
+		owner, delivered, ok := strings.Cut(cookies[0].Value, ":")
+		if !ok || owner != "1" {
+			t.Fatalf("delivery cookie is not bound to the token owner: %#v", cookies[0])
+		}
+		getRequest, getResponse := newUSTestRequest(t, http.MethodGet, "/users/tokens", nil)
+		getRequest.Header.Set("Accept", "text/html")
+		getRequest.AddCookie(cookies[0])
+		getRequest = withUSCurrentUser(getRequest, 1)
+		h.ShowTokensSettings(getResponse, getRequest)
 		token, ok := rendered["token"].(string)
 		if !ok || !strings.HasPrefix(token, "usr_") || token == oldToken {
 			t.Fatalf("one-time rotated token was not rendered: %#v", rendered["token"])
+		}
+		if token != delivered || getResponse.Header().Get("Cache-Control") != "no-store" || len(getResponse.Header().Values("Set-Cookie")) != 1 {
+			t.Fatalf("token delivery page did not consume cookie safely: token=%q headers=%v", token, getResponse.Header())
 		}
 		var storedHash string
 		if err := db.QueryRow(`SELECT token_hash FROM tokens WHERE id = ?`, tokenID).Scan(&storedHash); err != nil {
@@ -808,6 +822,50 @@ func TestUserSettingsHandler_Sessions(t *testing.T) {
 
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("ListSessions uses the standard page contract and marks only the cookie session current", func(t *testing.T) {
+		h, dbLike := newSessionsHandler(t)
+		seedUserAccountRow(t, dbLike, 1, "session-api@example.test", "session-api")
+		token := "api-current-session"
+		hash := sha256.Sum256([]byte(token))
+		created := time.Now().UTC().Add(-time.Minute)
+		lastUsed := time.Now().UTC()
+		_, err := dbLike.Exec(`INSERT INTO user_sessions (user_id, token_hash, ip_address, user_agent, created_at, expires_at, last_used_at, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, 1, hex.EncodeToString(hash[:]), "192.0.2.7", "session-test", created, lastUsed.Add(time.Hour), lastUsed, "oidc:example")
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, response := newUSTestRequest(t, http.MethodGet, "/api/v1/users/security/sessions?page=1&limit=1", nil)
+		request.Header.Set("Accept", "application/json")
+		request = withUSCurrentUser(request, 1)
+		request = request.WithContext(reqctx.SetValue(request.Context(), middleware.SessionContextKey, &models.Session{ID: token, UserID: 1}))
+		h.ListSessions(response, request)
+		var cookieResult struct {
+			OK         bool `json:"ok"`
+			Data       []serverroute.UserSessionItem `json:"data"`
+			Pagination serverroute.UserSessionsPagination `json:"pagination"`
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &cookieResult) != nil {
+			t.Fatalf("cookie session response = %d %s", response.Code, response.Body.String())
+		}
+		if !cookieResult.OK || cookieResult.Pagination.Page != 1 || cookieResult.Pagination.Limit != 1 || cookieResult.Pagination.Total != 1 || cookieResult.Pagination.Pages != 1 || len(cookieResult.Data) != 1 {
+			t.Fatalf("invalid list envelope: %#v", cookieResult)
+		}
+		item := cookieResult.Data[0]
+		if item.SessionID == "" || item.IP != "192.0.2.7" || item.UserAgent != "session-test" || item.Source != "oidc:example" || !item.Current || !item.CreatedAt.Equal(created) || !item.LastSeenAt.Equal(lastUsed) {
+			t.Fatalf("unexpected cookie session item: %#v", item)
+		}
+
+		bearerRequest, bearerResponse := newUSTestRequest(t, http.MethodGet, "/api/v1/users/security/sessions", nil)
+		bearerRequest.Header.Set("Accept", "application/json")
+		bearerRequest = withUSCurrentUser(bearerRequest, 1)
+		h.ListSessions(bearerResponse, bearerRequest)
+		var bearerResult struct {
+			Data []serverroute.UserSessionItem `json:"data"`
+		}
+		if bearerResponse.Code != http.StatusOK || json.Unmarshal(bearerResponse.Body.Bytes(), &bearerResult) != nil || len(bearerResult.Data) != 1 || bearerResult.Data[0].Current {
+			t.Fatalf("Bearer session list marked a browser session current: %d %s", bearerResponse.Code, bearerResponse.Body.String())
 		}
 	})
 

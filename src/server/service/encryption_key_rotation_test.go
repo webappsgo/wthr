@@ -106,9 +106,9 @@ func insertRotationTOTP(t *testing.T, rotator *EncryptionKeyRotator, username, u
 	t.Helper()
 	var insertAccount string
 	if userType == "admin" {
-		insertAccount = `INSERT INTO admins (username, email, password_hash) VALUES (?, ?, 'x')`
+		insertAccount = `INSERT INTO admins (username, email, password) VALUES (?, ?, 'x')`
 	} else {
-		insertAccount = `INSERT INTO users (username, email, password_hash) VALUES (?, ?, 'x')`
+		insertAccount = `INSERT INTO users (username, email, password) VALUES (?, ?, 'x')`
 	}
 	if _, err := rotator.UsersDB.Exec(insertAccount, username, username+"@example.com"); err != nil {
 		t.Fatalf("insert %s account: %v", userType, err)

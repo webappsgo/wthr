@@ -241,7 +241,7 @@ func TestAdminModelDetectsDuplicateExternalIdentity(t *testing.T) {
 		{"second-linked", "second@example.test"},
 	} {
 		if _, err := database.ExecContext(context.Background(), db, database.TimeoutWrite,
-			`INSERT INTO admins (username,email,password_hash,source,external_id) VALUES (?,?,?,'oidc:example','duplicate-subject')`, admin.username, admin.email, "hash"); err != nil {
+			`INSERT INTO admins (username,email,password,source,external_id) VALUES (?,?,?,'oidc:example','duplicate-subject')`, admin.username, admin.email, "hash"); err != nil {
 			t.Fatalf("insert admin %s: %v", admin.username, err)
 		}
 	}

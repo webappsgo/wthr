@@ -376,7 +376,7 @@ TLS and STARTTLS are both supported.
 
 ## Outbound Contact Webhooks
 
-The Notify admin page (`/server/{admin_path}/notify`) supports role-specific webhook
+The Contact admin page (`/server/{admin_path}/contact`) supports role-specific webhook
 transports for Admin, Security, Abuse, and General contacts. Built-in adapters support
 Telegram, Discord, Slack, Mattermost, Pushover, Gotify, and generic HTTPS JSON endpoints.
 Role fallback follows the same chain as contact email. Webhook URLs are private and are

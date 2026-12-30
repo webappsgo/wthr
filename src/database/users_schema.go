@@ -2,8 +2,7 @@ package database
 
 // UsersSchema contains all user-related tables per AI.md requirements
 const UsersSchema = `
--- Regular-user roles are canonical in users.db; role slugs remain a read-only
--- compatibility column while existing integrations migrate to role_id.
+-- Regular-user roles are canonical in users.db and referenced by role_id.
 CREATE TABLE IF NOT EXISTS server_roles (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL UNIQUE,
@@ -22,7 +21,7 @@ CREATE TABLE IF NOT EXISTS users (
 	notification_email TEXT,
 	phone TEXT,
 	display_name TEXT,
-	password_hash TEXT,
+	password TEXT,
 	account_status TEXT NOT NULL DEFAULT 'active',
 	lockout_until DATETIME,
 	locked_until DATETIME,
@@ -30,7 +29,6 @@ CREATE TABLE IF NOT EXISTS users (
 	purge_after DATETIME,
 	password_changed_at DATETIME,
 	must_change_password BOOLEAN NOT NULL DEFAULT 0,
-	role TEXT DEFAULT 'user',
 	role_id INTEGER NOT NULL DEFAULT 3 REFERENCES server_roles(id),
 	-- Profile visibility per AI.md requirements: public or private
 	visibility TEXT DEFAULT 'public',
@@ -42,10 +40,10 @@ CREATE TABLE IF NOT EXISTS users (
 	website TEXT,
 	location TEXT,
 	timezone TEXT,
-	email_verified BOOLEAN DEFAULT 0,
+	verified BOOLEAN NOT NULL DEFAULT 0,
 	notification_email_verified BOOLEAN DEFAULT 0,
 	phone_verified BOOLEAN DEFAULT 0,
-	is_active BOOLEAN DEFAULT 1,
+	enabled BOOLEAN NOT NULL DEFAULT 1,
 	is_banned BOOLEAN DEFAULT 0,
 	ban_reason TEXT,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -63,7 +61,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone_unique ON users(phone);
 CREATE INDEX IF NOT EXISTS idx_user_username ON users(username);
 CREATE INDEX IF NOT EXISTS idx_user_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_user_phone ON users(phone);
-CREATE INDEX IF NOT EXISTS idx_user_active ON users(is_active);
+CREATE INDEX IF NOT EXISTS idx_user_active ON users(enabled);
 CREATE INDEX IF NOT EXISTS idx_user_banned ON users(is_banned);
 
 -- Unified API tokens table for every owner type (AI.md requirements): adm_ tokens belong to
@@ -344,7 +342,7 @@ CREATE TABLE IF NOT EXISTS admins (
 	email_verified BOOLEAN NOT NULL DEFAULT 0,
 	notification_email TEXT,
 	notification_email_verified BOOLEAN NOT NULL DEFAULT 0,
-	password_hash TEXT NOT NULL,
+	password TEXT NOT NULL,
 	password_changed_at DATETIME,
 	must_change_password BOOLEAN NOT NULL DEFAULT 0,
 	is_super_admin BOOLEAN DEFAULT 0,

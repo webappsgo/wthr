@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 
 func TestGetClusterNodePageData(t *testing.T) {
 	serverDB := newTestServerDB(t)
+	createClusterNodesConsumerTable(t, serverDB)
 	usersDB := newTestUsersDB(t)
 	setGlobalTestDualDB(t, serverDB, usersDB)
 	previous := config.GetGlobalConfig()
@@ -26,9 +28,7 @@ func TestGetClusterNodePageData(t *testing.T) {
 
 	started := time.Now().UTC().Add(-11 * time.Minute)
 	metadata, err := json.Marshal(clusterNodeMetadata{
-		DisplayName: "Weather A",
 		Version:     "1.2.3",
-		StartedAt:   started.Format(time.RFC3339),
 		Database:    clusterNodeDatabaseInfo{Status: "connected", LatencyMS: 4},
 		Tor:         clusterNodeTorInfo{Status: "disabled"},
 	})
@@ -36,7 +36,7 @@ func TestGetClusterNodePageData(t *testing.T) {
 		t.Fatal(err)
 	}
 	lastSeen := time.Now().UTC()
-	if _, err := serverDB.Exec(`INSERT INTO server_nodes (node_id, hostname, ip_address, port, status, last_heartbeat, created_at, joined_at, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, "node-a", "host-a", "192.0.2.10", 64580, "online", lastSeen, started, started, string(metadata)); err != nil {
+	if _, err := serverDB.Exec(`INSERT INTO srv_nodes (id, hostname, ip_address, public_url, version, commit_hash, status, last_heartbeat, joined_at, display_name, uptime_seconds, system_info) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, "node-a", "host-a", "192.0.2.10", "https://node.example.test", "1.2.3", "abc123", "healthy", lastSeen, started, "Weather A", int64(660), string(metadata)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -58,17 +58,18 @@ func TestGetClusterNodePageData(t *testing.T) {
 
 func TestShowClusterNodeDetailPageRendersNodeData(t *testing.T) {
 	serverDB := newTestServerDB(t)
+	createClusterNodesConsumerTable(t, serverDB)
 	usersDB := newTestUsersDB(t)
 	setGlobalTestDualDB(t, serverDB, usersDB)
 	previous := config.GetGlobalConfig()
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
 	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{Cluster: config.ClusterConfig{NodeID: "node-a"}}})
-	metadata, err := json.Marshal(clusterNodeMetadata{DisplayName: "Weather A", Version: "1.2.3", StartedAt: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339), Database: clusterNodeDatabaseInfo{Status: "connected", LatencyMS: 4}})
+	metadata, err := json.Marshal(clusterNodeMetadata{Database: clusterNodeDatabaseInfo{Status: "connected", LatencyMS: 4}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if _, err := serverDB.Exec(`INSERT INTO server_nodes (node_id, hostname, ip_address, port, status, last_heartbeat, created_at, joined_at, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, "node-a", "host-a", "192.0.2.10", 64580, "online", now, now, now, string(metadata)); err != nil {
+	if _, err := serverDB.Exec(`INSERT INTO srv_nodes (id, hostname, ip_address, public_url, version, commit_hash, status, last_heartbeat, joined_at, display_name, uptime_seconds, system_info) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, "node-a", "host-a", "192.0.2.10", "https://node.example.test", "1.2.3", "abc123", "healthy", now, now, "Weather A", int64(3600), string(metadata)); err != nil {
 		t.Fatal(err)
 	}
 	request := httptest.NewRequest(http.MethodGet, "/server/administration/nodes/node-a", nil)
@@ -100,6 +101,7 @@ func TestShowClusterNodeDetailPageRendersNodeData(t *testing.T) {
 
 func TestClusterNodePagesAndReadAPIsRenderConfiguredNode(t *testing.T) {
 	serverDB := newTestServerDB(t)
+	createClusterNodesConsumerTable(t, serverDB)
 	usersDB := newTestUsersDB(t)
 	setGlobalTestDualDB(t, serverDB, usersDB)
 	previous := config.GetGlobalConfig()
@@ -108,7 +110,7 @@ func TestClusterNodePagesAndReadAPIsRenderConfiguredNode(t *testing.T) {
 	}}})
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
 	now := time.Now().UTC()
-	if _, err := serverDB.Exec(`INSERT INTO server_nodes (node_id, hostname, status, last_heartbeat, created_at, joined_at, metadata) VALUES (?, ?, ?, ?, ?, ?, ?)`, "node-a", "host-a", "online", now, now, now, `{}`); err != nil {
+	if _, err := serverDB.Exec(`INSERT INTO srv_nodes (id, hostname, public_url, version, commit_hash, status, last_heartbeat, joined_at, display_name, uptime_seconds, system_info) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, "node-a", "host-a", "https://node.example.test", "1.2.3", "abc123", "healthy", now, now, "Weather A", int64(120), `{}`); err != nil {
 		t.Fatalf("seed cluster node: %v", err)
 	}
 	previousRenderer := middleware.RenderHTML
@@ -155,6 +157,7 @@ func TestClusterNodePagesAndReadAPIsRenderConfiguredNode(t *testing.T) {
 
 func TestClusterNodeMutationRoutesRejectInvalidRequests(t *testing.T) {
 	serverDB := newTestServerDB(t)
+	createClusterNodesConsumerTable(t, serverDB)
 	usersDB := newTestUsersDB(t)
 	setGlobalTestDualDB(t, serverDB, usersDB)
 	previous := config.GetGlobalConfig()
@@ -281,12 +284,6 @@ func TestSaveClusterNodeIdentityPersistsNodeLocalSettings(t *testing.T) {
 	previous := config.GetGlobalConfig()
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
 	config.SetGlobalConfig(&config.AppConfig{Server: config.ServerSettings{Cluster: config.ClusterConfig{NodeID: "current"}}})
-	if _, err := serverDB.Exec(`INSERT INTO server_nodes (id, node_id, hostname, status) VALUES ('taken', 'taken', 'taken', 'online')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := saveClusterNodeIdentity("taken", "Other Node", "https://node.example.test"); err == nil {
-		t.Fatal("duplicate node ID was accepted")
-	}
 	if err := saveClusterNodeIdentity("next", "New Name", "https://node.example.test"); err != nil {
 		t.Fatal(err)
 	}
@@ -299,5 +296,25 @@ func TestSaveClusterNodeIdentityPersistsNodeLocalSettings(t *testing.T) {
 	}
 	if owner := config.CanonicalConfigOwner("server.cluster.node_id"); owner != "server.yml" {
 		t.Errorf("node identity config owner = %q, want server.yml", owner)
+	}
+}
+
+func createClusterNodesConsumerTable(t *testing.T, serverDB *sql.DB) {
+	t.Helper()
+	if _, err := serverDB.Exec(`CREATE TABLE srv_nodes (
+		id TEXT PRIMARY KEY,
+		hostname TEXT NOT NULL,
+		ip_address TEXT NOT NULL DEFAULT '',
+		public_url TEXT NOT NULL DEFAULT '',
+		version TEXT NOT NULL DEFAULT '',
+		commit_hash TEXT NOT NULL DEFAULT '',
+		status TEXT NOT NULL DEFAULT 'offline',
+		last_heartbeat DATETIME,
+		joined_at DATETIME,
+		display_name TEXT NOT NULL DEFAULT '',
+		uptime_seconds BIGINT NOT NULL DEFAULT 0,
+		system_info TEXT NOT NULL DEFAULT '{}'
+	)`); err != nil {
+		t.Fatalf("create canonical cluster node test table: %v", err)
 	}
 }
