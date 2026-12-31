@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -379,7 +378,7 @@ func TestClusterSchemaFixtureIsNotCreatedByProductionGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	cm := NewClusterManager(database.NewStore(db), "node-a", "x", true)
 	if err := cm.initializeClusterTables(); err == nil {
 		t.Fatal("SQLite cluster gate unexpectedly succeeded")
@@ -416,11 +415,11 @@ func TestCleanupRemovedNodeLocalWipesClusterState(t *testing.T) {
 	config.SetGlobalConfig(nil)
 	t.Setenv("CONFIG_DIR", configDir)
 	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
-	serverYAML := `server:
-  database:
-    driver: mysql
-    host: db.example.test
-    ssl_ca: ca.crt
+	serverYAML := `db:
+  driver: mysql
+  host: db.example.test
+  ssl_ca: ca.crt
+server:
   cache:
     type: redis
   cluster:
@@ -432,7 +431,7 @@ func TestCleanupRemovedNodeLocalWipesClusterState(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(serverYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte("server:\n  database:\n    password: db-password\n  cache:\n    password: cache-password\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte("db:\n  password: db-password\nserver:\n  cache:\n    password: cache-password\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sslDir := filepath.Join(configDir, "ssl")
@@ -462,77 +461,14 @@ func TestCleanupRemovedNodeLocalWipesClusterState(t *testing.T) {
 			t.Errorf("removed-node file %q still exists or could not be checked: %v", path, err)
 		}
 	}
-	for key, want := range map[string]string{"server.database.driver": "sqlite", "server.cache.type": "memory"} {
+	for key, want := range map[string]string{"db.driver": "sqlite", "server.cache.type": "memory"} {
 		value, _, err := config.ReadSetting(key)
 		if err != nil || settingText(value) != want {
 			t.Errorf("%s = %v, %v; want %q", key, value, err, want)
 		}
 	}
-	if value, _, err := config.ReadSetting("server.database.password"); err != nil || settingText(value) != "" {
+	if value, _, err := config.ReadSetting("db.password"); err != nil || settingText(value) != "" {
 		t.Errorf("database password after cleanup = %q, %v; want empty", settingText(value), err)
-	}
-}
-
-func TestInitializeConfigSyncTablesRemovesLegacyClusterState(t *testing.T) {
-	configDir := t.TempDir()
-	t.Setenv("CONFIG_DIR", configDir)
-	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(configDir, config.DropinDirName), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	legacyFile := []byte("cluster:\n  enabled: true\n  id: old-cluster\n  node_id: wrong-node\n  display_name: Wrong node\n  public_url: https://wrong.example.test\n  prune_after: 2h\n")
-	if err := os.WriteFile(filepath.Join(configDir, config.DropinDirName, "cluster.yml"), legacyFile, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cm := newReadyManager(t, "node-legacy-config", "127.0.0.1:8080")
-	if err := cm.initializeConfigSyncTables(); err != nil {
-		t.Fatalf("initializeConfigSyncTables(): %v", err)
-	}
-	var clusterID string
-	if err := cm.db.DB().QueryRow(`SELECT cluster_id FROM srv_config_meta WHERE id = 1`).Scan(&clusterID); err != nil || clusterID != "old-cluster" {
-		t.Fatalf("migrated cluster identity = %q, %v; want old-cluster", clusterID, err)
-	}
-	legacyKeys := []string{
-		"cluster.enabled", "server.cluster.enabled", "cluster.id", "server.cluster.id",
-		"cluster.node_id", "cluster.display_name", "cluster.public_url",
-		"server.cluster.node_id", "server.cluster.display_name", "server.cluster.public_url",
-	}
-	for _, key := range legacyKeys {
-		if _, err := cm.db.DB().Exec(`INSERT INTO srv_config (key, value) VALUES (?, ?)`, key, `"legacy"`); err != nil {
-			t.Fatalf("insert legacy setting %s: %v", key, err)
-		}
-	}
-	if _, err := cm.db.DB().Exec(`INSERT INTO srv_config (key, value) VALUES (?, ?)`, "cluster.prune_after", `"2h"`); err != nil {
-		t.Fatalf("insert shared prune setting: %v", err)
-	}
-	if err := cm.initializeConfigSyncTables(); err != nil {
-		t.Fatalf("repeat initializeConfigSyncTables(): %v", err)
-	}
-	for _, key := range legacyKeys {
-		var count int
-		if err := cm.db.DB().QueryRow(`SELECT COUNT(*) FROM srv_config WHERE key = ?`, key).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		if count != 0 {
-			t.Errorf("legacy shared key %q remains in srv_config", key)
-		}
-	}
-	var pruneValue string
-	if err := cm.db.DB().QueryRow(`SELECT value FROM srv_config WHERE key = ?`, "cluster.prune_after").Scan(&pruneValue); err != nil || pruneValue != `"2h"` {
-		t.Errorf("shared cluster.prune_after = %q, %v; want preserved row", pruneValue, err)
-	}
-	var clusterYAML string
-	data, err := os.ReadFile(filepath.Join(configDir, config.DropinDirName, "cluster.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	clusterYAML = string(data)
-	for _, obsolete := range []string{"enabled:", "id:", "node_id:", "display_name:", "public_url:"} {
-		if strings.Contains(clusterYAML, obsolete) {
-			t.Errorf("legacy cluster file still contains %q: %s", obsolete, clusterYAML)
-		}
 	}
 }
 
@@ -573,25 +509,6 @@ func TestSharedConfigWriteAndReset(t *testing.T) {
 	}
 	if err := cm.db.DB().QueryRow(`SELECT revision FROM srv_config WHERE key = ?`, "web.ui.theme").Scan(&revision); err != nil || revision != 2 {
 		t.Fatalf("reset shared setting revision = %d, %v; want 2", revision, err)
-	}
-}
-
-func TestInitializeConfigSyncTablesAddsRevisionWithoutChangingStoredValues(t *testing.T) {
-	cm := newReadyManager(t, "node-config-revision-migration", "127.0.0.1:8080")
-	if _, err := cm.db.DB().Exec(`CREATE TABLE srv_config (key VARCHAR(255) PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_by VARCHAR(255) NOT NULL);
-		INSERT INTO srv_config (key, value, updated_at, updated_by) VALUES ('app.theme', '"legacy"', '2025-01-02 03:04:05', 'node:legacy');`); err != nil {
-		t.Fatalf("create legacy srv_config: %v", err)
-	}
-	if err := cm.initializeConfigSyncTables(); err != nil {
-		t.Fatalf("initializeConfigSyncTables(): %v", err)
-	}
-	var value string
-	var revision int64
-	if err := cm.db.DB().QueryRow(`SELECT value, revision FROM srv_config WHERE key = ?`, "app.theme").Scan(&value, &revision); err != nil {
-		t.Fatalf("read migrated setting: %v", err)
-	}
-	if value != `"legacy"` || revision != 1 {
-		t.Fatalf("migrated setting = (%q, revision %d), want legacy value at revision 1", value, revision)
 	}
 }
 
@@ -691,7 +608,7 @@ func TestLeaveClusterRevokesMembershipAndPreservesLocalDatabaseFiles(t *testing.
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := config.WriteSecret("server.database.password", "db-password"); err != nil {
+	if err := config.WriteSecret("db.password", "db-password"); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{
@@ -736,7 +653,7 @@ func TestLeaveClusterRevokesMembershipAndPreservesLocalDatabaseFiles(t *testing.
 	if _, err := os.Stat(filepath.Join(configDir, "security", "pgp.pub.asc")); err != nil {
 		t.Errorf("public PGP key should remain for forensic review: %v", err)
 	}
-	for key, want := range map[string]string{"server.database.driver": "sqlite", "server.cache.type": "memory"} {
+	for key, want := range map[string]string{"db.driver": "sqlite", "server.cache.type": "memory"} {
 		value, _, err := config.ReadSetting(key)
 		if err != nil || settingText(value) != want {
 			t.Errorf("%s = %v, %v; want %q", key, value, err, want)

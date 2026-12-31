@@ -22,7 +22,7 @@
 - Do not define or read a CORS methods setting: preflight methods come from the matched route plus `OPTIONS`; unmatched paths return `404` without CORS headers.
 - Treat `web.security.keyservers` as shared configuration; `maintenance.notify.on_exit` gates only the recovery email, while the audit event is always written.
 - Load YAML, drop-ins, database settings, and encrypted secrets in their specified precedence; persist only declared persistent settings and retain each setting's owning source.
-- Default global rotated-log compression to `log.compress: false`; per-kind compression overrides it, and the legacy scheduler-wide compression setting maps to the global key unless a canonical key exists.
+- Default global rotated-log compression to `log.compress: false`; per-kind compression overrides it.
 - Treat `backup.encryption.enabled` as derived and read-only: it is false until an optional backup password is set.
 - When `security.mfa.enabled` or `user.auth.require_2fa` is true, only a verified TOTP secret or registered passkey satisfies the account policy; enabling the requirement requires the current admin to have a factor first.
 - Parse every boolean through the named project truthy/falsey helper and its shared accepted-word list; do not compare config/environment values directly with boolean words or digits.

@@ -27,9 +27,7 @@ type SchedulerConfig struct {
 	Tasks         map[string]SchedulerTask `yaml:"-"`
 }
 
-// UnmarshalYAML reads scheduler tasks directly under scheduler, matching the
-// canonical configuration shape in AI.md. The former tasks: wrapper is read
-// for compatibility with existing operator files.
+// UnmarshalYAML reads scheduler tasks directly under scheduler.
 func (c *SchedulerConfig) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.MappingNode {
 		return fmt.Errorf("scheduler must be a mapping")
@@ -45,14 +43,6 @@ func (c *SchedulerConfig) UnmarshalYAML(node *yaml.Node) error {
 		case "catch_up_window":
 			if err := value.Decode(&c.CatchUpWindow); err != nil {
 				return fmt.Errorf("decode scheduler.catch_up_window: %w", err)
-			}
-		case "tasks":
-			var legacy map[string]SchedulerTask
-			if err := value.Decode(&legacy); err != nil {
-				return fmt.Errorf("decode legacy scheduler.tasks: %w", err)
-			}
-			for name, task := range legacy {
-				c.Tasks[name] = task
 			}
 		default:
 			warnUnknownSchedulerTaskFields(key, value)

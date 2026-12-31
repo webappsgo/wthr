@@ -5824,8 +5824,6 @@
   "health.check_kind.blocklist": "🛡️ 阻止列表：{id}",
   "health.check_kind.data": "📄 数据：{id}",
   "health.check_kind.geoip": "🌍 GeoIP {id}",
-  "health.degraded_reasons.config_conflict": "旧版设置冲突",
-  "health.degraded_reasons.config_migration_failed": "旧凭据迁移失败",
   "health.degraded_reasons.secrets_unreadable": "密钥文件",
   "health.degraded_reasons.server_token_invalid": "管理员令牌",
   "health.degraded_reasons_title": "降级原因",

@@ -76,6 +76,9 @@ func TestUserSessionExpired(t *testing.T) {
 func TestHasDuplicateExternalIdentityFailsClosedForLegacyDuplicates(t *testing.T) {
 	newUserTestDB(t)
 	usersDB := database.GetUsersStore()
+	if _, err := usersDB.DB().Exec(`DROP INDEX idx_users_external_identity`); err != nil {
+		t.Fatalf("drop uniqueness index for duplicate fixture: %v", err)
+	}
 	for _, row := range []struct{ username, email string }{
 		{"external-one", "one@example.test"},
 		{"external-two", "two@example.test"},

@@ -21,7 +21,7 @@
 - Ensure optional failures degrade only the relevant feature and preserve server availability.
 - Keep metric labels bounded and non-sensitive; health exposes stable dependency status rather than detailed provider errors.
 - Authenticate/decrypt and validate archive structure, manifest, and checksums before restore can replace live data; preserve backup-pair and retention rules.
-- Keep global log rotation compression off by default (`log.compress: false`), with per-kind overrides; map the legacy scheduler setting to the global key without overriding canonical values.
+- Keep global log rotation compression off by default (`log.compress: false`), with per-kind overrides.
 - Keep backup encryption optional and disabled until a password exists; expose its enabled state as derived, read-only configuration.
 - Scheduled task failure email is sent on the first failure and at most once every 24 hours per task until success resets the limit; retries do not send separate mail.
 - Render every declared email-template variable, using `n/a` when unavailable; literal `{variable}` placeholders must never reach a recipient, including test sends.

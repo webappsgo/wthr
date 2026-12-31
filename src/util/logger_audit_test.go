@@ -69,7 +69,7 @@ func TestLoggerConfiguresAuditFileRetentionAndDisable(t *testing.T) {
 	if err := logger.ConfigureAudit(config.DefaultLogsConfig().Audit); err != nil {
 		t.Fatal(err)
 	}
-	logger.Audit("admin", "admin.updated", "account", "", "", "127.0.0.1", "test", true, "")
+	_ = logger.Audit("admin", "admin.updated", "account", "", "", "127.0.0.1", "test", true, "")
 	if _, err := os.Stat(filepath.Join(logDir, "audit.log")); err != nil {
 		t.Fatalf("re-enabled default audit log was not created: %v", err)
 	}

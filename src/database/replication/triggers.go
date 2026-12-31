@@ -63,17 +63,11 @@ func InstallOutboxTriggers(ctx context.Context, store *database.Store, kind Data
 	if !sqlIdentifier.MatchString(outbox) {
 		return fmt.Errorf("invalid replication outbox identifier")
 	}
-	if err := ensureOutboxColumns(ctx, store.DB(), dialect, outbox, string(kind)); err != nil {
-		return fmt.Errorf("upgrade replication outbox schema: %w", err)
-	}
 	if err := ensureOutboxSequenceIndex(ctx, store.DB(), dialect, outbox); err != nil {
 		return fmt.Errorf("index replication outbox sequence: %w", err)
 	}
 	if err := ensureReplicationSequence(ctx, store.DB(), dialect, sequenceTable); err != nil {
 		return fmt.Errorf("initialize replication sequence: %w", err)
-	}
-	if err := retireUnsequencedOutboxEvents(ctx, store.DB(), dialect, outbox); err != nil {
-		return fmt.Errorf("retire legacy replication events for snapshot recovery: %w", err)
 	}
 	for _, logical := range schemaTableNames(definition) {
 		if strings.HasPrefix(logical, "replication_") {
@@ -97,18 +91,6 @@ func InstallOutboxTriggers(ctx context.Context, store *database.Store, kind Data
 		}
 	}
 	return nil
-}
-
-func retireUnsequencedOutboxEvents(ctx context.Context, db *sql.DB, dialect, table string) error {
-	quotedTable := `"` + table + `"`
-	switch dialect {
-	case "mysql", "mariadb":
-		quotedTable = "`" + table + "`"
-	case "mssql":
-		quotedTable = "[" + table + "]"
-	}
-	_, err := db.ExecContext(ctx, `UPDATE `+quotedTable+` SET published_at = CURRENT_TIMESTAMP WHERE primary_commit_seq <= 0 AND published_at IS NULL`)
-	return err
 }
 
 func ensureOutboxSequenceIndex(ctx context.Context, db *sql.DB, dialect, table string) error {
@@ -172,67 +154,6 @@ func ensureReplicationSequence(ctx context.Context, db *sql.DB, dialect, table s
 	}
 	_, err := db.ExecContext(ctx, query)
 	return err
-}
-
-func ensureOutboxColumns(ctx context.Context, db *sql.DB, dialect, table, kind string) error {
-	for _, column := range []string{"primary_commit_seq", "database_name"} {
-		var exists bool
-		switch dialect {
-		case "sqlite":
-			rows, err := db.QueryContext(ctx, `PRAGMA table_info("`+table+`")`)
-			if err != nil {
-				return err
-			}
-			for rows.Next() {
-				var ordinal, notNull, primary int
-				var name, dataType string
-				var defaultValue sql.NullString
-				if err := rows.Scan(&ordinal, &name, &dataType, &notNull, &defaultValue, &primary); err != nil {
-					_ = rows.Close()
-					return err
-				}
-				exists = exists || name == column
-			}
-			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-				return err
-			}
-		case "postgres":
-			err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?)`, table, column).Scan(&exists)
-			if err != nil {
-				return err
-			}
-		case "mysql", "mariadb":
-			err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?)`, table, column).Scan(&exists)
-			if err != nil {
-				return err
-			}
-		case "mssql":
-			err := db.QueryRowContext(ctx, `SELECT CASE WHEN COL_LENGTH(?, ?) IS NULL THEN 0 ELSE 1 END`, table, column).Scan(&exists)
-			if err != nil {
-				return err
-			}
-		default:
-			return fmt.Errorf("unsupported database dialect %q", dialect)
-		}
-		if exists {
-			continue
-		}
-		quotedTable, quotedColumn := `"`+table+`"`, `"`+column+`"`
-		switch dialect {
-		case "mysql", "mariadb":
-			quotedTable, quotedColumn = "`"+table+"`", "`"+column+"`"
-		case "mssql":
-			quotedTable, quotedColumn = "["+table+"]", "["+column+"]"
-		}
-		definition := "BIGINT NOT NULL DEFAULT 0"
-		if column == "database_name" {
-			definition = "VARCHAR(16) NOT NULL DEFAULT '" + kind + "'"
-		}
-		if _, err := db.ExecContext(ctx, `ALTER TABLE `+quotedTable+` ADD `+quotedColumn+` `+definition); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func schemaTableNames(schema string) []string {

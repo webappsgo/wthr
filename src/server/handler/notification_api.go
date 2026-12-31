@@ -14,7 +14,6 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/webappsgo/wthr/src/config"
-	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/mode"
 	"github.com/webappsgo/wthr/src/server/middleware"
 	"github.com/webappsgo/wthr/src/server/model"
@@ -322,7 +321,7 @@ func (h *NotificationAPIHandlers) MarkUserNotificationRead(w http.ResponseWriter
 		return
 	}
 
-	RespondData(w, r, route.NotificationActionResponse{ID: database.CanonicalNotificationID(notificationID)})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 // MarkAllUserNotificationsRead marks all notifications as read
@@ -374,7 +373,7 @@ func (h *NotificationAPIHandlers) DismissUserNotification(w http.ResponseWriter,
 		return
 	}
 
-	RespondData(w, r, route.NotificationActionResponse{ID: database.CanonicalNotificationID(notificationID)})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 // DeleteUserNotification deletes a notification
@@ -403,7 +402,7 @@ func (h *NotificationAPIHandlers) DeleteUserNotification(w http.ResponseWriter, 
 		return
 	}
 
-	RespondData(w, r, route.NotificationActionResponse{ID: database.CanonicalNotificationID(notificationID)})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 // ClearUserNotifications removes all center entries belonging to the caller.
@@ -639,7 +638,7 @@ func (h *NotificationAPIHandlers) MarkAdminNotificationRead(w http.ResponseWrite
 		return
 	}
 
-	RespondData(w, r, route.NotificationActionResponse{ID: database.CanonicalNotificationID(notificationID)})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 // MarkAdminNotificationReadForm handles the no-JavaScript admin notification action.
@@ -757,7 +756,7 @@ func (h *NotificationAPIHandlers) DismissAdminNotification(w http.ResponseWriter
 		return
 	}
 
-	RespondData(w, r, route.NotificationActionResponse{ID: database.CanonicalNotificationID(notificationID)})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 // DeleteAdminNotification deletes a notification
@@ -781,7 +780,7 @@ func (h *NotificationAPIHandlers) DeleteAdminNotification(w http.ResponseWriter,
 		return
 	}
 
-	RespondData(w, r, route.NotificationActionResponse{ID: database.CanonicalNotificationID(notificationID)})
+	RespondData(w, r, route.NotificationActionResponse{ID: notificationID})
 }
 
 func (h *NotificationAPIHandlers) ClearAdminNotificationsForm(w http.ResponseWriter, r *http.Request) {

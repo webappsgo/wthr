@@ -2,6 +2,12 @@ package database
 
 // ServerSchema contains all server infrastructure tables per AI.md requirements
 const ServerSchema = `
+CREATE TABLE IF NOT EXISTS server_state (
+	id TEXT PRIMARY KEY,
+	value TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS update_check_state (
 	id TEXT PRIMARY KEY CHECK (id = 'server'),
 	channel TEXT NOT NULL,

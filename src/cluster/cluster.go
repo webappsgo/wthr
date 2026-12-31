@@ -632,7 +632,7 @@ func (cm *ClusterManager) SyncConfig() error {
 }
 
 func (cm *ClusterManager) initializeConfigSyncTables() error {
-	conn, release, err := cm.acquireConfigSyncLock()
+	_, release, err := cm.acquireConfigSyncLock()
 	if err != nil {
 		return err
 	}
@@ -650,40 +650,6 @@ func (cm *ClusterManager) initializeConfigSyncTables() error {
 			return err
 		}
 	}
-	var revisionExists bool
-	if cm.db.Dialect() == "mssql" {
-		var count int
-		if err := database.QueryRowContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `SELECT COUNT(*) FROM sys.columns c JOIN sys.tables t ON c.object_id = t.object_id WHERE t.name = 'srv_config' AND c.name = 'revision'`).Scan(&count); err != nil {
-			return fmt.Errorf("inspect srv_config revision column: %w", err)
-		}
-		revisionExists = count > 0
-	} else {
-		var err error
-		revisionExists, err = database.ColumnExists(cm.db, "srv_config", "revision")
-		if err != nil {
-			return fmt.Errorf("inspect srv_config revision column: %w", err)
-		}
-	}
-	if !revisionExists {
-		statement := `ALTER TABLE srv_config ADD COLUMN revision BIGINT NOT NULL DEFAULT 1`
-		if cm.db.Dialect() == "mssql" {
-			statement = `ALTER TABLE srv_config ADD revision BIGINT NOT NULL DEFAULT 1`
-		}
-		if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutMigration, statement); err != nil {
-			return fmt.Errorf("add srv_config revision column: %w", err)
-		}
-	}
-	if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutMigration, `ALTER TABLE srv_config_meta ADD COLUMN cluster_id VARCHAR(64) NOT NULL DEFAULT ''`); err != nil {
-		message := strings.ToLower(err.Error())
-		if !strings.Contains(message, "duplicate column") && !strings.Contains(message, "already exists") && !strings.Contains(message, "duplicate column name") {
-			return err
-		}
-	}
-	if configValueType == "MEDIUMTEXT" {
-		if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutMigration, `ALTER TABLE srv_config MODIFY value MEDIUMTEXT NOT NULL`); err != nil {
-			return err
-		}
-	}
 	var exists int
 	if err := database.QueryRowContext(context.Background(), cm.db, database.TimeoutSimpleSelect, `SELECT COUNT(*) FROM srv_config_meta WHERE id = 1`).Scan(&exists); err != nil {
 		return err
@@ -692,88 +658,6 @@ func (cm *ClusterManager) initializeConfigSyncTables() error {
 		if _, err := database.ExecContext(context.Background(), cm.db, database.TimeoutWrite, `INSERT INTO srv_config_meta (id, version) VALUES (1, 0)`); err != nil {
 			return err
 		}
-	}
-	if err := cm.removeLegacyClusterConfig(conn); err != nil {
-		return err
-	}
-	return nil
-}
-
-func (cm *ClusterManager) removeLegacyClusterConfig(conn *sql.Conn) error {
-	legacyConfigID, _, err := config.ReadLegacyClusterID()
-	if err != nil {
-		return fmt.Errorf("read legacy file-backed cluster identity: %w", err)
-	}
-	legacyKeys := []string{
-		"cluster.enabled", "server.cluster.enabled", "cluster.id", "server.cluster.id",
-		"cluster.node_id", "cluster.display_name", "cluster.public_url",
-		"server.cluster.node_id", "server.cluster.display_name", "server.cluster.public_url",
-	}
-	for _, key := range legacyKeys {
-		if err := config.DeleteSyncedSetting(key); err != nil {
-			return fmt.Errorf("remove legacy cluster setting %s from local sync file: %w", key, err)
-		}
-	}
-	tx, err := conn.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelSerializable})
-	if err != nil {
-		return fmt.Errorf("begin legacy cluster setting cleanup: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	placeholders := strings.TrimRight(strings.Repeat("?,", len(legacyKeys)), ",")
-	args := make([]any, len(legacyKeys))
-	for index, key := range legacyKeys {
-		args[index] = key
-	}
-	var clusterID string
-	if err := tx.QueryRowContext(context.Background(), `SELECT cluster_id FROM srv_config_meta WHERE id = 1`).Scan(&clusterID); err != nil {
-		return fmt.Errorf("read primary database cluster identity: %w", err)
-	}
-	if strings.TrimSpace(clusterID) == "" {
-		candidateID := ""
-		for _, key := range []string{"cluster.id", "server.cluster.id"} {
-			var raw string
-			if err := tx.QueryRowContext(context.Background(), `SELECT value FROM srv_config WHERE key = ?`, key).Scan(&raw); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					continue
-				}
-				return fmt.Errorf("read legacy cluster identity %s: %w", key, err)
-			}
-			var candidate string
-			if err := json.Unmarshal([]byte(raw), &candidate); err != nil {
-				candidate = strings.Trim(strings.TrimSpace(raw), `"`)
-			}
-			if candidate = strings.TrimSpace(candidate); candidate != "" && len(candidate) <= 64 {
-				candidateID = candidate
-				break
-			}
-		}
-		if candidateID == "" {
-			candidateID = legacyConfigID
-		}
-		if candidateID != "" && len(candidateID) <= 64 {
-			if _, err := tx.ExecContext(context.Background(), `UPDATE srv_config_meta SET cluster_id = ? WHERE id = 1 AND cluster_id = ''`, candidateID); err != nil {
-				return fmt.Errorf("migrate legacy cluster identity: %w", err)
-			}
-		}
-	}
-	result, err := tx.ExecContext(context.Background(), `DELETE FROM srv_config WHERE key IN (`+placeholders+`)`, args...)
-	if err != nil {
-		return fmt.Errorf("remove legacy cluster settings from shared database: %w", err)
-	}
-	removed, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("count removed legacy cluster settings: %w", err)
-	}
-	if removed > 0 {
-		if _, err := tx.ExecContext(context.Background(), `UPDATE srv_config_meta SET version = version + 1, updated_at = ? WHERE id = 1`, dbtime.FormatSQLTimestamp(time.Now().UTC())); err != nil {
-			return fmt.Errorf("publish legacy cluster setting cleanup: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit legacy cluster setting cleanup: %w", err)
-	}
-	if err := config.DeleteLegacyClusterID(); err != nil {
-		return err
 	}
 	return nil
 }

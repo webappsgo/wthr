@@ -196,20 +196,3 @@ func settingFromValue(key string, value any) *Setting {
 	}
 	return setting
 }
-
-// MigrateLegacyDatabaseSettings moves previously persisted settings into the
-// canonical file that owns each key. Existing file values win and the legacy
-// table is retained until the complete schema migration can remove it.
-func (m *SettingsModel) MigrateLegacyDatabaseSettings() error {
-	store := m.Store
-	if store == nil && m.testDB != nil {
-		store = database.NewStore(m.testDB)
-	}
-	if store == nil {
-		store = database.GetServerStore()
-	}
-	if store == nil || !store.IsSQLite() {
-		return nil
-	}
-	return config.MigrateLegacyDatabaseSettings(store)
-}

@@ -236,10 +236,10 @@ func (ddb *DualDB) TryRemoteRecovery(ctx context.Context, retryInterval time.Dur
 
 func (ddb *DualDB) reconnectRemote(ctx context.Context) error {
 	driver := strings.ToLower(strings.TrimSpace(ddb.remoteDriver))
-	if value, exists, err := config.ReadSetting("server.database.driver"); err == nil && exists && settingText(value) != "" {
+	if value, exists, err := config.ReadSetting("db.driver"); err == nil && exists && settingText(value) != "" {
 		driver = strings.ToLower(settingText(value))
 	}
-	urlValue, _, err := config.ReadSetting("server.database.url")
+	urlValue, _, err := config.ReadSetting("db.url")
 	if err != nil {
 		return fmt.Errorf("read remote database URL: %w", err)
 	}
@@ -251,7 +251,7 @@ func (ddb *DualDB) reconnectRemote(ctx context.Context) error {
 		value, _, _ := config.ReadSetting(key)
 		return settingText(value)
 	}
-	portValue, _, err := config.ReadSetting("server.database.port")
+	portValue, _, err := config.ReadSetting("db.port")
 	if err != nil {
 		return fmt.Errorf("read remote database port: %w", err)
 	}
@@ -260,7 +260,7 @@ func (ddb *DualDB) reconnectRemote(ctx context.Context) error {
 		return fmt.Errorf("parse remote database port: %w", err)
 	}
 	open := func(prefix string) (*sql.DB, error) {
-		return openConfiguredScoped(driver, connectionURL, readString("server.database.host"), port, readString("server.database.name"), readString("server.database.username"), readString("server.database.password"), readString("server.database.sslmode"), prefix)
+		return openConfiguredScoped(driver, connectionURL, readString("db.host"), port, readString("db.name"), readString("db.username"), readString("db.password"), readString("db.sslmode"), prefix)
 	}
 	serverDB, err := open("srv_")
 	if err != nil {
@@ -286,44 +286,8 @@ func (ddb *DualDB) reconnectRemote(ctx context.Context) error {
 	if err := PingWithTimeout(usersDB); err != nil {
 		return err
 	}
-	roleColumnExists, err := remoteColumnExists(usersDB, driver, "usr_users", "role_id")
-	if err != nil {
-		return err
-	}
 	if err := initializeRemoteSchema(serverDB, driver); err != nil {
 		return err
-	}
-	hasRemoteData, err := remoteDatabaseHasApplicationData(serverDB, usersDB)
-	if err != nil {
-		return err
-	}
-	if !hasRemoteData {
-		if err := migrateLocalSQLiteData(ddb.dataDir, serverDB, usersDB); err != nil {
-			return err
-		}
-	}
-	if err := migrateUserRoles(usersDB, "usr_", !roleColumnExists); err != nil {
-		return err
-	}
-	if err := migrateLegacyPasskeyState(usersDB, "usr_"); err != nil {
-		return err
-	}
-	if err := migrateLegacyTOTPCredentials(usersDB, "usr_"); err != nil {
-		return err
-	}
-	if err := migrateLegacyRecoveryKeys(usersDB, "usr_"); err != nil {
-		return err
-	}
-	if err := migrateLegacyAdminRecoveryKeys(usersDB, "usr_"); err != nil {
-		return err
-	}
-	if err := migrateLegacyRecoveryAcknowledgements(usersDB, "usr_"); err != nil {
-		return err
-	}
-	if RemoteDatabaseDialect(serverDB) == "postgres" {
-		if err := synchronizePostgresSequences(serverDB); err != nil {
-			return err
-		}
 	}
 	oldServer := ddb.remoteServer.Swap(serverDB)
 	oldUsers := ddb.remoteUsers.Swap(usersDB)

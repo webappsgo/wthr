@@ -962,27 +962,17 @@ func encryptTwoFactorSecret(secret string) (string, error) {
 	return utils.EncryptAtRest(key, secret)
 }
 
-// DecryptTwoFactorSecret returns the plaintext TOTP secret for a stored
-// totp_secrets.secret value. It transparently handles the
-// one-time migration from legacy plaintext secrets (stored before AI.md
-// PART 11 at-rest encryption was implemented): if the stored value does not
-// decrypt as AES-256-GCM ciphertext, it is treated as legacy plaintext and
-// returned as-is so existing 2FA users are not locked out. Callers that
-// re-persist the secret afterward (e.g. on next successful verify) should
-// prefer Enable2FA so the value gets encrypted going forward.
+// DecryptTwoFactorSecret returns the plaintext for an encrypted TOTP secret.
 func DecryptTwoFactorSecret(stored string) (string, error) {
 	if stored == "" {
 		return "", nil
 	}
-
 	key := twoFactorEncryptionKey()
-	if key != "" && utils.IsEncryptedAtRestGrace(key, stored) {
-		plain, _, err := utils.DecryptAtRestGrace(key, stored)
-		return plain, err
+	if key == "" {
+		return "", fmt.Errorf("server.security.encryption_key is required to decrypt TOTP secrets")
 	}
-
-	// Legacy plaintext secret from before at-rest encryption existed.
-	return stored, nil
+	plain, _, err := utils.DecryptAtRestGrace(key, stored)
+	return plain, err
 }
 
 // Disable2FA disables two-factor authentication for a user

@@ -5824,8 +5824,6 @@
   "health.check_kind.blocklist": "🛡️ Liste de blocage : {id}",
   "health.check_kind.data": "📄 Données : {id}",
   "health.check_kind.geoip": "🌍 GeoIP {id}",
-  "health.degraded_reasons.config_conflict": "Paramètres hérités incompatibles",
-  "health.degraded_reasons.config_migration_failed": "Échec de la migration des identifiants hérités",
   "health.degraded_reasons.secrets_unreadable": "Fichier de secrets",
   "health.degraded_reasons.server_token_invalid": "Jeton opérateur",
   "health.degraded_reasons_title": "Motifs de dégradation",

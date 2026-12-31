@@ -120,40 +120,9 @@ func initializeRemoteSchema(db *sql.DB, driver string) error {
 				return fmt.Errorf("create remote %s schema with statement %q: %w", schema.name, statement, err)
 			}
 		}
-		if schema.name == "server" {
-			if err := migrateRemoteSchedulerSchema(db, driver); err != nil {
-				return fmt.Errorf("migrate remote scheduler schema: %w", err)
-			}
-		}
 		if schema.name != "cluster" {
 			if err := applyRemoteSchemaUpdates(db, driver, schema.name); err != nil {
 				return err
-			}
-		}
-		if schema.name == "users" {
-			if err := MigrateNotificationPublicIDs(db, driver, "usr_"); err != nil {
-				return fmt.Errorf("migrate remote notification public IDs: %w", err)
-			}
-		}
-		if driver == "mssql" && schema.name == "users" {
-			if err := migrateMSSQLNullablePhoneUniqueness(db); err != nil {
-				return err
-			}
-		}
-		if schema.name == "users" {
-			if err := migrateAdminExternalIdentityIndex(db, driver, "usr_admins"); err != nil {
-				return fmt.Errorf("migrate remote external admin identity index: %w", err)
-			}
-			if err := migrateUserExternalIdentityIndex(db, driver, "usr_users"); err != nil {
-				return fmt.Errorf("migrate remote external user identity index: %w", err)
-			}
-		}
-		if schema.name == "users" {
-			if err := migrateRemoteNullablePasswordHash(db, driver); err != nil {
-				return fmt.Errorf("migrate nullable user password hash: %w", err)
-			}
-			if err := migrateCanonicalAccountColumns(db, driver, schema.prefix); err != nil {
-				return fmt.Errorf("migrate canonical remote account columns: %w", err)
 			}
 		}
 		for _, statement := range deferredIndexes {
@@ -161,11 +130,6 @@ func initializeRemoteSchema(db *sql.DB, driver string) error {
 				indexName := regexp.MustCompile(`(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindStringSubmatch(statement)
 				if len(indexName) != 2 {
 					return fmt.Errorf("cannot identify remote %s index in %q", driver, statement)
-				}
-				if schema.name == "server" && strings.EqualFold(indexName[1], "idx_join_tokens_hash") {
-					if _, err := db.Exec(`ALTER TABLE srv_server_join_tokens MODIFY token_hash VARCHAR(64)`); err != nil {
-						return fmt.Errorf("size remote join-token hash column: %w", err)
-					}
 				}
 				var found int
 				if err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND index_name = ?`, indexName[1]).Scan(&found); err != nil {
@@ -179,11 +143,6 @@ func initializeRemoteSchema(db *sql.DB, driver string) error {
 			if _, err := db.Exec(statement); err != nil {
 				return fmt.Errorf("create remote %s schema index %q: %w", schema.name, statement, err)
 			}
-		}
-	}
-	if driver != "libsql" {
-		if err := migrateRemoteLegacyClusterState(db, driver); err != nil {
-			return fmt.Errorf("migrate remote legacy cluster state: %w", err)
 		}
 	}
 	return nil
@@ -217,144 +176,6 @@ func rewriteRemoteSchemaDDL(ddl, driver, prefix string) string {
 		ddl = regexp.MustCompile(`(?i)CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).ReplaceAllString(ddl, "CREATE ${1}INDEX IF NOT EXISTS "+prefix+"$2")
 	}
 	return ddl
-}
-
-func migrateRemoteNullablePasswordHash(db *sql.DB, driver string) error {
-	table := "usr_users"
-	hasLegacyPassword, err := remoteColumnExists(db, driver, table, "password_hash")
-	if err != nil {
-		return err
-	}
-	if !hasLegacyPassword {
-		return nil
-	}
-	switch driver {
-	case "libsql":
-		needsRebuild, err := libSQLNullablePasswordHashNeedsRebuild(db, table)
-		if err != nil {
-			return err
-		}
-		if needsRebuild {
-			if err := createLibSQLPreMigrationSnapshot(db, table, time.Now().UTC()); err != nil {
-				return fmt.Errorf("snapshot remote users table before rebuild: %w", err)
-			}
-		}
-		return migrateSQLiteNullablePasswordHashForTable(db, table)
-	case "postgres":
-		_, err := db.Exec(`ALTER TABLE ` + table + ` ALTER COLUMN password_hash DROP NOT NULL`)
-		return err
-	case "mysql", "mariadb":
-		var dataType string
-		if err := db.QueryRow(`SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'password_hash'`, table).Scan(&dataType); err != nil {
-			return err
-		}
-		if _, err := db.Exec(`ALTER TABLE ` + table + ` MODIFY password_hash ` + strings.ToUpper(dataType) + ` NULL`); err != nil {
-			return err
-		}
-	case "mssql":
-		_, err := db.Exec(`ALTER TABLE ` + table + ` ALTER COLUMN password_hash NVARCHAR(MAX) NULL`)
-		return err
-	default:
-		return fmt.Errorf("unsupported remote database driver %q", driver)
-	}
-	return nil
-}
-
-func migrateRemoteLegacyClusterState(db *sql.DB, driver string) error {
-	const legacyTable = "srv_server_cluster_state"
-	var columnQuery string
-	switch driver {
-	case "postgres":
-		columnQuery = `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'srv_server_cluster_state'`
-	case "mysql":
-		columnQuery = `SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'srv_server_cluster_state'`
-	case "mssql":
-		columnQuery = `SELECT c.name FROM sys.columns c JOIN sys.tables t ON c.object_id = t.object_id WHERE t.name = 'srv_server_cluster_state'`
-	case "libsql":
-		columnQuery = `PRAGMA table_info(srv_server_cluster_state)`
-	default:
-		return fmt.Errorf("unsupported remote database driver %q", driver)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), TimeoutMigration)
-	defer cancel()
-	rows, err := db.QueryContext(ctx, columnQuery)
-	if err != nil {
-		return fmt.Errorf("inspect %s columns: %w", legacyTable, err)
-	}
-	columns := make(map[string]bool)
-	for rows.Next() {
-		var name string
-		if driver == "libsql" {
-			var cid, notNull, primaryKey int
-			var dataType string
-			var defaultValue sql.NullString
-			if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("read %s column: %w", legacyTable, err)
-			}
-		} else if err := rows.Scan(&name); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("read %s column: %w", legacyTable, err)
-		}
-		columns[strings.ToLower(name)] = true
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return fmt.Errorf("read %s columns: %w", legacyTable, err)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close %s column results: %w", legacyTable, err)
-	}
-	if len(columns) == 0 {
-		return nil
-	}
-	if !columns["key"] || !columns["value"] {
-		return fmt.Errorf("legacy %s is missing key or value columns", legacyTable)
-	}
-	quote := `"`
-	switch driver {
-	case "mysql":
-		quote = "`"
-	case "mssql":
-		quote = "["
-	}
-	quoted := func(name string) string {
-		if driver == "mssql" {
-			return "[" + name + "]"
-		}
-		return quote + name + quote
-	}
-	nodeID := "''"
-	updatedAt := "CURRENT_TIMESTAMP"
-	if columns["node_id"] {
-		nodeID = "COALESCE(" + quoted("node_id") + ", '')"
-	}
-	if columns["updated_at"] {
-		updatedAt = "COALESCE(" + quoted("updated_at") + ", CURRENT_TIMESTAMP)"
-	}
-	value := "COALESCE(" + quoted("value") + ", 'null')"
-	if driver == "mssql" {
-		query := "MERGE " + legacyTargetTable() + " AS target USING (SELECT " + quoted("key") + " AS [key], " + nodeID + " AS node_id, " + value + " AS value, " + updatedAt + " AS updated_at FROM " + legacyTable + ") AS source ON target.[key] = source.[key] AND target.node_id = source.node_id WHEN NOT MATCHED THEN INSERT ([key], node_id, value, updated_at) VALUES (source.[key], source.node_id, source.value, source.updated_at);"
-		if _, err := db.ExecContext(ctx, query); err != nil {
-			return fmt.Errorf("copy rows from %s: %w", legacyTable, err)
-		}
-		return nil
-	}
-	verb, conflict := "INSERT", ""
-	if driver == "mysql" {
-		verb = "INSERT IGNORE"
-	} else {
-		conflict = ` ON CONFLICT ("key", node_id) DO NOTHING`
-	}
-	query := verb + " INTO " + legacyTargetTable() + " (" + quoted("key") + ", node_id, value, updated_at) SELECT " + quoted("key") + ", " + nodeID + ", " + value + ", " + updatedAt + " FROM " + legacyTable + conflict
-	if _, err := db.ExecContext(ctx, query); err != nil {
-		return fmt.Errorf("copy rows from %s: %w", legacyTable, err)
-	}
-	return nil
-}
-
-func legacyTargetTable() string {
-	return "srv_cluster_state"
 }
 
 func stripSQLLineComments(statement string) string {
@@ -391,27 +212,6 @@ func rewriteMSSQLSchema(ddl string) string {
 	})
 	ddl = regexp.MustCompile(`(?i)(CREATE\s+UNIQUE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+idx_users_phone_unique\s+ON\s+(?:usr_)?users\s*\(\s*phone\s*\))`).ReplaceAllString(ddl, "$1 WHERE phone IS NOT NULL")
 	return regexp.MustCompile(`(?i)CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+ON\s+([^;]+)`).ReplaceAllString(ddl, "IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = '$2') CREATE ${1}INDEX $2 ON $3")
-}
-
-func migrateMSSQLNullablePhoneUniqueness(db *sql.DB) error {
-	query := `DECLARE @constraint_name sysname;
-SELECT TOP (1) @constraint_name = kc.name
-FROM sys.key_constraints kc
-JOIN sys.index_columns ic ON ic.object_id = kc.parent_object_id AND ic.index_id = kc.unique_index_id
-JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
-JOIN sys.tables t ON t.object_id = kc.parent_object_id
-WHERE kc.type = 'UQ' AND t.name = 'usr_users' AND c.name = 'phone'
-GROUP BY kc.name
-HAVING COUNT(*) = 1;
-IF @constraint_name IS NOT NULL
-BEGIN
-  DECLARE @drop_sql NVARCHAR(512) = N'ALTER TABLE [usr_users] DROP CONSTRAINT ' + QUOTENAME(@constraint_name);
-  EXEC(@drop_sql);
-END;`
-	if _, err := db.Exec(query); err != nil {
-		return fmt.Errorf("migrate nullable users.phone uniqueness: %w", err)
-	}
-	return nil
 }
 
 func rewriteRemoteSQLiteExpressions(schema, driver string) string {
@@ -550,39 +350,6 @@ func normalizeRemoteDriver(driver string) string {
 	}
 }
 
-func remoteColumnExists(db *sql.DB, driver, table, column string) (bool, error) {
-	var count int
-	switch normalizeRemoteDriver(driver) {
-	case "postgres":
-		err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?`, table, column).Scan(&count)
-		return count > 0, err
-	case "mysql", "mariadb":
-		err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`, table, column).Scan(&count)
-		return count > 0, err
-	case "mssql":
-		err := db.QueryRow(`SELECT COUNT(*) FROM sys.columns c JOIN sys.tables t ON c.object_id = t.object_id WHERE t.name = ? AND c.name = ?`, table, column).Scan(&count)
-		return count > 0, err
-	default:
-		rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
-		if err != nil {
-			return false, err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var cid, notNull, primaryKey int
-			var name, dataType string
-			var defaultValue sql.NullString
-			if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
-				return false, err
-			}
-			if name == column {
-				return true, nil
-			}
-		}
-		return false, rows.Err()
-	}
-}
-
 func applyRemoteSchemaUpdates(db *sql.DB, driver, schemaName string) error {
 	updates := serverSchemaUpdates
 	tablePrefix := "srv_"
@@ -627,18 +394,6 @@ func applyRemoteSchemaUpdates(db *sql.DB, driver, schemaName string) error {
 					return fmt.Errorf("check %s schema column %s.%s: %w", schemaName, alter[1], alter[2], err)
 				}
 				if exists != 0 {
-					if strings.EqualFold(alter[2], "token_hash") {
-						var dataType string
-						var maxLength int
-						if err := db.QueryRow(`SELECT ty.name, c.max_length FROM sys.columns c JOIN sys.types ty ON c.user_type_id = ty.user_type_id JOIN sys.tables t ON c.object_id = t.object_id WHERE t.name = ? AND c.name = ?`, alter[1], alter[2]).Scan(&dataType, &maxLength); err != nil {
-							return fmt.Errorf("inspect remote %s token hash column %s.%s: %w", schemaName, alter[1], alter[2], err)
-						}
-						if strings.EqualFold(dataType, "nvarchar") && maxLength < 0 {
-							if _, err := db.Exec("ALTER TABLE [" + alter[1] + "] ALTER COLUMN [token_hash] VARCHAR(64) NULL"); err != nil {
-								return fmt.Errorf("size remote %s token hash column %s.%s: %w", schemaName, alter[1], alter[2], err)
-							}
-						}
-					}
 					continue
 				}
 				query = regexp.MustCompile(`(?i)\bBOOLEAN\b`).ReplaceAllString(query, "BIT")
@@ -661,11 +416,6 @@ func applyRemoteSchemaUpdates(db *sql.DB, driver, schemaName string) error {
 		if driver == "mysql" || driver == "mariadb" {
 			index := regexp.MustCompile(`(?i)^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindStringSubmatch(query)
 			if len(index) == 2 {
-				if schemaName == "server" && strings.EqualFold(index[1], "idx_join_tokens_hash") {
-					if _, err := db.Exec(`ALTER TABLE srv_server_join_tokens MODIFY token_hash VARCHAR(64)`); err != nil {
-						return fmt.Errorf("size remote join-token hash column: %w", err)
-					}
-				}
 				var exists int
 				if err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND index_name = ?`, index[1]).Scan(&exists); err != nil {
 					return fmt.Errorf("check %s schema index %s: %w", schemaName, index[1], err)
@@ -678,12 +428,6 @@ func applyRemoteSchemaUpdates(db *sql.DB, driver, schemaName string) error {
 		}
 		if _, err := db.Exec(query); err != nil && !isColumnExistsError(err) {
 			return fmt.Errorf("update remote %s schema with statement %q: %w", schemaName, query, err)
-		}
-	}
-	if schemaName == "users" {
-		tableName := remoteTableNameForPrefix("email_verifications", tablePrefix)
-		if err := migrateRemoteEmailVerificationOwners(db, driver, tableName); err != nil {
-			return fmt.Errorf("migrate remote email verification owners: %w", err)
 		}
 	}
 	return nil
@@ -885,7 +629,7 @@ func openConfiguredScopedWithToken(driver, connectionURL, host string, port int,
 			if tokenOverride != nil {
 				token = *tokenOverride
 			} else {
-				configuredToken, _, err := appconfig.ReadSetting("server.database.token")
+				configuredToken, _, err := appconfig.ReadSetting("db.token")
 				if err != nil {
 					return nil, fmt.Errorf("read libSQL authentication token: %w", err)
 				}
@@ -911,7 +655,7 @@ func openConfiguredScopedWithToken(driver, connectionURL, host string, port int,
 		if tokenOverride != nil {
 			token = *tokenOverride
 		} else {
-			configuredToken, _, err := appconfig.ReadSetting("server.database.token")
+			configuredToken, _, err := appconfig.ReadSetting("db.token")
 			if err != nil {
 				return nil, fmt.Errorf("read libSQL authentication token: %w", err)
 			}
@@ -1047,9 +791,9 @@ type databaseTLSFiles struct {
 func readDatabaseTLSFiles() (databaseTLSFiles, error) {
 	var files databaseTLSFiles
 	for key, destination := range map[string]*string{
-		"server.database.ssl_ca":   &files.CA,
-		"server.database.ssl_cert": &files.Cert,
-		"server.database.ssl_key":  &files.Key,
+		"db.ssl_ca":   &files.CA,
+		"db.ssl_cert": &files.Cert,
+		"db.ssl_key":  &files.Key,
 	} {
 		value, _, err := appconfig.ReadSetting(key)
 		if err != nil {
@@ -1062,7 +806,7 @@ func readDatabaseTLSFiles() (databaseTLSFiles, error) {
 		*destination = path
 	}
 	if (files.Cert == "") != (files.Key == "") {
-		return databaseTLSFiles{}, fmt.Errorf("server.database.ssl_cert and server.database.ssl_key must be configured together")
+		return databaseTLSFiles{}, fmt.Errorf("db.ssl_cert and db.ssl_key must be configured together")
 	}
 	if files.Key != "" {
 		info, err := os.Stat(files.Key)
@@ -1144,7 +888,7 @@ func mssqlTLSOptions(sslmode string, options map[string]string, files databaseTL
 	}
 	if files.CA != "" {
 		if mode == "disable" {
-			return nil, fmt.Errorf("server.database.ssl_ca cannot be used with disabled database TLS")
+			return nil, fmt.Errorf("db.ssl_ca cannot be used with disabled database TLS")
 		}
 		if _, exists := findMapKeyFold(result, "certificate"); !exists {
 			result["certificate"] = files.CA
@@ -1212,7 +956,7 @@ func ColumnExists(handle interface{}, table, column string) (bool, error) {
 }
 
 // ColumnExistsTx checks a column inside the caller's write transaction so
-// schema inspection and migration changes share one transaction.
+// schema inspection and additive changes share one transaction.
 func ColumnExistsTx(tx *sql.Tx, store *Store, table, column string) (bool, error) {
 	if tx == nil || store == nil || !regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`).MatchString(table) || !regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`).MatchString(column) {
 		return false, fmt.Errorf("invalid database table or column")

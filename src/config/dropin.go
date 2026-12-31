@@ -118,35 +118,15 @@ func DropinDir(configPath string) string {
 func prepareDropinDir(configPath string) (string, []string) {
 	current := DropinDir(configPath)
 	legacy := filepath.Join(filepath.Dir(configPath), LegacyDropinDirName)
-	currentInfo, currentErr := os.Lstat(current)
-	legacyInfo, legacyErr := os.Lstat(legacy)
-	currentExists := currentErr == nil
-	legacyExists := legacyErr == nil
-	if currentErr != nil && !os.IsNotExist(currentErr) {
-		return current, []string{fmt.Sprintf("%s: cannot inspect drop-in directory: %v", DropinDirName, currentErr)}
+	if _, err := os.Lstat(current); err != nil && !os.IsNotExist(err) {
+		return current, []string{fmt.Sprintf("%s: cannot inspect drop-in directory: %v", DropinDirName, err)}
 	}
-	if legacyErr != nil && !os.IsNotExist(legacyErr) {
-		return current, []string{fmt.Sprintf("%s: cannot inspect legacy drop-in directory: %v", LegacyDropinDirName, legacyErr)}
+	if _, err := os.Lstat(legacy); err == nil {
+		return current, []string{fmt.Sprintf("%s is unsupported and ignored; place current settings in %s", LegacyDropinDirName, DropinDirName)}
+	} else if !os.IsNotExist(err) {
+		return current, []string{fmt.Sprintf("%s: cannot inspect old drop-in directory: %v", LegacyDropinDirName, err)}
 	}
-	if currentExists {
-		if legacyExists {
-			return current, []string{fmt.Sprintf("%s is present; ignoring legacy %s", DropinDirName, LegacyDropinDirName)}
-		}
-		return current, nil
-	}
-	if !legacyExists {
-		return current, nil
-	}
-	if err := os.Rename(legacy, current); err == nil {
-		if currentInfo == nil && legacyInfo != nil && legacyInfo.IsDir() && legacyInfo.Mode()&os.ModeSymlink == 0 {
-			if err := os.Chmod(current, 0o700); err != nil {
-				return current, []string{fmt.Sprintf("%s: migrated from %s but could not set mode 0700: %v", DropinDirName, LegacyDropinDirName, err)}
-			}
-		}
-		return current, nil
-	} else {
-		return legacy, []string{fmt.Sprintf("using legacy %s as %s because it could not be renamed: %v", LegacyDropinDirName, DropinDirName, err)}
-	}
+	return current, nil
 }
 
 // listDropinFiles returns the usable drop-in files in byte-wise filename order.
@@ -331,8 +311,6 @@ func parseLayer(label string, data []byte) (*yaml.Node, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", label, err)
 	}
-	migrateLegacyServerSections(root)
-	migrateLegacyDNSProviderAliases(root)
 	pruneNullValues(root)
 	return root, nil
 }
@@ -423,8 +401,6 @@ func mergeLayer(dst, src *yaml.Node, prefix, label string) error {
 func loadLayers(configPath string, strict bool) (*yaml.Node, LayerReport, error) {
 	report := LayerReport{Sources: map[string]string{}, SourceLines: map[string]int{}}
 	setBy := map[string]string{}
-	legacyAliasConflict := false
-	legacyRateLimits := make(map[string]*yaml.Node)
 
 	merged := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 
@@ -436,7 +412,6 @@ func loadLayers(configPath string, strict bool) (*yaml.Node, LayerReport, error)
 		if err != nil {
 			return nil, report, err
 		}
-		legacyAliasConflict = recordLegacyAliasConflicts(data, legacyRateLimits)
 		root, err := parseLayer(configPath, data)
 		if err != nil {
 			return nil, report, err
@@ -451,7 +426,6 @@ func loadLayers(configPath string, strict bool) (*yaml.Node, LayerReport, error)
 	}
 
 	if configPath == "" {
-		setLegacyConfigAliasConflict(false)
 		return merged, report, nil
 	}
 
@@ -473,7 +447,6 @@ func loadLayers(configPath string, strict bool) (*yaml.Node, LayerReport, error)
 			report.Warnings = append(report.Warnings, fmt.Sprintf("%s: %v", label, err))
 			continue
 		}
-		legacyAliasConflict = recordLegacyAliasConflicts(data, legacyRateLimits)
 		root, err := parseLayer(label, data)
 		if err != nil {
 			if strict {
@@ -503,63 +476,7 @@ func loadLayers(configPath string, strict bool) (*yaml.Node, LayerReport, error)
 			report.SourceLines[p] = value.Line
 		})
 	}
-	server, hasServer := mappingValue(merged, "server")
-	setLegacyConfigAliasConflict(legacyAliasConflict || len(conflictingLegacyAliases(merged, server, hasServer)) > 0)
 	return merged, report, nil
-}
-
-func recordLegacyAliasConflicts(data []byte, previous map[string]*yaml.Node) bool {
-	var document yaml.Node
-	if yaml.Unmarshal(data, &document) != nil {
-		return false
-	}
-	root, err := rootMapping(&document)
-	if err != nil || root == nil {
-		return false
-	}
-	server, hasServer := mappingValue(root, "server")
-	conflict := len(conflictingLegacyAliases(root, server, hasServer)) > 0
-	canonical, hasCanonical := mappingValue(root, "limit")
-	if hasCanonical && canonical.Kind == yaml.MappingNode {
-		leaves := make(map[string]*yaml.Node)
-		collectLimitLeaves(canonical, "", leaves)
-		for path, value := range leaves {
-			previous["canonical."+path] = cloneYAMLNode(value)
-		}
-	}
-	if hasServer && server != nil && server.Kind == yaml.MappingNode {
-		for _, alias := range []string{"rate_limit", "limits"} {
-			section, exists := mappingValue(server, alias)
-			if !exists {
-				continue
-			}
-			leaves := make(map[string]*yaml.Node)
-			collectLimitLeaves(section, "", leaves)
-			for path, value := range leaves {
-				if isRemovedLegacyLimitKey(strings.Split(path, ".")) {
-					continue
-				}
-				if _, canonicalExists := nodeAtPath(root, append([]string{"limit"}, strings.Split(path, ".")...)), hasCanonical; canonicalExists {
-					continue
-				}
-				previous[alias+"."+path] = cloneYAMLNode(value)
-			}
-		}
-	}
-	for key, value := range previous {
-		alias, path, found := strings.Cut(key, ".")
-		if !found || (alias != "rate_limit" && alias != "limits") || previous["canonical."+path] != nil {
-			continue
-		}
-		other := "limits"
-		if alias == other {
-			other = "rate_limit"
-		}
-		if opposite := previous[other+"."+path]; opposite != nil && !yamlConfigValuesEqual(value, opposite) {
-			conflict = true
-		}
-	}
-	return conflict
 }
 
 // applyLayers decodes the merged mapping over cfg, so values missing from every

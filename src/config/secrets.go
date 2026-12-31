@@ -3,7 +3,6 @@ package config
 import (
 	"crypto/rand"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -81,70 +80,9 @@ func ReadSecret(key string) (string, error) {
 	return text, nil
 }
 
-// ReadBackupEncryptionPassword migrates the legacy backup secret path atomically.
+// ReadBackupEncryptionPassword returns the configured backup encryption secret.
 func ReadBackupEncryptionPassword() (string, error) {
-	const canonicalKey = "backup.encryption.password"
-	const legacyKey = "server.backup.encryption_password"
-	secretsFileMu.Lock()
-	defer secretsFileMu.Unlock()
-	values, err := readSecretsFile()
-	if err != nil {
-		return "", err
-	}
-	if SecretsFileUnreadable() {
-		return "", fmt.Errorf("secrets.yml is unreadable")
-	}
-	readString := func(key string) string {
-		var current interface{} = values
-		for _, part := range strings.Split(key, ".") {
-			mapping, ok := current.(map[string]interface{})
-			if !ok {
-				return ""
-			}
-			current = mapping[part]
-		}
-		text, _ := current.(string)
-		return text
-	}
-	canonical := readString(canonicalKey)
-	legacy := readString(legacyKey)
-	if canonical != "" {
-		if legacy != "" {
-			if SecretsFileUnreadable() {
-				return "", fmt.Errorf("secrets.yml is unreadable; refusing to migrate it")
-			}
-			path := secretsFilePath()
-			root, err := readConfigRoot(path)
-			if err != nil {
-				return "", err
-			}
-			deleteNodePath(root, strings.Split(legacyKey, "."))
-			if err := writeSecretsNode(path, root); err != nil {
-				return "", err
-			}
-		}
-		return canonical, nil
-	}
-	if legacy == "" {
-		return "", nil
-	}
-	if SecretsFileUnreadable() {
-		return "", fmt.Errorf("secrets.yml is unreadable; refusing to migrate it")
-	}
-	path := secretsFilePath()
-	root, err := readConfigRoot(path)
-	if err != nil {
-		return "", err
-	}
-	value := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: legacy}
-	if err := setNodePath(root, strings.Split(canonicalKey, "."), value); err != nil {
-		return "", err
-	}
-	deleteNodePath(root, strings.Split(legacyKey, "."))
-	if err := writeSecretsNode(path, root); err != nil {
-		return "", err
-	}
-	return legacy, nil
+	return ReadSecret("backup.encryption.password")
 }
 
 // WriteBackupEncryptionPassword stores the scheduled backup password canonically.
@@ -158,21 +96,9 @@ func WriteBackupEncryptionPassword(value string) error {
 	return WriteSecret("backup.encryption.password", value)
 }
 
-// DeleteBackupEncryptionPassword removes both canonical and legacy backup paths atomically.
+// DeleteBackupEncryptionPassword removes the configured backup password.
 func DeleteBackupEncryptionPassword() error {
-	secretsFileMu.Lock()
-	defer secretsFileMu.Unlock()
-	if SecretsFileUnreadable() {
-		return fmt.Errorf("secrets.yml is unreadable; refusing to replace it")
-	}
-	path := secretsFilePath()
-	root, err := readConfigRoot(path)
-	if err != nil {
-		return err
-	}
-	deleteNodePath(root, strings.Split("backup.encryption.password", "."))
-	deleteNodePath(root, strings.Split("server.backup.encryption_password", "."))
-	return writeSecretsNode(path, root)
+	return DeleteSecret("backup.encryption.password")
 }
 
 // ReadSecretValue reads any scalar, mapping, or sequence stored at a dotted
@@ -612,51 +538,6 @@ func DeleteSecret(key string) error {
 		return err
 	}
 	deleteNodePath(root, strings.Split(key, "."))
-	return writeSecretsNode(path, root)
-}
-
-// migrateContactWebhookSecretKeys moves historical nested webhook secrets to
-// the canonical contact.{role}.webhooks_{transport}_secret paths.
-func migrateContactWebhookSecretKeys() error {
-	secretsFileMu.Lock()
-	defer secretsFileMu.Unlock()
-	if SecretsFileUnreadable() {
-		return nil
-	}
-	path := secretsFilePath()
-	root, err := readConfigRoot(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	var moves []struct {
-		oldKey, newKey string
-		value          *yaml.Node
-	}
-	walkConfigLeaves(root, "", func(key string, value *yaml.Node) {
-		legacyKey := strings.Replace(key, ".webhooks.", ".webhooks_", 1)
-		canonical := canonicalCredentialKey(legacyKey)
-		if canonical != key && strings.HasPrefix(canonical, "contact.") && strings.Contains(canonical, ".webhooks_") {
-			moves = append(moves, struct {
-				oldKey, newKey string
-				value          *yaml.Node
-			}{key, canonical, cloneYAMLNode(value)})
-		}
-	})
-	if len(moves) == 0 {
-		return nil
-	}
-	for _, move := range moves {
-		deleteNodePath(root, strings.Split(move.oldKey, "."))
-		if nodeAtPath(root, strings.Split(move.newKey, ".")) == nil {
-			if err := setNodePath(root, strings.Split(move.newKey, "."), move.value); err != nil {
-				return err
-			}
-		}
-	}
-	pruneEmptyMappings(root)
 	return writeSecretsNode(path, root)
 }
 

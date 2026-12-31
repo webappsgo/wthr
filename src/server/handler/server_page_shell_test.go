@@ -236,7 +236,7 @@ func TestServerPageTemplatesDeclareSharedShell(t *testing.T) {
 		"health": publicHealthResponse{
 			Project: publicHealthProject{Name: "wthr", Description: "Weather"},
 			Status:  "healthy", Timestamp: "2026-01-15T10:30:00Z",
-			DegradedReasons: []string{"server_token_invalid", "config_conflict"},
+			DegradedReasons: []string{"server_token_invalid", "secrets_unreadable"},
 		},
 		"health_check_rows": []healthCheckRow{
 			{Label: "🌍 GeoIP country", Class: "status-ok", Icon: "✅", Text: "OK"},
@@ -351,7 +351,7 @@ func TestServerPageTemplatesDeclareSharedShell(t *testing.T) {
 				`href="/server/healthz"`,
 				`>Refresh</a>`,
 				`<time datetime="2026-01-15T10:30:00Z">`,
-				`Degraded reasons`, `Operator token`, `Conflicting legacy settings`,
+				`Degraded reasons`, `Operator token`, `Secrets file`,
 			} {
 				if !strings.Contains(markup, required) {
 					t.Errorf("render healthz: missing required markup %q", required)

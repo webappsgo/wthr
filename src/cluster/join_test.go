@@ -195,9 +195,9 @@ func TestInstallJoinBootstrapWritesProtectedConfigAndTLS(t *testing.T) {
 		t.Fatalf("installJoinBootstrap(): %v", err)
 	}
 	for key, want := range map[string]any{
-		"server.database.driver": "mysql",
-		"server.database.host":   "db.example.test",
-		"server.database.ssl_ca": "db-ca.pem",
+		"db.driver": "mysql",
+		"db.host":   "db.example.test",
+		"db.ssl_ca": "db-ca.pem",
 		"server.cache.type":      "valkey",
 	} {
 		got, _, err := config.ReadSetting(key)
@@ -496,10 +496,10 @@ func TestReadConnectionTLSFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sslDir, "db-ca.pem"), []byte("certificate"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := config.WriteSetting("server.database.ssl_ca", "db-ca.pem"); err != nil {
+	if err := config.WriteSetting("db.ssl_ca", "db-ca.pem"); err != nil {
 		t.Fatal(err)
 	}
-	if value, exists, err := config.ReadSetting("server.database.ssl_ca"); err != nil || !exists || value != "db-ca.pem" {
+	if value, exists, err := config.ReadSetting("db.ssl_ca"); err != nil || !exists || value != "db-ca.pem" {
 		serverConfig, _ := os.ReadFile(filepath.Join(configDir, "server.yml"))
 		t.Fatalf("configured TLS setting = %v, %t, %v; server.yml=%s", value, exists, err, serverConfig)
 	}
@@ -507,7 +507,7 @@ func TestReadConnectionTLSFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readConnectionTLSFiles(): %v", err)
 	}
-	if files["db-ca.pem"] != "Y2VydGlmaWNhdGU=" || names["server.database.ssl_ca"] != "db-ca.pem" {
+	if files["db-ca.pem"] != "Y2VydGlmaWNhdGU=" || names["db.ssl_ca"] != "db-ca.pem" {
 		t.Fatalf("TLS file payload = %v, names = %v", files, names)
 	}
 	if err := config.WriteSetting("server.cache.tls_ca", "missing.pem"); err != nil {

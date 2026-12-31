@@ -59,7 +59,7 @@ func TestReadSAMLSPPrivateKeyRepairsPermissions(t *testing.T) {
 	}
 }
 
-func TestReadSAMLSPPrivateKeySecretMigratesLegacyName(t *testing.T) {
+func TestReadSAMLSPPrivateKeySecretIgnoresOldName(t *testing.T) {
 	t.Setenv("CONFIG_DIR", t.TempDir())
 	legacyPath := "server.auth.saml.providers.example.sp_private_key"
 	canonicalPath := "server.auth.saml.providers.example.sp_private_key_pem"
@@ -67,16 +67,16 @@ func TestReadSAMLSPPrivateKeySecretMigratesLegacyName(t *testing.T) {
 		t.Fatal(err)
 	}
 	key, err := ReadSAMLSPPrivateKeySecret("example")
-	if err != nil || key != "enc:v1:stored-key" {
-		t.Fatalf("migrated key=%q err=%v", key, err)
+	if err != nil || key != "" {
+		t.Fatalf("canonical key=%q err=%v, want no value", key, err)
 	}
 	canonical, err := config.ReadSecret(canonicalPath)
-	if err != nil || canonical != key {
-		t.Fatalf("canonical key=%q err=%v", canonical, err)
+	if err != nil || canonical != "" {
+		t.Fatalf("canonical key=%q err=%v, want no value", canonical, err)
 	}
 	legacy, err := config.ReadSecret(legacyPath)
-	if err != nil || legacy != "" {
-		t.Fatalf("legacy key remained=%q err=%v", legacy, err)
+	if err != nil || legacy != "enc:v1:stored-key" {
+		t.Fatalf("old key=%q err=%v, want unchanged", legacy, err)
 	}
 }
 

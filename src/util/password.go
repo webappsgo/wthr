@@ -79,7 +79,7 @@ func VerifyPassword(password, encodedHash string) (bool, error) {
 	return false, nil
 }
 
-// IsBcryptHash checks if a hash is bcrypt format (for migration)
+// IsBcryptHash checks whether a stored password hash uses bcrypt.
 func IsBcryptHash(hash string) bool {
 	return strings.HasPrefix(hash, "$2a$") || strings.HasPrefix(hash, "$2b$") || strings.HasPrefix(hash, "$2y$")
 }

@@ -2,7 +2,6 @@ package replication
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -82,24 +81,6 @@ func TestInstallOutboxTriggersCapturesInsertUpdateDelete(t *testing.T) {
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestInstallOutboxTriggersRetiresUnsequencedEventsForSnapshotUpgrade(t *testing.T) {
-	store := newTriggerTestStore(t)
-	if _, err := store.DB().Exec(`INSERT INTO replication_outbox (event_id, origin_node_id, table_name, operation, primary_key, occurred_at, payload, primary_commit_seq, database_name) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-		"legacy-event", "primary", "cluster_state", "insert", `{"key":"legacy"}`, "2026-01-01T00:00:00Z", `{"key":"legacy","value":"v"}`, "server"); err != nil {
-		t.Fatal(err)
-	}
-	if err := InstallOutboxTriggers(context.Background(), store, ServerDatabase); err != nil {
-		t.Fatalf("InstallOutboxTriggers: %v", err)
-	}
-	var publishedAt sql.NullString
-	if err := store.DB().QueryRow(`SELECT published_at FROM replication_outbox WHERE event_id = ?`, "legacy-event").Scan(&publishedAt); err != nil {
-		t.Fatal(err)
-	}
-	if !publishedAt.Valid {
-		t.Fatal("legacy unsequenced event was left pending instead of being covered by a fresh snapshot")
 	}
 }
 

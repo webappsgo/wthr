@@ -377,9 +377,10 @@ func rewriteRemoteTableNamesForPrefix(query, tablePrefix string) string {
 		return rewriteRemoteTableNames(query)
 	}
 	schema := ServerSchema
-	if tablePrefix == "usr_" {
+	switch tablePrefix {
+	case "usr_":
 		schema = UsersSchema
-	} else if tablePrefix == "srv_" {
+	case "srv_":
 		schema += "\n" + ClusterSchema
 	}
 	for _, match := range regexp.MustCompile(`(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindAllStringSubmatch(schema, -1) {
@@ -482,9 +483,10 @@ func remoteTableNameForPrefix(name, prefix string) string {
 		return remoteTableName(name)
 	}
 	schema := ServerSchema
-	if prefix == "usr_" {
+	switch prefix {
+	case "usr_":
 		schema = UsersSchema
-	} else if prefix == "srv_" {
+	case "srv_":
 		schema += "\n" + ClusterSchema
 	}
 	for _, match := range regexp.MustCompile(`(?i)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)`).FindAllStringSubmatch(schema, -1) {

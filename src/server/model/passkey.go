@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -113,41 +112,18 @@ func ensureWebAuthnUserHandleTx(ctx context.Context, tx *sql.Tx, userType string
 	return handle, nil
 }
 
-// EnsurePasskeyPublicID returns the opaque UUID for a stored passkey ID. New
-// canonical UUID primary keys are their own public IDs. Older installations
-// keep their original key type and receive a stable additive mapping.
+// EnsurePasskeyPublicID accepts the canonical passkey UUID stored as the primary key.
 func EnsurePasskeyPublicID(db *database.Store, storedID string) (string, error) {
-	storedID = strings.TrimSpace(storedID)
-	if storedID == "" {
-		return "", errors.New("stored passkey ID is empty")
+	_ = db
+	parsed, err := uuid.Parse(strings.TrimSpace(storedID))
+	if err != nil || parsed.String() != strings.ToLower(strings.TrimSpace(storedID)) {
+		return "", errors.New("stored passkey ID is invalid")
 	}
-	if parsed, err := uuid.Parse(storedID); err == nil && parsed.String() == strings.ToLower(storedID) {
-		return parsed.String(), nil
-	}
-	var publicID string
-	err := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
-		`SELECT public_id FROM passkey_public_ids WHERE passkey_id = ?`, storedID).Scan(&publicID)
-	if err == nil {
-		return publicID, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", err
-	}
-	publicID = uuid.NewString()
-	if _, err := database.ExecContext(context.Background(), db, database.TimeoutWrite,
-		`INSERT INTO passkey_public_ids (passkey_id, public_id) VALUES (?, ?)`, storedID, publicID); err != nil {
-		// A concurrent list may have installed the same mapping first.
-		if lookupErr := database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
-			`SELECT public_id FROM passkey_public_ids WHERE passkey_id = ?`, storedID).Scan(&publicID); lookupErr == nil {
-			return publicID, nil
-		}
-		return "", fmt.Errorf("store passkey public ID mapping: %w", err)
-	}
-	return publicID, nil
+	return parsed.String(), nil
 }
 
-// LookupPasskeyStoredID resolves an opaque passkey UUID without accepting a
-// credential ID or exposing the database's legacy key shape.
+// LookupPasskeyStoredID resolves a canonical passkey UUID without accepting a
+// credential ID.
 func LookupPasskeyStoredID(db *database.Store, publicID string) (string, error) {
 	parsed, err := uuid.Parse(strings.TrimSpace(publicID))
 	if err != nil || parsed.String() != strings.ToLower(strings.TrimSpace(publicID)) {
@@ -155,67 +131,11 @@ func LookupPasskeyStoredID(db *database.Store, publicID string) (string, error) 
 	}
 	var storedID string
 	err = database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
-		`SELECT passkey_id FROM passkey_public_ids WHERE public_id = ?`, parsed.String()).Scan(&storedID)
-	if err == nil {
-		return storedID, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", err
-	}
-	// In a fresh database the primary key itself is the public UUID.
-	err = database.QueryRowContext(context.Background(), db, database.TimeoutSimpleSelect,
 		`SELECT id FROM passkeys WHERE id = ?`, parsed.String()).Scan(&storedID)
 	if err != nil {
 		return "", err
 	}
 	return storedID, nil
-}
-
-// PasskeyIDColumnIsInteger reports whether this database preserves an older
-// integer passkeys.id primary key. New/text-key databases insert UUID IDs.
-func PasskeyIDColumnIsInteger(db *database.Store) (bool, error) {
-	if db == nil || db.DB() == nil {
-		return false, errors.New("passkey database is unavailable")
-	}
-	dialect := strings.ToLower(strings.TrimSpace(db.Dialect()))
-	if dialect == "" || dialect == "sqlite" {
-		rows, err := db.DB().Query(`PRAGMA table_info(passkeys)`)
-		if err != nil {
-			return false, err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var sequence int
-			var name, dataType string
-			var notNull, primaryKey int
-			var defaultValue interface{}
-			if err := rows.Scan(&sequence, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
-				return false, err
-			}
-			if strings.EqualFold(name, "id") {
-				typeName := strings.ToLower(dataType)
-				return strings.Contains(typeName, "int") || typeName == "serial" || typeName == "bigserial", nil
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return false, err
-		}
-		return false, errors.New("passkeys.id column is missing")
-	}
-	table := database.RemoteDatabaseTablePrefix(db.DB()) + "passkeys"
-	query := `SELECT data_type FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = 'id'`
-	switch dialect {
-	case "mysql", "mariadb":
-		query = `SELECT data_type FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = 'id'`
-	case "mssql":
-		query = `SELECT data_type FROM INFORMATION_SCHEMA.COLUMNS WHERE table_name = ? AND column_name = 'id'`
-	}
-	var dataType string
-	if err := db.DB().QueryRow(query, table).Scan(&dataType); err != nil {
-		return false, err
-	}
-	typeName := strings.ToLower(dataType)
-	return strings.Contains(typeName, "int") || typeName == "serial" || typeName == "bigserial", nil
 }
 
 // ErrPasskeyAcknowledgementExpired indicates that pending passkey enrollment
@@ -227,10 +147,6 @@ const userPasskeyPendingTTL = 15 * time.Minute
 func (m *UserPasskeyModel) expirePendingPasskeys(userID int64) error {
 	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutWrite)
 	defer cancel()
-	integerID, err := PasskeyIDColumnIsInteger(m.getDB())
-	if err != nil {
-		return err
-	}
 	return database.WithTransaction(ctx, m.getDB(), func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT credential_id, set_id FROM recovery_acknowledgements WHERE user_type = 'user' AND user_id = ? AND credential_kind = 'passkey' AND used_at IS NULL AND expires_at <= ?`, userID, time.Now().UTC().Unix())
 		if err != nil {
@@ -254,14 +170,7 @@ func (m *UserPasskeyModel) expirePendingPasskeys(userID int64) error {
 			return err
 		}
 		for _, value := range storedIDs {
-			idValue, err := storedPasskeyIDValue(integerID, value.id)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE id = ? AND user_type = 'user' AND user_id = ?`, idValue, userID); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM passkey_public_ids WHERE passkey_id = ?`, value.id); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE id = ? AND user_type = 'user' AND user_id = ?`, value.id, userID); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type = 'user' AND user_id = ? AND set_id = ? AND state = 'pending_ack'`, userID, value.setID); err != nil {
@@ -296,25 +205,14 @@ func (m *UserPasskeyModel) AcknowledgePendingPasskey(userID int64, acknowledgeme
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutWrite)
 	defer cancel()
-	integerID, err := PasskeyIDColumnIsInteger(m.getDB())
-	if err != nil {
-		return err
-	}
 	var storedID, setID string
 	var expiresAt int64
 	if err := database.QueryRowContext(ctx, m.getDB(), database.TimeoutSimpleSelect, `SELECT credential_id, set_id, expires_at FROM recovery_acknowledgements WHERE user_type = 'user' AND user_id = ? AND credential_kind = 'passkey' AND id_hash = ? AND used_at IS NULL`, userID, HashAPIToken(acknowledgementID)).Scan(&storedID, &setID, &expiresAt); err != nil {
 		return err
 	}
 	if expiresAt <= time.Now().UTC().Unix() {
-		idValue, err := storedPasskeyIDValue(integerID, storedID)
-		if err != nil {
-			return err
-		}
 		if err := database.WithTransaction(ctx, m.getDB(), func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE id=? AND user_type='user' AND user_id=? AND state='pending_ack'`, idValue, userID); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM passkey_public_ids WHERE passkey_id=?`, storedID); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE id=? AND user_type='user' AND user_id=? AND state='pending_ack'`, storedID, userID); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type='user' AND user_id=? AND set_id=? AND state='pending_ack'`, userID, setID); err != nil {
@@ -327,13 +225,9 @@ func (m *UserPasskeyModel) AcknowledgePendingPasskey(userID int64, acknowledgeme
 		}
 		return ErrPasskeyAcknowledgementExpired
 	}
-	idValue, err := storedPasskeyIDValue(integerID, storedID)
-	if err != nil {
-		return err
-	}
-	err = database.WithTransaction(ctx, m.getDB(), func(tx *sql.Tx) error {
+	err := database.WithTransaction(ctx, m.getDB(), func(tx *sql.Tx) error {
 		var state string
-		if err := tx.QueryRowContext(ctx, `SELECT state FROM passkeys WHERE id = ? AND user_type = 'user' AND user_id = ?`, idValue, userID).Scan(&state); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT state FROM passkeys WHERE id = ? AND user_type = 'user' AND user_id = ?`, storedID, userID).Scan(&state); err != nil {
 			return err
 		}
 		if state != "pending_ack" {
@@ -356,7 +250,7 @@ func (m *UserPasskeyModel) AcknowledgePendingPasskey(userID int64, acknowledgeme
 			}
 			return ErrPasskeyAcknowledgementExpired
 		}
-		result, err = tx.ExecContext(ctx, `UPDATE passkeys SET state = 'active', pending_expires_at = NULL WHERE id = ? AND user_type = 'user' AND user_id = ? AND state = 'pending_ack'`, idValue, userID)
+		result, err = tx.ExecContext(ctx, `UPDATE passkeys SET state = 'active', pending_expires_at = NULL WHERE id = ? AND user_type = 'user' AND user_id = ? AND state = 'pending_ack'`, storedID, userID)
 		if err != nil {
 			return err
 		}
@@ -375,21 +269,9 @@ func (m *UserPasskeyModel) AcknowledgePendingPasskey(userID int64, acknowledgeme
 	return err
 }
 
-// PasskeyStoredIDValue converts a stored key to the argument type expected by
-// the installed primary-key column while leaving the public contract opaque.
-func PasskeyStoredIDValue(db *database.Store, storedID string) (interface{}, error) {
-	integerID, err := PasskeyIDColumnIsInteger(db)
-	if err != nil {
-		return nil, err
-	}
-	if !integerID {
-		return storedID, nil
-	}
-	value, err := strconv.ParseInt(storedID, 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("legacy passkey ID is not an integer: %w", err)
-	}
-	return value, nil
+// PasskeyStoredIDValue returns the canonical UUID used by the current schema.
+func PasskeyStoredIDValue(_ *database.Store, storedID string) (interface{}, error) {
+	return storedID, nil
 }
 
 type UserPasskeyModel struct {
@@ -624,11 +506,7 @@ func (m *UserPasskeyModel) CreateUserPasskeyForRPID(userID int64, name, rpID str
 	if _, err := EnsureWebAuthnUserHandle(m.getDB(), "user", userID, rpID); err != nil {
 		return nil, err
 	}
-	integerID, err := PasskeyIDColumnIsInteger(m.getDB())
-	if err != nil {
-		return nil, err
-	}
-	storedID, err := insertUserPasskey(context.Background(), m.getDB().DB(), userID, name, rpID, credential, transportJSON, integerID)
+	storedID, err := insertUserPasskey(context.Background(), m.getDB().DB(), userID, name, rpID, credential, transportJSON)
 	if err != nil {
 		return nil, fmt.Errorf("failed to store passkey: %w", err)
 	}
@@ -639,12 +517,14 @@ type passkeyExecer interface {
 	ExecContext(context.Context, string, ...interface{}) (sql.Result, error)
 }
 
-func insertUserPasskey(ctx context.Context, execer passkeyExecer, userID int64, name, rpID string, credential *webauthn.Credential, transportJSON string, integerID bool) (string, error) {
+func insertUserPasskey(ctx context.Context, execer passkeyExecer, userID int64, name, rpID string, credential *webauthn.Credential, transportJSON string) (string, error) {
 	credentialJSON, err := json.Marshal(credential)
 	if err != nil {
 		return "", fmt.Errorf("serialize WebAuthn credential: %w", err)
 	}
+	storedID := uuid.NewString()
 	args := []interface{}{
+		storedID,
 		userID,
 		encodePasskeyBytes(credential.ID),
 		name,
@@ -656,28 +536,13 @@ func insertUserPasskey(ctx context.Context, execer passkeyExecer, userID int64, 
 		string(credentialJSON),
 	}
 	query := `INSERT INTO passkeys (
-		user_type, user_id, credential_id, name, public_key, sign_count, transports, aaguid, rp_id, credential_json
-	) VALUES ('user', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	if !integerID {
-		storedID := uuid.NewString()
-		query = `INSERT INTO passkeys (
-			id, user_type, user_id, credential_id, name, public_key, sign_count, transports, aaguid, rp_id, credential_json
-		) VALUES (?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-		args = append([]interface{}{storedID}, args...)
-		if _, err := execer.ExecContext(ctx, query, args...); err != nil {
-			return "", err
-		}
-		return storedID, nil
-	}
-	result, err := execer.ExecContext(ctx, query, args...)
+		id, user_type, user_id, credential_id, name, public_key, sign_count, transports, aaguid, rp_id, credential_json
+	) VALUES (?, 'user', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	_, err = execer.ExecContext(ctx, query, args...)
 	if err != nil {
 		return "", err
 	}
-	id, err := result.LastInsertId()
-	if err != nil {
-		return "", err
-	}
-	return strconv.FormatInt(id, 10), nil
+	return storedID, nil
 }
 
 func (m *UserPasskeyModel) loadByStoredID(storedID string) (*UserPasskey, error) {
@@ -729,10 +594,6 @@ func (m *UserPasskeyModel) CreatePendingUserPasskeyForRPID(userID int64, name, r
 	if err != nil {
 		return nil, nil, "", err
 	}
-	integerID, err := PasskeyIDColumnIsInteger(m.getDB())
-	if err != nil {
-		return nil, nil, "", err
-	}
 	var storedID string
 	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutWrite)
 	defer cancel()
@@ -761,14 +622,7 @@ func (m *UserPasskeyModel) CreatePendingUserPasskeyForRPID(userID int64, name, r
 			return err
 		}
 		for _, previousID := range previousIDs {
-			idValue, err := storedPasskeyIDValue(integerID, previousID)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE id = ? AND user_type = 'user' AND user_id = ?`, idValue, userID); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM passkey_public_ids WHERE passkey_id = ?`, previousID); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE id = ? AND user_type = 'user' AND user_id = ?`, previousID, userID); err != nil {
 				return err
 			}
 		}
@@ -781,15 +635,9 @@ func (m *UserPasskeyModel) CreatePendingUserPasskeyForRPID(userID int64, name, r
 		if _, err := tx.ExecContext(ctx, `DELETE FROM totp_secrets WHERE user_type = 'user' AND user_id = ? AND state <> 'active'`, userID); err != nil {
 			return err
 		}
-		storedID, err = insertUserPasskey(ctx, tx, userID, name, rpID, credential, transportJSON, integerID)
+		storedID, err = insertUserPasskey(ctx, tx, userID, name, rpID, credential, transportJSON)
 		if err != nil {
 			return err
-		}
-		if _, parseErr := uuid.Parse(storedID); parseErr != nil {
-			publicID := uuid.NewString()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO passkey_public_ids (passkey_id, public_id) VALUES (?, ?)`, storedID, publicID); err != nil {
-				return err
-			}
 		}
 		expires := time.Now().UTC().Add(userPasskeyPendingTTL).Unix()
 		if _, err := tx.ExecContext(ctx, `UPDATE passkeys SET state = 'pending_ack', pending_expires_at = ? WHERE id = ? AND user_type = 'user' AND user_id = ?`, expires, storedID, userID); err != nil {
@@ -811,17 +659,6 @@ func (m *UserPasskeyModel) CreatePendingUserPasskeyForRPID(userID int64, name, r
 		return nil, nil, "", err
 	}
 	return passkey, keys, acknowledgementID, nil
-}
-
-func storedPasskeyIDValue(integerID bool, storedID string) (interface{}, error) {
-	if !integerID {
-		return storedID, nil
-	}
-	id, err := strconv.ParseInt(storedID, 10, 64)
-	if err != nil {
-		return nil, err
-	}
-	return id, nil
 }
 
 func (m *UserPasskeyModel) UpdateCredential(userID int64, credential *webauthn.Credential) error {
@@ -912,9 +749,6 @@ func (m *UserPasskeyModel) DeleteByID(userID int64, publicID string) error {
 		}
 		if rowsAffected == 0 {
 			return errors.New("passkey not found")
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM passkey_public_ids WHERE passkey_id = ?`, storedID); err != nil {
-			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_acknowledgements WHERE user_type = 'user' AND user_id = ? AND credential_kind = 'passkey' AND credential_id = ?`, userID, storedID); err != nil {
 			return err

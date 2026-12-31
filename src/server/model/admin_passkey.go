@@ -273,32 +273,16 @@ func (m *AdminPasskeyModel) CreateAdminPasskeyForRPID(adminID int64, name, rpID 
 	if _, err := EnsureWebAuthnUserHandle(m.getDB(), "admin", adminID, rpID); err != nil {
 		return nil, err
 	}
-	legacyID, err := PasskeyIDColumnIsInteger(m.getDB())
-	if err != nil {
-		return nil, err
-	}
 	storedID := uuid.NewString()
 	insertSQL := `INSERT INTO passkeys (
 		id,user_type,user_id,credential_id,name,public_key,sign_count,transports,aaguid,rp_id,credential_json
 	) VALUES (?,'admin',?,?,?,?,?,?,?,?,?)`
 	args := []interface{}{storedID, adminID, encodePasskeyBytes(credential.ID), name, encodePasskeyBytes(credential.PublicKey), credential.Authenticator.SignCount, transportJSON, encodePasskeyBytes(credential.Authenticator.AAGUID), rpID, string(credentialJSON)}
-	if legacyID {
-		insertSQL = `INSERT INTO passkeys (user_type,user_id,credential_id,name,public_key,sign_count,transports,aaguid,rp_id,credential_json) VALUES ('admin',?,?,?,?,?,?,?,?,?)`
-		args = []interface{}{adminID, encodePasskeyBytes(credential.ID), name, encodePasskeyBytes(credential.PublicKey), credential.Authenticator.SignCount, transportJSON, encodePasskeyBytes(credential.Authenticator.AAGUID), rpID, string(credentialJSON)}
-	}
-	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, insertSQL,
+	_, err = database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, insertSQL,
 		args...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to store admin passkey: %w", err)
-	}
-
-	if legacyID {
-		id, err := result.LastInsertId()
-		if err != nil {
-			return nil, fmt.Errorf("failed to load admin passkey id: %w", err)
-		}
-		storedID = fmt.Sprint(id)
 	}
 
 	row := database.QueryRowContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect, `
@@ -505,9 +489,6 @@ func AcknowledgeAdminPasskey(db *database.Store, adminID int64, acknowledgementI
 	if expires <= time.Now().UTC().Unix() {
 		err := database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE id=? AND user_type='admin' AND user_id=? AND state='pending_ack'`, passkeyID, adminID); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM passkey_public_ids WHERE passkey_id=?`, passkeyID); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type='admin' AND user_id=? AND set_id=? AND state='pending_ack'`, adminID, setID); err != nil {

@@ -136,10 +136,6 @@ func BeginUserTOTPSetup(db *database.Store, userID int64, secret string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutWrite)
 	defer cancel()
-	integerID, err := PasskeyIDColumnIsInteger(db)
-	if err != nil {
-		return err
-	}
 	return database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
 		var state string
 		lookupErr := tx.QueryRowContext(ctx, `SELECT state FROM totp_secrets WHERE user_type = 'user' AND user_id = ?`, userID).Scan(&state)
@@ -149,7 +145,7 @@ func BeginUserTOTPSetup(db *database.Store, userID int64, secret string) error {
 		if state == "active" {
 			return errors.New("two-factor authentication is already enabled")
 		}
-		if err := cancelPendingUserPasskeyTx(ctx, tx, userID, integerID); err != nil {
+		if err := cancelPendingUserPasskeyTx(ctx, tx, userID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type = 'user' AND user_id = ? AND state = 'pending_ack'`, userID); err != nil {
@@ -188,16 +184,12 @@ func CancelPendingUserTOTP(db *database.Store, userID int64) error {
 func CancelPendingUserPasskey(db *database.Store, userID int64) error {
 	ctx, cancel := context.WithTimeout(context.Background(), database.TimeoutWrite)
 	defer cancel()
-	integerID, err := PasskeyIDColumnIsInteger(db)
-	if err != nil {
-		return err
-	}
 	return database.WithTransaction(ctx, db, func(tx *sql.Tx) error {
-		return cancelPendingUserPasskeyTx(ctx, tx, userID, integerID)
+		return cancelPendingUserPasskeyTx(ctx, tx, userID)
 	})
 }
 
-func cancelPendingUserPasskeyTx(ctx context.Context, tx *sql.Tx, userID int64, integerID bool) error {
+func cancelPendingUserPasskeyTx(ctx context.Context, tx *sql.Tx, userID int64) error {
 	var storedID, setID string
 	err := tx.QueryRowContext(ctx, `SELECT credential_id, set_id FROM recovery_acknowledgements WHERE user_type = 'user' AND user_id = ? AND credential_kind = 'passkey' AND used_at IS NULL ORDER BY expires_at DESC LIMIT 1`, userID).Scan(&storedID, &setID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -206,14 +198,7 @@ func cancelPendingUserPasskeyTx(ctx context.Context, tx *sql.Tx, userID int64, i
 	if err != nil {
 		return err
 	}
-	idValue, err := storedPasskeyIDValue(integerID, storedID)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE id = ? AND user_type = 'user' AND user_id = ?`, idValue, userID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM passkey_public_ids WHERE passkey_id = ?`, storedID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM passkeys WHERE id = ? AND user_type = 'user' AND user_id = ?`, storedID, userID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM recovery_keys WHERE user_type = 'user' AND user_id = ? AND set_id = ? AND state = 'pending_ack'`, userID, setID); err != nil {

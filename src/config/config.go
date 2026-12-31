@@ -151,8 +151,9 @@ type AppConfig = ServerConfig
 
 // ServerSettings represents the server-specific section of server.yml.
 type ServerSettings struct {
-	Output TerminalOutputConfig `yaml:"output"`
-	Update UpdateConfig         `yaml:"update"`
+	TemplateVersion string               `yaml:"template_version"`
+	Output          TerminalOutputConfig `yaml:"output"`
+	Update          UpdateConfig         `yaml:"update"`
 	// Port: random 64xxx on first run, then persisted
 	// int or string (for dual port "8090,8443")
 	Port interface{} `yaml:"port"`
@@ -754,10 +755,56 @@ type LetsEncryptConfig struct {
 	// Use staging server for testing
 	Staging bool `yaml:"staging"`
 	// DNSProvider is the lego provider name used for the dns-01 challenge, e.g. cloudflare
-	DNSProvider string `yaml:"dns_provider"`
+	DNSProvider string `yaml:"-"`
 	// DNSCredentials is one flat map of the provider's lego environment variable names to values;
 	// values are stored as enc:v1: AES-256-GCM ciphertext (AI.md requirements)
-	DNSCredentials map[string]string `yaml:"dns_credentials"`
+	DNSCredentials map[string]string `yaml:"-"`
+}
+
+func (cfg *LetsEncryptConfig) UnmarshalYAML(node *yaml.Node) error {
+	var stored struct {
+		Enabled   bool     `yaml:"enabled"`
+		Email     string   `yaml:"email"`
+		Domains   []string `yaml:"domains"`
+		Challenge string   `yaml:"challenge"`
+		Staging   bool     `yaml:"staging"`
+		DNS       struct {
+			Provider    string            `yaml:"provider"`
+			Credentials map[string]string `yaml:"credentials"`
+		} `yaml:"dns"`
+	}
+	if err := node.Decode(&stored); err != nil {
+		return err
+	}
+	cfg.Enabled = stored.Enabled
+	cfg.Email = stored.Email
+	cfg.Domains = stored.Domains
+	cfg.Challenge = stored.Challenge
+	cfg.Staging = stored.Staging
+	cfg.DNSProvider = stored.DNS.Provider
+	cfg.DNSCredentials = stored.DNS.Credentials
+	return nil
+}
+
+func (cfg LetsEncryptConfig) MarshalYAML() (any, error) {
+	return struct {
+		Enabled   bool     `yaml:"enabled"`
+		Email     string   `yaml:"email"`
+		Domains   []string `yaml:"domains"`
+		Challenge string   `yaml:"challenge"`
+		Staging   bool     `yaml:"staging"`
+		DNS       struct {
+			Provider    string            `yaml:"provider"`
+			Credentials map[string]string `yaml:"credentials"`
+		} `yaml:"dns"`
+	}{
+		Enabled: cfg.Enabled, Email: cfg.Email, Domains: cfg.Domains,
+		Challenge: cfg.Challenge, Staging: cfg.Staging,
+		DNS: struct {
+			Provider    string            `yaml:"provider"`
+			Credentials map[string]string `yaml:"credentials"`
+		}{Provider: cfg.DNSProvider, Credentials: cfg.DNSCredentials},
+	}, nil
 }
 
 // DatabaseConfig represents database configuration per AI.md requirements
@@ -1528,10 +1575,11 @@ func DefaultAppConfig() *AppConfig {
 			LocationSearchEnabled: true,
 		},
 		Server: ServerSettings{
-			Output:       TerminalOutputConfig{Color: "auto"},
-			URLDetection: DefaultURLDetectionConfig(),
-			Update:       UpdateConfig{Branch: "stable", CLIVersions: map[string]UpdateVersion{}, AgentVersions: map[string]UpdateVersion{}},
-			CLI:          CLIConfig{BinaryDownload: CLIBinaryDownloadConfig{Dir: "{data_dir}/cli"}},
+			TemplateVersion: "202612310719",
+			Output:          TerminalOutputConfig{Color: "auto"},
+			URLDetection:    DefaultURLDetectionConfig(),
+			Update:          UpdateConfig{Branch: "stable", CLIVersions: map[string]UpdateVersion{}, AgentVersions: map[string]UpdateVersion{}},
+			CLI:             CLIConfig{BinaryDownload: CLIBinaryDownloadConfig{Dir: "{data_dir}/cli"}},
 			// Random 64xxx on first run
 			Port: randomPort(),
 			FQDN: hostname,
@@ -1696,14 +1744,6 @@ func loadConfig(strict bool) (*AppConfig, error) {
 			configExists = true
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return cfg, fmt.Errorf("inspect configuration file %s: %w", configPath, err)
-		}
-	}
-	if configExists {
-		if err := migrateConfigAreas(configPath); err != nil {
-			if errors.Is(err, errUnsafeSecretMigration) {
-				return cfg, fmt.Errorf("configuration contains credentials that could not be moved to secrets.yml: %w", err)
-			}
-			fmt.Fprintf(os.Stderr, "Warning: could not migrate legacy config areas from %s: %v\n", configPath, err)
 		}
 	}
 	if !configExists {
@@ -2004,17 +2044,6 @@ func findConfigFile() string {
 	standardPath := getConfigPath()
 	if _, err := os.Stat(standardPath); err == nil {
 		return standardPath
-	}
-
-	// Priority 3: Check for server.yaml (migrate to server.yml per AI.md requirements)
-	yamlPath := filepath.Join(filepath.Dir(standardPath), "server.yaml")
-	if _, err := os.Stat(yamlPath); err == nil {
-		// Auto-migrate from .yaml to .yml
-
-		if err := os.Rename(yamlPath, standardPath); err == nil {
-			return standardPath
-		}
-		return yamlPath
 	}
 
 	return ""

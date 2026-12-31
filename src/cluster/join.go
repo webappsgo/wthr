@@ -376,7 +376,7 @@ func buildJoinBootstrap(ctx context.Context, db *database.Store, token string) (
 		"username": cfg.Server.Database.Username,
 		"sslmode":  cfg.Server.Database.SSLMode,
 	}
-	databaseURL, _, err := config.ReadSetting("server.database.url")
+	databaseURL, _, err := config.ReadSetting("db.url")
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +386,7 @@ func buildJoinBootstrap(ctx context.Context, db *database.Store, token string) (
 			return nil, err
 		}
 		bootstrap.Database["url_encrypted"] = encoded
-	} else if password, _, err := config.ReadSetting("server.database.password"); err != nil {
+	} else if password, _, err := config.ReadSetting("db.password"); err != nil {
 		return nil, err
 	} else if text := settingText(password); text != "" {
 		encoded, err := encryptJoinPayload([]byte(text), token)
@@ -477,8 +477,8 @@ func buildJoinBootstrap(ctx context.Context, db *database.Store, token string) (
 		return nil, err
 	}
 	for field, name := range fileNames {
-		if strings.HasPrefix(field, "server.database.") {
-			bootstrap.Database[strings.TrimPrefix(field, "server.database.")] = name
+		if strings.HasPrefix(field, "db.") {
+			bootstrap.Database[strings.TrimPrefix(field, "db.")] = name
 		}
 		if strings.HasPrefix(field, "server.cache.") {
 			bootstrap.Cache[strings.TrimPrefix(field, "server.cache.")] = name
@@ -499,7 +499,7 @@ func buildJoinBootstrap(ctx context.Context, db *database.Store, token string) (
 func readConnectionTLSFiles() (joinFiles, map[string]string, error) {
 	files := make(joinFiles)
 	fileNames := make(map[string]string)
-	for _, field := range []string{"server.database.ssl_ca", "server.database.ssl_cert", "server.database.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
+	for _, field := range []string{"db.ssl_ca", "db.ssl_cert", "db.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
 		value, exists, err := config.ReadSetting(field)
 		if err != nil {
 			return nil, nil, err
@@ -753,7 +753,7 @@ func LeaveCluster(ctx context.Context, db *database.Store, dataDir, configDir, n
 		return errors.New("this node is not connected to a cluster database")
 	}
 	tlsFiles := make(map[string]struct{})
-	for _, key := range []string{"server.database.ssl_ca", "server.database.ssl_cert", "server.database.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
+	for _, key := range []string{"db.ssl_ca", "db.ssl_cert", "db.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
 		value, _, err := config.ReadSetting(key)
 		if err != nil {
 			return err
@@ -789,7 +789,7 @@ func LeaveCluster(ctx context.Context, db *database.Store, dataDir, configDir, n
 		return fmt.Errorf("record cluster removal: %w", err)
 	}
 	secret.SetDefault(nil)
-	for _, key := range []string{"server.database.url", "server.database.password", "server.database.driver", "server.database.host", "server.database.port", "server.database.name", "server.database.username", "server.database.sslmode", "server.database.ssl_ca", "server.database.ssl_cert", "server.database.ssl_key", "server.cache.url", "server.cache.password", "server.cache.host", "server.cache.port", "server.cache.username", "server.cache.db", "server.cache.tls", "server.cache.tls_skip_verify", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
+	for _, key := range []string{"db.url", "db.password", "db.driver", "db.host", "db.port", "db.name", "db.username", "db.sslmode", "db.ssl_ca", "db.ssl_cert", "db.ssl_key", "server.cache.url", "server.cache.password", "server.cache.host", "server.cache.port", "server.cache.username", "server.cache.db", "server.cache.tls", "server.cache.tls_skip_verify", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
 		if err := config.DeleteSyncedSetting(key); err != nil {
 			return fmt.Errorf("remove cluster setting %s: %w", key, err)
 		}
@@ -799,7 +799,7 @@ func LeaveCluster(ctx context.Context, db *database.Store, dataDir, configDir, n
 			return fmt.Errorf("remove cluster secret %s: %w", key, err)
 		}
 	}
-	if err := config.WriteSetting("server.database.driver", "sqlite"); err != nil {
+	if err := config.WriteSetting("db.driver", "sqlite"); err != nil {
 		return err
 	}
 	if err := config.WriteSetting("server.cache.type", "memory"); err != nil {
@@ -865,7 +865,7 @@ func CleanupRemovedNodeLocal(configDir, logDir, nodeID string) error {
 		cleanupErrors = append(cleanupErrors, fmt.Errorf("remove cluster encryption key: %w", err))
 	}
 	tlsFiles := make(map[string]struct{})
-	for _, key := range []string{"server.database.ssl_ca", "server.database.ssl_cert", "server.database.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
+	for _, key := range []string{"db.ssl_ca", "db.ssl_cert", "db.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
 		value, _, err := config.ReadSetting(key)
 		if err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("read connection TLS setting %s: %w", key, err))
@@ -876,7 +876,7 @@ func CleanupRemovedNodeLocal(configDir, logDir, nodeID string) error {
 		}
 	}
 	for _, key := range []string{
-		"server.database.url", "server.database.password", "server.database.driver", "server.database.host", "server.database.port", "server.database.name", "server.database.username", "server.database.sslmode", "server.database.ssl_ca", "server.database.ssl_cert", "server.database.ssl_key",
+		"db.url", "db.password", "db.driver", "db.host", "db.port", "db.name", "db.username", "db.sslmode", "db.ssl_ca", "db.ssl_cert", "db.ssl_key",
 		"server.cache.url", "server.cache.password", "server.cache.type", "server.cache.host", "server.cache.port", "server.cache.username", "server.cache.db", "server.cache.tls", "server.cache.tls_skip_verify", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key",
 		"server.security.encryption_key", "server.security.encryption_key_version",
 	} {
@@ -884,7 +884,7 @@ func CleanupRemovedNodeLocal(configDir, logDir, nodeID string) error {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("remove cluster setting %s: %w", key, err))
 		}
 	}
-	if err := config.WriteSetting("server.database.driver", "sqlite"); err != nil {
+	if err := config.WriteSetting("db.driver", "sqlite"); err != nil {
 		cleanupErrors = append(cleanupErrors, fmt.Errorf("switch removed node to SQLite: %w", err))
 	}
 	if err := config.WriteSetting("server.cache.type", "memory"); err != nil {
@@ -1395,7 +1395,7 @@ func installJoinBootstrap(configDir, logDir string, bootstrap JoinBootstrap, tok
 	replaced := make(map[string]struct{})
 	for _, key := range []string{"driver", "host", "port", "name", "username", "sslmode"} {
 		if value, ok := bootstrap.Database[key]; ok {
-			if err := config.WriteSetting("server.database."+key, value); err != nil {
+			if err := config.WriteSetting("db."+key, value); err != nil {
 				return err
 			}
 		}
@@ -1405,19 +1405,19 @@ func installJoinBootstrap(configDir, logDir string, bootstrap JoinBootstrap, tok
 		if err != nil {
 			return err
 		}
-		if err := config.WriteSetting("server.database.url", string(plain)); err != nil {
+		if err := config.WriteSetting("db.url", string(plain)); err != nil {
 			return err
 		}
-		replaced["server.database.url"] = struct{}{}
+		replaced["db.url"] = struct{}{}
 	} else if encoded := stringValue(bootstrap.Database["password_encrypted"]); encoded != "" {
 		plain, err := decryptJoinPayload(encoded, token)
 		if err != nil {
 			return err
 		}
-		if err := config.WriteSecretValue("server.database.password", string(plain)); err != nil {
+		if err := config.WriteSecretValue("db.password", string(plain)); err != nil {
 			return err
 		}
-		replaced["server.database.password"] = struct{}{}
+		replaced["db.password"] = struct{}{}
 	}
 	for _, key := range []string{"type", "host", "port", "db", "username", "tls", "tls_skip_verify"} {
 		if value, ok := bootstrap.Cache[key]; ok {
@@ -1506,7 +1506,7 @@ func installJoinBootstrap(configDir, logDir string, bootstrap JoinBootstrap, tok
 		}
 		for key, value := range bootstrap.Database {
 			if strings.HasSuffix(key, "ssl_ca") || strings.HasSuffix(key, "ssl_cert") || strings.HasSuffix(key, "ssl_key") {
-				if err := config.WriteSetting("server.database."+key, value); err != nil {
+				if err := config.WriteSetting("db."+key, value); err != nil {
 					return err
 				}
 			}

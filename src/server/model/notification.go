@@ -18,14 +18,7 @@ import (
 const noNotificationLimit = -1
 
 func notificationIDColumn(store *database.Store, table string) (string, bool, error) {
-	usesPublicID, err := database.NotificationUsesPublicID(store, table)
-	if err != nil {
-		return "", false, err
-	}
-	if usesPublicID {
-		return "public_id", true, nil
-	}
-	return "id", false, nil
+	return "id", true, nil
 }
 
 // countUnexpiredRows counts rows of a single-column result set holding a stored
@@ -244,18 +237,18 @@ func (m *UserNotificationModel) CreateUserNotification(userID int, notifType Not
 func (m *UserNotificationModel) GetByID(id string) (*Notification, error) {
 	notif := &Notification{}
 	store := m.getDB()
-	idColumn, usesPublicID, err := notificationIDColumn(store, "user_notifications")
+	idColumn, _, err := notificationIDColumn(store, "user_notifications")
 	if err != nil {
 		return nil, err
 	}
-	primaryID, legacyID := database.NotificationStorageIDs(id, usesPublicID)
+	primaryID := id
 	var actionJSON sql.NullString
 	var storedCreatedAt, storedExpiresAt interface{}
 
 	err = database.QueryRowContext(context.Background(), store, database.TimeoutSimpleSelect, `
 		SELECT `+idColumn+`, user_id, type, display, title, message, action_json, read, dismissed, created_at, expires_at
-		FROM user_notifications WHERE `+idColumn+` IN (?, ?)
-	`, primaryID, legacyID).Scan(&notif.ID, &notif.UserID, &notif.Type, &notif.Display, &notif.Title,
+		FROM user_notifications WHERE `+idColumn+` = ?
+	`, primaryID).Scan(&notif.ID, &notif.UserID, &notif.Type, &notif.Display, &notif.Title,
 		&notif.Message, &actionJSON, &notif.Read, &notif.Dismissed, &storedCreatedAt, &storedExpiresAt)
 
 	if err == sql.ErrNoRows {
@@ -264,7 +257,6 @@ func (m *UserNotificationModel) GetByID(id string) (*Notification, error) {
 	if err != nil {
 		return nil, err
 	}
-	notif.ID = database.CanonicalNotificationID(notif.ID)
 
 	// Decode action if present
 	if actionJSON.Valid && actionJSON.String != "" {
@@ -361,12 +353,12 @@ func (m *UserNotificationModel) GetUnreadCount(userID int) (int, error) {
 // MarkAsRead marks a notification as read
 func (m *UserNotificationModel) MarkAsRead(id string, userID int) error {
 	store := m.getDB()
-	idColumn, usesPublicID, err := notificationIDColumn(store, "user_notifications")
+	idColumn, _, err := notificationIDColumn(store, "user_notifications")
 	if err != nil {
 		return err
 	}
-	primaryID, legacyID := database.NotificationStorageIDs(id, usesPublicID)
-	result, err := database.ExecContext(context.Background(), store, database.TimeoutWrite, "UPDATE user_notifications SET read = 1 WHERE "+idColumn+" IN (?, ?) AND user_id = ?", primaryID, legacyID, userID)
+	primaryID := id
+	result, err := database.ExecContext(context.Background(), store, database.TimeoutWrite, "UPDATE user_notifications SET read = 1 WHERE "+idColumn+" = ? AND user_id = ?", primaryID, userID)
 	if err != nil {
 		return err
 	}
@@ -392,12 +384,12 @@ func (m *UserNotificationModel) MarkAllAsRead(userID int) error {
 // Dismiss dismisses a notification
 func (m *UserNotificationModel) Dismiss(id string, userID int) error {
 	store := m.getDB()
-	idColumn, usesPublicID, err := notificationIDColumn(store, "user_notifications")
+	idColumn, _, err := notificationIDColumn(store, "user_notifications")
 	if err != nil {
 		return err
 	}
-	primaryID, legacyID := database.NotificationStorageIDs(id, usesPublicID)
-	result, err := database.ExecContext(context.Background(), store, database.TimeoutWrite, "UPDATE user_notifications SET dismissed = 1 WHERE "+idColumn+" IN (?, ?) AND user_id = ?", primaryID, legacyID, userID)
+	primaryID := id
+	result, err := database.ExecContext(context.Background(), store, database.TimeoutWrite, "UPDATE user_notifications SET dismissed = 1 WHERE "+idColumn+" = ? AND user_id = ?", primaryID, userID)
 	if err != nil {
 		return err
 	}
@@ -417,12 +409,12 @@ func (m *UserNotificationModel) Dismiss(id string, userID int) error {
 // DeleteUserNotification deletes a notification
 func (m *UserNotificationModel) DeleteUserNotification(id string, userID int) error {
 	store := m.getDB()
-	idColumn, usesPublicID, err := notificationIDColumn(store, "user_notifications")
+	idColumn, _, err := notificationIDColumn(store, "user_notifications")
 	if err != nil {
 		return err
 	}
-	primaryID, legacyID := database.NotificationStorageIDs(id, usesPublicID)
-	result, err := database.ExecContext(context.Background(), store, database.TimeoutWrite, "DELETE FROM user_notifications WHERE "+idColumn+" IN (?, ?) AND user_id = ?", primaryID, legacyID, userID)
+	primaryID := id
+	result, err := database.ExecContext(context.Background(), store, database.TimeoutWrite, "DELETE FROM user_notifications WHERE "+idColumn+" = ? AND user_id = ?", primaryID, userID)
 	if err != nil {
 		return err
 	}
@@ -543,7 +535,6 @@ func (m *UserNotificationModel) scanUnexpiredNotifications(rows *sql.Rows, now t
 		if err != nil {
 			return nil, err
 		}
-		notif.ID = database.CanonicalNotificationID(notif.ID)
 
 		expiresAt, ok := parseStoredTimestamp(storedExpiresAt)
 		if !ok || !expiresAt.After(now) {
@@ -645,18 +636,18 @@ func (m *AdminNotificationModel) CreateAdminNotification(adminID int, notifType 
 func (m *AdminNotificationModel) GetByID(id string) (*Notification, error) {
 	notif := &Notification{}
 	store := m.getDB()
-	idColumn, usesPublicID, err := notificationIDColumn(store, "admin_notifications")
+	idColumn, _, err := notificationIDColumn(store, "admin_notifications")
 	if err != nil {
 		return nil, err
 	}
-	primaryID, legacyID := database.NotificationStorageIDs(id, usesPublicID)
+	primaryID := id
 	var actionJSON sql.NullString
 	var storedCreatedAt, storedExpiresAt interface{}
 
 	err = database.QueryRowContext(context.Background(), store, database.TimeoutSimpleSelect, `
 		SELECT `+idColumn+`, admin_id, type, display, title, message, action_json, read, dismissed, created_at, expires_at
-		FROM admin_notifications WHERE `+idColumn+` IN (?, ?)
-	`, primaryID, legacyID).Scan(&notif.ID, &notif.AdminID, &notif.Type, &notif.Display, &notif.Title,
+		FROM admin_notifications WHERE `+idColumn+` = ?
+	`, primaryID).Scan(&notif.ID, &notif.AdminID, &notif.Type, &notif.Display, &notif.Title,
 		&notif.Message, &actionJSON, &notif.Read, &notif.Dismissed, &storedCreatedAt, &storedExpiresAt)
 
 	if err == sql.ErrNoRows {
@@ -665,7 +656,6 @@ func (m *AdminNotificationModel) GetByID(id string) (*Notification, error) {
 	if err != nil {
 		return nil, err
 	}
-	notif.ID = database.CanonicalNotificationID(notif.ID)
 
 	// Decode action if present
 	if actionJSON.Valid && actionJSON.String != "" {
@@ -757,12 +747,12 @@ func (m *AdminNotificationModel) GetUnreadCount(adminID int) (int, error) {
 // MarkAsRead marks a notification as read
 func (m *AdminNotificationModel) MarkAsRead(id string, adminID int) error {
 	store := m.getDB()
-	idColumn, usesPublicID, err := notificationIDColumn(store, "admin_notifications")
+	idColumn, _, err := notificationIDColumn(store, "admin_notifications")
 	if err != nil {
 		return err
 	}
-	primaryID, legacyID := database.NotificationStorageIDs(id, usesPublicID)
-	result, err := database.ExecContext(context.Background(), store, database.TimeoutWrite, "UPDATE admin_notifications SET read = 1 WHERE "+idColumn+" IN (?, ?) AND admin_id = ?", primaryID, legacyID, adminID)
+	primaryID := id
+	result, err := database.ExecContext(context.Background(), store, database.TimeoutWrite, "UPDATE admin_notifications SET read = 1 WHERE "+idColumn+" = ? AND admin_id = ?", primaryID, adminID)
 	if err != nil {
 		return err
 	}
@@ -788,12 +778,12 @@ func (m *AdminNotificationModel) MarkAllAsRead(adminID int) error {
 // Dismiss dismisses a notification
 func (m *AdminNotificationModel) Dismiss(id string, adminID int) error {
 	store := m.getDB()
-	idColumn, usesPublicID, err := notificationIDColumn(store, "admin_notifications")
+	idColumn, _, err := notificationIDColumn(store, "admin_notifications")
 	if err != nil {
 		return err
 	}
-	primaryID, legacyID := database.NotificationStorageIDs(id, usesPublicID)
-	result, err := database.ExecContext(context.Background(), store, database.TimeoutWrite, "UPDATE admin_notifications SET dismissed = 1 WHERE "+idColumn+" IN (?, ?) AND admin_id = ?", primaryID, legacyID, adminID)
+	primaryID := id
+	result, err := database.ExecContext(context.Background(), store, database.TimeoutWrite, "UPDATE admin_notifications SET dismissed = 1 WHERE "+idColumn+" = ? AND admin_id = ?", primaryID, adminID)
 	if err != nil {
 		return err
 	}
@@ -813,12 +803,12 @@ func (m *AdminNotificationModel) Dismiss(id string, adminID int) error {
 // DeleteUserNotification deletes a notification
 func (m *AdminNotificationModel) DeleteAdminNotification(id string, adminID int) error {
 	store := m.getDB()
-	idColumn, usesPublicID, err := notificationIDColumn(store, "admin_notifications")
+	idColumn, _, err := notificationIDColumn(store, "admin_notifications")
 	if err != nil {
 		return err
 	}
-	primaryID, legacyID := database.NotificationStorageIDs(id, usesPublicID)
-	result, err := database.ExecContext(context.Background(), store, database.TimeoutWrite, "DELETE FROM admin_notifications WHERE "+idColumn+" IN (?, ?) AND admin_id = ?", primaryID, legacyID, adminID)
+	primaryID := id
+	result, err := database.ExecContext(context.Background(), store, database.TimeoutWrite, "DELETE FROM admin_notifications WHERE "+idColumn+" = ? AND admin_id = ?", primaryID, adminID)
 	if err != nil {
 		return err
 	}
@@ -918,7 +908,6 @@ func (m *AdminNotificationModel) scanUnexpiredNotifications(rows *sql.Rows, now 
 		if err != nil {
 			return nil, err
 		}
-		notif.ID = database.CanonicalNotificationID(notif.ID)
 
 		expiresAt, ok := parseStoredTimestamp(storedExpiresAt)
 		if !ok || !expiresAt.After(now) {

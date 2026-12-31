@@ -295,34 +295,23 @@ func TestFindConfigFile(t *testing.T) {
 		}
 	})
 
-	t.Run("migrates server.yaml to server.yml via standard path", func(t *testing.T) {
-		if os.Geteuid() == 0 {
-			t.Skip("running as root: standard path is /etc/webappsgo/wthr, skipping to avoid host side effects")
-		}
-
+	t.Run("does not migrate server.yaml", func(t *testing.T) {
 		dir := t.TempDir()
-		stdDir := filepath.Join(dir, ".config", "webappsgo", "wthr")
-		if err := os.MkdirAll(stdDir, 0755); err != nil {
-			t.Fatalf("setup failed: %v", err)
+		legacyPath := filepath.Join(dir, "server.yaml")
+		if err := os.WriteFile(legacyPath, []byte("server:\n  fqdn: legacy.example.com\n"), 0o600); err != nil {
+			t.Fatalf("write old config: %v", err)
 		}
-		yamlPath := filepath.Join(stdDir, "server.yaml")
-		if err := os.WriteFile(yamlPath, []byte("server:\n  fqdn: legacy.example.com\n"), 0644); err != nil {
-			t.Fatalf("failed to write legacy config: %v", err)
-		}
+		t.Setenv("CONFIG_DIR", dir)
 
-		t.Setenv("HOME", dir)
-		t.Setenv("CONFIG_DIR", "")
-
-		got := findConfigFile()
-		want := filepath.Join(stdDir, "server.yml")
-		if got != want {
-			t.Errorf("findConfigFile() = %q, want %q (migrated)", got, want)
+		want := filepath.Join(dir, "server.yml")
+		if got := findConfigFile(); got != want {
+			t.Fatalf("findConfigFile() = %q, want canonical path %q", got, want)
 		}
-		if _, err := os.Stat(want); err != nil {
-			t.Errorf("expected server.yml to exist after migration: %v", err)
+		if _, err := os.Stat(legacyPath); err != nil {
+			t.Fatalf("old config was changed or removed: %v", err)
 		}
-		if _, err := os.Stat(yamlPath); !os.IsNotExist(err) {
-			t.Errorf("expected server.yaml to be removed after migration, stat err = %v", err)
+		if _, err := os.Stat(want); !os.IsNotExist(err) {
+			t.Fatalf("canonical config unexpectedly exists, stat error = %v", err)
 		}
 	})
 }

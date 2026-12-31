@@ -829,13 +829,6 @@ func buildPublicHealthResponse(db *database.Store, startTime time.Time, r *http.
 	if config.SecretsFileUnreadable() {
 		response.DegradedReasons = append(response.DegradedReasons, "secrets_unreadable")
 	}
-	if config.LegacyConfigAliasConflict() {
-		response.DegradedReasons = append(response.DegradedReasons, "config_conflict")
-	}
-	if config.LegacyConfigMigrationFailed() {
-		response.DegradedReasons = append(response.DegradedReasons, "config_migration_failed")
-	}
-
 	if !cluster.Enabled {
 		response.Checks.Cluster = ""
 	} else {

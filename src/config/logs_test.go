@@ -63,7 +63,7 @@ func TestAuditCompressionOverridePreservesUnsetAndExplicitFalse(t *testing.T) {
 
 func TestAuditLogConfigLoadsCanonicalFileAndGroupKeys(t *testing.T) {
 	cfg := DefaultAppConfig()
-	if err := yaml.Unmarshal([]byte("log:\n  audit:\n    file: security-audit.jsonl\n    group: auditors\n"), cfg); err != nil {
+	if err := yaml.Unmarshal([]byte("log:\n  audit:\n    filename: security-audit.jsonl\n    group: auditors\n"), cfg); err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Server.Logs.Audit.Filename != "security-audit.jsonl" || cfg.Server.Logs.Audit.Group != "auditors" {

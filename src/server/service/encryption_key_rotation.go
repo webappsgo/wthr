@@ -311,7 +311,7 @@ func (r *EncryptionKeyRotator) PendingRows() (int, error) {
 }
 
 // reencrypt returns sealed re-encrypted from oldKey to newKey, and changed=false when it already
-// opens under newKey or opens under neither (a legacy plaintext value is left for its own migration).
+// opens under newKey or cannot be decrypted with either key.
 func reencrypt(oldKey, newKey, sealed string) (result string, changed bool, err error) {
 	if openUnder(newKey, sealed) {
 		return sealed, false, nil
@@ -495,7 +495,7 @@ func rebaseDNSCredentials(oldKey, newKey string) error {
 	}
 	values := make(map[string]string, len(cfg.Server.SSL.LetsEncrypt.DNSCredentials))
 	for name, value := range cfg.Server.SSL.LetsEncrypt.DNSCredentials {
-		values["server.ssl.letsencrypt.dns_credentials."+name] = value
+		values["ssl.letsencrypt.dns.credentials."+name] = value
 	}
 	return config.WriteSecretValues(values)
 }

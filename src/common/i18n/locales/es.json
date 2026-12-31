@@ -5824,8 +5824,6 @@
   "health.check_kind.blocklist": "🛡️ Lista de bloqueo: {id}",
   "health.check_kind.data": "📄 Datos: {id}",
   "health.check_kind.geoip": "🌍 GeoIP {id}",
-  "health.degraded_reasons.config_conflict": "Configuración heredada en conflicto",
-  "health.degraded_reasons.config_migration_failed": "Falló la migración de credenciales heredadas",
   "health.degraded_reasons.secrets_unreadable": "Archivo de secretos",
   "health.degraded_reasons.server_token_invalid": "Token del operador",
   "health.degraded_reasons_title": "Motivos de degradación",

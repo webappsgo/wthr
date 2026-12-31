@@ -26,11 +26,8 @@ func DecryptAtRest(base64Key, encoded string) (string, error) {
 	return cryptoutil.DecryptAtRest(base64Key, encoded)
 }
 
-// IsEncryptedAtRest reports whether a stored value looks like output from
-// EncryptAtRest (base64, decodes to at least a GCM nonce + tag) rather than
-// legacy plaintext. Used by the one-time migration path to tell already
-// re-encrypted secrets apart from pre-existing plaintext ones without a
-// separate format-version marker column.
+// IsEncryptedAtRest reports whether a stored value opens with the configured
+// encryption key.
 func IsEncryptedAtRest(base64Key, value string) bool {
 	if value == "" {
 		return false

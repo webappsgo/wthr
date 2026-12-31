@@ -146,6 +146,16 @@ type infrastructureAlertMailer interface {
 	SendEmail(to, subject, body string) error
 }
 
+type auditEventLogger interface {
+	Audit(userID, action, resource, oldValue, newValue, ip, userAgent string, success bool, errorMsg string) error
+}
+
+func writeAuditEvent(logger auditEventLogger, userID, action, resource, oldValue, newValue, ip, userAgent string, success bool, errorMsg string) {
+	if err := logger.Audit(userID, action, resource, oldValue, newValue, ip, userAgent, success, errorMsg); err != nil {
+		log.Printf("WARN: failed to write audit event %q: %v", action, err)
+	}
+}
+
 // sendInfrastructureAlert emails all active Server Admins using the named
 // editable email template. It is a no-op when SMTP email notifications are off.
 func sendInfrastructureAlert(smtp infrastructureAlertMailer, usersStore *database.Store, templateName string, values map[string]any) error {
@@ -1120,10 +1130,6 @@ func runServerWithHooks(hooks serverRunHooks) {
 		log.Printf("Failed to repair app directory permissions: %v", err)
 		hooks.exitProcess(2)
 	}
-	if err := config.MigrateBrandingAssets(dirPaths.Config, dirPaths.Data); err != nil {
-		log.Printf("Failed to migrate branding assets to the data directory: %v", err)
-		hooks.exitProcess(78)
-	}
 	cluster.SetJoinClientVersion(Version)
 
 	// AI.md requirements step 8e reads only listener and daemon settings from the
@@ -1256,7 +1262,9 @@ func runServerWithHooks(hooks serverRunHooks) {
 		}
 	}()
 	config.SetSecretGeneratedAuditHook(func(key string) {
-		appLogger.Audit("system", "config.secret_generated", "configuration", "", key, "", "", true, "")
+		if err := appLogger.Audit("system", "config.secret_generated", "configuration", "", key, "", "", true, ""); err != nil {
+			log.Printf("WARN: failed to write secret-generation audit event: %v", err)
+		}
 	})
 	if !config.SecretsFileUnreadable() {
 		if err := config.EnsureMetricsTokens(cfg); err != nil {
@@ -1319,6 +1327,10 @@ func runServerWithHooks(hooks serverRunHooks) {
 		appLogger.Error("Failed to initialize dual database system: %v", err)
 		hooks.exitProcess(3)
 	}
+	if err := writeTemplateVersion(dualDB.GetServerStore()); err != nil {
+		appLogger.Error("Failed to record application template version: %v", err)
+		hooks.exitProcess(3)
+	}
 	if cfg.Server.Database.Sync.Enabled {
 		if dualDB.GetServerStore().IsSQLite() || dualDB.GetServerStore().Dialect() == "libsql" {
 			appLogger.Error("Mixed Mode replication requires a shared remote primary database")
@@ -1354,11 +1366,6 @@ func runServerWithHooks(hooks serverRunHooks) {
 		appLogger.Error("Failed to load learned proxy origins: %v", err)
 		hooks.exitProcess(3)
 	}
-	if err := (&model.SettingsModel{Store: dualDB.GetServerStore()}).MigrateLegacyDatabaseSettings(); err != nil {
-		appLogger.Error("Failed to migrate legacy settings into YAML config files: %v", err)
-		hooks.exitProcess(3)
-	}
-
 	// AI.md requirements "Cryptographic Keys": installation_secret, cookie_signing_key and csrf_token_secret
 	// are generated on first start, before the setup token is shown
 	secretStore := secret.NewStore(dualDB.GetServerStore())
@@ -1376,7 +1383,9 @@ func runServerWithHooks(hooks serverRunHooks) {
 		if recovered {
 			detail += "; recovered=true"
 		}
-		appLogger.Audit(intent.Actor, event, intent.Name, "", detail, intent.Source, "", true, "")
+		if err := appLogger.Audit(intent.Actor, event, intent.Name, "", detail, intent.Source, "", true, ""); err != nil {
+			log.Printf("WARN: failed to write secret-rotation audit event: %v", err)
+		}
 		return nil
 	})
 	pgpManager := service.NewPGPKeyManager(dualDB.GetServerStore(), filepath.Join(dirPaths.Config, "security"))
@@ -2377,7 +2386,9 @@ func runServerWithHooks(hooks serverRunHooks) {
 			}
 			status := dualDB.RecoveryStatus()
 			if status.Exhausted && selfHealingExhaustionReported.CompareAndSwap(false, true) {
-				appLogger.Audit("system", "server.self_healing_exhausted", "database", "reason=database_connection", fmt.Sprintf("attempts=%d", status.Attempts), "", "", false, "")
+				if err := appLogger.Audit("system", "server.self_healing_exhausted", "database", "reason=database_connection", fmt.Sprintf("attempts=%d", status.Attempts), "", "", false, ""); err != nil {
+					log.Printf("WARN: failed to write self-healing audit event: %v", err)
+				}
 				recipient := strings.TrimSpace(cfg.Server.Contact.Admin.Email)
 				if recipient == "" {
 					appLogger.Error("Self-healing exhausted; no operator contact is configured")
@@ -2535,7 +2546,9 @@ func runServerWithHooks(hooks serverRunHooks) {
 	addScheduledTask("ip_block_cleanup", func() error {
 		addresses, err := service.ArchiveExpiredIPBlocks(context.Background(), database.GetServerStore(), time.Now().UTC())
 		for _, address := range addresses {
-			appLogger.Audit("system", "security.ip_unblocked", address, "", "unblocked_by=system", "", "", true, "")
+			if auditErr := appLogger.Audit("system", "security.ip_unblocked", address, "", "unblocked_by=system", "", "", true, ""); auditErr != nil {
+				log.Printf("WARN: failed to write IP unblock audit event: %v", auditErr)
+			}
 		}
 		return err
 	})
@@ -2594,9 +2607,6 @@ func runServerWithHooks(hooks serverRunHooks) {
 			return err
 		}
 		if _, err := service.PruneIPBlockHistory(context.Background(), serverDB, cfg.Server.Security.IPBlock.HistoryRetentionDays, time.Now().UTC()); err != nil {
-			return err
-		}
-		if err := database.PrunePreMigrationSnapshots(paths.GetBackupDir(), time.Now().UTC()); err != nil {
 			return err
 		}
 		if usersDB := database.GetUsersStore(); usersDB != nil {
@@ -2815,7 +2825,9 @@ func runServerWithHooks(hooks serverRunHooks) {
 				return fmt.Errorf("read failed update version: %w", failedErr)
 			}
 			if failedVersion == release.TagName {
-				appLogger.Audit("system", "update.install_skipped", "update", "reason=previous_failure", release.TagName, "", "", true, "")
+				if auditErr := appLogger.Audit("system", "update.install_skipped", "update", "reason=previous_failure", release.TagName, "", "", true, ""); auditErr != nil {
+					log.Printf("WARN: failed to write update skip audit event: %v", auditErr)
+				}
 			} else if privilege.StartedAsRoot() {
 				if err := cli.StageReleaseUpdate(release, filepath.Join(paths.GetDataDir(), "update")); err != nil {
 					return err
@@ -2827,7 +2839,9 @@ func runServerWithHooks(hooks serverRunHooks) {
 				}
 				return nil
 			} else {
-				appLogger.Audit("system", "update.install_skipped", "update", "reason=not_elevated", release.TagName, "", "", true, "")
+				if auditErr := appLogger.Audit("system", "update.install_skipped", "update", "reason=not_elevated", release.TagName, "", "", true, ""); auditErr != nil {
+					log.Printf("WARN: failed to write update skip audit event: %v", auditErr)
+				}
 			}
 		}
 		if notificationService == nil {
@@ -2959,7 +2973,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 				since := time.Now().UTC()
 				maintenanceStartedAt.Store(since.Unix())
 				dualDB.BeginRecovery(since)
-				appLogger.Audit("system", "server.maintenance_entered", "server", "reason=database_connection", since.Format(time.RFC3339), "", "", true, "")
+				writeAuditEvent(appLogger, "system", "server.maintenance_entered", "server", "reason=database_connection", since.Format(time.RFC3339), "", "", true, "")
 				if cfg.Server.Maintenance.Notify.OnEnter {
 					recipient := strings.TrimSpace(cfg.Server.Contact.Admin.Email)
 					if recipient == "" {
@@ -2975,7 +2989,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 			if next == "connected" && maintenanceAlertActive.CompareAndSwap(true, false) {
 				since := time.Unix(maintenanceStartedAt.Swap(0), 0).UTC()
 				duration := time.Since(since).Round(time.Second).String()
-				appLogger.Audit("system", "server.maintenance_exited", "server", "duration="+duration, "recovery=self_healing", "", "", true, "")
+				writeAuditEvent(appLogger, "system", "server.maintenance_exited", "server", "duration="+duration, "recovery=self_healing", "", "", true, "")
 				if cfg.Server.Maintenance.Notify.OnExit {
 					recipient := strings.TrimSpace(cfg.Server.Contact.Admin.Email)
 					if recipient == "" {
@@ -2993,7 +3007,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 					return
 				}
 				logMirrorDegraded(cause)
-				appLogger.Audit("system", "database.degraded", "database", "", "", "", "", true, "")
+				writeAuditEvent(appLogger, "system", "database.degraded", "database", "", "", "", "", true, "")
 				go func() {
 					safeError := redactDatabaseError(cause, cfg.Server.Database)
 					if err := sendInfrastructureAlert(smtpService, dualDB.GetUsersStore(), "database_error", map[string]any{"since": time.Now().UTC().Format(time.RFC3339), "error": safeError}); err != nil {
@@ -3029,7 +3043,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 				return
 			}
 			appLogger.Info("Remote database mirror replay and full synchronization completed")
-			appLogger.Audit("system", "database.recovered", "database", "", "", "", "", true, "")
+			writeAuditEvent(appLogger, "system", "database.recovered", "database", "", "", "", "", true, "")
 			go func() {
 				admins, err := (&model.AdminModel{Store: dualDB.GetUsersStore()}).GetAll()
 				if err != nil {
@@ -3064,7 +3078,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 			reportMirrorTransition("connected", "maintenance", errors.New("remote database unavailable"))
 		}
 		dualDB.Mirror.SetConflictHandler(func(table, key, localUpdatedAt, remoteUpdatedAt string) {
-			appLogger.Audit("system", "database.sync_conflict", table, "row_key="+key+"; local_updated_at="+localUpdatedAt, "remote_updated_at="+remoteUpdatedAt, "", "", false, "remote row changed")
+			writeAuditEvent(appLogger, "system", "database.sync_conflict", table, "row_key="+key+"; local_updated_at="+localUpdatedAt, "remote_updated_at="+remoteUpdatedAt, "", "", false, "remote row changed")
 		})
 	}
 	if dualDB.Mirror == nil {
@@ -3097,7 +3111,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 				}
 				dualDB.BeginRecovery(maintenanceSince)
 				localMaintenanceStartedAt.Store(maintenanceSince.Unix())
-				appLogger.Audit("system", "server.maintenance_entered", "server", "reason=database_connection", maintenanceSince.Format(time.RFC3339), "", "", true, "")
+				writeAuditEvent(appLogger, "system", "server.maintenance_entered", "server", "reason=database_connection", maintenanceSince.Format(time.RFC3339), "", "", true, "")
 				if cfg.Server.Maintenance.Notify.OnEnter {
 					recipient := strings.TrimSpace(cfg.Server.Contact.Admin.Email)
 					if recipient == "" {
@@ -3117,7 +3131,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 			}
 			status := dualDB.RecoveryStatus()
 			if status.Exhausted && selfHealingExhaustionReported.CompareAndSwap(false, true) {
-				appLogger.Audit("system", "server.self_healing_exhausted", "database", "reason=database_connection", fmt.Sprintf("attempts=%d", status.Attempts), "", "", false, "")
+				writeAuditEvent(appLogger, "system", "server.self_healing_exhausted", "database", "reason=database_connection", fmt.Sprintf("attempts=%d", status.Attempts), "", "", false, "")
 				recipient := strings.TrimSpace(cfg.Server.Contact.Admin.Email)
 				if recipient == "" {
 					appLogger.Error("Self-healing exhausted; no operator contact is configured")
@@ -3135,7 +3149,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 			if !stillInMaintenance && localMaintenanceAlertActive.CompareAndSwap(true, false) {
 				since := time.Unix(localMaintenanceStartedAt.Swap(0), 0).UTC()
 				duration := time.Since(since).Round(time.Second).String()
-				appLogger.Audit("system", "server.maintenance_exited", "server", "duration="+duration, "recovery=self_healing", "", "", true, "")
+				writeAuditEvent(appLogger, "system", "server.maintenance_exited", "server", "duration="+duration, "recovery=self_healing", "", "", true, "")
 				selfHealingExhaustionReported.Store(false)
 				if cfg.Server.Maintenance.Notify.OnExit {
 					recipient := strings.TrimSpace(cfg.Server.Contact.Admin.Email)

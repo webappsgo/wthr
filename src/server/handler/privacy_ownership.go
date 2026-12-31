@@ -36,7 +36,6 @@ var privacyOwnershipRegistry = []privacyOwnershipRegistration{
 	{Database: "users", Table: "totp_secrets", OwnerColumn: "user_id", OwnerTypeColumn: "user_type", OwnerType: "user", ExportExclusion: "TOTP secrets are credentials", DeletionOperation: "delete"},
 	{Database: "users", Table: "passkeys", OwnerColumn: "user_id", OwnerTypeColumn: "user_type", OwnerType: "user", ExportExclusion: "passkey credential material is excluded", DeletionOperation: "delete"},
 	{Database: "users", Table: "webauthn_users", OwnerColumn: "user_id", OwnerTypeColumn: "user_type", OwnerType: "user", ExportExclusion: "stable WebAuthn user handles are credential metadata", DeletionOperation: "delete"},
-	{Database: "users", Table: "passkey_public_ids", OwnerColumn: "passkey_id", OwnerRelation: "passkeys.id", OwnerTypeColumn: "passkeys.user_type", OwnerType: "user", ExportExclusion: "passkey credential identifiers are excluded", DeletionOperation: "delete_by_passkey"},
 	{Database: "users", Table: "user_oidc_mappings", OwnerColumn: "user_id", Exportable: true, DeletionOperation: "delete"},
 	{Database: "users", Table: "user_ldap_mappings", OwnerColumn: "user_id", Exportable: true, DeletionOperation: "delete"},
 	{Database: "users", Table: "user_saml_mappings", OwnerColumn: "user_id", Exportable: true, DeletionOperation: "delete"},

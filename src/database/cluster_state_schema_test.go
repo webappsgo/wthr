@@ -51,7 +51,7 @@ func TestRemoteClusterStateUsesCompositeKeyAndGlobalNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	columns := make(map[string]struct {
 		notNull    int
 		defaultVal any

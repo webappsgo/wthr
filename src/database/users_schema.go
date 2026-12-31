@@ -63,6 +63,7 @@ CREATE INDEX IF NOT EXISTS idx_user_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_user_phone ON users(phone);
 CREATE INDEX IF NOT EXISTS idx_user_active ON users(enabled);
 CREATE INDEX IF NOT EXISTS idx_user_banned ON users(is_banned);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_external_identity ON users(source, external_id) WHERE external_id IS NOT NULL;
 
 -- Unified API tokens table for every owner type (AI.md requirements): adm_ tokens belong to
 -- admins, usr_ tokens to users. owner_id is a logical foreign key to admins.id or users.id.
@@ -440,6 +441,7 @@ CREATE INDEX IF NOT EXISTS idx_admin_external_provider ON admin_external_mapping
 
 CREATE INDEX IF NOT EXISTS idx_admin_username ON admins(username);
 CREATE INDEX IF NOT EXISTS idx_admin_email ON admins(email);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_external_identity ON admins(source, external_id) WHERE external_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS totp_secrets (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -539,7 +541,7 @@ CREATE TABLE IF NOT EXISTS admin_preferences (
 	notifications TEXT NOT NULL DEFAULT '{}',
 	created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
 	updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-	-- Compatibility storage retained while callers migrate to individual columns.
+	-- Additional settings not represented by the structured preference columns.
 	preferences TEXT NOT NULL DEFAULT '{}',
 	FOREIGN KEY (admin_id) REFERENCES admins(id)
 );
@@ -576,13 +578,6 @@ CREATE TABLE IF NOT EXISTS webauthn_users (
     user_handle TEXT NOT NULL UNIQUE,
     created_at  INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
     PRIMARY KEY (user_type, user_id, rp_id)
-);
-
--- Opaque public UUIDs for passkeys created before the canonical TEXT key.
--- Existing primary-key types remain unchanged by schema upgrades.
-CREATE TABLE IF NOT EXISTS passkey_public_ids (
-	passkey_id TEXT PRIMARY KEY,
-	public_id TEXT NOT NULL UNIQUE
 );
 
 -- OIDC Identity Mappings table (external identity providers)
@@ -724,7 +719,7 @@ CREATE TABLE IF NOT EXISTS user_activity (
 	user_id INTEGER NOT NULL,
 	event_type TEXT NOT NULL,
 	created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
-	-- Legacy timestamp retained for pre-canonical user_activity databases.
+	-- Human-readable timestamp retained alongside the indexed Unix timestamp.
 	occurred_at DATETIME,
 	result TEXT NOT NULL CHECK(result IN ('success','failure'))
 );
@@ -791,21 +786,7 @@ CREATE TABLE IF NOT EXISTS replication_tombstones (
 	event_id VARCHAR(128) NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS privacy_data_requests (
-	id VARCHAR(36) PRIMARY KEY, user_id BIGINT NOT NULL, kind VARCHAR(16) NOT NULL,
-	status VARCHAR(16) NOT NULL, subject_id VARCHAR(36) NOT NULL,
-	queued_at DATETIME NOT NULL, available_at DATETIME NOT NULL, claimed_at DATETIME NULL,
-	claimed_by VARCHAR(128) NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
-	file_path TEXT NOT NULL DEFAULT '', export_bytes BIGINT NOT NULL DEFAULT 0,
-	ready_at DATETIME NULL, terminal_at DATETIME NULL,
-	status_capability_hash VARCHAR(64) NOT NULL DEFAULT '',
-	status_capability_expires_at DATETIME NULL, error_code VARCHAR(64) NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS idx_privacy_requests_owner ON privacy_data_requests(user_id, queued_at);
-CREATE INDEX IF NOT EXISTS idx_privacy_requests_worker ON privacy_data_requests(status, available_at, claimed_at);
-
--- Current data-request schema; the legacy table stays available until its rows
--- have been copied and verified by the startup schema updater.
+-- Data-request state is kept in the current request and outbox tables.
 CREATE TABLE IF NOT EXISTS privacy_requests (
 	id TEXT PRIMARY KEY,
 	kind TEXT NOT NULL CHECK (kind IN ('export', 'delete')),

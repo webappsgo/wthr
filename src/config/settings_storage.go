@@ -243,7 +243,7 @@ func writeSettingAtWithRefresh(configPath, key string, value any, fromSync, refr
 			return writeSettingAtWithRefresh(configPath, key, value, true, refresh)
 		}
 	}
-	if key == "server.database.url" || key == "server.cache.url" {
+	if key == "db.url" || key == "server.cache.url" {
 		if err := DeleteSecret(key); err != nil {
 			return err
 		}
@@ -383,7 +383,7 @@ func deleteSettingAt(configPath, key string, fromSync bool) error {
 		refreshGlobalConfig()
 		return nil
 	}
-	if key == "server.database.url" || key == "server.cache.url" {
+	if key == "db.url" || key == "server.cache.url" {
 		if err := DeleteSecret(key); err != nil {
 			return err
 		}

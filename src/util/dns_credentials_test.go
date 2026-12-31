@@ -96,7 +96,7 @@ func TestSealConfigDNSCredentialsMovesEncryptedValuesToSecretsFile(t *testing.T)
 	t.Setenv("CONFIG_DIR", configDir)
 	previous := config.GetGlobalConfig()
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
-	serverYAML := "server:\n  security:\n    encryption_key: " + dnsTestKey + "\n  ssl:\n    letsencrypt:\n      dns_credentials:\n        CF_DNS_API_TOKEN: plaintext-dns-token\n"
+	serverYAML := "security:\n  encryption_key: " + dnsTestKey + "\nssl:\n  letsencrypt:\n    dns:\n      credentials:\n        CF_DNS_API_TOKEN: plaintext-dns-token\n"
 	serverPath := filepath.Join(configDir, "server.yml")
 	if err := os.WriteFile(serverPath, []byte(serverYAML), 0o600); err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestSealConfigDNSCredentialsMovesEncryptedValuesToSecretsFile(t *testing.T)
 			t.Errorf("%s contains DNS credential plaintext", filepath.Base(path))
 		}
 	}
-	stored, exists, err := config.ReadSecretValue("ssl.letsencrypt.dns_credentials")
+	stored, exists, err := config.ReadSecretValue("ssl.letsencrypt.dns.credentials")
 	if err != nil || !exists {
 		t.Fatalf("ReadSecretValue(): exists=%v err=%v", exists, err)
 	}

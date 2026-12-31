@@ -56,29 +56,6 @@ func TestEnsureContactWebhookSecrets(t *testing.T) {
 	}
 }
 
-func TestMigrateContactWebhookSecretKeysPreservesExistingCanonicalValue(t *testing.T) {
-	configDir := t.TempDir()
-	t.Setenv("CONFIG_DIR", configDir)
-	legacy := "legacy-secret"
-	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte("server:\n  contact:\n    admin:\n      webhooks:\n        slack_secret: "+legacy+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrateContactWebhookSecretKeys(); err != nil {
-		t.Fatalf("migration: %v", err)
-	}
-	got, err := ReadSecret("contact.admin.webhooks_slack_secret")
-	if err != nil || got != legacy {
-		t.Fatalf("canonical value = %q, %v", got, err)
-	}
-	data, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "server:") || !strings.Contains(string(data), "webhooks_slack_secret") {
-		t.Fatalf("secrets migration did not write canonical keys: %s", data)
-	}
-}
-
 func TestEnsureMetricsTokensGeneratesAndPersistsPerServiceSecrets(t *testing.T) {
 	SetSecretGeneratedAuditHook(nil)
 	var generated []string
@@ -168,7 +145,7 @@ func TestWriteAndReadSecretUsesPrivateYAMLFile(t *testing.T) {
 	configDir := t.TempDir()
 	t.Setenv("CONFIG_DIR", configDir)
 
-	if err := WriteSecret("server.backup.encryption_password", "enc:v1:sealed-value"); err != nil {
+	if err := WriteSecret("backup.encryption.password", "enc:v1:sealed-value"); err != nil {
 		t.Fatal(err)
 	}
 	if err := WriteSecret("security.encryption_key", "key-material"); err != nil {
@@ -176,8 +153,8 @@ func TestWriteAndReadSecretUsesPrivateYAMLFile(t *testing.T) {
 	}
 
 	for key, want := range map[string]string{
-		"server.backup.encryption_password": "enc:v1:sealed-value",
-		"security.encryption_key":           "key-material",
+		"backup.encryption.password": "enc:v1:sealed-value",
+		"security.encryption_key":    "key-material",
 	} {
 		got, err := ReadSecret(key)
 		if err != nil {
@@ -203,7 +180,7 @@ func TestReadSecretMarksNonRegularSecretsFileUnreadable(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(configDir, "secrets.yml"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if value, err := ReadSecret("server.backup.encryption_password"); err != nil || value != "" {
+	if value, err := ReadSecret("backup.encryption.password"); err != nil || value != "" {
 		t.Fatalf("ReadSecret() for a directory = %q, %v; want no available value", value, err)
 	}
 	if !SecretsFileUnreadable() {
@@ -306,7 +283,7 @@ func TestLoadConfigDoesNotGenerateSecretsWhenSecretsFileIsUnreadable(t *testing.
 	if err := os.WriteFile(path, bad, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	serverConfig := []byte("server:\n  token: adm_0123456789abcdef0123456789abcdef\n  security:\n    encryption_key: old-encryption-key\n  database:\n    password: old-database-password\n")
+	serverConfig := []byte("server:\n  token: adm_0123456789abcdef0123456789abcdef\nsecurity:\n  encryption_key: old-encryption-key\ndb:\n  password: old-database-password\n")
 	serverPath := filepath.Join(configDir, "server.yml")
 	if err := os.WriteFile(serverPath, serverConfig, 0o600); err != nil {
 		t.Fatal(err)

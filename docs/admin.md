@@ -329,7 +329,7 @@ blocks remain in history for the configured retention period.
 
 - The Database page reports the active database/cache status and edits the next-start database connection. Drivers are SQLite, libSQL/Turso, PostgreSQL, MySQL/MariaDB, and Microsoft SQL Server.
 - The form accepts `driver`, `url`, `token`, `host`, `port`, `name`, `username`, `password`, and `ssl_mode`. The URL is required for libSQL and optional for other drivers; MariaDB uses the MySQL driver. URL/native connection-string credentials are stored in `secrets.yml` and displayed redacted. The password and libSQL token inputs are write-only; blank values preserve saved credentials.
-- Test Connection checks the submitted connection without saving it and displays a result on the same page. Saving only updates the configured connection; it does not migrate data or switch the active database. The new connection is applied at the next server start, where the configured startup migration/join behavior runs.
+- Test Connection checks the submitted connection without saving it and displays a result on the same page. Saving only updates the configured connection; it does not switch the active database. The new connection is applied at the next server start.
 - The connection-pool setting remains a separate `db.pool.max_open` form setting.
 
 #### Security Settings

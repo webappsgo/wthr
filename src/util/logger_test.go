@@ -252,8 +252,8 @@ func TestLogger_Audit(t *testing.T) {
 		t.Fatalf("NewLogger: %v", err)
 	}
 
-	logger.Audit("user1", "update", "settings", "old", "new", "9.9.9.9", "agent", true, "")
-	logger.Audit("user2", "delete", "account", "", "", "9.9.9.9", "agent", false, "permission denied")
+	_ = logger.Audit("user1", "update", "settings", "old", "new", "9.9.9.9", "agent", true, "")
+	_ = logger.Audit("user2", "delete", "account", "", "", "9.9.9.9", "agent", false, "permission denied")
 
 	audit := readLogFile(t, logDir, "audit.log")
 	if !strings.Contains(audit, "user1") || !strings.Contains(audit, "update") {

@@ -147,7 +147,7 @@ func databaseCompatibilityColumnTypes(ctx context.Context, db *sql.DB, driver, t
 		if err != nil {
 			return nil, err
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var index, notNull, primaryKey int
 			var name, columnType string
@@ -165,7 +165,7 @@ func databaseCompatibilityColumnTypes(ctx context.Context, db *sql.DB, driver, t
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var name, columnType string
 		if err := rows.Scan(&name, &columnType); err != nil {

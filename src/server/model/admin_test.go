@@ -236,6 +236,9 @@ func newAdminTestDB(t *testing.T) {
 func TestAdminModelDetectsDuplicateExternalIdentity(t *testing.T) {
 	newAdminTestDB(t)
 	db := database.GetUsersStore()
+	if _, err := db.DB().Exec(`DROP INDEX idx_admins_external_identity`); err != nil {
+		t.Fatalf("drop uniqueness index for duplicate fixture: %v", err)
+	}
 	for _, admin := range []struct{ username, email string }{
 		{"first-linked", "first@example.test"},
 		{"second-linked", "second@example.test"},

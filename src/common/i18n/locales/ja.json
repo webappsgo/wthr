@@ -5824,8 +5824,6 @@
   "health.check_kind.blocklist": "🛡️ ブロックリスト: {id}",
   "health.check_kind.data": "📄 データ: {id}",
   "health.check_kind.geoip": "🌍 GeoIP {id}",
-  "health.degraded_reasons.config_conflict": "旧設定の競合",
-  "health.degraded_reasons.config_migration_failed": "旧認証情報の移行失敗",
   "health.degraded_reasons.secrets_unreadable": "シークレットファイル",
   "health.degraded_reasons.server_token_invalid": "オペレータートークン",
   "health.degraded_reasons_title": "状態低下の理由",

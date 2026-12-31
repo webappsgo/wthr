@@ -2,15 +2,12 @@ package model
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/google/uuid"
-	"github.com/webappsgo/wthr/src/database"
 )
 
 // TestPasskeyTransportRoundTrip covers marshal/unmarshal of the transport
@@ -243,89 +240,6 @@ func TestUserPasskeyModel_CreateListCountDelete(t *testing.T) {
 	})
 }
 
-func TestUserPasskeyModel_LegacyIntegerIDsUseStablePublicUUID(t *testing.T) {
-	configDir := t.TempDir()
-	t.Setenv("CONFIG_DIR", configDir)
-	t.Setenv("DOMAIN", "example.com")
-	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
-		t.Fatalf("write isolated server config: %v", err)
-	}
-	dataDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dataDir, "db"), 0o700); err != nil {
-		t.Fatalf("create isolated database directory: %v", err)
-	}
-	legacyStore, err := database.OpenSQLite(filepath.Join(dataDir, "db", "users.db"), 1)
-	if err != nil {
-		t.Fatalf("open users database: %v", err)
-	}
-	if _, err := legacyStore.DB().Exec(database.UsersSchema); err != nil {
-		_ = legacyStore.Close()
-		t.Fatalf("create users schema: %v", err)
-	}
-	if _, err := legacyStore.DB().Exec(`INSERT INTO server_roles (id, name) VALUES (3, 'user')`); err != nil {
-		_ = legacyStore.Close()
-		t.Fatalf("seed user role: %v", err)
-	}
-	if _, err := legacyStore.DB().Exec(`INSERT INTO users (id, username, email, password) VALUES (7, 'legacy-pk-user', 'legacy-pk-user@example.com', 'hash')`); err != nil {
-		_ = legacyStore.Close()
-		t.Fatalf("seed user: %v", err)
-	}
-	if _, err := legacyStore.DB().Exec(`DROP TABLE passkeys`); err != nil {
-		_ = legacyStore.Close()
-		t.Fatalf("drop canonical passkeys table: %v", err)
-	}
-	legacySchema := `CREATE TABLE passkeys (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		user_type TEXT NOT NULL DEFAULT 'user', user_id INTEGER NOT NULL,
-		credential_id TEXT UNIQUE NOT NULL, public_key TEXT NOT NULL, aaguid TEXT,
-		sign_count INTEGER DEFAULT 0, name TEXT NOT NULL, transport TEXT NOT NULL DEFAULT '[]',
-		attestation_type TEXT NOT NULL DEFAULT '', backup_eligible BOOLEAN NOT NULL DEFAULT 0,
-		backup_state BOOLEAN NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'active', pending_expires_at INTEGER,
-		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-		last_used_at DATETIME
-	)`
-	if _, err := legacyStore.DB().Exec(legacySchema); err != nil {
-		_ = legacyStore.Close()
-		t.Fatalf("create legacy integer passkeys table: %v", err)
-	}
-	if err := legacyStore.Close(); err != nil {
-		t.Fatalf("close legacy users database: %v", err)
-	}
-	dualDB, err := database.InitDualDB(dataDir)
-	if err != nil {
-		t.Fatalf("initialize legacy database migration: %v", err)
-	}
-	t.Cleanup(func() { _ = dualDB.Close() })
-	db := dualDB.Users
-	userID := int64(7)
-	model := &UserPasskeyModel{Store: database.NewStore(db)}
-	created, err := model.CreateUserPasskeyForRPID(userID, "Legacy Key", "example.com", testCredential(3))
-	if err != nil {
-		t.Fatalf("CreateUserPasskey() error = %v", err)
-	}
-	publicID, err := uuid.Parse(created.ID)
-	if err != nil {
-		t.Fatalf("public passkey ID %q is not a UUID: %v", created.ID, err)
-	}
-	if created.StoredID == created.ID {
-		t.Fatal("public passkey ID exposed the stored integer ID")
-	}
-	again, err := EnsurePasskeyPublicID(model.getDB(), created.StoredID)
-	if err != nil {
-		t.Fatalf("EnsurePasskeyPublicID() error = %v", err)
-	}
-	if again != publicID.String() {
-		t.Errorf("EnsurePasskeyPublicID() = %q, want stable %q", again, publicID.String())
-	}
-	resolved, err := LookupPasskeyStoredID(model.getDB(), created.ID)
-	if err != nil {
-		t.Fatalf("LookupPasskeyStoredID() error = %v", err)
-	}
-	if resolved != created.StoredID {
-		t.Errorf("resolved stored ID = %q, want %q", resolved, created.StoredID)
-	}
-}
-
 func TestUserPasskeyModel_PendingAcknowledgementGatesLoginAndRecoveryKeys(t *testing.T) {
 	db := newModelUsersDB(t)
 	userID := insertTestUser(t, db, "pending-pk-user", "pending-pk-user@example.com")
@@ -402,6 +316,6 @@ func TestUserPasskeyModel_GetDB_FallsBackToGlobal(t *testing.T) {
 	setModelGlobalDualDB(t, nil, db)
 	fallback := &UserPasskeyModel{}
 	if fallback.getDB().DB() != db {
-		t.Error("getDB() should fall back to database.GetUsersStore() when DB field is nil")
+		t.Error("getDB() should fall back to the global users store when DB field is nil")
 	}
 }

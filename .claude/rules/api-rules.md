@@ -18,7 +18,7 @@
 - Keep health/version endpoints public-safe and at their prescribed paths.
 - Every list route accepts `page` (starting at 1) and `limit`; return `pagination` with exactly `page`, `limit`, `total`, and `pages`. Default `limit` is 250 and maximum 250 unless the route specifies a lower value; `per_page` and `total_pages` are forbidden.
 - Render `/server/healthz` from registered checks: translate finite keys and dynamic kinds with emoji labels; never display `health.check.unknown`.
-- Keep health degraded reasons distinct (`config_conflict` versus `config_migration_failed`) and label every reason with `health.degraded_reasons.*` translations.
+- Label every health degraded reason with its `health.degraded_reasons.*` translation.
 - Pair user-facing pages and APIs; machine-only and privileged exceptions follow PART 1/PART 14.
 - Implement Let's Encrypt HTTP-01, TLS-ALPN-01, and DNS-01 through the prescribed listeners/provider flow; validate TLS.
 - Keep API schemas, GraphQL, Swagger, docs, examples, and routes in IDEA.md synchronized.

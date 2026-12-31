@@ -104,36 +104,6 @@ func TestSyncSecretsRejectsMissingEncryptionKeyAndUnsupportedCiphertext(t *testi
 	}
 }
 
-func TestSyncSecretsMigratesLegacyTableAdditively(t *testing.T) {
-	manager, store := setupClusterSecretSync(t)
-	legacy, err := util.EncryptAtRest(config.GetGlobalConfig().Server.Security.EncryptionKey, `"legacy-value"`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.ExecContext(context.Background(), `CREATE TABLE secrets (key VARCHAR(512) PRIMARY KEY, value_enc TEXT NOT NULL, version BIGINT NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_by VARCHAR(255) NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.ExecContext(context.Background(), `INSERT INTO secrets (key,value_enc,version,updated_by) VALUES (?,?,?,?)`, "db.password", "enc:v1:"+legacy, 4, "legacy-node"); err != nil {
-		t.Fatal(err)
-	}
-	if err := manager.SyncSecrets(); err != nil {
-		t.Fatal(err)
-	}
-	var value string
-	var version int64
-	var actor string
-	if err := store.QueryRowContext(context.Background(), `SELECT value_enc,version,updated_by FROM srv_secrets WHERE key = ?`, "db.password").Scan(&value, &version, &actor); err != nil {
-		t.Fatal(err)
-	}
-	if value != "enc:v1:"+legacy || version != 4 || actor != "legacy-node" {
-		t.Fatalf("migrated row = %q, %d, %q", value, version, actor)
-	}
-	var legacyCount int
-	if err := store.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM secrets`).Scan(&legacyCount); err != nil || legacyCount != 1 {
-		t.Fatalf("legacy table was destructively removed: count=%d err=%v", legacyCount, err)
-	}
-}
-
 func TestSyncSecretsAppliesPendingEncryptionKeyRotation(t *testing.T) {
 	manager, store := setupClusterSecretSync(t)
 	manager.currentState = NodeStateSecondary

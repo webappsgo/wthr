@@ -100,6 +100,9 @@ func TestExternalAdminDemotionCommitsWithoutRegularUser(t *testing.T) {
 
 func TestExternalAdminDemotionDoesNotSelectAmbiguousRegularUser(t *testing.T) {
 	usersStore, serverStore := newExternalAdminTransitionStores(t)
+	if _, err := usersStore.DB().Exec(`DROP INDEX idx_users_external_identity`); err != nil {
+		t.Fatalf("drop uniqueness index for duplicate fixture: %v", err)
+	}
 	if _, err := usersStore.DB().Exec(`INSERT INTO server_roles (id,name) VALUES (1,'user')`); err != nil {
 		t.Fatalf("create user role: %v", err)
 	}

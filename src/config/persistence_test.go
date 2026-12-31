@@ -4,7 +4,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -130,35 +129,6 @@ func TestCanonicalCredentialClassification(t *testing.T) {
 	}
 }
 
-func TestMigrateCanonicalCredentialsIntoSecretsFile(t *testing.T) {
-	configDir := t.TempDir()
-	t.Setenv("CONFIG_DIR", configDir)
-	configPath := filepath.Join(configDir, "server.yml")
-	if err := os.WriteFile(configPath, []byte("db:\n  password: db-secret\nnotify:\n  email:\n    smtp_password: smtp-secret\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrateServerFileSecrets(configPath); err != nil {
-		t.Fatalf("migrateServerFileSecrets(): %v", err)
-	}
-	secrets, err := readSecretsFile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := secrets["db"].(map[string]interface{})["password"]; got != "db-secret" {
-		t.Errorf("db.password = %v, want migrated credential", got)
-	}
-	if got := secrets["notify"].(map[string]interface{})["email"].(map[string]interface{})["smtp_password"]; got != "smtp-secret" {
-		t.Errorf("notify.email.smtp_password = %v, want migrated credential", got)
-	}
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(data), "db-secret") || strings.Contains(string(data), "smtp-secret") {
-		t.Fatalf("source config retains credentials: %s", data)
-	}
-}
-
 func TestSaveConfigWritesChangedKeyToSupplyingFile(t *testing.T) {
 	configDir := t.TempDir()
 	t.Setenv("CONFIG_DIR", configDir)
@@ -246,87 +216,5 @@ func TestMergeSecretsIntoConfigMergesProviderFieldsByIndex(t *testing.T) {
 	}
 	if server["token"] != "operator-secret" {
 		t.Fatal("operator token was not restored from secrets.yml")
-	}
-}
-
-func TestMigrateDropinSecretsPreservesWinnerAndRemovesSourceValues(t *testing.T) {
-	configDir := t.TempDir()
-	t.Setenv("CONFIG_DIR", configDir)
-	areaDir := filepath.Join(configDir, DropinDirName)
-	if err := os.Mkdir(areaDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "secrets.yml"), []byte("server:\n  token: existing-secret\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	files := map[string]string{
-		"10-early.yml": "server:\n  token: early-token\n  notifications:\n    email:\n      smtp:\n        password: smtp-secret\n",
-		"20-late.yml":  "server:\n  token: late-token\n  logs:\n    level: info\n",
-	}
-	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(areaDir, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := migrateDropinSecrets(filepath.Join(configDir, "server.yml")); err != nil {
-		t.Fatalf("migrateDropinSecrets() error = %v", err)
-	}
-	secrets, err := readSecretsFile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := secrets["server"].(map[string]interface{})["token"]; got != "existing-secret" {
-		t.Fatalf("secrets token = %v, want existing winner", got)
-	}
-	if got := secrets["notify"].(map[string]interface{})["email"].(map[string]interface{})["smtp_password"]; got != "smtp-secret" {
-		t.Fatalf("smtp password = %v, want migrated value", got)
-	}
-	for _, name := range []string{"10-early.yml", "20-late.yml"} {
-		data, err := os.ReadFile(filepath.Join(areaDir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(data), "token:") || strings.Contains(string(data), "password:") {
-			t.Fatalf("%s still contains a credential: %s", name, data)
-		}
-	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(filepath.Join(areaDir, "10-early.yml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() != 0o600 {
-			t.Fatalf("migrated drop-in mode = %04o; want 0600", info.Mode().Perm())
-		}
-	}
-}
-
-func TestMigrateConfigAreasRedactsCredentialsFromBackup(t *testing.T) {
-	configDir := t.TempDir()
-	t.Setenv("CONFIG_DIR", configDir)
-	configPath := filepath.Join(configDir, "server.yml")
-	original := []byte("server:\n  port: 8080\n  token: plaintext-token\n  branding:\n    title: Weather\n")
-	if err := os.WriteFile(configPath, original, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrateConfigAreas(configPath); err != nil {
-		t.Fatalf("migrateConfigAreas() error = %v", err)
-	}
-	backup, err := os.ReadFile(configPath + ".bak")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(backup), "plaintext-token") || strings.Contains(string(backup), "token:") {
-		t.Fatalf("redacted backup contains a credential path/value: %s", backup)
-	}
-	if !strings.Contains(string(backup), "port: 8080") {
-		t.Fatalf("backup lost nonsecret recovery data: %s", backup)
-	}
-	serverData, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(serverData), "plaintext-token") || strings.Contains(string(serverData), "token:") {
-		t.Fatalf("server.yml retained credential path/value: %s", serverData)
 	}
 }

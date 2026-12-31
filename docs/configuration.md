@@ -148,7 +148,7 @@ connection fields as well.
 | `APPLICATION_NAME` | `branding.title` |
 | `APPLICATION_TAGLINE` | `branding.tagline` |
 | `DATABASE_URL` | Database connection URL; credentials are stored in `secrets.yml` |
-| `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_TOKEN` | Separate database settings when `DATABASE_URL` is unset; `DB_TYPE` replaces deprecated `DATABASE_DRIVER`; `DB_PASSWORD` and `DB_TOKEN` are stored in `secrets.yml` |
+| `DB_TYPE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_TOKEN` | Separate database settings when `DATABASE_URL` is unset; `DB_PASSWORD` and `DB_TOKEN` are stored in `secrets.yml` |
 | `CACHE_URL` | Cache connection URL; credential-bearing URLs are stored in `secrets.yml` |
 | `CACHE_TYPE`, `CACHE_HOST`, `CACHE_PORT`, `CACHE_DB`, `CACHE_USER`, `CACHE_PASSWORD` | Separate cache settings when `CACHE_URL` is unset; `CACHE_PASSWORD` is stored in `secrets.yml` |
 | `I2P_ENABLED` | Seeds `i2p.enabled`; ignored after first run. The `--i2p` flag applies at each start |
@@ -191,28 +191,15 @@ shared. Credentials remain in `secrets.yml` and use the separate encrypted
 cluster secrets synchronization. There is no configurable `cluster.enabled`
 switch; cluster status follows the selected database topology.
 
-## Upgrading
+## Reconfiguring after a specification change
 
-### `yaml.d/` migration
-
-Earlier versions used `{config_dir}/yaml.d/`. When `server.d/` does not exist,
-the server renames `yaml.d/` to `server.d/` once; it does not rewrite the files
-or move individual settings. If both directories exist, `server.d/` is used and
-`yaml.d/` is left untouched with one warning. On a read-only config directory,
-the server reads `yaml.d/` in place with one warning. Legacy configuration keys
-are renamed in the file where they occur, with a `.bak` copy.
-
-Legacy DNS provider aliases migrate to `ssl.letsencrypt.dns_provider`. If
-both aliases disagree and there is no canonical value, both remain in the
-source file and configuration health reports degraded status. Legacy
-`credentials_encrypted` values are decrypted with the existing
-`security.encryption_key`, validated as a JSON map of lego environment names
-to strings, and stored individually as encrypted values under
-`ssl.letsencrypt.dns_credentials` in `secrets.yml`. The provider stays in
-`dns_provider`. Invalid ciphertext, an unsupported provider, malformed JSON,
-or a credential-name collision leaves the legacy value in its source file
-and `.bak`, logs an error without including credential data, and marks
-configuration health degraded.
+The application does not convert older configuration formats or database
+layouts. This project does not enable the destructive automatic reset. Existing
+installations must be reconfigured for the current settings and database
+schema; old configuration values and database records are not converted or
+carried into a new installation. Export information you need before replacing
+an installation. Use only the current `server.yml`, `server.d/` drop-ins, and
+current database schema.
 
 ## Reference
 
@@ -418,13 +405,8 @@ when connecting.
 | `ssl.letsencrypt.challenge` | String | `http-01` | No | http-01, tls-alpn-01, dns-01 |
 | `ssl.letsencrypt.staging` | Boolean | `false` | No | Use staging server for testing |
 | `ssl.letsencrypt.domains` | List | `[]` | No | Certificate domains |
-| `ssl.letsencrypt.dns_provider` | String | `""` | No | DNS provider ID; used by the `dns-01` challenge only |
-| `ssl.letsencrypt.dns_credentials_{NAME}` | String (secret) | `(provider)` | No | One provider credential per `NAME` (for example `DNSUPDATE_TSIG_KEY`), kept in `secrets.yml` |
-| `ssl.letsencrypt.dns_credentials` | String (secret) | `{}` | No | Provider credentials as `KEY: value` pairs (secrets) |
-| `ssl.letsencrypt.dns_credentials_DNSUPDATE_NAMESERVER` | String (secret) | `"ns1.example.com:53"` | No | DNS provider credential `DNSUPDATE_NAMESERVER` (secret) |
-| `ssl.letsencrypt.dns_credentials_DNSUPDATE_TSIG_KEY` | String (secret) | `"acme"` | No | DNS provider credential `DNSUPDATE_TSIG_KEY` (secret) |
-| `ssl.letsencrypt.dns_credentials_DNSUPDATE_TSIG_ALGORITHM` | String (secret) | `"hmac-sha256."` | No | DNS provider credential `DNSUPDATE_TSIG_ALGORITHM` (secret) |
-| `ssl.letsencrypt.dns_credentials_DNSUPDATE_TSIG_SECRET` | String (secret) | `"{base64_secret}"` | No | DNS provider credential `DNSUPDATE_TSIG_SECRET` (secret) |
+| `ssl.letsencrypt.dns.provider` | String | `""` | No | DNS provider ID; used by the `dns-01` challenge only |
+| `ssl.letsencrypt.dns.credentials` | Map (secret) | `{}` | No | Provider credentials as `KEY: value` pairs; values are kept in `secrets.yml` |
 
 ### `limit.*`: Limits
 
@@ -563,7 +545,7 @@ when connecting.
 | `security.mfa.enabled` | Boolean | `false` | No | Require two-factor authentication for administrators |
 | `security.mfa.methods` | List | `[totp]` | No | Allowed administrator two-factor methods: `totp`, `passkeys`, or both |
 
-The administrator Authentication page edits separate admin and user idle timeouts, the shared session-extension switch, and the administrator MFA requirement and allowed-method list. These settings use the canonical `session.*` and `security.mfa.*` keys; legacy `server.auth.session.*` and `server.auth.mfa.*` values are read only as migration fallbacks.
+The administrator Authentication page edits separate admin and user idle timeouts, the shared session-extension switch, and the administrator MFA requirement and allowed-method list. These settings use the canonical `session.*` and `security.mfa.*` keys.
 
 ### `import.*`: Archive import
 
@@ -1261,7 +1243,7 @@ socket requires `DB_TYPE`; PostgreSQL and MySQL/MariaDB sockets use the
 documented `unix:///...` form. A libSQL `DB_HOST` is stored as a host and
 connected using `libsql://`. `DB_PASSWORD` and `DB_TOKEN` are stored in
 `secrets.yml`. `DB_TYPE` accepts the aliases listed in the Connection Strings
-reference; it takes precedence over deprecated `DATABASE_DRIVER`.
+reference.
 
 `CACHE_URL` is also read only on first run. Without it, `CACHE_HOST` seeds a
 Valkey connection by default; set `CACHE_TYPE=redis` for Redis. `CACHE_HOST`
@@ -1315,8 +1297,7 @@ changes apply before the next heartbeat without a restart. The node list and
 detail pages are under `/server/{admin_path}/nodes`.
 
 The first node enters cluster mode from the admin **Nodes → Add Node** wizard. It supplies a
-shared PostgreSQL, MySQL/MariaDB, or Microsoft SQL Server URL and Valkey/Redis URL; the wizard tests the cache, migrates local
-database data, and creates the first one-time join token. Restart that first node to activate the
+shared PostgreSQL, MySQL/MariaDB, or Microsoft SQL Server URL and Valkey/Redis URL; the wizard tests the cache and creates the first one-time join token. Restart that first node to activate the
 saved shared connections. Automated joining uses `CLUSTER_API_KEY` and
 `CLUSTER_API_SERVER` until the node has joined; otherwise use the one-time join
 token from the primary. The endpoint requires HTTPS except for loopback and
@@ -1498,7 +1479,6 @@ scheduler:
 Scheduler state is stored in `server.db`. `scheduler_tasks` uses `id` and `name`, with `last_run`,
 `next_run`, and `locked_at` stored as Unix-second integers. `scheduler_history` stores `task_id`,
 `started_at`, and nullable `finished_at` as Unix-second integers; its `duration_ms` is nullable.
-Older scheduler tables are migrated during database initialization.
 The Database admin page can enqueue a one-off `database_vacuum` task for local SQLite files; the
 request returns after scheduling, and the task runs `VACUUM` outside a request and transaction.
 
@@ -1683,8 +1663,8 @@ at 03:00 and renews an app-managed certificate when 30 days or fewer remain. `ss
 
 ### DNS-01 provider
 
-`ssl.letsencrypt.dns_provider` is a lego provider name (for example `cloudflare`) and
-`ssl.letsencrypt.dns_credentials` is one flat map of that provider's lego variable names to values:
+`ssl.letsencrypt.dns.provider` is a lego provider name (for example `cloudflare`) and
+`ssl.letsencrypt.dns.credentials` is one flat map of that provider's lego variable names to values:
 
 ```yaml
 ssl:
@@ -1693,9 +1673,10 @@ ssl:
       - example.com
       - www.example.com
     challenge: dns-01
-    dns_provider: cloudflare
-    dns_credentials:
-      CF_DNS_API_TOKEN: "your-token"
+    dns:
+      provider: cloudflare
+      credentials:
+        CF_DNS_API_TOKEN: "your-token"
 ```
 
 A plaintext value is accepted as input and rewritten in `secrets.yml` as `enc:v1:...`

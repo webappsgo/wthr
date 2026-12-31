@@ -200,18 +200,10 @@ func (h *AdminAuthSettingsHandler) renderAuthSettings(w http.ResponseWriter, r *
 			if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
 				data[target] = text
 			}
-		} else if legacy, legacyExists, legacyErr := config.ReadSetting("server.auth.session.timeout"); legacyErr == nil && legacyExists {
-			if text, ok := legacy.(string); ok && strings.TrimSpace(text) != "" {
-				data[target] = text
-			}
 		}
 	}
 	if value, exists, err := config.ReadSetting("session.extend_on_activity"); err == nil && exists {
 		if enabled, ok := value.(bool); ok {
-			data["SessionExtendOnActivity"] = enabled
-		}
-	} else if legacy, legacyExists, legacyErr := config.ReadSetting("server.auth.session.extend_on_activity"); legacyErr == nil && legacyExists {
-		if enabled, ok := legacy.(bool); ok {
 			data["SessionExtendOnActivity"] = enabled
 		}
 	}

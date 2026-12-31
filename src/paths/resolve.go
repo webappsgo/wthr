@@ -85,7 +85,6 @@ func resolveAppPath(path, original string, wantDirectory bool, directoryMode os.
 		}
 
 		if info.Mode()&os.ModeSymlink != 0 {
-			followedLink = true
 			if _, seen := links[candidate]; seen {
 				return "", true, fmt.Errorf("resolve app path %q: symbolic link loop at %q", original, candidate)
 			}

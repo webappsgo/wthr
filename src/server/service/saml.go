@@ -851,33 +851,13 @@ func generateSAMLSPKeyPair(provider string, expiryDays int) error {
 	})
 }
 
-// ReadSAMLSPPrivateKeySecret migrates the prior secret name and removes it so
-// each generated key has one canonical storage path.
+// ReadSAMLSPPrivateKeySecret reads the canonical generated-key secret.
 func ReadSAMLSPPrivateKeySecret(provider string) (string, error) {
 	if !validSAMLProviderName(provider) {
 		return "", errors.New("invalid SAML provider name")
 	}
 	prefix := "server.auth.saml.providers." + provider + "."
-	canonical, err := config.ReadSecret(prefix + "sp_private_key_pem")
-	if err != nil {
-		return "", err
-	}
-	legacy, err := config.ReadSecret(prefix + "sp_private_key")
-	if err != nil {
-		return "", err
-	}
-	if canonical == "" && legacy != "" {
-		canonical = legacy
-		if err := config.WriteSecret(prefix+"sp_private_key_pem", canonical); err != nil {
-			return "", err
-		}
-	}
-	if legacy != "" {
-		if err := config.DeleteSecret(prefix + "sp_private_key"); err != nil {
-			return "", err
-		}
-	}
-	return canonical, nil
+	return config.ReadSecret(prefix + "sp_private_key_pem")
 }
 
 type SAMLSPCertificateInfo struct {

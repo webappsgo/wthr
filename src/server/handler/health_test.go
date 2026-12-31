@@ -588,79 +588,6 @@ func TestBuildPublicHealthResponseReportsUnreadableSecrets(t *testing.T) {
 	}
 }
 
-func TestBuildPublicHealthResponseReportsLegacyConfigAliasConflict(t *testing.T) {
-	configDir := t.TempDir()
-	t.Setenv("CONFIG_DIR", configDir)
-	configPath := filepath.Join(configDir, "server.yml")
-	if err := os.WriteFile(configPath, []byte("server:\n  rate_limit:\n    read:\n      requests: 10\n  limits:\n    read:\n      requests: 20\n"), 0o600); err != nil {
-		t.Fatalf("write conflicting config: %v", err)
-	}
-	cfg, err := config.LoadConfig()
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	previousConfig := config.GetGlobalConfig()
-	config.SetGlobalConfig(cfg)
-	t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
-	t.Cleanup(func() {
-		if err := os.WriteFile(configPath, []byte("server: {}\n"), 0o600); err != nil {
-			t.Errorf("write clean config for health state reset: %v", err)
-			return
-		}
-		if _, err := config.LoadConfig(); err != nil {
-			t.Errorf("LoadConfig() clean state reset error = %v", err)
-		}
-	})
-	if !config.LegacyConfigAliasConflict() {
-		t.Fatal("LoadConfig() did not retain the conflicting legacy alias health state")
-	}
-
-	previousChecks := currentCoreHealthChecks()
-	coreHealthMu.Lock()
-	coreHealthCache = cachedCoreHealthChecks{
-		database: "ok", cache: "ok", disk: "ok", scheduler: "ok", refreshedAt: time.Now(),
-	}
-	coreHealthMu.Unlock()
-	t.Cleanup(func() {
-		coreHealthMu.Lock()
-		coreHealthCache = previousChecks
-		coreHealthMu.Unlock()
-	})
-	previousInit := IsInitialized()
-	SetInitStatus(true, true, true)
-	t.Cleanup(func() { SetInitStatus(previousInit, previousInit, previousInit) })
-
-	db := storeForDB(newTestServerDB(t))
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("close health test database: %v", err)
-		}
-	})
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/server/healthz", nil)
-	statusCode, response := buildPublicHealthResponse(db, time.Now(), request)
-	if statusCode != http.StatusOK || response.Status != "degraded" {
-		t.Fatalf("health = (%d, %q), want (200, degraded)", statusCode, response.Status)
-	}
-	if len(response.DegradedReasons) != 1 || response.DegradedReasons[0] != "config_conflict" {
-		t.Fatalf("degraded reasons = %v, want [config_conflict]", response.DegradedReasons)
-	}
-	for _, check := range response.Checks.Datasets {
-		if check.Key == "configuration" {
-			t.Fatal("legacy configuration conflict must be reported as a degraded reason, not a component check")
-		}
-	}
-	data, err := json.Marshal(response)
-	if err != nil {
-		t.Fatalf("marshal health response: %v", err)
-	}
-	if !strings.Contains(string(data), `"degraded_reasons":["config_conflict"]`) {
-		t.Errorf("JSON health omitted the config conflict reason: %s", data)
-	}
-	if !strings.Contains(formatPublicHealthText(response), "degraded_reasons: config_conflict") {
-		t.Error("plain-text health omitted config_conflict")
-	}
-}
-
 // TestServeLoadingPage_JSON confirms the API-negotiated branch of the
 // loading page (503 + JSON body) since that's the branch other services
 // polling readiness during startup will hit.
@@ -787,8 +714,8 @@ func TestHealthStatusLabelsExistInEveryLocale(t *testing.T) {
 			}
 		}
 		for _, key := range []string{
-			"health.degraded_reasons_title", "health.degraded_reasons.config_conflict",
-			"health.degraded_reasons.config_migration_failed", "health.degraded_reasons.secrets_unreadable",
+			"health.degraded_reasons_title",
+			"health.degraded_reasons.secrets_unreadable",
 			"health.degraded_reasons.server_token_invalid", "health.check.database", "health.check.cache",
 			"health.check.disk", "health.check.scheduler", "health.check.tor", "health.check.i2p",
 			"health.check.cluster", "health.check.geoip_country", "health.check.cve_nvd",

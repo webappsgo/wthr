@@ -32,9 +32,6 @@ func (cm *ClusterManager) SyncSecrets() error {
 	if _, err := database.ExecContext(ctx, cm.db, database.TimeoutWrite, `CREATE TABLE IF NOT EXISTS srv_secrets (key VARCHAR(512) PRIMARY KEY, value_enc TEXT NOT NULL, version BIGINT NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_by VARCHAR(255) NOT NULL)`); err != nil {
 		return err
 	}
-	if _, err := database.ExecContext(ctx, cm.db, database.TimeoutWrite, `INSERT INTO srv_secrets (key,value_enc,version,updated_at,updated_by) SELECT oldrow.key,oldrow.value_enc,oldrow.version,oldrow.updated_at,oldrow.updated_by FROM secrets oldrow WHERE NOT EXISTS (SELECT 1 FROM srv_secrets newrow WHERE newrow.key=oldrow.key)`); err != nil && !legacySecretsTableMissing(err) {
-		return fmt.Errorf("migrate legacy cluster secrets: %w", err)
-	}
 	local, err := config.ReadClusterSharedSecrets()
 	if err != nil {
 		return err
@@ -214,11 +211,6 @@ func (cm *ClusterManager) syncEncryptionKeyRotation(ctx context.Context, remote 
 		}
 	}
 	return nil
-}
-
-func legacySecretsTableMissing(err error) bool {
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, "no such table: secrets") || strings.Contains(message, "invalid object name 'secrets'") || strings.Contains(message, "relation \"secrets\" does not exist") || (strings.Contains(message, "table '") && strings.Contains(message, "secrets' doesn't exist"))
 }
 
 func jsonValuesEqual(value any, encoded []byte) bool {

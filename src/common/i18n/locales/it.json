@@ -5824,8 +5824,6 @@
   "health.check_kind.blocklist": "🛡️ Lista di blocco: {id}",
   "health.check_kind.data": "📄 Dati: {id}",
   "health.check_kind.geoip": "🌍 GeoIP {id}",
-  "health.degraded_reasons.config_conflict": "Impostazioni legacy in conflitto",
-  "health.degraded_reasons.config_migration_failed": "Migrazione delle credenziali legacy non riuscita",
   "health.degraded_reasons.secrets_unreadable": "File dei segreti",
   "health.degraded_reasons.server_token_invalid": "Token operatore",
   "health.degraded_reasons_title": "Motivi del degrado",

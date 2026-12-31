@@ -94,8 +94,8 @@ func JoinExistingClusterForm(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, adminPagePath(r, "/nodes/add")+"?joined=1", http.StatusSeeOther)
 }
 
-// EnableClusterMode validates shared endpoints, migrates the local databases,
-// prepares cluster metadata and issues the first one-time join token.
+// EnableClusterMode validates shared endpoints, prepares cluster metadata and
+// issues the first one-time join token.
 func EnableClusterMode(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 	if err := r.ParseForm(); err != nil {
@@ -127,7 +127,7 @@ func EnableClusterMode(w http.ResponseWriter, r *http.Request) {
 		renderClusterAddError(w, r, http.StatusBadRequest, "Enter a valid Valkey or Redis connection URL.")
 		return
 	}
-	keys := []string{"server.database.driver", "server.database.url", "server.cache.type", "server.cache.url"}
+	keys := []string{"db.driver", "db.url", "server.cache.type", "server.cache.url"}
 	saved := make(map[string]settingSnapshot, len(keys))
 	for _, key := range keys {
 		value, exists, readErr := config.ReadSetting(key)
@@ -154,10 +154,10 @@ func EnableClusterMode(w http.ResponseWriter, r *http.Request) {
 		settings = append(settings, struct {
 			key   string
 			value any
-		}{"server.database.driver", dbParts.Type}, struct {
+		}{"db.driver", dbParts.Type}, struct {
 			key   string
 			value any
-		}{"server.database.url", databaseURL})
+		}{"db.url", databaseURL})
 	}
 	for _, setting := range settings {
 		if err := config.WriteSetting(setting.key, setting.value); err != nil {
@@ -192,7 +192,7 @@ func EnableClusterMode(w http.ResponseWriter, r *http.Request) {
 		temporaryRemote, err = database.InitDualDB(paths.Data)
 		if err != nil {
 			restore()
-			renderClusterAddError(w, r, http.StatusServiceUnavailable, "Could not connect to the shared database or migrate local data.")
+			renderClusterAddError(w, r, http.StatusServiceUnavailable, "Could not connect to the shared database.")
 			return
 		}
 		remoteDB = temporaryRemote.GetServerStore()
@@ -259,7 +259,7 @@ func renderClusterAddError(w http.ResponseWriter, r *http.Request, status int, m
 		messageKey = "admin.cluster_add.error_cache_url"
 	case "Cluster configuration is invalid.":
 		messageKey = "admin.cluster_add.error_configuration"
-	case "Could not connect to the shared cache.", "Could not connect to the shared database or migrate local data.", "A shared PostgreSQL or MySQL database and Valkey or Redis cache are required before a node can join.":
+	case "Could not connect to the shared cache.", "Could not connect to the shared database.", "A shared PostgreSQL or MySQL database and Valkey or Redis cache are required before a node can join.":
 		messageKey = "admin.cluster_add.error_shared_services"
 	}
 	store := database.GetServerStore()

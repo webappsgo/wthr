@@ -804,10 +804,6 @@ func (h *SetupHandler) ProcessSecurity(w http.ResponseWriter, r *http.Request) {
 			renderError(http.StatusInternalServerError, "errors.setup.database_error")
 			return
 		}
-		if err := (&model.SettingsModel{}).DeleteSetting("backup.encryption_password"); err != nil {
-			renderError(http.StatusInternalServerError, "errors.setup.database_error")
-			return
-		}
 		cfg.Server.Maintenance.Backup.Encryption.Enabled = true
 		if err := config.SaveConfig(cfg); err != nil {
 			renderError(http.StatusInternalServerError, "errors.setup.database_error")

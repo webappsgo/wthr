@@ -72,42 +72,6 @@ func TestLoadLayersMergeOrderAndPrecedence(t *testing.T) {
 	}
 }
 
-func TestLoadLayersTracksLegacyConfigAliasConflict(t *testing.T) {
-	tests := []struct {
-		name       string
-		base       string
-		dropins    map[string]string
-		wantHealth bool
-	}{
-		{
-			name:       "conflict within base file",
-			base:       "server:\n  rate_limit:\n    read:\n      requests: 10\n  limits:\n    read:\n      requests: 20\n",
-			wantHealth: true,
-		},
-		{
-			name:       "conflict across layers",
-			base:       "server:\n  rate_limit:\n    read:\n      requests: 10\n",
-			dropins:    map[string]string{"10-limits.yml": "server:\n  limits:\n    read:\n      requests: 20\n"},
-			wantHealth: true,
-		},
-		{
-			name: "canonical value resolves conflict",
-			base: "server:\n  rate_limit:\n    read:\n      requests: 10\n  limits:\n    read:\n      requests: 20\nlimit:\n  read:\n    requests: 30\n",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			path := layeredFixture(t, tt.base, tt.dropins)
-			if _, _, err := loadLayers(path, true); err != nil {
-				t.Fatalf("loadLayers() error = %v", err)
-			}
-			if got := LegacyConfigAliasConflict(); got != tt.wantHealth {
-				t.Errorf("LegacyConfigAliasConflict() = %t, want %t", got, tt.wantHealth)
-			}
-		})
-	}
-}
-
 func TestLoadLayersListsReplaceWholeAndMapsMerge(t *testing.T) {
 	path := layeredFixture(t, "server:\n  seo:\n    keywords: [a, b, c]\n  branding:\n    title: Base\n    tagline: Tag\n", map[string]string{
 		"10-x.yml": "server:\n  seo:\n    keywords: [z]\n  branding:\n    title: Over\n",
@@ -314,46 +278,24 @@ func TestSaveConfigLeavesDropinOwnedKeysOutOfServerYML(t *testing.T) {
 	}
 }
 
-func TestPrepareDropinDirMigratesLegacyLayout(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "server.yml")
-	legacyDir := filepath.Join(filepath.Dir(configPath), LegacyDropinDirName)
-	legacyFile := filepath.Join(legacyDir, "branding.yml")
-	writeLayerFile(t, legacyFile, "server:\n  fqdn: weather.example\n", 0o600)
+func TestPrepareDropinDirIgnoresLegacyLayout(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "server.yml")
+	legacyDir := filepath.Join(dir, LegacyDropinDirName)
+	legacyFile := filepath.Join(legacyDir, "10-settings.yml")
+	writeLayerFile(t, legacyFile, "server:\n  fqdn: old.example\n", 0o600)
 
-	dropinDir, warnings := prepareDropinDir(configPath)
-	if dropinDir != DropinDir(configPath) {
-		t.Fatalf("dropin directory = %q, want %q", dropinDir, DropinDir(configPath))
+	got, warnings := prepareDropinDir(configPath)
+	if got != filepath.Join(dir, DropinDirName) {
+		t.Fatalf("drop-in directory = %q, want canonical path", got)
 	}
-	if len(warnings) != 0 {
-		t.Fatalf("migration warnings = %v, want none", warnings)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "unsupported and ignored") {
+		t.Fatalf("warnings = %v, want an ignored legacy-layout warning", warnings)
 	}
-	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {
-		t.Fatalf("legacy directory still exists after migration: %v", err)
+	if _, err := os.Stat(legacyFile); err != nil {
+		t.Fatalf("old drop-in was changed or removed: %v", err)
 	}
-	data, err := os.ReadFile(filepath.Join(dropinDir, "branding.yml"))
-	if err != nil {
-		t.Fatalf("read migrated file: %v", err)
-	}
-	if string(data) != "server:\n  fqdn: weather.example\n" {
-		t.Fatalf("migrated contents = %q, want original contents", data)
-	}
-}
-
-func TestPrepareDropinDirPrefersCanonicalWhenBothExist(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "server.yml")
-	canonicalDir := DropinDir(configPath)
-	legacyDir := filepath.Join(filepath.Dir(configPath), LegacyDropinDirName)
-	writeLayerFile(t, filepath.Join(canonicalDir, "10-new.yml"), "server:\n  port: 8081\n", 0o600)
-	writeLayerFile(t, filepath.Join(legacyDir, "10-old.yml"), "server:\n  port: 8082\n", 0o600)
-
-	dropinDir, warnings := prepareDropinDir(configPath)
-	if dropinDir != canonicalDir {
-		t.Fatalf("dropin directory = %q, want canonical %q", dropinDir, canonicalDir)
-	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "ignoring legacy yaml.d") {
-		t.Fatalf("migration warnings = %v, want one warning that yaml.d is ignored", warnings)
-	}
-	if _, err := os.Stat(filepath.Join(legacyDir, "10-old.yml")); err != nil {
-		t.Fatalf("legacy file was modified or removed: %v", err)
+	if _, err := os.Stat(got); !os.IsNotExist(err) {
+		t.Fatalf("canonical drop-in directory unexpectedly exists, stat error = %v", err)
 	}
 }

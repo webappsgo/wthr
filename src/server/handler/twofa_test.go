@@ -13,6 +13,7 @@ import (
 	"github.com/webappsgo/wthr/src/server/middleware"
 	models "github.com/webappsgo/wthr/src/server/model"
 	"github.com/webappsgo/wthr/src/server/route"
+	"github.com/webappsgo/wthr/src/util"
 )
 
 // newTwoFactorTestHandler builds a TwoFactorHandler against a fresh
@@ -50,7 +51,20 @@ func seedActiveUserTOTP(t *testing.T, db interface {
 	Exec(string, ...any) (sql.Result, error)
 }, userID int64, secret string) {
 	t.Helper()
-	if _, err := db.Exec(`INSERT INTO totp_secrets (user_type, user_id, secret, state) VALUES ('user', ?, ?, 'active')`, userID, secret); err != nil {
+	cfg := config.GetGlobalConfig()
+	if cfg == nil || cfg.Server.Security.EncryptionKey == "" {
+		previousConfig := cfg
+		testConfig := config.DefaultAppConfig()
+		testConfig.Server.Security.EncryptionKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+		config.SetGlobalConfig(testConfig)
+		t.Cleanup(func() { config.SetGlobalConfig(previousConfig) })
+		cfg = testConfig
+	}
+	sealed, err := util.EncryptAtRest(cfg.Server.Security.EncryptionKey, secret)
+	if err != nil {
+		t.Fatalf("encrypt test TOTP secret: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO totp_secrets (user_type, user_id, secret, state) VALUES ('user', ?, ?, 'active')`, userID, sealed); err != nil {
 		t.Fatalf("enable 2fa: %v", err)
 	}
 }

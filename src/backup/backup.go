@@ -722,7 +722,7 @@ func collectTLSFiles(configDir string) (map[string]string, []string, error) {
 	}
 	external := make(map[string]string)
 	var referenced []string
-	for _, key := range []string{"server.database.ssl_ca", "server.database.ssl_cert", "server.database.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key", "log.syslog.tls_ca_file", "log.syslog.tls_client_cert_file", "log.syslog.tls_client_key_file"} {
+	for _, key := range []string{"db.ssl_ca", "db.ssl_cert", "db.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key", "log.syslog.tls_ca_file", "log.syslog.tls_client_cert_file", "log.syslog.tls_client_key_file"} {
 		value := yamlStringAtPath(root, strings.Split(key, "."))
 		if value == "" {
 			continue

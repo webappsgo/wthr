@@ -670,35 +670,16 @@ func DeleteBackup(w http.ResponseWriter, r *http.Request) {
 	RespondSuccessData(w, r, serverroute.BackupDeleteResponse{Message: "Backup deleted successfully"})
 }
 
-// backupRetentionFromSettings resolves the tiered retention config from the
-// DB-backed settings keys per AI.md requirements. If the tiered
-// `backup.retention.max_backups` key was never saved, it migrates the legacy
-// day-count `backup.retention` key (its closest analogue, since the
-// scheduler only ever creates one full backup per day) into max_backups
-// rather than silently discarding an operator's prior choice.
+// backupRetentionFromSettings resolves the tiered retention config.
 func backupRetentionFromSettings(settings *model.SettingsModel) backup.RetentionConfig {
-	maxBackups := backupLegacyRetentionDefault
-	if _, err := settings.GetSetting("server.backup.retention.max_backups"); err == nil {
-		maxBackups = settings.GetInt("server.backup.retention.max_backups", backupLegacyRetentionDefault)
-	} else if _, err := settings.GetSetting("backup.retention.max_backups"); err == nil {
-		maxBackups = settings.GetInt("backup.retention.max_backups", backupLegacyRetentionDefault)
-	} else if _, err := settings.GetSetting("backup.retention"); err == nil {
-		maxBackups = settings.GetInt("backup.retention", backupLegacyRetentionDefault)
-	}
-
 	return backup.RetentionConfig{
-		MaxBackups:   maxBackups,
-		KeepWeekly:   settings.GetInt("server.backup.retention.keep_weekly", settings.GetInt("backup.retention.keep_weekly", 0)),
-		KeepMonthly:  settings.GetInt("server.backup.retention.keep_monthly", settings.GetInt("backup.retention.keep_monthly", 0)),
-		KeepYearly:   settings.GetInt("server.backup.retention.keep_yearly", settings.GetInt("backup.retention.keep_yearly", 0)),
-		MaxTotalSize: settings.GetString("server.backup.retention.max_total_size", settings.GetString("backup.retention.max_total_size", "10%")),
+		MaxBackups:   settings.GetInt("backup.retention.max_backups", 1),
+		KeepWeekly:   settings.GetInt("backup.retention.keep_weekly", 0),
+		KeepMonthly:  settings.GetInt("backup.retention.keep_monthly", 0),
+		KeepYearly:   settings.GetInt("backup.retention.keep_yearly", 0),
+		MaxTotalSize: settings.GetString("backup.retention.max_total_size", "10%"),
 	}
 }
-
-// backupLegacyRetentionDefault is AI.md requirements's max_backups default (1),
-// used both as the tiered-key default and as the fallback default for the
-// legacy day-count key when neither has ever been saved.
-const backupLegacyRetentionDefault = 1
 
 // GetBackupSchedule returns the stored automated-backup settings.
 func GetBackupSchedule(w http.ResponseWriter, r *http.Request) {

@@ -985,21 +985,21 @@ func validateServerDatabase(cfg *AppConfig) {
 	}
 	if driver == "libsql" {
 		if database.URL != "" && !validLibSQLURL(database.URL) {
-			warnConfig("invalid server.database.url for libSQL; use libsql://, https://, or private-network http://")
+			warnConfig("invalid db.url for libSQL; use libsql://, https://, or private-network http://")
 		}
 		if len(database.Replicas) > 0 {
-			warnConfig("libSQL supports Single Instance mode only; server.database.replicas are ignored")
+			warnConfig("libSQL supports Single Instance mode only; db.replicas are ignored")
 			database.Replicas = nil
 		}
 		if database.Sync.Enabled {
-			warnConfig("libSQL supports Single Instance mode only; server.database.sync is disabled")
+			warnConfig("libSQL supports Single Instance mode only; db.sync is disabled")
 			database.Sync.Enabled = false
 		}
 	}
 	if len(database.Replicas) > 0 {
 		cacheType := strings.ToLower(strings.TrimSpace(cfg.Server.Cache.Type))
 		if cacheType != "valkey" && cacheType != "redis" {
-			warnConfig("server.database.replicas require a shared Valkey/Redis cache; using valkey")
+			warnConfig("db.replicas require a shared Valkey/Redis cache; using valkey")
 			cfg.Server.Cache.Type = "valkey"
 		}
 		seen := make(map[string]struct{}, len(database.Replicas))
@@ -1009,19 +1009,19 @@ func validateServerDatabase(cfg *AppConfig) {
 			driver := strings.ToLower(strings.TrimSpace(replica.Driver))
 			connectionURL := strings.TrimSpace(replica.URL)
 			if name == "" || !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$`).MatchString(name) {
-				warnConfig("invalid server.database.replicas entry name, skipping entry")
+				warnConfig("invalid db.replicas entry name, skipping entry")
 				continue
 			}
 			if _, duplicate := seen[name]; duplicate {
-				warnConfig("duplicate server.database.replicas entry %q, skipping entry", name)
+				warnConfig("duplicate db.replicas entry %q, skipping entry", name)
 				continue
 			}
 			if driver != "sqlite" && driver != "postgres" && driver != "postgresql" && driver != "pgsql" && driver != "mysql" && driver != "mariadb" && driver != "mssql" {
-				warnConfig("unsupported driver for server.database.replicas entry %q, skipping entry", name)
+				warnConfig("unsupported driver for db.replicas entry %q, skipping entry", name)
 				continue
 			}
 			if connectionURL == "" {
-				warnConfig("missing URL for server.database.replicas entry %q, skipping entry", name)
+				warnConfig("missing URL for db.replicas entry %q, skipping entry", name)
 				continue
 			}
 			parsed, err := url.Parse(connectionURL)
@@ -1041,7 +1041,7 @@ func validateServerDatabase(cfg *AppConfig) {
 				validURL = parsed.Hostname() != ""
 			}
 			if !validURL {
-				warnConfig("invalid URL for server.database.replicas entry %q, skipping entry", name)
+				warnConfig("invalid URL for db.replicas entry %q, skipping entry", name)
 				continue
 			}
 			seen[name] = struct{}{}
@@ -1055,7 +1055,7 @@ func validateServerDatabase(cfg *AppConfig) {
 	if strings.TrimSpace(database.Sync.Interval) == "" {
 		database.Sync.Interval = "5s"
 	} else if interval, err := time.ParseDuration(strings.TrimSpace(database.Sync.Interval)); err != nil || interval <= 0 {
-		warnConfig("invalid server.database.sync.interval, using default 5s")
+		warnConfig("invalid db.sync.interval, using default 5s")
 		database.Sync.Interval = "5s"
 	}
 	mirrorDefaults := DefaultDatabaseMirrorConfig()
@@ -1066,7 +1066,7 @@ func validateServerDatabase(cfg *AppConfig) {
 	if interval := strings.TrimSpace(database.Cache.SyncInterval); interval == "" {
 		database.Cache.SyncInterval = mirrorDefaults.SyncInterval
 	} else if parsed, err := time.ParseDuration(interval); err != nil || parsed <= 0 {
-		warnConfig("invalid server.database.cache.sync_interval, using default %s", mirrorDefaults.SyncInterval)
+		warnConfig("invalid db.cache.sync_interval, using default %s", mirrorDefaults.SyncInterval)
 		database.Cache.SyncInterval = mirrorDefaults.SyncInterval
 	} else {
 		database.Cache.SyncInterval = interval
@@ -1074,7 +1074,7 @@ func validateServerDatabase(cfg *AppConfig) {
 	if age := strings.TrimSpace(database.Cache.MaxAge); age == "" {
 		database.Cache.MaxAge = mirrorDefaults.MaxAge
 	} else if parsed, err := time.ParseDuration(age); err != nil || parsed <= 0 {
-		warnConfig("invalid server.database.cache.max_age, using default %s", mirrorDefaults.MaxAge)
+		warnConfig("invalid db.cache.max_age, using default %s", mirrorDefaults.MaxAge)
 		database.Cache.MaxAge = mirrorDefaults.MaxAge
 	} else {
 		database.Cache.MaxAge = age

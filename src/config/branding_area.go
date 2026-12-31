@@ -11,14 +11,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// MigrateBrandingArea is retained for source compatibility. Configuration
-// settings stay in their supplying file; the only automatic migration is the
-// credential migration handled by migrateConfigAreas.
-func MigrateBrandingArea(configPath string) error {
-	_ = configPath
-	return nil
-}
-
 // SaveBrandingArea writes changed branding settings to their current sources.
 func SaveBrandingArea(cfg *AppConfig) error {
 	if cfg == nil {

@@ -27,6 +27,9 @@ func encryptionRotationFixture(t *testing.T) (*EncryptionKeyRotator, *SecurityRe
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := ddb.GetUsersStore().DB().Exec(`INSERT OR IGNORE INTO server_roles (id, name) VALUES (3, 'user')`); err != nil {
+		t.Fatalf("seed regular user role: %v", err)
+	}
 	t.Cleanup(func() { _ = ddb.Close() })
 
 	key, err := newEncryptionKey()
@@ -134,7 +137,7 @@ func TestRotateEncryptionKeyReencryptsEveryDependentRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := config.WriteSecret("server.backup.encryption_password", backupPassword); err != nil {
+	if err := config.WriteSecret("backup.encryption.password", backupPassword); err != nil {
 		t.Fatal(err)
 	}
 
@@ -232,7 +235,7 @@ func TestSecondRotationIsRefusedWhileRowsAreStillOnThePreviousKey(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rotator.ServerDB.Exec(`INSERT INTO srv_secrets (key, value_enc, version, updated_by) VALUES (?, ?, 1, ?)`, "server.database.password", "enc:v1:"+clusterCiphertext, "node-a"); err != nil {
+	if _, err := rotator.ServerDB.Exec(`INSERT INTO srv_secrets (key, value_enc, version, updated_by) VALUES (?, ?, 1, ?)`, "db.password", "enc:v1:"+clusterCiphertext, "node-a"); err != nil {
 		t.Fatalf("insert cluster secret: %v", err)
 	}
 
@@ -288,7 +291,7 @@ func TestRebaseReencryptsClusterSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rotator.ServerDB.Exec(`INSERT INTO srv_secrets (key, value_enc, version, updated_by) VALUES (?, ?, 1, ?)`, "server.database.password", "enc:v1:"+sealed, "node-a"); err != nil {
+	if _, err := rotator.ServerDB.Exec(`INSERT INTO srv_secrets (key, value_enc, version, updated_by) VALUES (?, ?, 1, ?)`, "db.password", "enc:v1:"+sealed, "node-a"); err != nil {
 		t.Fatalf("insert cluster secret: %v", err)
 	}
 	if err := rotator.rebaseClusterSecrets(oldKey, newKey); err != nil {
@@ -296,7 +299,7 @@ func TestRebaseReencryptsClusterSecrets(t *testing.T) {
 	}
 	var stored string
 	var version int64
-	if err := rotator.ServerDB.QueryRow(`SELECT value_enc, version FROM srv_secrets WHERE key = ?`, "server.database.password").Scan(&stored, &version); err != nil {
+	if err := rotator.ServerDB.QueryRow(`SELECT value_enc, version FROM srv_secrets WHERE key = ?`, "db.password").Scan(&stored, &version); err != nil {
 		t.Fatal(err)
 	}
 	body, ok := strings.CutPrefix(stored, "enc:v1:")
@@ -392,7 +395,7 @@ func TestRotateEncryptionKeyReencryptsDNSCredentials(t *testing.T) {
 	cfg := config.GetGlobalConfig()
 	cfg.Server.SSL.LetsEncrypt.DNSProvider = "cloudflare"
 	cfg.Server.SSL.LetsEncrypt.DNSCredentials = map[string]string{"CF_DNS_API_TOKEN": sealed}
-	if err := config.WriteSecret("server.ssl.letsencrypt.dns_credentials.CF_DNS_API_TOKEN", sealed); err != nil {
+	if err := config.WriteSecret("ssl.letsencrypt.dns.credentials.CF_DNS_API_TOKEN", sealed); err != nil {
 		t.Fatal(err)
 	}
 

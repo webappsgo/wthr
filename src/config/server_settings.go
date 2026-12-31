@@ -342,7 +342,7 @@ type ContactRoleConfig struct {
 	Webhooks map[string]string `yaml:"-"`
 }
 
-// UnmarshalYAML accepts canonical flat webhook keys and the legacy nested map.
+// UnmarshalYAML accepts canonical flat webhook keys.
 func (c *ContactRoleConfig) UnmarshalYAML(node *yaml.Node) error {
 	var values map[string]yaml.Node
 	if err := node.Decode(&values); err != nil {
@@ -353,16 +353,6 @@ func (c *ContactRoleConfig) UnmarshalYAML(node *yaml.Node) error {
 		if key == "email" {
 			if err := value.Decode(&c.Email); err != nil {
 				return err
-			}
-			continue
-		}
-		if key == "webhooks" {
-			var legacy map[string]string
-			if err := value.Decode(&legacy); err != nil {
-				return err
-			}
-			for transport, endpoint := range legacy {
-				c.Webhooks[transport] = endpoint
 			}
 			continue
 		}

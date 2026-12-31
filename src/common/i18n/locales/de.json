@@ -5824,8 +5824,6 @@
   "health.check_kind.blocklist": "🛡️ Blockliste: {id}",
   "health.check_kind.data": "📄 Daten: {id}",
   "health.check_kind.geoip": "🌍 GeoIP {id}",
-  "health.degraded_reasons.config_conflict": "Widersprüchliche ältere Einstellungen",
-  "health.degraded_reasons.config_migration_failed": "Migration älterer Zugangsdaten fehlgeschlagen",
   "health.degraded_reasons.secrets_unreadable": "Geheimnisdatei",
   "health.degraded_reasons.server_token_invalid": "Operator-Token",
   "health.degraded_reasons_title": "Gründe für Beeinträchtigungen",

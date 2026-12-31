@@ -91,7 +91,7 @@ func TestIsDirWritableAndCreateDirectories(t *testing.T) {
 	if err := os.Mkdir(readOnly, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(readOnly, 0o700)
+	defer func() { _ = os.Chmod(readOnly, 0o700) }()
 	probe, probeErr := os.CreateTemp(readOnly, ".permission-check-")
 	if probeErr == nil {
 		probeName := probe.Name()
