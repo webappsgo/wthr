@@ -51,8 +51,17 @@ RUN_DIR=
 APP_CREATED=0
 
 __print_app_logs() {
-  docker logs "$APP_CONTAINER" 2>&1 |
-    sed -E 's/((token|password|secret|key)[[:space:]":=]+)[[:alnum:]_-]{8,}/\1xxxxx/Ig'
+  {
+    docker logs "$APP_CONTAINER" 2>&1
+    docker exec "$APP_CONTAINER" sh -c '
+      for file in /data/log/app.log /data/log/valkey.log /data/log/postgres/postgresql.log; do
+        if [ -r "$file" ]; then
+          printf "\\n--- %s ---\\n" "$file"
+          cat "$file"
+        fi
+      done
+    ' 2>/dev/null || true
+  } | sed -E 's/((token|password|secret|key)[[:space:]":=]+)[[:alnum:]_-]{8,}/\1xxxxx/Ig'
 }
 
 __cleanup() {

@@ -177,6 +177,7 @@ func TestMaintenanceBackupCommand(t *testing.T) {
 		}
 		t.Setenv("CONFIG_DIR", configDir)
 		t.Setenv("DATA_DIR", dataDir)
+		t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backup"))
 
 		var err error
 		out := captureStdout(t, func() {
@@ -217,7 +218,9 @@ func TestMaintenanceBackupCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("CONFIG_DIR", configDir)
-		t.Setenv("DATA_DIR", filepath.Join(dir, "data"))
+		dataDir := filepath.Join(dir, "data")
+		t.Setenv("DATA_DIR", dataDir)
+		t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backup"))
 
 		previous := config.GetGlobalConfig()
 		t.Cleanup(func() { config.SetGlobalConfig(previous) })
@@ -234,7 +237,7 @@ func TestMaintenanceBackupCommand(t *testing.T) {
 			t.Errorf("output = %q, want an unencrypted backup", out)
 		}
 
-		entries, err := os.ReadDir(backup.ResolveDir(filepath.Join(dir, "data")))
+		entries, err := os.ReadDir(backup.ResolveDir(dataDir))
 		if err != nil {
 			t.Fatalf("backup directory not created: %v", err)
 		}

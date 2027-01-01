@@ -40,7 +40,7 @@ __sql_literal() {
 }
 
 __init_postgres() {
-	  mkdir -p /data/db/postgres /data/log/postgres /run/postgresql /run/valkey
+  mkdir -p /data/db/postgres /data/db/valkey /data/log/postgres /run/postgresql /run/valkey
   chown -R postgres:postgres /data/db/postgres /data/log/postgres /run/postgresql
   chmod 700 /data/db/postgres
   chmod 755 /run/valkey
