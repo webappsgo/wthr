@@ -25,6 +25,7 @@ VERSION="202612160613-git"
 set -eo pipefail
 
 ENTRYPOINT_PG_BIN="/usr/local/lib/postgresql-bin"
+APP_NAME="wthr"
 ENTRYPOINT_DB_NAME="${DB_NAME:-wthr}"
 ENTRYPOINT_DB_USER="${DB_USER:-wthr}"
 ENTRYPOINT_DB_PASSWORD="${DB_PASSWORD:-}"
@@ -81,6 +82,12 @@ SQL
 }
 
 __main() {
+  export CONFIG_DIR="${CONFIG_DIR:-/config/${APP_NAME}}"
+  export DATA_DIR="${DATA_DIR:-/data/${APP_NAME}}"
+  export CACHE_DIR="${CACHE_DIR:-/data/${APP_NAME}/cache}"
+  export LOG_DIR="${LOG_DIR:-/data/log/${APP_NAME}}"
+  export DATABASE_DIR="${DATABASE_DIR:-/data/db/sqlite}"
+  export BACKUP_DIR="${BACKUP_DIR:-/data/backups/${APP_NAME}}"
   if [ -n "${TZ:-}" ]; then
     ln -snf "/usr/share/zoneinfo/${TZ}" /etc/localtime
     printf '%s\n' "${TZ}" > /etc/timezone
