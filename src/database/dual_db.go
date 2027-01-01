@@ -217,7 +217,7 @@ func seedDatabaseEnvironmentOnFirstRun(dataDir string) error {
 		parseInt bool
 	}{
 		{"DB_HOST", "db.host", false}, {"DB_PORT", "db.port", true}, {"DB_NAME", "db.name", false},
-		{"DB_USER", "db.username", false}, {"DB_PASSWORD", "db.password", false}, {"DB_TOKEN", "db.token", false},
+		{"DB_USER", "db.user", false}, {"DB_PASSWORD", "db.password", false}, {"DB_TOKEN", "db.token", false},
 	}
 	for _, item := range values {
 		value := strings.TrimSpace(os.Getenv(item.env))
@@ -285,7 +285,7 @@ func warnIgnoredDatabaseEnvironment(values map[string]string) {
 		differing = append(differing, "DATABASE_URL")
 	}
 	if readErr == nil && !savedURLExists {
-		fieldKeys := map[string]string{"DB_TYPE": "db.driver", "DB_HOST": "db.host", "DB_PORT": "db.port", "DB_NAME": "db.name", "DB_USER": "db.username", "DB_PASSWORD": "db.password", "DB_TOKEN": "db.token"}
+		fieldKeys := map[string]string{"DB_TYPE": "db.driver", "DB_HOST": "db.host", "DB_PORT": "db.port", "DB_NAME": "db.name", "DB_USER": "db.user", "DB_PASSWORD": "db.password", "DB_TOKEN": "db.token"}
 		for _, name := range environmentNames(values) {
 			key := fieldKeys[name]
 			saved, exists, err := config.ReadSetting(key)
@@ -399,12 +399,12 @@ func normalizeLibSQLConnectionSettings() error {
 	if !urlExists && !driverExists {
 		return nil
 	}
-	ca, _, err := config.ReadSetting("db.ssl_ca")
+	ca, _, err := config.ReadSetting("db.tls.ca")
 	if err != nil {
 		return fmt.Errorf("read database CA setting: %w", err)
 	}
 	if settingText(ca) != "" {
-		log.Printf("WARNING: db.ssl_ca is ignored for libSQL; install a private CA in the system trust store")
+		log.Printf("WARNING: db.tls.ca is ignored for libSQL; install a private CA in the system trust store")
 	}
 	return nil
 }
@@ -449,7 +449,7 @@ func initRemoteDualDB(driver, connectionURL, dataDir string) (*DualDB, error) {
 	portValue, _, _ := config.ReadSetting("db.port")
 	port, _ := strconv.Atoi(settingText(portValue))
 	openScoped := func(prefix string) (*sql.DB, error) {
-		return openConfiguredScoped(driver, connectionURL, readString("db.host"), port, readString("db.name"), readString("db.username"), readString("db.password"), readString("db.sslmode"), prefix)
+		return openConfiguredScoped(driver, connectionURL, readString("db.host"), port, readString("db.name"), readString("db.user"), readString("db.password"), readString("db.tls.mode"), prefix)
 	}
 	serverDB, err := openScoped("srv_")
 	if err != nil {

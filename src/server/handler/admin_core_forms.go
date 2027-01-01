@@ -93,7 +93,7 @@ func SaveDatabaseForm(w http.ResponseWriter, r *http.Request) {
 		renderAdminDatabaseForm(w, r, http.StatusForbidden, "errors.forbidden")
 		return
 	}
-	allowed := map[string]bool{"csrf_token": true, "driver": true, "url": true, "token": true, "host": true, "port": true, "name": true, "username": true, "password": true, "ssl_mode": true, "db.pool.max_open": true}
+	allowed := map[string]bool{"csrf_token": true, "driver": true, "url": true, "token": true, "host": true, "port": true, "name": true, "user": true, "password": true, "tls_mode": true, "db.pool.max_open": true}
 	for name := range r.PostForm {
 		if !allowed[name] {
 			renderAdminDatabaseForm(w, r, http.StatusUnprocessableEntity, "errors.validation_failed")
@@ -131,7 +131,7 @@ func SaveDatabaseForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	formToken = normalizedToken
-	sslmode := strings.TrimSpace(r.FormValue("ssl_mode"))
+	sslmode := strings.TrimSpace(r.FormValue("tls_mode"))
 	port := strings.TrimSpace(r.FormValue("port"))
 	portNumber := 0
 	if port != "" {
@@ -144,14 +144,14 @@ func SaveDatabaseForm(w http.ResponseWriter, r *http.Request) {
 	}
 	host := strings.TrimSpace(r.FormValue("host"))
 	name := strings.TrimSpace(r.FormValue("name"))
-	username := strings.TrimSpace(r.FormValue("username"))
+	username := strings.TrimSpace(r.FormValue("user"))
 	passwordInput := json.RawMessage(nil)
 	if password := r.FormValue("password"); password != "" {
 		passwordInput, _ = json.Marshal(password)
 	}
 	if field := validateDatabaseFormSettings(serverroute.AdminDatabaseSettingsRequest{
 		Driver: driver, URL: urlValue, Token: formToken, Host: host, Port: portNumber,
-		Name: name, Username: username, Password: passwordInput, SSLMode: sslmode,
+		Name: name, User: username, Password: passwordInput, TLSMode: sslmode,
 	}); field != "" {
 		renderAdminDatabaseForm(w, r, http.StatusUnprocessableEntity, "errors.validation_failed")
 		return
@@ -177,7 +177,7 @@ func SaveDatabaseForm(w http.ResponseWriter, r *http.Request) {
 	}
 	values := map[string]interface{}{
 		"db.driver": driver, "db.host": host,
-		"db.name": name, "db.username": username, "db.sslmode": sslmode,
+		"db.name": name, "db.user": username, "db.tls.mode": sslmode,
 		"db.port": portNumber,
 	}
 	if err := writeDatabaseURLSetting(urlValue); err != nil {
@@ -248,9 +248,9 @@ func renderAdminDatabaseForm(w http.ResponseWriter, r *http.Request, status int,
 		return fallback
 	}
 	driver := value("db.driver", "sqlite")
-	host, port, name, username, connectionURL, sslmode := value("db.host", ""), value("db.port", ""), value("db.name", ""), value("db.username", ""), SafeDatabaseURL(value("db.url", "")), value("db.sslmode", "")
+	host, port, name, username, connectionURL, sslmode := value("db.host", ""), value("db.port", ""), value("db.name", ""), value("db.user", ""), SafeDatabaseURL(value("db.url", "")), value("db.tls.mode", "")
 	if r.Method == http.MethodPost {
-		for key, target := range map[string]*string{"driver": &driver, "host": &host, "port": &port, "name": &name, "username": &username, "url": &connectionURL, "ssl_mode": &sslmode} {
+		for key, target := range map[string]*string{"driver": &driver, "host": &host, "port": &port, "name": &name, "user": &username, "url": &connectionURL, "tls_mode": &sslmode} {
 			if submitted, ok := r.PostForm[key]; ok && len(submitted) > 0 {
 				*target = submitted[0]
 			}

@@ -49,9 +49,9 @@ Empty has a defined meaning for these settings:
 | `server.baseurl` | Path prefix when served below a sub-path; empty or `/` serves from the root |
 | `server.token` | Operator token (secret): generated at first run when empty, kept in `secrets.yml` |
 | `db.driver` | `sqlite`, `libsql`, `postgres`, `mysql` (`mariadb`) or `mssql`; empty keeps the SQLite default (MongoDB is only a project-specific block, never `db.driver`) |
-| `db.url` | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment |
+| `db.url` | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, user and password; `${DATABASE_URL}` ties it to the environment |
 | `db.port` | Database port; empty uses the driver default (PostgreSQL `5432`, MySQL and MariaDB `3306`, SQL Server `1433`) |
-| `db.sslmode` | `disable`, `prefer`, `require`, `verify-ca` or `verify-full`; empty: TLS only when the connection string asks for it ("TLS") |
+| `db.tls.mode` | `disable`, `prefer`, `require`, `verify-ca` or `verify-full`; empty: TLS only when the connection string asks for it ("TLS") |
 | `log.level` | `debug`, `info`, `warn` or `error`; empty follows the mode |
 | `log.syslog.address` | Syslog target `host:port` or Unix socket path; empty = no syslog |
 | `log.audit.group` | System mode: an existing group that may read the audit log; empty = none |
@@ -194,12 +194,12 @@ switch; cluster status follows the selected database topology.
 ## Reconfiguring after a specification change
 
 The application does not convert older configuration formats or database
-layouts. This project does not enable the destructive automatic reset. Existing
-installations must be reconfigured for the current settings and database
-schema; old configuration values and database records are not converted or
-carried into a new installation. Export information you need before replacing
-an installation. Use only the current `server.yml`, `server.d/` drop-ins, and
-current database schema.
+layouts. This project enables a destructive automatic reset for installations
+older than the current reset cutoff. The reset drops application tables and
+clears app-owned configuration, data, cache, log, and backup directories. It
+keeps database connection settings, config `ssl/`, config and data `tor/` and
+`i2p/`, and the audit log and audit directory. It makes no backup; deleted
+data cannot be restored. Reconfigure the server after the reset.
 
 ## Reference
 
@@ -232,49 +232,48 @@ This reference lists all keys in AI.md PART 5, followed by project-specific weat
 | Dotted key | Type | Default | Restart | Meaning |
 |---|---|---|:---:|---|
 | `data.dir` | Map | `{data_dir}` | Yes | Data directory (`--data`, then `DATA_DIR`, then this key) |
+| `cache.dir` | Directory | `{cache_dir}` | Yes | Disposable on-disk cache files; `--cache`, then `CACHE_DIR`, then this key |
 | `data.cve.source` | String | `"https://services.nvd.nist.gov/rest...` | No | NVD (NIST National Vulnerability Database) |
 | `data.cve.api_key` | String (secret) | `""` | No | Optional NVD API key (secret) |
 | `data.trivy.enabled` | Boolean | `false` | No | Aqua Trivy vulnerability database (optional, for container scanning) |
 | `data.trivy.source` | String | `"ghcr.io/aquasecurity/trivy-db:2"` | No | Trivy database source (OCI layer, schema version 2) |
 
-### `cache.*`: Cache
+### `db.cache.*`: Cache
 
 | Dotted key | Type | Default | Restart | Meaning |
 |---|---|---|:---:|---|
-| `cache.dir` | Map | `{cache_dir}` | Yes | Cache directory (`--cache`, then `CACHE_DIR`, then this key) |
-| `cache.type` | String | `memory` | No | `none`, `memory`, `valkey` or `redis` (use valkey or redis for cluster mode) |
-| `cache.url` | String | `""` | No | Connection URL; when set it wins over host, port, password and db |
-| `cache.host` | String | `localhost` | No | Individual connection settings (alternative to url) |
-| `cache.port` | Integer | `6379` | No | Cache port |
-| `cache.username` | String | `""` | No | ACL username (Redis 6+) |
-| `cache.password` | String (secret) | `""` | No | Cache password (secret) |
-| `cache.db` | Integer | `0` | No | Cache database number |
-| `cache.tls` | Boolean | `false` | No | TLS settings (for secure connections) |
-| `cache.tls_skip_verify` | Boolean | `true` | No | true = accept any certificate (self-signed); a set `cache.tls_ca` with no mode stated verifies the certificate instead ("TLS", `verify-full`) |
-| `cache.tls_ca` | String | `""` | No | Private CA and client certificate |
-| `cache.tls_cert` | String | `""` | No | Client certificate for TLS |
-| `cache.tls_key` | String | `""` | No | Client key for TLS |
-| `cache.pool_size` | Integer | `10` | No | Connection pool |
-| `cache.min_idle` | Integer | `2` | No | Minimum idle connections |
-| `cache.timeout` | Duration | `5s` | No | Operation timeout |
-| `cache.prefix` | String | `"{project_name}:"` | No | Key prefix to avoid collisions (use unique prefix per app) |
-| `cache.ttl` | Duration | `1h` | No | Default TTL |
-| `cache.cluster` | Boolean | `false` | No | Cluster settings (when using Valkey/Redis Cluster) |
-| `cache.cluster_nodes` | List | `[]` | No | e.g., ["node1:6379", "node2:6379", "node3:6379"] |
+| `db.cache.type` | String | `memory` | No | `none`, `memory`, `valkey` or `redis` (use valkey or redis for cluster mode) |
+| `db.cache.url` | String | `""` | No | Connection URL; when set it wins over host, port, password and db |
+| `db.cache.host` | String | `localhost` | No | Individual connection settings (alternative to url) |
+| `db.cache.port` | Integer | `6379` | No | Cache port |
+| `db.cache.user` | String | `""` | No | ACL user (Redis 6+) |
+| `db.cache.password` | String (secret) | `""` | No | Cache password (secret) |
+| `db.cache.db` | Integer | `0` | No | Cache database number |
+| `db.cache.tls.mode` | String | `""` | No | `off`, `require`, `verify-ca` or `verify-full`; empty follows the URL scheme |
+| `db.cache.tls.ca` | Path | `""` | No | CA file inside `{config_dir}/ssl/` used to verify the cache server |
+| `db.cache.tls.cert` | Path | `""` | No | Client certificate inside `{config_dir}/ssl/` for mutual TLS |
+| `db.cache.tls.key` | Path | `""` | No | Client key inside `{config_dir}/ssl/` for mutual TLS |
+| `db.cache.pool_size` | Integer | `10` | No | Connection pool |
+| `db.cache.timeout` | Duration | `5s` | No | Operation timeout |
+| `db.cache.key_prefix` | String | `"{project_name}:"` | No | Key prefix to avoid collisions (use unique prefix per app) |
+| `db.cache.cluster_nodes` | List | `[]` | No | Valkey or Redis Cluster nodes; listing any turns cluster mode on |
 
 ### `db.*`: Database
 
 | Dotted key | Type | Default | Restart | Meaning |
 |---|---|---|:---:|---|
 | `db.driver` | String | `sqlite` | Yes | `sqlite`, `libsql`, `postgres`, `mysql` (`mariadb`) or `mssql`; empty keeps the SQLite default (MongoDB is only a project-specific block, never `db.driver`) |
-| `db.url` | String | `""` | Yes | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, username and password; `${DATABASE_URL}` ties it to the environment |
+| `db.url` | String | `""` | Yes | Full connection URL; empty uses SQLite at `{db_dir}/server.db`; when set it wins over host, port, name, user and password; `${DATABASE_URL}` ties it to the environment |
 | `db.token` | String (secret) | `""` | Yes | libSQL auth token (secret, kept in `secrets.yml`; "Secrets File") |
 | `db.host` | String | `localhost` | Yes | Database host (remote drivers) |
 | `db.port` | String | `""` | Yes | Database port; empty uses the driver default (PostgreSQL `5432`, MySQL and MariaDB `3306`, SQL Server `1433`) |
 | `db.name` | Map | `{project_name}` | Yes | Database name |
-| `db.username` | Map | `{project_name}` | Yes | Database user |
+| `db.user` | String | `{project_name}` | Yes | Database user |
 | `db.password` | String (secret) | `""` | Yes | Database password (secret); `${DB_PASSWORD}` ties it to the environment |
-| `db.sslmode` | String | `""` | Yes | `disable`, `prefer`, `require`, `verify-ca` or `verify-full`; empty: TLS only when the connection string asks for it ("TLS") |
+| `db.tls.mode` | String | `""` | Yes | `disable`, `prefer`, `require`, `verify-ca` or `verify-full`; empty: TLS only when the connection string asks for it ("TLS") |
+| `db.tls.ca` | Path | `""` | Yes | Database server CA file inside `{config_dir}/ssl/` |
+| `db.tls.cert` | Path | `""` | Yes | Database client certificate inside `{config_dir}/ssl/` |
+| `db.tls.key` | Path | `""` | Yes | Database client key inside `{config_dir}/ssl/` |
 | `db.cache.path` | Map | `{data_dir}/db/cache.db` | Yes | Local SQLite mirror file kept beside a remote primary database |
 | `db.cache.sync_interval` | Duration | `30s` | Yes | How often the mirror pulls changes from the remote |
 | `db.cache.max_age` | Duration | `1h` | Yes | Mirror age after which a read goes to the remote while it is reachable |
@@ -285,9 +284,6 @@ This reference lists all keys in AI.md PART 5, followed by project-specific weat
 | `db.pool.max_idle` | Integer | `5` | Yes | Max idle connections |
 | `db.pool.max_lifetime` | Duration | `5m` | Yes | Max connection lifetime |
 | `db.pool.max_idle_time` | Duration | `1m` | Yes | Max idle time before close |
-| `db.ssl_ca` | String | `""` | Yes | Private CA and client certificate |
-| `db.ssl_cert` | String | `""` | Yes | Client certificate path (mutual TLS) |
-| `db.ssl_key` | String | `""` | Yes | Client key path (mutual TLS) |
 
 ### `log.*`: Logging
 

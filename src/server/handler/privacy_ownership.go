@@ -18,8 +18,6 @@ type privacyOwnershipRegistration struct {
 var privacyOwnershipRegistry = []privacyOwnershipRegistration{
 	{Database: "users", Table: "user_sessions", OwnerColumn: "user_id", Exportable: true, DeletionOperation: "delete"},
 	{Database: "users", Table: "user_security_locations", OwnerColumn: "user_id", Exportable: true, DeletionOperation: "delete"},
-	{Database: "users", Table: "user_invites", OwnerColumn: "invited_by", Exportable: false, ExportExclusion: "invite credentials and invitations are not account export data", DeletionOperation: "clear_owner"},
-	{Database: "users", Table: "user_invites", OwnerColumn: "used_by", Exportable: false, ExportExclusion: "invite credentials and invitations are not account export data", DeletionOperation: "clear_owner"},
 	{Database: "users", Table: "user_saved_locations", OwnerColumn: "user_id", Exportable: true, DeletionOperation: "delete"},
 	{Database: "users", Table: "user_weather_alerts", OwnerColumn: "location_id", OwnerRelation: "user_saved_locations.id", Exportable: true, DeletionOperation: "delete_by_saved_location"},
 	{Database: "users", Table: "user_weather_alert_history", OwnerColumn: "user_id", Exportable: true, DeletionOperation: "delete"},

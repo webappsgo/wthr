@@ -187,7 +187,7 @@ func TestInstallJoinBootstrapWritesProtectedConfigAndTLS(t *testing.T) {
 	}
 	var bootstrap JoinBootstrap
 	bootstrap.Cluster.ID = "cluster-test"
-	bootstrap.Database = map[string]any{"driver": "mysql", "host": "db.example.test", "ssl_ca": "db-ca.pem"}
+	bootstrap.Database = map[string]any{"driver": "mysql", "host": "db.example.test", "tls.ca": "db-ca.pem"}
 	bootstrap.Cache = map[string]any{"type": "valkey", "host": "cache.example.test"}
 	bootstrap.Encryption = map[string]string{"key_encrypted": secretPayload}
 	bootstrap.TLSFiles = map[string]string{"encrypted": tlsPayload}
@@ -195,10 +195,10 @@ func TestInstallJoinBootstrapWritesProtectedConfigAndTLS(t *testing.T) {
 		t.Fatalf("installJoinBootstrap(): %v", err)
 	}
 	for key, want := range map[string]any{
-		"db.driver": "mysql",
-		"db.host":   "db.example.test",
-		"db.ssl_ca": "db-ca.pem",
-		"server.cache.type":      "valkey",
+		"db.driver":     "mysql",
+		"db.host":       "db.example.test",
+		"db.tls.ca":     "db-ca.pem",
+		"db.cache.type": "valkey",
 	} {
 		got, _, err := config.ReadSetting(key)
 		if err != nil || got != want {
@@ -496,10 +496,10 @@ func TestReadConnectionTLSFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sslDir, "db-ca.pem"), []byte("certificate"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := config.WriteSetting("db.ssl_ca", "db-ca.pem"); err != nil {
+	if err := config.WriteSetting("db.tls.ca", "db-ca.pem"); err != nil {
 		t.Fatal(err)
 	}
-	if value, exists, err := config.ReadSetting("db.ssl_ca"); err != nil || !exists || value != "db-ca.pem" {
+	if value, exists, err := config.ReadSetting("db.tls.ca"); err != nil || !exists || value != "db-ca.pem" {
 		serverConfig, _ := os.ReadFile(filepath.Join(configDir, "server.yml"))
 		t.Fatalf("configured TLS setting = %v, %t, %v; server.yml=%s", value, exists, err, serverConfig)
 	}
@@ -507,10 +507,10 @@ func TestReadConnectionTLSFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readConnectionTLSFiles(): %v", err)
 	}
-	if files["db-ca.pem"] != "Y2VydGlmaWNhdGU=" || names["db.ssl_ca"] != "db-ca.pem" {
+	if files["db-ca.pem"] != "Y2VydGlmaWNhdGU=" || names["db.tls.ca"] != "db-ca.pem" {
 		t.Fatalf("TLS file payload = %v, names = %v", files, names)
 	}
-	if err := config.WriteSetting("server.cache.tls_ca", "missing.pem"); err != nil {
+	if err := config.WriteSetting("db.cache.tls.ca", "missing.pem"); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := readConnectionTLSFiles(); err == nil || !strings.Contains(err.Error(), "read connection TLS file") {

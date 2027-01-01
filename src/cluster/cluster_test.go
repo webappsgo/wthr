@@ -418,7 +418,8 @@ func TestCleanupRemovedNodeLocalWipesClusterState(t *testing.T) {
 	serverYAML := `db:
   driver: mysql
   host: db.example.test
-  ssl_ca: ca.crt
+  tls:
+    ca: ca.crt
 server:
   cache:
     type: redis
@@ -461,7 +462,7 @@ server:
 			t.Errorf("removed-node file %q still exists or could not be checked: %v", path, err)
 		}
 	}
-	for key, want := range map[string]string{"db.driver": "sqlite", "server.cache.type": "memory"} {
+	for key, want := range map[string]string{"db.driver": "sqlite", "db.cache.type": "memory"} {
 		value, _, err := config.ReadSetting(key)
 		if err != nil || settingText(value) != want {
 			t.Errorf("%s = %v, %v; want %q", key, value, err, want)
@@ -653,7 +654,7 @@ func TestLeaveClusterRevokesMembershipAndPreservesLocalDatabaseFiles(t *testing.
 	if _, err := os.Stat(filepath.Join(configDir, "security", "pgp.pub.asc")); err != nil {
 		t.Errorf("public PGP key should remain for forensic review: %v", err)
 	}
-	for key, want := range map[string]string{"db.driver": "sqlite", "server.cache.type": "memory"} {
+	for key, want := range map[string]string{"db.driver": "sqlite", "db.cache.type": "memory"} {
 		value, _, err := config.ReadSetting(key)
 		if err != nil || settingText(value) != want {
 			t.Errorf("%s = %v, %v; want %q", key, value, err, want)

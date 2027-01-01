@@ -749,55 +749,42 @@ type CacheConfig struct {
 	// none, memory, valkey, or redis
 	Type string `yaml:"type"`
 	// Connection URL - takes precedence over host/port/username/password/db
-	URL      string `yaml:"url"`
-	Host     string `yaml:"host"`
-	Port     int    `yaml:"port"`
-	Username string `yaml:"username"`
-	Password string `yaml:"password"`
-	DB       int    `yaml:"db"`
-	// Connect over TLS
-	TLS bool `yaml:"tls"`
-	// Skip TLS certificate verification
-	TLSSkipVerify bool `yaml:"tls_skip_verify"`
-	// Connection certificates are node-local files under the config ssl directory.
-	TLSCA    string `yaml:"tls_ca"`
-	TLSCert  string `yaml:"tls_cert"`
-	TLSKey   string `yaml:"tls_key"`
-	PoolSize int    `yaml:"pool_size"`
-	MinIdle  int    `yaml:"min_idle"`
-	// Connection timeout
-	Timeout string `yaml:"timeout"`
-	// Key prefix - must be unique per app
-	Prefix string `yaml:"prefix"`
-	// Default entry lifetime
-	TTL string `yaml:"ttl"`
-	// Native Valkey/Redis cluster mode
-	Cluster      bool     `yaml:"cluster"`
+	URL      string         `yaml:"url"`
+	Host     string         `yaml:"host"`
+	Port     int            `yaml:"port"`
+	User     string         `yaml:"user"`
+	Password string         `yaml:"password"`
+	DB       int            `yaml:"db"`
+	TLS      CacheTLSConfig `yaml:"tls"`
+	PoolSize int            `yaml:"pool_size"`
+	Timeout  string         `yaml:"timeout"`
+	// KeyPrefix is shared by all nodes that use the cache server.
+	KeyPrefix    string   `yaml:"key_prefix"`
 	ClusterNodes []string `yaml:"cluster_nodes"`
+}
+
+type CacheTLSConfig struct {
+	Mode string `yaml:"mode"`
+	CA   string `yaml:"ca"`
+	Cert string `yaml:"cert"`
+	Key  string `yaml:"key"`
 }
 
 // DefaultCacheConfig returns the AI.md requirements cache defaults
 func DefaultCacheConfig() CacheConfig {
 	return CacheConfig{
-		Type:          "memory",
-		URL:           "",
-		Host:          "localhost",
-		Port:          6379,
-		Username:      "",
-		Password:      "",
-		DB:            0,
-		TLS:           false,
-		TLSSkipVerify: true,
-		TLSCA:         "",
-		TLSCert:       "",
-		TLSKey:        "",
-		PoolSize:      10,
-		MinIdle:       2,
-		Timeout:       "5s",
-		Prefix:        "wthr:",
-		TTL:           "1h",
-		Cluster:       false,
-		ClusterNodes:  []string{},
+		Type:         "memory",
+		URL:          "",
+		Host:         "localhost",
+		Port:         6379,
+		User:         "",
+		Password:     "",
+		DB:           0,
+		TLS:          CacheTLSConfig{},
+		PoolSize:     10,
+		Timeout:      "5s",
+		KeyPrefix:    "wthr:",
+		ClusterNodes: []string{},
 	}
 }
 

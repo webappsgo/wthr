@@ -241,7 +241,7 @@ func TestDefaultCacheConfigIsMemory(t *testing.T) {
 	if got.Port != 6379 {
 		t.Errorf("port = %d, want 6379", got.Port)
 	}
-	if got.Prefix == "" {
+	if got.KeyPrefix == "" {
 		t.Error("prefix must be set so keys are unique per app")
 	}
 }

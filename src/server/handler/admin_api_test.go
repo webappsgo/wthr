@@ -563,7 +563,7 @@ func TestBackupSchedule(t *testing.T) {
 }
 
 func TestSaveDatabaseSettings(t *testing.T) {
-	valid := map[string]interface{}{"driver": "sqlite", "url": "", "host": "", "port": 0, "name": "wthr", "username": "wthr", "ssl_mode": ""}
+	valid := map[string]interface{}{"driver": "sqlite", "url": "", "host": "", "port": 0, "name": "wthr", "user": "wthr", "tls_mode": ""}
 
 	t.Run("invalid JSON returns 400", func(t *testing.T) {
 		r, w := newTestRequestJSON(t, http.MethodPut, "/admin/settings/database", "{bad")
@@ -599,11 +599,11 @@ func TestSaveDatabaseSettings(t *testing.T) {
 	t.Run("supports each declared driver", func(t *testing.T) {
 		for _, driver := range []string{"sqlite", "libsql", "postgres", "mysql", "mssql"} {
 			t.Run(driver, func(t *testing.T) {
-				payload := map[string]interface{}{"driver": driver, "url": "", "host": "db.example.test", "port": 5432, "name": "wthr", "username": "wthr", "ssl_mode": "require"}
+				payload := map[string]interface{}{"driver": driver, "url": "", "host": "db.example.test", "port": 5432, "name": "wthr", "user": "wthr", "tls_mode": "require"}
 				if driver == "sqlite" {
 					payload["host"] = ""
 					payload["port"] = 0
-					payload["ssl_mode"] = ""
+					payload["tls_mode"] = ""
 				}
 				if driver == "libsql" {
 					payload["url"] = "libsql://db.example.test"
@@ -618,7 +618,7 @@ func TestSaveDatabaseSettings(t *testing.T) {
 	})
 
 	t.Run("saves flat settings and redacts secrets", func(t *testing.T) {
-		payload := map[string]interface{}{"driver": "libsql", "url": "libsql://db.example.test", "token": "token-secret-value", "host": "", "port": 0, "name": "", "username": "", "password": "password-secret-value", "ssl_mode": ""}
+		payload := map[string]interface{}{"driver": "libsql", "url": "libsql://db.example.test", "token": "token-secret-value", "host": "", "port": 0, "name": "", "user": "", "password": "password-secret-value", "tls_mode": ""}
 		_, r, w := adminAPIContextWithDB(t, http.MethodPut, "/admin/settings/database", payload)
 		SaveDatabaseSettings(w, r)
 		if w.Code != http.StatusOK {
@@ -647,7 +647,7 @@ func TestSaveDatabaseSettings(t *testing.T) {
 	})
 
 	t.Run("empty secret values preserve saved credentials", func(t *testing.T) {
-		_, r, w := adminAPIContextWithDB(t, http.MethodPut, "/admin/settings/database", map[string]interface{}{"driver": "sqlite", "url": "", "host": "", "port": 0, "name": "wthr", "username": "wthr", "password": "", "token": "", "ssl_mode": ""})
+		_, r, w := adminAPIContextWithDB(t, http.MethodPut, "/admin/settings/database", map[string]interface{}{"driver": "sqlite", "url": "", "host": "", "port": 0, "name": "wthr", "user": "wthr", "password": "", "token": "", "tls_mode": ""})
 		if err := config.WriteSecret("db.password", "keep-password"); err != nil {
 			t.Fatal(err)
 		}
@@ -672,7 +672,7 @@ func TestSaveDatabaseSettings(t *testing.T) {
 		if err := config.WriteSecret("db.token", "clear-token"); err != nil {
 			t.Fatal(err)
 		}
-		payload := `{"driver":"sqlite","url":"","host":"","port":0,"name":"wthr","username":"wthr","password":null,"token":null,"ssl_mode":""}`
+		payload := `{"driver":"sqlite","url":"","host":"","port":0,"name":"wthr","user":"wthr","password":null,"token":null,"tls_mode":""}`
 		_, r, w := adminAPIContextWithDB(t, http.MethodPut, "/admin/settings/database", payload)
 		SaveDatabaseSettings(w, r)
 		if w.Code != http.StatusOK {
@@ -696,7 +696,7 @@ func TestSaveDatabaseSettings(t *testing.T) {
 
 func TestTestDatabaseSettings(t *testing.T) {
 	t.Run("validates the active SQLite connection without saving", func(t *testing.T) {
-		payload := map[string]interface{}{"driver": "sqlite", "url": "", "host": "", "port": 0, "name": "wthr", "username": "", "ssl_mode": ""}
+		payload := map[string]interface{}{"driver": "sqlite", "url": "", "host": "", "port": 0, "name": "wthr", "user": "", "tls_mode": ""}
 		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/settings/database/test", payload)
 		TestDatabaseSettings(w, r)
 		var envelope struct {
@@ -711,7 +711,7 @@ func TestTestDatabaseSettings(t *testing.T) {
 	})
 
 	t.Run("validation errors are generic and do not expose credentials", func(t *testing.T) {
-		payload := map[string]interface{}{"driver": "postgres", "url": "", "host": "", "port": 0, "name": "", "username": "wthr", "password": "do-not-return", "ssl_mode": "require"}
+		payload := map[string]interface{}{"driver": "postgres", "url": "", "host": "", "port": 0, "name": "", "user": "wthr", "password": "do-not-return", "tls_mode": "require"}
 		_, r, w := adminAPIContextWithDB(t, http.MethodPost, "/admin/settings/database/test", payload)
 		TestDatabaseSettings(w, r)
 		if w.Code != http.StatusUnprocessableEntity || strings.Contains(w.Body.String(), "do-not-return") {

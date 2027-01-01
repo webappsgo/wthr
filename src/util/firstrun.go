@@ -29,12 +29,44 @@ type FirstRunConfig struct {
 	OnionAddress string
 }
 
-// DetectFirstRun checks if this is the first time the server is running
-// AI.md: Database path is {data_dir}/db/server.db
+// DetectFirstRun checks whether the application has stored data on this node.
 func DetectFirstRun(dataDir string) bool {
 	serverDBPath := filepath.Join(dataDir, "db", "server.db")
-	_, err := os.Stat(serverDBPath)
-	return os.IsNotExist(err)
+	if _, err := os.Stat(serverDBPath); err == nil || !os.IsNotExist(err) {
+		return false
+	}
+	hasFiles, err := DataDirectoryHasFiles(dataDir)
+	return err == nil && !hasFiles
+}
+
+func DataDirectoryHasFiles(root string) (bool, error) {
+	info, err := os.Stat(root)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return true, nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			return true, nil
+		}
+		hasFiles, err := DataDirectoryHasFiles(filepath.Join(root, entry.Name()))
+		if err != nil {
+			return false, err
+		}
+		if hasFiles {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // GenerateSetupToken generates a cryptographically secure one-time setup token

@@ -33,7 +33,7 @@ func TestGenerateServerYML(t *testing.T) {
 				t.Errorf("server.yml missing %q", want)
 			}
 		}
-		for _, stale := range []string{"auth:", "smtp:", "branding:", "notifications:", "rate_limit:", "# Set via DOMAIN", "driver: sqlite"} {
+		for _, stale := range []string{"auth:", "smtp:", "branding:", "notifications:", "rate_limit:", "# Set via DOMAIN"} {
 			if strings.Contains(content, stale) {
 				t.Errorf("server.yml contains stale or shared setting %q", stale)
 			}

@@ -362,6 +362,15 @@ func (s *BackupService) Restore(opts RestoreOptions) error {
 			return fmt.Errorf("apply incremental deletions: %w", err)
 		}
 	}
+	if manifest.SourceDriver == "sqlite" && database.RemoteDatabaseConfigured() {
+		serverStore := opts.ServerDB
+		if serverStore == nil {
+			serverStore = database.GetServerStore()
+		}
+		if err := seedRemoteFromSQLite(serverStore, database.GetUsersStore(), opts.DataDir); err != nil {
+			return fmt.Errorf("seed empty remote database from SQLite backup: %w", err)
+		}
+	}
 	if hasAppSecrets {
 		if err := restoreAppSecrets(opts.ServerDB, opts.ConfigDir, opts.DataDir, appSecrets); err != nil {
 			return fmt.Errorf("failed to restore application secrets: %w", err)
@@ -402,7 +411,7 @@ func applyDeletedFiles(names []string, configDir, dataDir string) error {
 	}
 	for _, name := range names {
 		base := dataDir
-		if name == "server.yml" || name == "secrets.yml" || strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "yaml.d/") || strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "theme/") || strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "security/") {
+		if name == "server.yml" || name == "secrets.yml" || strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "theme/") || strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "security/") {
 			base = configDir
 		}
 		path, err := safeExtractPath(base, name)
@@ -422,7 +431,7 @@ func validateDeletedFiles(names []string, configDir, dataDir string) error {
 			return fmt.Errorf("incremental contains an invalid deleted path")
 		}
 		base := dataDir
-		if name == "server.yml" || name == "secrets.yml" || strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "yaml.d/") || strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "theme/") || strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "security/") {
+		if name == "server.yml" || name == "secrets.yml" || strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "theme/") || strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "security/") {
 			base = configDir
 		}
 		path, err := safeExtractPath(base, name)
@@ -499,6 +508,15 @@ func restoreAppSecrets(store *database.Store, configDir, dataDir string, secrets
 	if store == nil {
 		return writePendingAppSecrets(configDir, secrets)
 	}
+	if database.RemoteDatabaseConfigured() {
+		var existing int
+		if err := database.QueryRowContext(context.Background(), store, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM app_secrets").Scan(&existing); err != nil {
+			return fmt.Errorf("check remote application secrets before restore: %w", err)
+		}
+		if existing > 0 {
+			return nil
+		}
+	}
 	return writeAppSecrets(store, secrets)
 }
 
@@ -561,6 +579,18 @@ func ApplyPendingAppSecrets(configDir string, store *database.Store) error {
 	}
 	if secrets == nil {
 		return fmt.Errorf("pending app_secrets restore must contain an array")
+	}
+	if database.RemoteDatabaseConfigured() {
+		var existing int
+		if err := database.QueryRowContext(context.Background(), store, database.TimeoutSimpleSelect, "SELECT COUNT(*) FROM app_secrets").Scan(&existing); err != nil {
+			return fmt.Errorf("check remote application secrets before restore: %w", err)
+		}
+		if existing > 0 {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			return nil
+		}
 	}
 	if err := writeAppSecrets(store, secrets); err != nil {
 		return err
@@ -707,7 +737,7 @@ func (s *BackupService) extractArchiveWithLimits(archiveData []byte, configDir, 
 			mode = 0o600
 		} else if strings.HasPrefix(header.Name, "ssl-external/") {
 			return fmt.Errorf("unsupported external TLS archive member %q", header.Name)
-		} else if header.Name == "server.yml" || header.Name == "secrets.yml" || strings.HasPrefix(header.Name, "server.d/") || strings.HasPrefix(header.Name, "yaml.d/") || strings.HasPrefix(header.Name, "template/") ||
+		} else if header.Name == "server.yml" || header.Name == "secrets.yml" || strings.HasPrefix(header.Name, "server.d/") || strings.HasPrefix(header.Name, "server.d/") || strings.HasPrefix(header.Name, "template/") ||
 			strings.HasPrefix(header.Name, "theme/") || strings.HasPrefix(header.Name, "ssl/") || strings.HasPrefix(header.Name, "security/") {
 			baseDir = configDir
 		} else {

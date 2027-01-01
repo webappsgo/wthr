@@ -30,8 +30,6 @@ func DeleteUserAccount(ctx context.Context, store *Store, id int64) error {
 			{`DELETE FROM user_activity WHERE user_id = ?`, []any{id}},
 			{`DELETE FROM user_activity_daily WHERE user_id = ?`, []any{id}},
 			{`DELETE FROM user_api_daily_counts WHERE user_id = ?`, []any{id}},
-			{`UPDATE user_invites SET invited_by = NULL WHERE invited_by = ?`, []any{id}},
-			{`UPDATE user_invites SET used_by = NULL WHERE used_by = ?`, []any{id}},
 			{`UPDATE invites SET used_by = NULL WHERE kind = 'user' AND used_by = ?`, []any{id}},
 			{`DELETE FROM user_saml_sessions WHERE session_id IN (SELECT id FROM user_sessions WHERE user_id = ?)`, []any{id}},
 			{`DELETE FROM user_sessions WHERE user_id = ?`, []any{id}},
@@ -96,8 +94,6 @@ func DeleteAdminRows(ctx context.Context, tx *sql.Tx, id int64) error {
 		args  []any
 	}{
 		{`DELETE FROM account_login_attempts WHERE account_kind = 'admin' AND account_id = ?`, []any{id}},
-		{`UPDATE admin_invites SET used_by = NULL WHERE used_by = ?`, []any{id}},
-		{`DELETE FROM admin_invites WHERE invited_by = ?`, []any{id}},
 		{`UPDATE invites SET used_by = NULL WHERE kind = 'server_admin' AND used_by = ?`, []any{id}},
 		{`UPDATE invites SET created_by = NULL WHERE created_by = ?`, []any{id}},
 		{`DELETE FROM admin_saml_mappings WHERE admin_id = ?`, []any{id}},

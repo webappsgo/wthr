@@ -95,7 +95,7 @@ GO_DOCKER := $(GO_DOCKER_RUN) casjaysdev/go:latest
 # CGO_ENABLED=0 and GOFLAGS=-buildvcs=false are casjaysdev/go:latest defaults; set explicitly for clarity
 
 .DEFAULT_GOAL := help
-.PHONY: build release docker test clean help
+.PHONY: build release docker test lint clean help
 
 # =============================================================================
 # BUILD - Debug binaries for all platforms (via Docker with cached modules)
@@ -170,6 +170,13 @@ docker:
 	@echo "Docker build complete: $(REGISTRY):$(VERSION)"
 
 # =============================================================================
+# LINT - Static analysis and format checks in Docker, no tests
+# =============================================================================
+lint:
+	@umask 077; mkdir -p $(GO_CACHE) $(GO_BUILD)
+	@$(GO_DOCKER) sh -c "go mod download && go vet ./... && staticcheck ./... && if ls tests/*.sh >/dev/null 2>&1; then shellcheck tests/*.sh && shfmt -d -i 2 -ci tests/*.sh; fi"
+
+# =============================================================================
 # TEST - Run all tests with coverage enforcement (via Docker)
 # =============================================================================
 test:
@@ -216,6 +223,7 @@ help:
 	@echo "Targets:"
 	@echo "  build    Debug binaries for all platforms to $(BINDIR)/"
 	@echo "  test     Lint, vulnerability scan, unit tests, and binary checks"
+	@echo "  lint     Go vet, staticcheck, and shell lint without tests"
 	@echo "  release  Production binaries, source archive, and checksums to $(RELDIR)/"
 	@echo "  docker   Build the host-platform container image locally (no push)"
 	@echo "  clean    Remove $(BINDIR)/ and $(RELDIR)/"

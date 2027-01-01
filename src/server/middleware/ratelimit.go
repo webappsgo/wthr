@@ -40,9 +40,8 @@ type apiAbuseThrottleState struct {
 
 var rateLimitStateStore struct {
 	sync.RWMutex
-	store        *database.Store
-	legacySchema bool
-	overflow     bool
+	store    *database.Store
+	overflow bool
 }
 
 // Rate limit constants per AI.md requirements: Security-First Design
@@ -241,7 +240,7 @@ func newRateLimitMiddleware(name rateLimiterName) func(http.Handler) http.Handle
 				next.ServeHTTP(w, r)
 				return
 			}
-			if (name == rateLimitRead || name == rateLimitWrite) {
+			if name == rateLimitRead || name == rateLimitWrite {
 				if retryAfter := apiAbuseThrottleRemaining(key, time.Now()); retryAfter > 0 {
 					writeRateLimitExceeded(w, r, retryAfter)
 					return

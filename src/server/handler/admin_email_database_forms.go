@@ -139,7 +139,7 @@ func TestDatabaseConfigForm(w http.ResponseWriter, r *http.Request) {
 		renderAdminDatabaseForm(w, r, http.StatusForbidden, "errors.forbidden")
 		return
 	}
-	allowed := map[string]bool{"csrf_token": true, "driver": true, "url": true, "token": true, "host": true, "port": true, "name": true, "username": true, "password": true, "ssl_mode": true}
+	allowed := map[string]bool{"csrf_token": true, "driver": true, "url": true, "token": true, "host": true, "port": true, "name": true, "user": true, "password": true, "tls_mode": true}
 	for name := range r.PostForm {
 		if !allowed[name] {
 			renderAdminDatabaseForm(w, r, http.StatusUnprocessableEntity, "errors.validation_failed")
@@ -149,7 +149,7 @@ func TestDatabaseConfigForm(w http.ResponseWriter, r *http.Request) {
 	request := serverroute.AdminDatabaseSettingsRequest{
 		Driver: strings.ToLower(strings.TrimSpace(r.FormValue("driver"))), URL: strings.TrimSpace(r.FormValue("url")),
 		Host: strings.TrimSpace(r.FormValue("host")), Name: strings.TrimSpace(r.FormValue("name")),
-		Username: strings.TrimSpace(r.FormValue("username")), SSLMode: strings.TrimSpace(r.FormValue("ssl_mode")),
+		User: strings.TrimSpace(r.FormValue("user")), TLSMode: strings.TrimSpace(r.FormValue("tls_mode")),
 	}
 	if port := strings.TrimSpace(r.FormValue("port")); port != "" {
 		parsedPort, err := strconv.Atoi(port)
@@ -198,7 +198,7 @@ func TestDatabaseConfigForm(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		remote, err := database.OpenConfiguredServerWithToken(request.Driver, request.URL, request.Host, request.Port, request.Name, request.Username, password, token, request.SSLMode)
+		remote, err := database.OpenConfiguredServerWithToken(request.Driver, request.URL, request.Host, request.Port, request.Name, request.User, password, token, request.TLSMode)
 		if err != nil {
 			renderAdminDatabaseForm(w, r, http.StatusUnprocessableEntity, "errors.validation_failed")
 			return

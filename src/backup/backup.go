@@ -67,6 +67,7 @@ type Manifest struct {
 	CreatedAt        time.Time      `json:"created_at"`
 	CreatedBy        string         `json:"created_by"`
 	AppVersion       string         `json:"app_version"`
+	SourceDriver     string         `json:"source_driver"`
 	Contents         []string       `json:"contents"`
 	Encrypted        bool           `json:"encrypted"`
 	EncryptionMethod string         `json:"encryption_method,omitempty"`
@@ -110,17 +111,18 @@ const (
 
 // BackupOptions configures backup creation per AI.md requirements
 type BackupOptions struct {
-	ConfigDir   string
-	DataDir     string
-	ServerDB    *database.Store
-	UsersDB     *database.Store
-	Snapshots   *SnapshotSet
-	OutputPath  string
-	Password    string
-	IncludeSSL  bool
-	IncludeData bool
-	CreatedBy   string
-	AppVersion  string
+	ConfigDir    string
+	DataDir      string
+	ServerDB     *database.Store
+	UsersDB      *database.Store
+	Snapshots    *SnapshotSet
+	OutputPath   string
+	Password     string
+	IncludeSSL   bool
+	IncludeData  bool
+	CreatedBy    string
+	AppVersion   string
+	SourceDriver string
 	// Kind selects the auto-generated filename format when OutputPath is
 	// empty - see the Kind* constants above. Ignored when OutputPath is set
 	// explicitly.
@@ -329,6 +331,19 @@ func (s *BackupService) CreateBackupArchive(opts BackupOptions) (string, []strin
 	if opts.SnapshotAt.IsZero() {
 		opts.SnapshotAt = time.Now().UTC()
 	}
+	if strings.TrimSpace(opts.SourceDriver) == "" {
+		var err error
+		opts.SourceDriver, err = backupSourceDriver()
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if opts.SourceDriver != "sqlite" {
+		log.Printf("INFO: remote database %s is excluded from the backup; app_secrets is included", opts.SourceDriver)
+	}
+	if err := validateManifestSourceDriver(&Manifest{SourceDriver: opts.SourceDriver}); err != nil {
+		return "", nil, err
+	}
 	var baseManifest *Manifest
 	if opts.Kind == KindDailyIncremental || opts.Kind == KindHourlyIncremental {
 		basePath, err := newestFullBackup(ResolveDir(opts.DataDir))
@@ -428,7 +443,11 @@ func (s *BackupService) CreateBackupArchive(opts BackupOptions) (string, []strin
 		}
 	}
 	if opts.Snapshots == nil {
-		snapshots, snapshotErr := CreateSQLiteSnapshots(opts.DataDir, backupDir, opts.ServerDB, opts.UsersDB)
+		cacheTempDir, tempErr := backupTempDir()
+		if tempErr != nil {
+			return "", nil, tempErr
+		}
+		snapshots, snapshotErr := CreateSQLiteSnapshots(opts.DataDir, cacheTempDir, opts.ServerDB, opts.UsersDB)
 		if snapshotErr != nil {
 			return "", nil, snapshotErr
 		}
@@ -468,14 +487,15 @@ func (s *BackupService) CreateBackupArchive(opts BackupOptions) (string, []strin
 
 	// Create manifest per AI.md requirements (Backup Format)
 	manifest := Manifest{
-		Version:    "1.0.0",
-		CreatedAt:  opts.SnapshotAt,
-		CreatedBy:  opts.CreatedBy,
-		AppVersion: opts.AppVersion,
-		Contents:   files,
-		Encrypted:  opts.Password != "",
-		Type:       "full",
-		SnapshotAt: opts.SnapshotAt,
+		Version:      "1.0.0",
+		CreatedAt:    opts.SnapshotAt,
+		CreatedBy:    opts.CreatedBy,
+		AppVersion:   opts.AppVersion,
+		SourceDriver: opts.SourceDriver,
+		Contents:     files,
+		Encrypted:    opts.Password != "",
+		Type:         "full",
+		SnapshotAt:   opts.SnapshotAt,
 	}
 	if opts.Kind == KindDailyIncremental || opts.Kind == KindHourlyIncremental {
 		manifest.Type = "incremental"
@@ -702,6 +722,63 @@ func (s *BackupService) collectFiles(opts BackupOptions) ([]string, error) {
 	return files, nil
 }
 
+func backupSourceDriver() (string, error) {
+	driverValue, _, err := config.ReadSetting("db.driver")
+	if err != nil {
+		return "", err
+	}
+	urlValue, _, err := config.ReadSetting("db.url")
+	if err != nil {
+		return "", err
+	}
+	driver := strings.ToLower(strings.TrimSpace(fmt.Sprint(driverValue)))
+	connectionURL := strings.TrimSpace(fmt.Sprint(urlValue))
+	if driver == "<nil>" {
+		driver = ""
+	}
+	if connectionURL == "<nil>" {
+		connectionURL = ""
+	}
+	if driver == "" && connectionURL != "" {
+		parsed, err := database.ParseConnectionString(connectionURL)
+		if err != nil {
+			return "", fmt.Errorf("determine backup database driver: %w", err)
+		}
+		driver = parsed.Type
+	}
+	if driver == "" {
+		driver = "sqlite"
+	}
+	switch driver {
+	case "file", "sqlite":
+		return "sqlite", nil
+	case "postgresql", "pgsql":
+		return "postgres", nil
+	case "mariadb":
+		return "mysql", nil
+	case "sqlserver":
+		return "mssql", nil
+	case "turso":
+		return "libsql", nil
+	case "postgres", "mysql", "mssql", "libsql":
+		return driver, nil
+	default:
+		return "", fmt.Errorf("unsupported backup database driver %q", driver)
+	}
+}
+
+func validateManifestSourceDriver(manifest *Manifest) error {
+	if manifest == nil || strings.TrimSpace(manifest.SourceDriver) == "" {
+		return fmt.Errorf("manifest source_driver is missing; unsupported archive")
+	}
+	switch manifest.SourceDriver {
+	case "sqlite", "postgres", "mysql", "mssql", "libsql":
+		return nil
+	default:
+		return fmt.Errorf("manifest source_driver %q is unsupported", manifest.SourceDriver)
+	}
+}
+
 func collectTLSFiles(configDir string) (map[string]string, []string, error) {
 	configPath := filepath.Join(configDir, "server.yml")
 	data, err := os.ReadFile(configPath)
@@ -722,7 +799,7 @@ func collectTLSFiles(configDir string) (map[string]string, []string, error) {
 	}
 	external := make(map[string]string)
 	var referenced []string
-	for _, key := range []string{"db.ssl_ca", "db.ssl_cert", "db.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key", "log.syslog.tls_ca_file", "log.syslog.tls_client_cert_file", "log.syslog.tls_client_key_file"} {
+	for _, key := range []string{"db.tls.ca", "db.tls.cert", "db.tls.key", "db.cache.tls.ca", "db.cache.tls.cert", "db.cache.tls.key", "log.syslog.tls_ca_file", "log.syslog.tls_client_cert_file", "log.syslog.tls_client_key_file"} {
 		value := yamlStringAtPath(root, strings.Split(key, "."))
 		if value == "" {
 			continue
@@ -927,6 +1004,9 @@ func (s *BackupService) createArchiveWithPayloads(configDir, dataDir string, fil
 	if manifest.Type == "" {
 		manifest.Type = "full"
 	}
+	if manifest.SourceDriver == "" {
+		manifest.SourceDriver = "sqlite"
+	}
 	if manifest.SnapshotAt.IsZero() {
 		manifest.SnapshotAt = manifest.CreatedAt.UTC()
 	}
@@ -966,7 +1046,7 @@ func (s *BackupService) createArchiveWithPayloads(configDir, dataDir string, fil
 			continue
 		}
 		var sourcePath string
-		if file == "server.yml" || file == "secrets.yml" || strings.HasPrefix(file, "server.d/") || strings.HasPrefix(file, "yaml.d/") || strings.HasPrefix(file, "template/") ||
+		if file == "server.yml" || file == "secrets.yml" || strings.HasPrefix(file, "server.d/") || strings.HasPrefix(file, "server.d/") || strings.HasPrefix(file, "template/") ||
 			strings.HasPrefix(file, "theme/") || strings.HasPrefix(file, "ssl/") || strings.HasPrefix(file, "security/") {
 			sourcePath = filepath.Join(configDir, file)
 		} else {
@@ -1030,7 +1110,7 @@ func collectManifestFiles(configDir, dataDir string, files []string, secrets []a
 		}
 		source, ok := externalTLS[name]
 		if !ok {
-			if name == "server.yml" || name == "secrets.yml" || strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "yaml.d/") || strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "theme/") || strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "security/") {
+			if name == "server.yml" || name == "secrets.yml" || strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "server.d/") || strings.HasPrefix(name, "template/") || strings.HasPrefix(name, "theme/") || strings.HasPrefix(name, "ssl/") || strings.HasPrefix(name, "security/") {
 				source = filepath.Join(configDir, name)
 			} else {
 				source = filepath.Join(dataDir, name)
@@ -1416,6 +1496,9 @@ func (s *BackupService) verifyDataWithLimits(backupPath, password string, data [
 	if manifest == nil {
 		return fmt.Errorf("backup manifest is missing")
 	}
+	if err := validateManifestSourceDriver(manifest); err != nil {
+		return err
+	}
 	if manifest.Type == "incremental" {
 		if filepath.Ext(backupPath) == ".enc" && encryptedBaseBackup != manifest.BaseBackup {
 			return fmt.Errorf("incremental encrypted header does not match its manifest")
@@ -1626,7 +1709,30 @@ func readArchivedAppSecrets(path string) ([]appSecretBackupRow, error) {
 // verifyTempDir creates the org/project scoped temp directory used to test
 // extract a backup, never a bare /tmp path
 func verifyTempDir() (string, error) {
-	return projectpaths.CreateTempRunDir()
+	root, err := backupTempDir()
+	if err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(root, "wthr-verify-")
+}
+
+func backupTempDir() (string, error) {
+	cacheDir := projectpaths.GetCacheDir()
+	if strings.TrimSpace(cacheDir) == "" {
+		dirs, err := projectpaths.GetAppDirectories()
+		if err != nil {
+			return "", fmt.Errorf("resolve backup cache directory: %w", err)
+		}
+		cacheDir = dirs.Cache
+	}
+	tempDir := filepath.Join(cacheDir, "tmp")
+	if err := os.MkdirAll(tempDir, 0o700); err != nil {
+		return "", fmt.Errorf("create backup temporary directory: %w", err)
+	}
+	if err := os.Chmod(tempDir, 0o700); err != nil {
+		return "", fmt.Errorf("secure backup temporary directory: %w", err)
+	}
+	return tempDir, nil
 }
 
 func extractArchiveWithLimits(data []byte, destDir string, limits RestoreLimits) (*Manifest, string, error) {
@@ -1944,6 +2050,9 @@ func (s *BackupService) verifyIncrementalBase(path, password string, manifest *M
 	base, err := s.extractManifest(baseData)
 	if err != nil {
 		return fmt.Errorf("incremental base is missing or corrupt: %w", err)
+	}
+	if err := validateManifestSourceDriver(base); err != nil || base.SourceDriver != manifest.SourceDriver {
+		return fmt.Errorf("incremental base database driver does not match the archive")
 	}
 	if base.Type == "incremental" || base.Type != "full" || base.SHA256 == "" || !hmac.Equal([]byte(base.SHA256), []byte(manifest.BaseSHA256)) {
 		return fmt.Errorf("incremental base checksum mismatch")

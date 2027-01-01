@@ -129,29 +129,6 @@ CREATE TABLE IF NOT EXISTS user_security_locations (
 	FOREIGN KEY (user_id) REFERENCES users(id)
 );
 
--- User Invites table (for invite-only registration)
-CREATE TABLE IF NOT EXISTS user_invites (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	code TEXT UNIQUE NOT NULL,
-	username TEXT,
-	email TEXT,
-	invited_by INTEGER,
-	role TEXT NOT NULL DEFAULT 'user',
-	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-	expires_at DATETIME,
-	used_by INTEGER,
-	used_at DATETIME,
-	max_uses INTEGER DEFAULT 1,
-	use_count INTEGER DEFAULT 0,
-	revoked_at DATETIME,
-	FOREIGN KEY (invited_by) REFERENCES users(id),
-	FOREIGN KEY (used_by) REFERENCES users(id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_invites_code ON user_invites(code);
-CREATE INDEX IF NOT EXISTS idx_invites_email ON user_invites(email);
-CREATE INDEX IF NOT EXISTS idx_invites_expires ON user_invites(expires_at);
-
 -- Saved Locations table (user-specific weather locations)
 CREATE TABLE IF NOT EXISTS user_saved_locations (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -454,24 +431,6 @@ CREATE TABLE IF NOT EXISTS totp_secrets (
 	last_used INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_totp_user ON totp_secrets(user_type, user_id);
-
--- Anonymous Server Admin invite tokens; only the token hash is stored.
-CREATE TABLE IF NOT EXISTS admin_invites (
-	token TEXT PRIMARY KEY,
-	invited_by INTEGER NOT NULL,
-	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-	expires_at DATETIME NOT NULL,
-	used_by INTEGER,
-	used_at DATETIME,
-	revoked_at DATETIME,
-	use_count INTEGER NOT NULL DEFAULT 0,
-	max_uses INTEGER NOT NULL DEFAULT 1,
-	FOREIGN KEY (invited_by) REFERENCES admins(id),
-	FOREIGN KEY (used_by) REFERENCES admins(id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_admin_invites_expires ON admin_invites(expires_at);
-CREATE INDEX IF NOT EXISTS idx_admin_invites_invited_by ON admin_invites(invited_by);
 
 -- Canonical shared invite history for regular-user and Server Admin invites.
 CREATE TABLE IF NOT EXISTS invites (

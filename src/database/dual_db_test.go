@@ -29,7 +29,7 @@ func TestSeedDatabaseSeparateEnvironmentSettingsAndProtectSecrets(t *testing.T) 
 	}
 	for key, want := range map[string]string{
 		"db.driver": "postgres", "db.host": "unix:///run/postgresql", "db.port": "5432",
-		"db.name": "weather", "db.username": "wthr", "db.password": "private-db-password", "db.token": "private-db-token",
+		"db.name": "weather", "db.user": "wthr", "db.password": "private-db-password", "db.token": "private-db-token",
 	} {
 		got, exists, err := config.ReadSetting(key)
 		if err != nil || !exists || settingText(got) != want {

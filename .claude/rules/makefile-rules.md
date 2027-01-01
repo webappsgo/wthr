@@ -3,7 +3,7 @@
 ⚠️ **These rules are NON-NEGOTIABLE. Violations are bugs.** ⚠️
 
 ## CRITICAL - NEVER DO
-- Never add Makefile targets beyond `build`, `test`, `release`, `docker`, `clean`, and `help`.
+- Never add Makefile targets beyond `build`, `test`, `lint`, `release`, `docker`, `clean`, and `help`.
 - Never use Makefile as CI/CD orchestration, build Go on the host, or bypass the prescribed Docker toolchain.
 - Never put build outputs or caches in the checkout or use broad cleanup paths.
 - Never let the Makefile tag, publish, or push release artifacts.
@@ -27,7 +27,7 @@
 ## KEY DECISIONS
 | Question | Answer | Spec Reference |
 |---|---|---|
-| Which targets are allowed? | Exactly `build`, `test`, `release`, `docker`, `clean`, `help`; `help` is default. | PART 26 |
+| Which targets are allowed? | Exactly `build`, `test`, `lint`, `release`, `docker`, `clean`, `help`; `help` is default. | PART 26 |
 | Where do outputs go? | `$PROJECT_TMP_DIR/go/bin` and `release`; caches are also project-scoped and external to checkout. | PART 26 |
 | Does the Makefile publish? | No; CI/CD handles tags and publication. | PART 26, 28 |
 

@@ -69,7 +69,7 @@ func (h *PrivacyRequestHandler) ensurePrivacySchema(ctx context.Context) error {
 	if h == nil || h.Users == nil {
 		return errors.New("user database unavailable")
 	}
-	return h.ensurePrivacySubjectSchema(ctx)
+	return nil
 }
 
 func privacyIdentity(r *http.Request) (*models.User, string, bool) {

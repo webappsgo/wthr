@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -40,7 +41,7 @@ type CacheManager struct {
 	degraded atomic.Bool
 }
 
-// NewCacheManager builds a manager from server.cache configuration. Omitting
+// NewCacheManager builds a manager from db.cache configuration. Omitting
 // the argument retains compatibility with callers and uses PART 12 defaults.
 func NewCacheManager(configs ...config.CacheConfig) *CacheManager {
 	cfg := config.DefaultCacheConfig()
@@ -52,11 +53,7 @@ func NewCacheManager(configs ...config.CacheConfig) *CacheManager {
 	if backend == "" {
 		backend = "memory"
 	}
-	ttl, err := time.ParseDuration(strings.TrimSpace(cfg.TTL))
-	if err != nil || ttl <= 0 {
-		ttl = time.Hour
-	}
-	cm := &CacheManager{backend: backend, ctx: context.Background(), prefix: cfg.Prefix, ttl: ttl}
+	cm := &CacheManager{backend: backend, ctx: context.Background(), prefix: cfg.KeyPrefix, ttl: time.Hour}
 	if backend == "memory" {
 		cm.entries = make(map[string]memoryCacheEntry)
 		return cm
@@ -100,7 +97,7 @@ func warnIgnoredCacheEnvironment(cfg config.CacheConfig) {
 	fields := []struct{ name, saved string }{
 		{"CACHE_TYPE", strings.TrimSpace(cfg.Type)}, {"CACHE_HOST", strings.TrimSpace(cfg.Host)},
 		{"CACHE_PORT", strconv.Itoa(cfg.Port)}, {"CACHE_DB", strconv.Itoa(cfg.DB)},
-		{"CACHE_USER", cfg.Username}, {"CACHE_PASSWORD", cfg.Password},
+		{"CACHE_USER", cfg.User}, {"CACHE_PASSWORD", cfg.Password},
 	}
 	for _, field := range fields {
 		value := os.Getenv(field.name)
@@ -135,17 +132,11 @@ func mergeCacheConfig(cfg config.CacheConfig) config.CacheConfig {
 	if cfg.PoolSize <= 0 {
 		cfg.PoolSize = defaults.PoolSize
 	}
-	if cfg.MinIdle <= 0 {
-		cfg.MinIdle = defaults.MinIdle
-	}
 	if strings.TrimSpace(cfg.Timeout) == "" {
 		cfg.Timeout = defaults.Timeout
 	}
-	if strings.TrimSpace(cfg.Prefix) == "" {
-		cfg.Prefix = defaults.Prefix
-	}
-	if strings.TrimSpace(cfg.TTL) == "" {
-		cfg.TTL = defaults.TTL
+	if strings.TrimSpace(cfg.KeyPrefix) == "" {
+		cfg.KeyPrefix = defaults.KeyPrefix
 	}
 	if cfg.ClusterNodes == nil {
 		cfg.ClusterNodes = defaults.ClusterNodes
@@ -218,7 +209,7 @@ func redisOptions(cfg config.CacheConfig) (*redis.UniversalOptions, error) {
 			if err != nil || !path.IsAbs(socketURL.Path) {
 				return nil, errors.New("cache Unix socket host must be an absolute path")
 			}
-			opts = &redis.Options{Network: "unix", Addr: socketURL.Path, Username: cfg.Username, Password: cfg.Password, DB: max(cfg.DB, 0)}
+			opts = &redis.Options{Network: "unix", Addr: socketURL.Path, Username: cfg.User, Password: cfg.Password, DB: max(cfg.DB, 0)}
 			dialer := &net.Dialer{Timeout: configuredTimeout(cfg)}
 			opts.Dialer = func(ctx context.Context, _, address string) (net.Conn, error) {
 				return dialer.DialContext(ctx, "unix", address)
@@ -231,32 +222,91 @@ func redisOptions(cfg config.CacheConfig) (*redis.UniversalOptions, error) {
 			if port <= 0 || port > 65535 {
 				port = 6379
 			}
-			opts = &redis.Options{Addr: net.JoinHostPort(host, strconv.Itoa(port)), Username: cfg.Username, Password: cfg.Password, DB: max(cfg.DB, 0)}
+			opts = &redis.Options{Addr: net.JoinHostPort(host, strconv.Itoa(port)), Username: cfg.User, Password: cfg.Password, DB: max(cfg.DB, 0)}
 		}
 	}
 	if cfg.PoolSize > 0 {
 		opts.PoolSize = cfg.PoolSize
 	}
-	if cfg.MinIdle > 0 {
-		opts.MinIdleConns = cfg.MinIdle
-	}
 	connectionTimeout := configuredTimeout(cfg)
 	opts.DialTimeout = connectionTimeout
 	opts.ReadTimeout = connectionTimeout
 	opts.WriteTimeout = connectionTimeout
-	if cfg.TLS {
-		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: cfg.TLSSkipVerify} //nolint:gosec // Explicit PART 12 option.
+	tlsConfig, err := cacheTLSConfig(cfg, opts)
+	if err != nil {
+		return nil, err
 	}
-	if opts.TLSConfig != nil {
-		opts.TLSConfig.InsecureSkipVerify = cfg.TLSSkipVerify //nolint:gosec // Explicit PART 12 option.
-	}
-	if cfg.Cluster {
-		if len(cfg.ClusterNodes) == 0 {
-			return nil, errors.New("cache cluster requires at least one cluster node")
+	if len(cfg.ClusterNodes) > 0 {
+		if cfg.Type != "redis" && cfg.Type != "valkey" {
+			return nil, errors.New("cache cluster nodes require Redis or Valkey")
 		}
-		return &redis.UniversalOptions{Addrs: cfg.ClusterNodes, Username: opts.Username, Password: opts.Password, DB: opts.DB, PoolSize: opts.PoolSize, MinIdleConns: opts.MinIdleConns, DialTimeout: opts.DialTimeout, ReadTimeout: opts.ReadTimeout, WriteTimeout: opts.WriteTimeout, TLSConfig: opts.TLSConfig, Dialer: opts.Dialer}, nil
+		return &redis.UniversalOptions{Addrs: cfg.ClusterNodes, Username: opts.Username, Password: opts.Password, DB: opts.DB, PoolSize: opts.PoolSize, DialTimeout: opts.DialTimeout, ReadTimeout: opts.ReadTimeout, WriteTimeout: opts.WriteTimeout, TLSConfig: tlsConfig, Dialer: opts.Dialer}, nil
 	}
-	return &redis.UniversalOptions{Addrs: []string{opts.Addr}, Username: opts.Username, Password: opts.Password, DB: opts.DB, PoolSize: opts.PoolSize, MinIdleConns: opts.MinIdleConns, DialTimeout: opts.DialTimeout, ReadTimeout: opts.ReadTimeout, WriteTimeout: opts.WriteTimeout, TLSConfig: opts.TLSConfig, Dialer: opts.Dialer}, nil
+	return &redis.UniversalOptions{Addrs: []string{opts.Addr}, Username: opts.Username, Password: opts.Password, DB: opts.DB, PoolSize: opts.PoolSize, DialTimeout: opts.DialTimeout, ReadTimeout: opts.ReadTimeout, WriteTimeout: opts.WriteTimeout, TLSConfig: tlsConfig, Dialer: opts.Dialer}, nil
+}
+
+func cacheTLSConfig(cfg config.CacheConfig, options *redis.Options) (*tls.Config, error) {
+	mode := strings.ToLower(strings.TrimSpace(cfg.TLS.Mode))
+	if mode == "" {
+		switch {
+		case cfg.TLS.CA != "":
+			mode = "verify-full"
+		case cfg.TLS.Cert != "" || cfg.TLS.Key != "":
+			mode = "require"
+		case options.TLSConfig != nil:
+			mode = "require"
+		default:
+			mode = "off"
+		}
+	}
+	if mode == "off" && (cfg.TLS.CA != "" || cfg.TLS.Cert != "" || cfg.TLS.Key != "") {
+		return nil, errors.New("cache TLS files cannot be used with db.cache.tls.mode off")
+	}
+	if (cfg.TLS.Cert == "") != (cfg.TLS.Key == "") {
+		return nil, errors.New("db.cache.tls.cert and db.cache.tls.key must be set together")
+	}
+	if mode == "off" {
+		return nil, nil
+	}
+	if mode != "require" && mode != "verify-ca" && mode != "verify-full" {
+		return nil, fmt.Errorf("unsupported db.cache.tls.mode %q", mode)
+	}
+	result := &tls.Config{MinVersion: tls.VersionTLS12}
+	if mode == "require" || mode == "verify-ca" {
+		result.InsecureSkipVerify = true //nolint:gosec // verify-ca installs its own chain-only verifier below.
+	}
+	if cfg.TLS.CA != "" {
+		pem, err := os.ReadFile(cfg.TLS.CA)
+		if err != nil {
+			return nil, fmt.Errorf("read db.cache.tls.ca: %w", err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pem) {
+			return nil, errors.New("db.cache.tls.ca contains no valid certificates")
+		}
+		result.RootCAs = roots
+	}
+	if cfg.TLS.Cert != "" {
+		certificate, err := tls.LoadX509KeyPair(cfg.TLS.Cert, cfg.TLS.Key)
+		if err != nil {
+			return nil, fmt.Errorf("load db.cache.tls client certificate: %w", err)
+		}
+		result.Certificates = []tls.Certificate{certificate}
+	}
+	if mode == "verify-ca" {
+		result.VerifyConnection = func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 {
+				return errors.New("cache server did not provide a certificate")
+			}
+			intermediates := x509.NewCertPool()
+			for _, certificate := range state.PeerCertificates[1:] {
+				intermediates.AddCert(certificate)
+			}
+			_, err := state.PeerCertificates[0].Verify(x509.VerifyOptions{Roots: result.RootCAs, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
+			return err
+		}
+	}
+	return result, nil
 }
 
 func (cm *CacheManager) IsEnabled() bool {

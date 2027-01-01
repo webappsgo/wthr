@@ -310,7 +310,7 @@ func TestRedactDatabaseError(t *testing.T) {
 	errorMessage := "connect " + databaseURL + " for " + username + " with password " + password
 	cfg := config.DatabaseConfig{
 		URL:      databaseURL,
-		Username: username,
+		User:     username,
 		Password: password,
 	}
 	got := redactDatabaseError(errors.New(errorMessage), cfg)

@@ -58,7 +58,7 @@ func TestSettingsStorageUsesCurrentSourceFile(t *testing.T) {
 	if !strings.Contains(string(secretFile), "notify:") || !strings.Contains(string(secretFile), "smtp-secret") {
 		t.Fatal("SMTP password did not use its canonical secrets.yml path")
 	}
-	if err := WriteSetting("cache.url", "redis://operator:cache-secret@cache.example"); err != nil {
+	if err := WriteSetting("db.cache.url", "redis://operator:cache-secret@cache.example"); err != nil {
 		t.Fatalf("WriteSetting(credential URL) error = %v", err)
 	}
 	serverFile, err := os.ReadFile(configPath)

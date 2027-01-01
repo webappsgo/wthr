@@ -7,20 +7,19 @@ type AdminCacheSettingsPatch struct {
 	URL           string `json:"url"`
 	Host          string `json:"host"`
 	Port          int    `json:"port"`
-	Username      string `json:"username"`
+	User          string `json:"user"`
 	Password      string `json:"password"`
 	DB            int    `json:"db"`
-	TLS           bool   `json:"tls"`
-	TLSSkipVerify bool   `json:"tls_skip_verify"`
+	TLSMode       string `json:"tls_mode"`
+	TLSCA         string `json:"tls_ca"`
+	TLSCert       string `json:"tls_cert"`
+	TLSKey        string `json:"tls_key"`
 	PoolSize      int    `json:"pool_size"`
-	MinIdle       int    `json:"min_idle"`
 	Timeout       string `json:"timeout"`
-	Prefix        string `json:"prefix"`
-	TTL           string `json:"ttl"`
-	Cluster       bool   `json:"cluster"`
+	KeyPrefix     string `json:"key_prefix"`
 	ClusterNodes  string `json:"cluster_nodes"`
 	ClearURL      bool   `json:"clear_url"`
-	ClearUsername bool   `json:"clear_username"`
+	ClearUser     bool   `json:"clear_user"`
 	ClearPassword bool   `json:"clear_password"`
 }
 
@@ -29,17 +28,16 @@ type AdminCacheSettingsView struct {
 	URLConfigured      bool   `json:"url_configured"`
 	Host               string `json:"host"`
 	Port               int    `json:"port"`
-	UsernameConfigured bool   `json:"username_configured"`
+	UserConfigured     bool   `json:"user_configured"`
 	PasswordConfigured bool   `json:"password_configured"`
 	DB                 int    `json:"db"`
-	TLS                bool   `json:"tls"`
-	TLSSkipVerify      bool   `json:"tls_skip_verify"`
+	TLSMode            string `json:"tls_mode"`
+	TLSCA              string `json:"tls_ca"`
+	TLSCert            string `json:"tls_cert"`
+	TLSKey             string `json:"tls_key"`
 	PoolSize           int    `json:"pool_size"`
-	MinIdle            int    `json:"min_idle"`
 	Timeout            string `json:"timeout"`
-	Prefix             string `json:"prefix"`
-	TTL                string `json:"ttl"`
-	Cluster            bool   `json:"cluster"`
+	KeyPrefix          string `json:"key_prefix"`
 	ClusterNodes       string `json:"cluster_nodes"`
 }
 
@@ -66,9 +64,9 @@ type AdminDatabaseSettingsRequest struct {
 	Host     string          `json:"host"`
 	Port     int             `json:"port"`
 	Name     string          `json:"name"`
-	Username string          `json:"username"`
+	User     string          `json:"user"`
 	Password json.RawMessage `json:"password,omitempty" secret:"true"`
-	SSLMode  string          `json:"ssl_mode"`
+	TLSMode  string          `json:"tls_mode"`
 }
 
 type AdminDatabaseSettingsResponse struct {
@@ -84,9 +82,9 @@ type AdminDatabaseConnectionTestRequest struct {
 	Host     string          `json:"host"`
 	Port     int             `json:"port"`
 	Name     string          `json:"name"`
-	Username string          `json:"username"`
+	User     string          `json:"user"`
 	Password json.RawMessage `json:"password,omitempty" secret:"true"`
-	SSLMode  string          `json:"ssl_mode"`
+	TLSMode  string          `json:"tls_mode"`
 }
 
 type AdminDatabaseConnectionTestResponse struct {

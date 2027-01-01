@@ -29,6 +29,18 @@ func TestDetectFirstRun(t *testing.T) {
 			t.Error("DetectFirstRun() = true, want false when server.db exists")
 		}
 	})
+	t.Run("existing_data_file_is_not_first_run", func(t *testing.T) {
+		dataDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dataDir, "uploads"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dataDir, "uploads", "avatar.png"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if DetectFirstRun(dataDir) {
+			t.Fatal("DetectFirstRun() = true, want false when the data directory contains a file")
+		}
+	})
 }
 
 // TestGenerateSetupToken verifies a 32-hex-char (128-bit) token is

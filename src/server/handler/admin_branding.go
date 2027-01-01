@@ -66,7 +66,7 @@ func (h *AdminBrandingHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 // Update accepts a no-JavaScript admin form submission or an API patch and
-// persists the settings to yaml.d/branding.yml.
+// persists the settings to server.d/branding.yml.
 func (h *AdminBrandingHandler) Update(w http.ResponseWriter, r *http.Request) {
 	cfg := config.GetGlobalConfig()
 	if cfg == nil {

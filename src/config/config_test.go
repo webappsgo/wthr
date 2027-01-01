@@ -971,7 +971,7 @@ func TestCacheConnectionEnvironmentSeedsOnceAndStoresPasswordAsSecret(t *testing
 	if seeded, err := SeedInitOnlyEnvironment(cfg, true); err != nil || !seeded {
 		t.Fatalf("first-run seed = (%v, %v), want (true, nil)", seeded, err)
 	}
-	if cfg.Server.Cache.Type != "redis" || cfg.Server.Cache.Host != "cache.internal" || cfg.Server.Cache.Port != 6380 || cfg.Server.Cache.DB != 4 || cfg.Server.Cache.Username != "operator" || cfg.Server.Cache.Password != "private-cache-value" {
+	if cfg.Server.Cache.Type != "redis" || cfg.Server.Cache.Host != "cache.internal" || cfg.Server.Cache.Port != 6380 || cfg.Server.Cache.DB != 4 || cfg.Server.Cache.User != "operator" || cfg.Server.Cache.Password != "private-cache-value" {
 		t.Fatalf("seeded cache settings = %#v", cfg.Server.Cache)
 	}
 	if err := SaveConfig(cfg); err != nil {

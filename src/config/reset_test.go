@@ -24,7 +24,7 @@ func TestResetConnectionSettingsPreservesOnlyDatabaseValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(serverData), "template_version: \"0\"") || !strings.Contains(string(serverData), "${DATABASE_URL}") {
+	if !strings.Contains(string(serverData), "spec_version: \"0\"") || !strings.Contains(string(serverData), "${DATABASE_URL}") {
 		t.Fatalf("reset server.yml lost its marker or connection reference: %s", serverData)
 	}
 	if err := FinishResetConnectionSettings(configDir, settings); err != nil {
@@ -34,7 +34,7 @@ func TestResetConnectionSettingsPreservesOnlyDatabaseValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(serverData), "template_version") || !strings.Contains(string(serverData), "${DATABASE_URL}") {
+	if strings.Contains(string(serverData), "spec_version") || !strings.Contains(string(serverData), "${DATABASE_URL}") {
 		t.Fatalf("finished reset has wrong server.yml contents: %s", serverData)
 	}
 	secretsData, err := os.ReadFile(filepath.Join(configDir, "secrets.yml"))

@@ -19,8 +19,7 @@ var errUnsafePrivateConfig = errors.New("private configuration path cannot be se
 // DropinDirName is the optional drop-in directory next to server.yml
 // (AI.md requirements, "Drop-in Config Directory").
 const (
-	DropinDirName       = "server.d"
-	LegacyDropinDirName = "yaml.d"
+	DropinDirName = "server.d"
 )
 
 // DropinOverride records a setting that a drop-in file overrode: the dotted key
@@ -113,18 +112,11 @@ func DropinDir(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), DropinDirName)
 }
 
-// prepareDropinDir adopts the previous yaml.d layout once. When the config
-// directory is read-only, it keeps reading that directory without modifying it.
+// prepareDropinDir returns the current drop-in directory and any path warnings.
 func prepareDropinDir(configPath string) (string, []string) {
 	current := DropinDir(configPath)
-	legacy := filepath.Join(filepath.Dir(configPath), LegacyDropinDirName)
 	if _, err := os.Lstat(current); err != nil && !os.IsNotExist(err) {
 		return current, []string{fmt.Sprintf("%s: cannot inspect drop-in directory: %v", DropinDirName, err)}
-	}
-	if _, err := os.Lstat(legacy); err == nil {
-		return current, []string{fmt.Sprintf("%s is unsupported and ignored; place current settings in %s", LegacyDropinDirName, DropinDirName)}
-	} else if !os.IsNotExist(err) {
-		return current, []string{fmt.Sprintf("%s: cannot inspect old drop-in directory: %v", LegacyDropinDirName, err)}
 	}
 	return current, nil
 }

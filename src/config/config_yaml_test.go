@@ -143,3 +143,21 @@ func TestConfigMarshalUsesCanonicalRootSections(t *testing.T) {
 		t.Fatalf("noncanonical nested sections emitted:\n%s", text)
 	}
 }
+
+func TestDatabaseCacheUsesCanonicalNestedYAML(t *testing.T) {
+	var cfg AppConfig
+	if err := yaml.Unmarshal([]byte("db:\n  driver: sqlite\n  cache:\n    type: valkey\n    url: valkey://cache.example.test/0\n"), &cfg); err != nil {
+		t.Fatalf("decode canonical database cache settings: %v", err)
+	}
+	if cfg.Server.Database.Driver != "sqlite" || cfg.Server.Cache.Type != "valkey" || cfg.Server.Cache.URL != "valkey://cache.example.test/0" {
+		t.Fatalf("database/cache settings = db:%+v cache:%+v", cfg.Server.Database, cfg.Server.Cache)
+	}
+	encoded, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("encode canonical database cache settings: %v", err)
+	}
+	text := string(encoded)
+	if !strings.Contains(text, "db:\n") || !strings.Contains(text, "  cache:\n") || strings.Contains(text, "server:\n  cache:") {
+		t.Fatalf("database cache settings were not serialized canonically:\n%s", text)
+	}
+}

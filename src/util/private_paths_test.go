@@ -30,7 +30,6 @@ func TestEnforcePrivatePathsFixesAWorldReadableTree(t *testing.T) {
 		filepath.Join(config, "server.yml"),
 		filepath.Join(config, "secrets.yml"),
 		filepath.Join(config, "server.d", "10-extra.yml"),
-		filepath.Join(config, "yaml.d", "10-extra.yml"),
 		filepath.Join(config, "ssl", "local", "host", "cert.pem"),
 		filepath.Join(config, "tor", "torrc"),
 		filepath.Join(config, "i2p", "i2pd.conf"),
@@ -41,7 +40,7 @@ func TestEnforcePrivatePathsFixesAWorldReadableTree(t *testing.T) {
 		writeTreeFile(t, file, 0o644)
 	}
 	for _, dir := range []string{
-		filepath.Join(config, "server.d"), filepath.Join(config, "yaml.d"), filepath.Join(config, "ssl"), filepath.Join(config, "tor"),
+		filepath.Join(config, "server.d"), filepath.Join(config, "ssl"), filepath.Join(config, "tor"),
 		filepath.Join(config, "i2p"), filepath.Join(data, "security"), filepath.Join(data, "tor"),
 		filepath.Join(data, "tor", "site"),
 	} {
@@ -64,7 +63,7 @@ func TestEnforcePrivatePathsFixesAWorldReadableTree(t *testing.T) {
 		}
 	}
 	for _, dir := range []string{
-		filepath.Join(config, "yaml.d"), filepath.Join(config, "ssl", "local"), filepath.Join(config, "tor"),
+		filepath.Join(config, "server.d"), filepath.Join(config, "ssl", "local"), filepath.Join(config, "tor"),
 		filepath.Join(config, "i2p"), filepath.Join(data, "security", "geoip"), filepath.Join(data, "tor", "site"),
 	} {
 		info, err := os.Stat(dir)

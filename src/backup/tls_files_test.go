@@ -29,7 +29,7 @@ func TestBackupIncludesReferencedTLSFilesAndRewritesExternalCertificatePaths(t *
 	if err := os.WriteFile(keyPath, []byte("server key"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	serverConfig := "db:\n  ssl_ca: database-ca.pem\nserver:\n  cache:\n    tls_cert: cache-client.pem\n  ssl:\n    cert: " + certPath + "\n    key: " + keyPath + "\n"
+	serverConfig := "db:\n  tls:\n    ca: database-ca.pem\n  cache:\n    tls:\n      cert: cache-client.pem\nserver:\n  ssl:\n    cert: " + certPath + "\n    key: " + keyPath + "\n"
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(serverConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestBackupRejectsTLSPathSymlinkEscapingConfigDirectory(t *testing.T) {
 	if err := os.Symlink(externalFile, filepath.Join(sslDir, "external.key")); err != nil {
 		t.Skipf("create TLS symlink: %v", err)
 	}
-	config := "db:\n  ssl_key: external.key\n"
+	config := "db:\n  tls:\n    key: external.key\n"
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}

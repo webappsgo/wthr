@@ -44,7 +44,7 @@ func TestCacheManagerDefaultsToMemory(t *testing.T) {
 }
 
 func TestCacheHealthProbeChecksAndRemovesMemoryEntry(t *testing.T) {
-	manager := NewCacheManager(config.CacheConfig{Type: "memory", Prefix: "test:"})
+	manager := NewCacheManager(config.CacheConfig{Type: "memory", KeyPrefix: "test:"})
 	if err := manager.HealthProbe(); err != nil {
 		t.Fatalf("memory health probe failed: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestSlidingWindowRequiresDistributedCache(t *testing.T) {
 func TestCacheManagerMemoryCRUDAndPrefix(t *testing.T) {
 	t.Setenv("CACHE_URL", "")
 	cfg := config.DefaultCacheConfig()
-	cfg.Prefix = "wthr:"
+	cfg.KeyPrefix = "wthr:"
 	cm := NewCacheManager(cfg)
 	if err := cm.SetCachedValue("weather", "rain", time.Minute); err != nil {
 		t.Fatal(err)
@@ -113,8 +113,8 @@ func TestCacheManagerMemoryCRUDAndPrefix(t *testing.T) {
 func TestCacheManagerMemoryTTLAndExpiration(t *testing.T) {
 	t.Setenv("CACHE_URL", "")
 	cfg := config.DefaultCacheConfig()
-	cfg.TTL = "40ms"
 	cm := NewCacheManager(cfg)
+	cm.ttl = 40 * time.Millisecond
 	if err := cm.SetCachedValue("default", "value", 0); err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestCacheManagerUnavailableExternalBackendFailsHealthCheck(t *testing.T) {
 func TestCacheConfigPartialDefaultsIgnoreEveryStartEnvironment(t *testing.T) {
 	t.Setenv("CACHE_URL", "valkey://env-user:env-pass@cache.example:6380/2")
 	cfg := mergeCacheConfig(config.CacheConfig{Password: "configured-password"})
-	if cfg.Type != "memory" || cfg.Prefix != "wthr:" || cfg.TTL != "1h" || cfg.Host != "localhost" || cfg.Port != 6379 || cfg.PoolSize != 10 || cfg.MinIdle != 2 {
+	if cfg.Type != "memory" || cfg.KeyPrefix != "wthr:" || cfg.Host != "localhost" || cfg.Port != 6379 || cfg.PoolSize != 10 {
 		t.Fatalf("partial config defaults not preserved: %#v", cfg)
 	}
 	cfg.URL = "redis://config-user:config-pass@configured.example:6379/4"
@@ -240,7 +240,7 @@ func TestRedisOptionsSupportsValkeysAndUnixSocketURLs(t *testing.T) {
 }
 
 func TestRedisOptionsSupportsUnixSocketHostWithSeparateCredentials(t *testing.T) {
-	opts, err := redisOptions(config.CacheConfig{Host: "unix:///run/valkey/valkey.sock", Username: "acl", Password: "secret", DB: 2})
+	opts, err := redisOptions(config.CacheConfig{Host: "unix:///run/valkey/valkey.sock", User: "acl", Password: "secret", DB: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,13 +267,13 @@ func TestRedisOptionsFromURLAndDiscreteConfig(t *testing.T) {
 	}{
 		{
 			name: "URL takes precedence and supports valkey scheme",
-			cfg:  config.CacheConfig{Type: "valkey", URL: "valkey://alice:secret@cache.example:6380/3", Host: "ignored", Port: 1234, PoolSize: 20, MinIdle: 4, Timeout: "2s"},
-			want: redis.UniversalOptions{Addrs: []string{"cache.example:6380"}, Username: "alice", Password: "secret", DB: 3, PoolSize: 20, MinIdleConns: 4},
+			cfg:  config.CacheConfig{Type: "valkey", URL: "valkey://alice:secret@cache.example:6380/3", Host: "ignored", Port: 1234, PoolSize: 20, Timeout: "2s"},
+			want: redis.UniversalOptions{Addrs: []string{"cache.example:6380"}, Username: "alice", Password: "secret", DB: 3, PoolSize: 20},
 		},
 		{
 			name: "discrete fields",
-			cfg:  config.CacheConfig{Type: "redis", Host: "cache.internal", Port: 6379, Username: "app", Password: "secret", DB: 5, PoolSize: 8, MinIdle: 2, Timeout: "3s"},
-			want: redis.UniversalOptions{Addrs: []string{"cache.internal:6379"}, Username: "app", Password: "secret", DB: 5, PoolSize: 8, MinIdleConns: 2},
+			cfg:  config.CacheConfig{Type: "redis", Host: "cache.internal", Port: 6379, User: "app", Password: "secret", DB: 5, PoolSize: 8, Timeout: "3s"},
+			want: redis.UniversalOptions{Addrs: []string{"cache.internal:6379"}, Username: "app", Password: "secret", DB: 5, PoolSize: 8},
 		},
 	}
 	for _, tt := range tests {
@@ -282,7 +282,7 @@ func TestRedisOptionsFromURLAndDiscreteConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(got.Addrs) != len(tt.want.Addrs) || got.Addrs[0] != tt.want.Addrs[0] || got.Username != tt.want.Username || got.Password != tt.want.Password || got.DB != tt.want.DB || got.PoolSize != tt.want.PoolSize || got.MinIdleConns != tt.want.MinIdleConns {
+			if len(got.Addrs) != len(tt.want.Addrs) || got.Addrs[0] != tt.want.Addrs[0] || got.Username != tt.want.Username || got.Password != tt.want.Password || got.DB != tt.want.DB || got.PoolSize != tt.want.PoolSize {
 				t.Fatalf("redisOptions() = %#v, want fields %#v", got, tt.want)
 			}
 			if got.DialTimeout != 2*time.Second && tt.name == "URL takes precedence and supports valkey scheme" {
@@ -295,10 +295,9 @@ func TestRedisOptionsFromURLAndDiscreteConfig(t *testing.T) {
 func TestRedisOptionsClusterAndTLS(t *testing.T) {
 	cfg := config.DefaultCacheConfig()
 	cfg.Type = "valkey"
-	cfg.Cluster = true
 	cfg.ClusterNodes = []string{"node1:6379", "node2:6379"}
 	cfg.Password = "secret"
-	cfg.TLS = true
+	cfg.TLS.Mode = "require"
 	opts, err := redisOptions(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -307,8 +306,8 @@ func TestRedisOptionsClusterAndTLS(t *testing.T) {
 		t.Fatalf("cluster/TLS options = %#v, want nodes, password, and TLS 1.2+", opts)
 	}
 	cfg.ClusterNodes = nil
-	if _, err := redisOptions(cfg); err == nil {
-		t.Fatal("cluster without nodes should be rejected")
+	if options, err := redisOptions(cfg); err != nil || len(options.Addrs) != 1 {
+		t.Fatalf("empty cluster node list should use standalone mode: options=%#v err=%v", options, err)
 	}
 }
 
@@ -399,7 +398,7 @@ func TestDatabaseChangeConsumerGroupFromLatestSkipsRetainedHistory(t *testing.T)
 		t.Skip("WTHR_TEST_REDIS_URL is not configured")
 	}
 	prefix := fmt.Sprintf("wthr:test:%d:", time.Now().UnixNano())
-	cm := NewCacheManager(config.CacheConfig{Type: "redis", URL: redisURL, Prefix: prefix, Timeout: "2s"})
+	cm := NewCacheManager(config.CacheConfig{Type: "redis", URL: redisURL, KeyPrefix: prefix, Timeout: "2s"})
 	if !cm.IsEnabled() || !cm.IsDistributed() {
 		_ = cm.Close()
 		t.Fatalf("test Redis cache did not initialize (backend %q)", cm.backend)
@@ -437,7 +436,7 @@ func TestDatabasePublisherLeaseHasSingleRenewableOwner(t *testing.T) {
 		t.Skip("WTHR_TEST_REDIS_URL is not configured")
 	}
 	prefix := fmt.Sprintf("wthr:test:%d:", time.Now().UnixNano())
-	cm := NewCacheManager(config.CacheConfig{Type: "redis", URL: redisURL, Prefix: prefix, Timeout: "2s"})
+	cm := NewCacheManager(config.CacheConfig{Type: "redis", URL: redisURL, KeyPrefix: prefix, Timeout: "2s"})
 	if !cm.IsEnabled() || !cm.IsDistributed() {
 		_ = cm.Close()
 		t.Fatalf("test Redis cache did not initialize (backend %q)", cm.backend)
@@ -482,7 +481,7 @@ func TestCacheManagerRedisTakeIsSharedAndAtomic(t *testing.T) {
 		t.Skip("WTHR_TEST_REDIS_URL is not configured")
 	}
 	prefix := fmt.Sprintf("wthr:test:take:%d:", time.Now().UnixNano())
-	cfg := config.CacheConfig{Type: "redis", URL: redisURL, Prefix: prefix, Timeout: "2s"}
+	cfg := config.CacheConfig{Type: "redis", URL: redisURL, KeyPrefix: prefix, Timeout: "2s"}
 	first := NewCacheManager(cfg)
 	second := NewCacheManager(cfg)
 	if !first.IsDistributed() || !second.IsDistributed() {
@@ -544,7 +543,7 @@ func TestDatabaseChangePendingCanBeRecoveredBySuccessor(t *testing.T) {
 		t.Skip("WTHR_TEST_REDIS_URL is not configured")
 	}
 	prefix := fmt.Sprintf("wthr:test:%d:", time.Now().UnixNano())
-	cm := NewCacheManager(config.CacheConfig{Type: "redis", URL: redisURL, Prefix: prefix, Timeout: "2s"})
+	cm := NewCacheManager(config.CacheConfig{Type: "redis", URL: redisURL, KeyPrefix: prefix, Timeout: "2s"})
 	if !cm.IsDistributed() {
 		_ = cm.Close()
 		t.Fatalf("test Redis cache did not initialize (backend %q)", cm.backend)

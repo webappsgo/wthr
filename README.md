@@ -198,8 +198,10 @@ user:
 The administrator's **Branding** page edits the application title, theme,
 custom page content and SEO metadata. Uploaded branding images are stored in
 the private assets directory. Existing branding keys remain in their source
-file; configuration upgrades rename the legacy `yaml.d/` directory to
-`server.d/` when appropriate.
+file. Installations older than the reset cutoff have their application tables
+and app-owned configuration, data, cache, log and backup contents deleted
+without a backup. Database connection settings, TLS/overlay directories, and
+the audit log are kept; operators must reconfigure the server after reset.
 
 ## API
 

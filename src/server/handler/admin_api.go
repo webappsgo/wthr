@@ -871,8 +871,8 @@ func SaveDatabaseSettings(w http.ResponseWriter, r *http.Request) {
 	values := map[string]interface{}{
 		"db.driver": request.Driver,
 		"db.host":   strings.TrimSpace(request.Host), "db.port": request.Port,
-		"db.name": strings.TrimSpace(request.Name), "db.username": strings.TrimSpace(request.Username),
-		"db.sslmode": request.SSLMode,
+		"db.name": strings.TrimSpace(request.Name), "db.user": strings.TrimSpace(request.User),
+		"db.tls.mode": request.TLSMode,
 	}
 	if err := writeDatabaseURLSetting(request.URL); err != nil {
 		InternalErrorCause(w, r, "save database URL", err)
@@ -894,7 +894,7 @@ func SaveDatabaseSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if audit, exists := reqctx.GetValue(r.Context(), "auditLogger"); exists {
 		if logger, ok := audit.(*service.AuditLogger); ok && logger != nil {
-			keys := []string{"db.driver", "db.url", "db.host", "db.port", "db.name", "db.username", "db.sslmode"}
+			keys := []string{"db.driver", "db.url", "db.host", "db.port", "db.name", "db.user", "db.tls.mode"}
 			if secretNeedsWrite(request.Password) {
 				keys = append(keys, "db.password")
 			}
@@ -948,7 +948,7 @@ func TestDatabaseSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	port := request.Port
-	remote, err := database.OpenConfiguredServerWithToken(request.Driver, strings.TrimSpace(request.URL), strings.TrimSpace(request.Host), port, strings.TrimSpace(request.Name), strings.TrimSpace(request.Username), password, token, request.SSLMode)
+	remote, err := database.OpenConfiguredServerWithToken(request.Driver, strings.TrimSpace(request.URL), strings.TrimSpace(request.Host), port, strings.TrimSpace(request.Name), strings.TrimSpace(request.User), password, token, request.TLSMode)
 	if err != nil {
 		RespondError(w, r, http.StatusUnprocessableEntity, "VALIDATION_FAILED", Translate(r, "errors.validation_failed"), nil)
 		return
@@ -1011,8 +1011,8 @@ func validateDatabaseSettings(request serverroute.AdminDatabaseSettingsRequest) 
 	if request.Port < 0 || request.Port > 65535 {
 		return "port"
 	}
-	if request.SSLMode != "" && request.SSLMode != "disable" && request.SSLMode != "prefer" && request.SSLMode != "require" && request.SSLMode != "verify-ca" && request.SSLMode != "verify-full" {
-		return "ssl_mode"
+	if request.TLSMode != "" && request.TLSMode != "disable" && request.TLSMode != "prefer" && request.TLSMode != "require" && request.TLSMode != "verify-ca" && request.TLSMode != "verify-full" {
+		return "tls_mode"
 	}
 	if strings.TrimSpace(request.URL) != "" {
 		if request.Driver == "sqlite" {

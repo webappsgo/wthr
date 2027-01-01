@@ -915,27 +915,22 @@ func validateServerCache(cfg *AppConfig) {
 		c.PoolSize = defaults.PoolSize
 	}
 
-	if c.MinIdle < 0 || c.MinIdle > c.PoolSize {
-		warnConfig("invalid cache.min_idle %d, using default %d", c.MinIdle, defaults.MinIdle)
-		c.MinIdle = defaults.MinIdle
-	}
-
 	if strings.TrimSpace(c.Timeout) == "" {
 		c.Timeout = defaults.Timeout
 	} else if d, err := time.ParseDuration(strings.TrimSpace(c.Timeout)); err != nil || d <= 0 {
-		warnConfig("invalid cache.timeout, using default %q", defaults.Timeout)
+		warnConfig("invalid db.cache.timeout, using default %q", defaults.Timeout)
 		c.Timeout = defaults.Timeout
 	}
 
-	if strings.TrimSpace(c.TTL) == "" {
-		c.TTL = defaults.TTL
-	} else if d, err := time.ParseDuration(strings.TrimSpace(c.TTL)); err != nil || d <= 0 {
-		warnConfig("invalid cache.ttl, using default %q", defaults.TTL)
-		c.TTL = defaults.TTL
+	if strings.TrimSpace(c.KeyPrefix) == "" {
+		c.KeyPrefix = defaults.KeyPrefix
 	}
-
-	if strings.TrimSpace(c.Prefix) == "" {
-		c.Prefix = defaults.Prefix
+	c.TLS.Mode = strings.ToLower(strings.TrimSpace(c.TLS.Mode))
+	switch c.TLS.Mode {
+	case "", "off", "require", "verify-ca", "verify-full":
+	default:
+		warnConfig("invalid db.cache.tls.mode %q, disabling cache TLS", c.TLS.Mode)
+		c.TLS.Mode = "off"
 	}
 
 	if rawURL := strings.TrimSpace(c.URL); rawURL != "" {
@@ -954,19 +949,16 @@ func validateServerCache(cfg *AppConfig) {
 		warnConfig("invalid cache.db %d, using default %d", c.DB, defaults.DB)
 		c.DB = defaults.DB
 	}
-	if c.Cluster {
-		validNodes := len(c.ClusterNodes) > 0
-		for _, node := range c.ClusterNodes {
-			if _, _, err := net.SplitHostPort(strings.TrimSpace(node)); err != nil {
-				validNodes = false
-				break
-			}
+	validNodes := true
+	for _, node := range c.ClusterNodes {
+		if _, _, err := net.SplitHostPort(strings.TrimSpace(node)); err != nil {
+			validNodes = false
+			break
 		}
-		if !validNodes {
-			warnConfig("invalid cache.cluster_nodes, disabling cache cluster mode")
-			c.Cluster = defaults.Cluster
-			c.ClusterNodes = defaults.ClusterNodes
-		}
+	}
+	if !validNodes {
+		warnConfig("invalid db.cache.cluster_nodes, disabling cache cluster mode")
+		c.ClusterNodes = defaults.ClusterNodes
 	}
 }
 

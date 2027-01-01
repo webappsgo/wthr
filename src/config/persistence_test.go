@@ -119,7 +119,7 @@ func TestCanonicalCredentialClassification(t *testing.T) {
 		{key: "metrics.loki.token.pull", value: "pull-secret", want: true},
 		{key: "db.url", value: databaseURL, want: true},
 		{key: "db.url", value: "host=db.example.test user=app password=secret", want: true},
-		{key: "cache.url", value: "valkey://cache.example.test:6379/0", want: false},
+		{key: "db.cache.url", value: "valkey://cache.example.test:6379/0", want: false},
 		{key: "user.tokens.default_expiry", want: false},
 	}
 	for _, test := range tests {

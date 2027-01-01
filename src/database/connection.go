@@ -791,9 +791,9 @@ type databaseTLSFiles struct {
 func readDatabaseTLSFiles() (databaseTLSFiles, error) {
 	var files databaseTLSFiles
 	for key, destination := range map[string]*string{
-		"db.ssl_ca":   &files.CA,
-		"db.ssl_cert": &files.Cert,
-		"db.ssl_key":  &files.Key,
+		"db.tls.ca":   &files.CA,
+		"db.tls.cert": &files.Cert,
+		"db.tls.key":  &files.Key,
 	} {
 		value, _, err := appconfig.ReadSetting(key)
 		if err != nil {
@@ -806,7 +806,7 @@ func readDatabaseTLSFiles() (databaseTLSFiles, error) {
 		*destination = path
 	}
 	if (files.Cert == "") != (files.Key == "") {
-		return databaseTLSFiles{}, fmt.Errorf("db.ssl_cert and db.ssl_key must be configured together")
+		return databaseTLSFiles{}, fmt.Errorf("db.tls.cert and db.tls.key must be configured together")
 	}
 	if files.Key != "" {
 		info, err := os.Stat(files.Key)
@@ -888,7 +888,7 @@ func mssqlTLSOptions(sslmode string, options map[string]string, files databaseTL
 	}
 	if files.CA != "" {
 		if mode == "disable" {
-			return nil, fmt.Errorf("db.ssl_ca cannot be used with disabled database TLS")
+			return nil, fmt.Errorf("db.tls.ca cannot be used with disabled database TLS")
 		}
 		if _, exists := findMapKeyFold(result, "certificate"); !exists {
 			result["certificate"] = files.CA

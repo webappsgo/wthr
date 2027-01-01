@@ -13,13 +13,13 @@ import (
 )
 
 func TestDecodeCacheConfigForm(t *testing.T) {
-	r := httptest.NewRequest("POST", "/server/administration/settings/cache", strings.NewReader("type=valkey&port=6379&db=0&pool_size=10&min_idle=2&timeout=5s&prefix=wthr%3A&ttl=1h&cluster=on&cluster_nodes=node1%3A6379&clear_password=on"))
+	r := httptest.NewRequest("POST", "/server/administration/settings/cache", strings.NewReader("type=valkey&port=6379&db=0&pool_size=10&timeout=5s&key_prefix=wthr%3A&cluster_nodes=node1%3A6379&clear_password=on"))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	var got cacheConfigRequest
 	if err := decodeCacheConfigForm(r, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Type != "valkey" || got.Port != 6379 || got.PoolSize != 10 || !got.Cluster || got.ClusterNodes != "node1:6379" || !got.ClearPassword {
+	if got.Type != "valkey" || got.Port != 6379 || got.PoolSize != 10 || got.ClusterNodes != "node1:6379" || !got.ClearPassword {
 		t.Fatalf("decoded form = %+v", got)
 	}
 }
@@ -53,49 +53,45 @@ func TestValidateCacheBackendForMode(t *testing.T) {
 func TestApplyCacheConfigRequestPreservesSecretsAndValidates(t *testing.T) {
 	current := config.DefaultCacheConfig()
 	current.URL = "valkey://old-user:old-password@cache.example:6379/0"
-	current.Username = "old-user"
+	current.User = "old-user"
 	current.Password = "old-password"
 	req := cacheConfigRequest{
-		Type:          "VALKEY",
-		Host:          "cache.internal",
-		Port:          6379,
-		DB:            2,
-		PoolSize:      10,
-		MinIdle:       2,
-		Timeout:       "5s",
-		TTL:           "1h",
-		Prefix:        "wthr:",
-		ClusterNodes:  "node1:6379, node2:6380",
-		Cluster:       true,
-		TLS:           true,
-		TLSSkipVerify: false,
+		Type:         "VALKEY",
+		Host:         "cache.internal",
+		Port:         6379,
+		DB:           2,
+		PoolSize:     10,
+		Timeout:      "5s",
+		KeyPrefix:    "wthr:",
+		ClusterNodes: "node1:6379, node2:6380",
+		TLSMode:      "require",
 	}
 	got, err := applyCacheConfigRequest(current, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Type != "valkey" || got.URL != current.URL || got.Username != current.Username || got.Password != current.Password {
+	if got.Type != "valkey" || got.URL != current.URL || got.User != current.User || got.Password != current.Password {
 		t.Fatalf("backend or credentials were not preserved: %#v", got)
 	}
-	if len(got.ClusterNodes) != 2 || got.ClusterNodes[1] != "node2:6380" || !got.Cluster || !got.TLS {
+	if len(got.ClusterNodes) != 2 || got.ClusterNodes[1] != "node2:6380" || got.TLS.Mode != "require" {
 		t.Fatalf("cache connection settings not applied: %#v", got)
 	}
 
 	req.ClearURL = true
-	req.ClearUsername = true
+	req.ClearUser = true
 	req.ClearPassword = true
 	got, err = applyCacheConfigRequest(current, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.URL != "" || got.Username != "" || got.Password != "" {
+	if got.URL != "" || got.User != "" || got.Password != "" {
 		t.Fatalf("explicit secret clearing failed: %#v", got)
 	}
 
 	invalid := []cacheConfigRequest{
-		{Type: "memory", Port: 6379, PoolSize: 10, MinIdle: 2, Timeout: "5s", TTL: "1h", URL: "http://cache.example"},
-		{Type: "memory", Port: 6379, PoolSize: 10, MinIdle: 2, Timeout: "0s", TTL: "1h"},
-		{Type: "memory", Port: 6379, PoolSize: 10, MinIdle: 2, Timeout: "5s", TTL: "1h", Cluster: true},
+		{Type: "memory", Port: 6379, PoolSize: 10, Timeout: "5s", URL: "http://cache.example"},
+		{Type: "memory", Port: 6379, PoolSize: 10, Timeout: "0s"},
+		{Type: "memory", Port: 6379, PoolSize: 10, Timeout: "5s", ClusterNodes: "node1:6379"},
 	}
 	for i, test := range invalid {
 		if _, err := applyCacheConfigRequest(current, test); err == nil {
@@ -107,18 +103,18 @@ func TestApplyCacheConfigRequestPreservesSecretsAndValidates(t *testing.T) {
 func TestCacheConfigViewNeverReturnsCredentials(t *testing.T) {
 	cfg := config.DefaultCacheConfig()
 	cfg.URL = "valkey://alice:sensitive-password@cache.example:6379/1"
-	cfg.Username = "alice"
+	cfg.User = "alice"
 	cfg.Password = "sensitive-password"
 	view := cacheConfigView(cfg)
 	for key := range view {
-		if strings.Contains(strings.ToLower(key), "password") || strings.Contains(strings.ToLower(key), "username") || strings.Contains(strings.ToLower(key), "url") {
-			if key == "url_configured" || key == "username_configured" || key == "password_configured" {
+		if strings.Contains(strings.ToLower(key), "password") || strings.Contains(strings.ToLower(key), "user") || strings.Contains(strings.ToLower(key), "url") {
+			if key == "url_configured" || key == "user_configured" || key == "password_configured" {
 				continue
 			}
 			t.Fatalf("cache settings view exposes sensitive field %q", key)
 		}
 	}
-	if view["url_configured"] != true || view["username_configured"] != true || view["password_configured"] != true {
+	if view["url_configured"] != true || view["user_configured"] != true || view["password_configured"] != true {
 		t.Fatalf("cache settings view does not report configured secrets: %#v", view)
 	}
 }
@@ -137,7 +133,7 @@ func TestUpdateCacheConfigAPIPersistsSafeSettings(t *testing.T) {
 	t.Cleanup(func() { config.SetGlobalConfig(previous) })
 
 	request, response := newTestContextJSON(t, http.MethodPatch, "/api/v1/server/administration/settings/cache", map[string]interface{}{
-		"type": "memory", "port": 6379, "pool_size": 8, "min_idle": 2, "timeout": "5s", "ttl": "30m", "prefix": "weather:", "password": "never-expose-cache-secret",
+		"type": "memory", "port": 6379, "pool_size": 8, "timeout": "5s", "key_prefix": "weather:", "password": "never-expose-cache-secret",
 	})
 	request.Header.Set("Accept", "application/json")
 	UpdateCacheConfig(response, request)
@@ -145,7 +141,7 @@ func TestUpdateCacheConfigAPIPersistsSafeSettings(t *testing.T) {
 		t.Fatalf("cache update status=%d body=%s", response.Code, response.Body.String())
 	}
 	updated, err := config.CurrentConfig()
-	if err != nil || updated.Server.Cache.Type != "memory" || updated.Server.Cache.Prefix != "weather:" || updated.Server.Cache.PoolSize != 8 {
+	if err != nil || updated.Server.Cache.Type != "memory" || updated.Server.Cache.KeyPrefix != "weather:" || updated.Server.Cache.PoolSize != 8 {
 		t.Fatalf("updated cache config=%#v err=%v", updated.Server.Cache, err)
 	}
 
@@ -155,7 +151,7 @@ func TestUpdateCacheConfigAPIPersistsSafeSettings(t *testing.T) {
 		t.Fatalf("invalid JSON status=%d body=%s", invalidResponse.Code, invalidResponse.Body.String())
 	}
 
-	form := url.Values{"type": {"memory"}, "port": {"6379"}, "db": {"0"}, "pool_size": {"8"}, "min_idle": {"1"}, "timeout": {"5s"}, "ttl": {"1h"}}
+	form := url.Values{"type": {"memory"}, "port": {"6379"}, "db": {"0"}, "pool_size": {"8"}, "timeout": {"5s"}, "key_prefix": {"wthr:"}}
 	formRequest := httptest.NewRequest(http.MethodPost, "/server/administration/settings/cache", strings.NewReader(form.Encode()))
 	formRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	formResponse := httptest.NewRecorder()

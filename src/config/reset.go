@@ -57,7 +57,7 @@ func WriteResetConnectionSettings(configDir string, settings ResetConnectionSett
 	if err := writeResetYAML(filepath.Join(configDir, "secrets.yml"), secrets); err != nil {
 		return err
 	}
-	server := map[string]any{"server": map[string]any{"template_version": "0"}}
+	server := map[string]any{"server": map[string]any{"spec_version": "0"}}
 	keys := make([]string, 0, len(settings.FileValues))
 	for key := range settings.FileValues {
 		keys = append(keys, key)

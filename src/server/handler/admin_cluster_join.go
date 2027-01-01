@@ -127,7 +127,7 @@ func EnableClusterMode(w http.ResponseWriter, r *http.Request) {
 		renderClusterAddError(w, r, http.StatusBadRequest, "Enter a valid Valkey or Redis connection URL.")
 		return
 	}
-	keys := []string{"db.driver", "db.url", "server.cache.type", "server.cache.url"}
+	keys := []string{"db.driver", "db.url", "db.cache.type", "db.cache.url"}
 	saved := make(map[string]settingSnapshot, len(keys))
 	for _, key := range keys {
 		value, exists, readErr := config.ReadSetting(key)
@@ -149,7 +149,7 @@ func EnableClusterMode(w http.ResponseWriter, r *http.Request) {
 	settings := []struct {
 		key   string
 		value any
-	}{{"server.cache.type", cacheTypeForURL(cacheParsed.Scheme)}, {"server.cache.url", cacheURL}}
+	}{{"db.cache.type", cacheTypeForURL(cacheParsed.Scheme)}, {"db.cache.url", cacheURL}}
 	if databaseURL != "" {
 		settings = append(settings, struct {
 			key   string

@@ -116,10 +116,6 @@ func OpenLocalSQLiteMirrorAt(path string) (*LocalSQLiteMirror, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("initialize mirror journal control: %w", err)
 	}
-	if err := ensureMirrorJournalBaseRow(store.DB()); err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("upgrade mirror journal metadata: %w", err)
-	}
 	if err := executeSchemaBase(store.DB(), ServerSchema, false); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("initialize mirror server schema: %w", err)
@@ -260,34 +256,6 @@ func mirrorJournalTriggerSQL(table, operation string, columns, keys []mirrorSche
 
 func quoteMirrorIdentifier(identifier string) string {
 	return `"` + strings.ReplaceAll(identifier, `"`, `""`) + `"`
-}
-
-func ensureMirrorJournalBaseRow(db *sql.DB) (resultErr error) {
-	rows, err := db.Query(`PRAGMA table_info(mirror_journal)`)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := rows.Close(); resultErr == nil {
-			resultErr = err
-		}
-	}()
-	for rows.Next() {
-		var cid, notNull, primaryKey int
-		var name, dataType string
-		var defaultValue sql.NullString
-		if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
-			return err
-		}
-		if name == "base_row" {
-			return rows.Err()
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	_, err = db.Exec(`ALTER TABLE mirror_journal ADD COLUMN base_row TEXT NOT NULL DEFAULT 'null'`)
-	return err
 }
 
 func rewriteMirrorUsersSchema(schema string) string {

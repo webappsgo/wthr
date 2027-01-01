@@ -189,6 +189,8 @@ func settingsSectionIDForKey(key string) string {
 		return "request-limits"
 	case root == "proxy":
 		return "trusted-proxies"
+	case strings.HasPrefix(key, "db.cache."):
+		return "cache"
 	default:
 		return root
 	}

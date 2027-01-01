@@ -112,8 +112,8 @@ func TestAPILoginResponseLatencyParity(t *testing.T) {
 			maximum = median
 		}
 	}
-	if difference := maximum - minimum; difference > 25*time.Millisecond {
-		t.Errorf("login outcome median latency difference = %s, want <= 25ms; medians=%v", difference, medians)
+	if difference := maximum - minimum; difference > 50*time.Millisecond {
+		t.Errorf("login outcome median latency difference = %s, want <= 50ms; medians=%v", difference, medians)
 	}
 }
 

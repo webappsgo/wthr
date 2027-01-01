@@ -33,7 +33,7 @@ var rootConfigSections = map[string]struct{}{
 }
 
 var serverIdentityKeys = map[string]struct{}{
-	"address": {}, "admin_path": {}, "api_version": {}, "baseurl": {}, "template_version": {},
+	"address": {}, "admin_path": {}, "api_version": {}, "baseurl": {}, "spec_version": {},
 	"daemonize": {}, "fqdn": {}, "group": {}, "mode": {}, "output": {},
 	"pid": {}, "port": {}, "public_origin": {}, "token": {}, "user": {},
 }
@@ -61,6 +61,12 @@ func (cfg *ServerConfig) UnmarshalYAML(node *yaml.Node) error {
 			continue
 		}
 		internal := key.Value
+		if key.Value == "db" && value.Kind == yaml.MappingNode {
+			if cache, found := mappingValue(value, "cache"); found {
+				setMappingNode(server, "cache", cloneYAMLNode(cache))
+				removeMappingKey(value, "cache")
+			}
+		}
 		if renamed := internalSectionNames[key.Value]; renamed != "" {
 			internal = renamed
 		}
@@ -141,6 +147,15 @@ func (cfg ServerConfig) MarshalYAML() (any, error) {
 			setMappingNode(root, canonical, cloneYAMLNode(value))
 		}
 		server.Content = append(server.Content[:index], server.Content[index+2:]...)
+	}
+	if cache, found := mappingValue(server, "cache"); found {
+		database, ok := mappingValue(root, "db")
+		if !ok || database.Kind != yaml.MappingNode {
+			database = newMappingNode()
+			setMappingNode(root, "db", database)
+		}
+		setMappingNode(database, "cache", cloneYAMLNode(cache))
+		removeMappingKey(server, "cache")
 	}
 	if len(server.Content) == 0 {
 		removeMappingKey(root, "server")

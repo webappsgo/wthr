@@ -112,7 +112,7 @@ func TestSaveDatabaseAndMetricsForms(t *testing.T) {
 
 	validDB := adminFormRequest("/server/administration/database", url.Values{
 		"driver": {"postgres"}, "host": {"db.example"}, "port": {"5432"}, "name": {"weather"},
-		"username": {"wthr"}, "ssl_mode": {"require"}, "db.pool.max_open": {"10"},
+		"user": {"wthr"}, "tls_mode": {"require"}, "db.pool.max_open": {"10"},
 	})
 	w = httptest.NewRecorder()
 	SaveDatabaseForm(w, validDB)
@@ -121,7 +121,7 @@ func TestSaveDatabaseAndMetricsForms(t *testing.T) {
 		t.Fatalf("db.host = %v, %t, %v", got, ok, err)
 	}
 	testConnection := adminFormRequest("/server/administration/database/test", url.Values{
-		"driver": {"sqlite"}, "url": {""}, "host": {""}, "port": {"0"}, "name": {"wthr"}, "username": {""}, "ssl_mode": {""},
+		"driver": {"sqlite"}, "url": {""}, "host": {""}, "port": {"0"}, "name": {"wthr"}, "user": {""}, "tls_mode": {""},
 	})
 	w = httptest.NewRecorder()
 	TestDatabaseConfigForm(w, testConnection)
@@ -205,7 +205,7 @@ func TestAdminEmailDatabaseAndBackupFormsValidate(t *testing.T) {
 	w = httptest.NewRecorder()
 	TestDatabaseConfigForm(w, badDatabase)
 	assertAdminFormRefusal(t, w, http.StatusUnprocessableEntity, "Database")
-	validSQLite := adminFormRequest("/server/administration/database/test", url.Values{"driver": {"sqlite"}, "url": {""}, "host": {""}, "port": {"0"}, "name": {"wthr"}, "username": {""}, "ssl_mode": {""}})
+	validSQLite := adminFormRequest("/server/administration/database/test", url.Values{"driver": {"sqlite"}, "url": {""}, "host": {""}, "port": {"0"}, "name": {"wthr"}, "user": {""}, "tls_mode": {""}})
 	w = httptest.NewRecorder()
 	TestDatabaseConfigForm(w, validSQLite)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "connection_test_succeeded") && !strings.Contains(w.Body.String(), "verified") {

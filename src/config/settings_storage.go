@@ -53,7 +53,7 @@ func ReadSetting(key string) (any, bool, error) {
 	if isSecretConfigKey(key, "") {
 		return ReadSecretValue(key)
 	}
-	if key == "db.url" || key == "cache.url" {
+	if key == "db.url" || key == "db.cache.url" {
 		if secret, exists, err := ReadSecretValue(key); err != nil {
 			return nil, false, err
 		} else if exists {
@@ -243,7 +243,7 @@ func writeSettingAtWithRefresh(configPath, key string, value any, fromSync, refr
 			return writeSettingAtWithRefresh(configPath, key, value, true, refresh)
 		}
 	}
-	if key == "db.url" || key == "server.cache.url" {
+	if key == "db.url" || key == "db.cache.url" {
 		if err := DeleteSecret(key); err != nil {
 			return err
 		}
@@ -383,7 +383,7 @@ func deleteSettingAt(configPath, key string, fromSync bool) error {
 		refreshGlobalConfig()
 		return nil
 	}
-	if key == "db.url" || key == "server.cache.url" {
+	if key == "db.url" || key == "db.cache.url" {
 		if err := DeleteSecret(key); err != nil {
 			return err
 		}

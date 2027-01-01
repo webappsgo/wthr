@@ -27,7 +27,6 @@ func TestDeleteUserAccountRemovesDependentRowsInOrder(t *testing.T) {
 		`INSERT INTO user_saved_locations (id, user_id, name, latitude, longitude) VALUES (13, 7, 'home', 1, 2)`,
 		`INSERT INTO user_weather_alerts (location_id, alert_type, severity, title, message) VALUES (13, 'rain', 'info', 'Rain', 'Rain expected')`,
 		`INSERT INTO user_weather_alert_history (user_id, location_id, alert_type) VALUES (7, 13, 'rain')`,
-		`INSERT INTO user_invites (code, invited_by, used_by) VALUES ('invite', 7, 7)`,
 		`INSERT INTO invites (kind, code_hash, username, role, max_uses, use_count, status, created_by, used_by) VALUES ('user', 'user-hash', 'invitee', 'user', 1, 0, 'active', 8, 7)`,
 		`INSERT INTO user_notifications (id, user_id, type, title, message) VALUES ('n', 7, 'info', 'Title', 'Body')`,
 		`INSERT INTO user_notification_preferences (user_id) VALUES (7)`,
@@ -77,13 +76,6 @@ func TestDeleteUserAccountRemovesDependentRowsInOrder(t *testing.T) {
 	if remainingVerifications != 1 {
 		t.Fatalf("admin verifications after user deletion = %d, want 1", remainingVerifications)
 	}
-	var invitedBy, usedBy int
-	if err := store.DB().QueryRow(`SELECT invited_by IS NULL, used_by IS NULL FROM user_invites WHERE code='invite'`).Scan(&invitedBy, &usedBy); err != nil {
-		t.Fatal(err)
-	}
-	if invitedBy != 1 || usedBy != 1 {
-		t.Fatalf("invite references = (%d, %d), want both NULL", invitedBy, usedBy)
-	}
 	var sharedUsedBy sql.NullInt64
 	var sharedCreatedBy int64
 	if err := store.DB().QueryRow(`SELECT created_by, used_by FROM invites WHERE code_hash = 'user-hash'`).Scan(&sharedCreatedBy, &sharedUsedBy); err != nil {
@@ -111,7 +103,6 @@ func TestDeleteAdminRowsRemovesDependentRowsInOrder(t *testing.T) {
 		`INSERT INTO email_verifications (user_type, user_id, email, token_hash, token, expires_at) VALUES ('admin', 3, 'a@example.com', 'admin-verify-hash', 'admin-verify', '2099-01-01')`,
 		`INSERT INTO admin_saml_mappings (admin_id, provider_name, external_id) VALUES (3, 'saml', 'ext')`,
 		`INSERT INTO recovery_keys (user_type, user_id, set_id, key_hash, state) VALUES ('admin', 3, 'set', 'recovery', 'active')`,
-		`INSERT INTO admin_invites (token, invited_by, expires_at, used_by) VALUES ('invite', 3, '2099-01-01', 3)`,
 		`INSERT INTO invites (kind, code_hash, role, max_uses, use_count, status, created_by, used_by) VALUES ('server_admin', 'admin-hash', 'admin', 1, 0, 'active', 3, 3)`,
 		`INSERT INTO admin_notifications (id, admin_id, type, title, message) VALUES ('n', 3, 'info', 'Title', 'Body')`,
 		`INSERT INTO admin_notification_preferences (admin_id) VALUES (3)`,
@@ -130,7 +121,7 @@ func TestDeleteAdminRowsRemovesDependentRowsInOrder(t *testing.T) {
 		t.Fatalf("DeleteAdminRows: %v", err)
 	}
 	for _, table := range []string{
-		"admins", "email_verifications", "admin_saml_mappings", "recovery_keys", "admin_invites",
+		"admins", "email_verifications", "admin_saml_mappings", "recovery_keys",
 		"admin_notifications", "admin_notification_preferences", "admin_preferences", "passkeys", "webauthn_users", "tokens",
 	} {
 		var count int

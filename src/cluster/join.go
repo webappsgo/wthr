@@ -373,8 +373,8 @@ func buildJoinBootstrap(ctx context.Context, db *database.Store, token string) (
 		"host":     cfg.Server.Database.Host,
 		"port":     cfg.Server.Database.Port,
 		"name":     cfg.Server.Database.Name,
-		"username": cfg.Server.Database.Username,
-		"sslmode":  cfg.Server.Database.SSLMode,
+		"user":     cfg.Server.Database.User,
+		"tls.mode": cfg.Server.Database.TLS.Mode,
 	}
 	databaseURL, _, err := config.ReadSetting("db.url")
 	if err != nil {
@@ -397,10 +397,13 @@ func buildJoinBootstrap(ctx context.Context, db *database.Store, token string) (
 	}
 	bootstrap.Cache = map[string]any{
 		"type": cfg.Server.Cache.Type, "host": cfg.Server.Cache.Host, "port": cfg.Server.Cache.Port,
-		"db": cfg.Server.Cache.DB, "username": cfg.Server.Cache.Username, "tls": cfg.Server.Cache.TLS,
-		"tls_skip_verify": cfg.Server.Cache.TLSSkipVerify,
+		"db": cfg.Server.Cache.DB, "user": cfg.Server.Cache.User,
+		"tls.mode": cfg.Server.Cache.TLS.Mode, "tls.ca": cfg.Server.Cache.TLS.CA,
+		"tls.cert": cfg.Server.Cache.TLS.Cert, "tls.key": cfg.Server.Cache.TLS.Key,
+		"pool_size": cfg.Server.Cache.PoolSize, "timeout": cfg.Server.Cache.Timeout,
+		"key_prefix": cfg.Server.Cache.KeyPrefix, "cluster_nodes": cfg.Server.Cache.ClusterNodes,
 	}
-	cacheURL, _, err := config.ReadSetting("server.cache.url")
+	cacheURL, _, err := config.ReadSetting("db.cache.url")
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +413,7 @@ func buildJoinBootstrap(ctx context.Context, db *database.Store, token string) (
 			return nil, err
 		}
 		bootstrap.Cache["url_encrypted"] = encoded
-	} else if password, _, err := config.ReadSetting("server.cache.password"); err != nil {
+	} else if password, _, err := config.ReadSetting("db.cache.password"); err != nil {
 		return nil, err
 	} else if text := settingText(password); text != "" {
 		encoded, err := encryptJoinPayload([]byte(text), token)
@@ -480,8 +483,8 @@ func buildJoinBootstrap(ctx context.Context, db *database.Store, token string) (
 		if strings.HasPrefix(field, "db.") {
 			bootstrap.Database[strings.TrimPrefix(field, "db.")] = name
 		}
-		if strings.HasPrefix(field, "server.cache.") {
-			bootstrap.Cache[strings.TrimPrefix(field, "server.cache.")] = name
+		if strings.HasPrefix(field, "db.cache.") {
+			bootstrap.Cache[strings.TrimPrefix(field, "db.cache.")] = name
 		}
 	}
 	encodedFiles, err := json.Marshal(files)
@@ -499,7 +502,7 @@ func buildJoinBootstrap(ctx context.Context, db *database.Store, token string) (
 func readConnectionTLSFiles() (joinFiles, map[string]string, error) {
 	files := make(joinFiles)
 	fileNames := make(map[string]string)
-	for _, field := range []string{"db.ssl_ca", "db.ssl_cert", "db.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
+	for _, field := range []string{"db.tls.ca", "db.tls.cert", "db.tls.key", "db.cache.tls.ca", "db.cache.tls.cert", "db.cache.tls.key"} {
 		value, exists, err := config.ReadSetting(field)
 		if err != nil {
 			return nil, nil, err
@@ -753,7 +756,7 @@ func LeaveCluster(ctx context.Context, db *database.Store, dataDir, configDir, n
 		return errors.New("this node is not connected to a cluster database")
 	}
 	tlsFiles := make(map[string]struct{})
-	for _, key := range []string{"db.ssl_ca", "db.ssl_cert", "db.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
+	for _, key := range []string{"db.tls.ca", "db.tls.cert", "db.tls.key", "db.cache.tls.ca", "db.cache.tls.cert", "db.cache.tls.key"} {
 		value, _, err := config.ReadSetting(key)
 		if err != nil {
 			return err
@@ -789,7 +792,7 @@ func LeaveCluster(ctx context.Context, db *database.Store, dataDir, configDir, n
 		return fmt.Errorf("record cluster removal: %w", err)
 	}
 	secret.SetDefault(nil)
-	for _, key := range []string{"db.url", "db.password", "db.driver", "db.host", "db.port", "db.name", "db.username", "db.sslmode", "db.ssl_ca", "db.ssl_cert", "db.ssl_key", "server.cache.url", "server.cache.password", "server.cache.host", "server.cache.port", "server.cache.username", "server.cache.db", "server.cache.tls", "server.cache.tls_skip_verify", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
+	for _, key := range []string{"db.url", "db.password", "db.driver", "db.host", "db.port", "db.name", "db.user", "db.tls.mode", "db.tls.ca", "db.tls.cert", "db.tls.key", "db.cache.url", "db.cache.password", "db.cache.host", "db.cache.port", "db.cache.user", "db.cache.db", "db.cache.tls.mode", "db.cache.tls.ca", "db.cache.tls.cert", "db.cache.tls.key", "db.cache.pool_size", "db.cache.timeout", "db.cache.key_prefix", "db.cache.cluster_nodes"} {
 		if err := config.DeleteSyncedSetting(key); err != nil {
 			return fmt.Errorf("remove cluster setting %s: %w", key, err)
 		}
@@ -802,7 +805,7 @@ func LeaveCluster(ctx context.Context, db *database.Store, dataDir, configDir, n
 	if err := config.WriteSetting("db.driver", "sqlite"); err != nil {
 		return err
 	}
-	if err := config.WriteSetting("server.cache.type", "memory"); err != nil {
+	if err := config.WriteSetting("db.cache.type", "memory"); err != nil {
 		return err
 	}
 	if strings.TrimSpace(dataDir) != "" {
@@ -865,7 +868,7 @@ func CleanupRemovedNodeLocal(configDir, logDir, nodeID string) error {
 		cleanupErrors = append(cleanupErrors, fmt.Errorf("remove cluster encryption key: %w", err))
 	}
 	tlsFiles := make(map[string]struct{})
-	for _, key := range []string{"db.ssl_ca", "db.ssl_cert", "db.ssl_key", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key"} {
+	for _, key := range []string{"db.tls.ca", "db.tls.cert", "db.tls.key", "db.cache.tls.ca", "db.cache.tls.cert", "db.cache.tls.key"} {
 		value, _, err := config.ReadSetting(key)
 		if err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("read connection TLS setting %s: %w", key, err))
@@ -876,8 +879,8 @@ func CleanupRemovedNodeLocal(configDir, logDir, nodeID string) error {
 		}
 	}
 	for _, key := range []string{
-		"db.url", "db.password", "db.driver", "db.host", "db.port", "db.name", "db.username", "db.sslmode", "db.ssl_ca", "db.ssl_cert", "db.ssl_key",
-		"server.cache.url", "server.cache.password", "server.cache.type", "server.cache.host", "server.cache.port", "server.cache.username", "server.cache.db", "server.cache.tls", "server.cache.tls_skip_verify", "server.cache.tls_ca", "server.cache.tls_cert", "server.cache.tls_key",
+		"db.url", "db.password", "db.driver", "db.host", "db.port", "db.name", "db.user", "db.tls.mode", "db.tls.ca", "db.tls.cert", "db.tls.key",
+		"db.cache.url", "db.cache.password", "db.cache.type", "db.cache.host", "db.cache.port", "db.cache.user", "db.cache.db", "db.cache.tls.mode", "db.cache.tls.ca", "db.cache.tls.cert", "db.cache.tls.key", "db.cache.pool_size", "db.cache.timeout", "db.cache.key_prefix", "db.cache.cluster_nodes",
 		"server.security.encryption_key", "server.security.encryption_key_version",
 	} {
 		if err := config.DeleteSyncedSetting(key); err != nil {
@@ -887,7 +890,7 @@ func CleanupRemovedNodeLocal(configDir, logDir, nodeID string) error {
 	if err := config.WriteSetting("db.driver", "sqlite"); err != nil {
 		cleanupErrors = append(cleanupErrors, fmt.Errorf("switch removed node to SQLite: %w", err))
 	}
-	if err := config.WriteSetting("server.cache.type", "memory"); err != nil {
+	if err := config.WriteSetting("db.cache.type", "memory"); err != nil {
 		cleanupErrors = append(cleanupErrors, fmt.Errorf("switch removed node to local cache: %w", err))
 	}
 	if err := wipeSharedPGPKey(configDir); err != nil {
@@ -1228,7 +1231,7 @@ func completePendingJoin(configDir, tokenID string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	remote, err := database.OpenConfiguredServer(cfg.Server.Database.Driver, cfg.Server.Database.URL, cfg.Server.Database.Host, cfg.Server.Database.Port, cfg.Server.Database.Name, cfg.Server.Database.Username, cfg.Server.Database.Password, cfg.Server.Database.SSLMode)
+	remote, err := database.OpenConfiguredServer(cfg.Server.Database.Driver, cfg.Server.Database.URL, cfg.Server.Database.Host, cfg.Server.Database.Port, cfg.Server.Database.Name, cfg.Server.Database.User, cfg.Server.Database.Password, cfg.Server.Database.TLS.Mode)
 	if err != nil {
 		return fmt.Errorf("open shared database to finish cluster enrollment: %w", err)
 	}
@@ -1393,11 +1396,16 @@ func finalizeJoinedNodeTx(ctx context.Context, tx *sql.Tx, tokenID string, ident
 
 func installJoinBootstrap(configDir, logDir string, bootstrap JoinBootstrap, token string) error {
 	replaced := make(map[string]struct{})
-	for _, key := range []string{"driver", "host", "port", "name", "username", "sslmode"} {
+	for _, key := range []string{"driver", "host", "port", "name", "user"} {
 		if value, ok := bootstrap.Database[key]; ok {
 			if err := config.WriteSetting("db."+key, value); err != nil {
 				return err
 			}
+		}
+	}
+	if value, ok := bootstrap.Database["tls.mode"]; ok {
+		if err := config.WriteSetting("db.tls.mode", value); err != nil {
+			return err
 		}
 	}
 	if encoded := stringValue(bootstrap.Database["url_encrypted"]); encoded != "" {
@@ -1419,9 +1427,9 @@ func installJoinBootstrap(configDir, logDir string, bootstrap JoinBootstrap, tok
 		}
 		replaced["db.password"] = struct{}{}
 	}
-	for _, key := range []string{"type", "host", "port", "db", "username", "tls", "tls_skip_verify"} {
+	for _, key := range []string{"type", "host", "port", "db", "user", "tls.mode", "tls.ca", "tls.cert", "tls.key", "pool_size", "timeout", "key_prefix", "cluster_nodes"} {
 		if value, ok := bootstrap.Cache[key]; ok {
-			if err := config.WriteSetting("server.cache."+key, value); err != nil {
+			if err := config.WriteSetting("db.cache."+key, value); err != nil {
 				return err
 			}
 		}
@@ -1431,19 +1439,19 @@ func installJoinBootstrap(configDir, logDir string, bootstrap JoinBootstrap, tok
 		if err != nil {
 			return err
 		}
-		if err := config.WriteSetting("server.cache.url", string(plain)); err != nil {
+		if err := config.WriteSetting("db.cache.url", string(plain)); err != nil {
 			return err
 		}
-		replaced["server.cache.url"] = struct{}{}
+		replaced["db.cache.url"] = struct{}{}
 	} else if encoded := stringValue(bootstrap.Cache["password_encrypted"]); encoded != "" {
 		plain, err := decryptJoinPayload(encoded, token)
 		if err != nil {
 			return err
 		}
-		if err := config.WriteSecretValue("server.cache.password", string(plain)); err != nil {
+		if err := config.WriteSecretValue("db.cache.password", string(plain)); err != nil {
 			return err
 		}
-		replaced["server.cache.password"] = struct{}{}
+		replaced["db.cache.password"] = struct{}{}
 	}
 	if encoded := bootstrap.Encryption["key_encrypted"]; encoded != "" {
 		plain, err := decryptJoinPayload(encoded, token)
@@ -1505,15 +1513,15 @@ func installJoinBootstrap(configDir, logDir string, bootstrap JoinBootstrap, tok
 			}
 		}
 		for key, value := range bootstrap.Database {
-			if strings.HasSuffix(key, "ssl_ca") || strings.HasSuffix(key, "ssl_cert") || strings.HasSuffix(key, "ssl_key") {
+			if key == "tls.ca" || key == "tls.cert" || key == "tls.key" {
 				if err := config.WriteSetting("db."+key, value); err != nil {
 					return err
 				}
 			}
 		}
 		for key, value := range bootstrap.Cache {
-			if strings.HasSuffix(key, "tls_ca") || strings.HasSuffix(key, "tls_cert") || strings.HasSuffix(key, "tls_key") {
-				if err := config.WriteSetting("server.cache."+key, value); err != nil {
+			if strings.HasSuffix(key, "tls.ca") || strings.HasSuffix(key, "tls.cert") || strings.HasSuffix(key, "tls.key") {
+				if err := config.WriteSetting("db.cache."+key, value); err != nil {
 					return err
 				}
 			}

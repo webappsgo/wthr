@@ -27,7 +27,7 @@ func privatePaths(configDir, dataDir string) []string {
 		filepath.Join(configDir, "secrets.yml"),
 		filepath.Join(configDir, "setup_token.txt"),
 		filepath.Join(configDir, "server.d"),
-		filepath.Join(configDir, "yaml.d"),
+		filepath.Join(configDir, "server.d"),
 		filepath.Join(configDir, "ssl"),
 		filepath.Join(configDir, "tor"),
 		filepath.Join(configDir, "i2p"),
@@ -176,7 +176,7 @@ func isConfigLayerPath(configDir, path string) bool {
 	}
 	parent := filepath.Dir(relative)
 	base := filepath.Base(relative)
-	return (parent == "server.d" || parent == "yaml.d") && (strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml"))
+	return parent == "server.d" && (strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml"))
 }
 
 func windowsPrivateACLArgs(path string, directory bool) []string {

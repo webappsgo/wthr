@@ -242,8 +242,8 @@ contacts no sink.
 
 `PUT /api/v1/server/{admin_path}/settings/database` replaces the database
 connection settings for the next start. Its JSON body uses flat typed fields:
-`driver`, `url`, `token`, `host`, `port`, `name`, `username`, `password`, and
-`ssl_mode`. Supported drivers are `sqlite`, `libsql`, `postgres`, `mysql`
+`driver`, `url`, `token`, `host`, `port`, `name`, `user`, `password`, and
+`tls_mode`. Supported drivers are `sqlite`, `libsql`, `postgres`, `mysql`
 (including MariaDB), and `mssql`. `url` is required for libSQL and optional for
 the other drivers. A secret omitted or submitted as an empty string is
 preserved; `null` clears it. Passwords and tokens are stored in `secrets.yml`

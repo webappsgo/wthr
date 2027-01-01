@@ -357,7 +357,7 @@ func redactDatabaseError(err error, cfg config.DatabaseConfig) string {
 		return "unknown database error"
 	}
 	message := err.Error()
-	for _, secret := range []string{cfg.URL, cfg.Password, cfg.Username} {
+	for _, secret := range []string{cfg.URL, cfg.Password, cfg.User} {
 		if secret != "" {
 			message = strings.ReplaceAll(message, secret, "[redacted]")
 		}
@@ -1104,13 +1104,6 @@ func runServerWithHooks(hooks serverRunHooks) {
 		dirPaths.Log = envLogDir
 	}
 
-	// Create all required directories
-	if err := paths.CreateDirectories(dirPaths); err != nil {
-		// Config-directed paths unusable (AI.md requirements: exit code 2).
-		log.Printf("Failed to create directories: %v", err)
-		hooks.exitProcess(2)
-	}
-
 	// AI.md requirements step 8d: every private path is owner-only before server.yml is read
 	// and before any child process is spawned; a wrong mode is fixed, not reported
 	privateTargets, resolvedPrivateTargets, err := util.ResolvePrivatePathTargets(dirPaths.Config, dirPaths.Data, dirPaths.ResolvedPathMap)
@@ -1126,14 +1119,48 @@ func runServerWithHooks(hooks serverRunHooks) {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		hooks.exitProcess(78)
 	}
+	dirPaths.Database = paths.GetDatabaseDir(dirPaths)
+	dirPaths.Backup = paths.GetBackupPath(dirPaths)
+	for _, path := range []string{dirPaths.Config, dirPaths.Data, dirPaths.Log, dirPaths.Cache, dirPaths.Database} {
+		if !paths.IsDirWritable(path) {
+			log.Printf("Failed to prepare application directory %s", path)
+			hooks.exitProcess(2)
+		}
+	}
+	cluster.SetJoinClientVersion(Version)
+	resetStartupSettings := config.LoadStartupSettings(dirPaths.Config)
+	serverAlreadyRunning := false
+	shouldRecordSpecVersion := false
+	if runtime.GOOS != "windows" && !util.IsContainer() && pidFileEnabled(resetStartupSettings.PIDFile) {
+		pidFile := util.NewPIDFile(dirPaths.Data)
+		serverAlreadyRunning, _, err = pidFile.CheckStalePID()
+		if err != nil {
+			log.Printf("WARN: could not verify the existing PID file before reset: %v", err)
+		}
+	}
+	if !serverAlreadyRunning {
+		var resetErr error
+		shouldRecordSpecVersion, resetErr = runStartupReset(dirPaths)
+		if resetErr != nil {
+			if errors.Is(resetErr, database.ErrRemoteResetUnavailable) {
+				log.Printf("WARN: configured remote database is unavailable; startup continues in maintenance mode")
+			} else {
+				log.Printf("WARN: application reset could not complete; stopping before database initialization: %v", resetErr)
+				hooks.exitProcess(3)
+			}
+		}
+	}
+	if err := paths.CreateDirectories(dirPaths); err != nil {
+		log.Printf("Failed to create directories: %v", err)
+		hooks.exitProcess(2)
+	}
 	if err := paths.EnforceAppDirectoryPermissions(dirPaths, privateTargets); err != nil {
 		log.Printf("Failed to repair app directory permissions: %v", err)
 		hooks.exitProcess(2)
 	}
-	cluster.SetJoinClientVersion(Version)
 
 	// AI.md requirements step 8e reads only listener and daemon settings from the
-	// merged server.yml and yaml.d view, before secrets or other config values.
+	// merged server.yml and server.d view, before secrets or other config values.
 	startupSettings := config.LoadStartupSettings(dirPaths.Config)
 	startupPorts, err := util.ResolveStartupPortsWithValue(startupSettings.Port)
 	if err != nil {
@@ -1278,6 +1305,9 @@ func runServerWithHooks(hooks serverRunHooks) {
 	if database.RemoteDatabaseConfigured() {
 		isFirstRun = false
 	}
+	if shouldRecordSpecVersion {
+		isFirstRun = true
+	}
 	var setupToken string
 	var generatedOperatorToken string
 
@@ -1315,7 +1345,12 @@ func runServerWithHooks(hooks serverRunHooks) {
 				appLogger.Warn("Could not save first-run environment settings: %v", err)
 			}
 		}
-
+	}
+	if shouldRecordSpecVersion || isFirstRun {
+		if err := config.WriteSetting("server.spec_version", requiredSpecVersion(time.Now())); err != nil {
+			appLogger.Error("Could not save the application specification version: %v", err)
+			hooks.exitProcess(1)
+		}
 	}
 
 	// Initialize database - AI.md requirements: Dual database architecture
@@ -1327,9 +1362,15 @@ func runServerWithHooks(hooks serverRunHooks) {
 		appLogger.Error("Failed to initialize dual database system: %v", err)
 		hooks.exitProcess(3)
 	}
-	if err := writeTemplateVersion(dualDB.GetServerStore()); err != nil {
-		appLogger.Error("Failed to record application template version: %v", err)
+	if err := database.RunMigrations(dualDB); err != nil {
+		appLogger.Error("Failed to apply specification migrations: %v", err)
 		hooks.exitProcess(3)
+	}
+	if shouldRecordSpecVersion || isFirstRun {
+		if err := writeSpecVersion(dualDB.GetServerStore()); err != nil {
+			appLogger.Error("Failed to record application specification version: %v", err)
+			hooks.exitProcess(3)
+		}
 	}
 	if cfg.Server.Database.Sync.Enabled {
 		if dualDB.GetServerStore().IsSQLite() || dualDB.GetServerStore().Dialect() == "libsql" {
@@ -1510,7 +1551,7 @@ func runServerWithHooks(hooks serverRunHooks) {
 		appLogger.Warn("Debug logging is unavailable: %v", err)
 	}
 
-	// AI.md requirements: list the loaded yaml.d drop-ins and, in debug, the overridden keys
+	// AI.md requirements: list the loaded server.d drop-ins and, in debug, the overridden keys
 	service.LogConfigLayers()
 
 	if mode.IsDebugEnabled() {
@@ -4178,8 +4219,8 @@ func runServerWithHooks(hooks serverRunHooks) {
 				"database_host":           readSetting("db.host", ""),
 				"database_port":           readSetting("db.port", ""),
 				"database_name":           readSetting("db.name", ""),
-				"database_username":       readSetting("db.username", ""),
-				"database_sslmode":        readSetting("db.sslmode", ""),
+				"database_username":       readSetting("db.user", ""),
+				"database_sslmode":        readSetting("db.tls.mode", ""),
 				"database_pool_size":      readSetting("db.pool.max_open", "25"),
 				"database_status":         databaseStatus,
 				"cache_status":            cacheStatus,

@@ -277,25 +277,3 @@ func TestSaveConfigLeavesDropinOwnedKeysOutOfServerYML(t *testing.T) {
 		t.Errorf("DropinSource(server.port) = %q, want empty", DropinSource("server.port"))
 	}
 }
-
-func TestPrepareDropinDirIgnoresLegacyLayout(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "server.yml")
-	legacyDir := filepath.Join(dir, LegacyDropinDirName)
-	legacyFile := filepath.Join(legacyDir, "10-settings.yml")
-	writeLayerFile(t, legacyFile, "server:\n  fqdn: old.example\n", 0o600)
-
-	got, warnings := prepareDropinDir(configPath)
-	if got != filepath.Join(dir, DropinDirName) {
-		t.Fatalf("drop-in directory = %q, want canonical path", got)
-	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "unsupported and ignored") {
-		t.Fatalf("warnings = %v, want an ignored legacy-layout warning", warnings)
-	}
-	if _, err := os.Stat(legacyFile); err != nil {
-		t.Fatalf("old drop-in was changed or removed: %v", err)
-	}
-	if _, err := os.Stat(got); !os.IsNotExist(err) {
-		t.Fatalf("canonical drop-in directory unexpectedly exists, stat error = %v", err)
-	}
-}

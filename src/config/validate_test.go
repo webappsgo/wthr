@@ -431,10 +431,8 @@ func TestValidateConfigReplacesInvalidCache(t *testing.T) {
 	cfg.Server.Cache.Type = "memcached"
 	cfg.Server.Cache.Port = 0
 	cfg.Server.Cache.PoolSize = 0
-	cfg.Server.Cache.MinIdle = 500
 	cfg.Server.Cache.Timeout = ""
-	cfg.Server.Cache.TTL = ""
-	cfg.Server.Cache.Prefix = ""
+	cfg.Server.Cache.KeyPrefix = ""
 
 	validateConfig(cfg)
 
@@ -448,17 +446,11 @@ func TestValidateConfigReplacesInvalidCache(t *testing.T) {
 	if cfg.Server.Cache.PoolSize != defaults.PoolSize {
 		t.Errorf("cache.pool_size = %d, want %d", cfg.Server.Cache.PoolSize, defaults.PoolSize)
 	}
-	if cfg.Server.Cache.MinIdle != defaults.MinIdle {
-		t.Errorf("cache.min_idle = %d, want %d", cfg.Server.Cache.MinIdle, defaults.MinIdle)
-	}
 	if cfg.Server.Cache.Timeout != defaults.Timeout {
-		t.Errorf("cache.timeout = %q, want %q", cfg.Server.Cache.Timeout, defaults.Timeout)
+		t.Errorf("db.cache.timeout = %q, want %q", cfg.Server.Cache.Timeout, defaults.Timeout)
 	}
-	if cfg.Server.Cache.TTL != defaults.TTL {
-		t.Errorf("cache.ttl = %q, want %q", cfg.Server.Cache.TTL, defaults.TTL)
-	}
-	if cfg.Server.Cache.Prefix != defaults.Prefix {
-		t.Errorf("cache.prefix = %q, want %q", cfg.Server.Cache.Prefix, defaults.Prefix)
+	if cfg.Server.Cache.KeyPrefix != defaults.KeyPrefix {
+		t.Errorf("cache.key_prefix = %q, want %q", cfg.Server.Cache.KeyPrefix, defaults.KeyPrefix)
 	}
 }
 
@@ -516,23 +508,22 @@ func TestValidateConfigRequiresDistributedCacheForDatabaseReplicas(t *testing.T)
 func TestValidateConfigReplacesInvalidCacheConnectionSettings(t *testing.T) {
 	cfg := validConfig()
 	cfg.Server.Cache.Timeout = "-1s"
-	cfg.Server.Cache.TTL = "not-a-duration"
 	cfg.Server.Cache.URL = "http://cache.example"
 	cfg.Server.Cache.DB = -1
-	cfg.Server.Cache.Cluster = true
+	cfg.Server.Cache.TLS.Mode = "invalid"
 	cfg.Server.Cache.ClusterNodes = []string{"invalid-node"}
 
 	validateConfig(cfg)
 
 	defaults := DefaultCacheConfig()
-	if cfg.Server.Cache.Timeout != defaults.Timeout || cfg.Server.Cache.TTL != defaults.TTL {
-		t.Fatalf("invalid durations not replaced: timeout=%q ttl=%q", cfg.Server.Cache.Timeout, cfg.Server.Cache.TTL)
+	if cfg.Server.Cache.Timeout != defaults.Timeout || cfg.Server.Cache.TLS.Mode != "off" {
+		t.Fatalf("invalid duration/TLS mode not replaced: timeout=%q tls.mode=%q", cfg.Server.Cache.Timeout, cfg.Server.Cache.TLS.Mode)
 	}
 	if cfg.Server.Cache.URL != defaults.URL || cfg.Server.Cache.DB != defaults.DB {
 		t.Fatalf("invalid URL/db not replaced: url=%q db=%d", cfg.Server.Cache.URL, cfg.Server.Cache.DB)
 	}
-	if cfg.Server.Cache.Cluster || len(cfg.Server.Cache.ClusterNodes) != 0 {
-		t.Fatalf("invalid cluster nodes not replaced: cluster=%v nodes=%v", cfg.Server.Cache.Cluster, cfg.Server.Cache.ClusterNodes)
+	if len(cfg.Server.Cache.ClusterNodes) != 0 {
+		t.Fatalf("invalid cluster nodes not replaced: nodes=%v", cfg.Server.Cache.ClusterNodes)
 	}
 }
 

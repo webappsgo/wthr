@@ -190,7 +190,7 @@ func TestMixedModeRuntimeReplicatesServerAndUsersInCommitOrder(t *testing.T) {
 	if err := InstallOutboxTriggers(context.Background(), primaryUsers, UsersDatabase); err != nil {
 		t.Fatalf("install primary users triggers: %v", err)
 	}
-	cache := service.NewCacheManager(config.CacheConfig{Type: "redis", URL: redisURL, Prefix: fmt.Sprintf("wthr:runtime:%d:", time.Now().UnixNano()), Timeout: "2s"})
+	cache := service.NewCacheManager(config.CacheConfig{Type: "redis", URL: redisURL, KeyPrefix: fmt.Sprintf("wthr:runtime:%d:", time.Now().UnixNano()), Timeout: "2s"})
 	if !cache.IsDistributed() {
 		_ = cache.Close()
 		t.Fatal("test Valkey cache did not initialize")

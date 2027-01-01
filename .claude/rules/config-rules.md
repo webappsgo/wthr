@@ -18,7 +18,7 @@
 - Enforce private configuration permissions before reading: `server.yml`, `secrets.yml`, and drop-ins are mode `0600`, and `server.d/` is `0700`; an unfixable world/group-readable file is fatal at startup and rejected as a whole on reload.
 - Resolve config/data/cache/log/backup/database app paths, including symlinks, before the root phase; repairs apply to resolved targets. Never delete a file or link at a user-selected path outside the app-owned tree to make it fit a directory setting.
 - Keep production/development/debug mode and debug-flag behavior separate and consistent.
-- Keep the source of truth for shared and node-local configuration aligned with single-instance/cluster mode; `db.*` and `cache.*` connection credentials, including credentials embedded in URLs, are node-local and never synced.
+- Keep the source of truth for shared and node-local configuration aligned with single-instance/cluster mode; `db.*` and `db.cache.*` connection credentials, including credentials embedded in URLs, are node-local and never synced.
 - Do not define or read a CORS methods setting: preflight methods come from the matched route plus `OPTIONS`; unmatched paths return `404` without CORS headers.
 - Treat `web.security.keyservers` as shared configuration; `maintenance.notify.on_exit` gates only the recovery email, while the audit event is always written.
 - Load YAML, drop-ins, database settings, and encrypted secrets in their specified precedence; persist only declared persistent settings and retain each setting's owning source.

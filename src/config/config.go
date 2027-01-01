@@ -151,9 +151,9 @@ type AppConfig = ServerConfig
 
 // ServerSettings represents the server-specific section of server.yml.
 type ServerSettings struct {
-	TemplateVersion string               `yaml:"template_version"`
-	Output          TerminalOutputConfig `yaml:"output"`
-	Update          UpdateConfig         `yaml:"update"`
+	SpecVersion string               `yaml:"spec_version"`
+	Output      TerminalOutputConfig `yaml:"output"`
+	Update      UpdateConfig         `yaml:"update"`
 	// Port: random 64xxx on first run, then persisted
 	// int or string (for dual port "8090,8443")
 	Port interface{} `yaml:"port"`
@@ -820,21 +820,23 @@ type DatabaseConfig struct {
 	// Database name
 	Name string `yaml:"name"`
 	// For remote databases
-	Username string `yaml:"username"`
+	User string `yaml:"user"`
 	// For remote databases
-	Password string `yaml:"password"`
-	// For PostgreSQL
-	SSLMode string `yaml:"sslmode"`
-	// Connection certificates are node-local files under the config ssl directory.
-	SSLCA   string `yaml:"ssl_ca"`
-	SSLCert string `yaml:"ssl_cert"`
-	SSLKey  string `yaml:"ssl_key"`
+	Password string            `yaml:"password"`
+	TLS      DatabaseTLSConfig `yaml:"tls"`
 	// Replicas are node-local copies populated from the shared primary (AI.md requirements/10).
 	Replicas []DatabaseReplicaConfig `yaml:"replicas"`
 	// Sync configures primary-to-replica change delivery for Mixed Mode.
 	Sync DatabaseSyncConfig `yaml:"sync"`
 	// Cache configures the always-on local SQLite mirror for remote databases.
 	Cache DatabaseMirrorConfig `yaml:"cache"`
+}
+
+type DatabaseTLSConfig struct {
+	Mode string `yaml:"mode"`
+	CA   string `yaml:"ca"`
+	Cert string `yaml:"cert"`
+	Key  string `yaml:"key"`
 }
 
 // DatabaseMirrorConfig controls the local SQLite mirror of a remote primary.
@@ -1575,11 +1577,11 @@ func DefaultAppConfig() *AppConfig {
 			LocationSearchEnabled: true,
 		},
 		Server: ServerSettings{
-			TemplateVersion: "202612310719",
-			Output:          TerminalOutputConfig{Color: "auto"},
-			URLDetection:    DefaultURLDetectionConfig(),
-			Update:          UpdateConfig{Branch: "stable", CLIVersions: map[string]UpdateVersion{}, AgentVersions: map[string]UpdateVersion{}},
-			CLI:             CLIConfig{BinaryDownload: CLIBinaryDownloadConfig{Dir: "{data_dir}/cli"}},
+			SpecVersion:  "202701010244",
+			Output:       TerminalOutputConfig{Color: "auto"},
+			URLDetection: DefaultURLDetectionConfig(),
+			Update:       UpdateConfig{Branch: "stable", CLIVersions: map[string]UpdateVersion{}, AgentVersions: map[string]UpdateVersion{}},
+			CLI:          CLIConfig{BinaryDownload: CLIBinaryDownloadConfig{Dir: "{data_dir}/cli"}},
 			// Random 64xxx on first run
 			Port: randomPort(),
 			FQDN: hostname,
@@ -1644,12 +1646,10 @@ func DefaultAppConfig() *AppConfig {
 			Security:    SecurityConfig{MFA: DefaultAdminMFAConfig(), Password: DefaultPasswordPolicyConfig(), IPBlock: DefaultIPBlockConfig(), Blocklists: DefaultBlocklistConfig(), BreachDetection: DefaultBreachDetectionConfig(), Tokens: SecurityTokensConfig{DefaultExpiry: "0", MaxExpiry: "365d", RotationReminder: "90d"}},
 			Cache:       DefaultCacheConfig(),
 			Database: DatabaseConfig{
-				Driver:  "file",
-				SSLCA:   "",
-				SSLCert: "",
-				SSLKey:  "",
-				Sync:    DatabaseSyncConfig{Enabled: false, Interval: "5s"},
-				Cache:   DefaultDatabaseMirrorConfig(),
+				Driver: "sqlite",
+				TLS:    DatabaseTLSConfig{},
+				Sync:   DatabaseSyncConfig{Enabled: false, Interval: "5s"},
+				Cache:  DefaultDatabaseMirrorConfig(),
 			},
 			Cluster: ClusterConfig{PruneAfter: "1h"},
 			Maintenance: MaintenanceConfig{
@@ -1979,7 +1979,7 @@ func SeedInitOnlyEnvironment(cfg *AppConfig, firstRun bool) (bool, error) {
 			cache.DB = db
 		}
 		if value := os.Getenv("CACHE_USER"); value != "" {
-			cache.Username = value
+			cache.User = value
 		}
 		if value := os.Getenv("CACHE_PASSWORD"); value != "" {
 			cache.Password = value

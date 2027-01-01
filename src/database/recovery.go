@@ -260,7 +260,7 @@ func (ddb *DualDB) reconnectRemote(ctx context.Context) error {
 		return fmt.Errorf("parse remote database port: %w", err)
 	}
 	open := func(prefix string) (*sql.DB, error) {
-		return openConfiguredScoped(driver, connectionURL, readString("db.host"), port, readString("db.name"), readString("db.username"), readString("db.password"), readString("db.sslmode"), prefix)
+		return openConfiguredScoped(driver, connectionURL, readString("db.host"), port, readString("db.name"), readString("db.user"), readString("db.password"), readString("db.tls.mode"), prefix)
 	}
 	serverDB, err := open("srv_")
 	if err != nil {

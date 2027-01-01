@@ -13,8 +13,8 @@ import (
 )
 
 var nodeConfigPrefixes = []string{
-	"server.port", "server.address", "server.fqdn", "server.mode", "server.api_version", "server.baseurl", "server.template_version",
-	"server.pid", "server.daemonize", "server.public_origin", "debug", "db", "cache", "ssl", "proxy",
+	"server.port", "server.address", "server.fqdn", "server.mode", "server.api_version", "server.baseurl", "server.spec_version",
+	"server.pid", "server.daemonize", "server.public_origin", "debug", "db", "ssl", "proxy",
 	"cluster.node_id", "cluster.display_name", "cluster.public_url",
 	"server.cluster.node_id", "server.cluster.display_name", "server.cluster.public_url",
 }
@@ -24,6 +24,9 @@ const canonicalServerConfigHeader = "# Base configuration. Files in server.d/ ov
 // IsNodeLocalConfigKey reports whether a setting belongs to this node rather
 // than to the cluster-wide configuration database.
 func IsNodeLocalConfigKey(key string) bool {
+	if key == "cache.dir" {
+		return true
+	}
 	for _, prefix := range nodeConfigPrefixes {
 		if key == prefix || strings.HasPrefix(key, prefix+".") {
 			return true
@@ -310,7 +313,7 @@ func isSecretConfigKey(key, value string) bool {
 		isContactWebhookSecretKey(key, value) {
 		return true
 	}
-	if key == "db.url" || key == "cache.url" {
+	if key == "db.url" || key == "db.cache.url" {
 		if nativeConnectionStringHasCredential(value) {
 			return true
 		}

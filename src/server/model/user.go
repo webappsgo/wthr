@@ -1827,9 +1827,6 @@ func (m *UserInviteModel) CompleteInvite(token, email, password string, requireV
 	if err := ValidatePassword(password); err != nil {
 		return nil, nil, err
 	}
-	if err := m.ensureInviteSchema(); err != nil {
-		return nil, nil, err
-	}
 	invite, err := m.GetByToken(token)
 	if err != nil || invite == nil || invite.Username == "" || invite.ExpiresAt.IsZero() || !time.Now().Before(invite.ExpiresAt) || invite.UsedAt != nil || invite.RevokedAt != nil || invite.UseCount >= invite.MaxUses {
 		return nil, nil, fmt.Errorf("invalid invite")
@@ -1944,40 +1941,6 @@ func (m *UserInviteModel) getDB() *database.Store {
 	return database.GetUsersStore()
 }
 
-func (m *UserInviteModel) ensureInviteSchema() error {
-	store := m.getDB()
-	return database.WithTransaction(context.Background(), store, func(tx *sql.Tx) error {
-		hasUsername, err := database.ColumnExistsTx(tx, store, "user_invites", "username")
-		if err != nil {
-			return fmt.Errorf("failed to inspect user_invites.username schema: %w", err)
-		}
-		hasRole, err := database.ColumnExistsTx(tx, store, "user_invites", "role")
-		if err != nil {
-			return fmt.Errorf("failed to inspect user_invites.role schema: %w", err)
-		}
-		if !hasUsername {
-			if _, err := tx.Exec(`ALTER TABLE user_invites ADD COLUMN username TEXT`); err != nil {
-				return fmt.Errorf("failed to add user_invites.username: %w", err)
-			}
-		}
-		if !hasRole {
-			if _, err := tx.Exec(`ALTER TABLE user_invites ADD COLUMN role TEXT NOT NULL DEFAULT 'user'`); err != nil {
-				return fmt.Errorf("failed to add user_invites.role: %w", err)
-			}
-		}
-		hasRevokedAt, err := database.ColumnExistsTx(tx, store, "user_invites", "revoked_at")
-		if err != nil {
-			return fmt.Errorf("failed to inspect user_invites.revoked_at schema: %w", err)
-		}
-		if !hasRevokedAt {
-			if _, err := tx.Exec(`ALTER TABLE user_invites ADD COLUMN revoked_at DATETIME`); err != nil {
-				return fmt.Errorf("failed to add user_invites.revoked_at: %w", err)
-			}
-		}
-		return nil
-	})
-}
-
 // CreateInvite creates a new user invite
 func (m *UserInviteModel) CreateInvite(username, email, role string, expiresInDays int) (*UserInvite, error) {
 	if expiresInDays <= 0 {
@@ -2003,10 +1966,6 @@ func (m *UserInviteModel) CreateAdminInviteUntil(username, role string, expiresA
 }
 
 func (m *UserInviteModel) createInviteUntil(username, role string, expiresAt time.Time, adminID int64) (*UserInvite, error) {
-	if err := m.ensureInviteSchema(); err != nil {
-		return nil, err
-	}
-
 	// Generate random token
 	token, err := GenerateSecureToken(32)
 	if err != nil {
@@ -2069,10 +2028,6 @@ func (m *UserInviteModel) createInviteUntil(username, role string, expiresAt tim
 
 // GetByToken retrieves invite by token
 func (m *UserInviteModel) GetByToken(token string) (*UserInvite, error) {
-	if err := m.ensureInviteSchema(); err != nil {
-		return nil, err
-	}
-
 	var invite UserInvite
 	var createdBy sql.NullInt64
 
@@ -2131,10 +2086,6 @@ func (m *UserInviteModel) GetByToken(token string) (*UserInvite, error) {
 
 // GetByID retrieves invite by numeric identifier.
 func (m *UserInviteModel) GetByID(id int64) (*UserInvite, error) {
-	if err := m.ensureInviteSchema(); err != nil {
-		return nil, err
-	}
-
 	var invite UserInvite
 	var createdBy sql.NullInt64
 
@@ -2218,10 +2169,6 @@ func (m *UserInviteModel) VerifyInvite(token string) (*UserInvite, error) {
 
 // MarkUsed marks invite as used.
 func (m *UserInviteModel) MarkUsed(token string, usedBy int64) error {
-	if err := m.ensureInviteSchema(); err != nil {
-		return err
-	}
-
 	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `
 		UPDATE invites
 		SET used_by = ?, used_at = ?, use_count = use_count + 1, status = 'used'
@@ -2240,9 +2187,6 @@ func (m *UserInviteModel) MarkUsed(token string, usedBy int64) error {
 
 // DeleteExpiredInvites marks expired rows while retaining invite history.
 func (m *UserInviteModel) DeleteExpiredInvites() error {
-	if err := m.ensureInviteSchema(); err != nil {
-		return err
-	}
 	rows, err := database.QueryContext(context.Background(), m.getDB(), database.TimeoutSimpleSelect,
 		`SELECT id, expires_at FROM invites WHERE kind = 'user' AND status = 'active'`)
 	if err != nil {
@@ -2277,9 +2221,6 @@ func (m *UserInviteModel) DeleteExpiredInvites() error {
 
 // ListInvites returns all invites ordered by creation time.
 func (m *UserInviteModel) ListInvites() ([]UserInvite, error) {
-	if err := m.ensureInviteSchema(); err != nil {
-		return nil, err
-	}
 	if err := m.DeleteExpiredInvites(); err != nil {
 		return nil, err
 	}
@@ -2369,10 +2310,6 @@ func (m *UserInviteModel) GetPendingInvites() ([]UserInvite, error) {
 
 // RevokeInvite disables an invite while preserving its audit row.
 func (m *UserInviteModel) RevokeInvite(id int64) error {
-	if err := m.ensureInviteSchema(); err != nil {
-		return err
-	}
-
 	result, err := database.ExecContext(context.Background(), m.getDB(), database.TimeoutWrite, `UPDATE invites SET revoked_at = ?, status = 'revoked' WHERE id = ? AND kind = 'user' AND revoked_at IS NULL AND used_at IS NULL`, sqlTimestamp(time.Now().UTC()), id)
 	if err != nil {
 		return fmt.Errorf("failed to revoke invite: %w", err)

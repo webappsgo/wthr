@@ -39,18 +39,31 @@ func TestRunServerWithHooksStartsAndShutsDown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	settings := fmt.Sprintf("server:\n  address: 127.0.0.1\n  port: %d\n  daemonize: false\n  pidfile: false\n  ssl:\n    enabled: false\n  tor:\n    enabled: false\n  i2p:\n    enabled: false\n  cache:\n    type: memory\n  database:\n    driver: sqlite\n", port)
+	currentVersion := requiredSpecVersion(time.Now())
+	settings := fmt.Sprintf("server:\n  address: 127.0.0.1\n  port: %d\n  spec_version: %s\n  daemonize: false\n  pidfile: false\n  ssl:\n    enabled: false\n  tor:\n    enabled: false\n  i2p:\n    enabled: false\ndb:\n  driver: sqlite\n  cache:\n    type: memory\n", port, currentVersion)
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte(settings), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	configAreaDir := filepath.Join(configDir, "yaml.d")
+	serverStore, err := database.OpenSQLite(filepath.Join(databaseDir, "server.db"), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := serverStore.DB().Exec(`CREATE TABLE server_state (id TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)`); err != nil {
+		_ = serverStore.Close()
+		t.Fatal(err)
+	}
+	if _, err := serverStore.DB().Exec(`INSERT INTO server_state (id, value, updated_at) VALUES ('server.spec_version', ?, 0)`, currentVersion); err != nil {
+		_ = serverStore.Close()
+		t.Fatal(err)
+	}
+	if err := serverStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	configAreaDir := filepath.Join(configDir, "server.d")
 	if err := os.MkdirAll(configAreaDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(configAreaDir, "notifications.yml"), []byte("server:\n  notifications:\n    email:\n      smtp:\n        host: 127.0.0.1\n        port: 1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(databaseDir, "server.db"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	geoIPDir := filepath.Join(dataDir, "security", "geoip")

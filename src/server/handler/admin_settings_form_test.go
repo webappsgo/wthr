@@ -52,7 +52,7 @@ func TestSettingsFormSectionsMatchConfiguredFeatureGroups(t *testing.T) {
 		{key: "compression.enabled", value: "true", typ: "boolean"},
 		{key: "session.same_site", value: "strict", typ: "string"},
 		{key: "i18n.default_language", value: "en", typ: "string"},
-		{key: "cache.prefix", value: "wthr:", typ: "string"},
+		{key: "db.cache.key_prefix", value: "wthr:", typ: "string"},
 	})
 	got := make(map[string][]string)
 	for _, section := range sections {
@@ -137,7 +137,7 @@ func TestSettingsFormRenderAndSaveUsesPRG(t *testing.T) {
 		t.Fatalf("cache settings section is not reachable: %#v", sections)
 	}
 	cacheView, ok := renderedData["cache_config"].(map[string]interface{})
-	if !ok || cacheView["url_configured"] != false || cacheView["username_configured"] != false || cacheView["password_configured"] != false {
+	if !ok || cacheView["url_configured"] != false || cacheView["user_configured"] != false || cacheView["password_configured"] != false {
 		t.Fatalf("cache view must expose configuration state without credentials: %#v", renderedData["cache_config"])
 	}
 	templateBytes, err := os.ReadFile(filepath.Join("..", "template", "admin", "admin_settings_form.tmpl"))
@@ -145,7 +145,7 @@ func TestSettingsFormRenderAndSaveUsesPRG(t *testing.T) {
 		t.Fatal(err)
 	}
 	pageTemplate := string(templateBytes)
-	for _, expected := range []string{`action="{{path (printf "%s/settings/cache" $ap)}}"`, `name="url" value=""`, `name="username" value=""`, `name="password" value=""`, `name="prefix"`, `name="ttl"`, `name="cluster_nodes"`} {
+	for _, expected := range []string{`action="{{path (printf "%s/settings/cache" $ap)}}"`, `name="url" value=""`, `name="user" value=""`, `name="password" value=""`, `name="key_prefix"`, `name="cluster_nodes"`} {
 		if !strings.Contains(pageTemplate, expected) {
 			t.Errorf("settings page cache form lacks %q", expected)
 		}

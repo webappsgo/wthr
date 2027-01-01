@@ -17,7 +17,7 @@
 - Store `app_secrets` only in the configured primary database; with a remote primary, the local SQLite copy is an encrypted, read-only mirror and backups read secrets from the primary.
 - Include the canonical `delivery_views` and `security_allowlist` server tables in their final form. Existing installs below the reset cutoff are reset; do not convert prior table layouts or data.
 - Treat database-file ownership explicitly: `admins` and their tokens belong to `users.db`, while admin sessions belong to `server.db`; never claim a cross-file SQLite transaction is atomic.
-- Keep each node's `db.*` and `cache.*` connection credentials local, including `db.password`, `db.token`, `cache.password`, and credentials embedded in `db.url` or `cache.url`; they are excluded from shared secret sync.
+- Keep each node's `db.*` and `db.cache.*` connection credentials local, including `db.password`, `db.token`, `db.cache.password`, and credentials embedded in URLs; they are excluded from shared secret sync.
 - Resolve a credential's WebAuthn RP ID and expected origin from the resolved request URL; reject IP-address RP IDs.
 - A required MFA policy does not lock an unenrolled account out: allow sign-in, then restrict the account to security enrollment, acknowledgement, reauthentication, CSRF refresh, and logout until a verified TOTP or active passkey exists.
 - Hash credentials with the prescribed algorithms, compare secrets safely, and enforce auth, authorization, CSRF, rate limits, and path validation at the required boundaries.

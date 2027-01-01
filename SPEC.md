@@ -6,5 +6,5 @@
 ## App reset
 
 app_reset: true
-reset_cutoff: 202612310712
+reset_cutoff: 202701010422
 set_by: specification

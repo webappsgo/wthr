@@ -29,36 +29,6 @@ func loadRateLimitCounters(store *database.Store) error {
 		return fmt.Errorf("open rate-limit counter read session: %w", err)
 	}
 	defer func() { _ = reader.Close() }()
-	columnNames := map[string]bool{"key": true}
-	if store.IsSQLite() {
-		columns, err := reader.QueryContext(ctx, `PRAGMA table_info(rate_limits)`)
-		if err != nil {
-			return fmt.Errorf("read rate-limit schema: %w", err)
-		}
-		columnNames = make(map[string]bool)
-		for columns.Next() {
-			var cid, notNull, primaryKey int
-			var name, kind string
-			var defaultValue interface{}
-			if err := columns.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primaryKey); err != nil {
-				_ = columns.Close()
-				return fmt.Errorf("scan rate-limit schema: %w", err)
-			}
-			columnNames[name] = true
-		}
-		if err := columns.Err(); err != nil {
-			_ = columns.Close()
-			return fmt.Errorf("iterate rate-limit schema: %w", err)
-		}
-		if err := columns.Close(); err != nil {
-			return fmt.Errorf("close rate-limit schema: %w", err)
-		}
-	}
-	legacy := columnNames["identifier"] && columnNames["endpoint"]
-	rateLimitStateStore.Lock()
-	rateLimitStateStore.legacySchema = legacy
-	rateLimitStateStore.Unlock()
-
 	rows, err := reader.QueryContext(ctx, `SELECT key, count, prev_count, window_start FROM rate_limits`)
 	if err != nil {
 		return fmt.Errorf("read rate-limit counters: %w", err)
@@ -76,7 +46,7 @@ func loadRateLimitCounters(store *database.Store) error {
 		if err := rows.Scan(&key, &count, &previous, &storedWindow); err != nil {
 			return fmt.Errorf("scan rate-limit counter: %w", err)
 		}
-		if strings.HasPrefix(key, "legacy:") || count < 1 {
+		if count < 1 {
 			continue
 		}
 		endpoint, identifier, found := strings.Cut(key, ":")
@@ -163,7 +133,7 @@ func parseRateLimitWindowText(raw string) (time.Time, bool) {
 
 func queueRateLimitCounterSnapshot(name rateLimiterName, identifier string, state slidingWindowCounter, _ time.Duration) {
 	rateLimitStateStore.RLock()
-	store, legacy := rateLimitStateStore.store, rateLimitStateStore.legacySchema
+	store := rateLimitStateStore.store
 	rateLimitStateStore.RUnlock()
 	if store == nil {
 		return
@@ -171,20 +141,10 @@ func queueRateLimitCounterSnapshot(name rateLimiterName, identifier string, stat
 	endpoint := strconv.Itoa(int(name))
 	key := endpoint + ":" + identifier
 	windowStart := state.windowFrom.Unix()
-	var query string
-	var args []interface{}
-	if legacy {
-		query = `INSERT INTO rate_limits(key, count, prev_count, window_start, updated_at, identifier, endpoint)
-			VALUES(?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(key) DO UPDATE SET count = excluded.count, prev_count = excluded.prev_count,
-			window_start = excluded.window_start, updated_at = excluded.updated_at`
-		args = []interface{}{key, state.current, state.previous, windowStart, time.Now().Unix(), identifier, endpoint}
-	} else {
-		query = `INSERT INTO rate_limits(key, count, prev_count, window_start, updated_at) VALUES(?, ?, ?, ?, ?)
-			ON CONFLICT(key) DO UPDATE SET count = excluded.count, prev_count = excluded.prev_count,
-			window_start = excluded.window_start, updated_at = excluded.updated_at`
-		args = []interface{}{key, state.current, state.previous, windowStart, time.Now().Unix()}
-	}
+	query := `INSERT INTO rate_limits(key, count, prev_count, window_start, updated_at) VALUES(?, ?, ?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET count = excluded.count, prev_count = excluded.prev_count,
+		window_start = excluded.window_start, updated_at = excluded.updated_at`
+	args := []interface{}{key, state.current, state.previous, windowStart, time.Now().Unix()}
 	if err := database.QueueHotCounterUpdate(store, key, query, args...); err != nil {
 		log.Printf("WARNING: failed to queue rate-limit counter update: %v", err)
 	}
@@ -193,7 +153,6 @@ func queueRateLimitCounterSnapshot(name rateLimiterName, identifier string, stat
 func setRateLimitCounterStore(store *database.Store) {
 	rateLimitStateStore.Lock()
 	rateLimitStateStore.store = store
-	rateLimitStateStore.legacySchema = false
 	rateLimitStateStore.overflow = false
 	rateLimitStateStore.Unlock()
 	if err := loadRateLimitCounters(store); err != nil {

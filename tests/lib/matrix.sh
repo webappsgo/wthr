@@ -228,6 +228,7 @@ EOF
   COLUMNS=120 \
     CONFIG_DIR="$TEST_DIR/volumes/config" \
     DATA_DIR="$TEST_DIR/volumes/data" \
+    DATABASE_DIR="$TEST_DIR/volumes/data/db" \
     LOG_DIR="$TEST_DIR/volumes/logs" \
     CACHE_DIR="$TEST_DIR/volumes/cache" \
     BACKUP_DIR="$TEST_DIR/volumes/backup" \
