@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -64,7 +65,9 @@ func TestSaveBackupSettingsFormUsesPatchContract(t *testing.T) {
 }
 
 func TestBackupTestFormHandlesNoArchivesAndMissingArchive(t *testing.T) {
-	t.Setenv("DATA_DIR", t.TempDir())
+	dataDir := t.TempDir()
+	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backup"))
 	previousRenderer := middleware.RenderHTML
 	middleware.RenderHTML = func(w http.ResponseWriter, _ *http.Request, status int, name string, data map[string]interface{}) {
 		if name != "admin/admin_backup_enhanced.tmpl" {
@@ -103,7 +106,9 @@ func TestDeleteBackupFormRequiresMatchingTypedID(t *testing.T) {
 		w.WriteHeader(status)
 	}
 	t.Cleanup(func() { middleware.RenderHTML = previousRenderer })
-	t.Setenv("DATA_DIR", t.TempDir())
+	dataDir := t.TempDir()
+	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backup"))
 	request := adminFormRequest("/server/administration/backup/wthr_backup_2026-12-14.tar.gz/delete", url.Values{
 		"confirm": {"different-name.tar.gz"},
 	})

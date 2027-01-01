@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,7 +21,9 @@ type ResetConnectionSettings struct {
 // ReadResetConnectionSettings reads current db.* values without changing files.
 func ReadResetConnectionSettings() (ResetConnectionSettings, error) {
 	all, err := ReadAllSettings()
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
+		all = map[string]any{}
+	} else if err != nil {
 		return ResetConnectionSettings{}, err
 	}
 	fileValues := make(map[string]any)

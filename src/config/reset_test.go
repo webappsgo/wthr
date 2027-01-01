@@ -46,6 +46,19 @@ func TestResetConnectionSettingsPreservesOnlyDatabaseValues(t *testing.T) {
 	}
 }
 
+func TestReadResetConnectionSettingsAllowsMissingServerYML(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("CONFIG_DIR", configDir)
+
+	settings, err := ReadResetConnectionSettings()
+	if err != nil {
+		t.Fatalf("ReadResetConnectionSettings() with no server.yml error = %v", err)
+	}
+	if len(settings.FileValues) != 0 || len(settings.SecretValues) != 0 {
+		t.Fatalf("missing server.yml produced reset settings: %#v", settings)
+	}
+}
+
 func TestResetConnectionSettingsRejectsNonDatabaseValues(t *testing.T) {
 	settings := ResetConnectionSettings{FileValues: map[string]any{"server.port": 80}}
 	if err := WriteResetConnectionSettings(t.TempDir(), settings); err == nil {

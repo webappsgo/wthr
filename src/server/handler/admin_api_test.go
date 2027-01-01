@@ -282,10 +282,17 @@ func newBackupFormContext(method, target string, fields url.Values) (*http.Reque
 	return r, w
 }
 
-// writeTestBackup creates a backup directory entry under dataDir/backups and
+// writeTestBackup creates a backup directory entry under dataDir/backup and
 // returns its absolute path.
+func setBackupTestDataDir(t *testing.T, dataDir string) {
+	t.Helper()
+	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backup"))
+}
+
 func writeTestBackup(t *testing.T, dataDir, name string) string {
 	t.Helper()
+	setBackupTestDataDir(t, dataDir)
 	backupDir := filepath.Join(dataDir, "backup")
 	if err := os.MkdirAll(backupDir, 0700); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -310,7 +317,7 @@ func TestCreateBackup(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("CONFIG_DIR", configDir)
-		t.Setenv("DATA_DIR", dataDir)
+		setBackupTestDataDir(t, dataDir)
 		db := newTestServerDB(t)
 		setGlobalTestDualDB(t, db, db)
 
@@ -332,7 +339,7 @@ func TestRestoreBackup(t *testing.T) {
 	})
 
 	t.Run("filename outside the backup directory returns 400", func(t *testing.T) {
-		t.Setenv("DATA_DIR", t.TempDir())
+		setBackupTestDataDir(t, t.TempDir())
 
 		r, w := newBackupFormContext(http.MethodPost, "/admin/backup/restore", url.Values{
 			"backup_file": {"../../etc/passwd.tar.gz"},
@@ -346,7 +353,7 @@ func TestRestoreBackup(t *testing.T) {
 
 	t.Run("unknown filename returns 404", func(t *testing.T) {
 		t.Setenv("CONFIG_DIR", t.TempDir())
-		t.Setenv("DATA_DIR", t.TempDir())
+		setBackupTestDataDir(t, t.TempDir())
 
 		r, w := newBackupFormContext(http.MethodPost, "/admin/backup/restore", url.Values{
 			"backup_file": {"missing.tar.gz"},
@@ -361,7 +368,7 @@ func TestRestoreBackup(t *testing.T) {
 
 func TestListBackups(t *testing.T) {
 	t.Run("missing dir returns empty list", func(t *testing.T) {
-		t.Setenv("DATA_DIR", t.TempDir())
+		setBackupTestDataDir(t, t.TempDir())
 
 		r, w := newTestRequestPlain(http.MethodGet, "/admin/backup")
 		ListBackups(w, r)
@@ -377,8 +384,7 @@ func TestListBackups(t *testing.T) {
 
 	t.Run("lists archives including encrypted ones", func(t *testing.T) {
 		dataDir := t.TempDir()
-		t.Setenv("DATA_DIR", dataDir)
-		t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backup"))
+		setBackupTestDataDir(t, dataDir)
 		writeTestBackup(t, dataDir, "one.tar.gz")
 		writeTestBackup(t, dataDir, "two.tar.gz.enc")
 		writeTestBackup(t, dataDir, "ignore.txt")
@@ -406,8 +412,7 @@ func TestListBackups(t *testing.T) {
 func TestBackupStats(t *testing.T) {
 	t.Run("counts archives and their total size", func(t *testing.T) {
 		dataDir := t.TempDir()
-		t.Setenv("DATA_DIR", dataDir)
-		t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backup"))
+		setBackupTestDataDir(t, dataDir)
 		writeTestBackup(t, dataDir, "one.tar.gz")
 		writeTestBackup(t, dataDir, "two.tar.gz.enc")
 
@@ -433,7 +438,7 @@ func TestBackupStats(t *testing.T) {
 
 func TestDownloadBackup(t *testing.T) {
 	t.Run("not found returns 404", func(t *testing.T) {
-		t.Setenv("DATA_DIR", t.TempDir())
+		setBackupTestDataDir(t, t.TempDir())
 
 		r, w := newTestRequestPlain(http.MethodGet, "/admin/backup/missing.tar.gz/download")
 		r = withURLParam(r, "filename", "missing.tar.gz")
@@ -444,7 +449,7 @@ func TestDownloadBackup(t *testing.T) {
 	})
 
 	t.Run("traversal rejected", func(t *testing.T) {
-		t.Setenv("DATA_DIR", t.TempDir())
+		setBackupTestDataDir(t, t.TempDir())
 
 		r, w := newTestRequestPlain(http.MethodGet, "/admin/backup/traverse/download")
 		r = withURLParam(r, "filename", "../../etc/passwd.tar.gz")
@@ -456,7 +461,7 @@ func TestDownloadBackup(t *testing.T) {
 
 	t.Run("non-archive name rejected", func(t *testing.T) {
 		dataDir := t.TempDir()
-		t.Setenv("DATA_DIR", dataDir)
+		setBackupTestDataDir(t, dataDir)
 		writeTestBackup(t, dataDir, "server.yml")
 
 		r, w := newTestRequestPlain(http.MethodGet, "/admin/backup/server.yml/download")
@@ -469,7 +474,7 @@ func TestDownloadBackup(t *testing.T) {
 
 	t.Run("existing file downloads", func(t *testing.T) {
 		dataDir := t.TempDir()
-		t.Setenv("DATA_DIR", dataDir)
+		setBackupTestDataDir(t, dataDir)
 		writeTestBackup(t, dataDir, "one.tar.gz")
 
 		r, w := newTestRequestPlain(http.MethodGet, "/admin/backup/one.tar.gz/download")
@@ -483,7 +488,7 @@ func TestDownloadBackup(t *testing.T) {
 
 func TestDeleteBackup(t *testing.T) {
 	t.Run("not found returns 404", func(t *testing.T) {
-		t.Setenv("DATA_DIR", t.TempDir())
+		setBackupTestDataDir(t, t.TempDir())
 
 		r, w := newTestRequestPlain(http.MethodDelete, "/admin/backup/missing.tar.gz")
 		r = withURLParam(r, "filename", "missing.tar.gz")
@@ -494,7 +499,7 @@ func TestDeleteBackup(t *testing.T) {
 	})
 
 	t.Run("traversal rejected", func(t *testing.T) {
-		t.Setenv("DATA_DIR", t.TempDir())
+		setBackupTestDataDir(t, t.TempDir())
 
 		r, w := newTestRequestPlain(http.MethodDelete, "/admin/backup/traverse")
 		r = withURLParam(r, "filename", "../../etc/passwd.tar.gz")
@@ -506,7 +511,7 @@ func TestDeleteBackup(t *testing.T) {
 
 	t.Run("existing file deletes", func(t *testing.T) {
 		dataDir := t.TempDir()
-		t.Setenv("DATA_DIR", dataDir)
+		setBackupTestDataDir(t, dataDir)
 		target := writeTestBackup(t, dataDir, "one.tar.gz")
 
 		r, w := newTestRequestPlain(http.MethodDelete, "/admin/backup/one.tar.gz")

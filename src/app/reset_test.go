@@ -5,8 +5,31 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/gofrs/flock"
 	"github.com/webappsgo/wthr/src/util"
 )
+
+func TestStartupInstanceLockBlocksResetWhileAnotherInstanceRuns(t *testing.T) {
+	lockPath := filepath.Join(t.TempDir(), "instance.lock")
+	first := flock.New(lockPath, flock.SetPermissions(0o600))
+	second := flock.New(lockPath, flock.SetPermissions(0o600))
+	if err := first.RLock(); err != nil {
+		t.Fatal(err)
+	}
+	defer first.Unlock()
+	if err := second.RLock(); err != nil {
+		t.Fatal(err)
+	}
+	defer second.Unlock()
+
+	locked, err := first.TryLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if locked {
+		t.Fatal("exclusive reset lock acquired while another instance holds a shared lock")
+	}
+}
 
 func TestResetDataDirectoryHasFiles(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "data")

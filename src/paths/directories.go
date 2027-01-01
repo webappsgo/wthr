@@ -153,20 +153,25 @@ func IsDirWritable(dir string) bool {
 		return false
 	}
 	probeDir := filepath.Clean(dir)
-	info, err := os.Stat(probeDir)
-	if err == nil {
-		if !info.IsDir() {
-			return false
+	for {
+		info, err := os.Stat(probeDir)
+		if err == nil {
+			if !info.IsDir() {
+				return false
+			}
+			break
 		}
-	} else {
 		if !os.IsNotExist(err) {
 			return false
 		}
-		probeDir = filepath.Dir(probeDir)
-		info, err = os.Stat(probeDir)
-		if err != nil || !info.IsDir() {
+		if linkInfo, linkErr := os.Lstat(probeDir); linkErr == nil && linkInfo.Mode()&os.ModeSymlink != 0 {
 			return false
 		}
+		parent := filepath.Dir(probeDir)
+		if parent == probeDir {
+			return false
+		}
+		probeDir = parent
 	}
 
 	probe, err := os.CreateTemp(probeDir, ".write_test_")

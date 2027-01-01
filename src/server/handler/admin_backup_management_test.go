@@ -127,6 +127,7 @@ func TestDeleteBackupByIDProtectsIncrementalBase(t *testing.T) {
 	configDir, dataDir := t.TempDir(), t.TempDir()
 	t.Setenv("CONFIG_DIR", configDir)
 	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backup"))
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +156,7 @@ func TestBackupDetailsAndVerificationHandlers(t *testing.T) {
 	configDir, dataDir := t.TempDir(), t.TempDir()
 	t.Setenv("CONFIG_DIR", configDir)
 	t.Setenv("DATA_DIR", dataDir)
+	t.Setenv("BACKUP_DIR", filepath.Join(dataDir, "backup"))
 	if err := os.WriteFile(filepath.Join(configDir, "server.yml"), []byte("server: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

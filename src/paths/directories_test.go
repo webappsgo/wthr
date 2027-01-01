@@ -66,8 +66,8 @@ func TestDirectoryResolution(t *testing.T) {
 
 func TestIsDirWritableAndCreateDirectories(t *testing.T) {
 	base := t.TempDir()
-	if IsDirWritable(filepath.Join(base, "missing", "target")) {
-		t.Fatal("IsDirWritable returned true when the parent directory is missing")
+	if !IsDirWritable(filepath.Join(base, "missing", "target")) {
+		t.Fatal("IsDirWritable returned false when the nearest existing ancestor is writable")
 	}
 	if !IsDirWritable(filepath.Join(base, "target")) {
 		t.Fatal("IsDirWritable returned false for a writable parent")

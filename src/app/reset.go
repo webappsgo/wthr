@@ -2,6 +2,7 @@ package app
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -10,13 +11,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/webappsgo/wthr/src/config"
 	"github.com/webappsgo/wthr/src/database"
 	"github.com/webappsgo/wthr/src/paths"
 	"github.com/webappsgo/wthr/src/util"
 )
 
-func runStartupReset(dirs *paths.AppDirectories) (bool, error) {
+var errInstanceAlreadyRunning = errors.New("already running")
+
+func runStartupReset(dirs *paths.AppDirectories, instanceLock *flock.Flock) (bool, error) {
 	if dirs == nil {
 		return false, nil
 	}
@@ -77,6 +81,15 @@ func runStartupReset(dirs *paths.AppDirectories) (bool, error) {
 		log.Printf("WARN: installation node version %s and database version %s are older than reset cutoff %s; app_reset is not set", resetVersionLabel(nodeVersion), resetVersionLabel(databaseVersion), AppResetCutoff)
 		return false, nil
 	}
+	if instanceLock != nil {
+		locked, err := instanceLock.TryLock()
+		if err != nil {
+			return false, fmt.Errorf("acquire exclusive instance lock for reset: %w", err)
+		}
+		if !locked {
+			return false, errInstanceAlreadyRunning
+		}
+	}
 	if remoteDatabase {
 		if err := database.ResetRemoteApplicationDatabase(resetSettingString(driver), resetSettingString(urlValue)); err != nil {
 			return false, fmt.Errorf("reset remote application database: %w", err)
@@ -92,7 +105,7 @@ func runStartupReset(dirs *paths.AppDirectories) (bool, error) {
 			path string
 			keep []string
 		}{
-			{dirs.Config, []string{"server.yml", "secrets.yml", "ssl", "tor", "i2p"}},
+			{dirs.Config, []string{"server.yml", "secrets.yml", "instance.lock", "ssl", "tor", "i2p"}},
 			{dirs.Data, []string{"tor", "i2p"}},
 			{dirs.Database, nil},
 			{dirs.Cache, nil},
@@ -108,6 +121,11 @@ func runStartupReset(dirs *paths.AppDirectories) (bool, error) {
 		}
 		if err := config.FinishResetConnectionSettings(dirs.Config, settings); err != nil {
 			return false, err
+		}
+	}
+	if instanceLock != nil {
+		if err := instanceLock.RLock(); err != nil {
+			return false, fmt.Errorf("return to shared instance lock after reset: %w", err)
 		}
 	}
 	log.Printf("WARN: application reset completed from node version %s and database version %s to required version %s; reconfigure the server", resetVersionLabel(nodeVersion), resetVersionLabel(databaseVersion), required)

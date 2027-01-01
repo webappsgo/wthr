@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/webappsgo/wthr/src/backup"
 	"github.com/webappsgo/wthr/src/config"
 )
 
@@ -191,9 +192,7 @@ func TestMaintenanceBackupCommand(t *testing.T) {
 			t.Errorf("output = %q, want it to mention encryption", out)
 		}
 
-		// "backup" is the directory the AI.md requirements resolver picks in system mode
-		// and the one the admin API, the CLI list and the retention sweep read.
-		entries, err := os.ReadDir(filepath.Join(dataDir, "backup"))
+		entries, err := os.ReadDir(backup.ResolveDir(dataDir))
 		if err != nil {
 			t.Fatalf("backup directory not created: %v", err)
 		}
@@ -235,7 +234,7 @@ func TestMaintenanceBackupCommand(t *testing.T) {
 			t.Errorf("output = %q, want an unencrypted backup", out)
 		}
 
-		entries, err := os.ReadDir(filepath.Join(dir, "data", "backup"))
+		entries, err := os.ReadDir(backup.ResolveDir(filepath.Join(dir, "data")))
 		if err != nil {
 			t.Fatalf("backup directory not created: %v", err)
 		}

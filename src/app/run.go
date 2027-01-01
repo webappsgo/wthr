@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
@@ -1127,6 +1128,16 @@ func runServerWithHooks(hooks serverRunHooks) {
 			hooks.exitProcess(2)
 		}
 	}
+	if err := os.MkdirAll(dirPaths.Config, 0o700); err != nil {
+		log.Printf("Failed to prepare instance lock directory: %v", err)
+		hooks.exitProcess(78)
+	}
+	instanceLock := flock.New(filepath.Join(dirPaths.Config, "instance.lock"), flock.SetPermissions(0o600))
+	if err := instanceLock.RLock(); err != nil {
+		log.Printf("Failed to acquire instance lock: %v", err)
+		hooks.exitProcess(78)
+	}
+	defer func() { _ = instanceLock.Unlock() }()
 	cluster.SetJoinClientVersion(Version)
 	resetStartupSettings := config.LoadStartupSettings(dirPaths.Config)
 	serverAlreadyRunning := false
@@ -1140,9 +1151,12 @@ func runServerWithHooks(hooks serverRunHooks) {
 	}
 	if !serverAlreadyRunning {
 		var resetErr error
-		shouldRecordSpecVersion, resetErr = runStartupReset(dirPaths)
+		shouldRecordSpecVersion, resetErr = runStartupReset(dirPaths, instanceLock)
 		if resetErr != nil {
-			if errors.Is(resetErr, database.ErrRemoteResetUnavailable) {
+			if errors.Is(resetErr, errInstanceAlreadyRunning) {
+				log.Printf("already running: another instance holds the startup lock")
+				hooks.exitProcess(1)
+			} else if errors.Is(resetErr, database.ErrRemoteResetUnavailable) {
 				log.Printf("WARN: configured remote database is unavailable; startup continues in maintenance mode")
 			} else {
 				log.Printf("WARN: application reset could not complete; stopping before database initialization: %v", resetErr)
